@@ -31,21 +31,33 @@
         );
     in
     {
-      devShells = forAllSystems (pkgs: {
-        default = pkgs.mkShell {
-          packages = [
-            (pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml)
-            pkgs.pkg-config
-            pkgs.sdl3
-            pkgs.lefthook
-            pkgs.cocogitto
-          ];
-          shellHook = ''
-            lefthook install
+      devShells = forAllSystems (
+        pkgs:
+        let
+          # Builds the current source before each run, so the command is never out of date.
+          da-tool = pkgs.writeShellScriptBin "da-tool" ''
+            : "''${PROJECT_ROOT:?enter the development shell from the project root}"
+            exec cargo run --quiet --release --manifest-path "$PROJECT_ROOT/Cargo.toml" --package da-tool -- "$@"
           '';
-        };
-      });
+        in
+        {
+          default = pkgs.mkShell {
+            packages = [
+              (pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml)
+              pkgs.pkg-config
+              pkgs.sdl3
+              pkgs.lefthook
+              pkgs.cocogitto
+              da-tool
+            ];
+            shellHook = ''
+              export PROJECT_ROOT="$PWD"
+              lefthook install
+            '';
+          };
+        }
+      );
 
-      formatter = forAllSystems (pkgs: pkgs.nixfmt-rfc-style);
+      formatter = forAllSystems (pkgs: pkgs.nixfmt);
     };
 }
