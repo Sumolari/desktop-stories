@@ -3,7 +3,7 @@ use std::time::Duration;
 use da_formats::GameData;
 
 use crate::input::Buttons;
-use crate::rng::Rng;
+use crate::random::{Random, RandomKind};
 use crate::script::{
     EntryCheck, Message, Pause, ScriptRun, Trigger, ZONE_CHANGE_TICKS_BETWEEN_CHECKS,
 };
@@ -31,8 +31,8 @@ pub struct GameState {
     /// The time of one tick. Change it with [`GameState::set_tick_length`].
     tick_length: Duration,
     /// For the random parts of the game. Kept in the state so that a replay gives the same
-    /// results.
-    pub rng: Rng,
+    /// results. Any generator can replace it, for example to debug a run.
+    pub random: Random,
     pub world: World,
     /// The buttons of the previous tick, to find the buttons pressed in this tick.
     pub previous_input: Buttons,
@@ -116,14 +116,21 @@ const DIRECTION_PRIORITY: [(Buttons, Direction); 4] = [
 ];
 
 impl GameState {
-    /// The state at tick 0, with the hero in `zone`. Returns `None` if the zone does not exist
-    /// or has no free cell. The scripts of the zone run in the first tick.
+    /// The state at tick 0, with the hero in `zone` and the random generator of the
+    /// original for `seed`. Returns `None` if the zone does not exist or has no free cell.
+    /// The scripts of the zone run in the first tick.
     #[must_use]
     pub fn new(game: &GameData, zone: u16, seed: u64) -> Option<Self> {
+        Self::with_random(game, zone, RandomKind::default().build(seed))
+    }
+
+    /// As [`GameState::new`], with `random` as the random generator.
+    #[must_use]
+    pub fn with_random(game: &GameData, zone: u16, random: Random) -> Option<Self> {
         let mut state = Self {
             tick: 0,
             tick_length: DEFAULT_TICK_LENGTH,
-            rng: Rng::new(seed),
+            random,
             world: World::new(game, zone)?,
             previous_input: Buttons::NONE,
             script: None,
@@ -333,7 +340,7 @@ impl GameState {
             && self.found_item.is_none()
             && let Some(mut script) = self.script.take()
         {
-            match script.resume(game, &mut self.world, &mut self.rng, events) {
+            match script.resume(game, &mut self.world, &mut self.random, events) {
                 Pause::Done => self.finish(game, &script, events),
                 Pause::Wait(time) => {
                     self.wait = self.ticks_for(time);

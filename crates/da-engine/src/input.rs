@@ -8,6 +8,9 @@
 //! zone 8         start zone (optional, default 0)
 //! tick 140       tick length in milliseconds, 96 to 185 (optional, default 140)
 //! difficulty 50  difficulty, 1 to 100 (optional, default 50)
+//! random c       random generator (optional): `c` (default) for the C library rand() of
+//!                the original, `splitmix` for SplitMix64, or `sequence 5 0 32767` for
+//!                these numbers again and again, to debug a run
 //! 12 right       hold Right for 12 ticks
 //! 3 -            hold nothing for 3 ticks
 //! 4 up+left      hold Up and Left for 4 ticks
@@ -20,6 +23,7 @@ use std::time::Duration;
 
 use da_formats::GameData;
 
+use crate::random::RandomKind;
 use crate::rng::Rng;
 use crate::state::GameState;
 
@@ -110,6 +114,8 @@ pub struct InputScript {
     pub tick_length: Option<Duration>,
     /// `None` keeps the default of the game state.
     pub difficulty: Option<u16>,
+    /// The random generator, made from the seed.
+    pub random: RandomKind,
     pub segments: Vec<Segment>,
 }
 
@@ -156,6 +162,17 @@ impl InputScript {
                     let milliseconds = value.parse().map_err(|e| error(format!("tick: {e}")))?;
                     script.tick_length = Some(Duration::from_millis(milliseconds));
                 }
+                ["random", "c"] => script.random = RandomKind::CLibrary,
+                ["random", "splitmix"] => script.random = RandomKind::SplitMix,
+                ["random", "sequence", values @ ..] => {
+                    script.random = RandomKind::Sequence(
+                        values
+                            .iter()
+                            .map(|value| value.parse())
+                            .collect::<Result<_, _>>()
+                            .map_err(|e| error(format!("random sequence: {e}")))?,
+                    );
+                }
                 ["difficulty", value] => {
                     script.difficulty = Some(
                         value
@@ -175,12 +192,12 @@ impl InputScript {
         Ok(script)
     }
 
-    /// The state at the start of the run: zone, seed, tick length and difficulty of the
-    /// script.
+    /// The state at the start of the run: zone, random generator, tick length and
+    /// difficulty of the script.
     /// Returns `None` if the zone does not exist or has no free cell.
     #[must_use]
     pub fn start(&self, game: &GameData) -> Option<GameState> {
-        let mut state = GameState::new(game, self.zone, self.seed)?;
+        let mut state = GameState::with_random(game, self.zone, self.random.build(self.seed))?;
         if let Some(length) = self.tick_length {
             state.set_tick_length(length);
         }
@@ -229,6 +246,7 @@ impl InputScript {
             zone,
             tick_length: None,
             difficulty: None,
+            random: RandomKind::default(),
             segments,
         }
     }
@@ -243,6 +261,14 @@ impl fmt::Display for InputScript {
         }
         if let Some(difficulty) = self.difficulty {
             writeln!(f, "difficulty {difficulty}")?;
+        }
+        match &self.random {
+            RandomKind::CLibrary => {}
+            RandomKind::SplitMix => writeln!(f, "random splitmix")?,
+            RandomKind::Sequence(values) => {
+                let values: Vec<String> = values.iter().map(u16::to_string).collect();
+                writeln!(f, "random sequence {}", values.join(" "))?;
+            }
         }
         for segment in &self.segments {
             writeln!(f, "{} {}", segment.ticks, segment.buttons)?;
@@ -290,6 +316,24 @@ mod tests {
     fn written_script_reads_back_the_same() {
         let script = InputScript::random(3, 8, 500);
         assert_eq!(InputScript::parse(&script.to_string()).unwrap(), script);
+    }
+
+    #[test]
+    fn chooses_and_writes_the_random_generator() {
+        for (line, kind) in [
+            ("random c", RandomKind::CLibrary),
+            ("random splitmix", RandomKind::SplitMix),
+            (
+                "random sequence 5 0 32767",
+                RandomKind::Sequence(vec![5, 0, 32767]),
+            ),
+        ] {
+            let script = InputScript::parse(line).unwrap();
+            assert_eq!(script.random, kind);
+            assert_eq!(InputScript::parse(&script.to_string()).unwrap(), script);
+        }
+        assert!(InputScript::parse("random sequence 1 x").is_err());
+        assert!(InputScript::parse("random dice").is_err());
     }
 
     #[test]

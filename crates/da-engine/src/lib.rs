@@ -6,6 +6,7 @@
 //! state and a list of inputs always give the same run.
 
 pub mod input;
+pub mod random;
 mod rng;
 mod script;
 mod state;
@@ -14,6 +15,7 @@ mod test_game;
 mod world;
 
 pub use input::{Buttons, InputScript};
+pub use random::{CRand, RAND_MAX, Random, RandomGenerator, RandomKind, Sequence};
 pub use rng::Rng;
 pub use script::{
     EntryCheck, Message, ScriptRun, Trigger, WAIT_UNIT, ZONE_CHANGE_TICKS_BETWEEN_CHECKS,

@@ -29,7 +29,7 @@ use da_formats::GameData;
 use da_formats::action::Command;
 use da_formats::opcode::{conditions as c, instructions as i};
 
-use crate::rng::Rng;
+use crate::random::Random;
 use crate::state::Event;
 use crate::world::{Direction, FLOOR_LAYER, GameEnd, OBJECT_LAYER, Position, World, ZoneState};
 
@@ -162,7 +162,7 @@ impl ScriptRun {
         &mut self,
         game: &GameData,
         world: &mut World,
-        rng: &mut Rng,
+        random: &mut Random,
         events: &mut Vec<Event>,
     ) -> Pause {
         let actions = game.actions.get(&self.zone).map_or(&[][..], Vec::as_slice);
@@ -205,7 +205,7 @@ impl ScriptRun {
                 continue;
             };
             self.instruction = Some(index + 1);
-            if let Some(pause) = self.execute(command, game, world, rng, events) {
+            if let Some(pause) = self.execute(command, game, world, random, events) {
                 return pause;
             }
             if self.end_action && self.end_of_action() {
@@ -274,7 +274,7 @@ impl ScriptRun {
         command: &Command,
         game: &GameData,
         world: &mut World,
-        rng: &mut Rng,
+        random: &mut Random,
         events: &mut Vec<Event>,
     ) -> Option<Pause> {
         let [a0, a1, a2, a3, a4] = command.arguments;
@@ -327,10 +327,12 @@ impl ScriptRun {
                     events.push(Event::Sound { sound });
                 }
             }
+            // The original divides by 0 when the range is 0; the engine gives 0.
             i::ROLL_RANDOM => {
-                let range = u64::try_from(a0).unwrap_or(0);
-                let value = if range == 0 { 0 } else { 1 + rng.below(range) };
-                world.zone_state_mut().random = i16::try_from(value).unwrap_or(i16::MAX);
+                let number = i16::try_from(random.rand()).unwrap_or(i16::MAX);
+                world.zone_state_mut().random = number
+                    .checked_rem(a0)
+                    .map_or(0, |remainder| remainder.wrapping_add(1));
             }
             i::HIDE_HERO => world.hero.visible = false,
             i::SHOW_HERO => world.hero.visible = true,
@@ -1117,5 +1119,30 @@ mod tests {
         };
         let state = state.step(&game, Buttons::NONE).state;
         assert_eq!(state.world.zone_state().actions_enabled, [false, true]);
+    }
+
+    /// With a chosen sequence, "roll random n" gives `rand() % n + 1` as the original. The
+    /// remainder of a signed division has the sign of the number, so a negative range acts
+    /// as a positive one.
+    #[test]
+    fn roll_random_uses_the_injected_generator() {
+        let rolled = |range: i16, number: u16| {
+            let game = game_with(vec![action(
+                vec![command(c::ZONE_SET_UP, &[])],
+                vec![command(i::ROLL_RANDOM, &[range])],
+            )]);
+            let random = crate::random::Random::new(crate::random::Sequence::new(vec![number]));
+            let state = GameState::with_random(&game, 0, random).unwrap();
+            state
+                .step(&game, Buttons::NONE)
+                .state
+                .world
+                .zone_state()
+                .random
+        };
+        assert_eq!(rolled(3, 7), 2);
+        assert_eq!(rolled(3, 0), 1);
+        assert_eq!(rolled(-3, 32767), 2);
+        assert_eq!(rolled(0, 5), 0);
     }
 }

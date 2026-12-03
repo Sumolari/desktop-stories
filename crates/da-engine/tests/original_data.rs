@@ -198,14 +198,17 @@ fn every_zone_runs_with_random_input() {
 
 /// Zone 8 has three huts. Their doors are under a door tile on the object layer, and the
 /// bump scripts only play sound 8 (`NOGO.WAV`). The original game uses a door hotspot only
-/// when the object layer of its cell is empty, so the hero stays outside.
+/// when the object layer of its cell is empty, so the hero stays outside. The set-up of
+/// zone 8 does "roll random 3", and variant 3 opens a door; the random number 0 gives
+/// variant 1 (0 % 3 + 1), where the doors stay closed.
 #[test]
 #[ignore = "needs the original game files in binary/"]
 fn closed_hut_door_says_no_go() {
     const NOGO: u16 = 8;
     let game = load();
     let script =
-        InputScript::parse("seed 1\nzone 8\n6 -\n4 right\n6 down\n2 left\n2 up\n").unwrap();
+        InputScript::parse("random sequence 0\nzone 8\n6 -\n4 right\n6 down\n2 left\n2 up\n")
+            .unwrap();
     let start = script.start(&game).unwrap();
     let ticks = start.run(&game, script.per_tick());
     let events: Vec<&Event> = ticks.iter().flat_map(|tick| &tick.events).collect();
