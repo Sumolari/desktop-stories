@@ -327,7 +327,11 @@ impl ScriptRun {
                 self.end_action = self.entry == Some(EntryCheck::FirstLook);
             }
             // The picture is drawn from the state after every tick, so these change nothing.
-            i::UPDATE_SCREEN | i::REDRAW_CELL | i::REDRAW_AREA | i::REDRAW_ZONE => {}
+            i::UPDATE_SCREEN
+            | i::DRAW_TILE_OVER
+            | i::REDRAW_CELL
+            | i::REDRAW_AREA
+            | i::REDRAW_ZONE => draw(command, game, world),
             i::DISABLE_ACTION => self.disable_action = true,
             i::WALK_HERO => return self.walk_hero(command, world),
             i::ADD_ITEM => add_item(a0, world, events),
@@ -388,6 +392,34 @@ impl ScriptRun {
         self.walking = Some(next);
         self.instruction = self.instruction.map(|index| index - 1);
         Some(Pause::Wait(self::delay(delay)))
+    }
+}
+
+/// The instructions that change only the screen. "Update screen" copies the screen image
+/// to the window, so it changes nothing that the engine keeps.
+fn draw(command: &Command, game: &GameData, world: &mut World) {
+    let [a0, a1, a2, a3, _] = command.arguments;
+    match command.opcode {
+        i::DRAW_TILE_OVER => {
+            let tile = u16::try_from(a2)
+                .ok()
+                .filter(|&tile| usize::from(tile) < game.tiles.len());
+            if let (Some(cell), Some(tile)) = (position(a0, a1), tile) {
+                world.overlays.push((cell, tile));
+            }
+        }
+        i::REDRAW_CELL => {
+            if let Some(cell) = position(a0, a1) {
+                world.redraw(cell, cell);
+            }
+        }
+        i::REDRAW_AREA => {
+            if let (Some(from), Some(to)) = (position(a0, a1), position(a2, a3)) {
+                world.redraw(from, to);
+            }
+        }
+        i::REDRAW_ZONE => world.overlays.clear(),
+        _ => {}
     }
 }
 
@@ -871,5 +903,30 @@ mod tests {
             .collect();
         assert_eq!(cells[0], Position { x: 1, y: 1 }, "both axes moved");
         assert_eq!(cells.last(), Some(&Position { x: 2, y: 1 }));
+    }
+
+    #[test]
+    fn drawn_tiles_stay_until_their_cell_is_drawn_again() {
+        let wall = i16::try_from(crate::test_game::WALL).unwrap();
+        let game = game_with(vec![action(
+            vec![command(c::ZONE_SET_UP, &[])],
+            vec![
+                command(i::DRAW_TILE_OVER, &[0, 0, wall]),
+                command(i::DRAW_TILE_OVER, &[2, 2, wall]),
+                command(i::DRAW_TILE_OVER, &[1, 2, wall]),
+                command(i::REDRAW_AREA, &[0, 0, 1, 1]),
+                command(i::REDRAW_CELL, &[1, 2]),
+            ],
+        )]);
+        let state = start(&game).step(&game, Buttons::NONE).state;
+        let wall = crate::test_game::WALL;
+        assert_eq!(state.world.overlays, [(Position { x: 2, y: 2 }, wall)]);
+        assert_eq!(
+            state.world.zone_state().tile(Position { x: 2, y: 2 }, 1),
+            None
+        );
+        let mut world = state.world;
+        world.enter(&game, 1, None);
+        assert_eq!(world.overlays, []);
     }
 }

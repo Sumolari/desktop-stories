@@ -24,7 +24,12 @@ pub const CANVAS_SIZE: usize = 18 * TILE_SIZE;
 /// Returns an error when the zone refers to a tile that does not exist.
 pub fn frame(game: &GameData, state: &GameState) -> Result<IndexedImage, MissingTile> {
     let world = &state.world;
-    let zone = render::render_zone_with(world.current_zone(), &game.tiles, &world.sprites(game))?;
+    let zone = render::render_zone_with(
+        world.current_zone(),
+        &game.tiles,
+        &world.sprites(game),
+        &world.overlay_sprites(),
+    )?;
     let mut canvas = IndexedImage {
         width: CANVAS_SIZE,
         height: CANVAS_SIZE,

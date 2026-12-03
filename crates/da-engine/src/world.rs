@@ -208,6 +208,10 @@ pub struct World {
     came_from: Vec<(u16, Position)>,
     /// Every zone that the hero has visited, as it is now.
     zones: BTreeMap<u16, ZoneState>,
+    /// Tiles that scripts drew on the screen with "draw tile over", in drawing order. The
+    /// original draws them into its screen image only, so each one stays until the game
+    /// draws its cell again: a redraw instruction or a zone change.
+    pub overlays: Vec<(Position, u16)>,
 }
 
 impl World {
@@ -228,6 +232,7 @@ impl World {
             inventory: Vec::new(),
             came_from: Vec::new(),
             zones: BTreeMap::from([(zone, state)]),
+            overlays: Vec::new(),
         })
     }
 
@@ -265,6 +270,7 @@ impl World {
         };
         self.zone = zone;
         self.hero.position = position;
+        self.overlays.clear();
         true
     }
 
@@ -382,6 +388,27 @@ impl World {
             to,
             hero_moved,
         })
+    }
+
+    /// Removes the overlays of the cells from `from` to `to`, both included, as the original
+    /// does when it draws these cells again.
+    pub fn redraw(&mut self, from: Position, to: Position) {
+        self.overlays.retain(|(cell, _)| {
+            !((from.x..=to.x).contains(&cell.x) && (from.y..=to.y).contains(&cell.y))
+        });
+    }
+
+    /// The overlays as sprites, to draw above all layers.
+    #[must_use]
+    pub fn overlay_sprites(&self) -> Vec<Sprite> {
+        self.overlays
+            .iter()
+            .map(|&(cell, tile)| Sprite {
+                x: cell.x,
+                y: cell.y,
+                tile,
+            })
+            .collect()
     }
 
     /// The tiles to draw above the objects of the current zone.

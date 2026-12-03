@@ -328,8 +328,9 @@ const INSTRUCTIONS: [Option<OpcodeInfo>; 36] = [
     op(
         "draw tile over",
         &["x", "y", "tile"],
-        Likely,
-        "inside animations, next to 'move tile'",
+        Confirmed,
+        "EXE: copies the tile into the screen image only (index 0 transparent); it stays \
+         until a redraw of the cell",
     ),
     op(
         "redraw cell",

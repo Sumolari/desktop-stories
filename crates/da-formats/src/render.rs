@@ -32,17 +32,20 @@ pub struct Sprite {
 /// # Errors
 /// Returns an error when a cell refers to a tile that does not exist.
 pub fn render_zone(zone: &Zone, tiles: &[Tile]) -> Result<IndexedImage, MissingTile> {
-    render_zone_with(zone, tiles, &[])
+    render_zone_with(zone, tiles, &[], &[])
 }
 
-/// Draws the floor and object layers, then the sprites, then the roof layer.
+/// Draws the floor and object layers, then the sprites, then the roof layer, then the
+/// overlays. Overlays are tiles that a script drew on the screen, above everything.
 ///
 /// # Errors
-/// Returns an error when a cell or a sprite refers to a tile that does not exist.
+/// Returns an error when a cell, a sprite or an overlay refers to a tile that does not
+/// exist.
 pub fn render_zone_with(
     zone: &Zone,
     tiles: &[Tile],
     sprites: &[Sprite],
+    overlays: &[Sprite],
 ) -> Result<IndexedImage, MissingTile> {
     let tile = |tile_id: u16| tiles.get(usize::from(tile_id)).ok_or(MissingTile(tile_id));
     let mut image = blank(zone.width * TILE_SIZE, zone.height * TILE_SIZE);
@@ -57,14 +60,19 @@ pub fn render_zone_with(
         }
         Ok(())
     };
-    draw_layers(&mut image, 0..LAYERS - 1)?;
-    for sprite in sprites {
-        if sprite.x < zone.width && sprite.y < zone.height {
-            let (left, top) = (sprite.x * TILE_SIZE, sprite.y * TILE_SIZE);
-            draw_tile(&mut image, tile(sprite.tile)?, left, top, true);
+    let draw_sprites = |image: &mut IndexedImage, sprites: &[Sprite]| {
+        for sprite in sprites {
+            if sprite.x < zone.width && sprite.y < zone.height {
+                let (left, top) = (sprite.x * TILE_SIZE, sprite.y * TILE_SIZE);
+                draw_tile(image, tile(sprite.tile)?, left, top, true);
+            }
         }
-    }
+        Ok(())
+    };
+    draw_layers(&mut image, 0..LAYERS - 1)?;
+    draw_sprites(&mut image, sprites)?;
     draw_layers(&mut image, LAYERS - 1..LAYERS)?;
+    draw_sprites(&mut image, overlays)?;
     Ok(image)
 }
 
@@ -184,10 +192,30 @@ mod tests {
                 tile: 2,
             },
         ];
-        let image = render_zone_with(&zone, &tiles, &sprites).unwrap();
+        let image = render_zone_with(&zone, &tiles, &sprites, &[]).unwrap();
         assert_eq!(image.pixels[0], 5, "roof covers the sprite");
         assert_eq!(image.pixels[1], 3, "sprite covers the object");
         assert_eq!(image.pixels[TILE_SIZE], 3, "sprite on the second cell");
+    }
+
+    #[test]
+    fn overlay_covers_the_roof_except_its_transparent_pixels() {
+        let tiles = [solid(7), solid(5), with_hole(2)];
+        let zone = Zone {
+            width: 1,
+            height: 1,
+            kind: 1,
+            unknown: 0,
+            cells: vec![[Some(0), None, Some(1)]],
+        };
+        let overlay = Sprite {
+            x: 0,
+            y: 0,
+            tile: 2,
+        };
+        let image = render_zone_with(&zone, &tiles, &[], &[overlay]).unwrap();
+        assert_eq!(image.pixels[0], 5, "roof shows through the hole");
+        assert_eq!(image.pixels[1], 2, "overlay covers the roof");
     }
 
     #[test]
