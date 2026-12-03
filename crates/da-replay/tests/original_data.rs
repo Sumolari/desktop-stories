@@ -5,7 +5,7 @@ use std::path::Path;
 
 use std::process::Command;
 
-use da_engine::{Buttons, Event, GameState, InputScript, Position};
+use da_engine::{Buttons, Event, InputScript, Position};
 use da_formats::GameData;
 
 fn load() -> GameData {
@@ -14,41 +14,45 @@ fn load() -> GameData {
     GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).expect("game data")
 }
 
-/// Zone 8 is a village with three huts. This path crosses the bridge and enters the
-/// hut at the bottom.
-const INTO_THE_HUT: &str = "seed 1
-zone 8
-16 right
-24 down
-8 left
-8 up
+/// In zone 69, two steps left and two steps up reach a door with no tile on the object
+/// layer, into zone 234. The first 6 ticks are the entry checks of the start zone.
+const THROUGH_A_DOOR: &str = "seed 1
+zone 69
+6 -
+2 left
+2 up
+6 -
 ";
 
 #[test]
 #[ignore = "needs the original game files in binary/"]
-fn scripted_walk_enters_the_hut() {
+fn scripted_walk_goes_through_a_door() {
     let game = load();
-    let script = InputScript::parse(INTO_THE_HUT).unwrap();
-    let start = GameState::new(&game, script.zone, script.seed).unwrap();
+    let script = InputScript::parse(THROUGH_A_DOOR).unwrap();
+    let start = script.start(&game).unwrap();
     assert_eq!(start.world.hero.position, Position { x: 9, y: 9 });
 
     let ticks = start.run(&game, script.per_tick());
     let entered: Vec<(u64, Event)> = ticks
         .iter()
-        .flat_map(|tick| tick.events.iter().map(|event| (tick.state.tick, *event)))
+        .flat_map(|tick| {
+            tick.events
+                .iter()
+                .map(|event| (tick.state.tick, event.clone()))
+        })
         .filter(|(_, event)| matches!(event, Event::ChangedZone { .. }))
         .collect();
-    assert_eq!(entered, [(53, Event::ChangedZone { from: 8, to: 113 })]);
+    assert_eq!(entered, [(10, Event::ChangedZone { from: 69, to: 234 })]);
     let last = &ticks.last().unwrap().state;
     assert_eq!(
         (last.world.zone, last.world.hero.position),
-        (113, Position { x: 4, y: 8 })
+        (234, Position { x: 4, y: 8 })
     );
 }
 
 /// Mean difference of one colour channel between a decoded frame and the drawn frame.
 /// AV1 with 4:2:0 colour is not lossless, so the frames are close but not equal; the
-/// largest mean seen for the hut walk was 3.78. This limit finds frames that are very
+/// largest mean seen for this walk was 2.66. This limit finds frames that are very
 /// wrong; `video_shows_every_tick` finds frames that are in the wrong place.
 const MAX_MEAN_DIFFERENCE: f64 = 6.0;
 
@@ -59,15 +63,15 @@ fn difference(a: &[u8], b: &[u8]) -> u64 {
         .sum()
 }
 
-/// Encodes the hut walk and decodes it with `ffmpeg`. Each decoded frame must be close to
+/// Encodes the door walk and decodes it with `ffmpeg`. Each decoded frame must be close to
 /// the frame drawn for its tick, and nearer to it than to the frames of the ticks before
 /// and after (the tick number in the status bar is different in each frame).
 #[test]
 #[ignore = "needs the original game files in binary/ and ffmpeg"]
 fn video_shows_every_tick() {
     let game = load();
-    let script = InputScript::parse(INTO_THE_HUT).unwrap();
-    let start = GameState::new(&game, script.zone, script.seed).unwrap();
+    let script = InputScript::parse(THROUGH_A_DOOR).unwrap();
+    let start = script.start(&game).unwrap();
     let ticks = start.run(&game, script.per_tick());
     let path = std::env::temp_dir().join(format!("da-replay-test-{}.mp4", std::process::id()));
     da_replay::write_video(&game, &start, &ticks, &path).unwrap();

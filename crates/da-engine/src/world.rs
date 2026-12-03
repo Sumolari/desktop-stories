@@ -1,3 +1,6 @@
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+
 use da_formats::GameData;
 use da_formats::character::CharacterKind;
 use da_formats::render::Sprite;
@@ -10,6 +13,14 @@ use da_formats::zone_extras::{Hotspot, hotspot_kind};
 /// 1 down, 3 left and 6 right (columns 2, 4, 5 and 7 repeat these in the hero data).
 const FRAMES_PER_ROW: usize = 8;
 const WALK_ROWS: [usize; 2] = [1, 2];
+/// The layer of the ground.
+pub(crate) const FLOOR_LAYER: usize = 0;
+/// The layer of walls, objects and items. Floors are below it, roofs above it.
+pub(crate) const OBJECT_LAYER: usize = 1;
+/// After a push the hero goes into the cell of the object, unless a hotspot is there
+/// that is not of this kind. The walk code of the original game also ignores it. Its
+/// meaning is not known.
+const HOTSPOT_KIND_HERO_CAN_ENTER: u32 = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
@@ -37,7 +48,7 @@ pub struct Position {
 }
 
 impl Position {
-    fn neighbour(self, direction: Direction) -> Option<Self> {
+    pub(crate) fn neighbour(self, direction: Direction) -> Option<Self> {
         let Self { x, y } = self;
         Some(match direction {
             Direction::Up => Self {
@@ -60,6 +71,8 @@ pub struct Hero {
     pub facing: Direction,
     /// Counts the steps, to change between the walking frames.
     pub steps: usize,
+    /// Scripts hide the hero during animations, for example in a vehicle.
+    pub visible: bool,
 }
 
 /// The result of [`World::walk`].
@@ -70,83 +83,312 @@ pub enum Step {
     Blocked,
     /// The hero went through a door into another zone, or back out of it.
     ChangedZone,
+    /// The hero went onto a cell with an item hotspot, and found its item.
+    FoundItem {
+        item: u16,
+        at: Position,
+    },
+}
+
+/// The result of [`World::push`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Push {
+    pub from: Position,
+    pub to: Position,
+    /// The hero went into the cell that the object left.
+    pub hero_moved: bool,
+}
+
+/// A zone as it is now: scripts change its tiles and turn its hotspots and actions
+/// on and off. The values stay when the hero leaves and comes back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZoneState {
+    pub zone: Zone,
+    pub hotspots: Vec<Hotspot>,
+    /// One entry for each action of the zone in `ACTN`.
+    pub actions_enabled: Vec<bool>,
+    /// Set and tested by scripts.
+    pub counter: i16,
+    /// The last value of the `roll random` instruction.
+    pub random: i16,
+    /// True after the first visit has started.
+    pub set_up: bool,
+}
+
+impl ZoneState {
+    fn new(game: &GameData, number: u16) -> Option<Self> {
+        Some(Self {
+            zone: game.zones.get(usize::from(number))?.clone(),
+            hotspots: game.hotspots.get(&number).cloned().unwrap_or_default(),
+            actions_enabled: vec![true; game.actions.get(&number).map_or(0, Vec::len)],
+            counter: 0,
+            random: 0,
+            set_up: false,
+        })
+    }
+
+    /// The tile on a layer of a cell, or `None` if the cell is outside the zone or the
+    /// layer is empty.
+    #[must_use]
+    pub fn tile(&self, position: Position, layer: usize) -> Option<u16> {
+        *self.zone.cell(position.x, position.y)?.get(layer)?
+    }
+
+    /// Changes the tile on a layer of a cell. Does nothing outside the zone.
+    pub fn set_tile(&mut self, position: Position, layer: usize, tile: Option<u16>) {
+        if position.x >= self.zone.width {
+            return;
+        }
+        if let Some(slot) = self
+            .zone
+            .cells
+            .get_mut(position.y * self.zone.width + position.x)
+            .and_then(|cell| cell.get_mut(layer))
+        {
+            *slot = tile;
+        }
+    }
+
+    fn hotspot_at(&self, position: Position) -> Option<&Hotspot> {
+        self.hotspots.iter().find(|hotspot| {
+            hotspot.enabled != 0
+                && usize::from(hotspot.x) == position.x
+                && usize::from(hotspot.y) == position.y
+        })
+    }
+
+    /// A cell is free when it is inside the zone, no tile on it is an object, and its
+    /// object layer is empty or holds a floor tile. Items and characters on the object
+    /// layer block too: the pick-up scripts test "bump into" an item tile.
+    fn is_free(&self, game: &GameData, position: Position) -> bool {
+        let Some(cell) = self.zone.cell(position.x, position.y) else {
+            return false;
+        };
+        let flags_of = |tile: u16| game.tiles.get(usize::from(tile)).map(|tile| tile.flags);
+        let blocks = |(layer, tile): (usize, &Option<u16>)| {
+            tile.is_some_and(|tile| match flags_of(tile) {
+                None => true,
+                Some(tile_flags) => {
+                    tile_flags & flags::OBJECT != 0
+                        || (layer == OBJECT_LAYER && tile_flags & flags::FLOOR == 0)
+                }
+            })
+        };
+        !cell.iter().enumerate().any(blocks)
+    }
+
+    /// The exit of the zone if it has one, else the free cell nearest to its centre.
+    fn arrival(&self, game: &GameData) -> Option<Position> {
+        let exit = self
+            .hotspots
+            .iter()
+            .find(|hotspot| hotspot.kind == hotspot_kind::DOOR_OUT);
+        if let Some(exit) = exit {
+            return Some(Position {
+                x: usize::from(exit.x),
+                y: usize::from(exit.y),
+            });
+        }
+        let (width, height) = (self.zone.width, self.zone.height);
+        (0..height)
+            .flat_map(|y| (0..width).map(move |x| Position { x, y }))
+            .filter(|&position| self.is_free(game, position))
+            .min_by_key(|position| position.x.abs_diff(width / 2) + position.y.abs_diff(height / 2))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct World {
     pub zone: u16,
     pub hero: Hero,
+    /// Item tiles, in the order the hero got them.
+    pub inventory: Vec<u16>,
     /// Where the hero stood when going through a door, to go back to through a
     /// `DOOR_OUT` hotspot. The last door is on top.
     came_from: Vec<(u16, Position)>,
+    /// Every zone that the hero has visited, as it is now.
+    zones: BTreeMap<u16, ZoneState>,
 }
 
 impl World {
     /// Puts the hero in `zone`, at its exit if it has one, else at the free cell
-    /// nearest to its centre. Returns `None` if the zone does not exist.
+    /// nearest to its centre. Returns `None` if the zone does not exist or has no free cell.
     #[must_use]
     pub fn new(game: &GameData, zone: u16) -> Option<Self> {
-        let position = arrival(game, zone)?;
+        let state = ZoneState::new(game, zone)?;
+        let position = state.arrival(game)?;
         Some(Self {
             zone,
             hero: Hero {
                 position,
                 facing: Direction::Down,
                 steps: 0,
+                visible: true,
             },
+            inventory: Vec::new(),
             came_from: Vec::new(),
+            zones: BTreeMap::from([(zone, state)]),
         })
     }
 
     #[must_use]
-    pub fn current_zone<'a>(&self, game: &'a GameData) -> &'a Zone {
-        &game.zones[usize::from(self.zone)]
+    pub fn zone_state(&self) -> &ZoneState {
+        &self.zones[&self.zone]
     }
 
-    /// Moves the hero one cell, if the cell is free. A door hotspot on the cell takes the
-    /// hero to another zone also when the cell is not free: most doors are in walls.
+    /// # Panics
+    /// Never: the world makes a state for a zone before the zone becomes the current zone.
+    pub fn zone_state_mut(&mut self) -> &mut ZoneState {
+        self.zones
+            .get_mut(&self.zone)
+            .expect("the current zone always has a state")
+    }
+
+    #[must_use]
+    pub fn current_zone(&self) -> &Zone {
+        &self.zone_state().zone
+    }
+
+    /// Makes `zone` the current zone and puts the hero at `position`, or at the arrival cell
+    /// of the zone. Returns false (and the hero stays) if the zone does not exist or has
+    /// no free cell.
+    pub fn enter(&mut self, game: &GameData, zone: u16, position: Option<Position>) -> bool {
+        let state = match self.zones.entry(zone) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => match ZoneState::new(game, zone) {
+                Some(state) => entry.insert(state),
+                None => return false,
+            },
+        };
+        let Some(position) = position.or_else(|| state.arrival(game)) else {
+            return false;
+        };
+        self.zone = zone;
+        self.hero.position = position;
+        true
+    }
+
+    /// Moves the hero one cell, as the original game does. If the object layer of the
+    /// cell ahead has a tile, the hero bumps into it and the hotspots of the cell are not
+    /// used: a door in a wall opens only after a script removes the wall tile. Else the
+    /// hero goes onto the cell if it is free, and a hotspot there takes effect. A door
+    /// takes the hero to another zone also when the cell is not free.
     pub fn walk(&mut self, game: &GameData, direction: Direction) -> Step {
         self.hero.facing = direction;
-        let zone = self.current_zone(game);
+        let state = self.zone_state();
         let Some(target) = self
             .hero
             .position
             .neighbour(direction)
-            .filter(|target| zone.cell(target.x, target.y).is_some())
+            .filter(|target| state.zone.cell(target.x, target.y).is_some())
         else {
             return Step::Blocked;
         };
-        let free = is_free(game, zone, target);
+        if state.tile(target, OBJECT_LAYER).is_some() {
+            return Step::Blocked;
+        }
+        let free = state.is_free(game, target);
+        let hotspot = state
+            .hotspot_at(target)
+            .map(|hotspot| (hotspot.kind, hotspot.argument));
         if free {
             self.hero.position = target;
             self.hero.steps += 1;
         }
 
-        match hotspot_at(game, self.zone, target).map(|hotspot| (hotspot.kind, hotspot.argument)) {
+        match hotspot {
             Some((hotspot_kind::DOOR_IN, Some(destination))) => {
-                if let Some(position) = arrival(game, destination) {
-                    self.came_from.push((self.zone, self.hero.position));
-                    self.zone = destination;
-                    self.hero.position = position;
+                let (zone, position) = (self.zone, self.hero.position);
+                if self.enter(game, destination, None) {
+                    self.came_from.push((zone, position));
                     return Step::ChangedZone;
                 }
             }
             Some((hotspot_kind::DOOR_OUT, _)) => {
                 if let Some((zone, position)) = self.came_from.pop() {
-                    self.zone = zone;
-                    self.hero.position = position;
+                    self.enter(game, zone, Some(position));
                     return Step::ChangedZone;
                 }
             }
             _ => {}
         }
-        if free { Step::Moved } else { Step::Blocked }
+        if !free {
+            return Step::Blocked;
+        }
+        match self.find_item(game, target) {
+            Some(item) => Step::FoundItem { item, at: target },
+            None => Step::Moved,
+        }
+    }
+
+    /// The item of an item hotspot at `cell`. The object layer of the cell must be empty
+    /// or hold a tile that is not an object or a character. Removes that tile and turns
+    /// the hotspot off. The original game does the last step when the player takes the
+    /// item, but the game stops until then, so the result is the same.
+    pub fn find_item(&mut self, game: &GameData, cell: Position) -> Option<u16> {
+        let state = self.zone_state_mut();
+        let tile_allows = state.tile(cell, OBJECT_LAYER).is_none_or(|tile| {
+            game.tiles
+                .get(usize::from(tile))
+                .is_some_and(|tile| !tile.has(flags::OBJECT) && !tile.has(flags::CHARACTER))
+        });
+        if !tile_allows {
+            return None;
+        }
+        let hotspot = state.hotspots.iter_mut().find(|hotspot| {
+            hotspot.enabled != 0
+                && usize::from(hotspot.x) == cell.x
+                && usize::from(hotspot.y) == cell.y
+        })?;
+        if !hotspot_kind::GIVES_ITEM.contains(&hotspot.kind) {
+            return None;
+        }
+        let item = hotspot.argument?;
+        hotspot.enabled = 0;
+        state.set_tile(cell, OBJECT_LAYER, None);
+        Some(item)
+    }
+
+    /// Pushes the object ahead of the hero one cell further, as the original game does:
+    /// the object must be pushable, the cell behind it must have a floor tile and no
+    /// object, and the hero then goes into the cell of the object.
+    pub fn push(&mut self, game: &GameData, direction: Direction) -> Option<Push> {
+        let state = self.zone_state();
+        let from = self.hero.position.neighbour(direction)?;
+        let to = from.neighbour(direction)?;
+        let tile = state.tile(from, OBJECT_LAYER)?;
+        let pushable = game
+            .tiles
+            .get(usize::from(tile))
+            .is_some_and(|tile| tile.has(flags::PUSHABLE));
+        if !pushable
+            || state.tile(to, FLOOR_LAYER).is_none()
+            || state.tile(to, OBJECT_LAYER).is_some()
+        {
+            return None;
+        }
+        let hero_moved = state
+            .hotspot_at(from)
+            .is_none_or(|hotspot| hotspot.kind == HOTSPOT_KIND_HERO_CAN_ENTER);
+        let state = self.zone_state_mut();
+        state.set_tile(from, OBJECT_LAYER, None);
+        state.set_tile(to, OBJECT_LAYER, Some(tile));
+        if hero_moved {
+            self.hero.position = from;
+            self.hero.steps += 1;
+        }
+        Some(Push {
+            from,
+            to,
+            hero_moved,
+        })
     }
 
     /// The tiles to draw above the objects of the current zone.
     #[must_use]
     pub fn sprites(&self, game: &GameData) -> Vec<Sprite> {
         hero_tile(game, &self.hero)
+            .filter(|_| self.hero.visible)
             .map(|tile| Sprite {
                 x: self.hero.position.x,
                 y: self.hero.position.y,
@@ -166,56 +408,139 @@ fn hero_tile(game: &GameData, hero: &Hero) -> Option<u16> {
     character.frames[row * FRAMES_PER_ROW + hero.facing.frame_column()]
 }
 
-fn hotspot_at(game: &GameData, zone: u16, position: Position) -> Option<&Hotspot> {
-    game.hotspots.get(&zone)?.iter().find(|hotspot| {
-        hotspot.enabled != 0
-            && usize::from(hotspot.x) == position.x
-            && usize::from(hotspot.y) == position.y
-    })
-}
-
-/// A cell is free when it is inside the zone and has no object on it.
-fn is_free(game: &GameData, zone: &Zone, position: Position) -> bool {
-    let Some(cell) = zone.cell(position.x, position.y) else {
-        return false;
-    };
-    !cell.iter().flatten().any(|&tile| {
-        game.tiles
-            .get(usize::from(tile))
-            .is_none_or(|tile| tile.has(flags::OBJECT))
-    })
-}
-
-fn arrival(game: &GameData, zone_number: u16) -> Option<Position> {
-    let zone = game.zones.get(usize::from(zone_number))?;
-    let exit = game.hotspots.get(&zone_number).and_then(|hotspots| {
-        hotspots
-            .iter()
-            .find(|hotspot| hotspot.kind == hotspot_kind::DOOR_OUT)
-    });
-    if let Some(exit) = exit {
-        return Some(Position {
-            x: usize::from(exit.x),
-            y: usize::from(exit.y),
-        });
-    }
-    let centre = (zone.width / 2, zone.height / 2);
-    (0..zone.height)
-        .flat_map(|y| (0..zone.width).map(move |x| Position { x, y }))
-        .filter(|&position| is_free(game, zone, position))
-        .min_by_key(|position| position.x.abs_diff(centre.0) + position.y.abs_diff(centre.1))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_game::game;
+    use crate::test_game::{WALL, game};
+    use da_formats::tile::Tile;
 
     #[test]
     fn starts_in_the_centre_without_an_exit() {
         let world = World::new(&game(), 0).unwrap();
         assert_eq!(world.hero.position, Position { x: 1, y: 1 });
         assert_eq!(World::new(&game(), 2), None);
+    }
+
+    use crate::test_game::{ITEM, ROCK};
+
+    /// Zone 0 without doors, with `tile` on the object layer of (0, 1), left of the hero.
+    fn world_with_tile_left(tile: u16) -> (GameData, World) {
+        let mut game = game();
+        game.hotspots.clear();
+        game.zones[0].cells[3][OBJECT_LAYER] = Some(tile);
+        let world = World::new(&game, 0).unwrap();
+        (game, world)
+    }
+
+    /// Zone 0 without doors, with a rock at (1, 2) and the hero right of it.
+    fn rock_left_of_hero() -> (GameData, World) {
+        let (game, mut world) = world_with_tile_left(ROCK);
+        world
+            .zone_state_mut()
+            .set_tile(Position { x: 0, y: 1 }, OBJECT_LAYER, None);
+        world
+            .zone_state_mut()
+            .set_tile(Position { x: 1, y: 2 }, OBJECT_LAYER, Some(ROCK));
+        world.hero.position = Position { x: 2, y: 2 };
+        (game, world)
+    }
+
+    #[test]
+    fn push_moves_the_rock_and_the_hero_follows() {
+        let (game, mut world) = rock_left_of_hero();
+        let from = Position { x: 1, y: 2 };
+        let to = Position { x: 0, y: 2 };
+        assert_eq!(
+            world.push(&game, Direction::Left),
+            Some(Push {
+                from,
+                to,
+                hero_moved: true
+            })
+        );
+        assert_eq!(world.hero.position, from);
+        assert_eq!(world.zone_state().tile(from, OBJECT_LAYER), None);
+        assert_eq!(world.zone_state().tile(to, OBJECT_LAYER), Some(ROCK));
+        assert_eq!(world.push(&game, Direction::Left), None, "edge behind");
+    }
+
+    #[test]
+    fn push_needs_a_floor_behind_the_rock() {
+        let (game, mut world) = rock_left_of_hero();
+        world
+            .zone_state_mut()
+            .set_tile(Position { x: 0, y: 2 }, FLOOR_LAYER, None);
+        assert_eq!(world.push(&game, Direction::Left), None);
+    }
+
+    #[test]
+    fn hero_stays_when_a_hotspot_is_under_the_rock() {
+        let (game, mut world) = rock_left_of_hero();
+        world.zone_state_mut().hotspots.push(Hotspot {
+            kind: hotspot_kind::DOOR_OUT,
+            x: 1,
+            y: 2,
+            enabled: 1,
+            argument: None,
+        });
+        let push = world.push(&game, Direction::Left).unwrap();
+        assert!(!push.hero_moved);
+        assert_eq!(world.hero.position, Position { x: 2, y: 2 });
+    }
+
+    fn item_hotspot(x: u16, y: u16) -> Hotspot {
+        Hotspot {
+            kind: 6,
+            x,
+            y,
+            enabled: 1,
+            argument: Some(ITEM),
+        }
+    }
+
+    #[test]
+    fn walking_onto_an_item_hotspot_finds_the_item_once() {
+        let game = game();
+        let mut world = World::new(&game, 0).unwrap();
+        world.zone_state_mut().hotspots.push(item_hotspot(1, 2));
+        let at = Position { x: 1, y: 2 };
+        assert_eq!(
+            world.walk(&game, Direction::Down),
+            Step::FoundItem { item: ITEM, at }
+        );
+        assert_eq!(world.hero.position, at);
+        world.walk(&game, Direction::Up);
+        assert_eq!(world.walk(&game, Direction::Down), Step::Moved);
+    }
+
+    #[test]
+    fn items_under_objects_and_characters_are_not_found() {
+        let mut game = game();
+        game.tiles.push(Tile {
+            flags: flags::CHARACTER,
+            pixels: game.tiles[0].pixels.clone(),
+        });
+        let character = u16::try_from(game.tiles.len() - 1).unwrap();
+        for (tile, found) in [(WALL, None), (character, None), (ITEM, Some(ITEM))] {
+            let (_, mut world) = world_with_tile_left(tile);
+            world.zone_state_mut().hotspots.push(item_hotspot(0, 1));
+            let left = Position { x: 0, y: 1 };
+            assert_eq!(world.find_item(&game, left), found, "tile {tile}");
+            let tile_left = world.zone_state().tile(left, OBJECT_LAYER);
+            assert_eq!(tile_left.is_none(), found.is_some(), "tile {tile}");
+        }
+    }
+
+    #[test]
+    fn walls_cannot_be_pushed() {
+        let (game, mut world) = world_with_tile_left(WALL);
+        assert_eq!(world.push(&game, Direction::Left), None);
+    }
+
+    #[test]
+    fn items_on_the_object_layer_block() {
+        let (game, mut world) = world_with_tile_left(ITEM);
+        assert_eq!(world.walk(&game, Direction::Left), Step::Blocked);
     }
 
     #[test]
@@ -250,17 +575,18 @@ mod tests {
     }
 
     #[test]
-    fn door_in_a_wall_leads_in_and_back_to_where_the_hero_stood() {
+    fn door_in_a_wall_opens_only_after_the_wall_is_gone() {
         let game = game();
         let mut world = World::new(&game, 0).unwrap();
+        assert_eq!(world.walk(&game, Direction::Right), Step::Blocked);
+        assert_eq!(world.zone, 0);
+        let door = Position { x: 2, y: 1 };
+        world.zone_state_mut().set_tile(door, OBJECT_LAYER, None);
         assert_eq!(world.walk(&game, Direction::Right), Step::ChangedZone);
         assert_eq!(world.zone, 1);
         world.walk(&game, Direction::Right);
         assert_eq!(world.walk(&game, Direction::Left), Step::ChangedZone);
-        assert_eq!(
-            (world.zone, world.hero.position),
-            (0, Position { x: 1, y: 1 })
-        );
+        assert_eq!((world.zone, world.hero.position), (0, door));
     }
 
     #[test]

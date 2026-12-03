@@ -1,0 +1,875 @@
+//! Runs the zone scripts (`ACTN`).
+//!
+//! Model, checked against the script interpreter of `DESKADV.EXE` (code segment 3 from
+//! 0x2918; the events start in segment 4):
+//!
+//! - An event starts a check of all actions of the zone, in stored order. The events are:
+//!   the hero enters the zone, the hero walks against a cell with an object, and the
+//!   hero stands on a cell. The original sends "stands on" in every tick of play, also
+//!   when the hero does not move.
+//! - A disabled action is skipped. The conditions of an action are checked when the
+//!   check reaches it, so it sees the changes of the actions before it. If all are true,
+//!   all its instructions run.
+//! - A zone change is an animation of 11 frames. At frame 5 the original runs the
+//!   arrival check ("zone set up", "zone entered") and then a first "after zone change"
+//!   check, in which "move hero" ends its action. At frame 10 it runs the "after zone
+//!   change" check again, in full. Here each frame is one tick.
+//! - "disable action" takes effect when the action ends normally.
+//! - "take item at" ends the check after its action. The item then blinks at its cell
+//!   until the player presses the action button, and only then the hero gets it.
+//! - "change zone" puts the hero on the new cell at once, but the zone changes only
+//!   after the check.
+//! - Dialog text and `wait` stop the original program until they end. Here they pause the
+//!   check, and it goes on in a later tick.
+//! - Condition opcodes that the interpreter does not know (7, and above 22) are true.
+
+use std::time::Duration;
+
+use da_formats::GameData;
+use da_formats::action::Command;
+use da_formats::opcode::{conditions as c, instructions as i};
+
+use crate::rng::Rng;
+use crate::state::Event;
+use crate::world::{Direction, FLOOR_LAYER, OBJECT_LAYER, Position, World, ZoneState};
+
+/// One unit of the `wait` and `walk hero` delays. The original measures it with a clock,
+/// not in ticks, so it does not change with the game speed.
+pub const WAIT_UNIT: Duration = Duration::from_millis(100);
+
+/// Instructions after which the original does not do the push that started the check.
+const PREVENT_PUSH: [u16; 7] = [
+    i::PLACE_TILE,
+    i::MOVE_TILE,
+    i::REMOVE_TILE,
+    i::DRAW_TILE_OVER,
+    i::HERO_SAYS,
+    i::CHARACTER_SAYS,
+    i::TAKE_ITEM_AT,
+];
+
+/// The last condition opcode that the original interpreter knows.
+const LAST_KNOWN_CONDITION: u16 = 22;
+/// A condition opcode inside the known range that the interpreter treats as true.
+const ALWAYS_TRUE_CONDITION: u16 = 7;
+
+/// Ticks between the checks at frame 5 and frame 10 of a zone change.
+pub const ZONE_CHANGE_TICKS_BETWEEN_CHECKS: u32 = 5;
+
+/// The checks that a zone change starts, in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryCheck {
+    /// Frame 5: "zone set up" and "zone entered".
+    Arrival,
+    /// Frame 5: "after zone change"; "move hero" ends its action.
+    FirstLook,
+    /// Frame 10: "after zone change".
+    SecondLook,
+}
+
+/// The event that started a check, for the conditions that test events.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Trigger {
+    /// The first visit to the zone.
+    pub set_up: bool,
+    /// The hero came into the zone.
+    pub entered: bool,
+    /// A check after the zone change.
+    pub after_zone_change: bool,
+    /// The cell that the hero stands on.
+    pub standing: Option<Position>,
+    /// The cell that the hero walked against.
+    pub bumped: Option<Position>,
+}
+
+/// Text that the game shows until the player presses the action button.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Message {
+    /// The cell of the character who speaks, or `None` for the hero.
+    pub speaker: Option<Position>,
+    pub text: String,
+}
+
+/// A check of the actions of one zone that is in progress.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent flags, one for each effect of the original interpreter"
+)]
+pub struct ScriptRun {
+    pub zone: u16,
+    pub trigger: Trigger,
+    /// The action that the check is at.
+    pub action: usize,
+    /// The next instruction of `action`, or `None` if its conditions are not checked yet.
+    pub instruction: Option<usize>,
+    /// For the checks of a zone change, which one this is.
+    pub entry: Option<EntryCheck>,
+    /// Set by "disable action": the action is disabled when it ends normally.
+    pub disable_action: bool,
+    /// Set by "move hero" in the first look: the action ends now.
+    pub end_action: bool,
+    /// Set by "take item at": no action after this one runs.
+    pub last_action: bool,
+    /// Set by "take item at": the item and the cell where it blinks.
+    pub found_item: Option<(u16, Position)>,
+    /// The cell where "walk hero" is now, while it is in progress.
+    pub walking: Option<Position>,
+    /// Set by "change zone": the zone to go to when the check is done.
+    pub next_zone: Option<u16>,
+    /// The push to do when the check is done, if no instruction prevents it.
+    pub push: Option<Direction>,
+    /// An instruction changed a tile, showed text or ended the check. The original does
+    /// not push then.
+    pub prevents_push: bool,
+}
+
+/// Why [`ScriptRun::resume`] stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pause {
+    /// All actions are checked.
+    Done,
+    /// The game stops for this time. The state rounds it up to whole ticks.
+    Wait(Duration),
+    Say(Message),
+}
+
+impl ScriptRun {
+    #[must_use]
+    pub fn new(zone: u16, trigger: Trigger) -> Self {
+        Self {
+            zone,
+            trigger,
+            action: 0,
+            instruction: None,
+            entry: None,
+            disable_action: false,
+            end_action: false,
+            last_action: false,
+            found_item: None,
+            walking: None,
+            next_zone: None,
+            push: None,
+            prevents_push: false,
+        }
+    }
+
+    /// Runs until the check is done or an instruction pauses it.
+    pub fn resume(
+        &mut self,
+        game: &GameData,
+        world: &mut World,
+        rng: &mut Rng,
+        events: &mut Vec<Event>,
+    ) -> Pause {
+        let actions = game.actions.get(&self.zone).map_or(&[][..], Vec::as_slice);
+        loop {
+            if world.zone != self.zone {
+                return Pause::Done;
+            }
+            let Some(action) = actions.get(self.action) else {
+                return Pause::Done;
+            };
+            let index = if let Some(index) = self.instruction {
+                index
+            } else {
+                let enabled = world.zone_state().actions_enabled.get(self.action) == Some(&true);
+                if !enabled
+                    || !action
+                        .conditions
+                        .iter()
+                        .all(|command| self.holds(command, world))
+                {
+                    self.action += 1;
+                    continue;
+                }
+                events.push(Event::ActionStarted {
+                    zone: self.zone,
+                    action: self.action,
+                });
+                0
+            };
+            let Some(command) = action.instructions.get(index) else {
+                if self.disable_action
+                    && let Some(enabled) =
+                        world.zone_state_mut().actions_enabled.get_mut(self.action)
+                {
+                    *enabled = false;
+                }
+                if self.end_of_action() {
+                    return Pause::Done;
+                }
+                continue;
+            };
+            self.instruction = Some(index + 1);
+            if let Some(pause) = self.execute(command, game, world, rng, events) {
+                return pause;
+            }
+            if self.end_action && self.end_of_action() {
+                return Pause::Done;
+            }
+        }
+    }
+
+    /// Moves to the next action. Returns true when no more actions run in this check.
+    fn end_of_action(&mut self) -> bool {
+        self.action += 1;
+        self.instruction = None;
+        self.disable_action = false;
+        self.end_action = false;
+        self.last_action
+    }
+
+    fn holds(&self, command: &Command, world: &World) -> bool {
+        let [a0, a1, a2, a3, _] = command.arguments;
+        let state = world.zone_state();
+        let has_item =
+            |item: i16| item_tile(item).is_some_and(|item| world.inventory.contains(&item));
+        match command.opcode {
+            c::STANDING_ON => {
+                self.trigger.standing.is_some()
+                    && self.trigger.standing == position(a0, a1)
+                    && tile_is(state, position(a0, a1), FLOOR_LAYER, a2)
+            }
+            c::BUMP_INTO => {
+                self.trigger.bumped.is_some()
+                    && self.trigger.bumped == position(a0, a1)
+                    && tile_is(state, position(a0, a1), OBJECT_LAYER, a2)
+            }
+            c::ZONE_SET_UP => self.trigger.set_up,
+            c::ZONE_ENTERED => self.trigger.entered,
+            c::AFTER_ZONE_CHANGE => self.trigger.after_zone_change,
+            c::COUNTER_IS => state.counter == a0,
+            c::HAS_ITEM => has_item(a0),
+            c::RANDOM_ABOVE => state.random > a0,
+            c::RANDOM_IS => state.random == a0,
+            c::RANDOM_BELOW => state.random < a0,
+            c::TILE_AT_IS => position(a1, a2)
+                .zip(layer(a3))
+                .is_some_and(|(cell, layer)| state.tile(cell, layer) == item_tile(a0)),
+            ALWAYS_TRUE_CONDITION => true,
+            opcode if opcode > LAST_KNOWN_CONDITION => true,
+            // Item use, puzzles, the world map, vehicles, characters, the mission and health
+            // are not in the engine yet.
+            _ => false,
+        }
+    }
+
+    fn execute(
+        &mut self,
+        command: &Command,
+        game: &GameData,
+        world: &mut World,
+        rng: &mut Rng,
+        events: &mut Vec<Event>,
+    ) -> Option<Pause> {
+        let [a0, a1, a2, a3, a4] = command.arguments;
+        self.prevents_push |= PREVENT_PUSH.contains(&command.opcode);
+        match command.opcode {
+            i::PLACE_TILE => set_tile(
+                world.zone_state_mut(),
+                position(a0, a1),
+                layer(a2),
+                item_tile(a3),
+            ),
+            i::REMOVE_TILE => set_tile(world.zone_state_mut(), position(a0, a1), layer(a2), None),
+            i::MOVE_TILE => {
+                let state = world.zone_state_mut();
+                if let (Some(from), Some(layer)) = (position(a0, a1), layer(a2)) {
+                    let tile = state.tile(from, layer);
+                    state.set_tile(from, layer, None);
+                    set_tile(state, position(a3, a4), Some(layer), tile);
+                }
+            }
+            i::ENABLE_HOTSPOT | i::DISABLE_HOTSPOT => {
+                let enabled = u16::from(command.opcode == i::ENABLE_HOTSPOT);
+                if let Some(hotspot) = usize::try_from(a0)
+                    .ok()
+                    .and_then(|index| world.zone_state_mut().hotspots.get_mut(index))
+                {
+                    hotspot.enabled = enabled;
+                }
+            }
+            i::HERO_SAYS | i::CHARACTER_SAYS => {
+                let speaker = (command.opcode == i::CHARACTER_SAYS)
+                    .then(|| position(a0, a1))
+                    .flatten();
+                events.push(Event::Said {
+                    text: command.text.clone(),
+                });
+                return Some(Pause::Say(Message {
+                    speaker,
+                    text: command.text.clone(),
+                }));
+            }
+            i::WAIT => return Some(Pause::Wait(delay(a0))),
+            i::SET_COUNTER => world.zone_state_mut().counter = a0,
+            i::ADD_TO_COUNTER => {
+                let state = world.zone_state_mut();
+                state.counter = state.counter.saturating_add(a0);
+            }
+            i::PLAY_SOUND => {
+                if let Ok(sound) = u16::try_from(a0) {
+                    events.push(Event::Sound { sound });
+                }
+            }
+            i::ROLL_RANDOM => {
+                let range = u64::try_from(a0).unwrap_or(0);
+                let value = if range == 0 { 0 } else { 1 + rng.below(range) };
+                world.zone_state_mut().random = i16::try_from(value).unwrap_or(i16::MAX);
+            }
+            i::HIDE_HERO => world.hero.visible = false,
+            i::SHOW_HERO => world.hero.visible = true,
+            i::MOVE_HERO => {
+                if let Some(cell) = position(a0, a1) {
+                    world.hero.position = cell;
+                }
+                self.end_action = self.entry == Some(EntryCheck::FirstLook);
+            }
+            // The picture is drawn from the state after every tick, so these change nothing.
+            i::UPDATE_SCREEN | i::REDRAW_CELL | i::REDRAW_AREA | i::REDRAW_ZONE => {}
+            i::DISABLE_ACTION => self.disable_action = true,
+            i::WALK_HERO => return self.walk_hero(command, world),
+            i::ADD_ITEM => add_item(a0, world, events),
+            // -1 is the item of the world cell, and the world map is not in the engine yet.
+            i::TAKE_ITEM_AT => {
+                self.last_action = true;
+                match (item_tile(a0), position(a1, a2)) {
+                    (Some(item), Some(cell)) => self.found_item = Some((item, cell)),
+                    _ => events.push(Event::NotImplemented {
+                        opcode: command.opcode,
+                    }),
+                }
+            }
+            i::REMOVE_ITEM => remove_item(a0, world, events),
+            i::CHANGE_ZONE => {
+                if let (Ok(zone), Some(cell)) = (u16::try_from(a0), position(a1, a2))
+                    && usize::from(zone) < game.zones.len()
+                {
+                    world.hero.position = cell;
+                    self.next_zone = Some(zone);
+                }
+            }
+            opcode => events.push(Event::NotImplemented { opcode }),
+        }
+        None
+    }
+}
+
+impl ScriptRun {
+    /// One step of "walk hero": x and y each go one cell toward the end, and the axes that
+    /// change move the hero. Repeats the instruction after a wait until the end is
+    /// reached.
+    fn walk_hero(&mut self, command: &Command, world: &mut World) -> Option<Pause> {
+        let [x, y, to_x, to_y, delay] = command.arguments;
+        let (Some(start), Some(end)) = (position(x, y), position(to_x, to_y)) else {
+            return None;
+        };
+        let now = self.walking.unwrap_or(start);
+        if now == end {
+            self.walking = None;
+            return None;
+        }
+        let toward = |from: usize, to: usize| match from.cmp(&to) {
+            std::cmp::Ordering::Less => from + 1,
+            std::cmp::Ordering::Equal => from,
+            std::cmp::Ordering::Greater => from - 1,
+        };
+        let next = Position {
+            x: toward(now.x, end.x),
+            y: toward(now.y, end.y),
+        };
+        if next.x != now.x {
+            world.hero.position.x = next.x;
+        }
+        if next.y != now.y {
+            world.hero.position.y = next.y;
+        }
+        self.walking = Some(next);
+        self.instruction = self.instruction.map(|index| index - 1);
+        Some(Pause::Wait(self::delay(delay)))
+    }
+}
+
+/// The time of a delay argument. Negative values wait for no time.
+fn delay(units: i16) -> Duration {
+    WAIT_UNIT * u32::try_from(units).unwrap_or(0)
+}
+
+/// -1 is the item that the world cell needs, and the world map is not in the engine yet.
+fn remove_item(item: i16, world: &mut World, events: &mut Vec<Event>) {
+    let Some(item) = item_tile(item) else {
+        events.push(Event::NotImplemented {
+            opcode: i::REMOVE_ITEM,
+        });
+        return;
+    };
+    if let Some(index) = world.inventory.iter().position(|&held| held == item) {
+        world.inventory.remove(index);
+        events.push(Event::ItemRemoved { item });
+    }
+}
+
+fn add_item(item: i16, world: &mut World, events: &mut Vec<Event>) {
+    if let Some(item) = item_tile(item) {
+        world.inventory.push(item);
+        events.push(Event::ItemAdded { item });
+    }
+}
+
+fn position(x: i16, y: i16) -> Option<Position> {
+    Some(Position {
+        x: usize::try_from(x).ok()?,
+        y: usize::try_from(y).ok()?,
+    })
+}
+
+fn layer(value: i16) -> Option<usize> {
+    usize::try_from(value).ok()
+}
+
+/// Scripts use -1 for "no tile".
+fn item_tile(value: i16) -> Option<u16> {
+    u16::try_from(value).ok()
+}
+
+fn tile_is(state: &ZoneState, cell: Option<Position>, layer: usize, tile: i16) -> bool {
+    let (Some(cell), Some(tile)) = (cell, item_tile(tile)) else {
+        return false;
+    };
+    state.tile(cell, layer) == Some(tile)
+}
+
+fn set_tile(
+    state: &mut ZoneState,
+    cell: Option<Position>,
+    layer: Option<usize>,
+    tile: Option<u16>,
+) {
+    if let (Some(cell), Some(layer)) = (cell, layer) {
+        state.set_tile(cell, layer, tile);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use da_formats::action::Action;
+
+    use super::*;
+    use crate::input::Buttons;
+    use crate::state::GameState;
+    use crate::test_game::{WALL, game};
+
+    const ITEM: i16 = 7;
+
+    fn command(opcode: u16, arguments: &[i16]) -> Command {
+        let mut all = [0; 5];
+        all[..arguments.len()].copy_from_slice(arguments);
+        Command {
+            opcode,
+            arguments: all,
+            text: String::new(),
+        }
+    }
+
+    fn say(text: &str) -> Command {
+        Command {
+            text: text.into(),
+            ..command(i::HERO_SAYS, &[])
+        }
+    }
+
+    /// The test world without doors, with these actions in zone 0. The hero starts at
+    /// (1, 1); the wall is at (2, 1).
+    fn game_with(actions: Vec<Action>) -> GameData {
+        let mut game = game();
+        game.hotspots.clear();
+        game.actions.insert(0, actions);
+        game
+    }
+
+    fn action(conditions: Vec<Command>, instructions: Vec<Command>) -> Action {
+        Action {
+            conditions,
+            instructions,
+        }
+    }
+
+    fn start(game: &GameData) -> GameState {
+        GameState::new(game, 0, 0).unwrap()
+    }
+
+    fn ready(game: &GameData) -> GameState {
+        crate::state::ready(game, 0, 0)
+    }
+
+    #[test]
+    /// Action 1 has no event condition, so the standing check at the end of the tick
+    /// runs it again.
+    fn set_up_runs_in_the_first_tick_and_sees_earlier_actions() {
+        let game = game_with(vec![
+            action(
+                vec![command(c::ZONE_SET_UP, &[])],
+                vec![command(i::SET_COUNTER, &[2])],
+            ),
+            action(
+                vec![command(c::COUNTER_IS, &[2])],
+                vec![command(
+                    i::PLACE_TILE,
+                    &[0, 0, 1, i16::try_from(WALL).unwrap()],
+                )],
+            ),
+        ]);
+        let tick = start(&game).step(&game, Buttons::NONE);
+        let zone = tick.state.world.zone_state();
+        assert_eq!(zone.counter, 2);
+        assert_eq!(zone.tile(Position { x: 0, y: 0 }, 1), Some(WALL));
+        assert_eq!(
+            tick.events,
+            [
+                Event::ActionStarted { zone: 0, action: 0 },
+                Event::ActionStarted { zone: 0, action: 1 },
+                Event::ActionStarted { zone: 0, action: 1 },
+            ]
+        );
+    }
+
+    #[test]
+    fn bumping_takes_an_item_once() {
+        let wall = i16::try_from(WALL).unwrap();
+        let game = game_with(vec![action(
+            vec![command(c::BUMP_INTO, &[2, 1, wall])],
+            vec![
+                command(i::TAKE_ITEM_AT, &[ITEM, 2, 1]),
+                command(i::DISABLE_ACTION, &[]),
+            ],
+        )]);
+        let bumped = ready(&game).run(&game, std::iter::repeat_n(Buttons::RIGHT, 20));
+        let shown = &bumped.last().unwrap().state;
+        assert_eq!(shown.found_item, Some((7, Position { x: 2, y: 1 })));
+        assert_eq!(shown.world.inventory, [], "not before the action button");
+        let ticks = shown.run(&game, [Buttons::ACTION, Buttons::NONE, Buttons::RIGHT]);
+        let last = &ticks.last().unwrap().state;
+        assert_eq!(last.world.inventory, [u16::try_from(ITEM).unwrap()]);
+        let added = bumped
+            .iter()
+            .chain(&ticks)
+            .flat_map(|tick| &tick.events)
+            .filter(|event| matches!(event, Event::ItemAdded { .. }))
+            .count();
+        assert_eq!(added, 1);
+    }
+
+    #[test]
+    fn message_stops_the_game_until_the_action_button() {
+        let game = game_with(vec![action(
+            vec![command(c::ZONE_SET_UP, &[])],
+            vec![say("hola"), command(i::SET_COUNTER, &[5])],
+        )]);
+        let shown = start(&game).step(&game, Buttons::NONE).state;
+        assert_eq!(shown.message.as_ref().unwrap().text, "hola");
+        assert_eq!(shown.world.zone_state().counter, 0, "the script waits");
+
+        let walked = shown.step(&game, Buttons::LEFT).state;
+        assert_eq!(walked.world.hero.position, shown.world.hero.position);
+
+        let closed = walked.step(&game, Buttons::ACTION).state;
+        assert_eq!(closed.message, None);
+        assert_eq!(closed.world.zone_state().counter, 5, "the script goes on");
+    }
+
+    #[test]
+    fn holding_the_action_button_does_not_close_the_next_message() {
+        let game = game_with(vec![action(
+            vec![command(c::ZONE_SET_UP, &[])],
+            vec![say("uno"), say("dos")],
+        )]);
+        let first = start(&game).step(&game, Buttons::ACTION).state;
+        assert_eq!(first.message.as_ref().unwrap().text, "uno");
+        let held = first.step(&game, Buttons::ACTION).state;
+        assert_eq!(held.message.as_ref().unwrap().text, "uno", "no new press");
+        let released = held.step(&game, Buttons::NONE).state;
+        let second = released.step(&game, Buttons::ACTION).state;
+        assert_eq!(second.message.as_ref().unwrap().text, "dos");
+    }
+
+    #[test]
+    fn wait_pauses_for_its_ticks() {
+        let game = game_with(vec![action(
+            vec![command(c::ZONE_SET_UP, &[])],
+            vec![command(i::WAIT, &[3]), command(i::SET_COUNTER, &[1])],
+        )]);
+        let start = start(&game);
+        let wait = usize::try_from(
+            (3 * WAIT_UNIT)
+                .as_millis()
+                .div_ceil(start.tick_length().as_millis()),
+        )
+        .unwrap();
+        let ticks = start.run(&game, std::iter::repeat_n(Buttons::NONE, wait + 2));
+        let counters: Vec<i16> = ticks
+            .iter()
+            .map(|tick| tick.state.world.zone_state().counter)
+            .collect();
+        // counters[n] is the state after tick n + 1. The wait starts in tick 1, the next
+        // `wait` ticks do nothing, and the script goes on in the tick after them.
+        assert_eq!(counters[wait], 0);
+        assert_eq!(counters[wait + 1], 1);
+    }
+
+    #[test]
+    fn random_value_selects_one_variant() {
+        let game = game_with(vec![
+            action(
+                vec![command(c::ZONE_SET_UP, &[])],
+                vec![command(i::ROLL_RANDOM, &[3])],
+            ),
+            action(
+                vec![command(c::ZONE_SET_UP, &[]), command(c::RANDOM_IS, &[1])],
+                vec![command(i::SET_COUNTER, &[1])],
+            ),
+            action(
+                vec![command(c::ZONE_SET_UP, &[]), command(c::RANDOM_IS, &[2])],
+                vec![command(i::SET_COUNTER, &[2])],
+            ),
+            action(
+                vec![command(c::ZONE_SET_UP, &[]), command(c::RANDOM_IS, &[3])],
+                vec![command(i::SET_COUNTER, &[3])],
+            ),
+        ]);
+        let mut seen = std::collections::BTreeSet::new();
+        for seed in 0..50 {
+            let state = GameState::new(&game, 0, seed)
+                .unwrap()
+                .step(&game, Buttons::NONE)
+                .state;
+            let zone = state.world.zone_state();
+            assert_eq!(zone.counter, zone.random, "only the matching variant ran");
+            seen.insert(zone.random);
+        }
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), [1, 2, 3]);
+    }
+
+    #[test]
+    fn unknown_instruction_is_reported() {
+        let game = game_with(vec![action(
+            vec![command(c::ZONE_SET_UP, &[])],
+            vec![command(99, &[])],
+        )]);
+        let tick = start(&game).step(&game, Buttons::NONE);
+        assert!(tick.events.contains(&Event::NotImplemented { opcode: 99 }));
+    }
+
+    #[test]
+    fn wait_counts_time_not_ticks() {
+        let game = game_with(vec![action(
+            vec![command(c::ZONE_SET_UP, &[])],
+            vec![command(i::WAIT, &[3]), command(i::SET_COUNTER, &[1])],
+        )]);
+        let ticks_until_set = |tick_length| {
+            let mut state = start(&game);
+            state.set_tick_length(tick_length);
+            state
+                .run(&game, std::iter::repeat_n(Buttons::NONE, 10))
+                .iter()
+                .position(|tick| tick.state.world.zone_state().counter == 1)
+        };
+        // 300 ms: 4 ticks of 96 ms, 2 ticks of 185 ms; then one more tick to go on.
+        assert_eq!(ticks_until_set(Duration::from_millis(96)), Some(5));
+        assert_eq!(ticks_until_set(Duration::from_millis(185)), Some(3));
+    }
+
+    #[test]
+    fn standing_on_tests_the_floor_tile_in_every_tick() {
+        let floor = i16::try_from(crate::test_game::FLOOR).unwrap();
+        let game = game_with(vec![action(
+            vec![command(c::STANDING_ON, &[1, 1, floor])],
+            vec![command(i::ADD_TO_COUNTER, &[1])],
+        )]);
+        let ticks = ready(&game).run(&game, std::iter::repeat_n(Buttons::NONE, 3));
+        let before = ready(&game).world.zone_state().counter;
+        assert_eq!(
+            ticks.last().unwrap().state.world.zone_state().counter,
+            before + 3
+        );
+    }
+
+    #[test]
+    fn bump_into_tests_the_object_layer() {
+        let floor = i16::try_from(crate::test_game::FLOOR).unwrap();
+        let game = game_with(vec![action(
+            vec![command(c::BUMP_INTO, &[2, 1, floor])],
+            vec![command(i::SET_COUNTER, &[1])],
+        )]);
+        let ticks = ready(&game).run(&game, [Buttons::RIGHT]);
+        assert_eq!(ticks[0].state.world.zone_state().counter, 0);
+    }
+
+    #[test]
+    fn take_item_at_ends_the_check() {
+        let game = game_with(vec![
+            action(
+                vec![command(c::ZONE_SET_UP, &[])],
+                vec![
+                    command(i::TAKE_ITEM_AT, &[ITEM, 0, 0]),
+                    command(i::SET_COUNTER, &[1]),
+                ],
+            ),
+            action(
+                vec![command(c::ZONE_SET_UP, &[])],
+                vec![command(i::SET_COUNTER, &[2])],
+            ),
+        ]);
+        let state = start(&game).step(&game, Buttons::NONE).state;
+        assert_eq!(
+            state.world.zone_state().counter,
+            1,
+            "the second action did not run"
+        );
+    }
+
+    #[test]
+    fn change_zone_happens_after_the_check() {
+        let game = game_with(vec![
+            action(
+                vec![command(c::ZONE_SET_UP, &[])],
+                vec![command(i::CHANGE_ZONE, &[1, 1, 0])],
+            ),
+            action(
+                vec![command(c::ZONE_SET_UP, &[])],
+                vec![command(i::SET_COUNTER, &[4])],
+            ),
+        ]);
+        let tick = start(&game).step(&game, Buttons::NONE);
+        assert_eq!(tick.state.world.zone, 1);
+        assert_eq!(tick.state.world.hero.position, Position { x: 1, y: 0 });
+        let second_action = tick
+            .events
+            .iter()
+            .position(|event| *event == Event::ActionStarted { zone: 0, action: 1 });
+        let changed = tick
+            .events
+            .iter()
+            .position(|event| matches!(event, Event::ChangedZone { .. }));
+        assert!(second_action.unwrap() < changed.unwrap());
+    }
+
+    #[test]
+    fn unknown_condition_is_true() {
+        let game = game_with(vec![action(
+            vec![
+                command(c::ZONE_SET_UP, &[]),
+                command(ALWAYS_TRUE_CONDITION, &[]),
+            ],
+            vec![command(i::SET_COUNTER, &[1])],
+        )]);
+        let state = start(&game).step(&game, Buttons::NONE).state;
+        assert_eq!(state.world.zone_state().counter, 1);
+    }
+
+    /// Zone 0 with a rock at (1, 0) and the hero left of it, and these actions.
+    fn rock_right_of_hero(actions: Vec<Action>) -> (GameData, GameState) {
+        let mut game = game_with(actions);
+        game.zones[0].cells[1][1] = Some(crate::test_game::ROCK);
+        let mut state = ready(&game);
+        state.world.hero.position = Position { x: 0, y: 0 };
+        (game, state)
+    }
+
+    fn pushed(events: &[Event]) -> bool {
+        events
+            .iter()
+            .any(|event| matches!(event, Event::Pushed { .. }))
+    }
+
+    #[test]
+    fn push_button_pushes_and_the_hero_follows() {
+        let (game, state) = rock_right_of_hero(Vec::new());
+        let tick = state.step(&game, Buttons::RIGHT.with(Buttons::PUSH));
+        let rock = Position { x: 1, y: 0 };
+        assert_eq!(
+            tick.events,
+            [
+                Event::Blocked {
+                    facing: crate::world::Direction::Right
+                },
+                Event::Pushed {
+                    from: rock,
+                    to: Position { x: 2, y: 0 },
+                },
+                Event::Sound { sound: 1 },
+                Event::Moved { to: rock },
+            ]
+        );
+    }
+
+    #[test]
+    fn no_push_without_the_push_button() {
+        let (game, state) = rock_right_of_hero(Vec::new());
+        assert!(!pushed(&state.step(&game, Buttons::RIGHT).events));
+    }
+
+    #[test]
+    fn bump_text_prevents_the_push() {
+        let rock = i16::try_from(crate::test_game::ROCK).unwrap();
+        let (game, state) = rock_right_of_hero(vec![action(
+            vec![command(c::BUMP_INTO, &[1, 0, rock])],
+            vec![say("pesa mucho"), command(i::DISABLE_ACTION, &[])],
+        )]);
+        let shown = state.step(&game, Buttons::RIGHT.with(Buttons::PUSH));
+        let closed = shown.state.step(&game, Buttons::ACTION);
+        assert!(!pushed(&shown.events) && !pushed(&closed.events));
+    }
+
+    /// The `FlyIn` actions: the first look stops at "move hero", the second look runs all.
+    #[test]
+    fn first_look_ends_the_action_at_move_hero() {
+        let game = game_with(vec![action(
+            vec![command(c::AFTER_ZONE_CHANGE, &[])],
+            vec![
+                command(i::ADD_TO_COUNTER, &[1]),
+                command(i::MOVE_HERO, &[0, 0]),
+                command(i::ADD_TO_COUNTER, &[10]),
+            ],
+        )]);
+        let first = start(&game).step(&game, Buttons::NONE).state;
+        assert_eq!(first.world.zone_state().counter, 1);
+        let ready = ready(&game);
+        assert_eq!(ready.world.zone_state().counter, 12);
+    }
+
+    #[test]
+    fn disable_action_waits_for_the_end_of_the_action() {
+        let game = game_with(vec![action(
+            vec![command(c::AFTER_ZONE_CHANGE, &[])],
+            vec![
+                command(i::DISABLE_ACTION, &[]),
+                command(i::MOVE_HERO, &[0, 0]),
+            ],
+        )]);
+        let first = start(&game).step(&game, Buttons::NONE).state;
+        assert_eq!(
+            first.world.zone_state().actions_enabled,
+            [true],
+            "ended early"
+        );
+        assert_eq!(ready(&game).world.zone_state().actions_enabled, [false]);
+    }
+
+    #[test]
+    fn walk_hero_moves_one_cell_per_step_on_both_axes() {
+        let game = game_with(vec![action(
+            vec![command(c::ZONE_SET_UP, &[])],
+            vec![command(i::WALK_HERO, &[0, 0, 2, 1, 1])],
+        )]);
+        let mut state = start(&game);
+        state.world.hero.position = Position { x: 1, y: 2 };
+        let ticks = state.run(&game, std::iter::repeat_n(Buttons::NONE, 5));
+        let cells: Vec<Position> = ticks
+            .iter()
+            .map(|tick| tick.state.world.hero.position)
+            .collect();
+        assert_eq!(cells[0], Position { x: 1, y: 1 }, "both axes moved");
+        assert_eq!(cells.last(), Some(&Position { x: 2, y: 1 }));
+    }
+}

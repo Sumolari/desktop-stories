@@ -33,6 +33,12 @@ pub mod hotspot_kind {
     /// Exit back to the zone that the hero came from. No argument. 163 of the 164 zones
     /// that a door leads to have exactly one.
     pub const DOOR_OUT: u32 = 10;
+    /// Kinds that hold an item tile in the argument. The original game gives the item when
+    /// the hero walks onto the cell, or bumps into a tile there that is not an object or a
+    /// character. Confirmed in `DESKADV.EXE` (code segment 4, jump tables at 0x757C and
+    /// 0x7E10). All arguments of these kinds in the original data are item or weapon
+    /// tiles.
+    pub const GIVES_ITEM: [u32; 6] = [0, 2, 5, 6, 8, 11];
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

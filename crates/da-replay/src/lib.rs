@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use da_engine::{Buttons, Event, GameState, TICK, Tick};
+use da_engine::{Buttons, Event, GameState, Tick};
 use da_formats::GameData;
 use da_formats::image::IndexedImage;
 use da_formats::render::{self, MissingTile, TRANSPARENT_INDEX};
@@ -24,8 +24,7 @@ pub const CANVAS_SIZE: usize = 18 * TILE_SIZE;
 /// Returns an error when the zone refers to a tile that does not exist.
 pub fn frame(game: &GameData, state: &GameState) -> Result<IndexedImage, MissingTile> {
     let world = &state.world;
-    let zone =
-        render::render_zone_with(world.current_zone(game), &game.tiles, &world.sprites(game))?;
+    let zone = render::render_zone_with(world.current_zone(), &game.tiles, &world.sprites(game))?;
     let mut canvas = IndexedImage {
         width: CANVAS_SIZE,
         height: CANVAS_SIZE,
@@ -62,15 +61,26 @@ pub fn trace(start: &GameState, ticks: &[Tick]) -> String {
 
 fn state_text(state: &GameState) -> String {
     let hero = &state.world.hero;
-    format!(
-        "tick {:5} zone {:3} hero {:2},{:2} {:<5} cooldown {}",
+    let items: Vec<String> = state.world.inventory.iter().map(u16::to_string).collect();
+    let mut text = format!(
+        "tick {:5} zone {:3} hero {:2},{:2} {:<5} items [{}]",
         state.tick,
         state.world.zone,
         hero.position.x,
         hero.position.y,
         format!("{:?}", hero.facing).to_lowercase(),
-        state.walk_cooldown
-    )
+        items.join(" "),
+    );
+    if !hero.visible {
+        text.push_str(" hidden");
+    }
+    if state.wait > 0 {
+        write!(text, " wait {}", state.wait).expect("writing to a String");
+    }
+    if state.message.is_some() {
+        text.push_str(" message");
+    }
+    text
 }
 
 fn event_text(event: &Event) -> String {
@@ -78,6 +88,14 @@ fn event_text(event: &Event) -> String {
         Event::Moved { to } => format!("moved to {},{}", to.x, to.y),
         Event::Blocked { facing } => format!("blocked {facing:?}").to_lowercase(),
         Event::ChangedZone { from, to } => format!("zone {from} -> {to}"),
+        Event::ItemShown { item, at } => format!("item {item} shown at {},{}", at.x, at.y),
+        Event::Pushed { from, to } => format!("pushed {},{} -> {},{}", from.x, from.y, to.x, to.y),
+        Event::ActionStarted { zone, action } => format!("action {zone}/{action}"),
+        Event::Said { text } => format!("says {text:?}"),
+        Event::Sound { sound } => format!("sound {sound}"),
+        Event::ItemAdded { item } => format!("item +{item}"),
+        Event::ItemRemoved { item } => format!("item -{item}"),
+        Event::NotImplemented { opcode } => format!("not implemented: instruction {opcode}"),
     }
 }
 
@@ -110,7 +128,17 @@ pub fn status_lines(state: &GameState, input: Buttons) -> [String; 2] {
     let hero = state.world.hero.position;
     [
         format!("tick {}  input {input}", state.tick),
-        format!("zone {}  hero {},{}", state.world.zone, hero.x, hero.y),
+        format!(
+            "zone {}  hero {},{}{}",
+            state.world.zone,
+            hero.x,
+            hero.y,
+            if state.message.is_some() {
+                "  message"
+            } else {
+                ""
+            }
+        ),
     ]
 }
 
@@ -200,7 +228,7 @@ pub fn write_video(
     output: &Path,
 ) -> Result<(), VideoError> {
     let size = format!("{CANVAS_SIZE}x{}", CANVAS_SIZE + BAR_HEIGHT);
-    let frame_rate = format!("1000/{}", TICK.as_millis());
+    let frame_rate = format!("1000/{}", start.tick_length().as_millis());
     let mut ffmpeg = Command::new("ffmpeg")
         .args(["-hide_banner", "-loglevel", "error", "-y"])
         .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &size])
@@ -246,9 +274,10 @@ mod tests {
         let all = Buttons::UP
             .with(Buttons::DOWN)
             .with(Buttons::LEFT)
-            .with(Buttons::RIGHT);
+            .with(Buttons::RIGHT)
+            .with(Buttons::ACTION);
         let text = format!(
-            "tick 1234567890  input {all} {}  zone 0  hero 1,2",
+            "tick 1234567890  input {all} {}  zone 0  hero 1,2  message",
             Buttons::NONE
         );
         let missing: Vec<char> = text.chars().filter(|&c| font::glyph(c).is_none()).collect();

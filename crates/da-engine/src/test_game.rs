@@ -13,8 +13,11 @@ use da_formats::tile::flags;
 use da_formats::zone::Zone;
 use da_formats::zone_extras::{Hotspot, hotspot_kind};
 
-const FLOOR: u16 = 0;
-const WALL: u16 = 1;
+pub const FLOOR: u16 = 0;
+pub const WALL: u16 = 1;
+pub const ROCK: u16 = 2;
+/// An item tile: no object flag, but it blocks on the object layer.
+pub const ITEM: u16 = 3;
 
 fn tile(flags: u32) -> Tile {
     Tile {
@@ -63,7 +66,12 @@ pub fn game() -> GameData {
             height: 0,
             pixels: Vec::new(),
         },
-        tiles: vec![tile(flags::FLOOR), tile(flags::OBJECT)],
+        tiles: vec![
+            tile(flags::FLOOR),
+            tile(flags::OBJECT),
+            tile(flags::OBJECT | flags::PUSHABLE),
+            tile(0x80),
+        ],
         zones: vec![outside, floor(2, 2)],
         tile_names: BTreeMap::new(),
         zone_names: BTreeMap::new(),

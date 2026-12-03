@@ -5,6 +5,69 @@
 //! comes from the action names in `ANAM`, from what the arguments point to (cells,
 //! tiles, item names, sounds, hotspots, character placements), and from scripts that
 //! use the opcode together with others. `evidence` records the main reason for each.
+//! Where the evidence starts with "EXE:", it comes from the script interpreter in
+//! `DESKADV.EXE` (code segment 3, jump tables at 0x2A36 and 0x2F92).
+
+/// Condition opcodes by name. [`condition`] gives the meaning and the evidence.
+pub mod conditions {
+    pub const STANDING_ON: u16 = 1;
+    pub const BUMP_INTO: u16 = 2;
+    pub const USE_ITEM_ON: u16 = 3;
+    pub const ZONE_SET_UP: u16 = 4;
+    pub const ZONE_ENTERED: u16 = 5;
+    pub const COUNTER_IS: u16 = 6;
+    pub const GAME_LOST: u16 = 8;
+    pub const GAME_WON: u16 = 9;
+    pub const HAS_ITEM: u16 = 10;
+    pub const RANDOM_ABOVE: u16 = 12;
+    pub const RANDOM_IS: u16 = 13;
+    pub const RANDOM_BELOW: u16 = 14;
+    pub const PUZZLE_SOLVED: u16 = 15;
+    pub const AFTER_ZONE_CHANGE: u16 = 16;
+    pub const CHARACTER_IS_DEAD: u16 = 17;
+    pub const ALL_ENEMIES_DEAD: u16 = 18;
+    pub const TILE_AT_IS: u16 = 19;
+    pub const REQUIRED_ITEM_IS: u16 = 20;
+    pub const MISSION_ITEM_IS: u16 = 21;
+    pub const HEALTH_BELOW: u16 = 22;
+}
+
+/// Instruction opcodes by name. [`instruction`] gives the meaning and the evidence.
+pub mod instructions {
+    pub const PLACE_TILE: u16 = 0;
+    pub const MOVE_TILE: u16 = 1;
+    pub const REMOVE_TILE: u16 = 2;
+    pub const ENABLE_HOTSPOT: u16 = 3;
+    pub const DISABLE_HOTSPOT: u16 = 4;
+    pub const HERO_SAYS: u16 = 5;
+    pub const WAIT: u16 = 6;
+    pub const SET_COUNTER: u16 = 9;
+    pub const ADD_TO_COUNTER: u16 = 10;
+    pub const PLAY_SOUND: u16 = 11;
+    pub const UPDATE_SCREEN: u16 = 12;
+    pub const ROLL_RANDOM: u16 = 13;
+    pub const HIDE_HERO: u16 = 14;
+    pub const SHOW_HERO: u16 = 15;
+    pub const DRAW_TILE_OVER: u16 = 16;
+    pub const REDRAW_CELL: u16 = 17;
+    pub const MOVE_HERO: u16 = 18;
+    pub const REDRAW_AREA: u16 = 19;
+    pub const REDRAW_ZONE: u16 = 20;
+    pub const DISABLE_ACTION: u16 = 21;
+    pub const ENABLE_CHARACTER: u16 = 22;
+    pub const DISABLE_CHARACTER: u16 = 23;
+    pub const ENABLE_ALL_ENEMIES: u16 = 24;
+    pub const DISABLE_ALL_ENEMIES: u16 = 25;
+    pub const WALK_HERO: u16 = 26;
+    pub const WIN_GAME: u16 = 27;
+    pub const CHARACTER_SAYS: u16 = 28;
+    pub const ADD_ITEM: u16 = 29;
+    pub const TAKE_ITEM_AT: u16 = 30;
+    pub const LOSE_GAME: u16 = 31;
+    pub const REMOVE_ITEM: u16 = 32;
+    pub const MARK_PUZZLE_SOLVED: u16 = 33;
+    pub const CHANGE_ZONE: u16 = 34;
+}
 
 /// How sure the meaning is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,15 +116,15 @@ const CONDITIONS: [Option<OpcodeInfo>; 23] = [
     None,
     op(
         "standing on",
-        &["x", "y", "tile"],
+        &["x", "y", "floor tile"],
         Confirmed,
-        "action names WalkOn<x>,<y>; x and y always inside the zone",
+        "EXE: the hero is at x, y and the floor layer has the tile; checked every tick",
     ),
     op(
         "bump into",
-        &["x", "y", "tile"],
+        &["x", "y", "object tile"],
         Confirmed,
-        "action names NoticeDoor, NoticeBlock, GetP; tile is the one at that cell",
+        "EXE: the hero walks against x, y and the object layer has the tile",
     ),
     op(
         "use item on",
@@ -88,12 +151,17 @@ const CONDITIONS: [Option<OpcodeInfo>; 23] = [
         "tests the value that 'set counter' and 'add to counter' change",
     ),
     None,
-    None,
     op(
-        "used item is puzzle item",
+        "game lost",
         &[],
-        Likely,
-        "only with 'use item on' in Return<item> actions",
+        Confirmed,
+        "EXE: game+0x50 is -1, set at the end of a lost game; no script uses it",
+    ),
+    op(
+        "game won",
+        &[],
+        Confirmed,
+        "EXE: game+0x50 is 1, set at the end of a won game; only zone 108 uses it",
     ),
     op(
         "has item",
@@ -127,10 +195,10 @@ const CONDITIONS: [Option<OpcodeInfo>; 23] = [
         "action names OnPuzSolved, OpenChest",
     ),
     op(
-        "entered by vehicle",
+        "after zone change",
         &[],
         Confirmed,
-        "starts every FlyIn/DriveIn/BoatIn arrival animation",
+        "EXE: true in the checks at frames 5 and 10 of the zone change; FlyIn/DriveIn arrivals",
     ),
     op(
         "character is dead",
@@ -151,10 +219,10 @@ const CONDITIONS: [Option<OpcodeInfo>; 23] = [
         "x, y inside the zone, layer 0-2; scripts store flags as tiles 0/1 at (0,0)",
     ),
     op(
-        "lacks item",
+        "required item is",
         &["item"],
-        Likely,
-        "argument always a named item; action names NoPole, NoBranch",
+        Confirmed,
+        "EXE: compares with the item that the puzzle of this world cell needs",
     ),
     op(
         "mission item is",
@@ -209,9 +277,9 @@ const INSTRUCTIONS: [Option<OpcodeInfo>; 36] = [
     ),
     op(
         "wait",
-        &["time"],
+        &["tenths of a second"],
         Confirmed,
-        "between screen updates in animations",
+        "EXE: waits for the argument × 100 ms of the clock",
     ),
     None,
     None,
@@ -282,10 +350,10 @@ const INSTRUCTIONS: [Option<OpcodeInfo>; 36] = [
         "covers exactly the cells that the action changed",
     ),
     op(
-        "unknown 20",
+        "redraw zone",
         &[],
-        Unknown,
-        "4 uses, at the end of maze variants",
+        Confirmed,
+        "EXE: draws every cell of the zone again; 4 uses, at the end of maze variants",
     ),
     op(
         "disable action",
@@ -318,16 +386,16 @@ const INSTRUCTIONS: [Option<OpcodeInfo>; 36] = [
         "action names turnoffenemies, SetUpSpiders; start of talk scenes",
     ),
     op(
-        "unknown 26",
-        &["x", "y", "to x", "to y", "argument 5"],
-        Unknown,
-        "MoveIndy actions; fifth argument always 1",
+        "walk hero",
+        &["x", "y", "to x", "to y", "delay"],
+        Confirmed,
+        "EXE: one cell per step, x and y each move 1 toward the end; delay × 100 ms per step",
     ),
     op(
-        "puzzle done (A)",
+        "win game",
         &[],
-        Likely,
-        "in 16 puzzle-solved actions just after (B); alone in 1",
+        Confirmed,
+        "EXE: ends the game as won and adds 1 to the won games; after 'mark puzzle solved'",
     ),
     op(
         "character says",
@@ -345,26 +413,31 @@ const INSTRUCTIONS: [Option<OpcodeInfo>; 36] = [
         "take item at",
         &["item", "x", "y"],
         Confirmed,
-        "GetP1: removes the item tile at x, y and gives the item",
+        "GetP1 gives the item; EXE: item -1 is the world cell's item, and no later action runs",
     ),
-    op("unknown 31", &[], Unknown, "1 use"),
+    op(
+        "lose game",
+        &[],
+        Confirmed,
+        "EXE: adds 300 damage, then ends the game as lost",
+    ),
     op(
         "remove item",
         &["item"],
         Confirmed,
-        "SandBag removes Saco de Arena; -1 removes the used item",
+        "SandBag removes Saco de Arena; EXE: -1 removes the item that the world cell needs",
     ),
     op(
-        "puzzle done (B)",
+        "mark puzzle solved",
         &[],
-        Likely,
-        "in 16 puzzle-solved actions just before (A); alone in 7",
+        Confirmed,
+        "EXE: sets the solved marks of the world cell that 'puzzle solved' tests",
     ),
     op(
         "change zone",
         &["zone", "x", "y"],
-        Likely,
-        "1 use, GoWithET; zone 338, cell (4, 4)",
+        Confirmed,
+        "EXE: puts the hero at x, y; the zone changes after the check of all actions",
     ),
     op(
         "unknown 35",
@@ -397,9 +470,77 @@ mod tests {
     }
 
     #[test]
+    fn every_named_opcode_has_a_table_entry() {
+        use super::{conditions as c, instructions as i};
+        let named_conditions = [
+            c::STANDING_ON,
+            c::BUMP_INTO,
+            c::USE_ITEM_ON,
+            c::ZONE_SET_UP,
+            c::ZONE_ENTERED,
+            c::COUNTER_IS,
+            c::GAME_LOST,
+            c::GAME_WON,
+            c::HAS_ITEM,
+            c::RANDOM_ABOVE,
+            c::RANDOM_IS,
+            c::RANDOM_BELOW,
+            c::PUZZLE_SOLVED,
+            c::AFTER_ZONE_CHANGE,
+            c::CHARACTER_IS_DEAD,
+            c::ALL_ENEMIES_DEAD,
+            c::TILE_AT_IS,
+            c::REQUIRED_ITEM_IS,
+            c::MISSION_ITEM_IS,
+            c::HEALTH_BELOW,
+        ];
+        let named_instructions = [
+            i::PLACE_TILE,
+            i::MOVE_TILE,
+            i::REMOVE_TILE,
+            i::ENABLE_HOTSPOT,
+            i::DISABLE_HOTSPOT,
+            i::HERO_SAYS,
+            i::WAIT,
+            i::SET_COUNTER,
+            i::ADD_TO_COUNTER,
+            i::PLAY_SOUND,
+            i::UPDATE_SCREEN,
+            i::ROLL_RANDOM,
+            i::HIDE_HERO,
+            i::SHOW_HERO,
+            i::DRAW_TILE_OVER,
+            i::REDRAW_CELL,
+            i::MOVE_HERO,
+            i::REDRAW_AREA,
+            i::REDRAW_ZONE,
+            i::DISABLE_ACTION,
+            i::ENABLE_CHARACTER,
+            i::DISABLE_CHARACTER,
+            i::ENABLE_ALL_ENEMIES,
+            i::DISABLE_ALL_ENEMIES,
+            i::WALK_HERO,
+            i::WIN_GAME,
+            i::CHARACTER_SAYS,
+            i::ADD_ITEM,
+            i::TAKE_ITEM_AT,
+            i::REMOVE_ITEM,
+            i::LOSE_GAME,
+            i::MARK_PUZZLE_SOLVED,
+            i::CHANGE_ZONE,
+        ];
+        assert!(named_conditions.iter().all(|&op| condition(op).is_some()));
+        assert!(
+            named_instructions
+                .iter()
+                .all(|&op| instruction(op).is_some())
+        );
+    }
+
+    #[test]
     fn looks_up_by_opcode() {
         assert_eq!(instruction(0).unwrap().name, "place tile");
-        assert_eq!(condition(2).unwrap().arguments, ["x", "y", "tile"]);
+        assert_eq!(condition(2).unwrap().arguments, ["x", "y", "object tile"]);
         assert_eq!(condition(0), None);
         assert_eq!(instruction(999), None);
     }

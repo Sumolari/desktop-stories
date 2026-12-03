@@ -15,8 +15,15 @@ pub mod flags {
     pub const FLOOR: u32 = 0x2;
     /// Blocks the hero.
     pub const OBJECT: u32 = 0x4;
+    /// The hero can push it. Only on 14 tiles (rocks, crates), always on layer 1; zone
+    /// scripts expect these cells to become empty without a script, and there is a
+    /// `PUSH.WAV` sound.
+    pub const PUSHABLE: u32 = 0x8;
     /// Drawn above the hero.
     pub const ROOF: u32 = 0x10;
+    /// A frame of a character. On 111 tiles. In `DESKADV.EXE`, a bump into such a tile
+    /// goes to the character code, not to the push or hotspot code.
+    pub const CHARACTER: u32 = 0x100;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

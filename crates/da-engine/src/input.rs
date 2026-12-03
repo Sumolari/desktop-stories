@@ -6,25 +6,35 @@
 //! ```text
 //! seed 42        random seed of the game (optional, default 0)
 //! zone 8         start zone (optional, default 0)
+//! tick 140       tick length in milliseconds, 96 to 185 (optional, default 140)
 //! 12 right       hold Right for 12 ticks
 //! 3 -            hold nothing for 3 ticks
 //! 4 up+left      hold Up and Left for 4 ticks
+//! 1 action       press the action button (closes a message)
+//! 4 push+left    push the object on the left
 //! ```
 
 use std::fmt;
+use std::time::Duration;
+
+use da_formats::GameData;
 
 use crate::rng::Rng;
+use crate::state::GameState;
 
 /// The buttons held during one tick.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Buttons(u8);
 
-const BUTTON_NAMES: [(Buttons, &str); 4] = [
+const BUTTON_NAMES: [(Buttons, &str); 6] = [
     (Buttons::UP, "up"),
     (Buttons::DOWN, "down"),
     (Buttons::LEFT, "left"),
     (Buttons::RIGHT, "right"),
+    (Buttons::ACTION, "action"),
+    (Buttons::PUSH, "push"),
 ];
+const DIRECTIONS: [Buttons; 4] = [Buttons::UP, Buttons::DOWN, Buttons::LEFT, Buttons::RIGHT];
 
 impl Buttons {
     pub const NONE: Self = Self(0);
@@ -32,6 +42,10 @@ impl Buttons {
     pub const DOWN: Self = Self(2);
     pub const LEFT: Self = Self(4);
     pub const RIGHT: Self = Self(8);
+    /// Closes messages. Later also for using items.
+    pub const ACTION: Self = Self(16);
+    /// Held with a direction to push the object ahead. The original game uses Shift.
+    pub const PUSH: Self = Self(32);
 
     #[must_use]
     pub fn contains(self, other: Self) -> bool {
@@ -41,6 +55,11 @@ impl Buttons {
     #[must_use]
     pub fn with(self, other: Self) -> Self {
         Self(self.0 | other.0)
+    }
+
+    #[must_use]
+    pub fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
     }
 }
 
@@ -86,6 +105,8 @@ pub struct Segment {
 pub struct InputScript {
     pub seed: u64,
     pub zone: u16,
+    /// `None` keeps the default of the game state.
+    pub tick_length: Option<Duration>,
     pub segments: Vec<Segment>,
 }
 
@@ -105,6 +126,8 @@ impl std::error::Error for ParseError {}
 
 /// Longest held input of a random script, in ticks.
 const RANDOM_SEGMENT_MAX: u64 = 40;
+/// Longest press of the action button in a random script, in ticks.
+const ACTION_PRESS_TICKS: u32 = 2;
 
 impl InputScript {
     /// # Errors
@@ -126,6 +149,10 @@ impl InputScript {
                 ["zone", value] => {
                     script.zone = value.parse().map_err(|e| error(format!("zone: {e}")))?;
                 }
+                ["tick", value] => {
+                    let milliseconds = value.parse().map_err(|e| error(format!("tick: {e}")))?;
+                    script.tick_length = Some(Duration::from_millis(milliseconds));
+                }
                 [ticks, buttons] => script.segments.push(Segment {
                     ticks: ticks
                         .parse()
@@ -138,6 +165,17 @@ impl InputScript {
         Ok(script)
     }
 
+    /// The state at the start of the run: zone, seed and tick length of the script.
+    /// Returns `None` if the zone does not exist or has no free cell.
+    #[must_use]
+    pub fn start(&self, game: &GameData) -> Option<GameState> {
+        let mut state = GameState::new(game, self.zone, self.seed)?;
+        if let Some(length) = self.tick_length {
+            state.set_tick_length(length);
+        }
+        Some(state)
+    }
+
     /// The buttons of each tick, in order.
     pub fn per_tick(&self) -> impl Iterator<Item = Buttons> + '_ {
         self.segments
@@ -146,7 +184,8 @@ impl InputScript {
     }
 
     /// A script of `total_ticks` ticks with random buttons held for random times:
-    /// one direction most of the time, sometimes nothing, sometimes two directions.
+    /// one direction most of the time, sometimes nothing, sometimes two directions,
+    /// sometimes a short press of the action button.
     /// The same arguments always give the same script.
     #[must_use]
     pub fn random(seed: u64, zone: u16, total_ticks: u32) -> Self {
@@ -155,23 +194,26 @@ impl InputScript {
         let mut remaining = total_ticks;
         while remaining > 0 {
             let length = u32::try_from(1 + rng.below(RANDOM_SEGMENT_MAX)).unwrap_or(1);
-            let ticks = length.min(remaining);
-            remaining -= ticks;
             let kind = rng.below(20);
             let mut direction = || {
                 let index = usize::try_from(rng.below(4)).unwrap_or(0);
-                BUTTON_NAMES[index].0
+                DIRECTIONS[index]
             };
-            let buttons = match kind {
-                0..=4 => Buttons::NONE,
-                5..=17 => direction(),
-                _ => direction().with(direction()),
+            let (length, buttons) = match kind {
+                0..=4 => (length, Buttons::NONE),
+                5..=16 => (length, direction()),
+                17..=18 => (length, direction().with(direction())),
+                // A short press, as a player closes a message.
+                _ => (length.min(ACTION_PRESS_TICKS), Buttons::ACTION),
             };
+            let ticks = length.min(remaining);
+            remaining -= ticks;
             segments.push(Segment { ticks, buttons });
         }
         Self {
             seed,
             zone,
+            tick_length: None,
             segments,
         }
     }
@@ -181,6 +223,9 @@ impl fmt::Display for InputScript {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "seed {}", self.seed)?;
         writeln!(f, "zone {}", self.zone)?;
+        if let Some(length) = self.tick_length {
+            writeln!(f, "tick {}", length.as_millis())?;
+        }
         for segment in &self.segments {
             writeln!(f, "{} {}", segment.ticks, segment.buttons)?;
         }
@@ -194,10 +239,12 @@ mod tests {
 
     #[test]
     fn reads_directives_segments_and_comments() {
-        let script =
-            InputScript::parse("# test\nseed 42\nzone 8\n\n2 right # walk\n1 -\n3 up+left\n")
-                .unwrap();
+        let script = InputScript::parse(
+            "# test\nseed 42\nzone 8\ntick 96\n\n2 right # walk\n1 -\n3 up+left\n",
+        )
+        .unwrap();
         assert_eq!((script.seed, script.zone), (42, 8));
+        assert_eq!(script.tick_length, Some(Duration::from_millis(96)));
         let ticks: Vec<Buttons> = script.per_tick().collect();
         let up_left = Buttons::UP.with(Buttons::LEFT);
         assert_eq!(
