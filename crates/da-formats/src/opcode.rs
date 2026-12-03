@@ -25,7 +25,7 @@ pub mod conditions {
     pub const PUZZLE_SOLVED: u16 = 15;
     pub const AFTER_ZONE_CHANGE: u16 = 16;
     pub const CHARACTER_IS_DEAD: u16 = 17;
-    pub const ALL_ENEMIES_DEAD: u16 = 18;
+    pub const ALL_CHARACTERS_DEAD: u16 = 18;
     pub const TILE_AT_IS: u16 = 19;
     pub const REQUIRED_ITEM_IS: u16 = 20;
     pub const MISSION_ITEM_IS: u16 = 21;
@@ -56,8 +56,8 @@ pub mod instructions {
     pub const DISABLE_ACTION: u16 = 21;
     pub const ENABLE_CHARACTER: u16 = 22;
     pub const DISABLE_CHARACTER: u16 = 23;
-    pub const ENABLE_ALL_ENEMIES: u16 = 24;
-    pub const DISABLE_ALL_ENEMIES: u16 = 25;
+    pub const ENABLE_ALL_CHARACTERS: u16 = 24;
+    pub const DISABLE_ALL_CHARACTERS: u16 = 25;
     pub const WALK_HERO: u16 = 26;
     pub const WIN_GAME: u16 = 27;
     pub const CHARACTER_SAYS: u16 = 28;
@@ -204,13 +204,14 @@ const CONDITIONS: [Option<OpcodeInfo>; 23] = [
         "character is dead",
         &["placement"],
         Confirmed,
-        "argument always below the zone's placement count; action names OnKilledEnemy",
+        "EXE: the placed character has no character number (-1) after it died; \
+         action names OnKilledEnemy",
     ),
     op(
-        "all enemies dead",
+        "all characters dead",
         &[],
         Confirmed,
-        "action names AllEnemyDead, AllDead",
+        "EXE: no placed character of the zone is alive; action names AllEnemyDead, AllDead",
     ),
     op(
         "tile at is",
@@ -365,26 +366,26 @@ const INSTRUCTIONS: [Option<OpcodeInfo>; 36] = [
     op(
         "enable character",
         &["placement"],
-        Likely,
-        "argument always below the zone's placement count; ActAll, ActD1",
+        Confirmed,
+        "EXE: sets the enabled flag of the placed character; ActAll, ActD1",
     ),
     op(
         "disable character",
         &["placement"],
-        Likely,
-        "argument always below the zone's placement count; SetUp actions",
+        Confirmed,
+        "EXE: clears the enabled flag of the placed character; SetUp actions",
     ),
     op(
-        "enable all enemies",
+        "enable all characters",
         &[],
-        Likely,
-        "at the end of talk scenes that disabled them",
+        Confirmed,
+        "EXE: sets the enabled flag of every placed character of the zone",
     ),
     op(
-        "disable all enemies",
+        "disable all characters",
         &[],
-        Likely,
-        "action names turnoffenemies, SetUpSpiders; start of talk scenes",
+        Confirmed,
+        "EXE: clears the enabled flag of every placed character; turnoffenemies",
     ),
     op(
         "walk hero",
@@ -489,7 +490,7 @@ mod tests {
             c::PUZZLE_SOLVED,
             c::AFTER_ZONE_CHANGE,
             c::CHARACTER_IS_DEAD,
-            c::ALL_ENEMIES_DEAD,
+            c::ALL_CHARACTERS_DEAD,
             c::TILE_AT_IS,
             c::REQUIRED_ITEM_IS,
             c::MISSION_ITEM_IS,
@@ -518,8 +519,8 @@ mod tests {
             i::DISABLE_ACTION,
             i::ENABLE_CHARACTER,
             i::DISABLE_CHARACTER,
-            i::ENABLE_ALL_ENEMIES,
-            i::DISABLE_ALL_ENEMIES,
+            i::ENABLE_ALL_CHARACTERS,
+            i::DISABLE_ALL_CHARACTERS,
             i::WALK_HERO,
             i::WIN_GAME,
             i::CHARACTER_SAYS,

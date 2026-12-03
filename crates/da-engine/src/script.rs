@@ -244,13 +244,21 @@ impl ScriptRun {
             c::RANDOM_ABOVE => state.random > a0,
             c::RANDOM_IS => state.random == a0,
             c::RANDOM_BELOW => state.random < a0,
+            c::CHARACTER_IS_DEAD => usize::try_from(a0)
+                .ok()
+                .and_then(|index| state.characters.get(index))
+                .is_some_and(|placed| placed.character.is_none()),
+            c::ALL_CHARACTERS_DEAD => state
+                .characters
+                .iter()
+                .all(|placed| placed.character.is_none()),
             c::TILE_AT_IS => position(a1, a2)
                 .zip(layer(a3))
                 .is_some_and(|(cell, layer)| state.tile(cell, layer) == item_tile(a0)),
             ALWAYS_TRUE_CONDITION => true,
             opcode if opcode > LAST_KNOWN_CONDITION => true,
-            // Item use, puzzles, the world map, vehicles, characters, the mission and health
-            // are not in the engine yet.
+            // Item use, puzzles, the world map, vehicles, the mission and health are not in
+            // the engine yet.
             _ => false,
         }
     }
@@ -333,6 +341,10 @@ impl ScriptRun {
             | i::REDRAW_AREA
             | i::REDRAW_ZONE => draw(command, game, world),
             i::DISABLE_ACTION => self.disable_action = true,
+            i::ENABLE_CHARACTER
+            | i::DISABLE_CHARACTER
+            | i::ENABLE_ALL_CHARACTERS
+            | i::DISABLE_ALL_CHARACTERS => set_characters_enabled(command, world),
             i::WALK_HERO => return self.walk_hero(command, world),
             i::ADD_ITEM => add_item(a0, world, events),
             // -1 is the item of the world cell, and the world map is not in the engine yet.
@@ -392,6 +404,27 @@ impl ScriptRun {
         self.walking = Some(next);
         self.instruction = self.instruction.map(|index| index - 1);
         Some(Pause::Wait(self::delay(delay)))
+    }
+}
+
+/// Sets the enabled flag of one or all placed characters. The tiles do not change: the
+/// next zone entry and the character moves use the flag.
+fn set_characters_enabled(command: &Command, world: &mut World) {
+    let enabled = matches!(
+        command.opcode,
+        i::ENABLE_CHARACTER | i::ENABLE_ALL_CHARACTERS
+    );
+    let characters = &mut world.zone_state_mut().characters;
+    match command.opcode {
+        i::ENABLE_CHARACTER | i::DISABLE_CHARACTER => {
+            let index = usize::try_from(command.arguments[0]).ok();
+            if let Some(placed) = index.and_then(|index| characters.get_mut(index)) {
+                placed.enabled = enabled;
+            }
+        }
+        _ => characters
+            .iter_mut()
+            .for_each(|placed| placed.enabled = enabled),
     }
 }
 
@@ -928,5 +961,63 @@ mod tests {
         let mut world = state.world;
         world.enter(&game, 1, None);
         assert_eq!(world.overlays, []);
+    }
+
+    #[test]
+    fn character_instructions_set_the_enabled_flags() {
+        let mut game = game_with(vec![action(
+            vec![command(c::ZONE_SET_UP, &[])],
+            vec![
+                command(i::DISABLE_ALL_CHARACTERS, &[]),
+                command(i::ENABLE_CHARACTER, &[1]),
+                command(i::DISABLE_CHARACTER, &[9]),
+            ],
+        )]);
+        game.zone_extras = vec![crate::world::tests::placements(&[(0, 0), (2, 0)])];
+        let state = start(&game).step(&game, Buttons::NONE).state;
+        let enabled: Vec<bool> = state
+            .world
+            .zone_state()
+            .characters
+            .iter()
+            .map(|placed| placed.enabled)
+            .collect();
+        assert_eq!(enabled, [false, true]);
+        assert_eq!(
+            state.world.zone_state().tile(Position { x: 0, y: 0 }, 1),
+            None
+        );
+    }
+
+    #[test]
+    fn dead_character_conditions_test_the_character_numbers() {
+        let mut game = game_with(vec![
+            action(
+                vec![
+                    command(c::ZONE_SET_UP, &[]),
+                    command(c::CHARACTER_IS_DEAD, &[0]),
+                ],
+                vec![command(i::DISABLE_CHARACTER, &[0])],
+            ),
+            action(
+                vec![
+                    command(c::ZONE_SET_UP, &[]),
+                    command(c::ALL_CHARACTERS_DEAD, &[]),
+                ],
+                vec![command(i::DISABLE_CHARACTER, &[1])],
+            ),
+        ]);
+        game.zone_extras = vec![crate::world::tests::placements(&[(0, 0), (2, 0)])];
+        let mut state = start(&game);
+        state.world.zone_state_mut().characters[0].character = None;
+        let state = state.step(&game, Buttons::NONE).state;
+        let enabled: Vec<bool> = state
+            .world
+            .zone_state()
+            .characters
+            .iter()
+            .map(|placed| placed.enabled)
+            .collect();
+        assert_eq!(enabled, [false, true]);
     }
 }

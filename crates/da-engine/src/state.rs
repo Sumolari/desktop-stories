@@ -355,6 +355,7 @@ impl GameState {
         } else if script.entry == Some(EntryCheck::Arrival) {
             self.script = Some(self.look_check(EntryCheck::FirstLook));
         } else if script.entry == Some(EntryCheck::FirstLook) {
+            self.world.zone_state_mut().place_characters(game);
             self.wait = ZONE_CHANGE_TICKS_BETWEEN_CHECKS;
             self.script = Some(self.look_check(EntryCheck::SecondLook));
         } else if let Some(direction) = script.push.filter(|_| !script.prevents_push)

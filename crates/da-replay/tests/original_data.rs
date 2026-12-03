@@ -14,13 +14,14 @@ fn load() -> GameData {
     GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).expect("game data")
 }
 
-/// In zone 69, two steps left and two steps up reach a door with no tile on the object
-/// layer, into zone 234. The first 6 ticks are the entry checks of the start zone.
+/// Zone 251 has no placed characters, and one step up from the start cell goes through a
+/// door into zone 275. In zones with enemies, the enemies stand still in the engine, so
+/// they can block a door that the original opens when they move. The first 6 ticks are
+/// the entry checks of the start zone.
 const THROUGH_A_DOOR: &str = "seed 1
-zone 69
+zone 251
 6 -
-2 left
-2 up
+1 up
 6 -
 ";
 
@@ -30,7 +31,7 @@ fn scripted_walk_goes_through_a_door() {
     let game = load();
     let script = InputScript::parse(THROUGH_A_DOOR).unwrap();
     let start = script.start(&game).unwrap();
-    assert_eq!(start.world.hero.position, Position { x: 9, y: 9 });
+    assert_eq!(start.world.hero.position, Position { x: 8, y: 8 });
 
     let ticks = start.run(&game, script.per_tick());
     let entered: Vec<(u64, Event)> = ticks
@@ -42,17 +43,17 @@ fn scripted_walk_goes_through_a_door() {
         })
         .filter(|(_, event)| matches!(event, Event::ChangedZone { .. }))
         .collect();
-    assert_eq!(entered, [(10, Event::ChangedZone { from: 69, to: 234 })]);
+    assert_eq!(entered, [(7, Event::ChangedZone { from: 251, to: 275 })]);
     let last = &ticks.last().unwrap().state;
     assert_eq!(
         (last.world.zone, last.world.hero.position),
-        (234, Position { x: 4, y: 8 })
+        (275, Position { x: 4, y: 8 })
     );
 }
 
 /// Mean difference of one colour channel between a decoded frame and the drawn frame.
 /// AV1 with 4:2:0 colour is not lossless, so the frames are close but not equal; the
-/// largest mean seen for this walk was 2.66. This limit finds frames that are very
+/// largest mean seen for this walk was 4.31. This limit finds frames that are very
 /// wrong; `video_shows_every_tick` finds frames that are in the wrong place.
 const MAX_MEAN_DIFFERENCE: f64 = 6.0;
 

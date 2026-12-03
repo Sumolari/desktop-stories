@@ -99,6 +99,19 @@ pub struct Push {
     pub hero_moved: bool,
 }
 
+/// A character placed in a zone (`ZAUX`), with the state that the original keeps for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlacedCharacter {
+    /// Number of an entry in the `CHAR` section. `None` after the character died.
+    pub character: Option<u16>,
+    pub position: Position,
+    /// Every placed character starts enabled. A disabled one does not move, and the zone
+    /// entry does not put it on the zone.
+    pub enabled: bool,
+    /// Damage that the character has taken.
+    pub damage: u16,
+}
+
 /// A zone as it is now: scripts change its tiles and turn its hotspots and actions
 /// on and off. The values stay when the hero leaves and comes back.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,6 +120,8 @@ pub struct ZoneState {
     pub hotspots: Vec<Hotspot>,
     /// One entry for each action of the zone in `ACTN`.
     pub actions_enabled: Vec<bool>,
+    /// In the order of `ZAUX`; scripts use the index.
+    pub characters: Vec<PlacedCharacter>,
     /// Set and tested by scripts.
     pub counter: i16,
     /// The last value of the `roll random` instruction.
@@ -121,6 +136,24 @@ impl ZoneState {
             zone: game.zones.get(usize::from(number))?.clone(),
             hotspots: game.hotspots.get(&number).cloned().unwrap_or_default(),
             actions_enabled: vec![true; game.actions.get(&number).map_or(0, Vec::len)],
+            characters: game
+                .zone_extras
+                .get(usize::from(number))
+                .map_or_else(Vec::new, |extras| {
+                    extras
+                        .characters
+                        .iter()
+                        .map(|placement| PlacedCharacter {
+                            character: Some(placement.character),
+                            position: Position {
+                                x: usize::from(placement.x),
+                                y: usize::from(placement.y),
+                            },
+                            enabled: true,
+                            damage: 0,
+                        })
+                        .collect()
+                }),
             counter: 0,
             random: 0,
             set_up: false,
@@ -146,6 +179,27 @@ impl ZoneState {
             .and_then(|cell| cell.get_mut(layer))
         {
             *slot = tile;
+        }
+    }
+
+    /// Puts the tile of each living, enabled character on the object layer of its cell, as
+    /// the original does in each zone entry, after the first checks. The tile is frame 1,
+    /// the frame that faces down.
+    pub fn place_characters(&mut self, game: &GameData) {
+        let placed: Vec<(Position, u16)> = self
+            .characters
+            .iter()
+            .filter(|placed| placed.enabled)
+            .filter_map(|placed| {
+                let character = game.characters.get(&placed.character?)?;
+                Some((
+                    placed.position,
+                    character.frames[Direction::Down.frame_column()]?,
+                ))
+            })
+            .collect();
+        for (position, tile) in placed {
+            self.set_tile(position, OBJECT_LAYER, Some(tile));
         }
     }
 
@@ -436,7 +490,7 @@ fn hero_tile(game: &GameData, hero: &Hero) -> Option<u16> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::test_game::{WALL, game};
     use da_formats::tile::Tile;
@@ -626,5 +680,32 @@ mod tests {
         assert_eq!(tile(&world), 100 + 16 + 3, "row 2, facing left");
         world.walk(&game, Direction::Down);
         assert_eq!(tile(&world), 100 + 8 + 1, "row 1, facing down");
+    }
+
+    #[test]
+    fn zone_entry_places_only_living_enabled_characters() {
+        let mut game = game();
+        game.zone_extras = vec![placements(&[(0, 0), (1, 0), (2, 0)])];
+        let mut world = World::new(&game, 0).unwrap();
+        let state = world.zone_state_mut();
+        state.characters[1].enabled = false;
+        state.characters[2].character = None;
+        state.place_characters(&game);
+        let hero_facing_down = game.characters[&0].frames[1];
+        let row: Vec<Option<u16>> = (0..3)
+            .map(|x| state.tile(Position { x, y: 0 }, OBJECT_LAYER))
+            .collect();
+        assert_eq!(row, [hero_facing_down, None, None]);
+    }
+
+    /// Zone extras with a placement of character 0 (the hero) at each cell.
+    pub(crate) fn placements(cells: &[(u16, u16)]) -> da_formats::zone_extras::ZoneExtras {
+        da_formats::zone_extras::ZoneExtras {
+            characters: cells
+                .iter()
+                .map(|&(x, y)| da_formats::zone_extras::CharacterPlacement { character: 0, x, y })
+                .collect(),
+            ..Default::default()
+        }
     }
 }
