@@ -26,9 +26,18 @@ use crate::bytes::{read_u16_le, read_u32_le};
 const NONE: u16 = 0xFFFF;
 const RECORD_HEADER_LEN: usize = 8;
 
+/// Hotspot kinds with a known meaning.
+pub mod hotspot_kind {
+    /// Entrance to the zone in the argument. Confirmed: the town doors lead to the buildings.
+    pub const DOOR_IN: u32 = 9;
+    /// Exit back to the zone that the hero came from. No argument. 163 of the 164 zones
+    /// that a door leads to have exactly one.
+    pub const DOOR_OUT: u32 = 10;
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Hotspot {
-    /// Raw kind. The meaning of the values is not decoded yet.
+    /// Raw kind. See [`hotspot_kind`] for the values that are known.
     pub kind: u32,
     pub x: u16,
     pub y: u16,

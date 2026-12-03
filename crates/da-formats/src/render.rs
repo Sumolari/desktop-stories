@@ -2,7 +2,7 @@ use std::fmt;
 
 use crate::image::IndexedImage;
 use crate::tile::{TILE_SIZE, Tile};
-use crate::zone::Zone;
+use crate::zone::{LAYERS, Zone};
 
 /// Palette index that is not drawn on the layers above the floor.
 /// Checked visually: roofs, trees and characters draw correctly with it.
@@ -19,23 +19,52 @@ impl fmt::Display for MissingTile {
 
 impl std::error::Error for MissingTile {}
 
+/// A tile drawn on a cell above the objects and below the roofs, for example a character.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sprite {
+    pub x: usize,
+    pub y: usize,
+    pub tile: u16,
+}
+
 /// Draws the layers of each cell from the floor up.
 ///
 /// # Errors
 /// Returns an error when a cell refers to a tile that does not exist.
 pub fn render_zone(zone: &Zone, tiles: &[Tile]) -> Result<IndexedImage, MissingTile> {
+    render_zone_with(zone, tiles, &[])
+}
+
+/// Draws the floor and object layers, then the sprites, then the roof layer.
+///
+/// # Errors
+/// Returns an error when a cell or a sprite refers to a tile that does not exist.
+pub fn render_zone_with(
+    zone: &Zone,
+    tiles: &[Tile],
+    sprites: &[Sprite],
+) -> Result<IndexedImage, MissingTile> {
+    let tile = |tile_id: u16| tiles.get(usize::from(tile_id)).ok_or(MissingTile(tile_id));
     let mut image = blank(zone.width * TILE_SIZE, zone.height * TILE_SIZE);
-    for (cell_index, cell) in zone.cells.iter().enumerate() {
-        let left = (cell_index % zone.width) * TILE_SIZE;
-        let top = (cell_index / zone.width) * TILE_SIZE;
-        for (layer, tile_id) in cell.iter().enumerate() {
-            let Some(tile_id) = *tile_id else { continue };
-            let tile = tiles
-                .get(usize::from(tile_id))
-                .ok_or(MissingTile(tile_id))?;
-            draw_tile(&mut image, tile, left, top, layer > 0);
+    let draw_layers = |image: &mut IndexedImage, layers: std::ops::Range<usize>| {
+        for (cell_index, cell) in zone.cells.iter().enumerate() {
+            let left = (cell_index % zone.width) * TILE_SIZE;
+            let top = (cell_index / zone.width) * TILE_SIZE;
+            for layer in layers.clone() {
+                let Some(tile_id) = cell[layer] else { continue };
+                draw_tile(image, tile(tile_id)?, left, top, layer > 0);
+            }
+        }
+        Ok(())
+    };
+    draw_layers(&mut image, 0..LAYERS - 1)?;
+    for sprite in sprites {
+        if sprite.x < zone.width && sprite.y < zone.height {
+            let (left, top) = (sprite.x * TILE_SIZE, sprite.y * TILE_SIZE);
+            draw_tile(&mut image, tile(sprite.tile)?, left, top, true);
         }
     }
+    draw_layers(&mut image, LAYERS - 1..LAYERS)?;
     Ok(image)
 }
 
@@ -129,6 +158,36 @@ mod tests {
             cells: vec![[Some(3), None, None]],
         };
         assert_eq!(render_zone(&zone, &[]).unwrap_err(), MissingTile(3));
+    }
+
+    #[test]
+    fn sprite_goes_between_objects_and_roof() {
+        let mut roof = solid(5);
+        roof.pixels[1] = TRANSPARENT_INDEX;
+        let tiles = [solid(7), with_hole(9), solid(3), roof];
+        let zone = Zone {
+            width: 2,
+            height: 1,
+            kind: 1,
+            unknown: 0,
+            cells: vec![[Some(0), Some(1), Some(3)], [Some(0), None, None]],
+        };
+        let sprites = [
+            Sprite {
+                x: 0,
+                y: 0,
+                tile: 2,
+            },
+            Sprite {
+                x: 1,
+                y: 0,
+                tile: 2,
+            },
+        ];
+        let image = render_zone_with(&zone, &tiles, &sprites).unwrap();
+        assert_eq!(image.pixels[0], 5, "roof covers the sprite");
+        assert_eq!(image.pixels[1], 3, "sprite covers the object");
+        assert_eq!(image.pixels[TILE_SIZE], 3, "sprite on the second cell");
     }
 
     #[test]

@@ -1,0 +1,13 @@
+[package]
+name = "da-engine"
+description = "Game rules of the Desktop Adventures reimplementation, without input or output"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+da-formats = { path = "../da-formats" }
+
+[lints]
+workspace = true

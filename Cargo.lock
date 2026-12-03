@@ -30,6 +30,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "da-engine"
+version = "0.1.0"
+dependencies = [
+ "da-formats",
+]
+
+[[package]]
 name = "da-formats"
 version = "0.1.0"
 
@@ -45,6 +52,7 @@ dependencies = [
 name = "da-viewer"
 version = "0.1.0"
 dependencies = [
+ "da-engine",
  "da-formats",
  "sdl3",
 ]

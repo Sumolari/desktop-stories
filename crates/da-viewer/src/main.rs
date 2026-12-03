@@ -3,6 +3,7 @@ use std::fs;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use da_engine::{Direction, World};
 use da_formats::GameData;
 use da_formats::image::IndexedImage;
 use da_formats::render;
@@ -15,14 +16,14 @@ use sdl3::video::WindowContext;
 
 const USAGE: &str = "usage: da-viewer <daw-file> <exe-file> [zone-number]
 
-Keys: Left/Right = previous/next zone, Up/Down = 10 zones forward/back,
+Without a zone number the window shows the start-up image first.
+Keys: arrows = walk (or leave the start-up image), Page Up/Page Down = next/previous zone,
 Home = start-up image, Escape = quit.";
 
 /// The largest zone is 18 × 18 tiles of 32 pixels.
 const WINDOW_SIZE: u32 = 18 * 32;
 /// The window shows a new frame at least this often, also when no event comes.
 const REDRAW_INTERVAL: Duration = Duration::from_millis(250);
-const BIG_STEP: usize = 10;
 
 type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
 
@@ -36,37 +37,31 @@ fn main() -> ExitCode {
     }
 }
 
-/// What the window shows: the start-up image or one zone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What the window shows: the start-up image or the game.
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Page {
     Startup,
-    Zone(usize),
-}
-
-impl Page {
-    fn step(self, delta: isize, zone_count: usize) -> Self {
-        let current = match self {
-            Self::Startup => 0,
-            Self::Zone(index) => index,
-        };
-        let target = current.saturating_add_signed(delta).min(zone_count - 1);
-        Self::Zone(target)
-    }
+    Playing(World),
 }
 
 fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (daw, exe, first_page) = match args.as_slice() {
-        [daw, exe] => (daw, exe, Page::Startup),
-        [daw, exe, zone] => (daw, exe, Page::Zone(zone.parse()?)),
+    let (daw, exe, first_zone) = match args.as_slice() {
+        [daw, exe] => (daw, exe, None),
+        [daw, exe, zone] => (daw, exe, Some(zone.parse::<u16>()?)),
         _ => return Err(USAGE.into()),
     };
     let read = |path: &str| fs::read(path).map_err(|error| format!("{path}: {error}"));
     let game = GameData::from_bytes(&read(daw)?, &read(exe)?)?;
-    if game.zones.is_empty() {
-        return Err("the game data has no zones".into());
-    }
-    let first_page = first_page.step(0, game.zones.len());
+    let last_zone = u16::try_from(game.zones.len())?
+        .checked_sub(1)
+        .ok_or("the game data has no zones")?;
+    let enter = |zone: u16| -> Result<Page> {
+        let zone = zone.min(last_zone);
+        Ok(Page::Playing(
+            World::new(&game, zone).ok_or(format!("zone {zone} has no free cell"))?,
+        ))
+    };
 
     let sdl = sdl3::init()?;
     let window = sdl
@@ -79,8 +74,11 @@ fn run() -> Result<()> {
     let texture_creator = canvas.texture_creator();
     let mut events = sdl.event_pump()?;
 
-    let mut page = first_page;
-    let mut texture = show_page(&mut canvas, &texture_creator, &game, page)?;
+    let mut page = match first_zone {
+        Some(zone) => enter(zone)?,
+        None => Page::Startup,
+    };
+    let mut texture = show_page(&mut canvas, &texture_creator, &game, &page)?;
     loop {
         canvas.set_draw_color(Color::RGB(0, 0, 0));
         canvas.clear();
@@ -90,7 +88,7 @@ fn run() -> Result<()> {
         let Some(event) = events.wait_event_timeout(REDRAW_INTERVAL) else {
             continue;
         };
-        let next = match event {
+        let key = match event {
             Event::Quit { .. }
             | Event::KeyDown {
                 keycode: Some(Keycode::Escape),
@@ -98,20 +96,37 @@ fn run() -> Result<()> {
             } => return Ok(()),
             Event::KeyDown {
                 keycode: Some(key), ..
-            } => match key {
-                Keycode::Right => page.step(1, game.zones.len()),
-                Keycode::Left => page.step(-1, game.zones.len()),
-                Keycode::Up => page.step(BIG_STEP.cast_signed(), game.zones.len()),
-                Keycode::Down => page.step(-BIG_STEP.cast_signed(), game.zones.len()),
-                Keycode::Home => Page::Startup,
-                _ => page,
-            },
-            _ => page,
+            } => key,
+            _ => continue,
         };
-        if next != page {
-            page = next;
-            texture = show_page(&mut canvas, &texture_creator, &game, page)?;
-        }
+        let next = match (&mut page, key) {
+            (_, Keycode::Home) => Page::Startup,
+            (Page::Startup, Keycode::Up | Keycode::Down | Keycode::Left | Keycode::Right) => {
+                enter(first_zone.unwrap_or(0))?
+            }
+            (Page::Playing(world), Keycode::PageDown) => enter(world.zone.saturating_add(1))?,
+            (Page::Playing(world), Keycode::PageUp) => enter(world.zone.saturating_sub(1))?,
+            (Page::Playing(world), key) => {
+                let Some(direction) = direction(key) else {
+                    continue;
+                };
+                world.walk(&game, direction);
+                page.clone()
+            }
+            (Page::Startup, _) => continue,
+        };
+        page = next;
+        texture = show_page(&mut canvas, &texture_creator, &game, &page)?;
+    }
+}
+
+fn direction(key: Keycode) -> Option<Direction> {
+    match key {
+        Keycode::Up => Some(Direction::Up),
+        Keycode::Down => Some(Direction::Down),
+        Keycode::Left => Some(Direction::Left),
+        Keycode::Right => Some(Direction::Right),
+        _ => None,
     }
 }
 
@@ -120,19 +135,22 @@ fn show_page<'a>(
     canvas: &mut WindowCanvas,
     texture_creator: &'a TextureCreator<WindowContext>,
     game: &GameData,
-    page: Page,
+    page: &Page,
 ) -> Result<Texture<'a>> {
     let (image, title) = match page {
         Page::Startup => (game.startup_image.clone(), "start-up image".to_owned()),
-        Page::Zone(index) => {
-            let zone = &game.zones[index];
-            let image = render::render_zone(zone, &game.tiles)?;
+        Page::Playing(world) => {
+            let zone = world.current_zone(game);
+            let image = render::render_zone_with(zone, &game.tiles, &world.sprites(game))?;
             let title = format!(
-                "zone {index} of {} - kind {} - {}x{}",
+                "zone {} of {} - kind {} - {}x{} - hero at {}, {}",
+                world.zone,
                 game.zones.len() - 1,
                 zone.kind,
                 zone.width,
-                zone.height
+                zone.height,
+                world.hero.position.x,
+                world.hero.position.y,
             );
             (image, title)
         }

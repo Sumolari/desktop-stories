@@ -7,11 +7,30 @@ pub const TILE_SIZE: usize = 32;
 pub const TILE_PIXELS: usize = TILE_SIZE * TILE_SIZE;
 const RECORD_LEN: usize = 4 + TILE_PIXELS;
 
+/// Tile flag bits. Found from the layer where the zones use each tile:
+/// floor tiles only on layer 0, object tiles almost only on layer 1, roof tiles only on layer 2.
+pub mod flags {
+    /// Pixels with the transparent palette index are not drawn.
+    pub const TRANSPARENT: u32 = 0x1;
+    pub const FLOOR: u32 = 0x2;
+    /// Blocks the hero.
+    pub const OBJECT: u32 = 0x4;
+    /// Drawn above the hero.
+    pub const ROOF: u32 = 0x10;
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tile {
-    /// Raw flag bits. Their meaning is not decoded yet.
+    /// Raw flag bits. See [`flags`] for the bits that are known.
     pub flags: u32,
     pub pixels: Box<[u8; TILE_PIXELS]>,
+}
+
+impl Tile {
+    #[must_use]
+    pub fn has(&self, flag: u32) -> bool {
+        self.flags & flag != 0
+    }
 }
 
 /// # Errors
