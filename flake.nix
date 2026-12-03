@@ -37,7 +37,12 @@
             (pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml)
             pkgs.pkg-config
             pkgs.sdl3
+            pkgs.lefthook
+            pkgs.cocogitto
           ];
+          shellHook = ''
+            lefthook install
+          '';
         };
       });
 

@@ -1,0 +1,4 @@
+commit-msg:
+  commands:
+    conventional-commit:
+      run: cog verify --ignore-merge-commits --ignore-fixup-commits --file {1}
