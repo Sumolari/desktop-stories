@@ -20,6 +20,11 @@ impl Tag {
     pub const ZONE_NAMES: Self = Self(*b"ZNAM");
     pub const PUZZLE_NAMES: Self = Self(*b"PNAM");
     pub const ACTION_NAMES: Self = Self(*b"ANAM");
+    pub const HOTSPOTS: Self = Self(*b"HTSP");
+    pub const ZONE_AUX: Self = Self(*b"ZAUX");
+    pub const ZONE_AUX_2: Self = Self(*b"ZAX2");
+    pub const ZONE_AUX_3: Self = Self(*b"ZAX3");
+    pub const ZONE_AUX_4: Self = Self(*b"ZAX4");
 }
 
 impl fmt::Display for Tag {

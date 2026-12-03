@@ -8,6 +8,7 @@ use crate::palette::{self, Palette};
 use crate::szdd;
 use crate::tile::{self, Tile};
 use crate::zone::{self, Zone};
+use crate::zone_extras::{self, AuxSections, Hotspot, ZoneExtras};
 
 /// The decoded contents of the game data file and the parts of the executable that the engine needs.
 #[derive(Debug, Clone)]
@@ -23,6 +24,10 @@ pub struct GameData {
     pub puzzle_names: Vec<String>,
     /// Internal names, by zone number, then by action number.
     pub action_names: BTreeMap<u16, BTreeMap<u16, String>>,
+    /// Hotspots, by zone number. Zones without hotspots are not in the map.
+    pub hotspots: BTreeMap<u16, Vec<Hotspot>>,
+    /// One entry for each zone, in zone order.
+    pub zone_extras: Vec<ZoneExtras>,
 }
 
 #[derive(Debug)]
@@ -33,6 +38,7 @@ pub enum LoadError {
     Size(WrongSize),
     Zone(zone::Error),
     Names(names::Truncated),
+    ZoneExtras(zone_extras::Error),
 }
 
 impl fmt::Display for LoadError {
@@ -44,6 +50,7 @@ impl fmt::Display for LoadError {
             Self::Size(error) => error.fmt(f),
             Self::Zone(error) => error.fmt(f),
             Self::Names(error) => error.fmt(f),
+            Self::ZoneExtras(error) => error.fmt(f),
         }
     }
 }
@@ -67,6 +74,7 @@ from_error!(
     WrongSize => Size,
     zone::Error => Zone,
     names::Truncated => Names,
+    zone_extras::Error => ZoneExtras,
 );
 
 impl GameData {
@@ -80,11 +88,21 @@ impl GameData {
         let exe_file = szdd::expand_if_packed(exe_file)?;
         let container = Container::parse(&daw_file)?;
         let (_, palette) = Palette::find_in_executable(&exe_file)?;
+        let section = |tag| container.section(tag).map(|section| section.data);
+        let zones = zone::parse_zones(section(Tag::ZONES)?)?;
+        let aux_sections = AuxSections {
+            zaux: section(Tag::ZONE_AUX)?,
+            zax2: section(Tag::ZONE_AUX_2)?,
+            zax3: section(Tag::ZONE_AUX_3)?,
+            zax4: section(Tag::ZONE_AUX_4)?,
+        };
         Ok(Self {
             palette,
             startup_image: IndexedImage::startup(container.section(Tag::STARTUP_IMAGE)?.data)?,
             tiles: tile::parse_tiles(container.section(Tag::TILES)?.data)?,
-            zones: zone::parse_zones(container.section(Tag::ZONES)?.data)?,
+            hotspots: zone_extras::parse_hotspots(section(Tag::HOTSPOTS)?)?,
+            zone_extras: zone_extras::parse_zone_extras(aux_sections, zones.len())?,
+            zones,
             tile_names: names::parse_numbered_names(container.section(Tag::TILE_NAMES)?.data)?,
             zone_names: names::parse_numbered_names(container.section(Tag::ZONE_NAMES)?.data)?,
             puzzle_names: names::parse_puzzle_names(container.section(Tag::PUZZLE_NAMES)?.data)?,

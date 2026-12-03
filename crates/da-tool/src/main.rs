@@ -11,6 +11,9 @@ use da_formats::image::IndexedImage;
 use da_formats::palette::Palette;
 use da_formats::{render, szdd};
 
+mod zone_report;
+use zone_report::MarkColors;
+
 const USAGE: &str = "usage:
   da-tool expand <output-dir> <file>...
   da-tool sections <daw-file>
@@ -24,6 +27,9 @@ render writes PNG files to check the decoded data:
   tiles.png     all tiles, 32 for each row
   zones.png     all zones at quarter size, 20 for each row
   zones/        each zone at full size, as zone-NNN-kind-KK-NAME.png
+  zones-marked/ the same zones with a red outline on each hotspot and a
+                yellow outline on each character placement
+  zones.txt     hotspots, character placements and tile lists of each zone
   items/        each tile that has a name, as TTTT-NAME.png
   names.txt     all names: tiles, zones, puzzles, actions";
 
@@ -112,9 +118,12 @@ fn render_all(daw: &str, exe: &str, output_dir: &str) -> Result<()> {
     let game = load_game(daw, exe)?;
     let output_dir = PathBuf::from(output_dir);
     let zones_dir = output_dir.join("zones");
+    let marked_dir = output_dir.join("zones-marked");
     let items_dir = output_dir.join("items");
-    fs::create_dir_all(&zones_dir)?;
-    fs::create_dir_all(&items_dir)?;
+    for dir in [&zones_dir, &marked_dir, &items_dir] {
+        fs::create_dir_all(dir)?;
+    }
+    let mark_colors = MarkColors::from_palette(&game.palette);
     let save = |name: &str, image: &IndexedImage| {
         write_png(&output_dir.join(name), image, &game.palette)?;
         println!("wrote {name} ({}x{})", image.width, image.height);
@@ -129,16 +138,27 @@ fn render_all(daw: &str, exe: &str, output_dir: &str) -> Result<()> {
     for (index, zone) in game.zones.iter().enumerate() {
         let image = render::render_zone(zone, &game.tiles)
             .map_err(|error| format!("zone {index}: {error}"))?;
-        let zone_name = u16::try_from(index)
-            .ok()
-            .and_then(|number| game.zone_names.get(&number))
+        let number = u16::try_from(index)?;
+        let zone_name = game
+            .zone_names
+            .get(&number)
             .map_or(String::new(), |name| format!("-{}", file_name_part(name)));
         let name = format!("zone-{index:03}-kind-{:02}{zone_name}.png", zone.kind);
-        write_png(&zones_dir.join(name), &image, &game.palette)?;
+        write_png(&zones_dir.join(&name), &image, &game.palette)?;
+        let marked = zone_report::marked_zone(&image, number, &game, mark_colors);
+        write_png(&marked_dir.join(&name), &marked, &game.palette)?;
         zone_images.push(image);
     }
-    println!("wrote zones/ ({} zones)", zone_images.len());
+    println!(
+        "wrote zones/ and zones-marked/ ({} zones)",
+        zone_images.len()
+    );
     save("zones.png", &overview(&zone_images))?;
+    fs::write(
+        output_dir.join("zones.txt"),
+        zone_report::zones_report(&game),
+    )?;
+    println!("wrote zones.txt");
 
     for (&tile_id, name) in &game.tile_names {
         let tile = game.tiles.get(usize::from(tile_id)).ok_or_else(|| {

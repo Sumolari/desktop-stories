@@ -9,5 +9,6 @@ pub mod szdd;
 pub mod text;
 pub mod tile;
 pub mod zone;
+pub mod zone_extras;
 
 pub use game::{GameData, LoadError};
