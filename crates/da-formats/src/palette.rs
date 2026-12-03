@@ -1,0 +1,141 @@
+//! The 256-color palette. It is not in the `.DAW` file but in the game
+//! executable, as 256 entries of blue, green, red and a zero byte.
+
+use std::collections::HashSet;
+use std::fmt;
+
+pub const COLORS: usize = 256;
+const ENTRY_LEN: usize = 4;
+pub const PALETTE_LEN: usize = COLORS * ENTRY_LEN;
+/// A real palette has many different colors; zero-filled or repeated data does not.
+const MIN_DISTINCT_COLORS: usize = 150;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Rgb {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Palette(pub [Rgb; COLORS]);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    NotFound,
+    Ambiguous { offsets: Vec<usize> },
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound => write!(f, "no palette found in the executable"),
+            Self::Ambiguous { offsets } => {
+                write!(f, "more than one possible palette, at offsets {offsets:?}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl Palette {
+    #[must_use]
+    pub fn from_bgrx(bytes: &[u8; PALETTE_LEN]) -> Self {
+        Self(std::array::from_fn(|i| {
+            let entry = &bytes[i * ENTRY_LEN..];
+            Rgb {
+                r: entry[2],
+                g: entry[1],
+                b: entry[0],
+            }
+        }))
+    }
+
+    /// Finds the palette in the game executable.
+    ///
+    /// # Errors
+    /// Returns an error when no block, or more than one block, has the shape of a palette.
+    pub fn find_in_executable(exe: &[u8]) -> Result<(usize, Self), Error> {
+        let candidates: Vec<(usize, &[u8; PALETTE_LEN])> = exe
+            .windows(PALETTE_LEN)
+            .enumerate()
+            .filter_map(|(offset, block)| Some((offset, block.first_chunk::<PALETTE_LEN>()?)))
+            .filter(|(_, block)| looks_like_palette(block))
+            .collect();
+        match candidates.as_slice() {
+            [] => Err(Error::NotFound),
+            [(offset, block)] => Ok((*offset, Self::from_bgrx(block))),
+            _ => Err(Error::Ambiguous {
+                offsets: candidates.iter().map(|(offset, _)| *offset).collect(),
+            }),
+        }
+    }
+
+    #[must_use]
+    pub fn color(&self, index: u8) -> Rgb {
+        self.0[usize::from(index)]
+    }
+}
+
+fn looks_like_palette(block: &[u8; PALETTE_LEN]) -> bool {
+    let (entries, _) = block.as_chunks::<ENTRY_LEN>();
+    if entries.iter().any(|entry| entry[3] != 0) {
+        return false;
+    }
+    let distinct: HashSet<&[u8]> = entries.iter().map(|entry| &entry[..3]).collect();
+    distinct.len() >= MIN_DISTINCT_COLORS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn palette_bytes() -> Vec<u8> {
+        (0..COLORS)
+            .flat_map(|i| {
+                let i = u8::try_from(i).unwrap();
+                [i, i.wrapping_add(1), i.wrapping_add(2), 0]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn reads_blue_green_red_order() {
+        let palette = Palette::from_bgrx(palette_bytes().as_slice().try_into().unwrap());
+        assert_eq!(
+            palette.color(10),
+            Rgb {
+                r: 12,
+                g: 11,
+                b: 10
+            }
+        );
+    }
+
+    #[test]
+    fn finds_palette_between_other_data() {
+        let mut exe = vec![0xAA; 100];
+        exe.extend(palette_bytes());
+        exe.extend([0xAA; 100]);
+        let (offset, palette) = Palette::find_in_executable(&exe).unwrap();
+        assert_eq!(offset, 100);
+        assert_eq!(palette.color(0), Rgb { r: 2, g: 1, b: 0 });
+    }
+
+    #[test]
+    fn accepts_input_shorter_than_a_palette() {
+        assert_eq!(
+            Palette::find_in_executable(&[0; 10]).unwrap_err(),
+            Error::NotFound
+        );
+    }
+
+    #[test]
+    fn reports_missing_palette() {
+        assert_eq!(
+            Palette::find_in_executable(&[0; 4096]).unwrap_err(),
+            Error::NotFound
+        );
+    }
+}
