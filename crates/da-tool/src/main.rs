@@ -37,7 +37,8 @@ render writes PNG files to check the decoded data:
   characters/   the 24 frames of each character, 3 rows of 8, as CC-NAME.png
   characters.txt  the values of each character, and the sound list
   puzzles.txt   each puzzle with its name, item and texts
-  actions.txt   the scripts of each zone: conditions (if) and instructions (do)
+  actions.txt   the opcode table, then the scripts of each zone: conditions (if)
+                and instructions (do), with readable opcode names
   names.txt     all names: tiles, zones, puzzles, actions";
 
 const ATLAS_COLUMNS: usize = 32;

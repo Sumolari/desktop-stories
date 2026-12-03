@@ -5,6 +5,7 @@ pub mod daw;
 pub mod game;
 pub mod image;
 pub mod names;
+pub mod opcode;
 pub mod palette;
 pub mod puzzle;
 pub mod render;
