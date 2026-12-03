@@ -41,10 +41,20 @@ name = "da-formats"
 version = "0.1.0"
 
 [[package]]
+name = "da-replay"
+version = "0.1.0"
+dependencies = [
+ "da-engine",
+ "da-formats",
+]
+
+[[package]]
 name = "da-tool"
 version = "0.1.0"
 dependencies = [
+ "da-engine",
  "da-formats",
+ "da-replay",
  "png",
 ]
 
@@ -54,6 +64,7 @@ version = "0.1.0"
 dependencies = [
  "da-engine",
  "da-formats",
+ "da-replay",
  "sdl3",
 ]
 

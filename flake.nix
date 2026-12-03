@@ -48,6 +48,8 @@
               pkgs.sdl3
               pkgs.lefthook
               pkgs.cocogitto
+              # Encodes the replay videos of `da-tool play` (AV1 with SVT-AV1).
+              pkgs.ffmpeg
               da-tool
             ];
             shellHook = ''

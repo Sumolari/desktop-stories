@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 da-engine = { path = "../da-engine" }
 da-formats = { path = "../da-formats" }
+da-replay = { path = "../da-replay" }
 sdl3 = { version = "0.23.0", features = ["use-pkg-config"] }
 
 [lints]

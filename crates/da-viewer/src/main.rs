@@ -1,14 +1,13 @@
 use std::error::Error;
 use std::fs;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use da_engine::{Direction, World};
+use da_engine::{Buttons, GameState, TICK};
 use da_formats::GameData;
 use da_formats::image::IndexedImage;
-use da_formats::render;
 use sdl3::event::Event;
-use sdl3::keyboard::Keycode;
+use sdl3::keyboard::{KeyboardState, Keycode, Scancode};
 use sdl3::pixels::{Color, PixelFormat};
 use sdl3::render::{ScaleMode, Texture, TextureCreator, WindowCanvas};
 use sdl3::sys::render::SDL_LOGICAL_PRESENTATION_LETTERBOX;
@@ -17,13 +16,16 @@ use sdl3::video::WindowContext;
 const USAGE: &str = "usage: da-viewer <daw-file> <exe-file> [zone-number]
 
 Without a zone number the window shows the start-up image first.
-Keys: arrows = walk (or leave the start-up image), Page Up/Page Down = next/previous zone,
-Home = start-up image, Escape = quit.";
+Keys: arrows = walk (hold to keep walking; also leave the start-up image),
+Page Up/Page Down = previous/next zone, Home = start-up image, Escape = quit.";
 
-/// The largest zone is 18 × 18 tiles of 32 pixels.
+/// The game picture is 18 × 18 tiles of 32 pixels.
 const WINDOW_SIZE: u32 = 18 * 32;
-/// The window shows a new frame at least this often, also when no event comes.
-const REDRAW_INTERVAL: Duration = Duration::from_millis(250);
+/// Seed of the random parts of the game. Fixed, so that two sessions with the same keys
+/// play the same.
+const SEED: u64 = 0;
+/// When the window falls this far behind the game clock, it skips the missed ticks.
+const MAX_LAG: Duration = Duration::from_secs(1);
 
 type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
 
@@ -41,7 +43,7 @@ fn main() -> ExitCode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Page {
     Startup,
-    Playing(World),
+    Playing(GameState),
 }
 
 fn run() -> Result<()> {
@@ -59,7 +61,7 @@ fn run() -> Result<()> {
     let enter = |zone: u16| -> Result<Page> {
         let zone = zone.min(last_zone);
         Ok(Page::Playing(
-            World::new(&game, zone).ok_or(format!("zone {zone} has no free cell"))?,
+            GameState::new(&game, zone, SEED).ok_or(format!("zone {zone} has no free cell"))?,
         ))
     };
 
@@ -79,58 +81,83 @@ fn run() -> Result<()> {
         None => Page::Startup,
     };
     let mut texture = show_page(&mut canvas, &texture_creator, &game, &page)?;
+    let mut next_tick = Instant::now();
     loop {
+        let mut next_page = None;
+        for event in events.poll_iter() {
+            let Event::KeyDown {
+                keycode: Some(key), ..
+            } = event
+            else {
+                if let Event::Quit { .. } = event {
+                    return Ok(());
+                }
+                continue;
+            };
+            next_page = match (&page, key) {
+                (_, Keycode::Escape) => return Ok(()),
+                (_, Keycode::Home) => Some(Page::Startup),
+                (Page::Startup, Keycode::Up | Keycode::Down | Keycode::Left | Keycode::Right) => {
+                    Some(enter(first_zone.unwrap_or(0))?)
+                }
+                (Page::Playing(state), Keycode::PageDown) => {
+                    Some(enter(state.world.zone.saturating_add(1))?)
+                }
+                (Page::Playing(state), Keycode::PageUp) => {
+                    Some(enter(state.world.zone.saturating_sub(1))?)
+                }
+                _ => next_page,
+            };
+        }
+
+        let now = Instant::now();
+        if now.duration_since(next_tick) > MAX_LAG {
+            next_tick = now;
+        }
+        if let (None, Page::Playing(state)) = (&next_page, &page) {
+            let buttons = held_buttons(&events.keyboard_state());
+            let mut current = state.clone();
+            while next_tick <= now {
+                current = current.step(&game, buttons).state;
+                next_tick += TICK;
+            }
+            if current.world == state.world {
+                page = Page::Playing(current);
+            } else {
+                next_page = Some(Page::Playing(current));
+            }
+        }
+        if let Some(next) = next_page {
+            page = next;
+            texture = show_page(&mut canvas, &texture_creator, &game, &page)?;
+        }
+
         canvas.set_draw_color(Color::RGB(0, 0, 0));
         canvas.clear();
         canvas.copy(&texture, None, None)?;
         canvas.present();
-
-        let Some(event) = events.wait_event_timeout(REDRAW_INTERVAL) else {
-            continue;
-        };
-        let key = match event {
-            Event::Quit { .. }
-            | Event::KeyDown {
-                keycode: Some(Keycode::Escape),
-                ..
-            } => return Ok(()),
-            Event::KeyDown {
-                keycode: Some(key), ..
-            } => key,
-            _ => continue,
-        };
-        let next = match (&mut page, key) {
-            (_, Keycode::Home) => Page::Startup,
-            (Page::Startup, Keycode::Up | Keycode::Down | Keycode::Left | Keycode::Right) => {
-                enter(first_zone.unwrap_or(0))?
-            }
-            (Page::Playing(world), Keycode::PageDown) => enter(world.zone.saturating_add(1))?,
-            (Page::Playing(world), Keycode::PageUp) => enter(world.zone.saturating_sub(1))?,
-            (Page::Playing(world), key) => {
-                let Some(direction) = direction(key) else {
-                    continue;
-                };
-                world.walk(&game, direction);
-                page.clone()
-            }
-            (Page::Startup, _) => continue,
-        };
-        page = next;
-        texture = show_page(&mut canvas, &texture_creator, &game, &page)?;
+        std::thread::sleep(
+            next_tick
+                .saturating_duration_since(Instant::now())
+                .min(TICK),
+        );
     }
 }
 
-fn direction(key: Keycode) -> Option<Direction> {
-    match key {
-        Keycode::Up => Some(Direction::Up),
-        Keycode::Down => Some(Direction::Down),
-        Keycode::Left => Some(Direction::Left),
-        Keycode::Right => Some(Direction::Right),
-        _ => None,
-    }
+fn held_buttons(keyboard: &KeyboardState) -> Buttons {
+    [
+        (Scancode::Up, Buttons::UP),
+        (Scancode::Down, Buttons::DOWN),
+        (Scancode::Left, Buttons::LEFT),
+        (Scancode::Right, Buttons::RIGHT),
+    ]
+    .into_iter()
+    .filter(|(scancode, _)| keyboard.is_scancode_pressed(*scancode))
+    .fold(Buttons::NONE, |buttons, (_, button)| buttons.with(button))
 }
 
 /// Renders the page into a new texture and sets the window title and logical size for it.
+/// The game picture is the same as in the videos of `da-tool play`.
 fn show_page<'a>(
     canvas: &mut WindowCanvas,
     texture_creator: &'a TextureCreator<WindowContext>,
@@ -139,9 +166,9 @@ fn show_page<'a>(
 ) -> Result<Texture<'a>> {
     let (image, title) = match page {
         Page::Startup => (game.startup_image.clone(), "start-up image".to_owned()),
-        Page::Playing(world) => {
+        Page::Playing(state) => {
+            let world = &state.world;
             let zone = world.current_zone(game);
-            let image = render::render_zone_with(zone, &game.tiles, &world.sprites(game))?;
             let title = format!(
                 "zone {} of {} - kind {} - {}x{} - hero at {}, {}",
                 world.zone,
@@ -152,7 +179,7 @@ fn show_page<'a>(
                 world.hero.position.x,
                 world.hero.position.y,
             );
-            (image, title)
+            (da_replay::frame(game, state)?, title)
         }
     };
     canvas.window().set_title(&format!("da-viewer - {title}"))?;

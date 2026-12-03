@@ -5,6 +5,7 @@ use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use da_engine::{GameState, InputScript};
 use da_formats::GameData;
 use da_formats::daw::Container;
 use da_formats::image::IndexedImage;
@@ -21,8 +22,19 @@ const USAGE: &str = "usage:
   da-tool expand <output-dir> <file>...
   da-tool sections <daw-file>
   da-tool render <daw-file> <exe-file> <output-dir>
+  da-tool play <daw-file> <exe-file> <input-script> <output-dir>
+  da-tool random-input <seed> <ticks> [zone]
 
 Files can be packed (SZDD, for example desktop.da_) or unpacked.
+
+play runs the game with the buttons of an input script (see random-input for the
+format) and writes:
+  trace.txt     one line for the start and one for each tick: input, state, events
+  replay.mp4    the run as an AV1 video at game speed, with a status bar: tick number,
+                buttons held, zone and hero position (needs ffmpeg with SVT-AV1)
+
+random-input writes an input script with random buttons and timing to standard output.
+The same seed always gives the same script.
 
 render writes PNG files to check the decoded data:
   palette.png   the 256 colors, 16 for each row, index 0 at the top left
@@ -58,6 +70,9 @@ fn main() -> ExitCode {
         ["expand", output_dir, inputs @ ..] if !inputs.is_empty() => expand(output_dir, inputs),
         ["sections", daw] => sections(daw),
         ["render", daw, exe, output_dir] => render_all(daw, exe, output_dir),
+        ["play", daw, exe, script, output_dir] => play(daw, exe, script, output_dir),
+        ["random-input", seed, ticks] => random_input(seed, ticks, "0"),
+        ["random-input", seed, ticks, zone] => random_input(seed, ticks, zone),
         _ => Err(USAGE.into()),
     };
     match result {
@@ -75,6 +90,32 @@ fn read(path: &str) -> Result<Vec<u8>> {
 
 fn load_game(daw: &str, exe: &str) -> Result<GameData> {
     Ok(GameData::from_bytes(&read(daw)?, &read(exe)?)?)
+}
+
+fn play(daw: &str, exe: &str, script: &str, output_dir: &str) -> Result<()> {
+    let game = load_game(daw, exe)?;
+    let text = fs::read_to_string(script).map_err(|error| format!("{script}: {error}"))?;
+    let script = InputScript::parse(&text).map_err(|error| format!("{script}: {error}"))?;
+    let start = GameState::new(&game, script.zone, script.seed)
+        .ok_or(format!("cannot start in zone {}", script.zone))?;
+    let ticks = start.run(&game, script.per_tick());
+
+    let output_dir = PathBuf::from(output_dir);
+    fs::create_dir_all(&output_dir)?;
+    fs::write(
+        output_dir.join("trace.txt"),
+        da_replay::trace(&start, &ticks),
+    )?;
+    println!("wrote trace.txt ({} ticks)", ticks.len());
+    da_replay::write_video(&game, &start, &ticks, &output_dir.join("replay.mp4"))?;
+    println!("wrote replay.mp4");
+    Ok(())
+}
+
+fn random_input(seed: &str, ticks: &str, zone: &str) -> Result<()> {
+    let script = InputScript::random(seed.parse()?, zone.parse()?, ticks.parse()?);
+    print!("{script}");
+    Ok(())
 }
 
 fn expand(output_dir: &str, inputs: &[&str]) -> Result<()> {
