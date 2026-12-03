@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use crate::action::{self, Action};
 use crate::character::{self, Character};
 use crate::daw::{self, Container, Tag};
 use crate::image::{IndexedImage, WrongSize};
@@ -37,10 +38,14 @@ pub struct GameData {
     pub sounds: Vec<String>,
     /// Puzzles by number. The name of puzzle `n` is `puzzle_names[n]`.
     pub puzzles: BTreeMap<u16, Puzzle>,
+    /// Scripts by zone number, in stored order. The name of action `n` of zone `z`
+    /// is `action_names[z][n]`.
+    pub actions: BTreeMap<u16, Vec<Action>>,
 }
 
 #[derive(Debug)]
 pub enum LoadError {
+    Action(action::Error),
     Character(character::Error),
     Puzzle(puzzle::Error),
     Packed(szdd::Error),
@@ -55,6 +60,7 @@ pub enum LoadError {
 impl fmt::Display for LoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Action(error) => error.fmt(f),
             Self::Character(error) => error.fmt(f),
             Self::Puzzle(error) => error.fmt(f),
             Self::Packed(error) => error.fmt(f),
@@ -81,6 +87,7 @@ macro_rules! from_error {
 }
 
 from_error!(
+    action::Error => Action,
     character::Error => Character,
     puzzle::Error => Puzzle,
     szdd::Error => Packed,
@@ -124,6 +131,7 @@ impl GameData {
             )?,
             sounds: character::parse_sounds(section(Tag::SOUNDS)?)?,
             puzzles: puzzle::parse_puzzles(section(Tag::PUZZLES)?)?,
+            actions: action::parse_actions(section(Tag::ACTIONS)?)?,
             zones,
             tile_names: names::parse_numbered_names(container.section(Tag::TILE_NAMES)?.data)?,
             zone_names: names::parse_numbered_names(container.section(Tag::ZONE_NAMES)?.data)?,

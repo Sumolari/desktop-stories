@@ -11,6 +11,7 @@ use da_formats::image::IndexedImage;
 use da_formats::palette::Palette;
 use da_formats::{render, szdd};
 
+mod action_report;
 mod character_report;
 mod puzzle_report;
 mod zone_report;
@@ -36,6 +37,7 @@ render writes PNG files to check the decoded data:
   characters/   the 24 frames of each character, 3 rows of 8, as CC-NAME.png
   characters.txt  the values of each character, and the sound list
   puzzles.txt   each puzzle with its name, item and texts
+  actions.txt   the scripts of each zone: conditions (if) and instructions (do)
   names.txt     all names: tiles, zones, puzzles, actions";
 
 const ATLAS_COLUMNS: usize = 32;
@@ -193,6 +195,11 @@ fn render_all(daw: &str, exe: &str, output_dir: &str) -> Result<()> {
         puzzle_report::puzzles_report(&game),
     )?;
     println!("wrote puzzles.txt");
+    fs::write(
+        output_dir.join("actions.txt"),
+        action_report::actions_report(&game),
+    )?;
+    println!("wrote actions.txt");
 
     fs::write(output_dir.join("names.txt"), names_report(&game))?;
     println!("wrote names.txt");

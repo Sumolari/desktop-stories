@@ -1,3 +1,4 @@
+pub mod action;
 mod bytes;
 pub mod character;
 pub mod daw;
