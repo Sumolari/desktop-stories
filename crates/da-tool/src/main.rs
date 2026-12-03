@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::BufWriter;
@@ -22,7 +23,9 @@ render writes PNG files to check the decoded data:
   startup.png   the start-up image
   tiles.png     all tiles, 32 for each row
   zones.png     all zones at quarter size, 20 for each row
-  zones/        each zone at full size, as zone-NNN-kind-KK.png";
+  zones/        each zone at full size, as zone-NNN-kind-KK-NAME.png
+  items/        each tile that has a name, as TTTT-NAME.png
+  names.txt     all names: tiles, zones, puzzles, actions";
 
 const ATLAS_COLUMNS: usize = 32;
 const SWATCH_SIZE: usize = 16;
@@ -109,7 +112,9 @@ fn render_all(daw: &str, exe: &str, output_dir: &str) -> Result<()> {
     let game = load_game(daw, exe)?;
     let output_dir = PathBuf::from(output_dir);
     let zones_dir = output_dir.join("zones");
+    let items_dir = output_dir.join("items");
     fs::create_dir_all(&zones_dir)?;
+    fs::create_dir_all(&items_dir)?;
     let save = |name: &str, image: &IndexedImage| {
         write_png(&output_dir.join(name), image, &game.palette)?;
         println!("wrote {name} ({}x{})", image.width, image.height);
@@ -124,13 +129,71 @@ fn render_all(daw: &str, exe: &str, output_dir: &str) -> Result<()> {
     for (index, zone) in game.zones.iter().enumerate() {
         let image = render::render_zone(zone, &game.tiles)
             .map_err(|error| format!("zone {index}: {error}"))?;
-        let name = format!("zone-{index:03}-kind-{:02}.png", zone.kind);
+        let zone_name = u16::try_from(index)
+            .ok()
+            .and_then(|number| game.zone_names.get(&number))
+            .map_or(String::new(), |name| format!("-{}", file_name_part(name)));
+        let name = format!("zone-{index:03}-kind-{:02}{zone_name}.png", zone.kind);
         write_png(&zones_dir.join(name), &image, &game.palette)?;
         zone_images.push(image);
     }
     println!("wrote zones/ ({} zones)", zone_images.len());
     save("zones.png", &overview(&zone_images))?;
+
+    for (&tile_id, name) in &game.tile_names {
+        let tile = game.tiles.get(usize::from(tile_id)).ok_or_else(|| {
+            format!("tile name {name:?} is for tile {tile_id}, which does not exist")
+        })?;
+        let image = render::tile_atlas(std::slice::from_ref(tile), 1);
+        let file = format!("{tile_id:04}-{}.png", file_name_part(name));
+        write_png(&items_dir.join(file), &image, &game.palette)?;
+    }
+    println!("wrote items/ ({} named tiles)", game.tile_names.len());
+
+    fs::write(output_dir.join("names.txt"), names_report(&game))?;
+    println!("wrote names.txt");
     Ok(())
+}
+
+/// Keeps letters and digits (also accented ones) and puts `-` in place of other characters.
+fn file_name_part(name: &str) -> String {
+    name.chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
+fn names_report(game: &GameData) -> String {
+    use std::fmt::Write;
+    let mut report = String::new();
+    let mut line = |text: String| writeln!(report, "{text}").expect("writing to a String");
+
+    line(format!("TILE NAMES ({})", game.tile_names.len()));
+    for (tile, name) in &game.tile_names {
+        line(format!("  tile {tile:4}  {name}"));
+    }
+    line(format!("\nZONE NAMES ({})", game.zone_names.len()));
+    for (number, name) in &game.zone_names {
+        let details = game.zones.get(usize::from(*number)).map_or_else(
+            || "zone does not exist".to_owned(),
+            |zone| format!("kind {:2}  {}x{}", zone.kind, zone.width, zone.height),
+        );
+        line(format!("  zone {number:3}  {details:<16}  {name}"));
+    }
+    line(format!("\nPUZZLE NAMES ({})", game.puzzle_names.len()));
+    for (number, name) in game.puzzle_names.iter().enumerate() {
+        line(format!("  puzzle {number:3}  {name}"));
+    }
+    let action_count: usize = game.action_names.values().map(BTreeMap::len).sum();
+    line(format!(
+        "\nACTION NAMES ({action_count} in {} zones)",
+        game.action_names.len()
+    ));
+    for (zone, actions) in &game.action_names {
+        for (number, name) in actions {
+            line(format!("  zone {zone:3}  action {number:3}  {name}"));
+        }
+    }
+    report
 }
 
 /// Each palette index as a square, so that the PNG palette shows the colors.

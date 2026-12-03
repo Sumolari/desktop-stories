@@ -1,7 +1,9 @@
+use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::daw::{self, Container, Tag};
 use crate::image::{IndexedImage, WrongSize};
+use crate::names;
 use crate::palette::{self, Palette};
 use crate::szdd;
 use crate::tile::{self, Tile};
@@ -14,6 +16,13 @@ pub struct GameData {
     pub startup_image: IndexedImage,
     pub tiles: Vec<Tile>,
     pub zones: Vec<Zone>,
+    /// Item names, by tile number. Only some tiles have a name.
+    pub tile_names: BTreeMap<u16, String>,
+    /// Internal names, by zone number.
+    pub zone_names: BTreeMap<u16, String>,
+    pub puzzle_names: Vec<String>,
+    /// Internal names, by zone number, then by action number.
+    pub action_names: BTreeMap<u16, BTreeMap<u16, String>>,
 }
 
 #[derive(Debug)]
@@ -23,6 +32,7 @@ pub enum LoadError {
     Palette(palette::Error),
     Size(WrongSize),
     Zone(zone::Error),
+    Names(names::Truncated),
 }
 
 impl fmt::Display for LoadError {
@@ -33,6 +43,7 @@ impl fmt::Display for LoadError {
             Self::Palette(error) => error.fmt(f),
             Self::Size(error) => error.fmt(f),
             Self::Zone(error) => error.fmt(f),
+            Self::Names(error) => error.fmt(f),
         }
     }
 }
@@ -55,6 +66,7 @@ from_error!(
     palette::Error => Palette,
     WrongSize => Size,
     zone::Error => Zone,
+    names::Truncated => Names,
 );
 
 impl GameData {
@@ -73,6 +85,10 @@ impl GameData {
             startup_image: IndexedImage::startup(container.section(Tag::STARTUP_IMAGE)?.data)?,
             tiles: tile::parse_tiles(container.section(Tag::TILES)?.data)?,
             zones: zone::parse_zones(container.section(Tag::ZONES)?.data)?,
+            tile_names: names::parse_numbered_names(container.section(Tag::TILE_NAMES)?.data)?,
+            zone_names: names::parse_numbered_names(container.section(Tag::ZONE_NAMES)?.data)?,
+            puzzle_names: names::parse_puzzle_names(container.section(Tag::PUZZLE_NAMES)?.data)?,
+            action_names: names::parse_action_names(container.section(Tag::ACTION_NAMES)?.data)?,
         })
     }
 }

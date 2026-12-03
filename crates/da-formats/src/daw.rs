@@ -16,6 +16,10 @@ impl Tag {
     pub const STARTUP_IMAGE: Self = Self(*b"STUP");
     pub const TILES: Self = Self(*b"TILE");
     pub const ZONES: Self = Self(*b"ZONE");
+    pub const TILE_NAMES: Self = Self(*b"TNAM");
+    pub const ZONE_NAMES: Self = Self(*b"ZNAM");
+    pub const PUZZLE_NAMES: Self = Self(*b"PNAM");
+    pub const ACTION_NAMES: Self = Self(*b"ANAM");
 }
 
 impl fmt::Display for Tag {

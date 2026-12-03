@@ -2,9 +2,11 @@ mod bytes;
 pub mod daw;
 pub mod game;
 pub mod image;
+pub mod names;
 pub mod palette;
 pub mod render;
 pub mod szdd;
+pub mod text;
 pub mod tile;
 pub mod zone;
 
