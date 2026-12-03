@@ -29,6 +29,7 @@ impl Tag {
     pub const CHARACTERS: Self = Self(*b"CHAR");
     pub const CHARACTER_WEAPONS: Self = Self(*b"CHWP");
     pub const CHARACTER_AUX: Self = Self(*b"CAUX");
+    pub const PUZZLES: Self = Self(*b"PUZ2");
 }
 
 impl fmt::Display for Tag {

@@ -12,6 +12,7 @@ use da_formats::palette::Palette;
 use da_formats::{render, szdd};
 
 mod character_report;
+mod puzzle_report;
 mod zone_report;
 use zone_report::MarkColors;
 
@@ -34,6 +35,7 @@ render writes PNG files to check the decoded data:
   items/        each tile that has a name, as TTTT-NAME.png
   characters/   the 24 frames of each character, 3 rows of 8, as CC-NAME.png
   characters.txt  the values of each character, and the sound list
+  puzzles.txt   each puzzle with its name, item and texts
   names.txt     all names: tiles, zones, puzzles, actions";
 
 const ATLAS_COLUMNS: usize = 32;
@@ -186,6 +188,11 @@ fn render_all(daw: &str, exe: &str, output_dir: &str) -> Result<()> {
         character_report::characters_report(&game),
     )?;
     println!("wrote characters.txt");
+    fs::write(
+        output_dir.join("puzzles.txt"),
+        puzzle_report::puzzles_report(&game),
+    )?;
+    println!("wrote puzzles.txt");
 
     fs::write(output_dir.join("names.txt"), names_report(&game))?;
     println!("wrote names.txt");

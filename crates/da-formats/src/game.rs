@@ -6,6 +6,7 @@ use crate::daw::{self, Container, Tag};
 use crate::image::{IndexedImage, WrongSize};
 use crate::names;
 use crate::palette::{self, Palette};
+use crate::puzzle::{self, Puzzle};
 use crate::szdd;
 use crate::tile::{self, Tile};
 use crate::zone::{self, Zone};
@@ -34,11 +35,14 @@ pub struct GameData {
     /// Sound file paths, by sound number, as the developers wrote them.
     /// Use [`character::sound_file_name`] to get the file name.
     pub sounds: Vec<String>,
+    /// Puzzles by number. The name of puzzle `n` is `puzzle_names[n]`.
+    pub puzzles: BTreeMap<u16, Puzzle>,
 }
 
 #[derive(Debug)]
 pub enum LoadError {
     Character(character::Error),
+    Puzzle(puzzle::Error),
     Packed(szdd::Error),
     Container(daw::Error),
     Palette(palette::Error),
@@ -52,6 +56,7 @@ impl fmt::Display for LoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Character(error) => error.fmt(f),
+            Self::Puzzle(error) => error.fmt(f),
             Self::Packed(error) => error.fmt(f),
             Self::Container(error) => error.fmt(f),
             Self::Palette(error) => error.fmt(f),
@@ -77,6 +82,7 @@ macro_rules! from_error {
 
 from_error!(
     character::Error => Character,
+    puzzle::Error => Puzzle,
     szdd::Error => Packed,
     daw::Error => Container,
     palette::Error => Palette,
@@ -117,6 +123,7 @@ impl GameData {
                 section(Tag::CHARACTER_AUX)?,
             )?,
             sounds: character::parse_sounds(section(Tag::SOUNDS)?)?,
+            puzzles: puzzle::parse_puzzles(section(Tag::PUZZLES)?)?,
             zones,
             tile_names: names::parse_numbered_names(container.section(Tag::TILE_NAMES)?.data)?,
             zone_names: names::parse_numbered_names(container.section(Tag::ZONE_NAMES)?.data)?,

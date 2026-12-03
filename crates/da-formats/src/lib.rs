@@ -5,6 +5,7 @@ pub mod game;
 pub mod image;
 pub mod names;
 pub mod palette;
+pub mod puzzle;
 pub mod render;
 pub mod szdd;
 pub mod text;
