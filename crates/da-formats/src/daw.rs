@@ -25,6 +25,10 @@ impl Tag {
     pub const ZONE_AUX_2: Self = Self(*b"ZAX2");
     pub const ZONE_AUX_3: Self = Self(*b"ZAX3");
     pub const ZONE_AUX_4: Self = Self(*b"ZAX4");
+    pub const SOUNDS: Self = Self(*b"SNDS");
+    pub const CHARACTERS: Self = Self(*b"CHAR");
+    pub const CHARACTER_WEAPONS: Self = Self(*b"CHWP");
+    pub const CHARACTER_AUX: Self = Self(*b"CAUX");
 }
 
 impl fmt::Display for Tag {

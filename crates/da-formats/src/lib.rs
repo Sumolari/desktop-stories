@@ -1,4 +1,5 @@
 mod bytes;
+pub mod character;
 pub mod daw;
 pub mod game;
 pub mod image;

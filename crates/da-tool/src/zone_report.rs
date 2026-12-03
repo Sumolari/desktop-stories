@@ -129,8 +129,11 @@ pub fn zones_report(game: &GameData) -> String {
         };
         for placement in &extras.characters {
             line(format!(
-                "  character  {:2} at ({:2}, {:2})",
-                placement.character, placement.x, placement.y
+                "  character  {:2} at ({:2}, {:2})  {}",
+                placement.character,
+                placement.x,
+                placement.y,
+                crate::character_report::character_name(game, placement.character)
             ));
         }
         line(format!(

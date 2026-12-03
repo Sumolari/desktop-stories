@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use crate::character::{self, Character};
 use crate::daw::{self, Container, Tag};
 use crate::image::{IndexedImage, WrongSize};
 use crate::names;
@@ -28,10 +29,16 @@ pub struct GameData {
     pub hotspots: BTreeMap<u16, Vec<Hotspot>>,
     /// One entry for each zone, in zone order.
     pub zone_extras: Vec<ZoneExtras>,
+    /// Characters by number, with the values from `CHWP` and `CAUX`.
+    pub characters: BTreeMap<u16, Character>,
+    /// Sound file paths, by sound number, as the developers wrote them.
+    /// Use [`character::sound_file_name`] to get the file name.
+    pub sounds: Vec<String>,
 }
 
 #[derive(Debug)]
 pub enum LoadError {
+    Character(character::Error),
     Packed(szdd::Error),
     Container(daw::Error),
     Palette(palette::Error),
@@ -44,6 +51,7 @@ pub enum LoadError {
 impl fmt::Display for LoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Character(error) => error.fmt(f),
             Self::Packed(error) => error.fmt(f),
             Self::Container(error) => error.fmt(f),
             Self::Palette(error) => error.fmt(f),
@@ -68,6 +76,7 @@ macro_rules! from_error {
 }
 
 from_error!(
+    character::Error => Character,
     szdd::Error => Packed,
     daw::Error => Container,
     palette::Error => Palette,
@@ -102,6 +111,12 @@ impl GameData {
             tiles: tile::parse_tiles(container.section(Tag::TILES)?.data)?,
             hotspots: zone_extras::parse_hotspots(section(Tag::HOTSPOTS)?)?,
             zone_extras: zone_extras::parse_zone_extras(aux_sections, zones.len())?,
+            characters: character::parse_characters(
+                section(Tag::CHARACTERS)?,
+                section(Tag::CHARACTER_WEAPONS)?,
+                section(Tag::CHARACTER_AUX)?,
+            )?,
+            sounds: character::parse_sounds(section(Tag::SOUNDS)?)?,
             zones,
             tile_names: names::parse_numbered_names(container.section(Tag::TILE_NAMES)?.data)?,
             zone_names: names::parse_numbered_names(container.section(Tag::ZONE_NAMES)?.data)?,
