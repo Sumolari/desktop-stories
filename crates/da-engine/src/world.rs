@@ -90,6 +90,18 @@ pub enum Step {
     },
 }
 
+/// The result of [`World::character_bump`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CharacterBump {
+    /// An enemy frame. The original plays `INDYHURT.WAV`, then damages the hero by the
+    /// damage of the character of the first placement at the cell. There is no damage
+    /// when no living character is placed there.
+    Enemy { damage: Option<u16> },
+    /// Another character frame. The original goes to other code, probably a talk; the
+    /// engine does not have it yet.
+    Other,
+}
+
 /// The result of [`World::push`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Push {
@@ -97,6 +109,76 @@ pub struct Push {
     pub to: Position,
     /// The hero went into the cell that the object left.
     pub hero_moved: bool,
+}
+
+/// The difficulty of the original when its settings do not have one (`Difficulty` in
+/// section `OPTIONS`).
+pub const DEFAULT_DIFFICULTY: u16 = 50;
+/// The damage formula divides by 100 / difficulty, so the engine keeps the difficulty in
+/// 1..=100. The range of the difficulty dialog of the original is not known.
+pub const MIN_DIFFICULTY: u16 = 1;
+pub const MAX_DIFFICULTY: u16 = 100;
+
+/// The damage of the hero, in the two values that the original keeps: `points` (1 to 100)
+/// and `level` (1 to 3). The start is level 1 with 1 point. The original changes them only
+/// as [`Health::change`] does, so `points` can go out of 1..=100 after a very large change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Health {
+    pub level: i16,
+    pub points: i16,
+}
+
+impl Health {
+    pub const FULL: Self = Self {
+        level: 1,
+        points: 1,
+    };
+
+    /// The value that the "health below" condition compares: 300 at the start, 1 at
+    /// the most damage.
+    #[must_use]
+    pub const fn value(self) -> i16 {
+        401_i16
+            .wrapping_sub(self.level.wrapping_mul(100))
+            .wrapping_sub(self.points)
+    }
+
+    /// At the most damage, the original ends the game as lost.
+    #[must_use]
+    pub const fn is_dead(self) -> bool {
+        self.points > 99 && self.level >= 3
+    }
+
+    /// A positive `amount` heals. A negative `amount` damages, divided by
+    /// 100 / `difficulty` and at least 1.
+    fn change(&mut self, amount: i16, difficulty: u16) {
+        if amount < 0 {
+            let divisor =
+                100 / i16::try_from(difficulty.clamp(MIN_DIFFICULTY, MAX_DIFFICULTY)).unwrap_or(1);
+            self.points = self
+                .points
+                .wrapping_add((amount / divisor).unsigned_abs().max(1).cast_signed());
+            if self.points > 100 {
+                self.points -= 100;
+                self.level += 1;
+                if self.level > 3 {
+                    *self = Self {
+                        level: 3,
+                        points: 100,
+                    };
+                }
+            }
+        } else {
+            self.points = self.points.wrapping_sub(amount);
+            if self.points < 1 {
+                self.points += 100;
+                self.level -= 1;
+                if self.level < 1 {
+                    *self = Self::FULL;
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -275,6 +357,9 @@ pub struct World {
     pub ending: Option<GameEnd>,
     /// How the game ended, for the "game won" and "game lost" conditions.
     pub ended: Option<GameEnd>,
+    pub health: Health,
+    /// Change it with [`World::set_difficulty`].
+    difficulty: u16,
     pub hero: Hero,
     /// Item tiles, in the order the hero got them.
     pub inventory: Vec<u16>,
@@ -300,6 +385,8 @@ impl World {
             zone,
             ending: None,
             ended: None,
+            health: Health::FULL,
+            difficulty: DEFAULT_DIFFICULTY,
             hero: Hero {
                 position,
                 facing: Direction::Down,
@@ -402,6 +489,49 @@ impl World {
             Some(item) => Step::FoundItem { item, at: target },
             None => Step::Moved,
         }
+    }
+
+    #[must_use]
+    pub const fn difficulty(&self) -> u16 {
+        self.difficulty
+    }
+
+    /// Keeps `difficulty` in [`MIN_DIFFICULTY`]..=[`MAX_DIFFICULTY`].
+    pub fn set_difficulty(&mut self, difficulty: u16) {
+        self.difficulty = difficulty.clamp(MIN_DIFFICULTY, MAX_DIFFICULTY);
+    }
+
+    /// Damages the hero by `amount`, scaled by the difficulty. At the most damage, the
+    /// next tick ends the game as lost, if it is not already won.
+    pub fn hurt(&mut self, amount: u16) {
+        let amount = i16::try_from(amount).unwrap_or(i16::MAX);
+        self.health.change(-amount, self.difficulty);
+        if self.health.is_dead() && self.ended != Some(GameEnd::Won) {
+            self.ending = Some(GameEnd::Lost);
+        }
+    }
+
+    /// What a bump into the object at `cell` does, if that object is a character frame.
+    #[must_use]
+    pub fn character_bump(&self, game: &GameData, cell: Position) -> Option<CharacterBump> {
+        let state = self.zone_state();
+        let tile = game
+            .tiles
+            .get(usize::from(state.tile(cell, OBJECT_LAYER)?))?;
+        if !tile.has(flags::CHARACTER) {
+            return None;
+        }
+        if !tile.has(flags::ENEMY) {
+            return Some(CharacterBump::Other);
+        }
+        let damage = state
+            .characters
+            .iter()
+            .find(|placed| placed.position == cell)
+            .and_then(|placed| placed.character)
+            .and_then(|number| game.characters.get(&number))
+            .map(|character| character.damage);
+        Some(CharacterBump::Enemy { damage })
     }
 
     /// The item of an item hotspot at `cell`. The object layer of the cell must be empty
@@ -730,5 +860,68 @@ pub(crate) mod tests {
                 .collect(),
             ..Default::default()
         }
+    }
+
+    fn health(level: i16, points: i16) -> Health {
+        Health { level, points }
+    }
+
+    #[test]
+    fn damage_is_divided_by_100_over_the_difficulty_and_is_at_least_1() {
+        let mut hurt = Health::FULL;
+        hurt.change(-10, 50);
+        assert_eq!((hurt, hurt.value()), (health(1, 6), 295));
+        hurt.change(-1, 50);
+        assert_eq!(hurt, health(1, 7));
+        hurt.change(-10, 100);
+        assert_eq!(hurt, health(1, 17));
+    }
+
+    #[test]
+    fn damage_goes_into_the_next_level_once_and_stops_at_the_most_damage() {
+        let mut hurt = health(1, 98);
+        hurt.change(-10, 100);
+        assert_eq!(hurt, health(2, 8));
+        let mut lose_game = Health::FULL;
+        lose_game.change(-300, 50);
+        assert_eq!(lose_game, health(2, 51));
+        let mut last = health(3, 95);
+        last.change(-10, 100);
+        assert_eq!(
+            (last, last.is_dead(), last.value()),
+            (health(3, 100), true, 1)
+        );
+    }
+
+    #[test]
+    fn healing_goes_back_one_level_and_stops_at_no_damage() {
+        let mut healed = health(2, 5);
+        healed.change(10, 50);
+        assert_eq!(healed, health(1, 95));
+        healed.change(200, 50);
+        assert_eq!(healed, Health::FULL);
+    }
+
+    #[test]
+    fn the_most_damage_loses_the_game_only_if_it_is_not_won() {
+        let mut world = World::new(&game(), 0).unwrap();
+        world.set_difficulty(100);
+        world.health = health(3, 95);
+        world.ended = Some(GameEnd::Won);
+        world.hurt(10);
+        assert_eq!(world.ending, None);
+        world.ended = None;
+        world.hurt(10);
+        assert_eq!(world.ending, Some(GameEnd::Lost));
+    }
+
+    #[test]
+    fn difficulty_stays_in_its_range() {
+        let mut world = World::new(&game(), 0).unwrap();
+        assert_eq!(world.difficulty(), DEFAULT_DIFFICULTY);
+        world.set_difficulty(0);
+        assert_eq!(world.difficulty(), MIN_DIFFICULTY);
+        world.set_difficulty(500);
+        assert_eq!(world.difficulty(), MAX_DIFFICULTY);
     }
 }

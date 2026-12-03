@@ -24,6 +24,9 @@ pub mod flags {
     /// A frame of a character. On 111 tiles. In `DESKADV.EXE`, a bump into such a tile
     /// goes to the character code, not to the push or hotspot code.
     pub const CHARACTER: u32 = 0x100;
+    /// A frame of an enemy, with [`CHARACTER`]. In `DESKADV.EXE`, a bump into such a tile
+    /// plays `INDYHURT.WAV` and damages the hero.
+    pub const ENEMY: u32 = 0x2_0000;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

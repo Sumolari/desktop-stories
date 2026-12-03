@@ -54,7 +54,8 @@ pub struct Character {
     pub reference: Option<u16>,
     /// Probably health: large values for strong enemies. Not confirmed.
     pub health: u16,
-    /// Probably damage. Not confirmed.
+    /// The damage that the character does to the hero. `DESKADV.EXE` reads it from `CAUX`
+    /// and uses it when the hero bumps into the character.
     pub damage: u16,
 }
 

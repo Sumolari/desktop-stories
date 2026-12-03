@@ -53,7 +53,7 @@ fn scripted_walk_goes_through_a_door() {
 
 /// Mean difference of one colour channel between a decoded frame and the drawn frame.
 /// AV1 with 4:2:0 colour is not lossless, so the frames are close but not equal; the
-/// largest mean seen for this walk was 4.31. This limit finds frames that are very
+/// largest mean seen for this walk was 4.32. This limit finds frames that are very
 /// wrong; `video_shows_every_tick` finds frames that are in the wrong place.
 const MAX_MEAN_DIFFERENCE: f64 = 6.0;
 

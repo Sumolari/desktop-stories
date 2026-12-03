@@ -33,6 +33,9 @@ use crate::rng::Rng;
 use crate::state::Event;
 use crate::world::{Direction, FLOOR_LAYER, GameEnd, OBJECT_LAYER, Position, World, ZoneState};
 
+/// The damage that "lose game" does to the hero before it ends the game.
+const LOSE_GAME_DAMAGE: u16 = 300;
+
 /// One unit of the `wait` and `walk hero` delays. The original measures it with a clock,
 /// not in ticks, so it does not change with the game speed.
 pub const WAIT_UNIT: Duration = Duration::from_millis(100);
@@ -237,6 +240,7 @@ impl ScriptRun {
                     && tile_is(state, position(a0, a1), OBJECT_LAYER, a2)
             }
             c::ZONE_SET_UP => self.trigger.set_up,
+            c::HEALTH_BELOW => world.health.value() < a0,
             c::GAME_WON => world.ended == Some(GameEnd::Won),
             c::GAME_LOST => world.ended == Some(GameEnd::Lost),
             c::ZONE_ENTERED => self.trigger.entered,
@@ -348,9 +352,7 @@ impl ScriptRun {
             | i::ENABLE_ALL_CHARACTERS
             | i::DISABLE_ALL_CHARACTERS => set_characters_enabled(command, world),
             i::WALK_HERO => return self.walk_hero(command, world),
-            // "Lose game" also adds 300 damage to the hero, and the engine has no health yet.
-            i::WIN_GAME => world.ending = Some(GameEnd::Won),
-            i::LOSE_GAME => world.ending = Some(GameEnd::Lost),
+            i::WIN_GAME | i::LOSE_GAME => end_game(command, world),
             i::ADD_ITEM => add_item(a0, world, events),
             // -1 is the item of the world cell, and the world map is not in the engine yet.
             i::TAKE_ITEM_AT => {
@@ -409,6 +411,16 @@ impl ScriptRun {
         self.walking = Some(next);
         self.instruction = self.instruction.map(|index| index - 1);
         Some(Pause::Wait(self::delay(delay)))
+    }
+}
+
+/// The game ends at the start of the next tick. "Lose game" first damages the hero.
+fn end_game(command: &Command, world: &mut World) {
+    if command.opcode == i::LOSE_GAME {
+        world.hurt(LOSE_GAME_DAMAGE);
+        world.ending = Some(GameEnd::Lost);
+    } else {
+        world.ending = Some(GameEnd::Won);
     }
 }
 
@@ -529,6 +541,7 @@ mod tests {
     use crate::input::Buttons;
     use crate::state::GameState;
     use crate::test_game::{WALL, game};
+    use crate::world::Health;
 
     const ITEM: i16 = 7;
 
@@ -1060,5 +1073,49 @@ mod tests {
             state.step(&game, Buttons::NONE).state
         });
         assert_eq!(later.world.zone_state().counter, 5);
+    }
+
+    #[test]
+    fn lose_game_damages_the_hero_and_ends_the_game() {
+        let game = game_with(vec![action(
+            vec![command(c::ZONE_SET_UP, &[])],
+            vec![command(i::LOSE_GAME, &[])],
+        )]);
+        let state = start(&game).step(&game, Buttons::NONE).state;
+        assert_eq!(
+            state.world.health,
+            Health {
+                level: 2,
+                points: 51
+            }
+        );
+        assert_eq!(state.world.ending, Some(GameEnd::Lost));
+    }
+
+    #[test]
+    fn health_below_compares_the_health_value() {
+        let game = game_with(vec![
+            action(
+                vec![
+                    command(c::ZONE_SET_UP, &[]),
+                    command(c::HEALTH_BELOW, &[281]),
+                ],
+                vec![command(i::DISABLE_ACTION, &[])],
+            ),
+            action(
+                vec![
+                    command(c::ZONE_SET_UP, &[]),
+                    command(c::HEALTH_BELOW, &[280]),
+                ],
+                vec![command(i::DISABLE_ACTION, &[])],
+            ),
+        ]);
+        let mut state = start(&game);
+        state.world.health = Health {
+            level: 1,
+            points: 21,
+        };
+        let state = state.step(&game, Buttons::NONE).state;
+        assert_eq!(state.world.zone_state().actions_enabled, [false, true]);
     }
 }

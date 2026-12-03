@@ -7,6 +7,7 @@
 //! seed 42        random seed of the game (optional, default 0)
 //! zone 8         start zone (optional, default 0)
 //! tick 140       tick length in milliseconds, 96 to 185 (optional, default 140)
+//! difficulty 50  difficulty, 1 to 100 (optional, default 50)
 //! 12 right       hold Right for 12 ticks
 //! 3 -            hold nothing for 3 ticks
 //! 4 up+left      hold Up and Left for 4 ticks
@@ -107,6 +108,8 @@ pub struct InputScript {
     pub zone: u16,
     /// `None` keeps the default of the game state.
     pub tick_length: Option<Duration>,
+    /// `None` keeps the default of the game state.
+    pub difficulty: Option<u16>,
     pub segments: Vec<Segment>,
 }
 
@@ -153,6 +156,13 @@ impl InputScript {
                     let milliseconds = value.parse().map_err(|e| error(format!("tick: {e}")))?;
                     script.tick_length = Some(Duration::from_millis(milliseconds));
                 }
+                ["difficulty", value] => {
+                    script.difficulty = Some(
+                        value
+                            .parse()
+                            .map_err(|e| error(format!("difficulty: {e}")))?,
+                    );
+                }
                 [ticks, buttons] => script.segments.push(Segment {
                     ticks: ticks
                         .parse()
@@ -165,13 +175,17 @@ impl InputScript {
         Ok(script)
     }
 
-    /// The state at the start of the run: zone, seed and tick length of the script.
+    /// The state at the start of the run: zone, seed, tick length and difficulty of the
+    /// script.
     /// Returns `None` if the zone does not exist or has no free cell.
     #[must_use]
     pub fn start(&self, game: &GameData) -> Option<GameState> {
         let mut state = GameState::new(game, self.zone, self.seed)?;
         if let Some(length) = self.tick_length {
             state.set_tick_length(length);
+        }
+        if let Some(difficulty) = self.difficulty {
+            state.world.set_difficulty(difficulty);
         }
         Some(state)
     }
@@ -214,6 +228,7 @@ impl InputScript {
             seed,
             zone,
             tick_length: None,
+            difficulty: None,
             segments,
         }
     }
@@ -225,6 +240,9 @@ impl fmt::Display for InputScript {
         writeln!(f, "zone {}", self.zone)?;
         if let Some(length) = self.tick_length {
             writeln!(f, "tick {}", length.as_millis())?;
+        }
+        if let Some(difficulty) = self.difficulty {
+            writeln!(f, "difficulty {difficulty}")?;
         }
         for segment in &self.segments {
             writeln!(f, "{} {}", segment.ticks, segment.buttons)?;
@@ -240,11 +258,12 @@ mod tests {
     #[test]
     fn reads_directives_segments_and_comments() {
         let script = InputScript::parse(
-            "# test\nseed 42\nzone 8\ntick 96\n\n2 right # walk\n1 -\n3 up+left\n",
+            "# test\nseed 42\nzone 8\ntick 96\ndifficulty 70\n\n2 right # walk\n1 -\n3 up+left\n",
         )
         .unwrap();
         assert_eq!((script.seed, script.zone), (42, 8));
         assert_eq!(script.tick_length, Some(Duration::from_millis(96)));
+        assert_eq!(script.difficulty, Some(70));
         let ticks: Vec<Buttons> = script.per_tick().collect();
         let up_left = Buttons::UP.with(Buttons::LEFT);
         assert_eq!(

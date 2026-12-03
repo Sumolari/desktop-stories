@@ -234,8 +234,8 @@ const CONDITIONS: [Option<OpcodeInfo>; 23] = [
     op(
         "health below",
         &["value"],
-        Likely,
-        "action names HealthCheck, NearDeathChk",
+        Confirmed,
+        "EXE: 401 - 100 x damage level - damage points is below the value; HealthCheck",
     ),
 ];
 

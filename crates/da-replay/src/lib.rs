@@ -68,12 +68,13 @@ fn state_text(state: &GameState) -> String {
     let hero = &state.world.hero;
     let items: Vec<String> = state.world.inventory.iter().map(u16::to_string).collect();
     let mut text = format!(
-        "tick {:5} zone {:3} hero {:2},{:2} {:<5} items [{}]",
+        "tick {:5} zone {:3} hero {:2},{:2} {:<5} health {:3} items [{}]",
         state.tick,
         state.world.zone,
         hero.position.x,
         hero.position.y,
         format!("{:?}", hero.facing).to_lowercase(),
+        state.world.health.value(),
         items.join(" "),
     );
     if !hero.visible {
@@ -141,10 +142,11 @@ pub fn status_lines(state: &GameState, input: Buttons) -> [String; 2] {
     [
         format!("tick {}  input {input}", state.tick),
         format!(
-            "zone {}  hero {},{}{}",
+            "zone {}  hero {},{}  health {}{}",
             state.world.zone,
             hero.x,
             hero.y,
+            state.world.health.value(),
             if state.message.is_some() {
                 "  message"
             } else {

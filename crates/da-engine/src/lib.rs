@@ -20,5 +20,6 @@ pub use script::{
 };
 pub use state::{DEFAULT_TICK_LENGTH, Event, GameState, MAX_TICK_LENGTH, MIN_TICK_LENGTH, Tick};
 pub use world::{
-    Direction, GameEnd, Hero, PlacedCharacter, Position, Push, Step, World, ZoneState,
+    CharacterBump, DEFAULT_DIFFICULTY, Direction, GameEnd, Health, Hero, MAX_DIFFICULTY,
+    MIN_DIFFICULTY, PlacedCharacter, Position, Push, Step, World, ZoneState,
 };

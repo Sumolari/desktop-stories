@@ -7,7 +7,7 @@ use crate::rng::Rng;
 use crate::script::{
     EntryCheck, Message, Pause, ScriptRun, Trigger, ZONE_CHANGE_TICKS_BETWEEN_CHECKS,
 };
-use crate::world::{Direction, GameEnd, OBJECT_LAYER, Position, Step, World};
+use crate::world::{CharacterBump, Direction, GameEnd, OBJECT_LAYER, Position, Step, World};
 
 /// The tick length when the player has not set one. The original gets each tick from a
 /// Windows timer. The player sets its interval with "Opciones → Velocidad del Juego…",
@@ -19,6 +19,8 @@ pub const MIN_TICK_LENGTH: Duration = Duration::from_millis(96);
 pub const MAX_TICK_LENGTH: Duration = Duration::from_millis(185);
 /// The sound that the original plays when the hero pushes an object (`PUSH.WAV`).
 const PUSH_SOUND: u16 = 1;
+/// `INDYHURT.WAV`.
+const HURT_SOUND: u16 = 4;
 
 /// Everything that decides what happens next. Two equal states that get the same
 /// buttons always give equal next states.
@@ -368,6 +370,18 @@ impl GameState {
             self.world.zone_state_mut().place_characters(game);
             self.wait = ZONE_CHANGE_TICKS_BETWEEN_CHECKS;
             self.script = Some(self.look_check(EntryCheck::SecondLook));
+        } else if let Some(bump) = script
+            .trigger
+            .bumped
+            .filter(|_| !script.prevents_push)
+            .and_then(|cell| self.world.character_bump(game, cell))
+        {
+            if let CharacterBump::Enemy { damage } = bump {
+                events.push(Event::Sound { sound: HURT_SOUND });
+                if let Some(damage) = damage {
+                    self.world.hurt(damage);
+                }
+            }
         } else if let Some(direction) = script.push.filter(|_| !script.prevents_push)
             && let Some(push) = self.world.push(game, direction)
         {
@@ -516,5 +530,59 @@ mod tests {
             start.run(&game, script.per_tick()),
             start.run(&game, script.per_tick())
         );
+    }
+
+    /// Zone 0 without doors, with an enemy of `damage` placed left of the hero, and a
+    /// character that is not an enemy placed right of the hero.
+    fn enemy_left_and_friend_right(damage: u16) -> GameData {
+        let mut game = game();
+        game.hotspots.clear();
+        let frame = |flags: u32| da_formats::tile::Tile {
+            flags,
+            pixels: Box::new([0; da_formats::tile::TILE_PIXELS]),
+        };
+        let enemy_tile = u16::try_from(game.tiles.len()).unwrap();
+        game.tiles.push(frame(
+            da_formats::tile::flags::CHARACTER | da_formats::tile::flags::ENEMY,
+        ));
+        game.tiles.push(frame(da_formats::tile::flags::CHARACTER));
+        let hero = game.characters[&0].clone();
+        let character = |tile: u16| da_formats::character::Character {
+            damage,
+            frames: [Some(tile); da_formats::character::FRAME_COUNT],
+            ..hero.clone()
+        };
+        game.characters.insert(1, character(enemy_tile));
+        game.characters.insert(2, character(enemy_tile + 1));
+        game.zones[0].cells[5][OBJECT_LAYER] = None;
+        let placed =
+            |character, x| da_formats::zone_extras::CharacterPlacement { character, x, y: 1 };
+        game.zone_extras = vec![da_formats::zone_extras::ZoneExtras {
+            characters: vec![placed(1, 0), placed(2, 2)],
+            ..Default::default()
+        }];
+        game
+    }
+
+    #[test]
+    fn bumping_into_an_enemy_plays_the_hurt_sound_and_damages_the_hero() {
+        let game = enemy_left_and_friend_right(20);
+        let state = ready(&game, 0, 0);
+        let tick = state.step(&game, Buttons::LEFT);
+        assert!(tick.events.contains(&Event::Sound { sound: HURT_SOUND }));
+        assert_eq!(tick.state.world.health.points, 11);
+        let tick = tick.state.step(&game, Buttons::RIGHT);
+        assert!(!tick.events.contains(&Event::Sound { sound: HURT_SOUND }));
+        assert_eq!(tick.state.world.health.points, 11);
+    }
+
+    #[test]
+    fn a_dead_enemy_tile_plays_the_hurt_sound_without_damage() {
+        let game = enemy_left_and_friend_right(20);
+        let mut state = ready(&game, 0, 0);
+        state.world.zone_state_mut().characters[0].character = None;
+        let tick = state.step(&game, Buttons::LEFT);
+        assert!(tick.events.contains(&Event::Sound { sound: HURT_SOUND }));
+        assert_eq!(tick.state.world.health, crate::world::Health::FULL);
     }
 }
