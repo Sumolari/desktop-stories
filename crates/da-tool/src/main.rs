@@ -9,11 +9,13 @@ use da_formats::image::IndexedImage;
 use da_formats::palette::Palette;
 use da_formats::szdd;
 use da_formats::tile::{self, TILE_SIZE};
+use da_formats::zone::{self, Zone};
 
 const USAGE: &str = "usage:
   da-tool expand <output-dir> <file>...
   da-tool sections <daw-file>
   da-tool export-images <daw-file> <exe-file> <output-dir>
+  da-tool export-zones <daw-file> <exe-file> <output-dir>
 
 Files can be packed (SZDD, for example desktop.da_) or unpacked.";
 
@@ -28,6 +30,7 @@ fn main() -> ExitCode {
         ["expand", output_dir, inputs @ ..] if !inputs.is_empty() => expand(output_dir, inputs),
         ["sections", daw] => sections(daw),
         ["export-images", daw, exe, output_dir] => export_images(daw, exe, output_dir),
+        ["export-zones", daw, exe, output_dir] => export_zones(daw, exe, output_dir),
         _ => Err(USAGE.into()),
     };
     match result {
@@ -114,6 +117,55 @@ fn export_images(daw: &str, exe: &str, output_dir: &str) -> Result<()> {
         tiles.len()
     );
     Ok(())
+}
+
+fn export_zones(daw: &str, exe: &str, output_dir: &str) -> Result<()> {
+    let data = read_unpacked(daw)?;
+    let container = Container::parse(&data)?;
+    let (_, palette) = Palette::find_in_executable(&read_unpacked(exe)?)?;
+    let tiles = tile::parse_tiles(container.section(Tag::TILES)?.data)?;
+    let zones = zone::parse_zones(container.section(Tag::ZONES)?.data)?;
+
+    let output_dir = PathBuf::from(output_dir);
+    fs::create_dir_all(&output_dir)?;
+    for (index, zone) in zones.iter().enumerate() {
+        let image = render_zone(zone, &tiles).map_err(|error| format!("zone {index}: {error}"))?;
+        let name = format!("zone-{index:03}-kind-{:02}.png", zone.kind);
+        write_png(&output_dir.join(name), &image, &palette)?;
+    }
+    println!("wrote {} zones", zones.len());
+    Ok(())
+}
+
+/// Draws the layers from the bottom up. Assumption, not yet confirmed:
+/// palette index 0 is transparent on the layers above the floor.
+fn render_zone(zone: &Zone, tiles: &[tile::Tile]) -> Result<IndexedImage> {
+    const TRANSPARENT: u8 = 0;
+    let width = zone.width * TILE_SIZE;
+    let mut pixels = vec![TRANSPARENT; width * zone.height * TILE_SIZE];
+    for (cell_index, cell) in zone.cells.iter().enumerate() {
+        let left = (cell_index % zone.width) * TILE_SIZE;
+        let top = (cell_index / zone.width) * TILE_SIZE;
+        for (layer, tile_id) in cell.iter().enumerate() {
+            let Some(tile_id) = *tile_id else { continue };
+            let tile = tiles
+                .get(usize::from(tile_id))
+                .ok_or_else(|| format!("tile {tile_id} does not exist"))?;
+            for (y, row) in tile.pixels.as_chunks::<TILE_SIZE>().0.iter().enumerate() {
+                let start = (top + y) * width + left;
+                for (target, &source) in pixels[start..start + TILE_SIZE].iter_mut().zip(row) {
+                    if layer == 0 || source != TRANSPARENT {
+                        *target = source;
+                    }
+                }
+            }
+        }
+    }
+    Ok(IndexedImage {
+        width,
+        height: zone.height * TILE_SIZE,
+        pixels,
+    })
 }
 
 fn tile_atlas(tiles: &[tile::Tile]) -> IndexedImage {

@@ -15,6 +15,7 @@ impl Tag {
     pub const END: Self = Self(*b"ENDF");
     pub const STARTUP_IMAGE: Self = Self(*b"STUP");
     pub const TILES: Self = Self(*b"TILE");
+    pub const ZONES: Self = Self(*b"ZONE");
 }
 
 impl fmt::Display for Tag {
