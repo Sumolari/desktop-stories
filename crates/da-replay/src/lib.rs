@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use da_engine::{Buttons, Event, GameState, Tick};
+use da_engine::{Buttons, Event, GameEnd, GameState, Tick};
 use da_formats::GameData;
 use da_formats::image::IndexedImage;
 use da_formats::render::{self, MissingTile, TRANSPARENT_INDEX};
@@ -101,6 +101,13 @@ fn event_text(event: &Event) -> String {
         Event::ItemAdded { item } => format!("item +{item}"),
         Event::ItemRemoved { item } => format!("item -{item}"),
         Event::NotImplemented { opcode } => format!("not implemented: instruction {opcode}"),
+        Event::GameEnded { end } => format!(
+            "game {}",
+            match end {
+                GameEnd::Won => "won",
+                GameEnd::Lost => "lost",
+            }
+        ),
     }
 }
 

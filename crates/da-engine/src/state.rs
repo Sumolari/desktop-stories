@@ -7,7 +7,7 @@ use crate::rng::Rng;
 use crate::script::{
     EntryCheck, Message, Pause, ScriptRun, Trigger, ZONE_CHANGE_TICKS_BETWEEN_CHECKS,
 };
-use crate::world::{Direction, OBJECT_LAYER, Position, Step, World};
+use crate::world::{Direction, GameEnd, OBJECT_LAYER, Position, Step, World};
 
 /// The tick length when the player has not set one. The original gets each tick from a
 /// Windows timer. The player sets its interval with "Opciones → Velocidad del Juego…",
@@ -90,6 +90,11 @@ pub enum Event {
     NotImplemented {
         opcode: u16,
     },
+    /// The game ended. The original then plays [`GameEnd::sound`] and, for a won game, adds
+    /// 1 to the number of won games.
+    GameEnded {
+        end: GameEnd,
+    },
 }
 
 /// The result of one tick: the buttons that were held, what happened, and the new state.
@@ -141,6 +146,11 @@ impl GameState {
         state.tick += 1;
         let pressed = input.without(state.previous_input);
         state.previous_input = input;
+        if let Some(end) = state.world.ending.take() {
+            state.world.ended = Some(end);
+            events.push(Event::GameEnded { end });
+            events.push(Event::Sound { sound: end.sound() });
+        }
 
         if state.message.is_some() {
             if !pressed.contains(Buttons::ACTION) {

@@ -19,4 +19,6 @@ pub use script::{
     EntryCheck, Message, ScriptRun, Trigger, WAIT_UNIT, ZONE_CHANGE_TICKS_BETWEEN_CHECKS,
 };
 pub use state::{DEFAULT_TICK_LENGTH, Event, GameState, MAX_TICK_LENGTH, MIN_TICK_LENGTH, Tick};
-pub use world::{Direction, Hero, PlacedCharacter, Position, Push, Step, World, ZoneState};
+pub use world::{
+    Direction, GameEnd, Hero, PlacedCharacter, Position, Push, Step, World, ZoneState,
+};

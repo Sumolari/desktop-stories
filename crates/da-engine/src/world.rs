@@ -99,6 +99,23 @@ pub struct Push {
     pub hero_moved: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GameEnd {
+    Won,
+    Lost,
+}
+
+impl GameEnd {
+    /// `VICTORY.MID` and `DEFEAT.MID`.
+    #[must_use]
+    pub const fn sound(self) -> u16 {
+        match self {
+            Self::Won => 17,
+            Self::Lost => 16,
+        }
+    }
+}
+
 /// A character placed in a zone (`ZAUX`), with the state that the original keeps for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlacedCharacter {
@@ -254,6 +271,10 @@ impl ZoneState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct World {
     pub zone: u16,
+    /// Set by "win game" or "lose game". The next tick ends the game with it.
+    pub ending: Option<GameEnd>,
+    /// How the game ended, for the "game won" and "game lost" conditions.
+    pub ended: Option<GameEnd>,
     pub hero: Hero,
     /// Item tiles, in the order the hero got them.
     pub inventory: Vec<u16>,
@@ -277,6 +298,8 @@ impl World {
         let position = state.arrival(game)?;
         Some(Self {
             zone,
+            ending: None,
+            ended: None,
             hero: Hero {
                 position,
                 facing: Direction::Down,

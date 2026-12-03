@@ -31,7 +31,7 @@ use da_formats::opcode::{conditions as c, instructions as i};
 
 use crate::rng::Rng;
 use crate::state::Event;
-use crate::world::{Direction, FLOOR_LAYER, OBJECT_LAYER, Position, World, ZoneState};
+use crate::world::{Direction, FLOOR_LAYER, GameEnd, OBJECT_LAYER, Position, World, ZoneState};
 
 /// One unit of the `wait` and `walk hero` delays. The original measures it with a clock,
 /// not in ticks, so it does not change with the game speed.
@@ -237,6 +237,8 @@ impl ScriptRun {
                     && tile_is(state, position(a0, a1), OBJECT_LAYER, a2)
             }
             c::ZONE_SET_UP => self.trigger.set_up,
+            c::GAME_WON => world.ended == Some(GameEnd::Won),
+            c::GAME_LOST => world.ended == Some(GameEnd::Lost),
             c::ZONE_ENTERED => self.trigger.entered,
             c::AFTER_ZONE_CHANGE => self.trigger.after_zone_change,
             c::COUNTER_IS => state.counter == a0,
@@ -346,6 +348,9 @@ impl ScriptRun {
             | i::ENABLE_ALL_CHARACTERS
             | i::DISABLE_ALL_CHARACTERS => set_characters_enabled(command, world),
             i::WALK_HERO => return self.walk_hero(command, world),
+            // "Lose game" also adds 300 damage to the hero, and the engine has no health yet.
+            i::WIN_GAME => world.ending = Some(GameEnd::Won),
+            i::LOSE_GAME => world.ending = Some(GameEnd::Lost),
             i::ADD_ITEM => add_item(a0, world, events),
             // -1 is the item of the world cell, and the world map is not in the engine yet.
             i::TAKE_ITEM_AT => {
@@ -1019,5 +1024,41 @@ mod tests {
             .map(|placed| placed.enabled)
             .collect();
         assert_eq!(enabled, [false, true]);
+    }
+
+    /// The original ends the game at the start of the timer tick after the script.
+    #[test]
+    fn win_game_ends_the_game_in_the_next_tick() {
+        let game = game_with(vec![
+            action(
+                vec![command(c::ZONE_SET_UP, &[])],
+                vec![command(i::WIN_GAME, &[])],
+            ),
+            action(
+                vec![command(c::GAME_WON, &[])],
+                vec![command(i::SET_COUNTER, &[5])],
+            ),
+        ]);
+        let first = start(&game).step(&game, Buttons::NONE);
+        assert_eq!(
+            (first.state.world.ending, first.state.world.ended),
+            (Some(GameEnd::Won), None)
+        );
+        let second = first.state.step(&game, Buttons::NONE);
+        assert_eq!(
+            (second.state.world.ending, second.state.world.ended),
+            (None, Some(GameEnd::Won))
+        );
+        assert_eq!(
+            second.events[..2],
+            [
+                Event::GameEnded { end: GameEnd::Won },
+                Event::Sound { sound: 17 }
+            ]
+        );
+        let later = (0..20).fold(second.state, |state, _| {
+            state.step(&game, Buttons::NONE).state
+        });
+        assert_eq!(later.world.zone_state().counter, 5);
     }
 }
