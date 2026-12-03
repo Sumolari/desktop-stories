@@ -13,12 +13,24 @@ use da_formats::{render, szdd};
 const USAGE: &str = "usage:
   da-tool expand <output-dir> <file>...
   da-tool sections <daw-file>
-  da-tool export-images <daw-file> <exe-file> <output-dir>
-  da-tool export-zones <daw-file> <exe-file> <output-dir>
+  da-tool render <daw-file> <exe-file> <output-dir>
 
-Files can be packed (SZDD, for example desktop.da_) or unpacked.";
+Files can be packed (SZDD, for example desktop.da_) or unpacked.
+
+render writes PNG files to check the decoded data:
+  palette.png   the 256 colors, 16 for each row, index 0 at the top left
+  startup.png   the start-up image
+  tiles.png     all tiles, 32 for each row
+  zones.png     all zones at quarter size, 20 for each row
+  zones/        each zone at full size, as zone-NNN-kind-KK.png";
 
 const ATLAS_COLUMNS: usize = 32;
+const SWATCH_SIZE: usize = 16;
+const PALETTE_COLUMNS: usize = 16;
+const OVERVIEW_COLUMNS: usize = 20;
+const OVERVIEW_SCALE: usize = 4;
+/// Space between zones on the overview sheet, filled with palette index 0.
+const OVERVIEW_GAP: usize = 4;
 
 type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
 
@@ -28,8 +40,7 @@ fn main() -> ExitCode {
     let result = match args.as_slice() {
         ["expand", output_dir, inputs @ ..] if !inputs.is_empty() => expand(output_dir, inputs),
         ["sections", daw] => sections(daw),
-        ["export-images", daw, exe, output_dir] => export_images(daw, exe, output_dir),
-        ["export-zones", daw, exe, output_dir] => export_zones(daw, exe, output_dir),
+        ["render", daw, exe, output_dir] => render_all(daw, exe, output_dir),
         _ => Err(USAGE.into()),
     };
     match result {
@@ -94,37 +105,75 @@ fn sections(daw: &str) -> Result<()> {
     Ok(())
 }
 
-fn export_images(daw: &str, exe: &str, output_dir: &str) -> Result<()> {
+fn render_all(daw: &str, exe: &str, output_dir: &str) -> Result<()> {
     let game = load_game(daw, exe)?;
     let output_dir = PathBuf::from(output_dir);
-    fs::create_dir_all(&output_dir)?;
+    let zones_dir = output_dir.join("zones");
+    fs::create_dir_all(&zones_dir)?;
+    let save = |name: &str, image: &IndexedImage| {
+        write_png(&output_dir.join(name), image, &game.palette)?;
+        println!("wrote {name} ({}x{})", image.width, image.height);
+        Ok::<_, Box<dyn Error>>(())
+    };
 
-    write_png(
-        &output_dir.join("startup.png"),
-        &game.startup_image,
-        &game.palette,
-    )?;
-    let atlas = render::tile_atlas(&game.tiles, ATLAS_COLUMNS);
-    write_png(&output_dir.join("tiles.png"), &atlas, &game.palette)?;
-    println!(
-        "wrote startup.png and tiles.png ({} tiles, {ATLAS_COLUMNS} for each row)",
-        game.tiles.len()
-    );
-    Ok(())
-}
+    save("palette.png", &palette_swatches())?;
+    save("startup.png", &game.startup_image)?;
+    save("tiles.png", &render::tile_atlas(&game.tiles, ATLAS_COLUMNS))?;
 
-fn export_zones(daw: &str, exe: &str, output_dir: &str) -> Result<()> {
-    let game = load_game(daw, exe)?;
-    let output_dir = PathBuf::from(output_dir);
-    fs::create_dir_all(&output_dir)?;
+    let mut zone_images = Vec::with_capacity(game.zones.len());
     for (index, zone) in game.zones.iter().enumerate() {
         let image = render::render_zone(zone, &game.tiles)
             .map_err(|error| format!("zone {index}: {error}"))?;
         let name = format!("zone-{index:03}-kind-{:02}.png", zone.kind);
-        write_png(&output_dir.join(name), &image, &game.palette)?;
+        write_png(&zones_dir.join(name), &image, &game.palette)?;
+        zone_images.push(image);
     }
-    println!("wrote {} zones", game.zones.len());
+    println!("wrote zones/ ({} zones)", zone_images.len());
+    save("zones.png", &overview(&zone_images))?;
     Ok(())
+}
+
+/// Each palette index as a square, so that the PNG palette shows the colors.
+fn palette_swatches() -> IndexedImage {
+    let size = PALETTE_COLUMNS * SWATCH_SIZE;
+    let pixels = (0..size * size)
+        .map(|pixel| {
+            let (x, y) = (pixel % size, pixel / size);
+            let index = (y / SWATCH_SIZE) * PALETTE_COLUMNS + x / SWATCH_SIZE;
+            u8::try_from(index).expect("16 × 16 swatches give indices below 256")
+        })
+        .collect();
+    IndexedImage {
+        width: size,
+        height: size,
+        pixels,
+    }
+}
+
+/// Puts the images on one sheet, reduced by taking every `OVERVIEW_SCALE`-th pixel.
+/// Each image has a cell the size of the largest reduced image, at its top left.
+fn overview(images: &[IndexedImage]) -> IndexedImage {
+    let reduce = |length: usize| length / OVERVIEW_SCALE;
+    let cell_width = images.iter().map(|i| reduce(i.width)).max().unwrap_or(0) + OVERVIEW_GAP;
+    let cell_height = images.iter().map(|i| reduce(i.height)).max().unwrap_or(0) + OVERVIEW_GAP;
+    let rows = images.len().div_ceil(OVERVIEW_COLUMNS);
+    let width = OVERVIEW_COLUMNS * cell_width;
+    let mut pixels = vec![render::TRANSPARENT_INDEX; width * rows * cell_height];
+    for (index, image) in images.iter().enumerate() {
+        let left = (index % OVERVIEW_COLUMNS) * cell_width;
+        let top = (index / OVERVIEW_COLUMNS) * cell_height;
+        for y in 0..reduce(image.height) {
+            for x in 0..reduce(image.width) {
+                let source = (y * image.width + x) * OVERVIEW_SCALE;
+                pixels[(top + y) * width + left + x] = image.pixels[source];
+            }
+        }
+    }
+    IndexedImage {
+        width,
+        height: rows * cell_height,
+        pixels,
+    }
 }
 
 fn write_png(path: &Path, image: &IndexedImage, palette: &Palette) -> Result<()> {
