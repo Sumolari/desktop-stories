@@ -1,0 +1,78 @@
+use std::fmt;
+
+use crate::daw::{self, Container, Tag};
+use crate::image::{IndexedImage, WrongSize};
+use crate::palette::{self, Palette};
+use crate::szdd;
+use crate::tile::{self, Tile};
+use crate::zone::{self, Zone};
+
+/// The decoded contents of the game data file and the parts of the executable that the engine needs.
+#[derive(Debug, Clone)]
+pub struct GameData {
+    pub palette: Palette,
+    pub startup_image: IndexedImage,
+    pub tiles: Vec<Tile>,
+    pub zones: Vec<Zone>,
+}
+
+#[derive(Debug)]
+pub enum LoadError {
+    Packed(szdd::Error),
+    Container(daw::Error),
+    Palette(palette::Error),
+    Size(WrongSize),
+    Zone(zone::Error),
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Packed(error) => error.fmt(f),
+            Self::Container(error) => error.fmt(f),
+            Self::Palette(error) => error.fmt(f),
+            Self::Size(error) => error.fmt(f),
+            Self::Zone(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for LoadError {}
+
+macro_rules! from_error {
+    ($($source:ty => $variant:ident),+ $(,)?) => {$(
+        impl From<$source> for LoadError {
+            fn from(error: $source) -> Self {
+                Self::$variant(error)
+            }
+        }
+    )+};
+}
+
+from_error!(
+    szdd::Error => Packed,
+    daw::Error => Container,
+    palette::Error => Palette,
+    WrongSize => Size,
+    zone::Error => Zone,
+);
+
+impl GameData {
+    /// Reads the game data file (`DESKTOP.DAW`) and the executable (`DESKADV.EXE`).
+    /// Both can be packed (SZDD) or unpacked.
+    ///
+    /// # Errors
+    /// Returns an error when a file cannot be unpacked or decoded.
+    pub fn from_bytes(daw_file: &[u8], exe_file: &[u8]) -> Result<Self, LoadError> {
+        let daw_file = szdd::expand_if_packed(daw_file)?;
+        let exe_file = szdd::expand_if_packed(exe_file)?;
+        let container = Container::parse(&daw_file)?;
+        let (_, palette) = Palette::find_in_executable(&exe_file)?;
+        Ok(Self {
+            palette,
+            startup_image: IndexedImage::startup(container.section(Tag::STARTUP_IMAGE)?.data)?,
+            tiles: tile::parse_tiles(container.section(Tag::TILES)?.data)?,
+            zones: zone::parse_zones(container.section(Tag::ZONES)?.data)?,
+        })
+    }
+}

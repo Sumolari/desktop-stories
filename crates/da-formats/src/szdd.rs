@@ -8,6 +8,7 @@
 //! 0 means a two-byte match with a 12-bit absolute window position and a
 //! 4-bit length (stored length + 3).
 
+use std::borrow::Cow;
 use std::fmt;
 
 pub const MAGIC: [u8; 8] = *b"SZDD\x88\xf0\x27\x33";
@@ -141,6 +142,18 @@ impl Window {
     }
 }
 
+/// Unpacks the data when it is an SZDD archive; otherwise returns it unchanged.
+///
+/// # Errors
+/// Returns an error when the data is an SZDD archive that cannot be unpacked.
+pub fn expand_if_packed(data: &[u8]) -> Result<Cow<'_, [u8]>, Error> {
+    if is_szdd(data) {
+        Ok(Cow::Owned(expand(data)?.1))
+    } else {
+        Ok(Cow::Borrowed(data))
+    }
+}
+
 /// Restores the original file name, for example `desktop.da_` with `'w'` gives `desktop.daw`.
 #[must_use]
 pub fn restore_name(compressed_name: &str, header: &Header) -> String {
@@ -205,6 +218,13 @@ mod tests {
                 produced: 2
             })
         );
+    }
+
+    #[test]
+    fn expand_if_packed_passes_other_data_through() {
+        assert_eq!(&*expand_if_packed(b"MZ").unwrap(), b"MZ");
+        let data = archive(0, 1, &[0b0000_0001, b'z']);
+        assert_eq!(&*expand_if_packed(&data).unwrap(), b"z");
     }
 
     #[test]
