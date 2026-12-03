@@ -1,0 +1,7 @@
+# Original binary
+orig
+
+# Development environment and build output
+.direnv/
+target/
+binary
