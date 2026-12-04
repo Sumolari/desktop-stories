@@ -1,0 +1,17 @@
+[package]
+name = "da-session"
+description = "A live Desktop Adventures game for real-time front ends, without a clock or a window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+da-engine = { path = "../da-engine" }
+da-formats = { path = "../da-formats" }
+
+[dev-dependencies]
+da-engine = { path = "../da-engine", features = ["test-support"] }
+
+[lints]
+workspace = true

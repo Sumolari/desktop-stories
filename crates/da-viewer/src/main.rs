@@ -3,10 +3,11 @@ use std::fs;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use da_engine::{Buttons, DEFAULT_TICK_LENGTH, GameState, Scene};
+use da_engine::{Buttons, Command, DEFAULT_TICK_LENGTH, GameState, Outcome};
 use da_formats::GameData;
 use da_formats::character::{CharacterKind, ITEM_FRAME};
 use da_formats::image::IndexedImage;
+use da_session::Session;
 use sdl3::event::Event;
 use sdl3::keyboard::{KeyboardState, Keycode, Scancode};
 use sdl3::pixels::{Color, PixelFormat};
@@ -36,8 +37,20 @@ const WINDOW_SIZE: u32 = 18 * 32;
 const SEED: u64 = 0;
 /// How much one press of + or - changes the tick length.
 const SPEED_STEP: Duration = Duration::from_millis(10);
-/// When the window falls this far behind the game clock, it skips the missed ticks.
-const MAX_LAG: Duration = Duration::from_secs(1);
+/// The keys of the buttons. The original game uses Shift to push and Space or Insert to
+/// attack.
+const KEYS: [(Scancode, Buttons); 10] = [
+    (Scancode::Up, Buttons::UP),
+    (Scancode::Down, Buttons::DOWN),
+    (Scancode::Left, Buttons::LEFT),
+    (Scancode::Right, Buttons::RIGHT),
+    (Scancode::Space, Buttons::ACTION),
+    (Scancode::Return, Buttons::ACTION),
+    (Scancode::LShift, Buttons::PUSH),
+    (Scancode::RShift, Buttons::PUSH),
+    (Scancode::Insert, Buttons::ATTACK),
+    (Scancode::A, Buttons::ATTACK),
+];
 
 type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
 
@@ -55,7 +68,7 @@ fn main() -> ExitCode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Page {
     Startup,
-    Playing(Box<GameState>),
+    Playing(Box<Session>),
 }
 
 fn run() -> Result<()> {
@@ -75,7 +88,7 @@ fn run() -> Result<()> {
         let mut state =
             GameState::new(&game, zone, SEED).ok_or(format!("zone {zone} has no free cell"))?;
         state.set_tick_length(tick_length);
-        Ok(Page::Playing(Box::new(state)))
+        Ok(Page::Playing(Box::new(Session::new(state))))
     };
     let mut tick_length = DEFAULT_TICK_LENGTH;
 
@@ -95,72 +108,91 @@ fn run() -> Result<()> {
         None => Page::Startup,
     };
     let mut texture = show_page(&mut canvas, &texture_creator, &game, &page)?;
-    let mut next_tick = Instant::now();
+    let mut last_frame = Instant::now();
     loop {
         let mut next_page = None;
+        let mut redraw = false;
         for event in events.poll_iter() {
-            let Event::KeyDown {
-                keycode: Some(key), ..
-            } = event
-            else {
-                if let Event::Quit { .. } = event {
-                    return Ok(());
-                }
-                continue;
+            let (key, scancode) = match event {
+                Event::Quit { .. } => return Ok(()),
+                Event::KeyDown {
+                    keycode: Some(key),
+                    scancode,
+                    ..
+                } => (key, scancode),
+                _ => continue,
             };
-            next_page = match (&page, key) {
+            if let (Page::Playing(session), Some(button)) = (&mut page, scancode.and_then(button)) {
+                session.press(button);
+            }
+            match (&mut page, key) {
                 (_, Keycode::Escape) => return Ok(()),
-                (_, Keycode::Home) => Some(Page::Startup),
+                (_, Keycode::Home) => next_page = Some(Page::Startup),
                 (Page::Startup, Keycode::Up | Keycode::Down | Keycode::Left | Keycode::Right) => {
-                    Some(enter(first_zone.unwrap_or(0), tick_length)?)
+                    next_page = Some(enter(first_zone.unwrap_or(0), tick_length)?);
                 }
-                (Page::Playing(state), Keycode::PageDown) => {
-                    Some(enter(state.world.zone.saturating_add(1), tick_length)?)
+                (Page::Playing(session), Keycode::PageDown) => {
+                    let zone = session.state().world.zone.saturating_add(1);
+                    next_page = Some(enter(zone, tick_length)?);
                 }
-                (Page::Playing(state), Keycode::PageUp) => {
-                    Some(enter(state.world.zone.saturating_sub(1), tick_length)?)
+                (Page::Playing(session), Keycode::PageUp) => {
+                    let zone = session.state().world.zone.saturating_sub(1);
+                    next_page = Some(enter(zone, tick_length)?);
                 }
-                (Page::Playing(state), _) if let Some(state) = changed(&game, state, key) => {
-                    tick_length = state.tick_length();
-                    Some(Page::Playing(state))
+                (Page::Playing(session), _) => {
+                    redraw |= debug_key(&game, session, key);
+                    tick_length = session.state().tick_length();
                 }
-                _ => next_page,
-            };
+                _ => {}
+            }
         }
 
         let now = Instant::now();
-        if now.duration_since(next_tick) > MAX_LAG {
-            next_tick = now;
-        }
-        if let (None, Page::Playing(state)) = (&next_page, &page) {
-            let buttons = held_buttons(&events.keyboard_state());
-            let mut current = state.clone();
-            while next_tick <= now {
-                *current = current.step(&game, buttons).state;
-                next_tick += current.tick_length();
+        let elapsed = now.duration_since(last_frame);
+        last_frame = now;
+        let mut wait = tick_length;
+        if let Page::Playing(session) = &mut page {
+            session.set_held(held_buttons(&events.keyboard_state()));
+            let outcomes = session.advance(&game, elapsed);
+            for outcome in &outcomes {
+                report(&game, outcome);
             }
-            if current.message != state.message
-                && let Some(message) = &current.message
-            {
-                println!("{}\n(press Space or Enter)\n", message.text);
-            }
-            if current.world == state.world && current.message == state.message {
-                page = Page::Playing(current);
-            } else {
-                next_page = Some(Page::Playing(current));
-            }
+            redraw |= !outcomes.is_empty();
+            wait = session.until_next_tick();
         }
         if let Some(next) = next_page {
             page = next;
+            redraw = true;
+        }
+        if redraw {
             texture = show_page(&mut canvas, &texture_creator, &game, &page)?;
         }
 
         present(&mut canvas, &texture)?;
-        std::thread::sleep(
-            next_tick
-                .saturating_duration_since(Instant::now())
-                .min(tick_length),
-        );
+        std::thread::sleep(wait.min(tick_length));
+    }
+}
+
+/// Prints what the player needs to know in the terminal: a new text, and the result of
+/// a drop.
+fn report(game: &GameData, outcome: &Outcome) {
+    if let Command::DropItemOnHero { item } = outcome.command {
+        if outcome.events.is_empty() {
+            println!("cannot drop {item} {} now", item_name(game, item));
+        } else {
+            println!(
+                "dropped {item} {}: {:?}",
+                item_name(game, item),
+                outcome.events
+            );
+        }
+    }
+    let said = outcome
+        .events
+        .iter()
+        .any(|event| matches!(event, da_engine::Event::Said { .. }));
+    if let (true, Some(message)) = (said, &outcome.state.message) {
+        println!("{}\n(press Space or Enter)\n", message.text);
     }
 }
 
@@ -173,28 +205,35 @@ fn present(canvas: &mut WindowCanvas, texture: &Texture) -> Result<()> {
     Ok(())
 }
 
-/// The state after a key that changes the game: W for the weapon, G and 1 to 9 for
-/// items, + or - for the speed. I only shows the inventory.
-fn changed(game: &GameData, state: &GameState, key: Keycode) -> Option<Box<GameState>> {
+/// Handles the keys that change the game outside the rules: W for the weapon, G and 1 to
+/// 9 for items, + or - for the speed. I only shows the inventory. Returns true when the
+/// picture can change.
+fn debug_key(game: &GameData, session: &mut Session, key: Keycode) -> bool {
     match key {
-        Keycode::W => Some(with_next_weapon(game, state)),
+        Keycode::W => equip_next_weapon(game, session.state_mut()),
         Keycode::I => {
-            print_inventory(game, state);
-            None
+            print_inventory(game, session.state());
+            return false;
         }
         Keycode::G => {
-            let mut state = Box::new(state.clone());
-            state.world.inventory.extend(TEST_ITEMS);
-            print_inventory(game, &state);
-            Some(state)
+            session.state_mut().world.inventory.extend(TEST_ITEMS);
+            print_inventory(game, session.state());
         }
         _ => {
             if let Some(index) = item_key(key) {
-                return Some(with_item_dropped(game, state, index));
+                match session.state().world.inventory.get(index) {
+                    Some(&item) => session.queue(Command::DropItemOnHero { item }),
+                    None => println!("no item {}", index + 1),
+                }
+                return false;
             }
-            speed_key(key).map(|faster| with_speed_changed(state, faster))
+            let Some(faster) = speed_key(key) else {
+                return false;
+            };
+            change_speed(session.state_mut(), faster);
         }
     }
+    true
 }
 
 /// The inventory index of keys 1 to 9.
@@ -227,25 +266,6 @@ fn print_inventory(game: &GameData, state: &GameState) {
     }
 }
 
-/// A copy of `state` after the player drops inventory item `index` on the hero.
-fn with_item_dropped(game: &GameData, state: &GameState, index: usize) -> Box<GameState> {
-    let mut state = Box::new(state.clone());
-    let Some(&item) = state.world.inventory.get(index) else {
-        println!("no item {}", index + 1);
-        return state;
-    };
-    let events = state.drop_item_on_hero(game, item);
-    if events.is_empty() {
-        println!("cannot drop {item} {} now", item_name(game, item));
-    } else {
-        println!("dropped {item} {}: {events:?}", item_name(game, item));
-    }
-    if let Some(message) = &state.message {
-        println!("{}\n(press Space or Enter)\n", message.text);
-    }
-    state
-}
-
 /// `Some(true)` for the keys that make the game faster, `Some(false)` for slower.
 fn speed_key(key: Keycode) -> Option<bool> {
     match key {
@@ -255,9 +275,8 @@ fn speed_key(key: Keycode) -> Option<bool> {
     }
 }
 
-/// A copy of `state` with a tick length one step shorter (faster) or longer (slower).
-fn with_speed_changed(state: &GameState, faster: bool) -> Box<GameState> {
-    let mut state = Box::new(state.clone());
+/// Makes the tick length one step shorter (faster) or longer (slower).
+fn change_speed(state: &mut GameState, faster: bool) {
     let length = state.tick_length();
     state.set_tick_length(if faster {
         length.saturating_sub(SPEED_STEP)
@@ -265,30 +284,22 @@ fn with_speed_changed(state: &GameState, faster: bool) -> Box<GameState> {
         length + SPEED_STEP
     });
     println!("tick length: {} ms", state.tick_length().as_millis());
-    state
+}
+
+fn button(scancode: Scancode) -> Option<Buttons> {
+    KEYS.iter()
+        .find(|(key, _)| *key == scancode)
+        .map(|(_, button)| *button)
 }
 
 fn held_buttons(keyboard: &KeyboardState) -> Buttons {
-    [
-        (Scancode::Up, Buttons::UP),
-        (Scancode::Down, Buttons::DOWN),
-        (Scancode::Left, Buttons::LEFT),
-        (Scancode::Right, Buttons::RIGHT),
-        (Scancode::Space, Buttons::ACTION),
-        (Scancode::Return, Buttons::ACTION),
-        (Scancode::LShift, Buttons::PUSH),
-        (Scancode::RShift, Buttons::PUSH),
-        (Scancode::Insert, Buttons::ATTACK),
-        (Scancode::A, Buttons::ATTACK),
-    ]
-    .into_iter()
-    .filter(|(scancode, _)| keyboard.is_scancode_pressed(*scancode))
-    .fold(Buttons::NONE, |buttons, (_, button)| buttons.with(button))
+    KEYS.into_iter()
+        .filter(|(scancode, _)| keyboard.is_scancode_pressed(*scancode))
+        .fold(Buttons::NONE, |buttons, (_, button)| buttons.with(button))
 }
 
-/// A copy of `state` with the next weapon of the game equipped, after the last one none.
-fn with_next_weapon(game: &GameData, state: &GameState) -> Box<GameState> {
-    let mut state = Box::new(state.clone());
+/// Equips the next weapon of the game, after the last one none.
+fn equip_next_weapon(game: &GameData, state: &mut GameState) {
     let weapons: Vec<(u16, u16)> = game
         .characters
         .iter()
@@ -309,7 +320,6 @@ fn with_next_weapon(game: &GameData, state: &GameState) -> Box<GameState> {
         state.world.weapon = None;
         println!("weapon: none");
     }
-    state
 }
 
 /// Renders the page into a new texture and sets the window title and logical size for it.
@@ -322,8 +332,8 @@ fn show_page<'a>(
 ) -> Result<Texture<'a>> {
     let (image, title) = match page {
         Page::Startup => (game.startup_image.clone(), "start-up image".to_owned()),
-        Page::Playing(state) => {
-            let world = &state.world;
+        Page::Playing(session) => {
+            let world = &session.state().world;
             let zone = world.current_zone();
             let weapon = world
                 .weapon
@@ -340,7 +350,7 @@ fn show_page<'a>(
                 world.hero.position.y,
                 world.health.value(),
             );
-            (da_render::frame(game, &Scene::new(game, state))?, title)
+            (da_render::frame(game, &session.scene(game))?, title)
         }
     };
     canvas.window().set_title(&format!("da-viewer - {title}"))?;

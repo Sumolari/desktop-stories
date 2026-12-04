@@ -204,6 +204,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "da-session"
+version = "0.1.0"
+dependencies = [
+ "da-engine",
+ "da-formats",
+]
+
+[[package]]
 name = "da-stream"
 version = "0.1.0"
 dependencies = [
@@ -226,6 +234,7 @@ dependencies = [
  "da-engine",
  "da-formats",
  "da-render",
+ "da-session",
  "sdl3",
 ]
 
