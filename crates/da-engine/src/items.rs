@@ -116,7 +116,7 @@ mod tests {
     use crate::attack::tests::add_weapon_tile;
     use crate::characters::tests::tile;
     use crate::command::Command;
-    use crate::input::{Buttons, InputScript};
+    use crate::input::Buttons;
     use crate::state::{GameState, ready};
     use crate::test_game;
 
@@ -242,16 +242,18 @@ mod tests {
     }
 
     #[test]
-    fn an_input_script_gives_items_and_drops_them_between_ticks() {
-        let (game, state) = game_and_state();
-        let script = InputScript::parse("item 696\nitem 1038\n1 -\ndrop 1038\n1 -\n").unwrap();
-        assert_eq!(InputScript::parse(&script.to_string()).unwrap(), script);
-        let mut start = state;
-        start.world.inventory = script.items.clone();
-        let ticks = start.run(&game, script.commands());
+    fn a_drop_in_a_run_is_an_outcome_between_two_ticks() {
+        let (game, mut start) = game_and_state();
+        start.world.inventory = vec![MINT, TEQUILA];
+        let commands = [
+            Command::Tick(Buttons::NONE),
+            Command::DropItemOnHero { item: TEQUILA },
+            Command::Tick(Buttons::NONE),
+        ];
+        let ticks = start.run(&game, commands);
         assert_eq!(ticks.len(), 3);
         assert_eq!(ticks[0].events, []);
-        assert_eq!(ticks[1].command, Command::DropItemOnHero { item: TEQUILA });
+        assert_eq!(ticks[1].command, commands[1]);
         assert_eq!(
             ticks[1].state.tick, ticks[0].state.tick,
             "a drop is not a tick"

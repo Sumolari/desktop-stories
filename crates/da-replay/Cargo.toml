@@ -11,5 +11,8 @@ da-engine = { path = "../da-engine" }
 da-formats = { path = "../da-formats" }
 da-render = { path = "../da-render" }
 
+[dev-dependencies]
+da-script = { path = "../da-script" }
+
 [lints]
 workspace = true

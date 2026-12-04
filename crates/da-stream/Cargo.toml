@@ -1,0 +1,28 @@
+[package]
+name = "da-stream"
+description = "Streams of Desktop Adventures game states, as JSON Lines or protobuf, from one schema"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+da-engine = { path = "../da-engine" }
+da-formats = { path = "../da-formats" }
+pbjson = "0.9"
+prost = "0.14"
+serde = "1"
+serde_json = "1"
+
+[dev-dependencies]
+da-script = { path = "../da-script" }
+da-engine = { path = "../da-engine", features = ["test-support"] }
+
+[build-dependencies]
+prost = "0.14"
+pbjson-build = "0.9"
+prost-build = "0.14"
+protox = "0.10"
+
+[lints]
+workspace = true

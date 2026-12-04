@@ -1,0 +1,287 @@
+// A stream of game states of the Desktop Adventures engine.
+//
+// A stream is a sequence of entries: first one header, then one outcome for each command.
+// The same messages are written as length-delimited protobuf, or as JSON Lines with the
+// protobuf JSON mapping (one entry on each line).
+//
+// Each outcome has the full game state, so a reader can start the engine again from any
+// entry. Cells, items, tiles, zones and characters are numbers of the game data.
+
+syntax = "proto3";
+
+package da.stream.v1;
+
+message Entry {
+  oneof kind {
+    Header header = 1;
+    Outcome outcome = 2;
+  }
+}
+
+message Header {
+  // The version of this schema. A reader refuses a stream with a different version.
+  uint32 format_version = 1;
+  GameState start = 2;
+}
+
+// The result of one command: the command, what happened, and the new state.
+message Outcome {
+  Command command = 1;
+  repeated Event events = 2;
+  GameState state = 3;
+}
+
+message Command {
+  oneof kind {
+    // Hold these buttons for one tick. Only this command moves the game time on.
+    Buttons tick = 1;
+    // Drop this inventory item on the hero, between two ticks.
+    uint32 drop_item_on_hero = 2;
+  }
+}
+
+message Buttons {
+  bool up = 1;
+  bool down = 2;
+  bool left = 3;
+  bool right = 4;
+  bool action = 5;
+  bool push = 6;
+  bool attack = 7;
+}
+
+message Event {
+  oneof kind {
+    Position moved = 1;
+    // The hero turned to this direction, but could not move.
+    Direction blocked = 2;
+    ZoneChange changed_zone = 3;
+    Push pushed = 4;
+    ItemAt item_shown = 5;
+    ActionStarted action_started = 6;
+    string said = 7;
+    uint32 sound = 8;
+    // A WAVE resource of DESKADV.EXE, outside the sound list.
+    uint32 program_wave = 9;
+    uint32 item_added = 10;
+    uint32 item_removed = 11;
+    // A script instruction that the engine does not have yet.
+    uint32 not_implemented = 12;
+    GameEnd game_ended = 13;
+  }
+}
+
+message ZoneChange {
+  uint32 from = 1;
+  uint32 to = 2;
+}
+
+message Push {
+  Position from = 1;
+  Position to = 2;
+}
+
+message ActionStarted {
+  uint32 zone = 1;
+  uint64 action = 2;
+}
+
+message GameState {
+  uint64 tick = 1;
+  // The time of one tick, in microseconds.
+  uint64 tick_length_us = 2;
+  Random random = 3;
+  World world = 4;
+  // The buttons of the previous tick.
+  Buttons previous_input = 5;
+  // The script check in progress, if any.
+  ScriptRun script = 6;
+  // Ticks until the script goes on.
+  uint32 wait = 7;
+  // The text on the screen, if any.
+  Text message = 8;
+  // The item that blinks at a cell, if any.
+  ItemAt found_item = 9;
+}
+
+message Random {
+  oneof kind {
+    // The C library rand() of the original, with its 32-bit state.
+    uint32 c_library = 1;
+    // SplitMix64, with its 64-bit state.
+    uint64 split_mix = 2;
+    Sequence sequence = 3;
+  }
+}
+
+message Sequence {
+  repeated uint32 values = 1;
+  // The index of the next value.
+  uint64 position = 2;
+}
+
+message World {
+  uint32 zone = 1;
+  // Set by "win game" or "lose game". The next tick ends the game with it.
+  optional GameEnd ending = 2;
+  optional GameEnd ended = 3;
+  Health health = 4;
+  uint32 character_ticks = 5;
+  uint32 difficulty = 6;
+  Hero hero = 7;
+  // The character number of the equipped weapon.
+  optional uint32 weapon = 8;
+  // The attack in progress, if any.
+  Swing swing = 9;
+  repeated uint32 inventory = 10;
+  // The doors that the hero went through, the last one at the end.
+  repeated Door came_from = 11;
+  // Every zone that the hero has visited, as it is now.
+  repeated ZoneState zones = 12;
+  // Tiles that scripts drew on the screen, in drawing order.
+  repeated Overlay overlays = 13;
+}
+
+message Health {
+  int32 level = 1;
+  int32 points = 2;
+}
+
+message Hero {
+  Position position = 1;
+  Direction facing = 2;
+  uint64 steps = 3;
+  bool visible = 4;
+}
+
+message Swing {
+  Direction facing = 1;
+  // The next step of the attack.
+  uint32 step = 2;
+}
+
+message Door {
+  uint32 zone = 1;
+  Position position = 2;
+}
+
+message Overlay {
+  Position position = 1;
+  uint32 tile = 2;
+}
+
+message ZoneState {
+  uint32 number = 1;
+  Zone zone = 2;
+  repeated Hotspot hotspots = 3;
+  repeated bool actions_enabled = 4;
+  repeated PlacedCharacter characters = 5;
+  int32 counter = 6;
+  int32 random = 7;
+  bool set_up = 8;
+}
+
+message Zone {
+  uint32 width = 1;
+  uint32 height = 2;
+  uint32 kind = 3;
+  uint32 unknown = 4;
+  // Row by row.
+  repeated Cell cells = 5;
+}
+
+message Cell {
+  optional uint32 floor = 1;
+  optional uint32 object = 2;
+  optional uint32 roof = 3;
+}
+
+message Hotspot {
+  uint32 kind = 1;
+  uint32 x = 2;
+  uint32 y = 3;
+  uint32 enabled = 4;
+  optional uint32 argument = 5;
+}
+
+message PlacedCharacter {
+  // Not set when the character is dead.
+  optional uint32 character = 1;
+  Position position = 2;
+  bool enabled = 3;
+  uint32 damage = 4;
+  Shot shot = 5;
+  uint32 counter = 6;
+  bool retreating = 7;
+  bool rolling = 8;
+  uint32 roll_frame = 9;
+}
+
+message Shot {
+  Position position = 1;
+  int32 dx = 2;
+  int32 dy = 3;
+  uint32 ticks = 4;
+}
+
+message ScriptRun {
+  uint32 zone = 1;
+  Trigger trigger = 2;
+  uint64 action = 3;
+  optional uint64 instruction = 4;
+  optional EntryCheck entry = 5;
+  bool disable_action = 6;
+  bool end_action = 7;
+  bool last_action = 8;
+  ItemAt found_item = 9;
+  Position walking = 10;
+  optional uint32 next_zone = 11;
+  optional Direction push = 12;
+  bool prevents_push = 13;
+}
+
+message Trigger {
+  bool set_up = 1;
+  bool entered = 2;
+  bool after_zone_change = 3;
+  Position standing = 4;
+  Position bumped = 5;
+  ItemAt used_item = 6;
+}
+
+message Text {
+  // The cell of the character that speaks; not set for the hero or the game.
+  Position speaker = 1;
+  string text = 2;
+}
+
+message ItemAt {
+  uint32 item = 1;
+  Position position = 2;
+}
+
+message Position {
+  uint32 x = 1;
+  uint32 y = 2;
+}
+
+enum Direction {
+  DIRECTION_UNSPECIFIED = 0;
+  DIRECTION_UP = 1;
+  DIRECTION_DOWN = 2;
+  DIRECTION_LEFT = 3;
+  DIRECTION_RIGHT = 4;
+}
+
+enum GameEnd {
+  GAME_END_UNSPECIFIED = 0;
+  GAME_END_WON = 1;
+  GAME_END_LOST = 2;
+}
+
+enum EntryCheck {
+  ENTRY_CHECK_UNSPECIFIED = 0;
+  ENTRY_CHECK_ARRIVAL = 1;
+  ENTRY_CHECK_FIRST_LOOK = 2;
+  ENTRY_CHECK_SECOND_LOOK = 3;
+}

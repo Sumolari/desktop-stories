@@ -5,13 +5,13 @@ use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use da_engine::InputScript;
 use da_formats::GameData;
 use da_formats::daw::Container;
 use da_formats::image::IndexedImage;
 use da_formats::palette::Palette;
 use da_formats::szdd;
 use da_render as render;
+use da_script::InputScript;
 
 mod action_report;
 mod character_report;

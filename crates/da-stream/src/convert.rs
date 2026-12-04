@@ -1,0 +1,784 @@
+//! Conversion between the engine types and the schema types. From the engine to the
+//! schema nothing is lost; from the schema to the engine, a missing or bad field is an
+//! error that names it.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::time::Duration;
+
+use da_engine::{
+    Buttons, CRand, Command, Direction, EntryCheck, Event, GameEnd, GameState, GameStateParts,
+    Health, Hero, Message, Outcome, PlacedCharacter, Position, Random, Rng, ScriptRun, Sequence,
+    Shot, Swing, Trigger, World, WorldParts, ZoneState,
+};
+use da_formats::zone::{LAYERS, Zone};
+use da_formats::zone_extras::Hotspot;
+
+use crate::schema as s;
+
+/// A schema value that does not give a valid engine value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodeError {
+    /// The schema field, for example `world.hero`.
+    pub field: &'static str,
+    pub problem: &'static str,
+}
+
+impl fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.field, self.problem)
+    }
+}
+
+impl std::error::Error for DecodeError {}
+
+type Result<T> = std::result::Result<T, DecodeError>;
+
+fn missing(field: &'static str) -> DecodeError {
+    DecodeError {
+        field,
+        problem: "missing",
+    }
+}
+
+fn out_of_range(field: &'static str) -> DecodeError {
+    DecodeError {
+        field,
+        problem: "out of range",
+    }
+}
+
+fn required<T>(value: Option<T>, field: &'static str) -> Result<T> {
+    value.ok_or_else(|| missing(field))
+}
+
+fn number<T: TryFrom<U>, U>(value: U, field: &'static str) -> Result<T> {
+    T::try_from(value).map_err(|_| out_of_range(field))
+}
+
+/// For numbers that fit by the rules of the game, such as cells and indexes.
+fn wide<T: TryFrom<U> + Bounded, U>(value: U) -> T {
+    T::try_from(value).unwrap_or(T::MAX)
+}
+
+trait Bounded {
+    const MAX: Self;
+}
+
+impl Bounded for u32 {
+    const MAX: Self = u32::MAX;
+}
+
+impl Bounded for u64 {
+    const MAX: Self = u64::MAX;
+}
+
+// Commands and events.
+
+#[must_use]
+pub fn command_to_schema(command: Command) -> s::Command {
+    s::Command {
+        kind: Some(match command {
+            Command::Tick(buttons) => s::command::Kind::Tick(buttons_to_schema(buttons)),
+            Command::DropItemOnHero { item } => s::command::Kind::DropItemOnHero(u32::from(item)),
+        }),
+    }
+}
+
+/// # Errors
+/// Returns an error when a field is missing or out of range.
+pub fn command_from_schema(command: s::Command) -> Result<Command> {
+    Ok(match required(command.kind, "command")? {
+        s::command::Kind::Tick(buttons) => Command::Tick(buttons_from_schema(buttons)),
+        s::command::Kind::DropItemOnHero(item) => Command::DropItemOnHero {
+            item: number(item, "command.drop_item_on_hero")?,
+        },
+    })
+}
+
+const BUTTONS: [Buttons; 7] = [
+    Buttons::UP,
+    Buttons::DOWN,
+    Buttons::LEFT,
+    Buttons::RIGHT,
+    Buttons::ACTION,
+    Buttons::PUSH,
+    Buttons::ATTACK,
+];
+
+fn buttons_to_schema(buttons: Buttons) -> s::Buttons {
+    let [up, down, left, right, action, push, attack] =
+        BUTTONS.map(|button| buttons.contains(button));
+    s::Buttons {
+        up,
+        down,
+        left,
+        right,
+        action,
+        push,
+        attack,
+    }
+}
+
+fn buttons_from_schema(buttons: s::Buttons) -> Buttons {
+    let held = [
+        buttons.up,
+        buttons.down,
+        buttons.left,
+        buttons.right,
+        buttons.action,
+        buttons.push,
+        buttons.attack,
+    ];
+    BUTTONS
+        .iter()
+        .zip(held)
+        .filter(|(_, held)| *held)
+        .fold(Buttons::NONE, |all, (button, _)| all.with(*button))
+}
+
+#[must_use]
+pub fn event_to_schema(event: &Event) -> s::Event {
+    use s::event::Kind;
+    let kind = match event {
+        Event::Moved { to } => Kind::Moved(position_to_schema(*to)),
+        Event::Blocked { facing } => Kind::Blocked(direction_to_schema(*facing).into()),
+        Event::ChangedZone { from, to } => Kind::ChangedZone(s::ZoneChange {
+            from: u32::from(*from),
+            to: u32::from(*to),
+        }),
+        Event::Pushed { from, to } => Kind::Pushed(s::Push {
+            from: Some(position_to_schema(*from)),
+            to: Some(position_to_schema(*to)),
+        }),
+        Event::ItemShown { item, at } => Kind::ItemShown(item_at_to_schema(*item, *at)),
+        Event::ActionStarted { zone, action } => Kind::ActionStarted(s::ActionStarted {
+            zone: u32::from(*zone),
+            action: wide(*action),
+        }),
+        Event::Said { text } => Kind::Said(text.clone()),
+        Event::Sound { sound } => Kind::Sound(u32::from(*sound)),
+        Event::ProgramWave { resource } => Kind::ProgramWave(u32::from(*resource)),
+        Event::ItemAdded { item } => Kind::ItemAdded(u32::from(*item)),
+        Event::ItemRemoved { item } => Kind::ItemRemoved(u32::from(*item)),
+        Event::NotImplemented { opcode } => Kind::NotImplemented(u32::from(*opcode)),
+        Event::GameEnded { end } => Kind::GameEnded(game_end_to_schema(*end).into()),
+    };
+    s::Event { kind: Some(kind) }
+}
+
+/// # Errors
+/// Returns an error when a field is missing or out of range.
+pub fn event_from_schema(event: s::Event) -> Result<Event> {
+    use s::event::Kind;
+    Ok(match required(event.kind, "event")? {
+        Kind::Moved(to) => Event::Moved {
+            to: position_from_schema(to, "event.moved")?,
+        },
+        Kind::Blocked(facing) => Event::Blocked {
+            facing: direction_from_schema(facing, "event.blocked")?,
+        },
+        Kind::ChangedZone(change) => Event::ChangedZone {
+            from: number(change.from, "event.changed_zone.from")?,
+            to: number(change.to, "event.changed_zone.to")?,
+        },
+        Kind::Pushed(push) => Event::Pushed {
+            from: optional_position(push.from.as_ref(), "event.pushed.from")?
+                .ok_or_else(|| missing("event.pushed.from"))?,
+            to: optional_position(push.to.as_ref(), "event.pushed.to")?
+                .ok_or_else(|| missing("event.pushed.to"))?,
+        },
+        Kind::ItemShown(shown) => {
+            let (item, at) = item_at_from_schema(&shown, "event.item_shown")?;
+            Event::ItemShown { item, at }
+        }
+        Kind::ActionStarted(started) => Event::ActionStarted {
+            zone: number(started.zone, "event.action_started.zone")?,
+            action: number(started.action, "event.action_started.action")?,
+        },
+        Kind::Said(text) => Event::Said { text },
+        Kind::Sound(sound) => Event::Sound {
+            sound: number(sound, "event.sound")?,
+        },
+        Kind::ProgramWave(resource) => Event::ProgramWave {
+            resource: number(resource, "event.program_wave")?,
+        },
+        Kind::ItemAdded(item) => Event::ItemAdded {
+            item: number(item, "event.item_added")?,
+        },
+        Kind::ItemRemoved(item) => Event::ItemRemoved {
+            item: number(item, "event.item_removed")?,
+        },
+        Kind::NotImplemented(opcode) => Event::NotImplemented {
+            opcode: number(opcode, "event.not_implemented")?,
+        },
+        Kind::GameEnded(end) => Event::GameEnded {
+            end: game_end_from_schema(end, "event.game_ended")?,
+        },
+    })
+}
+
+#[must_use]
+pub fn outcome_to_schema(outcome: &Outcome) -> s::Outcome {
+    s::Outcome {
+        command: Some(command_to_schema(outcome.command)),
+        events: outcome.events.iter().map(event_to_schema).collect(),
+        state: Some(state_to_schema(&outcome.state)),
+    }
+}
+
+/// # Errors
+/// Returns an error when a field is missing or out of range.
+pub fn outcome_from_schema(outcome: s::Outcome) -> Result<Outcome> {
+    Ok(Outcome {
+        command: command_from_schema(required(outcome.command, "outcome.command")?)?,
+        events: outcome
+            .events
+            .into_iter()
+            .map(event_from_schema)
+            .collect::<Result<_>>()?,
+        state: state_from_schema(required(outcome.state, "outcome.state")?)?,
+    })
+}
+
+// The game state.
+
+#[must_use]
+pub fn state_to_schema(state: &GameState) -> s::GameState {
+    let GameStateParts {
+        tick,
+        tick_length,
+        random,
+        world,
+        previous_input,
+        script,
+        wait,
+        message,
+        found_item,
+    } = state.to_parts();
+    s::GameState {
+        tick,
+        tick_length_us: wide(tick_length.as_micros()),
+        random: Some(random_to_schema(&random)),
+        world: Some(world_to_schema(&world)),
+        previous_input: Some(buttons_to_schema(previous_input)),
+        script: script.as_ref().map(script_to_schema),
+        wait,
+        message: message.map(|message| s::Text {
+            speaker: message.speaker.map(position_to_schema),
+            text: message.text,
+        }),
+        found_item: found_item.map(|(item, at)| item_at_to_schema(item, at)),
+    }
+}
+
+/// # Errors
+/// Returns an error when a field is missing or out of range.
+pub fn state_from_schema(state: s::GameState) -> Result<GameState> {
+    Ok(GameState::from_parts(GameStateParts {
+        tick: state.tick,
+        tick_length: Duration::from_micros(state.tick_length_us),
+        random: random_from_schema(required(state.random, "state.random")?)?,
+        world: world_from_schema(required(state.world, "state.world")?)?,
+        previous_input: buttons_from_schema(state.previous_input.unwrap_or_default()),
+        script: state.script.map(script_from_schema).transpose()?,
+        wait: state.wait,
+        message: state
+            .message
+            .map(|message| {
+                Ok(Message {
+                    speaker: optional_position(message.speaker.as_ref(), "state.message.speaker")?,
+                    text: message.text,
+                })
+            })
+            .transpose()?,
+        found_item: state
+            .found_item
+            .map(|found| item_at_from_schema(&found, "state.found_item"))
+            .transpose()?,
+    }))
+}
+
+fn random_to_schema(random: &Random) -> s::Random {
+    use s::random::Kind;
+    s::Random {
+        kind: Some(match random {
+            Random::CLibrary(generator) => Kind::CLibrary(generator.state()),
+            Random::SplitMix(generator) => Kind::SplitMix(generator.state()),
+            Random::Sequence(generator) => Kind::Sequence(s::Sequence {
+                values: generator.values().iter().copied().map(u32::from).collect(),
+                position: wide(generator.position()),
+            }),
+        }),
+    }
+}
+
+fn random_from_schema(random: s::Random) -> Result<Random> {
+    use s::random::Kind;
+    Ok(match required(random.kind, "state.random")? {
+        Kind::CLibrary(state) => Random::new(CRand::from_state(state)),
+        Kind::SplitMix(state) => Random::new(Rng::new(state)),
+        Kind::Sequence(sequence) => Random::new(Sequence::at(
+            sequence
+                .values
+                .into_iter()
+                .map(|value| number(value, "state.random.sequence.values"))
+                .collect::<Result<_>>()?,
+            number(sequence.position, "state.random.sequence.position")?,
+        )),
+    })
+}
+
+fn world_to_schema(world: &World) -> s::World {
+    let WorldParts {
+        zone,
+        ending,
+        ended,
+        health,
+        character_ticks,
+        difficulty,
+        hero,
+        weapon,
+        swing,
+        inventory,
+        came_from,
+        zones,
+        overlays,
+    } = world.to_parts();
+    s::World {
+        zone: u32::from(zone),
+        ending: ending.map(|end| game_end_to_schema(end).into()),
+        ended: ended.map(|end| game_end_to_schema(end).into()),
+        health: Some(s::Health {
+            level: i32::from(health.level),
+            points: i32::from(health.points),
+        }),
+        character_ticks: u32::from(character_ticks),
+        difficulty: u32::from(difficulty),
+        hero: Some(s::Hero {
+            position: Some(position_to_schema(hero.position)),
+            facing: direction_to_schema(hero.facing).into(),
+            steps: wide(hero.steps),
+            visible: hero.visible,
+        }),
+        weapon: weapon.map(u32::from),
+        swing: swing.map(|swing| s::Swing {
+            facing: direction_to_schema(swing.facing).into(),
+            step: u32::from(swing.step),
+        }),
+        inventory: inventory.into_iter().map(u32::from).collect(),
+        came_from: came_from
+            .into_iter()
+            .map(|(zone, position)| s::Door {
+                zone: u32::from(zone),
+                position: Some(position_to_schema(position)),
+            })
+            .collect(),
+        zones: zones
+            .iter()
+            .map(|(&number, state)| zone_state_to_schema(number, state))
+            .collect(),
+        overlays: overlays
+            .into_iter()
+            .map(|(position, tile)| s::Overlay {
+                position: Some(position_to_schema(position)),
+                tile: u32::from(tile),
+            })
+            .collect(),
+    }
+}
+
+fn world_from_schema(world: s::World) -> Result<World> {
+    let health = required(world.health, "world.health")?;
+    let hero = required(world.hero, "world.hero")?;
+    let parts = WorldParts {
+        zone: number(world.zone, "world.zone")?,
+        ending: world
+            .ending
+            .map(|end| game_end_from_schema(end, "world.ending"))
+            .transpose()?,
+        ended: world
+            .ended
+            .map(|end| game_end_from_schema(end, "world.ended"))
+            .transpose()?,
+        health: Health {
+            level: number(health.level, "world.health.level")?,
+            points: number(health.points, "world.health.points")?,
+        },
+        character_ticks: number(world.character_ticks, "world.character_ticks")?,
+        difficulty: number(world.difficulty, "world.difficulty")?,
+        hero: Hero {
+            position: optional_position(hero.position.as_ref(), "world.hero.position")?
+                .ok_or_else(|| missing("world.hero.position"))?,
+            facing: direction_from_schema(hero.facing, "world.hero.facing")?,
+            steps: number(hero.steps, "world.hero.steps")?,
+            visible: hero.visible,
+        },
+        weapon: world
+            .weapon
+            .map(|weapon| number(weapon, "world.weapon"))
+            .transpose()?,
+        swing: world
+            .swing
+            .map(|swing| {
+                Ok(Swing {
+                    facing: direction_from_schema(swing.facing, "world.swing.facing")?,
+                    step: number(swing.step, "world.swing.step")?,
+                })
+            })
+            .transpose()?,
+        inventory: world
+            .inventory
+            .into_iter()
+            .map(|item| number(item, "world.inventory"))
+            .collect::<Result<_>>()?,
+        came_from: world
+            .came_from
+            .iter()
+            .map(|door| {
+                Ok((
+                    number(door.zone, "world.came_from.zone")?,
+                    optional_position(door.position.as_ref(), "world.came_from.position")?
+                        .ok_or_else(|| missing("world.came_from.position"))?,
+                ))
+            })
+            .collect::<Result<_>>()?,
+        zones: world
+            .zones
+            .into_iter()
+            .map(zone_state_from_schema)
+            .collect::<Result<BTreeMap<_, _>>>()?,
+        overlays: world
+            .overlays
+            .iter()
+            .map(|overlay| {
+                Ok((
+                    optional_position(overlay.position.as_ref(), "world.overlays.position")?
+                        .ok_or_else(|| missing("world.overlays.position"))?,
+                    number(overlay.tile, "world.overlays.tile")?,
+                ))
+            })
+            .collect::<Result<_>>()?,
+    };
+    World::from_parts(parts).ok_or(DecodeError {
+        field: "world.zones",
+        problem: "no state for the current zone",
+    })
+}
+
+fn zone_state_to_schema(number: u16, state: &ZoneState) -> s::ZoneState {
+    let zone = &state.zone;
+    s::ZoneState {
+        number: u32::from(number),
+        zone: Some(s::Zone {
+            width: wide(zone.width),
+            height: wide(zone.height),
+            kind: u32::from(zone.kind),
+            unknown: u32::from(zone.unknown),
+            cells: zone
+                .cells
+                .iter()
+                .map(|&[floor, object, roof]| s::Cell {
+                    floor: floor.map(u32::from),
+                    object: object.map(u32::from),
+                    roof: roof.map(u32::from),
+                })
+                .collect(),
+        }),
+        hotspots: state
+            .hotspots
+            .iter()
+            .map(|hotspot| s::Hotspot {
+                kind: hotspot.kind,
+                x: u32::from(hotspot.x),
+                y: u32::from(hotspot.y),
+                enabled: u32::from(hotspot.enabled),
+                argument: hotspot.argument.map(u32::from),
+            })
+            .collect(),
+        actions_enabled: state.actions_enabled.clone(),
+        characters: state
+            .characters
+            .iter()
+            .map(|placed| s::PlacedCharacter {
+                character: placed.character.map(u32::from),
+                position: Some(position_to_schema(placed.position)),
+                enabled: placed.enabled,
+                damage: u32::from(placed.damage),
+                shot: Some(s::Shot {
+                    position: Some(position_to_schema(placed.shot.position)),
+                    dx: placed.shot.dx,
+                    dy: placed.shot.dy,
+                    ticks: u32::from(placed.shot.ticks),
+                }),
+                counter: u32::from(placed.counter),
+                retreating: placed.retreating,
+                rolling: placed.rolling,
+                roll_frame: u32::from(placed.roll_frame),
+            })
+            .collect(),
+        counter: i32::from(state.counter),
+        random: i32::from(state.random),
+        set_up: state.set_up,
+    }
+}
+
+fn zone_state_from_schema(state: s::ZoneState) -> Result<(u16, ZoneState)> {
+    let zone = required(state.zone, "world.zones.zone")?;
+    let tile = |tile: Option<u32>| {
+        tile.map(|tile| number(tile, "world.zones.zone.cells"))
+            .transpose()
+    };
+    let cells = zone
+        .cells
+        .iter()
+        .map(|cell| {
+            Ok::<[Option<u16>; LAYERS], DecodeError>([
+                tile(cell.floor)?,
+                tile(cell.object)?,
+                tile(cell.roof)?,
+            ])
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let width: usize = number(zone.width, "world.zones.zone.width")?;
+    let height: usize = number(zone.height, "world.zones.zone.height")?;
+    if cells.len() != width * height {
+        return Err(DecodeError {
+            field: "world.zones.zone.cells",
+            problem: "not width × height cells",
+        });
+    }
+    let characters = state
+        .characters
+        .iter()
+        .map(|placed| {
+            let shot = required(placed.shot.as_ref(), "world.zones.characters.shot")?;
+            Ok(PlacedCharacter {
+                character: placed
+                    .character
+                    .map(|character| number(character, "world.zones.characters.character"))
+                    .transpose()?,
+                position: optional_position(
+                    placed.position.as_ref(),
+                    "world.zones.characters.position",
+                )?
+                .ok_or_else(|| missing("world.zones.characters.position"))?,
+                enabled: placed.enabled,
+                damage: number(placed.damage, "world.zones.characters.damage")?,
+                shot: Shot {
+                    position: optional_position(
+                        shot.position.as_ref(),
+                        "world.zones.characters.shot.position",
+                    )?
+                    .ok_or_else(|| missing("world.zones.characters.shot.position"))?,
+                    dx: shot.dx,
+                    dy: shot.dy,
+                    ticks: number(shot.ticks, "world.zones.characters.shot.ticks")?,
+                },
+                counter: number(placed.counter, "world.zones.characters.counter")?,
+                retreating: placed.retreating,
+                rolling: placed.rolling,
+                roll_frame: number(placed.roll_frame, "world.zones.characters.roll_frame")?,
+            })
+        })
+        .collect::<Result<_>>()?;
+    let hotspots = state
+        .hotspots
+        .iter()
+        .map(|hotspot| {
+            Ok(Hotspot {
+                kind: hotspot.kind,
+                x: number(hotspot.x, "world.zones.hotspots.x")?,
+                y: number(hotspot.y, "world.zones.hotspots.y")?,
+                enabled: number(hotspot.enabled, "world.zones.hotspots.enabled")?,
+                argument: hotspot
+                    .argument
+                    .map(|argument| number(argument, "world.zones.hotspots.argument"))
+                    .transpose()?,
+            })
+        })
+        .collect::<Result<_>>()?;
+    Ok((
+        number(state.number, "world.zones.number")?,
+        ZoneState {
+            zone: Zone {
+                width,
+                height,
+                kind: number(zone.kind, "world.zones.zone.kind")?,
+                unknown: number(zone.unknown, "world.zones.zone.unknown")?,
+                cells,
+            },
+            hotspots,
+            actions_enabled: state.actions_enabled,
+            characters,
+            counter: number(state.counter, "world.zones.counter")?,
+            random: number(state.random, "world.zones.random")?,
+            set_up: state.set_up,
+        },
+    ))
+}
+
+fn script_to_schema(script: &ScriptRun) -> s::ScriptRun {
+    let trigger = &script.trigger;
+    s::ScriptRun {
+        zone: u32::from(script.zone),
+        trigger: Some(s::Trigger {
+            set_up: trigger.set_up,
+            entered: trigger.entered,
+            after_zone_change: trigger.after_zone_change,
+            standing: trigger.standing.map(position_to_schema),
+            bumped: trigger.bumped.map(position_to_schema),
+            used_item: trigger
+                .used_item
+                .map(|(position, item)| item_at_to_schema(item, position)),
+        }),
+        action: wide(script.action),
+        instruction: script.instruction.map(wide),
+        entry: script.entry.map(|entry| {
+            match entry {
+                EntryCheck::Arrival => s::EntryCheck::Arrival,
+                EntryCheck::FirstLook => s::EntryCheck::FirstLook,
+                EntryCheck::SecondLook => s::EntryCheck::SecondLook,
+            }
+            .into()
+        }),
+        disable_action: script.disable_action,
+        end_action: script.end_action,
+        last_action: script.last_action,
+        found_item: script
+            .found_item
+            .map(|(item, position)| item_at_to_schema(item, position)),
+        walking: script.walking.map(position_to_schema),
+        next_zone: script.next_zone.map(u32::from),
+        push: script.push.map(|push| direction_to_schema(push).into()),
+        prevents_push: script.prevents_push,
+    }
+}
+
+fn script_from_schema(script: s::ScriptRun) -> Result<ScriptRun> {
+    let trigger = required(script.trigger, "state.script.trigger")?;
+    Ok(ScriptRun {
+        zone: number(script.zone, "state.script.zone")?,
+        trigger: Trigger {
+            set_up: trigger.set_up,
+            entered: trigger.entered,
+            after_zone_change: trigger.after_zone_change,
+            standing: optional_position(
+                trigger.standing.as_ref(),
+                "state.script.trigger.standing",
+            )?,
+            bumped: optional_position(trigger.bumped.as_ref(), "state.script.trigger.bumped")?,
+            used_item: trigger
+                .used_item
+                .map(|used| {
+                    item_at_from_schema(&used, "state.script.trigger.used_item")
+                        .map(|(item, position)| (position, item))
+                })
+                .transpose()?,
+        },
+        action: number(script.action, "state.script.action")?,
+        instruction: script
+            .instruction
+            .map(|instruction| number(instruction, "state.script.instruction"))
+            .transpose()?,
+        entry: script
+            .entry
+            .map(|entry| match s::EntryCheck::try_from(entry) {
+                Ok(s::EntryCheck::Arrival) => Ok(EntryCheck::Arrival),
+                Ok(s::EntryCheck::FirstLook) => Ok(EntryCheck::FirstLook),
+                Ok(s::EntryCheck::SecondLook) => Ok(EntryCheck::SecondLook),
+                _ => Err(out_of_range("state.script.entry")),
+            })
+            .transpose()?,
+        disable_action: script.disable_action,
+        end_action: script.end_action,
+        last_action: script.last_action,
+        found_item: script
+            .found_item
+            .map(|found| item_at_from_schema(&found, "state.script.found_item"))
+            .transpose()?,
+        walking: optional_position(script.walking.as_ref(), "state.script.walking")?,
+        next_zone: script
+            .next_zone
+            .map(|zone| number(zone, "state.script.next_zone"))
+            .transpose()?,
+        push: script
+            .push
+            .map(|push| direction_from_schema(push, "state.script.push"))
+            .transpose()?,
+        prevents_push: script.prevents_push,
+    })
+}
+
+// Small values.
+
+fn position_to_schema(position: Position) -> s::Position {
+    s::Position {
+        x: wide(position.x),
+        y: wide(position.y),
+    }
+}
+
+fn position_from_schema(position: s::Position, field: &'static str) -> Result<Position> {
+    Ok(Position {
+        x: number(position.x, field)?,
+        y: number(position.y, field)?,
+    })
+}
+
+fn optional_position(
+    position: Option<&s::Position>,
+    field: &'static str,
+) -> Result<Option<Position>> {
+    position
+        .map(|position| position_from_schema(*position, field))
+        .transpose()
+}
+
+fn item_at_to_schema(item: u16, position: Position) -> s::ItemAt {
+    s::ItemAt {
+        item: u32::from(item),
+        position: Some(position_to_schema(position)),
+    }
+}
+
+fn item_at_from_schema(item_at: &s::ItemAt, field: &'static str) -> Result<(u16, Position)> {
+    Ok((
+        number(item_at.item, field)?,
+        optional_position(item_at.position.as_ref(), field)?.ok_or_else(|| missing(field))?,
+    ))
+}
+
+fn direction_to_schema(direction: Direction) -> s::Direction {
+    match direction {
+        Direction::Up => s::Direction::Up,
+        Direction::Down => s::Direction::Down,
+        Direction::Left => s::Direction::Left,
+        Direction::Right => s::Direction::Right,
+    }
+}
+
+fn direction_from_schema(direction: i32, field: &'static str) -> Result<Direction> {
+    match s::Direction::try_from(direction) {
+        Ok(s::Direction::Up) => Ok(Direction::Up),
+        Ok(s::Direction::Down) => Ok(Direction::Down),
+        Ok(s::Direction::Left) => Ok(Direction::Left),
+        Ok(s::Direction::Right) => Ok(Direction::Right),
+        _ => Err(out_of_range(field)),
+    }
+}
+
+fn game_end_to_schema(end: GameEnd) -> s::GameEnd {
+    match end {
+        GameEnd::Won => s::GameEnd::Won,
+        GameEnd::Lost => s::GameEnd::Lost,
+    }
+}
+
+fn game_end_from_schema(end: i32, field: &'static str) -> Result<GameEnd> {
+    match s::GameEnd::try_from(end) {
+        Ok(s::GameEnd::Won) => Ok(GameEnd::Won),
+        Ok(s::GameEnd::Lost) => Ok(GameEnd::Lost),
+        _ => Err(out_of_range(field)),
+    }
+}

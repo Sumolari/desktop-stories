@@ -108,6 +108,20 @@ pub enum Event {
     },
 }
 
+/// A [`GameState`] as plain data, to save it and load it again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameStateParts {
+    pub tick: u64,
+    pub tick_length: Duration,
+    pub random: Random,
+    pub world: World,
+    pub previous_input: Buttons,
+    pub script: Option<ScriptRun>,
+    pub wait: u32,
+    pub message: Option<Message>,
+    pub found_item: Option<(u16, Position)>,
+}
+
 /// The result of one command: the command, what happened, and the new state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcome {
@@ -286,6 +300,62 @@ impl GameState {
             self.message = items::drop_on_hero(&mut self.world, game, item, &mut events);
         }
         events
+    }
+
+    #[must_use]
+    pub fn to_parts(&self) -> GameStateParts {
+        let Self {
+            tick,
+            tick_length,
+            random,
+            world,
+            previous_input,
+            script,
+            wait,
+            message,
+            found_item,
+        } = self.clone();
+        GameStateParts {
+            tick,
+            tick_length,
+            random,
+            world,
+            previous_input,
+            script,
+            wait,
+            message,
+            found_item,
+        }
+    }
+
+    /// The state of `parts`, with the tick length limited as
+    /// [`GameState::set_tick_length`] does.
+    #[must_use]
+    pub fn from_parts(parts: GameStateParts) -> Self {
+        let GameStateParts {
+            tick,
+            tick_length,
+            random,
+            world,
+            previous_input,
+            script,
+            wait,
+            message,
+            found_item,
+        } = parts;
+        let mut state = Self {
+            tick,
+            tick_length,
+            random,
+            world,
+            previous_input,
+            script,
+            wait,
+            message,
+            found_item,
+        };
+        state.set_tick_length(tick_length);
+        state
     }
 
     /// The time of one tick.
@@ -502,7 +572,6 @@ pub(crate) fn ready(game: &GameData, zone: u16, seed: u64) -> GameState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::InputScript;
     use crate::test_game::game;
 
     #[test]
@@ -601,11 +670,15 @@ mod tests {
     #[test]
     fn same_start_and_inputs_give_the_same_run() {
         let game = game();
-        let script = InputScript::random(5, 0, 300);
-        let start = script.start(&game).unwrap();
+        let mut rng = crate::rng::Rng::new(5);
+        let buttons = [Buttons::NONE, Buttons::UP, Buttons::RIGHT, Buttons::ACTION];
+        let commands: Vec<Buttons> = (0..300)
+            .map(|_| buttons[usize::try_from(rng.below(4)).unwrap()])
+            .collect();
+        let start = GameState::new(&game, 0, 5).unwrap();
         assert_eq!(
-            start.run(&game, script.commands()),
-            start.run(&game, script.commands())
+            start.run(&game, commands.clone()),
+            start.run(&game, commands)
         );
     }
 

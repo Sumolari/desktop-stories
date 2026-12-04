@@ -5,8 +5,9 @@ use std::path::Path;
 
 use std::process;
 
-use da_engine::{Buttons, Command, Event, InputScript, Position, Scene};
+use da_engine::{Buttons, Command, Event, Position, Scene};
 use da_formats::GameData;
+use da_script::InputScript;
 
 fn load() -> GameData {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");

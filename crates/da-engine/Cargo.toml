@@ -9,5 +9,9 @@ publish.workspace = true
 [dependencies]
 da-formats = { path = "../da-formats" }
 
+[features]
+# The small made-up game of the unit tests, for the tests of other crates.
+test-support = []
+
 [lints]
 workspace = true

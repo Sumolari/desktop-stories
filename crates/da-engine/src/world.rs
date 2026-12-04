@@ -419,7 +419,100 @@ pub struct World {
     pub overlays: Vec<(Position, u16)>,
 }
 
+/// A [`World`] as plain data, to save it and load it again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorldParts {
+    pub zone: u16,
+    pub ending: Option<GameEnd>,
+    pub ended: Option<GameEnd>,
+    pub health: Health,
+    pub character_ticks: u16,
+    pub difficulty: u16,
+    pub hero: Hero,
+    pub weapon: Option<u16>,
+    pub swing: Option<Swing>,
+    pub inventory: Vec<u16>,
+    pub came_from: Vec<(u16, Position)>,
+    pub zones: BTreeMap<u16, ZoneState>,
+    pub overlays: Vec<(Position, u16)>,
+}
+
 impl World {
+    #[must_use]
+    pub fn to_parts(&self) -> WorldParts {
+        let Self {
+            zone,
+            ending,
+            ended,
+            health,
+            character_ticks,
+            difficulty,
+            hero,
+            weapon,
+            swing,
+            inventory,
+            came_from,
+            zones,
+            overlays,
+        } = self.clone();
+        WorldParts {
+            zone,
+            ending,
+            ended,
+            health,
+            character_ticks,
+            difficulty,
+            hero,
+            weapon,
+            swing,
+            inventory,
+            came_from,
+            zones,
+            overlays,
+        }
+    }
+
+    /// The world of `parts`, with the difficulty limited as [`World::set_difficulty`]
+    /// does. Returns `None` when `parts.zones` has no state for the current zone.
+    #[must_use]
+    pub fn from_parts(parts: WorldParts) -> Option<Self> {
+        let WorldParts {
+            zone,
+            ending,
+            ended,
+            health,
+            character_ticks,
+            difficulty,
+            hero,
+            weapon,
+            swing,
+            inventory,
+            came_from,
+            zones,
+            overlays,
+        } = parts;
+        if !zones.contains_key(&zone) {
+            return None;
+        }
+        let mut world = Self {
+            zone,
+            ending,
+            ended,
+            health,
+            character_ticks,
+            difficulty,
+            hero,
+            weapon,
+            swing,
+            inventory,
+            came_from,
+            zones,
+            overlays,
+        };
+        world.set_difficulty(difficulty);
+        Some(world)
+    }
+
     /// Puts the hero in `zone`, at its exit if it has one, else at the free cell
     /// nearest to its centre. Returns `None` if the zone does not exist or has no free cell.
     #[must_use]

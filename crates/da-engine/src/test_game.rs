@@ -39,6 +39,10 @@ fn hotspot(kind: u32, x: u16, y: u16, argument: Option<u16>) -> Hotspot {
 /// Zone 0 is 3 × 3 with a wall at (2, 1), a door at (1, 0) into zone 1 and a door
 /// in the wall at (2, 1) into zone 1.
 /// Zone 1 is 2 × 2 with its exit at (0, 1).
+///
+/// # Panics
+/// Never: the frame numbers fit in a `u16`.
+#[must_use]
 pub fn game() -> GameData {
     let floor = |width, height| Zone {
         width,
