@@ -1,0 +1,19 @@
+[package]
+name = "da-media"
+description = "PNG files and AV1 videos of Desktop Adventures pictures, for native programs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+da-formats = { path = "../da-formats" }
+da-render = { path = "../da-render" }
+png = "0.18.1"
+
+[dev-dependencies]
+da-engine = { path = "../da-engine" }
+da-script = { path = "../da-script" }
+
+[lints]
+workspace = true

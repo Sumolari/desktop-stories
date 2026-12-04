@@ -1,43 +1,34 @@
+//! The command-line program: runs input scripts to streams of game states, draws streams
+//! as videos or PNG files, writes text traces, and examines the data files of the game.
+
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs::{self, File};
-use std::io::BufWriter;
+use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use clap::{Args, Parser, Subcommand};
+use da_engine::{Command, GameState, Scene};
 use da_formats::GameData;
 use da_formats::daw::Container;
 use da_formats::image::IndexedImage;
 use da_formats::palette::Palette;
 use da_formats::szdd;
+use da_media::VideoWriter;
 use da_render as render;
+use da_render::RgbImage;
 use da_script::InputScript;
+use da_stream::{Format, Reader, Writer};
 
 mod action_report;
 mod character_report;
 mod puzzle_report;
+mod trace;
 mod zone_report;
 use zone_report::MarkColors;
 
-const USAGE: &str = "usage:
-  da-tool expand <output-dir> <file>...
-  da-tool sections <daw-file>
-  da-tool render <daw-file> <exe-file> <output-dir>
-  da-tool play <daw-file> <exe-file> <input-script> <output-dir>
-  da-tool random-input <seed> <ticks> [zone]
-
-Files can be packed (SZDD, for example desktop.da_) or unpacked.
-
-play runs the game with the buttons of an input script (see random-input for the
-format) and writes:
-  trace.txt     one line for the start and one for each tick: input, state, events
-  replay.mp4    the run as an AV1 video at game speed, with a status bar: tick number,
-                buttons held, zone and hero position (needs ffmpeg with SVT-AV1)
-
-random-input writes an input script with random buttons and timing to standard output.
-The same seed always gives the same script.
-
-render writes PNG files to check the decoded data:
+const DATA_HELP: &str = "Writes PNG files and reports to check the decoded data:
   palette.png   the 256 colors, 16 for each row, index 0 at the top left
   startup.png   the start-up image
   tiles.png     all tiles, 32 for each row
@@ -54,6 +45,29 @@ render writes PNG files to check the decoded data:
                 and instructions (do), with readable opcode names
   names.txt     all names: tiles, zones, puzzles, actions";
 
+const RUN_HELP: &str =
+    "Runs an input script and writes the stream of game states: a header with the
+start state, then one entry for each command (command, events, full state).
+
+An input script is a text file. `#` starts a comment. Lines:
+  seed 42        random seed of the game (optional, default 0)
+  zone 8         start zone (optional, default 0)
+  tick 140       tick length in milliseconds, 96 to 185 (optional, default 140)
+  difficulty 50  difficulty, 1 to 100 (optional, default 50)
+  weapon 449     equip the weapon whose item is tile 449 (optional)
+  item 696       give the hero item 696 at the start (optional, one line per item)
+  random c       random generator: c (default), splitmix, or sequence 5 0 32767
+  12 right       hold Right for 12 ticks (also: up, down, left, action, push, attack;
+                 join them with +; - for nothing)
+  drop 696       drop item 696 on the hero before the next tick
+
+The stream format is --format, or else the extension of --output (.jsonl, .binpb,
+.pb), or else JSON Lines. The schema is crates/da-stream/proto/da/stream/v1/stream.proto.";
+
+const STREAM_INPUT_HELP: &str =
+    "The stream file, or - for standard input. Its format is --format, or else its
+extension (.jsonl, .binpb, .pb), or else JSON Lines.";
+
 const ATLAS_COLUMNS: usize = 32;
 const SWATCH_SIZE: usize = 16;
 const PALETTE_COLUMNS: usize = 16;
@@ -64,39 +78,163 @@ const OVERVIEW_GAP: usize = 4;
 
 type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
 
+#[derive(Parser)]
+#[command(name = "da-cli", version, about)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+/// The two data files of the game. They can be packed (SZDD, for example `desktop.da_`)
+/// or unpacked.
+#[derive(Args)]
+struct GameFiles {
+    /// The data file, `desktop.daw` or `desktop.da_`.
+    daw: PathBuf,
+    /// The program, `deskadv.exe` or `deskadv.ex_`.
+    exe: PathBuf,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Runs an input script and writes the stream of game states.
+    #[command(long_about = RUN_HELP)]
+    Run {
+        #[command(flatten)]
+        game: GameFiles,
+        /// The input script.
+        script: PathBuf,
+        /// The stream file. Without it, the stream goes to standard output.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// jsonl or protobuf.
+        #[arg(long)]
+        format: Option<Format>,
+    },
+    /// Draws a stream of game states as a video or as PNG files, one picture for the
+    /// start and one for each tick.
+    Render {
+        #[command(flatten)]
+        game: GameFiles,
+        #[arg(long_help = STREAM_INPUT_HELP)]
+        stream: PathBuf,
+        /// jsonl or protobuf.
+        #[arg(long)]
+        format: Option<Format>,
+        /// Write an AV1 video in an MP4 file, at game speed (needs ffmpeg with SVT-AV1).
+        #[arg(long, required_unless_present = "png")]
+        video: Option<PathBuf>,
+        /// Write one PNG file for each picture into this folder, as tick-NNNNNN.png.
+        #[arg(long)]
+        png: Option<PathBuf>,
+        /// Leave out the status bar below the zone (tick, input, zone, hero, health).
+        #[arg(long)]
+        no_status: bool,
+    },
+    /// Writes the text trace of a stream to standard output: one line for the start and
+    /// one for each command, with the state after it and the events.
+    Trace {
+        #[arg(long_help = STREAM_INPUT_HELP)]
+        stream: PathBuf,
+        /// jsonl or protobuf.
+        #[arg(long)]
+        format: Option<Format>,
+    },
+    /// Writes an input script with random buttons and timing to standard output. The same
+    /// seed always gives the same script.
+    RandomInput {
+        seed: u64,
+        ticks: u32,
+        #[arg(default_value_t = 0)]
+        zone: u16,
+    },
+    /// Expands packed (SZDD) files into a folder.
+    Expand {
+        output_dir: PathBuf,
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
+    /// Lists the sections of a data file.
+    Sections { daw: PathBuf },
+    /// Writes PNG files and reports to check the decoded data.
+    #[command(long_about = DATA_HELP)]
+    Data {
+        #[command(flatten)]
+        game: GameFiles,
+        output_dir: PathBuf,
+    },
+}
+
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let result = match args.as_slice() {
-        ["expand", output_dir, inputs @ ..] if !inputs.is_empty() => expand(output_dir, inputs),
-        ["sections", daw] => sections(daw),
-        ["render", daw, exe, output_dir] => render_all(daw, exe, output_dir),
-        ["play", daw, exe, script, output_dir] => play(daw, exe, script, output_dir),
-        ["random-input", seed, ticks] => random_input(seed, ticks, "0"),
-        ["random-input", seed, ticks, zone] => random_input(seed, ticks, zone),
-        _ => Err(USAGE.into()),
+    let result = match Cli::parse().command {
+        Commands::Run {
+            game,
+            script,
+            output,
+            format,
+        } => run(&game, &script, output.as_deref(), format),
+        Commands::Render {
+            game,
+            stream,
+            format,
+            video,
+            png,
+            no_status,
+        } => render_stream(
+            &game,
+            &stream,
+            format,
+            video.as_deref(),
+            png.as_deref(),
+            !no_status,
+        ),
+        Commands::Trace { stream, format } => trace_stream(&stream, format),
+        Commands::RandomInput { seed, ticks, zone } => {
+            print!("{}", InputScript::random(seed, zone, ticks));
+            Ok(())
+        }
+        Commands::Expand { output_dir, files } => expand(&output_dir, &files),
+        Commands::Sections { daw } => sections(&daw),
+        Commands::Data { game, output_dir } => export_data(&game, &output_dir),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("da-tool: {error}");
+            eprintln!("da-cli: {error}");
             ExitCode::FAILURE
         }
     }
 }
 
-fn read(path: &str) -> Result<Vec<u8>> {
-    Ok(fs::read(path).map_err(|error| format!("{path}: {error}"))?)
+fn read(path: &Path) -> Result<Vec<u8>> {
+    Ok(fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?)
 }
 
-fn load_game(daw: &str, exe: &str) -> Result<GameData> {
-    Ok(GameData::from_bytes(&read(daw)?, &read(exe)?)?)
+fn load_game(files: &GameFiles) -> Result<GameData> {
+    Ok(GameData::from_bytes(
+        &read(&files.daw)?,
+        &read(&files.exe)?,
+    )?)
 }
 
-fn play(daw: &str, exe: &str, script: &str, output_dir: &str) -> Result<()> {
-    let game = load_game(daw, exe)?;
-    let text = fs::read_to_string(script).map_err(|error| format!("{script}: {error}"))?;
-    let script = InputScript::parse(&text).map_err(|error| format!("{script}: {error}"))?;
+/// `format`, or else the format of the file extension, or else JSON Lines.
+fn stream_format(format: Option<Format>, path: Option<&Path>) -> Format {
+    format
+        .or_else(|| path.and_then(Format::from_path))
+        .unwrap_or(Format::JsonLines)
+}
+
+fn run(
+    files: &GameFiles,
+    script_path: &Path,
+    output: Option<&Path>,
+    format: Option<Format>,
+) -> Result<()> {
+    let game = load_game(files)?;
+    let text = fs::read_to_string(script_path)
+        .map_err(|error| format!("{}: {error}", script_path.display()))?;
+    let script =
+        InputScript::parse(&text).map_err(|error| format!("{}: {error}", script_path.display()))?;
     let start = script.start(&game).ok_or_else(|| match script.weapon {
         Some(item) => format!(
             "cannot start in zone {}, or no weapon has item {item}",
@@ -104,32 +242,107 @@ fn play(daw: &str, exe: &str, script: &str, output_dir: &str) -> Result<()> {
         ),
         None => format!("cannot start in zone {}", script.zone),
     })?;
-    let ticks = start.run(&game, script.commands());
-
-    let output_dir = PathBuf::from(output_dir);
-    fs::create_dir_all(&output_dir)?;
-    fs::write(
-        output_dir.join("trace.txt"),
-        da_replay::trace(&start, &ticks),
-    )?;
-    println!("wrote trace.txt ({} ticks)", ticks.len());
-    da_replay::write_video(&game, &start, &ticks, &output_dir.join("replay.mp4"))?;
-    println!("wrote replay.mp4");
+    let format = stream_format(format, output);
+    let sink: Box<dyn Write> = match output {
+        Some(path) => Box::new(File::create(path)?),
+        None => Box::new(io::stdout().lock()),
+    };
+    let mut writer = Writer::new(format, BufWriter::new(sink), &start)?;
+    let mut state = start;
+    for command in script.commands() {
+        let outcome = state.apply(&game, command);
+        writer.write(&outcome)?;
+        state = outcome.state;
+    }
+    writer.finish()?;
     Ok(())
 }
 
-fn random_input(seed: &str, ticks: &str, zone: &str) -> Result<()> {
-    let script = InputScript::random(seed.parse()?, zone.parse()?, ticks.parse()?);
-    print!("{script}");
+fn open_stream(path: &Path, format: Option<Format>) -> Result<Reader<Box<dyn BufRead>>> {
+    let (input, file): (Box<dyn BufRead>, Option<&Path>) = if path == Path::new("-") {
+        (Box::new(io::stdin().lock()), None)
+    } else {
+        let file = File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        (Box::new(BufReader::new(file)), Some(path))
+    };
+    Ok(Reader::new(stream_format(format, file), input)?)
+}
+
+fn render_stream(
+    files: &GameFiles,
+    stream: &Path,
+    format: Option<Format>,
+    video_path: Option<&Path>,
+    png_dir: Option<&Path>,
+    status: bool,
+) -> Result<()> {
+    let game = load_game(files)?;
+    let mut reader = open_stream(stream, format)?;
+    let start = reader.start().clone();
+    let picture = |state: &GameState, command: Command| -> Result<RgbImage> {
+        let scene = Scene::new(&game, state);
+        Ok(if status {
+            render::frame_with_status(&game, &scene, command)?
+        } else {
+            RgbImage::from_indexed(&render::frame(&game, &scene)?, &game.palette)
+        })
+    };
+    if let Some(dir) = png_dir {
+        fs::create_dir_all(dir)?;
+    }
+    let mut video: Option<VideoWriter> = None;
+    let mut pictures = 0;
+    let mut show = |state: &GameState, command: Command| -> Result<()> {
+        let image = picture(state, command)?;
+        if let Some(path) = video_path {
+            if video.is_none() {
+                video = Some(VideoWriter::create(
+                    path,
+                    image.width,
+                    image.height,
+                    start.tick_length(),
+                )?);
+            }
+            if let Some(video) = &mut video {
+                video.push(&image)?;
+            }
+        }
+        if let Some(dir) = png_dir {
+            da_media::write_rgb_png(&dir.join(format!("tick-{:06}.png", state.tick)), &image)?;
+        }
+        pictures += 1;
+        Ok(())
+    };
+    show(&start, Command::Tick(da_engine::Buttons::NONE))?;
+    for outcome in reader.by_ref() {
+        let outcome = outcome?;
+        if matches!(outcome.command, Command::Tick(_)) {
+            show(&outcome.state, outcome.command)?;
+        }
+    }
+    if let Some(video) = video {
+        video.finish()?;
+    }
+    eprintln!("drew {pictures} pictures");
     Ok(())
 }
 
-fn expand(output_dir: &str, inputs: &[&str]) -> Result<()> {
-    let output_dir = PathBuf::from(output_dir);
-    fs::create_dir_all(&output_dir)?;
+fn trace_stream(stream: &Path, format: Option<Format>) -> Result<()> {
+    let reader = open_stream(stream, format)?;
+    let mut output = BufWriter::new(io::stdout().lock());
+    writeln!(output, "{}", trace::start_line(reader.start()))?;
+    for outcome in reader {
+        writeln!(output, "{}", trace::outcome_line(&outcome?))?;
+    }
+    output.flush()?;
+    Ok(())
+}
+
+fn expand(output_dir: &Path, inputs: &[PathBuf]) -> Result<()> {
+    fs::create_dir_all(output_dir)?;
     for input in inputs {
         let input = Path::new(input);
-        let output = expand_file(input, &output_dir)
+        let output = expand_file(input, output_dir)
             .map_err(|error| format!("{}: {error}", input.display()))?;
         println!("{} -> {}", input.display(), output.display());
     }
@@ -153,7 +366,7 @@ fn expand_file(input: &Path, output_dir: &Path) -> Result<PathBuf> {
     Ok(output)
 }
 
-fn sections(daw: &str) -> Result<()> {
+fn sections(daw: &Path) -> Result<()> {
     let file = read(daw)?;
     let data = szdd::expand_if_packed(&file)?;
     let container = Container::parse(&data)?;
@@ -169,9 +382,8 @@ fn sections(daw: &str) -> Result<()> {
     Ok(())
 }
 
-fn render_all(daw: &str, exe: &str, output_dir: &str) -> Result<()> {
-    let game = load_game(daw, exe)?;
-    let output_dir = PathBuf::from(output_dir);
+fn export_data(files: &GameFiles, output_dir: &Path) -> Result<()> {
+    let game = load_game(files)?;
     let zones_dir = output_dir.join("zones");
     let marked_dir = output_dir.join("zones-marked");
     let items_dir = output_dir.join("items");
@@ -339,16 +551,5 @@ fn overview(images: &[IndexedImage]) -> IndexedImage {
 }
 
 fn write_png(path: &Path, image: &IndexedImage, palette: &Palette) -> Result<()> {
-    let writer = BufWriter::new(File::create(path)?);
-    let mut encoder = png::Encoder::new(
-        writer,
-        u32::try_from(image.width)?,
-        u32::try_from(image.height)?,
-    );
-    encoder.set_color(png::ColorType::Indexed);
-    encoder.set_depth(png::BitDepth::Eight);
-    let rgb: Vec<u8> = palette.0.iter().flat_map(|c| [c.r, c.g, c.b]).collect();
-    encoder.set_palette(rgb);
-    encoder.write_header()?.write_image_data(&image.pixels)?;
-    Ok(())
+    Ok(da_media::write_indexed_png(path, image, palette)?)
 }

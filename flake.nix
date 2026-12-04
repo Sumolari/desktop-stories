@@ -35,9 +35,9 @@
         pkgs:
         let
           # Builds the current source before each run, so the command is never out of date.
-          da-tool = pkgs.writeShellScriptBin "da-tool" ''
+          da-cli = pkgs.writeShellScriptBin "da-cli" ''
             : "''${PROJECT_ROOT:?enter the development shell from the project root}"
-            exec cargo run --quiet --release --manifest-path "$PROJECT_ROOT/Cargo.toml" --package da-tool -- "$@"
+            exec cargo run --quiet --release --manifest-path "$PROJECT_ROOT/Cargo.toml" --package da-cli -- "$@"
           '';
         in
         {
@@ -48,9 +48,9 @@
               pkgs.sdl3
               pkgs.lefthook
               pkgs.cocogitto
-              # Encodes the replay videos of `da-tool play` (AV1 with SVT-AV1).
+              # Encodes the videos of `da-cli render` (AV1 with SVT-AV1).
               pkgs.ffmpeg
-              da-tool
+              da-cli
             ];
             shellHook = ''
               export PROJECT_ROOT="$PWD"

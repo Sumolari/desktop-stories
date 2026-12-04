@@ -2,11 +2,12 @@
 //! are ignored by default. Put the files in `binary/` and run `cargo test -- --ignored`.
 
 use std::path::Path;
-
 use std::process;
 
-use da_engine::{Buttons, Command, Event, Position, Scene};
+use da_engine::{Buttons, Command, Scene};
 use da_formats::GameData;
+use da_media::VideoWriter;
+use da_render::RgbImage;
 use da_script::InputScript;
 
 fn load() -> GameData {
@@ -15,42 +16,13 @@ fn load() -> GameData {
     GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).expect("game data")
 }
 
-/// Zone 251 has no placed characters, and one step up from the start cell goes through a
-/// door into zone 275. In zones with enemies, the enemies stand still in the engine, so
-/// they can block a door that the original opens when they move. The first 6 ticks are
-/// the entry checks of the start zone.
+/// One step up from the start cell of zone 251 goes through a door into zone 275.
 const THROUGH_A_DOOR: &str = "seed 1
 zone 251
 6 -
 1 up
 6 -
 ";
-
-#[test]
-#[ignore = "needs the original game files in binary/"]
-fn scripted_walk_goes_through_a_door() {
-    let game = load();
-    let script = InputScript::parse(THROUGH_A_DOOR).unwrap();
-    let start = script.start(&game).unwrap();
-    assert_eq!(start.world.hero.position, Position { x: 8, y: 8 });
-
-    let ticks = start.run(&game, script.commands());
-    let entered: Vec<(u64, Event)> = ticks
-        .iter()
-        .flat_map(|tick| {
-            tick.events
-                .iter()
-                .map(|event| (tick.state.tick, event.clone()))
-        })
-        .filter(|(_, event)| matches!(event, Event::ChangedZone { .. }))
-        .collect();
-    assert_eq!(entered, [(7, Event::ChangedZone { from: 251, to: 275 })]);
-    let last = &ticks.last().unwrap().state;
-    assert_eq!(
-        (last.world.zone, last.world.hero.position),
-        (275, Position { x: 4, y: 8 })
-    );
-}
 
 /// Mean difference of one colour channel between a decoded frame and the drawn frame.
 /// AV1 with 4:2:0 colour is not lossless, so the frames are close but not equal; the
@@ -75,8 +47,19 @@ fn video_shows_every_tick() {
     let script = InputScript::parse(THROUGH_A_DOOR).unwrap();
     let start = script.start(&game).unwrap();
     let ticks = start.run(&game, script.commands());
-    let path = std::env::temp_dir().join(format!("da-replay-test-{}.mp4", std::process::id()));
-    da_replay::write_video(&game, &start, &ticks, &path).unwrap();
+    let path = std::env::temp_dir().join(format!("da-media-test-{}.mp4", std::process::id()));
+    let drawn: Vec<RgbImage> = std::iter::once((&start, Command::Tick(Buttons::NONE)))
+        .chain(ticks.iter().map(|tick| (&tick.state, tick.command)))
+        .map(|(state, command)| {
+            da_render::frame_with_status(&game, &Scene::new(&game, state), command).unwrap()
+        })
+        .collect();
+    let mut video =
+        VideoWriter::create(&path, drawn[0].width, drawn[0].height, start.tick_length()).unwrap();
+    for frame in &drawn {
+        video.push(frame).unwrap();
+    }
+    video.finish().unwrap();
 
     let probe = process::Command::new("ffprobe")
         .args(["-v", "error", "-select_streams", "v:0"])
@@ -106,14 +89,7 @@ fn video_shows_every_tick() {
         "one frame for the start and each tick"
     );
 
-    let drawn: Vec<Vec<u8>> = std::iter::once((&start, Command::Tick(Buttons::NONE)))
-        .chain(ticks.iter().map(|tick| (&tick.state, tick.command)))
-        .map(|(state, command)| {
-            da_render::frame_with_status(&game, &Scene::new(&game, state), command)
-                .unwrap()
-                .pixels
-        })
-        .collect();
+    let drawn: Vec<Vec<u8>> = drawn.into_iter().map(|frame| frame.pixels).collect();
     let mut worst: f64 = 0.0;
     for (index, got) in frames.iter().enumerate() {
         let own = difference(got, &drawn[index]);

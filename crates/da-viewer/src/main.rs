@@ -313,7 +313,7 @@ fn with_next_weapon(game: &GameData, state: &GameState) -> Box<GameState> {
 }
 
 /// Renders the page into a new texture and sets the window title and logical size for it.
-/// The game picture is the same as in the videos of `da-tool play`.
+/// The game picture is the same as in the videos of `da-cli render`.
 fn show_page<'a>(
     canvas: &mut WindowCanvas,
     texture_creator: &'a TextureCreator<WindowContext>,
