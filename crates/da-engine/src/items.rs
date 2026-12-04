@@ -115,7 +115,10 @@ const NEW_ITEM_INDEX: usize = 2;
 /// The position in the list: the locator goes first; with more than one item in the
 /// inventory, a new item goes to position 2; else it goes last.
 pub(crate) fn add(world: &mut World, game: &GameData, item: u16, events: &mut Vec<Event>) {
-    let item_flags = game.tiles.get(usize::from(item)).map_or(0, |tile| tile.flags);
+    let item_flags = game
+        .tiles
+        .get(usize::from(item))
+        .map_or(0, |tile| tile.flags);
     if item_flags & flags::MAP != 0 && world.inventory.contains(&item) {
         return;
     }

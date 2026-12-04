@@ -182,6 +182,7 @@ mod tests {
         };
         let mut scene = Scene {
             tick: 0,
+            palette_step: 0,
             zone: 0,
             width: 2,
             height: 2,

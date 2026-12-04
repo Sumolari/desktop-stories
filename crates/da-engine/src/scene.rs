@@ -19,6 +19,8 @@ pub struct Sprite {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scene {
     pub tick: u64,
+    /// The step of the palette animation (see [`GameState::palette_step`]).
+    pub palette_step: u64,
     pub zone: u16,
     /// The size of the zone, in cells.
     pub width: usize,
@@ -50,6 +52,7 @@ impl Scene {
         let zone = world.current_zone();
         Self {
             tick: state.tick,
+            palette_step: state.palette_step,
             zone: world.zone,
             width: zone.width,
             height: zone.height,

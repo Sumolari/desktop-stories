@@ -93,10 +93,11 @@ pub fn frame_shifted(
     Ok(canvas)
 }
 
-/// The colors of a scene: the palette of the game, animated for the tick of the scene.
+/// The colors of a scene: the palette of the game, animated for the palette step of the
+/// scene.
 #[must_use]
 pub fn scene_palette(game: &GameData, scene: &Scene) -> Palette {
-    animated_palette(&game.palette, scene.tick)
+    animated_palette(&game.palette, scene.palette_step)
 }
 
 /// The canvas pixel of the top left corner of a zone picture of `width` × `height`

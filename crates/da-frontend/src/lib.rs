@@ -195,10 +195,24 @@ impl Play {
         time: Duration,
     ) -> bool {
         let Some(transitions) = self.mixer.key(device, code, character, change, time) else {
+            if device == Device::KEYBOARD {
+                self.other_key(change, time);
+            }
             return false;
         };
         self.run(&transitions);
         true
+    }
+
+    /// Gives the game a keyboard key without an action: the original also gets every key.
+    fn other_key(&mut self, change: Change, time: Duration) {
+        if let Some(session) = &mut self.session {
+            let outcomes = session.advance_to(&self.game, time);
+            session.queue(Command::OtherKey {
+                down: change == Change::Down,
+            });
+            self.report(&outcomes);
+        }
     }
 
     /// Gives a control of a device that went down or up, for example a gamepad button.
@@ -621,6 +635,26 @@ mod tests {
             Duration::ZERO
         ));
         assert_eq!(play.zone(), play.last_zone());
+    }
+
+    #[test]
+    fn the_release_of_a_key_without_an_action_ends_the_walk() {
+        let mut play = playing();
+        let walking = |play: &Play| play.session.as_ref().unwrap().state().controls.walking;
+        let ticks = |play: &mut Play, from: u32, to: u32| {
+            for tick in from..=to {
+                play.advance_to(TICK * tick);
+            }
+        };
+        key(&mut play, KeyCode::ArrowLeft, Change::Down, Duration::ZERO);
+        ticks(&mut play, 1, 20);
+        assert!(walking(&play));
+        key(&mut play, KeyCode::KeyQ, Change::Down, TICK * 20);
+        ticks(&mut play, 21, 21);
+        assert!(walking(&play), "a key down without an action");
+        key(&mut play, KeyCode::KeyQ, Change::Up, TICK * 21);
+        ticks(&mut play, 22, 23);
+        assert!(!walking(&play));
     }
 
     #[test]

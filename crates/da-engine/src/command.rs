@@ -3,6 +3,9 @@ use std::fmt;
 use crate::controls::{MouseAction, MouseEvent};
 use crate::input::Buttons;
 
+/// The name of a key without a button in the text form of [`Command::OtherKey`].
+pub const OTHER_KEY: &str = "other";
+
 /// One input of the player. The game state changes only through commands, so a start
 /// state and a list of commands always give the same run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,6 +21,9 @@ pub enum Command {
     Press(Buttons),
     /// Release these buttons, between two ticks.
     Release(Buttons),
+    /// A key that gives no button goes down or up, between two ticks. In the original,
+    /// the release of any key ends the walk (`seg4:0x8D78`).
+    OtherKey { down: bool },
     /// A message of the mouse, between two ticks.
     Mouse(MouseEvent),
 }
@@ -47,7 +53,8 @@ impl MouseAction {
 }
 
 /// The form of the input script: the buttons (`up+left`, `-`), `drop 696`, `press up`,
-/// `release up`, or `mouse move 140 96` (the action and a point of the zone, in pixels).
+/// `release up`, `press other`, `release other` (a key without a button), or
+/// `mouse move 140 96` (the action and a point of the zone, in pixels).
 impl fmt::Display for Command {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -55,6 +62,8 @@ impl fmt::Display for Command {
             Self::DropItemOnHero { item } => write!(f, "drop {item}"),
             Self::Press(buttons) => write!(f, "press {buttons}"),
             Self::Release(buttons) => write!(f, "release {buttons}"),
+            Self::OtherKey { down: true } => write!(f, "press {OTHER_KEY}"),
+            Self::OtherKey { down: false } => write!(f, "release {OTHER_KEY}"),
             Self::Mouse(MouseEvent { action, at }) => {
                 write!(f, "mouse {} {} {}", action.name(), at.x, at.y)
             }

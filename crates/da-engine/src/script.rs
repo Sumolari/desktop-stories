@@ -963,6 +963,19 @@ mod tests {
         assert!(!pushed(&shown.events) && !pushed(&closed.events));
     }
 
+    #[test]
+    fn a_bump_that_changes_a_tile_stops_the_walk() {
+        let rock = i16::try_from(crate::test_game::ROCK).unwrap();
+        let bump = vec![command(c::BUMP_INTO, &[1, 0, rock])];
+        let (game, state) = rock_right_of_hero(vec![action(bump.clone(), Vec::new())]);
+        assert!(state.step(&game, Buttons::RIGHT).state.controls.walking);
+        let (game, state) = rock_right_of_hero(vec![action(
+            bump,
+            vec![command(i::PLACE_TILE, &[1, 1, 1, rock])],
+        )]);
+        assert!(!state.step(&game, Buttons::RIGHT).state.controls.walking);
+    }
+
     /// The `FlyIn` actions: the first look stops at "move hero", the second look runs all.
     #[test]
     fn first_look_ends_the_action_at_move_hero() {

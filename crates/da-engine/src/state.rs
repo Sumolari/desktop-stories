@@ -33,6 +33,10 @@ pub(crate) const HURT_SOUND: u16 = 4;
 pub struct GameState {
     /// Number of ticks since the start.
     pub tick: u64,
+    /// The step of the palette animation: the number of ticks that started without a
+    /// text on the screen. The original turns the palette in the timer modes 1 to 4, 8
+    /// and 9 (`seg4:0x24BC`), not in mode 5, when a script text shows.
+    pub palette_step: u64,
     /// The time of one tick. Change it with [`GameState::set_tick_length`].
     tick_length: Duration,
     /// For the random parts of the game. Kept in the state so that a replay gives the same
@@ -117,6 +121,7 @@ pub enum Event {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GameStateParts {
     pub tick: u64,
+    pub palette_step: u64,
     pub tick_length: Duration,
     pub random: Random,
     pub world: World,
@@ -150,6 +155,7 @@ impl GameState {
     pub fn with_random(game: &GameData, zone: u16, random: Random) -> Option<Self> {
         let mut state = Self {
             tick: 0,
+            palette_step: 0,
             tick_length: DEFAULT_TICK_LENGTH,
             random,
             world: World::new(game, zone)?,
@@ -179,6 +185,9 @@ impl GameState {
         let mut state = self.clone();
         let mut events = Vec::new();
         state.tick += 1;
+        if state.message.is_none() {
+            state.palette_step += 1;
+        }
         state.follow_buttons(input);
         state.run_tick(game, &mut events);
         if !state.normal_play() {
@@ -269,6 +278,16 @@ impl GameState {
                 for key in buttons.each() {
                     state.key_up(key);
                 }
+                Vec::new()
+            }
+            // The system repeats only the last key pressed, and the original does
+            // nothing else for a key down without a button.
+            Command::OtherKey { down: true } => {
+                state.controls.repeat = None;
+                Vec::new()
+            }
+            Command::OtherKey { down: false } => {
+                state.any_key_up();
                 Vec::new()
             }
             Command::Mouse(event) => {
@@ -367,6 +386,11 @@ impl GameState {
         if self.controls.repeat == Some(key) {
             self.controls.repeat = None;
         }
+        self.any_key_up();
+    }
+
+    /// `WM_KEYUP` of any key, also of a key that gives no button.
+    fn any_key_up(&mut self) {
         let controls = &mut self.controls;
         controls.keyboard = false;
         controls.key = None;
@@ -468,6 +492,7 @@ impl GameState {
     pub fn to_parts(&self) -> GameStateParts {
         let Self {
             tick,
+            palette_step,
             tick_length,
             random,
             world,
@@ -480,6 +505,7 @@ impl GameState {
         } = self.clone();
         GameStateParts {
             tick,
+            palette_step,
             tick_length,
             random,
             world,
@@ -498,6 +524,7 @@ impl GameState {
     pub fn from_parts(parts: GameStateParts) -> Self {
         let GameStateParts {
             tick,
+            palette_step,
             tick_length,
             random,
             world,
@@ -510,6 +537,7 @@ impl GameState {
         } = parts;
         let mut state = Self {
             tick,
+            palette_step,
             tick_length,
             random,
             world,
@@ -689,6 +717,10 @@ impl GameState {
 
 impl GameState {
     fn finish(&mut self, game: &GameData, script: &ScriptRun, events: &mut Vec<Event>) {
+        // The same instructions stop the walk (`seg4:0x74F8`): mode 2 becomes mode 3.
+        if script.trigger.bumped.is_some() && script.prevents_push {
+            self.controls.walking = false;
+        }
         if let Some((item, at)) = script.found_item {
             self.show_found_item(item, at, events);
         }
@@ -1020,6 +1052,25 @@ mod tests {
         ];
         let ticks = bump.state.run(&game, click);
         assert_eq!(ticks[2].state.world.inventory, [crate::test_game::ITEM]);
+    }
+
+    #[test]
+    fn the_palette_stops_while_a_text_shows() {
+        let game = game();
+        let mut state = GameState::new(&game, 0, 0).unwrap();
+        state = state.step(&game, Buttons::NONE).state;
+        assert_eq!(state.palette_step, 1);
+        state.message = Some(Message {
+            speaker: None,
+            text: "Hola".into(),
+        });
+        state = state.step(&game, Buttons::NONE).state;
+        assert_eq!(state.palette_step, 1, "the text stays");
+        state = state.step(&game, Buttons::ACTION).state;
+        assert_eq!(state.message, None);
+        assert_eq!(state.palette_step, 1, "the tick that closes the text");
+        state = state.step(&game, Buttons::NONE).state;
+        assert_eq!(state.palette_step, 2);
     }
 
     #[test]

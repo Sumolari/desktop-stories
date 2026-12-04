@@ -23,6 +23,8 @@
 //! drop 696       drop item 696 on the hero before the next tick
 //! press up       press Up before the next tick; a hold line after it keeps it held
 //! release up     release Up before the next tick
+//! press other    a key that gives no button goes down before the next tick
+//! release other  it goes up: as any key up in the original, this ends the walk
 //! mouse move 140 96
 //!                a mouse message before the next tick: `move`, `left-down`, `left-up`
 //!                or `right-down`, at a pixel of the zone view (0 0 is its top left
@@ -36,7 +38,9 @@
 use std::fmt;
 use std::time::Duration;
 
-use da_engine::{Buttons, Command, GameState, MouseAction, MouseEvent, Point, RandomKind, Rng};
+use da_engine::{
+    Buttons, Command, GameState, MouseAction, MouseEvent, OTHER_KEY, Point, RandomKind, Rng,
+};
 use da_formats::GameData;
 
 const DIRECTIONS: [Buttons; 4] = [Buttons::UP, Buttons::DOWN, Buttons::LEFT, Buttons::RIGHT];
@@ -51,6 +55,8 @@ pub enum Segment {
     Press { buttons: Buttons },
     /// Release `buttons` before the next tick.
     Release { buttons: Buttons },
+    /// A key that gives no button goes down or up before the next tick.
+    OtherKey { down: bool },
     /// A mouse message before the next tick.
     Mouse(MouseEvent),
 }
@@ -144,6 +150,8 @@ impl InputScript {
                 ["drop", value] => script.segments.push(Segment::Drop {
                     item: value.parse().map_err(|e| error(format!("drop: {e}")))?,
                 }),
+                ["press", OTHER_KEY] => script.segments.push(Segment::OtherKey { down: true }),
+                ["release", OTHER_KEY] => script.segments.push(Segment::OtherKey { down: false }),
                 ["press", buttons] => script.segments.push(Segment::Press {
                     buttons: buttons.parse().map_err(error)?,
                 }),
@@ -204,6 +212,7 @@ impl InputScript {
             Segment::Drop { item } => std::iter::repeat_n(Command::DropItemOnHero { item }, 1),
             Segment::Press { buttons } => std::iter::repeat_n(Command::Press(buttons), 1),
             Segment::Release { buttons } => std::iter::repeat_n(Command::Release(buttons), 1),
+            Segment::OtherKey { down } => std::iter::repeat_n(Command::OtherKey { down }, 1),
             Segment::Mouse(event) => std::iter::repeat_n(Command::Mouse(event), 1),
         })
     }
@@ -281,6 +290,9 @@ impl fmt::Display for InputScript {
                 Segment::Drop { item } => writeln!(f, "drop {item}")?,
                 Segment::Press { buttons } => writeln!(f, "{}", Command::Press(*buttons))?,
                 Segment::Release { buttons } => writeln!(f, "{}", Command::Release(*buttons))?,
+                Segment::OtherKey { down } => {
+                    writeln!(f, "{}", Command::OtherKey { down: *down })?;
+                }
                 Segment::Mouse(event) => writeln!(f, "{}", Command::Mouse(*event))?,
             }
         }
@@ -387,6 +399,19 @@ mod tests {
                     at: Point { x: 140, y: -4 },
                 }),
                 Command::Tick(Buttons::NONE),
+            ]
+        );
+    }
+
+    #[test]
+    fn other_key_lines_give_key_commands_without_buttons() {
+        let script = InputScript::parse("press other\nrelease other\n").unwrap();
+        assert_eq!(InputScript::parse(&script.to_string()).unwrap(), script);
+        assert_eq!(
+            script.commands().collect::<Vec<_>>(),
+            [
+                Command::OtherKey { down: true },
+                Command::OtherKey { down: false }
             ]
         );
     }

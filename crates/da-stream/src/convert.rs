@@ -85,6 +85,7 @@ pub fn command_to_schema(command: Command) -> s::Command {
             Command::DropItemOnHero { item } => Kind::DropItemOnHero(u32::from(item)),
             Command::Press(buttons) => Kind::Press(buttons_to_schema(buttons)),
             Command::Release(buttons) => Kind::Release(buttons_to_schema(buttons)),
+            Command::OtherKey { down } => Kind::OtherKey(down),
             Command::Mouse(event) => Kind::Mouse(s::MouseEvent {
                 action: mouse_action_to_schema(event.action).into(),
                 at: Some(point_to_schema(event.at)),
@@ -104,6 +105,7 @@ pub fn command_from_schema(command: s::Command) -> Result<Command> {
         },
         Kind::Press(buttons) => Command::Press(buttons_from_schema(buttons)),
         Kind::Release(buttons) => Command::Release(buttons_from_schema(buttons)),
+        Kind::OtherKey(down) => Command::OtherKey { down },
         Kind::Mouse(event) => Command::Mouse(MouseEvent {
             action: mouse_action_from_schema(event.action, "command.mouse.action")?,
             at: point_from_schema(required(event.at, "command.mouse.at")?),
@@ -385,6 +387,7 @@ pub fn outcome_from_schema(outcome: s::Outcome) -> Result<Outcome> {
 pub fn state_to_schema(state: &GameState) -> s::GameState {
     let GameStateParts {
         tick,
+        palette_step,
         tick_length,
         random,
         world,
@@ -409,6 +412,7 @@ pub fn state_to_schema(state: &GameState) -> s::GameState {
         }),
         found_item: found_item.map(|(item, at)| item_at_to_schema(item, at)),
         controls: Some(controls_to_schema(&controls)),
+        palette_step,
     }
 }
 
@@ -417,6 +421,7 @@ pub fn state_to_schema(state: &GameState) -> s::GameState {
 pub fn state_from_schema(state: s::GameState) -> Result<GameState> {
     Ok(GameState::from_parts(GameStateParts {
         tick: state.tick,
+        palette_step: state.palette_step,
         tick_length: Duration::from_micros(state.tick_length_us),
         random: random_from_schema(required(state.random, "state.random")?)?,
         world: world_from_schema(required(state.world, "state.world")?)?,

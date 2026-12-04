@@ -43,6 +43,8 @@ message Command {
     Buttons release = 4;
     // A mouse message, between two ticks.
     MouseEvent mouse = 5;
+    // A key that gives no button goes down (true) or up (false), between two ticks.
+    bool other_key = 6;
   }
 }
 
@@ -139,6 +141,8 @@ message GameState {
   // The item that blinks at a cell, if any.
   ItemAt found_item = 9;
   Controls controls = 10;
+  // The step of the palette animation: the ticks that started without a text.
+  uint64 palette_step = 11;
 }
 
 // The state of the keys, the mouse and the walk.
