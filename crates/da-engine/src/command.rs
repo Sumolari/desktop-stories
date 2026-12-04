@@ -54,7 +54,7 @@ impl MouseAction {
 
 /// The form of the input script: the buttons (`up+left`, `-`), `drop 696`, `press up`,
 /// `release up`, `press other`, `release other` (a key without a button), or
-/// `mouse move 140 96` (the action and a point of the zone, in pixels).
+/// `mouse move 140 96` (the action and a pixel of the play area).
 impl fmt::Display for Command {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

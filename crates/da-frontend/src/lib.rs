@@ -16,7 +16,6 @@ use da_engine::{
 };
 use da_formats::GameData;
 use da_formats::character::{CharacterKind, ITEM_FRAME};
-use da_formats::tile::TILE_SIZE;
 use da_input::{
     Bindings, Change, Control, ControlEvent, Device, KeyCode, Mixer, PointerAction, PointerEvent,
     Transition,
@@ -331,12 +330,10 @@ impl Play {
         let Some(session) = &mut self.session else {
             return;
         };
-        let zone = session.state().world.current_zone();
-        let (left, top) = da_render::zone_origin(zone.width * TILE_SIZE, zone.height * TILE_SIZE);
-        let pixel = |origin: usize| i32::try_from(origin).unwrap_or(i32::MAX);
+        // The picture is the play area, as the engine wants the point.
         let at = Point {
-            x: event.x.saturating_sub(pixel(left)),
-            y: event.y.saturating_sub(pixel(top)),
+            x: event.x,
+            y: event.y,
         };
         // As for a key: the ticks that were due before the message run first.
         let outcomes = session.advance_to(&self.game, event.time);

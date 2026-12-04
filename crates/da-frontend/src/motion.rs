@@ -1,7 +1,8 @@
 //! Smooth movement ([`crate::Toggle::SmoothMovement`]): the hero and the characters
-//! that moved one cell in the last tick are drawn between their two cells.
+//! that moved one cell in the last tick are drawn between their two cells. When the step
+//! moves the view, the view moves with the hero.
 
-use da_engine::{OBJECT_LAYER, Position, Scene, Sprite, World};
+use da_engine::{OBJECT_LAYER, Position, Scene, Sprite, World, view_origin};
 use da_formats::tile::TILE_SIZE;
 use da_render::Shift;
 
@@ -10,6 +11,8 @@ use da_render::Shift;
 pub(crate) struct Cells {
     pub(crate) zone: u16,
     pub(crate) hero: Position,
+    /// The width of the zone, in cells, for the view.
+    zone_width: usize,
     /// By index in the zone; `None` for a character that is dead or disabled.
     characters: Vec<Option<Position>>,
 }
@@ -25,6 +28,7 @@ impl Cells {
         Self {
             zone: world.zone,
             hero: world.hero.position,
+            zone_width: world.current_zone().width,
             characters,
         }
     }
@@ -34,6 +38,8 @@ impl Cells {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Motion {
     pub(crate) hero: Shift,
+    /// The shift of the view origin, with the hero when the step moved the view.
+    view: Shift,
     /// Each moving character, with its cell after the tick.
     characters: Vec<(Position, Shift)>,
 }
@@ -56,15 +62,34 @@ impl Motion {
                 (shift != Shift::NONE).then_some((now, shift))
             })
             .collect();
+        let hero = step_shift(before.hero, now.hero, left);
+        let origin_before = view_origin(before.zone_width, before.hero);
+        let origin_now = view_origin(now.zone_width, now.hero);
+        let view = Shift {
+            x: if origin_before.x == origin_now.x {
+                0
+            } else {
+                hero.x
+            },
+            y: if origin_before.y == origin_now.y {
+                0
+            } else {
+                hero.y
+            },
+        };
         Self {
-            hero: step_shift(before.hero, now.hero, left),
+            hero,
+            view,
             characters,
         }
     }
 
     /// Moves the tiles of the moving characters from the cells of `scene` to its sprites,
-    /// below the hero, and returns the shift of each sprite.
+    /// below the hero, moves the view, and returns the shift of each sprite.
     pub(crate) fn apply(&self, scene: &mut Scene) -> Vec<Shift> {
+        let pixels = |shift: isize| i32::try_from(shift).unwrap_or(0);
+        scene.view.x += pixels(self.view.x);
+        scene.view.y += pixels(self.view.y);
         let mut sprites = Vec::with_capacity(self.characters.len() + scene.sprites.len());
         let mut shifts = Vec::with_capacity(sprites.capacity());
         for &(at, shift) in &self.characters {
@@ -129,6 +154,7 @@ mod tests {
         Cells {
             zone,
             hero,
+            zone_width: 9,
             characters,
         }
     }
@@ -172,6 +198,30 @@ mod tests {
     }
 
     #[test]
+    fn the_view_moves_with_the_hero_when_the_step_moves_it() {
+        let wide = |x| Cells {
+            zone: 7,
+            hero: at(x, 9),
+            zone_width: 18,
+            characters: Vec::new(),
+        };
+        let motion = Motion::between(&wide(4), &wide(5), 0.0);
+        assert_eq!(
+            motion.view,
+            Shift { x: -32, y: 0 },
+            "the origin goes from 0 to 32"
+        );
+        assert_eq!(motion.view, motion.hero);
+        let motion = Motion::between(&wide(2), &wide(3), 0.0);
+        assert_eq!(motion.view, Shift::NONE, "the origin stays at 0");
+        let game = da_engine::test_game::game();
+        let state = da_engine::GameState::new(&game, 0, 0).unwrap();
+        let mut scene = Scene::new(&game, &state);
+        scene.view = da_engine::Point { x: 32, y: 0 };
+        Motion::between(&wide(4), &wide(5), 0.5).apply(&mut scene);
+        assert_eq!(scene.view, da_engine::Point { x: 16, y: 0 }, "half way");
+    }
+    #[test]
     fn a_moving_character_leaves_its_cell_for_a_sprite_below_the_hero() {
         let mut scene_cells = vec![[None; LAYERS]; 4];
         scene_cells[1][OBJECT_LAYER] = Some(55);
@@ -187,6 +237,7 @@ mod tests {
             width: 2,
             height: 2,
             cells: scene_cells,
+            view: da_engine::Point::default(),
             hero: at(0, 1),
             sprites: vec![hero],
             overlays: Vec::new(),
@@ -199,6 +250,7 @@ mod tests {
         };
         let motion = Motion {
             hero: Shift { x: 0, y: -5 },
+            view: Shift::NONE,
             characters: vec![(at(1, 0), Shift { x: -16, y: 0 })],
         };
         let shifts = motion.apply(&mut scene);

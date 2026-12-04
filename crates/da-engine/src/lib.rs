@@ -23,7 +23,7 @@ mod world;
 
 pub use attack::{DEATH_SOUND, Swing};
 pub use command::{Command, OTHER_KEY};
-pub use controls::{Controls, Heading, MouseAction, MouseEvent, Point, Pose};
+pub use controls::{Controls, Heading, MouseAction, MouseEvent, Point, Pose, view_origin};
 pub use input::Buttons;
 pub use items::{BANANA_TEXT, BANANA_WAVE};
 pub use random::{CRand, RAND_MAX, Random, RandomGenerator, RandomKind, Sequence};

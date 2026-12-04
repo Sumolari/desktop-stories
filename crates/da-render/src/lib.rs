@@ -6,7 +6,7 @@ mod font;
 mod palette_cycle;
 mod zone;
 
-use da_engine::{Command, Scene};
+use da_engine::{Command, Point, Scene};
 use da_formats::GameData;
 use da_formats::image::IndexedImage;
 use da_formats::palette::Palette;
@@ -17,14 +17,24 @@ pub use zone::{
     MissingTile, Shift, TRANSPARENT_INDEX, render_cells, render_zone, render_zone_with, tile_atlas,
 };
 
-/// The largest zone is 18 × 18 cells. Smaller zones are put in the centre.
-pub const CANVAS_SIZE: usize = 18 * TILE_SIZE;
-/// Height of the status bar below the zone: two lines of text.
+/// The play area of the original: a view of 9 × 9 cells of the zone, at the view origin
+/// of the scene.
+pub const VIEW_SIZE: usize = 9 * TILE_SIZE;
+/// [`frame_with_status`] draws the view this many times larger, so that the status bar
+/// has space for its text.
+pub const STATUS_FRAME_SCALE: usize = 2;
+/// Width of the pictures of [`frame_with_status`].
+pub const STATUS_FRAME_WIDTH: usize = VIEW_SIZE * STATUS_FRAME_SCALE;
+/// Height of the status bar below the view: two lines of text.
 pub const BAR_HEIGHT: usize = 48;
 const TEXT_SCALE: usize = 2;
 const TEXT_MARGIN: usize = 8;
 const LINE_SPACING: usize = 18;
 const TEXT_COLOR: [u8; 3] = [255, 255, 255];
+/// The debug lines are on the play area, which is small: smaller text.
+const DEBUG_TEXT_SCALE: usize = 1;
+const DEBUG_MARGIN: usize = 4;
+const DEBUG_LINE_SPACING: usize = 9;
 
 /// An image with 3 bytes (red, green, blue) for each pixel, row by row.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,8 +62,9 @@ impl RgbImage {
     }
 }
 
-/// The picture of a scene: the current zone with the hero, centred on a
-/// `CANVAS_SIZE` × `CANVAS_SIZE` canvas.
+/// The picture of a scene: the play area, [`VIEW_SIZE`] × [`VIEW_SIZE`] pixels of the
+/// current zone with the hero, from the view origin of the scene. The parts out of the
+/// zone are transparent.
 ///
 /// # Errors
 /// Returns an error when the scene refers to a tile that does not exist.
@@ -79,18 +90,39 @@ pub fn frame_shifted(
         sprite_shifts,
         &scene.overlays,
     )?;
-    let mut canvas = IndexedImage {
-        width: CANVAS_SIZE,
-        height: CANVAS_SIZE,
-        pixels: vec![TRANSPARENT_INDEX; CANVAS_SIZE * CANVAS_SIZE],
+    Ok(view_of(&zone, scene.view))
+}
+
+/// The [`VIEW_SIZE`] × [`VIEW_SIZE`] part of `zone` with its top left corner at `origin`.
+fn view_of(zone: &IndexedImage, origin: Point) -> IndexedImage {
+    let mut view = IndexedImage {
+        width: VIEW_SIZE,
+        height: VIEW_SIZE,
+        pixels: vec![TRANSPARENT_INDEX; VIEW_SIZE * VIEW_SIZE],
     };
-    let (left, top) = zone_origin(zone.width, zone.height);
-    for (y, row) in zone.pixels.chunks(zone.width).take(CANVAS_SIZE).enumerate() {
-        let start = (top + y) * CANVAS_SIZE + left;
-        let width = row.len().min(CANVAS_SIZE - left);
-        canvas.pixels[start..start + width].copy_from_slice(&row[..width]);
+    for (view_y, view_row) in view
+        .pixels
+        .as_chunks_mut::<VIEW_SIZE>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
+        let Some(zone_y) = zone_pixel(origin.y, view_y).filter(|&y| y < zone.height) else {
+            continue;
+        };
+        for (view_x, pixel) in view_row.iter_mut().enumerate() {
+            if let Some(zone_x) = zone_pixel(origin.x, view_x).filter(|&x| x < zone.width) {
+                *pixel = zone.pixels[zone_y * zone.width + zone_x];
+            }
+        }
     }
-    Ok(canvas)
+    view
+}
+
+/// The zone pixel at `view` pixels from the view origin `origin`, if it is not before the
+/// zone.
+fn zone_pixel(origin: i32, view: usize) -> Option<usize> {
+    usize::try_from(i64::from(origin) + i64::try_from(view).ok()?).ok()
 }
 
 /// The colors of a scene: the palette of the game, animated for the palette step of the
@@ -98,16 +130,6 @@ pub fn frame_shifted(
 #[must_use]
 pub fn scene_palette(game: &GameData, scene: &Scene) -> Palette {
     animated_palette(&game.palette, scene.palette_step)
-}
-
-/// The canvas pixel of the top left corner of a zone picture of `width` × `height`
-/// pixels in [`frame`].
-#[must_use]
-pub fn zone_origin(width: usize, height: usize) -> (usize, usize) {
-    (
-        CANVAS_SIZE.saturating_sub(width) / 2,
-        CANVAS_SIZE.saturating_sub(height) / 2,
-    )
 }
 
 /// The two lines of the status bar: the tick and the command that led to the scene, then
@@ -131,7 +153,8 @@ pub fn status_lines(scene: &Scene, command: Command) -> [String; 2] {
     ]
 }
 
-/// The picture of a scene with a black status bar below it (see [`status_lines`]).
+/// The picture of a scene, [`STATUS_FRAME_SCALE`] times larger, with a black status bar
+/// below it (see [`status_lines`]). For videos and picture files.
 ///
 /// # Errors
 /// Returns an error when the scene refers to a tile that does not exist.
@@ -140,7 +163,8 @@ pub fn frame_with_status(
     scene: &Scene,
     command: Command,
 ) -> Result<RgbImage, MissingTile> {
-    let mut image = RgbImage::from_indexed(&frame(game, scene)?, &scene_palette(game, scene));
+    let view = scaled(&frame(game, scene)?, STATUS_FRAME_SCALE);
+    let mut image = RgbImage::from_indexed(&view, &scene_palette(game, scene));
     let (width, zone_height) = (image.width, image.height);
     image
         .pixels
@@ -160,6 +184,27 @@ pub fn frame_with_status(
     Ok(image)
 }
 
+/// `image` with each pixel as a square of `factor` × `factor` pixels.
+fn scaled(image: &IndexedImage, factor: usize) -> IndexedImage {
+    let width = image.width * factor;
+    let pixels = image
+        .pixels
+        .chunks_exact(image.width.max(1))
+        .flat_map(|row| {
+            let wide: Vec<u8> = row
+                .iter()
+                .flat_map(|&pixel| std::iter::repeat_n(pixel, factor))
+                .collect();
+            std::iter::repeat_n(wide, factor).flatten()
+        })
+        .collect();
+    IndexedImage {
+        width,
+        height: image.height * factor,
+        pixels,
+    }
+}
+
 /// Draws `text` in `color` with its top left at (`left`, `top`), on pixels of
 /// `color.len()` bytes each (3 for RGB, 4 for RGBA) in rows of `width` pixels. The parts
 /// outside the pixels are not drawn.
@@ -171,9 +216,21 @@ pub fn draw_text(
     top: usize,
     text: &str,
 ) {
+    draw_scaled_text(pixels, width, color, (left, top), text, TEXT_SCALE);
+}
+
+/// As [`draw_text`], with the font `scale` times larger than its glyphs.
+fn draw_scaled_text(
+    pixels: &mut [u8],
+    width: usize,
+    color: &[u8],
+    (left, top): (usize, usize),
+    text: &str,
+    scale: usize,
+) {
     let size = color.len();
     let height = pixels.len() / (width * size).max(1);
-    for (x, y) in font::lit_pixels(text, TEXT_SCALE) {
+    for (x, y) in font::lit_pixels(text, scale) {
         let (x, y) = (left + x, top + y);
         if x < width && y < height {
             let start = (y * width + x) * size;
@@ -188,22 +245,30 @@ pub fn draw_debug_lines(rgba: &mut [u8], width: usize, lines: &[String]) {
     if width == 0 {
         return;
     }
-    let advance = (font::GLYPH_WIDTH + 1) * TEXT_SCALE;
+    let advance = (font::GLYPH_WIDTH + 1) * DEBUG_TEXT_SCALE;
     let longest = lines
         .iter()
         .map(|line| line.chars().count())
         .max()
         .unwrap_or(0);
-    let box_width = (2 * TEXT_MARGIN + longest * advance).min(width);
-    let box_height = 2 * TEXT_MARGIN + lines.len() * LINE_SPACING;
+    let box_width = (2 * DEBUG_MARGIN + longest * advance).min(width);
+    let box_height = 2 * DEBUG_MARGIN + lines.len() * DEBUG_LINE_SPACING;
     for row in rgba.chunks_exact_mut(width * 4).take(box_height) {
         for pixel in row[..box_width * 4].as_chunks_mut::<4>().0 {
             *pixel = [0, 0, 0, u8::MAX];
         }
     }
     for (line, text) in lines.iter().enumerate() {
-        let top = TEXT_MARGIN + line * LINE_SPACING;
-        draw_text(rgba, width, &[255, 255, 255, 255], TEXT_MARGIN, top, text);
+        let top = DEBUG_MARGIN + line * DEBUG_LINE_SPACING;
+        let white = [u8::MAX; 4];
+        draw_scaled_text(
+            rgba,
+            width,
+            &white,
+            (DEBUG_MARGIN, top),
+            text,
+            DEBUG_TEXT_SCALE,
+        );
     }
 }
 
@@ -230,6 +295,39 @@ mod tests {
         draw_debug_lines(&mut [], 0, &["no width".to_owned()]);
     }
 
+    #[test]
+    fn the_view_shows_9_by_9_cells_from_its_origin() {
+        let width = 18 * TILE_SIZE;
+        let zone = IndexedImage {
+            width,
+            height: width,
+            pixels: (0..width * width)
+                .map(|i| u8::try_from((i % width) / TILE_SIZE + (i / width) / TILE_SIZE).unwrap())
+                .collect(),
+        };
+        let view = view_of(&zone, Point { x: 64, y: 288 });
+        assert_eq!((view.width, view.height), (VIEW_SIZE, VIEW_SIZE));
+        assert_eq!(view.pixels[0], 2 + 9, "cell (2, 9) at the top left");
+        assert_eq!(view.pixels[VIEW_SIZE * VIEW_SIZE - 1], 10 + 17);
+        let out = view_of(&zone, Point { x: -32, y: 320 });
+        assert_eq!(out.pixels[0], TRANSPARENT_INDEX, "before the zone");
+        assert_eq!(
+            out.pixels[VIEW_SIZE * VIEW_SIZE - 1],
+            TRANSPARENT_INDEX,
+            "after it"
+        );
+        assert_eq!(out.pixels[TILE_SIZE], 10, "cell (0, 10)");
+    }
+
+    #[test]
+    fn the_status_frame_doubles_the_view() {
+        let image = IndexedImage {
+            width: 2,
+            height: 1,
+            pixels: vec![1, 2],
+        };
+        assert_eq!(scaled(&image, 2).pixels, [1, 1, 2, 2, 1, 1, 2, 2]);
+    }
     #[test]
     fn status_text_has_only_characters_of_the_font() {
         let all = Buttons::UP

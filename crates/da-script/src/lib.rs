@@ -27,7 +27,8 @@
 //! release other  it goes up: as any key up in the original, this ends the walk
 //! mouse move 140 96
 //!                a mouse message before the next tick: `move`, `left-down`, `left-up`
-//!                or `right-down`, at a pixel of the zone view (0 0 is its top left
+//!                or `right-down`, at a pixel of the play area (the view of 288 × 288
+//!                pixels around the hero; 0 0 is its top left
 //!                corner)
 //! ```
 //!

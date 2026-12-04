@@ -37,7 +37,9 @@
 //! `seg4:0x593E`, `WM_RBUTTONDOWN` `seg4:0x6F44`, `WM_SETCURSOR` `seg4:0x6668`):
 //! - The play area shows a view of 288 × 288 pixels of the zone (`seg3:0xBD3A`): all of a
 //!   zone 9 cells wide; else on each axis from 128 pixels before the hero cell, but not
-//!   out of the zone.
+//!   out of the zone. The view moves when the hero changes cell. The mouse points are
+//!   pixels of the play area, also the kept cursor (`+0x4C`): when the view moves, the
+//!   same point is over another part of the zone.
 //! - A move of the mouse cancels a kept walk key and ends the keyboard mode (and its
 //!   walking mode). Then, if the cursor is in the play area or the left button is held,
 //!   the left button sets `+0x3A` and the cursor sets the direction (see
@@ -232,7 +234,9 @@ pub enum MouseAction {
     RightDown,
 }
 
-/// A message of the mouse, at a point of the zone.
+/// A message of the mouse, at a pixel of the play area: the view of 288 × 288 pixels
+/// (see [`view_origin`]), with 0 0 at its top left corner. The original gets the same
+/// point, less the corner of the play area in the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MouseEvent {
     pub action: MouseAction,
@@ -286,15 +290,6 @@ pub fn view_origin(zone_width: usize, hero: Position) -> Point {
     }
 }
 
-/// `at` in the pixels of the play area, for a zone `zone_width` cells wide.
-fn in_view(zone_width: usize, hero: Position, at: Point) -> Point {
-    let origin = view_origin(zone_width, hero);
-    Point {
-        x: at.x - origin.x,
-        y: at.y - origin.y,
-    }
-}
-
 /// A rectangle as Windows tests it: the right and bottom edges are outside.
 #[derive(Clone, Copy)]
 struct Rect {
@@ -342,15 +337,13 @@ fn play_area() -> Rect {
 }
 
 /// The cursor at `at` is in the play area.
-pub(crate) fn in_play_area(zone_width: usize, hero: Position, at: Point) -> bool {
-    play_area().contains(in_view(zone_width, hero, at))
+pub(crate) fn in_play_area(at: Point) -> bool {
+    play_area().contains(at)
 }
 
 /// The cursor at `at` is in the play area or at most 12 pixels out of it.
-pub(crate) fn near_play_area(zone_width: usize, hero: Position, at: Point) -> bool {
-    play_area()
-        .grown(CURSOR_MARGIN)
-        .contains(in_view(zone_width, hero, at))
+pub(crate) fn near_play_area(at: Point) -> bool {
+    play_area().grown(CURSOR_MARGIN).contains(at)
 }
 
 /// The direction that the cursor at `at` gives (`seg4:0x6A98`): near an edge of the play
@@ -359,7 +352,6 @@ pub(crate) fn near_play_area(zone_width: usize, hero: Position, at: Point) -> bo
 /// cell compare with the cell; and further away compares with the cell grown by 8 pixels.
 #[must_use]
 pub fn mouse_heading(zone_width: usize, hero: Position, at: Point) -> Heading {
-    let at = in_view(zone_width, hero, at);
     let edge = |value: i32| i8::from(value > PLAY_AREA - EDGE_BAND) - i8::from(value < EDGE_BAND);
     let towards_edge = Heading::new(edge(at.x), edge(at.y));
     if towards_edge != Heading::NONE {
@@ -440,7 +432,7 @@ mod tests {
         assert_eq!(heading(140, 280), Heading::DOWN);
         // In a large zone, the play area is the view.
         assert_eq!(
-            mouse_heading(18, Position { x: 9, y: 9 }, at(160 + 3, 160 + 140)),
+            mouse_heading(18, Position { x: 9, y: 9 }, at(3, 140)),
             Heading::LEFT
         );
     }

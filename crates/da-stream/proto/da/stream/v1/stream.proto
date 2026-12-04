@@ -64,7 +64,8 @@ message Buttons {
 
 message MouseEvent {
   MouseAction action = 1;
-  // The cursor, in pixels from the top left corner of the zone view.
+  // The cursor, in pixels from the top left corner of the play area (the view of
+  // 288 × 288 pixels around the hero).
   Point at = 2;
 }
 
@@ -157,7 +158,7 @@ message Controls {
   Buttons repeat = 4;
   // The buttons pressed since the last tick.
   Buttons pressed = 5;
-  // The last cursor position, if any.
+  // The last cursor position, in pixels of the play area, if any.
   Point cursor = 6;
   bool left_button = 7;
   // The left button walk is held.

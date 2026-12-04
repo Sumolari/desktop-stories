@@ -28,8 +28,8 @@ too; the terminal shows their buttons when they connect.
 Keys of the viewer: Escape = quit.
 Keys of the game: ";
 
-/// The game picture is 18 × 18 tiles of 32 pixels.
-const WINDOW_SIZE: u32 = 18 * 32;
+/// The window shows the play area (9 × 9 tiles of 32 pixels) at twice its size.
+const WINDOW_SIZE: u32 = 2 * 9 * 32;
 /// The shortest time of one frame. With vsync, presenting a frame waits for the screen
 /// refresh, so frames are longer; without vsync, this limit keeps the loop from using a
 /// whole processor core.

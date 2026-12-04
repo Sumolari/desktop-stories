@@ -2,6 +2,7 @@ use da_formats::GameData;
 use da_formats::character::ITEM_FRAME;
 use da_formats::zone::LAYERS;
 
+use crate::controls::{Point, view_origin};
 use crate::script::Message;
 use crate::state::GameState;
 use crate::world::{GameEnd, Position};
@@ -27,6 +28,8 @@ pub struct Scene {
     pub height: usize,
     /// The tiles of each cell, row by row, from the floor layer up.
     pub cells: Vec<[Option<u16>; LAYERS]>,
+    /// The top left pixel of the zone that the play area shows (see [`view_origin`]).
+    pub view: Point,
     /// Where the hero stands, also when the hero is not visible.
     pub hero: Position,
     /// Tiles above the objects and below the roofs: the hero and the weapon.
@@ -57,6 +60,7 @@ impl Scene {
             width: zone.width,
             height: zone.height,
             cells: zone.cells.clone(),
+            view: view_origin(zone.width, world.hero.position),
             hero: world.hero.position,
             sprites: world.sprites(game),
             overlays: world.overlay_sprites(),

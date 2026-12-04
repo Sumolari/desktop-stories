@@ -68,10 +68,10 @@ fn video_shows_every_tick() {
         .arg(&path)
         .output()
         .unwrap();
-    let height = da_render::CANVAS_SIZE + da_render::BAR_HEIGHT;
+    let height = da_render::STATUS_FRAME_WIDTH + da_render::BAR_HEIGHT;
     assert_eq!(
         String::from_utf8_lossy(&probe.stdout).trim(),
-        format!("av1,{},{height}", da_render::CANVAS_SIZE)
+        format!("av1,{},{height}", da_render::STATUS_FRAME_WIDTH)
     );
 
     let decoded = process::Command::new("ffmpeg")
@@ -81,7 +81,7 @@ fn video_shows_every_tick() {
         .output()
         .unwrap();
     std::fs::remove_file(&path).unwrap();
-    let frame_len = da_render::CANVAS_SIZE * height * 3;
+    let frame_len = da_render::STATUS_FRAME_WIDTH * height * 3;
     let frames: Vec<&[u8]> = decoded.stdout.chunks(frame_len).collect();
     assert_eq!(
         frames.len(),

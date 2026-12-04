@@ -413,8 +413,7 @@ impl GameState {
                 }
                 if self.controls.walking {
                     self.controls.walking = false;
-                } else if controls::near_play_area(self.zone_width(), self.world.hero.position, at)
-                {
+                } else if controls::near_play_area(at) {
                     let controls = &mut self.controls;
                     controls.mouse_walk = true;
                     controls.step_counter = controls.step_counter.wrapping_add(1);
@@ -439,9 +438,11 @@ impl GameState {
 
     /// The cursor at `at` is on the cell of a found item (`seg4:0x58DA`, `seg4:0x5FC2`).
     fn found_item_at(&self, at: Point) -> bool {
+        let origin = controls::view_origin(self.zone_width(), self.world.hero.position);
         let cell = |pixel: i32| usize::try_from(pixel / controls::CELL).ok();
-        self.found_item
-            .is_some_and(|(_, item)| cell(at.x) == Some(item.x) && cell(at.y) == Some(item.y))
+        self.found_item.is_some_and(|(_, item)| {
+            cell(at.x + origin.x) == Some(item.x) && cell(at.y + origin.y) == Some(item.y)
+        })
     }
 
     /// `WM_MOUSEMOVE` (`seg4:0x699C`) with the cursor at `at`, and the left button down
@@ -456,7 +457,7 @@ impl GameState {
             controls.walking = false;
         }
         controls.keyboard = false;
-        if !controls::in_play_area(width, hero, at) && !controls.mouse_walk {
+        if !controls::in_play_area(at) && !controls.mouse_walk {
             return;
         }
         controls.mouse_walk = left;
@@ -469,7 +470,7 @@ impl GameState {
         let Some(cursor) = self.controls.cursor else {
             return;
         };
-        let near = controls::near_play_area(self.zone_width(), self.world.hero.position, cursor);
+        let near = controls::near_play_area(cursor);
         if !self.normal_play() || self.controls.keyboard || !(near || self.controls.mouse_walk) {
             return;
         }
@@ -907,6 +908,28 @@ mod tests {
         ]));
     }
 
+    #[test]
+    fn in_a_large_zone_a_click_is_a_point_of_the_view() {
+        let mut game = game();
+        game.zones[0].width = 18;
+        game.zones[0].height = 18;
+        game.zones[0].cells = vec![[Some(crate::test_game::FLOOR), None, None]; 18 * 18];
+        let mut state = ready(&game, 0, 0);
+        state.world.hero.position = Position { x: 10, y: 10 };
+        state.found_item = Some((crate::test_game::ITEM, Position { x: 10, y: 11 }));
+        // The view origin is (192, 192), so the item cell is at (128, 160) in the view.
+        let click = |action| {
+            Command::Mouse(MouseEvent {
+                action,
+                at: Point { x: 133, y: 165 },
+            })
+        };
+        let ticks = state.run(
+            &game,
+            [click(MouseAction::LeftDown), click(MouseAction::LeftUp)],
+        );
+        assert!(ticks[1].state.controls.take_item);
+    }
     #[test]
     fn a_held_left_button_walks_towards_the_cursor_and_the_hero_turns_to_it() {
         let game = game();
