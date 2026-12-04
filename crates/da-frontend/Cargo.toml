@@ -1,0 +1,19 @@
+[package]
+name = "da-frontend"
+description = "What the Desktop Adventures front ends share: the meaning of the keys, the start-up page, debug actions and text for the player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+da-engine = { path = "../da-engine" }
+da-formats = { path = "../da-formats" }
+da-render = { path = "../da-render" }
+da-session = { path = "../da-session" }
+
+[dev-dependencies]
+da-engine = { path = "../da-engine", features = ["test-support"] }
+
+[lints]
+workspace = true

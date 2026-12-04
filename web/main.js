@@ -21,7 +21,7 @@ $("load").addEventListener("submit", async (event) => {
     const [daw, exe] = await Promise.all(
       [$("daw"), $("exe")].map(async (input) => new Uint8Array(await input.files[0].arrayBuffer())),
     );
-    game = new WebGame(daw, exe);
+    game = new WebGame(daw, exe, Number($("zone").value));
   } catch (error) {
     $("load-error").textContent = `Cannot read the files: ${error.message ?? error}`;
     return;
@@ -48,48 +48,29 @@ function start(zone) {
   $("zone-error").textContent = "";
   try {
     game.start(zone);
-    $("zone").value = zone;
   } catch (error) {
     $("zone-error").textContent = error.message ?? String(error);
   }
 }
 
-function dropItem(index) {
-  const item = game.inventory()[index];
-  if (item === undefined) {
-    log(`no item ${index + 1}`);
-  } else {
-    game.drop_item(item);
-  }
-}
-
+// The game decides what each key means; the page only gives the events.
 window.addEventListener("keydown", (event) => {
   if (!game || event.target instanceof HTMLInputElement) return;
-  if (game.key(event.code, true, event.timeStamp)) {
+  if (game.key(event.code, event.key, true, event.repeat, event.timeStamp)) {
     down.add(event.code);
     event.preventDefault();
-    return;
   }
-  if (event.repeat) return;
-  const zone = Number($("zone").value);
-  if (event.key === "+") game.change_speed(true);
-  else if (event.key === "-") game.change_speed(false);
-  else if (event.code === "PageDown") start(Math.min(zone + 1, game.last_zone()));
-  else if (event.code === "PageUp") start(Math.max(zone - 1, 0));
-  else if (/^Digit[1-9]$/.test(event.code)) dropItem(Number(event.code.slice(5)) - 1);
-  else return;
-  event.preventDefault();
 });
 
 window.addEventListener("keyup", (event) => {
-  if (game?.key(event.code, false, event.timeStamp)) {
+  if (game?.key(event.code, event.key, false, false, event.timeStamp)) {
     down.delete(event.code);
     event.preventDefault();
   }
 });
 
 window.addEventListener("blur", () => {
-  for (const code of down) game.key(code, false, performance.now());
+  for (const code of down) game.key(code, "", false, false, performance.now());
   down.clear();
 });
 
@@ -109,13 +90,14 @@ function draw() {
   context.putImageData(new ImageData(pixels, picture.width, picture.height), 0, 0);
   picture.free();
   $("status").textContent = game.status();
+  if (document.activeElement !== $("zone")) $("zone").value = game.zone();
   showInventory();
 }
 
 function showInventory() {
   const list = $("inventory");
   list.replaceChildren(
-    ...game.inventory().map((item, index) => {
+    ...Array.from(game.inventory(), (item, index) => {
       const button = document.createElement("button");
       const key = index < 9 ? `${index + 1}: ` : "";
       button.textContent = `${key}${game.item_name(item) || "item"} (${item})`;

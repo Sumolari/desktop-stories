@@ -4,14 +4,12 @@
 //! RGBA pixels for a canvas. All times are milliseconds of the page clock
 //! (`performance.now()`).
 
-pub mod play;
-
 use std::time::Duration;
 
+use da_engine::Buttons;
 use da_formats::GameData;
+use da_frontend::{Key, KeyChange, Play};
 use wasm_bindgen::prelude::*;
-
-use crate::play::Play;
 
 #[wasm_bindgen]
 pub struct WebGame {
@@ -21,15 +19,16 @@ pub struct WebGame {
 #[wasm_bindgen]
 impl WebGame {
     /// Reads the game from the bytes of `desktop.daw` (or `.da_`) and `deskadv.exe` (or
-    /// `.ex_`).
+    /// `.ex_`), and shows the start-up image. The arrows then start a game in
+    /// `first_zone`.
     ///
     /// # Errors
     /// Returns an error when a file cannot be unpacked or decoded.
     #[wasm_bindgen(constructor)]
-    pub fn new(daw: &[u8], exe: &[u8]) -> Result<WebGame, JsError> {
+    pub fn new(daw: &[u8], exe: &[u8], first_zone: u16) -> Result<WebGame, JsError> {
         let game = GameData::from_bytes(daw, exe)?;
         Ok(Self {
-            play: Play::new(game),
+            play: Play::new(game, first_zone),
         })
     }
 
@@ -38,15 +37,29 @@ impl WebGame {
         self.play.last_zone()
     }
 
+    #[must_use]
+    pub fn zone(&self) -> u16 {
+        self.play.zone()
+    }
+
     /// # Errors
     /// Returns an error when the zone does not exist or has no free cell.
     pub fn start(&mut self, zone: u16) -> Result<(), JsError> {
         self.play.start(zone).map_err(|error| JsError::new(&error))
     }
 
-    /// Returns whether the key is a button of the game.
-    pub fn key(&mut self, code: &str, down: bool, time_ms: f64) -> bool {
-        self.play.key(code, down, duration(time_ms))
+    /// Gives a key event: its `code` and `key`, whether it went down, and whether it is
+    /// a repeat. Returns whether the key means something to the game.
+    pub fn key(&mut self, code: &str, key: &str, down: bool, repeat: bool, time_ms: f64) -> bool {
+        let Some(key) = key_of(code, key) else {
+            return false;
+        };
+        let change = match (down, repeat) {
+            (false, _) => KeyChange::Up,
+            (true, false) => KeyChange::Down,
+            (true, true) => KeyChange::Repeat,
+        };
+        self.play.key(key, change, duration(time_ms))
     }
 
     /// Returns whether the picture changed.
@@ -59,11 +72,8 @@ impl WebGame {
     }
 
     pub fn give_test_items(&mut self) {
-        self.play.give_test_items();
-    }
-
-    pub fn change_speed(&mut self, faster: bool) {
-        self.play.change_speed(faster);
+        self.play
+            .key(Key::TestItems, KeyChange::Down, Duration::ZERO);
     }
 
     #[must_use]
@@ -73,7 +83,7 @@ impl WebGame {
 
     #[must_use]
     pub fn item_name(&self, item: u16) -> String {
-        self.play.item_name(item)
+        self.play.item_name(item).to_owned()
     }
 
     #[must_use]
@@ -94,7 +104,7 @@ impl WebGame {
         Ok(web_image::Picture {
             width: u32::try_from(image.width)?,
             height: u32::try_from(image.height)?,
-            rgba: play::rgba(&image),
+            rgba: image.to_rgba(&self.play.game().palette),
         })
     }
 }
@@ -110,7 +120,57 @@ mod web_image {
     }
 }
 
+/// The game buttons use the place of the key on the keyboard (`code`), as the original
+/// game; the other keys use the character on the key (`key`), so that `+` works on every
+/// keyboard layout.
+fn key_of(code: &str, key: &str) -> Option<Key> {
+    let button = match code {
+        "ArrowUp" => Some(Buttons::UP),
+        "ArrowDown" => Some(Buttons::DOWN),
+        "ArrowLeft" => Some(Buttons::LEFT),
+        "ArrowRight" => Some(Buttons::RIGHT),
+        "Space" | "Enter" | "NumpadEnter" => Some(Buttons::ACTION),
+        "ShiftLeft" | "ShiftRight" => Some(Buttons::PUSH),
+        "Insert" | "KeyA" => Some(Buttons::ATTACK),
+        _ => None,
+    };
+    if let Some(button) = button {
+        return Some(Key::Button(button));
+    }
+    Some(match key {
+        "w" | "W" => Key::NextWeapon,
+        "g" | "G" => Key::TestItems,
+        "i" | "I" => Key::Inventory,
+        "+" => Key::Faster,
+        "-" => Key::Slower,
+        "PageDown" => Key::NextZone,
+        "PageUp" => Key::PreviousZone,
+        "Home" => Key::StartupImage,
+        _ => {
+            let digit = key
+                .parse::<usize>()
+                .ok()
+                .filter(|digit| (1..=9).contains(digit))?;
+            Key::DropItem(digit - 1)
+        }
+    })
+}
+
 /// A time of the page clock. A time that is not a number or is before zero is zero.
 fn duration(time_ms: f64) -> Duration {
     Duration::try_from_secs_f64(time_ms / 1000.0).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buttons_use_the_key_place_and_the_other_keys_use_the_character() {
+        assert_eq!(key_of("KeyA", "q"), Some(Key::Button(Buttons::ATTACK)));
+        assert_eq!(key_of("BracketRight", "+"), Some(Key::Faster));
+        assert_eq!(key_of("Digit3", "3"), Some(Key::DropItem(2)));
+        assert_eq!(key_of("Digit0", "0"), None);
+        assert_eq!(key_of("KeyQ", "q"), None);
+    }
 }

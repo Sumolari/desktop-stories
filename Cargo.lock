@@ -236,6 +236,16 @@ name = "da-formats"
 version = "0.1.0"
 
 [[package]]
+name = "da-frontend"
+version = "0.1.0"
+dependencies = [
+ "da-engine",
+ "da-formats",
+ "da-render",
+ "da-session",
+]
+
+[[package]]
 name = "da-mcp"
 version = "0.1.0"
 dependencies = [
@@ -308,8 +318,7 @@ version = "0.1.0"
 dependencies = [
  "da-engine",
  "da-formats",
- "da-render",
- "da-session",
+ "da-frontend",
  "sdl3",
 ]
 
@@ -319,8 +328,7 @@ version = "0.1.0"
 dependencies = [
  "da-engine",
  "da-formats",
- "da-render",
- "da-session",
+ "da-frontend",
  "wasm-bindgen",
 ]
 

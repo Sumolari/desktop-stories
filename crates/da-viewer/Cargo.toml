@@ -9,8 +9,7 @@ publish.workspace = true
 [dependencies]
 da-engine = { path = "../da-engine" }
 da-formats = { path = "../da-formats" }
-da-render = { path = "../da-render" }
-da-session = { path = "../da-session" }
+da-frontend = { path = "../da-frontend" }
 sdl3 = { version = "0.23.0", features = ["use-pkg-config"] }
 
 [lints]
