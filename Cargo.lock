@@ -241,9 +241,14 @@ version = "0.1.0"
 dependencies = [
  "da-engine",
  "da-formats",
+ "da-input",
  "da-render",
  "da-session",
 ]
+
+[[package]]
+name = "da-input"
+version = "0.1.0"
 
 [[package]]
 name = "da-mcp"
@@ -319,6 +324,7 @@ dependencies = [
  "da-engine",
  "da-formats",
  "da-frontend",
+ "da-input",
  "sdl3",
 ]
 
@@ -329,6 +335,7 @@ dependencies = [
  "da-engine",
  "da-formats",
  "da-frontend",
+ "da-input",
  "wasm-bindgen",
 ]
 
