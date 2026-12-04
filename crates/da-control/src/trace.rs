@@ -5,6 +5,54 @@
 use std::fmt::Write as _;
 
 use da_engine::{Event, GameEnd, GameState, Outcome};
+use da_formats::GameData;
+
+/// A summary of `state` for a person or a model: the state line, then the names of the
+/// zone, the weapon and the items, the text on the screen, and what the game waits for.
+#[must_use]
+pub fn summary(game: &GameData, state: &GameState) -> String {
+    let world = &state.world;
+    let item = |tile: u16| match game.tile_names.get(&tile) {
+        Some(name) => format!("{tile} {name}"),
+        None => tile.to_string(),
+    };
+    let mut lines = vec![
+        state_text(state),
+        format!(
+            "zone {} {}",
+            world.zone,
+            game.zone_names.get(&world.zone).map_or("", String::as_str)
+        ),
+    ];
+    let weapon = world
+        .weapon
+        .and_then(|number| game.characters.get(&number))
+        .map_or("none".to_owned(), |character| character.name.clone());
+    lines.push(format!("weapon: {weapon}"));
+    let items: Vec<String> = world.inventory.iter().map(|&tile| item(tile)).collect();
+    lines.push(format!("inventory: {}", items.join(", ")));
+    if let Some(message) = &state.message {
+        lines.push(format!(
+            "text on the screen (press action to close): {:?}",
+            message.text
+        ));
+    }
+    if let Some((tile, at)) = state.found_item {
+        lines.push(format!(
+            "found item {} at {},{} (press action to take)",
+            item(tile),
+            at.x,
+            at.y
+        ));
+    }
+    if let Some(end) = world.ended {
+        lines.push(format!(
+            "game {}",
+            if end == GameEnd::Won { "won" } else { "lost" }
+        ));
+    }
+    lines.join("\n")
+}
 
 #[must_use]
 pub fn start_line(start: &GameState) -> String {
