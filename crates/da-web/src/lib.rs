@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use da_engine::Buttons;
 use da_formats::GameData;
-use da_frontend::{Key, KeyChange, Play};
+use da_frontend::{Key, KeyChange, Play, TOGGLES, Toggle};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -62,8 +62,10 @@ impl WebGame {
         self.play.key(key, change, duration(time_ms))
     }
 
-    /// Returns whether the picture changed.
-    pub fn advance_to(&mut self, time_ms: f64) -> bool {
+    /// Counts a frame at `time_ms` (the `requestAnimationFrame` time), runs the ticks
+    /// that are due, and returns whether the picture changed.
+    pub fn frame(&mut self, time_ms: f64) -> bool {
+        self.play.count_frame(duration(time_ms));
         self.play.advance_to(duration(time_ms))
     }
 
@@ -95,16 +97,47 @@ impl WebGame {
         self.play.take_log()
     }
 
+    /// The names of all toggles, in the order of the central list.
+    #[must_use]
+    pub fn toggle_names() -> Vec<String> {
+        TOGGLES.iter().map(|info| info.name.to_owned()).collect()
+    }
+
+    /// # Errors
+    /// Returns an error when no toggle has the name.
+    pub fn toggle_description(name: &str) -> Result<String, JsError> {
+        let toggle: Toggle = name.parse()?;
+        let info = toggle.info();
+        Ok(format!(
+            "{} (key {})",
+            info.description,
+            info.key.to_ascii_uppercase()
+        ))
+    }
+
+    /// # Errors
+    /// Returns an error when no toggle has the name.
+    pub fn toggle_on(&self, name: &str) -> Result<bool, JsError> {
+        Ok(self.play.toggles().is_on(name.parse()?))
+    }
+
+    /// # Errors
+    /// Returns an error when no toggle has the name.
+    pub fn set_toggle(&mut self, name: &str, on: bool) -> Result<(), JsError> {
+        self.play.set_toggle(name.parse()?, on);
+        Ok(())
+    }
+
     /// The picture as a canvas `ImageData`.
     ///
     /// # Errors
     /// Returns an error when the game data does not have a tile of the zone.
     pub fn picture(&self) -> Result<web_image::Picture, JsError> {
-        let image = self.play.picture()?;
+        let picture = self.play.picture()?;
         Ok(web_image::Picture {
-            width: u32::try_from(image.width)?,
-            height: u32::try_from(image.height)?,
-            rgba: image.to_rgba(&self.play.game().palette),
+            width: u32::try_from(picture.width)?,
+            height: u32::try_from(picture.height)?,
+            rgba: picture.rgba,
         })
     }
 }
@@ -147,11 +180,15 @@ fn key_of(code: &str, key: &str) -> Option<Key> {
         "PageUp" => Key::PreviousZone,
         "Home" => Key::StartupImage,
         _ => {
-            let digit = key
-                .parse::<usize>()
-                .ok()
-                .filter(|digit| (1..=9).contains(digit))?;
-            Key::DropItem(digit - 1)
+            let mut characters = key.chars();
+            let (Some(character), None) = (characters.next(), characters.next()) else {
+                return None;
+            };
+            match character.to_digit(10) {
+                Some(digit @ 1..=9) => Key::DropItem(digit as usize - 1),
+                Some(_) => return None,
+                None => Key::FlipToggle(Toggle::of_key(character)?),
+            }
         }
     })
 }
@@ -172,5 +209,9 @@ mod tests {
         assert_eq!(key_of("Digit3", "3"), Some(Key::DropItem(2)));
         assert_eq!(key_of("Digit0", "0"), None);
         assert_eq!(key_of("KeyQ", "q"), None);
+        assert_eq!(
+            key_of("Semicolon", "M"),
+            Some(Key::FlipToggle(Toggle::SmoothMovement))
+        );
     }
 }

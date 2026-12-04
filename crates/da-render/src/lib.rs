@@ -12,7 +12,7 @@ use da_formats::palette::Palette;
 use da_formats::tile::TILE_SIZE;
 
 pub use zone::{
-    MissingTile, TRANSPARENT_INDEX, render_cells, render_zone, render_zone_with, tile_atlas,
+    MissingTile, Shift, TRANSPARENT_INDEX, render_cells, render_zone, render_zone_with, tile_atlas,
 };
 
 /// The largest zone is 18 × 18 cells. Smaller zones are put in the centre.
@@ -56,11 +56,24 @@ impl RgbImage {
 /// # Errors
 /// Returns an error when the scene refers to a tile that does not exist.
 pub fn frame(game: &GameData, scene: &Scene) -> Result<IndexedImage, MissingTile> {
+    frame_shifted(game, scene, Shift::NONE)
+}
+
+/// As [`frame`], with the sprites (the hero and the weapon) moved by `sprite_shift`.
+///
+/// # Errors
+/// Returns an error when the scene refers to a tile that does not exist.
+pub fn frame_shifted(
+    game: &GameData,
+    scene: &Scene,
+    sprite_shift: Shift,
+) -> Result<IndexedImage, MissingTile> {
     let zone = render_cells(
         scene.width,
         &scene.cells,
         &game.tiles,
         &scene.sprites,
+        sprite_shift,
         &scene.overlays,
     )?;
     let mut canvas = IndexedImage {
@@ -116,15 +129,63 @@ pub fn frame_with_status(
     image.height = zone_height + BAR_HEIGHT;
     for (line, text) in status_lines(scene, command).iter().enumerate() {
         let top = zone_height + TEXT_MARGIN + line * LINE_SPACING;
-        for (x, y) in font::lit_pixels(text, TEXT_SCALE) {
-            let x = TEXT_MARGIN + x;
-            if x < width {
-                let start = ((top + y) * width + x) * 3;
-                image.pixels[start..start + 3].copy_from_slice(&TEXT_COLOR);
-            }
-        }
+        draw_text(
+            &mut image.pixels,
+            width,
+            &TEXT_COLOR,
+            TEXT_MARGIN,
+            top,
+            text,
+        );
     }
     Ok(image)
+}
+
+/// Draws `text` in `color` with its top left at (`left`, `top`), on pixels of
+/// `color.len()` bytes each (3 for RGB, 4 for RGBA) in rows of `width` pixels. The parts
+/// outside the pixels are not drawn.
+pub fn draw_text(
+    pixels: &mut [u8],
+    width: usize,
+    color: &[u8],
+    left: usize,
+    top: usize,
+    text: &str,
+) {
+    let size = color.len();
+    let height = pixels.len() / (width * size).max(1);
+    for (x, y) in font::lit_pixels(text, TEXT_SCALE) {
+        let (x, y) = (left + x, top + y);
+        if x < width && y < height {
+            let start = (y * width + x) * size;
+            pixels[start..start + size].copy_from_slice(color);
+        }
+    }
+}
+
+/// Draws debug lines in white on a black box at the top left of RGBA pixels in rows of
+/// `width` pixels.
+pub fn draw_debug_lines(rgba: &mut [u8], width: usize, lines: &[String]) {
+    if width == 0 {
+        return;
+    }
+    let advance = (font::GLYPH_WIDTH + 1) * TEXT_SCALE;
+    let longest = lines
+        .iter()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(0);
+    let box_width = (2 * TEXT_MARGIN + longest * advance).min(width);
+    let box_height = 2 * TEXT_MARGIN + lines.len() * LINE_SPACING;
+    for row in rgba.chunks_exact_mut(width * 4).take(box_height) {
+        for pixel in row[..box_width * 4].as_chunks_mut::<4>().0 {
+            *pixel = [0, 0, 0, u8::MAX];
+        }
+    }
+    for (line, text) in lines.iter().enumerate() {
+        let top = TEXT_MARGIN + line * LINE_SPACING;
+        draw_text(rgba, width, &[255, 255, 255, 255], TEXT_MARGIN, top, text);
+    }
 }
 
 #[cfg(test)]
@@ -132,6 +193,23 @@ mod tests {
     use da_engine::Buttons;
 
     use super::*;
+
+    #[test]
+    fn debug_lines_are_white_on_a_black_box_and_use_only_characters_of_the_font() {
+        let text = "fps 59.9  avg 60.0  1% low 48.2".to_owned();
+        assert!(
+            text.chars()
+                .all(|character| font::glyph(character).is_some())
+        );
+        let width = 400;
+        let mut rgba = vec![7; width * 100 * 4];
+        draw_debug_lines(&mut rgba, width, &[text]);
+        let pixels = rgba.as_chunks::<4>().0;
+        assert_eq!(pixels[0], [0, 0, 0, 255], "the box");
+        assert!(pixels.contains(&[255; 4]), "the text");
+        assert_eq!(pixels[pixels.len() - 1], [7; 4], "outside the box");
+        draw_debug_lines(&mut [], 0, &["no width".to_owned()]);
+    }
 
     #[test]
     fn status_text_has_only_characters_of_the_font() {

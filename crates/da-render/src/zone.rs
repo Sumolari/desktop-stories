@@ -40,10 +40,30 @@ pub fn render_zone_with(
     sprites: &[Sprite],
     overlays: &[Sprite],
 ) -> Result<IndexedImage, MissingTile> {
-    render_cells(zone.width, &zone.cells, tiles, sprites, overlays)
+    render_cells(
+        zone.width,
+        &zone.cells,
+        tiles,
+        sprites,
+        Shift::NONE,
+        overlays,
+    )
 }
 
-/// As [`render_zone_with`], for the cells of a zone that is `width` cells wide.
+/// A move of the sprites from their cells, in pixels: for example, a hero that walks
+/// from one cell to the next one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Shift {
+    pub x: isize,
+    pub y: isize,
+}
+
+impl Shift {
+    pub const NONE: Self = Self { x: 0, y: 0 };
+}
+
+/// As [`render_zone_with`], for the cells of a zone that is `width` cells wide. The
+/// sprites move by `sprite_shift`; the parts outside the zone are not drawn.
 ///
 /// # Errors
 /// Returns an error when a cell, a sprite or an overlay refers to a tile that does not
@@ -53,6 +73,7 @@ pub fn render_cells(
     cells: &[[Option<u16>; LAYERS]],
     tiles: &[Tile],
     sprites: &[Sprite],
+    sprite_shift: Shift,
     overlays: &[Sprite],
 ) -> Result<IndexedImage, MissingTile> {
     let height = cells.len().checked_div(width).unwrap_or(0);
@@ -69,19 +90,20 @@ pub fn render_cells(
         }
         Ok(())
     };
-    let draw_sprites = |image: &mut IndexedImage, sprites: &[Sprite]| {
+    let draw_sprites = |image: &mut IndexedImage, sprites: &[Sprite], shift: Shift| {
         for sprite in sprites {
             if sprite.x < width && sprite.y < height {
-                let (left, top) = (sprite.x * TILE_SIZE, sprite.y * TILE_SIZE);
-                draw_tile(image, tile(sprite.tile)?, left, top, true);
+                let left = (sprite.x * TILE_SIZE).cast_signed() + shift.x;
+                let top = (sprite.y * TILE_SIZE).cast_signed() + shift.y;
+                draw_clipped_tile(image, tile(sprite.tile)?, left, top);
             }
         }
         Ok(())
     };
     draw_layers(&mut image, 0..LAYERS - 1)?;
-    draw_sprites(&mut image, sprites)?;
+    draw_sprites(&mut image, sprites, sprite_shift)?;
     draw_layers(&mut image, LAYERS - 1..LAYERS)?;
-    draw_sprites(&mut image, overlays)?;
+    draw_sprites(&mut image, overlays, Shift::NONE)?;
     Ok(image)
 }
 
@@ -112,6 +134,33 @@ fn draw_tile(image: &mut IndexedImage, tile: &Tile, left: usize, top: usize, tra
         for (target, &source) in image.pixels[start..start + TILE_SIZE].iter_mut().zip(row) {
             if !transparent || source != TRANSPARENT_INDEX {
                 *target = source;
+            }
+        }
+    }
+}
+
+/// Draws the parts of a transparent tile that are in the image. `left` and `top` can be
+/// outside the image.
+fn draw_clipped_tile(image: &mut IndexedImage, tile: &Tile, left: isize, top: isize) {
+    for (y, row) in tile.pixels.as_chunks::<TILE_SIZE>().0.iter().enumerate() {
+        let Some(target_y) = top
+            .checked_add_unsigned(y)
+            .and_then(|y| usize::try_from(y).ok())
+        else {
+            continue;
+        };
+        if target_y >= image.height {
+            break;
+        }
+        for (x, &source) in row.iter().enumerate() {
+            let target_x = left
+                .checked_add_unsigned(x)
+                .and_then(|x| usize::try_from(x).ok());
+            match target_x {
+                Some(target_x) if target_x < image.width && source != TRANSPARENT_INDEX => {
+                    image.pixels[target_y * image.width + target_x] = source;
+                }
+                _ => {}
             }
         }
     }
@@ -163,6 +212,33 @@ mod tests {
         };
         let image = render_zone(&zone, &tiles).unwrap();
         assert_eq!(image.pixels[0], TRANSPARENT_INDEX);
+    }
+
+    #[test]
+    fn a_shifted_sprite_is_drawn_between_cells_and_clipped_at_the_edge() {
+        let tiles = [solid(1), solid(5)];
+        let cells = vec![[Some(0), None, None]; 2];
+        let hero = [Sprite {
+            x: 0,
+            y: 0,
+            tile: 1,
+        }];
+        let half = TILE_SIZE.cast_signed() / 2;
+        let image = render_cells(2, &cells, &tiles, &hero, Shift { x: half, y: 0 }, &[]).unwrap();
+        let row: Vec<u8> = image.pixels[..image.width].to_vec();
+        assert_eq!(row[TILE_SIZE / 2 - 1], 1, "floor before the hero");
+        assert_eq!(
+            row[TILE_SIZE / 2],
+            5,
+            "the hero starts half a cell to the right"
+        );
+        assert_eq!(row[TILE_SIZE + TILE_SIZE / 2 - 1], 5);
+        assert_eq!(row[TILE_SIZE + TILE_SIZE / 2], 1, "floor after the hero");
+
+        let left = render_cells(2, &cells, &tiles, &hero, Shift { x: -half, y: -half }, &[]);
+        let left = left.unwrap();
+        assert_eq!(left.pixels[0], 5, "the part in the zone is drawn");
+        assert_eq!(left.pixels[left.width * (TILE_SIZE / 2)], 1);
     }
 
     #[test]

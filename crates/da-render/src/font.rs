@@ -1,5 +1,5 @@
-//! A 5 × 7 pixel font for the status bar of the videos. It has only the characters
-//! that the status bar uses.
+//! A 5 × 7 pixel font for the status bar of the videos and the debug text of the front
+//! ends. It has only the characters that these texts use.
 
 pub const GLYPH_WIDTH: usize = 5;
 pub const GLYPH_HEIGHT: usize = 7;
@@ -41,6 +41,11 @@ const GLYPHS: &[(char, [&str; GLYPH_HEIGHT])] = &[
     ('+', [".....", "..#..", "..#..", "#####", "..#..", "..#..", "....."]),
     ('-', [".....", ".....", ".....", "#####", ".....", ".....", "....."]),
     (',', [".....", ".....", ".....", ".....", ".##..", "..#..", ".#..."]),
+    ('.', [".....", ".....", ".....", ".....", ".....", ".##..", ".##.."]),
+    ('%', ["##...", "##..#", "...#.", "..#..", ".#...", "#..##", "...##"]),
+    ('/', [".....", "....#", "...#.", "..#..", ".#...", "#....", "....."]),
+    ('v', [".....", ".....", "#...#", "#...#", "#...#", ".#.#.", "..#.."]),
+    ('y', [".....", ".....", "#...#", "#...#", ".####", "....#", ".###."]),
 ];
 
 /// The rows of the glyph for `character`, or `None` if the font does not have it.

@@ -2,14 +2,35 @@
 //! values and gives them to [`Play`] with their times, shows the picture and the status
 //! line, and shows the log lines to the player. The meaning of each key is only here.
 
+pub mod frame_stats;
+pub mod toggles;
+
+use std::fmt::Write as _;
 use std::time::Duration;
 
-use da_engine::{Buttons, Command, DEFAULT_TICK_LENGTH, Event, GameEnd, GameState, Outcome};
+use da_engine::{
+    Buttons, Command, DEFAULT_TICK_LENGTH, Event, GameEnd, GameState, Outcome, Position,
+};
 use da_formats::GameData;
 use da_formats::character::{CharacterKind, ITEM_FRAME};
-use da_formats::image::IndexedImage;
-use da_render::MissingTile;
+use da_formats::tile::TILE_SIZE;
+use da_render::{MissingTile, Shift};
 use da_session::Session;
+
+pub use crate::frame_stats::{FrameRates, FrameStats};
+pub use crate::toggles::{TOGGLES, Toggle, ToggleInfo, Toggles};
+
+/// The debug text of [`Toggle::FrameStats`] changes at most this often, so that it can
+/// be read.
+const FRAME_STATS_UPDATE: Duration = Duration::from_millis(250);
+
+/// A picture with 4 bytes (red, green, blue, alpha) for each pixel, row by row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picture {
+    pub width: usize,
+    pub height: usize,
+    pub rgba: Vec<u8>,
+}
 
 /// Seed of the random parts of the game. Fixed, so that two sessions with the same keys
 /// play the same.
@@ -41,16 +62,33 @@ pub enum Key {
     PreviousZone,
     /// Shows the start-up image (Home).
     StartupImage,
+    /// Turns a toggle on or off (the key of the toggle in [`TOGGLES`]).
+    FlipToggle(Toggle),
 }
 
 /// The usual keys of all [`Key`] values, for the help text of a front end.
-pub const KEY_HELP: &str = "arrows = walk (hold to keep walking; also leave the start-up \
-image), Shift + arrow = push, Space or Enter = close a text or take an item, Insert or A = \
-attack, W = equip the next weapon (no inventory check), G = give test items (Hierbabuena, \
-Botiquín, Plátanos, Tequila), I = show the inventory, 1 to 9 = drop that inventory item on \
-the hero, + or - = faster or slower game (tick length 96 to 185 ms, default 140 ms, as in \
-the original \"Velocidad del Juego\" option), Page Up or Page Down = previous or next zone, \
-Home = start-up image";
+#[must_use]
+pub fn key_help() -> String {
+    let toggles = TOGGLES.iter().fold(String::new(), |mut text, info| {
+        let default = if info.default { "on" } else { "off" };
+        let key = info.key.to_ascii_uppercase();
+        let _ = write!(
+            text,
+            ", {key} = {} on or off (default {default})",
+            info.name
+        );
+        text
+    });
+    format!(
+        "arrows = walk (hold to keep walking; also leave the start-up image), Shift + arrow \
+         = push, Space or Enter = close a text or take an item, Insert or A = attack, W = \
+         equip the next weapon (no inventory check), G = give test items (Hierbabuena, \
+         Botiquín, Plátanos, Tequila), I = show the inventory, 1 to 9 = drop that inventory \
+         item on the hero, + or - = faster or slower game (tick length 96 to 185 ms, default \
+         140 ms, as in the original \"Velocidad del Juego\" option), Page Up or Page Down = \
+         previous or next zone, Home = start-up image{toggles}"
+    )
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyChange {
@@ -72,6 +110,16 @@ pub struct Play {
     /// Lines for the player: texts of the game and results of the keys.
     log: Vec<String>,
     redraw: bool,
+    toggles: Toggles,
+    /// The zone and the cell of the hero before and after the last tick.
+    hero_before: Option<(u16, Position)>,
+    hero_now: Option<(u16, Position)>,
+    /// The move of the hero from its cell at the last [`Play::advance_to`].
+    hero_shift: Shift,
+    frame_stats: FrameStats,
+    /// The debug text of [`Toggle::FrameStats`], and when it changed last.
+    frame_stats_text: String,
+    frame_stats_time: Option<Duration>,
 }
 
 impl Play {
@@ -85,7 +133,56 @@ impl Play {
             tick_length: DEFAULT_TICK_LENGTH,
             log: Vec::new(),
             redraw: true,
+            toggles: Toggles::default(),
+            hero_before: None,
+            hero_now: None,
+            hero_shift: Shift::NONE,
+            frame_stats: FrameStats::default(),
+            frame_stats_text: String::new(),
+            frame_stats_time: None,
         }
+    }
+
+    /// Records that the front end presents a frame at `now`, of any clock that has a
+    /// precision of a millisecond or better. Call it once for each frame, before
+    /// [`Play::advance_to`].
+    pub fn count_frame(&mut self, now: Duration) {
+        self.frame_stats.record(now);
+        if !self.toggles.is_on(Toggle::FrameStats) {
+            return;
+        }
+        let due = self
+            .frame_stats_time
+            .is_none_or(|time| now.saturating_sub(time) >= FRAME_STATS_UPDATE);
+        if !due {
+            return;
+        }
+        self.frame_stats_time = Some(now);
+        let text = self.frame_stats.rates().map_or_default(|rates| {
+            format!(
+                "fps {:.1}  avg {:.1}  1% low {:.1}",
+                rates.now, rates.average, rates.one_percent_low
+            )
+        });
+        if text != self.frame_stats_text {
+            self.frame_stats_text = text;
+            self.redraw = true;
+        }
+    }
+
+    #[must_use]
+    pub fn frame_rates(&self) -> Option<FrameRates> {
+        self.frame_stats.rates()
+    }
+
+    #[must_use]
+    pub fn toggles(&self) -> Toggles {
+        self.toggles
+    }
+
+    pub fn set_toggle(&mut self, toggle: Toggle, on: bool) {
+        self.toggles.set(toggle, on);
+        self.redraw = true;
     }
 
     #[must_use]
@@ -112,6 +209,8 @@ impl Play {
         let mut state = GameState::new(&self.game, zone, SEED)
             .ok_or_else(|| format!("zone {zone} does not exist or has no free cell"))?;
         state.set_tick_length(self.tick_length);
+        self.hero_before = None;
+        self.hero_now = Some((state.world.zone, state.world.hero.position));
         self.session = Some(Session::new(state));
         self.zone = zone;
         self.redraw = true;
@@ -146,7 +245,39 @@ impl Play {
             let outcomes = session.advance_to(&self.game, time);
             self.report(&outcomes);
         }
+        let shift = self.current_hero_shift();
+        if shift != self.hero_shift {
+            self.hero_shift = shift;
+            self.redraw = true;
+        }
         std::mem::take(&mut self.redraw)
+    }
+
+    /// With [`Toggle::SmoothMovement`], the move of the hero back to the cell before the
+    /// last tick, for the part of the tick that did not go by yet.
+    fn current_hero_shift(&self) -> Shift {
+        let (Some(session), Some((zone_before, before)), Some((zone_now, now))) =
+            (&self.session, self.hero_before, self.hero_now)
+        else {
+            return Shift::NONE;
+        };
+        let dx = before.x.cast_signed() - now.x.cast_signed();
+        let dy = before.y.cast_signed() - now.y.cast_signed();
+        let one_step = dx.abs() + dy.abs() == 1;
+        if !self.toggles.is_on(Toggle::SmoothMovement) || zone_before != zone_now || !one_step {
+            return Shift::NONE;
+        }
+        let left = 1.0 - ease_in_out(session.tick_progress());
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_precision_loss,
+            reason = "values of at most one tile, 32 pixels"
+        )]
+        let pixels = |cells: isize| (cells as f64 * TILE_SIZE as f64 * left).round() as isize;
+        Shift {
+            x: pixels(dx),
+            y: pixels(dy),
+        }
     }
 
     /// Drops `item` on the hero before the next tick.
@@ -206,11 +337,23 @@ impl Play {
     ///
     /// # Errors
     /// Returns an error when the game data does not have a tile of the zone.
-    pub fn picture(&self) -> Result<IndexedImage, MissingTile> {
-        match &self.session {
-            None => Ok(self.game.startup_image.clone()),
-            Some(session) => da_render::frame(&self.game, &session.scene(&self.game)),
+    pub fn picture(&self) -> Result<Picture, MissingTile> {
+        let image = match &self.session {
+            None => self.game.startup_image.clone(),
+            Some(session) => {
+                da_render::frame_shifted(&self.game, &session.scene(&self.game), self.hero_shift)?
+            }
+        };
+        let mut rgba = image.to_rgba(&self.game.palette);
+        if self.toggles.is_on(Toggle::FrameStats) && !self.frame_stats_text.is_empty() {
+            let lines = std::slice::from_ref(&self.frame_stats_text);
+            da_render::draw_debug_lines(&mut rgba, image.width, lines);
         }
+        Ok(Picture {
+            width: image.width,
+            height: image.height,
+            rgba,
+        })
     }
 
     fn button(&mut self, button: Buttons, change: KeyChange, time: Duration) {
@@ -238,6 +381,12 @@ impl Play {
             Key::StartupImage => self.session = None,
             Key::NextZone => self.start_or_log(self.zone.saturating_add(1).min(self.last_zone())),
             Key::PreviousZone => self.start_or_log(self.zone.saturating_sub(1)),
+            Key::FlipToggle(toggle) => {
+                let on = !self.toggles.is_on(toggle);
+                self.toggles.set(toggle, on);
+                self.log
+                    .push(format!("{toggle}: {}", if on { "on" } else { "off" }));
+            }
             _ => self.game_action(key),
         }
     }
@@ -273,7 +422,11 @@ impl Play {
                 self.log
                     .push(format!("tick length: {} ms", self.tick_length.as_millis()));
             }
-            Key::Button(_) | Key::StartupImage | Key::NextZone | Key::PreviousZone => {}
+            Key::Button(_)
+            | Key::StartupImage
+            | Key::NextZone
+            | Key::PreviousZone
+            | Key::FlipToggle(_) => {}
         }
     }
 
@@ -296,6 +449,11 @@ impl Play {
     fn report(&mut self, outcomes: &[Outcome]) {
         for outcome in outcomes {
             self.redraw = true;
+            if let Command::Tick(_) = outcome.command {
+                let world = &outcome.state.world;
+                self.hero_before = self.hero_now;
+                self.hero_now = Some((world.zone, world.hero.position));
+            }
             if let Command::DropItemOnHero { item } = outcome.command {
                 let name = self.item_name(item);
                 let line = if outcome.events.is_empty() {
@@ -315,6 +473,15 @@ impl Play {
             }
         }
     }
+}
+
+/// The smooth movement curve: the part of a step that is done at `progress` of the tick
+/// (both from 0 to 1). It starts and ends slowly (cubic "smoothstep", `3t² − 2t³`), so a
+/// step looks like a stride and not like a slide; at a progress of 1/2, half of the step
+/// is done.
+fn ease_in_out(progress: f64) -> f64 {
+    let t = progress.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// Equips the next weapon of the game, after the last one none. Returns a log line.
@@ -410,6 +577,85 @@ mod tests {
         assert!(play.status().ends_with(&fastest), "{}", play.status());
         play.start(0).unwrap();
         assert!(play.status().ends_with(&fastest), "{}", play.status());
+    }
+
+    #[test]
+    fn smooth_movement_draws_the_hero_between_the_two_cells_of_a_step() {
+        let mut play = playing();
+        play.key(
+            Key::FlipToggle(Toggle::SmoothMovement),
+            KeyChange::Down,
+            Duration::ZERO,
+        );
+        assert_eq!(play.take_log(), ["smooth-movement: on"]);
+        let mut time = Duration::from_secs(1);
+        // The entry script of the zone runs first; the hero cannot walk then.
+        for _ in 0..=10 {
+            play.advance_to(time);
+            time += TICK;
+        }
+        // A step through a door changes the zone; the test needs a step inside a zone.
+        let arrows = [Buttons::DOWN, Buttons::LEFT, Buttons::RIGHT, Buttons::UP];
+        let step = arrows.into_iter().cycle().take(40).find(|&arrow| {
+            let before = play.hero_now;
+            play.key(Key::Button(arrow), KeyChange::Down, time);
+            play.key(Key::Button(arrow), KeyChange::Up, time);
+            time += TICK;
+            play.advance_to(time);
+            let (Some((zone_before, at_before)), Some((zone_now, at_now))) =
+                (before, play.hero_now)
+            else {
+                return false;
+            };
+            zone_before == zone_now && at_before != at_now
+        });
+        let step = step.expect("the hero can walk in a test zone");
+        let full = TILE_SIZE.cast_signed();
+        let expected = |part: isize| match step {
+            Buttons::UP => Shift { x: 0, y: part },
+            Buttons::DOWN => Shift { x: 0, y: -part },
+            Buttons::LEFT => Shift { x: part, y: 0 },
+            _ => Shift { x: -part, y: 0 },
+        };
+        assert_eq!(play.hero_shift, expected(full), "right after the tick");
+        play.advance_to(time + TICK / 4);
+        // The curve starts slowly: after 1/4 of the tick, 5/32 of the step is done.
+        assert_eq!(play.hero_shift, expected(27), "a quarter of a tick later");
+        assert!(play.advance_to(time + TICK / 2), "the picture changes");
+        assert_eq!(play.hero_shift, expected(full / 2), "half a tick later");
+        play.set_toggle(Toggle::SmoothMovement, false);
+        play.advance_to(time + TICK / 2);
+        assert_eq!(play.hero_shift, Shift::NONE, "without the toggle");
+    }
+
+    #[test]
+    fn frame_stats_make_a_text_only_with_the_toggle() {
+        // The test game has no hero tiles, so this test checks the text, not the picture;
+        // `da-render` checks the drawing of the text.
+        let mut play = playing();
+        let mut now = Duration::ZERO;
+        for _ in 0..30 {
+            now += Duration::from_millis(10);
+            play.count_frame(now);
+            play.advance_to(now);
+        }
+        assert_eq!(play.frame_stats_text, "", "no text without the toggle");
+        assert!(
+            play.frame_rates()
+                .is_some_and(|rates| (rates.average - 100.0).abs() < 0.01)
+        );
+        play.set_toggle(Toggle::FrameStats, true);
+        play.advance_to(now);
+        now += Duration::from_millis(10);
+        play.count_frame(now);
+        assert!(play.advance_to(now), "the new text needs a new picture");
+        assert_eq!(play.frame_stats_text, "fps 100.0  avg 100.0  1% low 100.0");
+        now += Duration::from_millis(10);
+        play.count_frame(now);
+        assert!(
+            !play.advance_to(now),
+            "the text changes at most every 250 ms"
+        );
     }
 
     #[test]

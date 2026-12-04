@@ -131,6 +131,13 @@ impl Session {
     pub fn until_next_tick(&self) -> Duration {
         self.state.tick_length().saturating_sub(self.behind)
     }
+
+    /// The part of the tick length that went by since the last tick, from 0 up to (not
+    /// including) 1: for a front end that draws movement between two ticks.
+    #[must_use]
+    pub fn tick_progress(&self) -> f64 {
+        (self.behind.as_secs_f64() / self.state.tick_length().as_secs_f64()).clamp(0.0, 1.0)
+    }
 }
 
 #[cfg(test)]
@@ -154,7 +161,9 @@ mod tests {
             session.until_next_tick(),
             tick.checked_sub(tick / 2).unwrap()
         );
+        assert!((session.tick_progress() - 0.5).abs() < 1e-9);
         assert_eq!(session.advance(&game, tick / 2).len(), 1);
+        assert!(session.tick_progress().abs() < 1e-9);
         assert_eq!(session.advance(&game, tick * 3).len(), 3);
         assert_eq!(session.state().tick, 4);
     }

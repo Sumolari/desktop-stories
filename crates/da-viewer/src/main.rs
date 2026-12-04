@@ -5,8 +5,7 @@ use std::time::{Duration, Instant};
 
 use da_engine::Buttons;
 use da_formats::GameData;
-use da_formats::image::IndexedImage;
-use da_frontend::{KEY_HELP, Key, KeyChange, Play};
+use da_frontend::{Key, KeyChange, Picture, Play, Toggle, key_help};
 use sdl3::event::Event;
 use sdl3::keyboard::{KeyboardState, Keycode, Scancode};
 use sdl3::pixels::{Color, PixelFormat};
@@ -18,8 +17,7 @@ const USAGE: &str = "usage: da-viewer <daw-file> <exe-file> [zone-number]
 
 Without a zone number the window shows the start-up image first, and the arrows start
 zone 0. Texts of the game and results of the keys show in the terminal.
-Keys of the viewer: Escape = quit, F = show the frames presented in the last second (one
-for each screen refresh).
+Keys of the viewer: Escape = quit.
 Keys of the game: ";
 
 /// The game picture is 18 × 18 tiles of 32 pixels.
@@ -72,11 +70,19 @@ fn run() -> Result<()> {
     let (daw, exe, first_zone) = match args.as_slice() {
         [daw, exe] => (daw, exe, None),
         [daw, exe, zone] => (daw, exe, Some(zone.parse::<u16>()?)),
-        _ => return Err(format!("{USAGE}{KEY_HELP}.").into()),
+        _ => return Err(format!("{USAGE}{}.", key_help()).into()),
     };
     let read = |path: &str| fs::read(path).map_err(|error| format!("{path}: {error}"));
     let game = GameData::from_bytes(&read(daw)?, &read(exe)?)?;
     let mut play = Play::new(game, first_zone.unwrap_or(0));
+    for (info, on) in play.toggles().iter() {
+        let value = if on { "on" } else { "off" };
+        let key = info.key.to_ascii_uppercase();
+        println!(
+            "toggle {} = {value} (key {key}): {}",
+            info.name, info.description
+        );
+    }
     if let Some(zone) = first_zone {
         play.start(zone)?;
     }
@@ -98,7 +104,7 @@ fn run() -> Result<()> {
     let mut events = sdl.event_pump()?;
 
     let mut texture = None;
-    let mut frame_rate = FrameRate::new(Instant::now());
+    let start = Instant::now();
     loop {
         for event in events.poll_iter() {
             if let Event::Quit { .. } = event {
@@ -109,9 +115,6 @@ fn run() -> Result<()> {
             };
             match (key_event.change, key_event.keycode) {
                 (KeyChange::Down, Some(Keycode::Escape)) => return Ok(()),
-                (KeyChange::Down, Some(Keycode::F)) => {
-                    println!("frames in the last second: {}", frame_rate.last);
-                }
                 _ => {
                     if let Some(key) = key_event.key() {
                         play.key(key, key_event.change, key_event.time);
@@ -121,7 +124,7 @@ fn run() -> Result<()> {
         }
 
         let now = Instant::now();
-        frame_rate.count(now);
+        play.count_frame(now.duration_since(start));
         // The same clock as the event times (SDL_GetTicksNS), in milliseconds.
         let redraw = play.advance_to(Duration::from_millis(sdl3::timer::ticks()));
         // In case a key event was lost, for example when the window lost the focus.
@@ -133,8 +136,8 @@ fn run() -> Result<()> {
             canvas
                 .window_mut()
                 .set_title(&format!("da-viewer - {}", play.status()))?;
-            let image = play.picture()?;
-            texture = Some(upload(&mut canvas, &texture_creator, &image, play.game())?);
+            let picture = play.picture()?;
+            texture = Some(upload(&mut canvas, &texture_creator, &picture)?);
         }
         if let Some(texture) = &texture {
             present(&mut canvas, texture)?;
@@ -203,35 +206,15 @@ impl KeyEvent {
             Keycode::PageDown => Key::NextZone,
             Keycode::PageUp => Key::PreviousZone,
             Keycode::Home => Key::StartupImage,
-            _ => return None,
+            _ => {
+                let name = keycode.name();
+                let mut letters = name.chars();
+                let (Some(letter), None) = (letters.next(), letters.next()) else {
+                    return None;
+                };
+                Key::FlipToggle(Toggle::of_key(letter)?)
+            }
         })
-    }
-}
-
-/// Counts the frames that the window presents in each second.
-struct FrameRate {
-    start: Instant,
-    frames: u32,
-    /// The frames of the last whole second.
-    last: u32,
-}
-
-impl FrameRate {
-    fn new(now: Instant) -> Self {
-        Self {
-            start: now,
-            frames: 0,
-            last: 0,
-        }
-    }
-
-    fn count(&mut self, now: Instant) {
-        self.frames += 1;
-        if now.duration_since(self.start) >= Duration::from_secs(1) {
-            self.last = self.frames;
-            self.frames = 0;
-            self.start = now;
-        }
     }
 }
 
@@ -258,19 +241,18 @@ fn held_buttons(keyboard: &KeyboardState) -> Buttons {
         .fold(Buttons::NONE, |buttons, (_, button)| buttons.with(button))
 }
 
-/// Puts `image` into a new texture and sets the logical size of the window for it.
+/// Puts `picture` into a new texture and sets the logical size of the window for it.
 fn upload<'a>(
     canvas: &mut WindowCanvas,
     texture_creator: &'a TextureCreator<WindowContext>,
-    image: &IndexedImage,
-    game: &GameData,
+    picture: &Picture,
 ) -> Result<Texture<'a>> {
-    let width = u32::try_from(image.width)?;
-    let height = u32::try_from(image.height)?;
+    let width = u32::try_from(picture.width)?;
+    let height = u32::try_from(picture.height)?;
     let mut texture =
         texture_creator.create_texture_streaming(PixelFormat::RGBA32, width, height)?;
     texture.set_scale_mode(ScaleMode::Nearest);
-    texture.update(None, &image.to_rgba(&game.palette), image.width * 4)?;
+    texture.update(None, &picture.rgba, picture.width * 4)?;
     canvas.set_logical_size(width, height, SDL_LOGICAL_PRESENTATION_LETTERBOX)?;
     Ok(texture)
 }

@@ -27,6 +27,7 @@ $("load").addEventListener("submit", async (event) => {
     return;
   }
   $("zone").max = game.last_zone();
+  showToggles();
   $("load").hidden = true;
   $("game").hidden = false;
   $("side").hidden = false;
@@ -75,7 +76,7 @@ window.addEventListener("blur", () => {
 });
 
 function frame(time) {
-  if (game.advance_to(time)) draw();
+  if (game.frame(time)) draw();
   for (const line of game.take_log()) log(line);
   requestAnimationFrame(frame);
 }
@@ -91,7 +92,26 @@ function draw() {
   picture.free();
   $("status").textContent = game.status();
   if (document.activeElement !== $("zone")) $("zone").value = game.zone();
+  for (const box of $("toggles").querySelectorAll("input")) box.checked = game.toggle_on(box.name);
   showInventory();
+}
+
+/** One checkbox for each toggle of the central list in `da-frontend`. */
+function showToggles() {
+  for (const name of WebGame.toggle_names()) {
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.name = name;
+    box.checked = game.toggle_on(name);
+    box.addEventListener("change", () => {
+      game.set_toggle(name, box.checked);
+      box.blur();
+    });
+    const label = document.createElement("label");
+    label.title = WebGame.toggle_description(name);
+    label.append(box, ` ${name}`);
+    $("toggles").append(label);
+  }
 }
 
 function showInventory() {
