@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 da-engine = { path = "../da-engine" }
 da-formats = { path = "../da-formats" }
+da-render = { path = "../da-render" }
 
 [lints]
 workspace = true

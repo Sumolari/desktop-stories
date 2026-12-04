@@ -10,7 +10,8 @@ use da_formats::GameData;
 use da_formats::daw::Container;
 use da_formats::image::IndexedImage;
 use da_formats::palette::Palette;
-use da_formats::{render, szdd};
+use da_formats::szdd;
+use da_render as render;
 
 mod action_report;
 mod character_report;

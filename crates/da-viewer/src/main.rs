@@ -3,7 +3,7 @@ use std::fs;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use da_engine::{Buttons, DEFAULT_TICK_LENGTH, GameState};
+use da_engine::{Buttons, DEFAULT_TICK_LENGTH, GameState, Scene};
 use da_formats::GameData;
 use da_formats::character::{CharacterKind, ITEM_FRAME};
 use da_formats::image::IndexedImage;
@@ -340,7 +340,7 @@ fn show_page<'a>(
                 world.hero.position.y,
                 world.health.value(),
             );
-            (da_replay::frame(game, state)?, title)
+            (da_render::frame(game, &Scene::new(game, state))?, title)
         }
     };
     canvas.window().set_title(&format!("da-viewer - {title}"))?;

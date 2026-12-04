@@ -3,9 +3,9 @@
 
 use std::path::Path;
 
-use std::process::Command;
+use std::process;
 
-use da_engine::{Buttons, Event, InputScript, Position};
+use da_engine::{Buttons, Command, Event, InputScript, Position, Scene};
 use da_formats::GameData;
 
 fn load() -> GameData {
@@ -77,27 +77,27 @@ fn video_shows_every_tick() {
     let path = std::env::temp_dir().join(format!("da-replay-test-{}.mp4", std::process::id()));
     da_replay::write_video(&game, &start, &ticks, &path).unwrap();
 
-    let probe = Command::new("ffprobe")
+    let probe = process::Command::new("ffprobe")
         .args(["-v", "error", "-select_streams", "v:0"])
         .args(["-show_entries", "stream=codec_name,width,height"])
         .args(["-of", "csv=p=0"])
         .arg(&path)
         .output()
         .unwrap();
-    let height = da_replay::CANVAS_SIZE + da_replay::BAR_HEIGHT;
+    let height = da_render::CANVAS_SIZE + da_render::BAR_HEIGHT;
     assert_eq!(
         String::from_utf8_lossy(&probe.stdout).trim(),
-        format!("av1,{},{height}", da_replay::CANVAS_SIZE)
+        format!("av1,{},{height}", da_render::CANVAS_SIZE)
     );
 
-    let decoded = Command::new("ffmpeg")
+    let decoded = process::Command::new("ffmpeg")
         .args(["-v", "error", "-i"])
         .arg(&path)
         .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
         .output()
         .unwrap();
     std::fs::remove_file(&path).unwrap();
-    let frame_len = da_replay::CANVAS_SIZE * height * 3;
+    let frame_len = da_render::CANVAS_SIZE * height * 3;
     let frames: Vec<&[u8]> = decoded.stdout.chunks(frame_len).collect();
     assert_eq!(
         frames.len(),
@@ -105,14 +105,13 @@ fn video_shows_every_tick() {
         "one frame for the start and each tick"
     );
 
-    let drawn: Vec<Vec<u8>> = std::iter::once(da_replay::video_frame(&game, &start, Buttons::NONE))
-        .chain(ticks.iter().map(|tick| match tick.command {
-            da_engine::Command::Tick(buttons) => {
-                da_replay::video_frame(&game, &tick.state, buttons)
-            }
-            da_engine::Command::DropItemOnHero { .. } => unreachable!("no drops"),
-        }))
-        .map(|frame| frame.unwrap().pixels)
+    let drawn: Vec<Vec<u8>> = std::iter::once((&start, Command::Tick(Buttons::NONE)))
+        .chain(ticks.iter().map(|tick| (&tick.state, tick.command)))
+        .map(|(state, command)| {
+            da_render::frame_with_status(&game, &Scene::new(&game, state), command)
+                .unwrap()
+                .pixels
+        })
         .collect();
     let mut worst: f64 = 0.0;
     for (index, got) in frames.iter().enumerate() {

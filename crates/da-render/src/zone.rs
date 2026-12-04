@@ -1,8 +1,9 @@
 use std::fmt;
 
-use crate::image::IndexedImage;
-use crate::tile::{TILE_SIZE, Tile};
-use crate::zone::{LAYERS, Zone};
+use da_engine::Sprite;
+use da_formats::image::IndexedImage;
+use da_formats::tile::{TILE_SIZE, Tile};
+use da_formats::zone::{LAYERS, Zone};
 
 /// Palette index that is not drawn on the layers above the floor.
 /// Checked visually: roofs, trees and characters draw correctly with it.
@@ -18,14 +19,6 @@ impl fmt::Display for MissingTile {
 }
 
 impl std::error::Error for MissingTile {}
-
-/// A tile drawn on a cell above the objects and below the roofs, for example a character.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Sprite {
-    pub x: usize,
-    pub y: usize,
-    pub tile: u16,
-}
 
 /// Draws the layers of each cell from the floor up.
 ///
@@ -127,7 +120,7 @@ fn draw_tile(image: &mut IndexedImage, tile: &Tile, left: usize, top: usize, tra
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tile::TILE_PIXELS;
+    use da_formats::tile::TILE_PIXELS;
 
     fn solid(index: u8) -> Tile {
         Tile {

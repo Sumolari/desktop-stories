@@ -3,12 +3,12 @@ use std::collections::btree_map::Entry;
 
 use da_formats::GameData;
 use da_formats::character::{CharacterKind, ITEM_FRAME};
-use da_formats::render::Sprite;
 use da_formats::tile::flags;
 use da_formats::zone::Zone;
 use da_formats::zone_extras::{Hotspot, hotspot_kind};
 
 use crate::attack::{self, Swing};
+use crate::scene::Sprite;
 
 /// Frames of a character, as seen on the hero frame sheet: rows of 8, where row 0 is
 /// standing and rows 1 and 2 are the two walking steps. In each row, column 0 faces up,

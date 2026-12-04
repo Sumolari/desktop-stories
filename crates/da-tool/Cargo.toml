@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 da-engine = { path = "../da-engine" }
+da-render = { path = "../da-render" }
 da-replay = { path = "../da-replay" }
 da-formats = { path = "../da-formats" }
 png = "0.18.1"

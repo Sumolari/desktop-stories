@@ -1,11 +1,18 @@
 use da_formats::GameData;
 use da_formats::character::ITEM_FRAME;
-use da_formats::render::Sprite;
 use da_formats::zone::LAYERS;
 
 use crate::script::Message;
 use crate::state::GameState;
 use crate::world::{GameEnd, Position};
+
+/// A tile drawn on a cell above the objects and below the roofs, for example the hero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sprite {
+    pub x: usize,
+    pub y: usize,
+    pub tile: u16,
+}
 
 /// What the screen shows for a game state, without pixels. A renderer draws it with the
 /// tiles and the palette of the game; it does not need the rules.
@@ -18,6 +25,8 @@ pub struct Scene {
     pub height: usize,
     /// The tiles of each cell, row by row, from the floor layer up.
     pub cells: Vec<[Option<u16>; LAYERS]>,
+    /// Where the hero stands, also when the hero is not visible.
+    pub hero: Position,
     /// Tiles above the objects and below the roofs: the hero and the weapon.
     pub sprites: Vec<Sprite>,
     /// Tiles that scripts drew on the screen, above everything.
@@ -45,6 +54,7 @@ impl Scene {
             width: zone.width,
             height: zone.height,
             cells: zone.cells.clone(),
+            hero: world.hero.position,
             sprites: world.sprites(game),
             overlays: world.overlay_sprites(),
             message: state.message.clone(),

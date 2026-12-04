@@ -26,7 +26,7 @@ pub use input::{Buttons, InputScript, Segment};
 pub use items::{BANANA_TEXT, BANANA_WAVE};
 pub use random::{CRand, RAND_MAX, Random, RandomGenerator, RandomKind, Sequence};
 pub use rng::Rng;
-pub use scene::Scene;
+pub use scene::{Scene, Sprite};
 pub use script::{
     EntryCheck, Message, ScriptRun, Trigger, WAIT_UNIT, ZONE_CHANGE_TICKS_BETWEEN_CHECKS,
 };

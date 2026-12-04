@@ -5,8 +5,8 @@ use std::fmt::Write;
 use da_formats::GameData;
 use da_formats::character::{Character, CharacterKind, sound_file_name};
 use da_formats::image::IndexedImage;
-use da_formats::render::{self, TRANSPARENT_INDEX};
 use da_formats::tile::{TILE_PIXELS, Tile};
+use da_render::{self as render, TRANSPARENT_INDEX};
 
 /// The 24 frames are drawn as 3 rows of this many frames.
 pub const FRAMES_PER_ROW: usize = 8;

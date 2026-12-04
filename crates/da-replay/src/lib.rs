@@ -1,7 +1,5 @@
-//! Turns a run of the engine (a start state and its ticks) into things a person can check:
-//! a text trace with one line for each tick, and a video with a status bar.
-
-mod font;
+//! Turns a run of the engine (a start state and its outcomes) into things a person can
+//! check: a text trace with one line for each command, and a video with a status bar.
 
 use std::fmt::{self, Write as _};
 use std::io::Write;
@@ -10,48 +8,7 @@ use std::process::{self, Stdio};
 
 use da_engine::{Buttons, Command, Event, GameEnd, GameState, Outcome, Scene};
 use da_formats::GameData;
-use da_formats::image::IndexedImage;
-use da_formats::render::{self, MissingTile, TRANSPARENT_INDEX};
-use da_formats::tile::TILE_SIZE;
-
-/// The largest zone is 18 × 18 cells. Smaller zones are put in the centre.
-pub const CANVAS_SIZE: usize = 18 * TILE_SIZE;
-
-/// The picture of a state: the current zone with the hero, centred on a
-/// `CANVAS_SIZE` × `CANVAS_SIZE` canvas.
-///
-/// # Errors
-/// Returns an error when the zone refers to a tile that does not exist.
-pub fn frame(game: &GameData, state: &GameState) -> Result<IndexedImage, MissingTile> {
-    scene_frame(game, &Scene::new(game, state))
-}
-
-/// The picture of a scene, as [`frame`] draws it.
-///
-/// # Errors
-/// Returns an error when the scene refers to a tile that does not exist.
-pub fn scene_frame(game: &GameData, scene: &Scene) -> Result<IndexedImage, MissingTile> {
-    let zone = render::render_cells(
-        scene.width,
-        &scene.cells,
-        &game.tiles,
-        &scene.sprites,
-        &scene.overlays,
-    )?;
-    let mut canvas = IndexedImage {
-        width: CANVAS_SIZE,
-        height: CANVAS_SIZE,
-        pixels: vec![TRANSPARENT_INDEX; CANVAS_SIZE * CANVAS_SIZE],
-    };
-    let left = CANVAS_SIZE.saturating_sub(zone.width) / 2;
-    let top = CANVAS_SIZE.saturating_sub(zone.height) / 2;
-    for (y, row) in zone.pixels.chunks(zone.width).take(CANVAS_SIZE).enumerate() {
-        let start = (top + y) * CANVAS_SIZE + left;
-        let width = row.len().min(CANVAS_SIZE - left);
-        canvas.pixels[start..start + width].copy_from_slice(&row[..width]);
-    }
-    Ok(canvas)
-}
+use da_render::{BAR_HEIGHT, CANVAS_SIZE, MissingTile};
 
 /// One line for the start state and one for each command: the command, the state after
 /// it and the events. Two runs are the same when their traces are the same.
@@ -121,12 +78,6 @@ fn event_text(event: &Event) -> String {
     }
 }
 
-/// Height of the status bar below the zone in the videos: two lines of text.
-pub const BAR_HEIGHT: usize = 48;
-const TEXT_SCALE: usize = 2;
-const TEXT_MARGIN: usize = 8;
-const LINE_SPACING: usize = 18;
-const TEXT_COLOR: [u8; 3] = [255, 255, 255];
 /// Quality of the AV1 encoder: lower is better and larger. 0–63 for SVT-AV1.
 const VIDEO_QUALITY: &str = "30";
 /// One keyframe for each 30 seconds at 20 ticks per second, so that a player can seek.
@@ -135,73 +86,6 @@ const KEYFRAME_INTERVAL: &str = "600";
 /// `scm=1`: screen content mode, for computer pictures with sharp edges and few colours.
 /// It made a 400-tick test run about 25 % smaller.
 const SVT_AV1_PARAMETERS: &str = "scm=1";
-
-/// An image with 3 bytes (red, green, blue) for each pixel, row by row.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RgbImage {
-    pub width: usize,
-    pub height: usize,
-    pub pixels: Vec<u8>,
-}
-
-/// The two lines of the status bar.
-#[must_use]
-pub fn status_lines(state: &GameState, input: Buttons) -> [String; 2] {
-    let hero = state.world.hero.position;
-    [
-        format!("tick {}  input {input}", state.tick),
-        format!(
-            "zone {}  hero {},{}  health {}{}",
-            state.world.zone,
-            hero.x,
-            hero.y,
-            state.world.health.value(),
-            if state.message.is_some() {
-                "  message"
-            } else {
-                ""
-            }
-        ),
-    ]
-}
-
-/// The picture of a state as in the videos: the zone, and below it a black bar with the
-/// tick number and the buttons held during that tick (`-` for none).
-///
-/// # Errors
-/// Returns an error when the zone refers to a tile that does not exist.
-pub fn video_frame(
-    game: &GameData,
-    state: &GameState,
-    input: Buttons,
-) -> Result<RgbImage, MissingTile> {
-    let zone = frame(game, state)?;
-    let width = zone.width;
-    let mut pixels: Vec<u8> = zone
-        .pixels
-        .iter()
-        .flat_map(|&index| {
-            let color = game.palette.color(index);
-            [color.r, color.g, color.b]
-        })
-        .collect();
-    pixels.resize(width * (zone.height + BAR_HEIGHT) * 3, 0);
-    for (line, text) in status_lines(state, input).iter().enumerate() {
-        let top = zone.height + TEXT_MARGIN + line * LINE_SPACING;
-        for (x, y) in font::lit_pixels(text, TEXT_SCALE) {
-            let x = TEXT_MARGIN + x;
-            if x < width {
-                let start = ((top + y) * width + x) * 3;
-                pixels[start..start + 3].copy_from_slice(&TEXT_COLOR);
-            }
-        }
-    }
-    Ok(RgbImage {
-        width,
-        height: zone.height + BAR_HEIGHT,
-        pixels,
-    })
-}
 
 #[derive(Debug)]
 pub enum VideoError {
@@ -272,15 +156,15 @@ pub fn write_video(
             .stdin
             .take()
             .ok_or_else(|| std::io::Error::other("no input pipe to ffmpeg"))?;
-        let frames =
-            std::iter::once((start, Buttons::NONE)).chain(ticks.iter().filter_map(|tick| {
-                match tick.command {
-                    Command::Tick(buttons) => Some((&tick.state, buttons)),
-                    Command::DropItemOnHero { .. } => None,
-                }
-            }));
-        for (state, buttons) in frames {
-            input.write_all(&video_frame(game, state, buttons)?.pixels)?;
+        let frames = std::iter::once((start, Command::Tick(Buttons::NONE))).chain(
+            ticks
+                .iter()
+                .filter(|tick| matches!(tick.command, Command::Tick(_)))
+                .map(|tick| (&tick.state, tick.command)),
+        );
+        for (state, command) in frames {
+            let scene = Scene::new(game, state);
+            input.write_all(&da_render::frame_with_status(game, &scene, command)?.pixels)?;
         }
         Ok::<_, VideoError>(())
     })();
@@ -292,24 +176,4 @@ pub fn write_video(
         ));
     }
     written
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn status_text_has_only_characters_of_the_font() {
-        let all = Buttons::UP
-            .with(Buttons::DOWN)
-            .with(Buttons::LEFT)
-            .with(Buttons::RIGHT)
-            .with(Buttons::ACTION);
-        let text = format!(
-            "tick 1234567890  input {all} {}  zone 0  hero 1,2  message",
-            Buttons::NONE
-        );
-        let missing: Vec<char> = text.chars().filter(|&c| font::glyph(c).is_none()).collect();
-        assert_eq!(missing, []);
-    }
 }

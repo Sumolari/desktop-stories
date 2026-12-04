@@ -30,10 +30,10 @@
 
 use da_formats::GameData;
 use da_formats::character::{Character, ITEM_FRAME};
-use da_formats::render::Sprite;
 use da_formats::tile::flags;
 
 use crate::characters::{Cell, cell, end_shot, object_at, position, set_object, shot_frame};
+use crate::scene::Sprite;
 use crate::script::Trigger;
 use crate::state::Event;
 use crate::world::{Direction, World};
