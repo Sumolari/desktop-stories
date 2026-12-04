@@ -364,7 +364,7 @@ impl ScriptRun {
             | i::DISABLE_ALL_CHARACTERS => set_characters_enabled(command, world),
             i::WALK_HERO => return self.walk_hero(command, world),
             i::WIN_GAME | i::LOSE_GAME => end_game(command, world),
-            i::ADD_ITEM => add_item(a0, world, events),
+            i::ADD_ITEM => add_item(a0, game, world, events),
             // -1 is the item of the world cell, and the world map is not in the engine yet.
             i::TAKE_ITEM_AT => {
                 self.last_action = true;
@@ -503,10 +503,9 @@ fn remove_item(item: i16, world: &mut World, events: &mut Vec<Event>) {
     }
 }
 
-fn add_item(item: i16, world: &mut World, events: &mut Vec<Event>) {
+fn add_item(item: i16, game: &GameData, world: &mut World, events: &mut Vec<Event>) {
     if let Some(item) = item_tile(item) {
-        world.inventory.push(item);
-        events.push(Event::ItemAdded { item });
+        crate::items::add(world, game, item, events);
     }
 }
 

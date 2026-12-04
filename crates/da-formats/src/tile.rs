@@ -24,6 +24,9 @@ pub mod flags {
     /// A weapon item or a weapon frame. On 23 tiles. In `DESKADV.EXE`, only an item with
     /// this flag can be equipped as the weapon.
     pub const WEAPON: u32 = 0x40;
+    /// An inventory item. On 102 tiles, all with a name. In `DESKADV.EXE`, the hero takes
+    /// such a tile from an item hotspot when it stands on it.
+    pub const ITEM: u32 = 0x80;
     /// A frame of a character. On 111 tiles. In `DESKADV.EXE`, a bump into such a tile
     /// goes to the character code, not to the push or hotspot code.
     pub const CHARACTER: u32 = 0x100;
@@ -40,6 +43,9 @@ pub mod flags {
     /// On an item: the item damages the hero when the player drops it on the hero. On 2
     /// tiles, one of them the tequila.
     pub const HARMFUL: u32 = 0x20_0000;
+    /// On 2 tiles; one of them is the item "Mapa". In `DESKADV.EXE`, the inventory holds
+    /// such an item only once.
+    pub const MAP: u32 = 0x10_0000;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -3,6 +3,7 @@
 //! desktop window, browser canvas) can use it.
 
 mod font;
+mod palette_cycle;
 mod zone;
 
 use da_engine::{Command, Scene};
@@ -11,6 +12,7 @@ use da_formats::image::IndexedImage;
 use da_formats::palette::Palette;
 use da_formats::tile::TILE_SIZE;
 
+pub use palette_cycle::animated_palette;
 pub use zone::{
     MissingTile, Shift, TRANSPARENT_INDEX, render_cells, render_zone, render_zone_with, tile_atlas,
 };
@@ -91,6 +93,12 @@ pub fn frame_shifted(
     Ok(canvas)
 }
 
+/// The colors of a scene: the palette of the game, animated for the tick of the scene.
+#[must_use]
+pub fn scene_palette(game: &GameData, scene: &Scene) -> Palette {
+    animated_palette(&game.palette, scene.tick)
+}
+
 /// The canvas pixel of the top left corner of a zone picture of `width` × `height`
 /// pixels in [`frame`].
 #[must_use]
@@ -131,7 +139,7 @@ pub fn frame_with_status(
     scene: &Scene,
     command: Command,
 ) -> Result<RgbImage, MissingTile> {
-    let mut image = RgbImage::from_indexed(&frame(game, scene)?, &game.palette);
+    let mut image = RgbImage::from_indexed(&frame(game, scene)?, &scene_palette(game, scene));
     let (width, zone_height) = (image.width, image.height);
     image
         .pixels

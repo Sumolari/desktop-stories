@@ -104,8 +104,9 @@ pub enum CharacterBump {
 pub struct Push {
     pub from: Position,
     pub to: Position,
-    /// The hero went into the cell that the object left.
-    pub hero_moved: bool,
+    /// The hero goes into the cell that the object left: the cell has no hotspot, or one
+    /// of kind 12 (`seg4:0x8541`). The caller moves the hero, after the item hotspot pass.
+    pub hero_follows: bool,
 }
 
 /// The difficulty of the original when its settings do not have one (`Difficulty` in
@@ -657,7 +658,7 @@ impl World {
         Some(Push {
             from: behind,
             to: left,
-            hero_moved: false,
+            hero_follows: false,
         })
     }
 
@@ -764,7 +765,7 @@ impl World {
 
     /// Pushes the object ahead of the hero one cell further, as the original game does:
     /// the object must be pushable, the cell behind it must have a floor tile and no
-    /// object, and the hero then goes into the cell of the object.
+    /// object. The result tells whether the hero follows the object; the caller moves it.
     pub fn push(&mut self, game: &GameData, direction: Direction) -> Option<Push> {
         let state = self.zone_state();
         let from = self.hero.position.neighbour(direction)?;
@@ -780,19 +781,16 @@ impl World {
         {
             return None;
         }
-        let hero_moved = state
+        let hero_follows = state
             .hotspot_at(from)
             .is_none_or(|hotspot| hotspot.kind == HOTSPOT_KIND_HERO_CAN_ENTER);
         let state = self.zone_state_mut();
         state.set_tile(from, OBJECT_LAYER, None);
         state.set_tile(to, OBJECT_LAYER, Some(tile));
-        if hero_moved {
-            self.hero.position = from;
-        }
         Some(Push {
             from,
             to,
-            hero_moved,
+            hero_follows,
         })
     }
 
@@ -896,10 +894,14 @@ pub(crate) mod tests {
             Some(Push {
                 from,
                 to,
-                hero_moved: true
+                hero_follows: true
             })
         );
-        assert_eq!(world.hero.position, from);
+        assert_eq!(
+            world.hero.position,
+            Position { x: 2, y: 2 },
+            "the caller moves it"
+        );
         assert_eq!(world.zone_state().tile(from, OBJECT_LAYER), None);
         assert_eq!(world.zone_state().tile(to, OBJECT_LAYER), Some(ROCK));
         assert_eq!(world.push(&game, Direction::Left), None, "edge behind");
@@ -925,7 +927,7 @@ pub(crate) mod tests {
             argument: None,
         });
         let push = world.push(&game, Direction::Left).unwrap();
-        assert!(!push.hero_moved);
+        assert!(!push.hero_follows);
         assert_eq!(world.hero.position, Position { x: 2, y: 2 });
     }
 

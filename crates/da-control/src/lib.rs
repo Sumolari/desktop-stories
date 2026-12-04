@@ -143,8 +143,9 @@ impl Controller {
         let image = if status_bar {
             da_render::frame_with_status(&self.game, &scene, self.last_command)
         } else {
-            da_render::frame(&self.game, &scene)
-                .map(|image| RgbImage::from_indexed(&image, &self.game.palette))
+            da_render::frame(&self.game, &scene).map(|image| {
+                RgbImage::from_indexed(&image, &da_render::scene_palette(&self.game, &scene))
+            })
         };
         image.map_err(ControlError::Picture)
     }

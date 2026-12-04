@@ -312,7 +312,10 @@ fn render_stream(
         Ok(if status {
             render::frame_with_status(&game, &scene, command)?
         } else {
-            RgbImage::from_indexed(&render::frame(&game, &scene)?, &game.palette)
+            RgbImage::from_indexed(
+                &render::frame(&game, &scene)?,
+                &render::scene_palette(&game, &scene),
+            )
         })
     };
     if let Some(dir) = png_dir {

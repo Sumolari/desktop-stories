@@ -353,15 +353,18 @@ impl Play {
     /// # Errors
     /// Returns an error when the game data does not have a tile of the zone.
     pub fn picture(&self) -> Result<Picture, MissingTile> {
-        let image = match &self.session {
-            None => self.game.startup_image.clone(),
+        let (image, palette) = match &self.session {
+            None => (self.game.startup_image.clone(), self.game.palette.clone()),
             Some(session) => {
                 let mut scene = session.scene(&self.game);
                 let shifts = self.motion.apply(&mut scene);
-                da_render::frame_shifted(&self.game, &scene, &shifts)?
+                (
+                    da_render::frame_shifted(&self.game, &scene, &shifts)?,
+                    da_render::scene_palette(&self.game, &scene),
+                )
             }
         };
-        let mut rgba = image.to_rgba(&self.game.palette);
+        let mut rgba = image.to_rgba(&palette);
         if self.toggles.is_on(Toggle::FrameStats) && !self.frame_stats_text.is_empty() {
             let lines = std::slice::from_ref(&self.frame_stats_text);
             da_render::draw_debug_lines(&mut rgba, image.width, lines);

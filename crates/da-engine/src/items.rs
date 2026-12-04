@@ -24,12 +24,14 @@ use da_formats::tile::flags;
 
 use crate::script::Message;
 use crate::state::{Event, HURT_SOUND};
-use crate::world::{Health, Position, World};
+use crate::world::{Health, OBJECT_LAYER, Position, World};
 
 /// `SCHWING.WAV`.
 const ITEM_SOUND: u16 = 0;
 /// `NOGO.WAV`.
 const NO_GO_SOUND: u16 = 8;
+/// `SHPOONK.WAV`, when an item goes into the inventory.
+const PICK_UP_SOUND: u16 = 3;
 /// The damage of a harmful item, before the difficulty scales it.
 const HARMFUL_DAMAGE: u16 = 35;
 /// The healing items of the original, by tile number: Hierbabuena, Botiquín, Plátanos.
@@ -100,6 +102,80 @@ pub(crate) fn drop_on_hero(
     None
 }
 
+/// Adds `item` to the inventory, as `seg4:0xAFBA` does: with sound 3 (`SHPOONK.WAV`), and
+/// not a second time when the item has [`flags::MAP`]. The player takes a found item,
+/// the hero takes an item from a hotspot, and scripts add items, all with this routine.
+pub(crate) fn add(world: &mut World, game: &GameData, item: u16, events: &mut Vec<Event>) {
+    let map = game
+        .tiles
+        .get(usize::from(item))
+        .is_some_and(|tile| tile.has(flags::MAP));
+    if map && world.inventory.contains(&item) {
+        return;
+    }
+    events.push(Event::Sound {
+        sound: PICK_UP_SOUND,
+    });
+    world.inventory.push(item);
+    events.push(Event::ItemAdded { item });
+}
+
+/// The pass over the item hotspots of the zone (`seg4:0x3198`). The original runs it in
+/// each tick of the standing mode, before each walk step, and after a push. For each
+/// enabled hotspot, in order:
+/// - Kinds 0, 2, 6 and 8: with the hero on the cell, the hero takes a tile there that has
+///   [`flags::ITEM`] or [`flags::WEAPON`], and the hotspot turns off; an empty cell or
+///   another tile ends the pass. With the hero elsewhere, an empty object layer gets the
+///   item of the hotspot, so the item becomes visible.
+/// - Kind 5: the same, but the hero takes a tile with [`flags::ITEM`] or [`flags::MAP`],
+///   and the pass goes on in the other cases.
+/// - Kind 1: an empty object layer gets the item of the current world map cell. The
+///   engine does not have the world map, so it does nothing here.
+/// - Other kinds: nothing.
+pub(crate) fn hotspot_pass(world: &mut World, game: &GameData, events: &mut Vec<Event>) {
+    let hero = world.hero.position;
+    let has = |tile: u16, wanted: u32| {
+        game.tiles
+            .get(usize::from(tile))
+            .is_some_and(|tile| tile.flags & wanted != 0)
+    };
+    for index in 0..world.zone_state().hotspots.len() {
+        let state = world.zone_state();
+        let hotspot = state.hotspots[index];
+        let cell = Position {
+            x: usize::from(hotspot.x),
+            y: usize::from(hotspot.y),
+        };
+        let wanted = match hotspot.kind {
+            0 | 2 | 6 | 8 => flags::ITEM | flags::WEAPON,
+            5 => flags::ITEM | flags::MAP,
+            _ => continue,
+        };
+        if hotspot.enabled == 0 {
+            continue;
+        }
+        let tile = state.tile(cell, OBJECT_LAYER);
+        if cell != hero {
+            if tile.is_none() {
+                world
+                    .zone_state_mut()
+                    .set_tile(cell, OBJECT_LAYER, hotspot.argument);
+            }
+            continue;
+        }
+        match tile {
+            Some(tile) if has(tile, wanted) => {
+                let state = world.zone_state_mut();
+                state.set_tile(cell, OBJECT_LAYER, None);
+                state.hotspots[index].enabled = 0;
+                add(world, game, tile, events);
+            }
+            _ if hotspot.kind == 5 => {}
+            _ => return,
+        }
+    }
+}
+
 /// Removes the first `item` of the inventory, as `seg4:0xB1EA` does.
 fn remove(world: &mut World, item: u16, events: &mut Vec<Event>) {
     if let Some(index) = world.inventory.iter().position(|&held| held == item) {
@@ -111,6 +187,7 @@ fn remove(world: &mut World, item: u16, events: &mut Vec<Event>) {
 #[cfg(test)]
 mod tests {
     use da_formats::zone::Zone;
+    use da_formats::zone_extras::Hotspot;
 
     use super::*;
     use crate::attack::tests::add_weapon_tile;
@@ -260,5 +337,59 @@ mod tests {
         );
         assert_eq!(ticks[1].events[0], Event::ItemRemoved { item: TEQUILA });
         assert_eq!(ticks[2].state.world.inventory, [MINT]);
+    }
+
+    #[test]
+    fn the_hotspot_pass_shows_an_item_and_the_hero_takes_it_on_its_cell() {
+        let mut game = test_game::game();
+        game.hotspots.clear();
+        game.tiles[usize::from(test_game::ITEM)].flags |= flags::ITEM;
+        let mut world = World::new(&game, 0).unwrap();
+        let cell = Position { x: 0, y: 2 };
+        world.zone_state_mut().hotspots.push(Hotspot {
+            kind: 6,
+            x: 0,
+            y: 2,
+            enabled: 1,
+            argument: Some(test_game::ITEM),
+        });
+        let mut events = Vec::new();
+        hotspot_pass(&mut world, &game, &mut events);
+        assert_eq!(
+            world.zone_state().tile(cell, OBJECT_LAYER),
+            Some(test_game::ITEM)
+        );
+        assert_eq!(events, []);
+
+        world.hero.position = cell;
+        hotspot_pass(&mut world, &game, &mut events);
+        assert_eq!(world.inventory, [test_game::ITEM]);
+        assert_eq!(world.zone_state().tile(cell, OBJECT_LAYER), None);
+        assert_eq!(world.zone_state().hotspots[0].enabled, 0);
+        assert_eq!(
+            events,
+            [
+                Event::Sound {
+                    sound: PICK_UP_SOUND
+                },
+                Event::ItemAdded {
+                    item: test_game::ITEM
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn the_inventory_holds_a_map_only_once() {
+        let mut game = test_game::game();
+        game.tiles[usize::from(test_game::ITEM)].flags |= flags::MAP;
+        let mut world = World::new(&game, 0).unwrap();
+        let mut events = Vec::new();
+        add(&mut world, &game, test_game::ITEM, &mut events);
+        add(&mut world, &game, test_game::ITEM, &mut events);
+        assert_eq!(world.inventory, [test_game::ITEM]);
+        game.tiles[usize::from(test_game::ITEM)].flags &= !flags::MAP;
+        add(&mut world, &game, test_game::ITEM, &mut events);
+        assert_eq!(world.inventory, [test_game::ITEM; 2]);
     }
 }

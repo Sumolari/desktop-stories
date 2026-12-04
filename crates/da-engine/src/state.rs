@@ -210,8 +210,7 @@ impl GameState {
                 return;
             }
             self.found_item = None;
-            self.world.inventory.push(item);
-            events.push(Event::ItemAdded { item });
+            items::add(&mut self.world, game, item, events);
         }
         if self.wait > 0 {
             self.wait -= 1;
@@ -236,6 +235,7 @@ impl GameState {
                 self.walk(game, events)
             } else {
                 self.world.hero.pose = Pose::standing(self.world.hero.heading);
+                items::hotspot_pass(&mut self.world, game, events);
                 None
             };
             self.run_scripts(game, events);
@@ -561,6 +561,7 @@ impl GameState {
             return None;
         }
         let pushing = self.previous_input.contains(Buttons::PUSH) && !heading.is_diagonal();
+        items::hotspot_pass(&mut self.world, game, events);
         let from = self.world.zone;
         let ahead = heading
             .from(self.world.hero.position)
@@ -726,7 +727,9 @@ impl GameState {
                 to: push.to,
             });
             events.push(Event::Sound { sound: PUSH_SOUND });
-            if push.hero_moved {
+            items::hotspot_pass(&mut self.world, game, events);
+            if push.hero_follows {
+                self.world.hero.position = push.from;
                 self.world.hero.pose = Pose {
                     heading: self.world.hero.heading,
                     step: self.controls.step_counter,
