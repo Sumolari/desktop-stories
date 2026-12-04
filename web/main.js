@@ -127,14 +127,21 @@ function pollGamepads(time) {
 }
 
 window.addEventListener("gamepadconnected", (event) => {
-  if (!game || event.gamepad.mapping !== "standard") return;
-  log(`gamepad: ${event.gamepad.id}`);
+  if (!game) return;
+  const pad = event.gamepad;
+  if (pad.mapping !== "standard") {
+    log(`gamepad ${pad.index} not used (the browser gives no standard mapping): ${pad.id}`);
+    return;
+  }
+  log(`gamepad ${pad.index}: ${pad.id}`);
   showHelp($("gamepad-help"), event.gamepad.id);
   $("gamepad-help").hidden = false;
 });
 
 window.addEventListener("gamepaddisconnected", (event) => {
-  game?.gamepad_removed(event.gamepad.index, performance.now());
+  if (!game) return;
+  game.gamepad_removed(event.gamepad.index, performance.now());
+  log(`gamepad ${event.gamepad.index} disconnected`);
 });
 
 function frame(time) {

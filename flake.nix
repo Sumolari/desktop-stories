@@ -41,7 +41,7 @@
           '';
           # Builds the web front end into web/pkg. `da-web serve` then serves the web
           # folder on port 8000 of all network interfaces, also for other devices of the
-          # local network (browsers do not load WebAssembly from file://). Browsers give
+          # local network (browsers do not load WebAssembly from file://). Some browsers give
           # gamepads only to secure pages: http://localhost is one, a LAN address is not.
           #
           # `da-web serve [DAW EXE]` also serves the game files, so that the page loads them
