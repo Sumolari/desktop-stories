@@ -39,6 +39,20 @@
             : "''${PROJECT_ROOT:?enter the development shell from the project root}"
             exec cargo run --quiet --release --manifest-path "$PROJECT_ROOT/Cargo.toml" --package da-cli -- "$@"
           '';
+          # Builds the web front end into web/pkg. `da-web serve` then serves the web
+          # folder at http://localhost:8000 (browsers do not load WebAssembly from file://).
+          da-web = pkgs.writeShellScriptBin "da-web" ''
+            : "''${PROJECT_ROOT:?enter the development shell from the project root}"
+            set -e
+            cargo build --quiet --release --manifest-path "$PROJECT_ROOT/Cargo.toml" \
+              --package da-web --target wasm32-unknown-unknown
+            wasm-bindgen --target web --no-typescript --out-dir "$PROJECT_ROOT/web/pkg" \
+              "$PROJECT_ROOT/target/wasm32-unknown-unknown/release/da_web.wasm"
+            if [ "''${1:-}" = serve ]; then
+              exec ${pkgs.miniserve}/bin/miniserve --interfaces 127.0.0.1 --port 8000 \
+                --index index.html "$PROJECT_ROOT/web"
+            fi
+          '';
         in
         {
           default = pkgs.mkShell {
@@ -50,7 +64,11 @@
               pkgs.cocogitto
               # Encodes the videos of `da-cli render` (AV1 with SVT-AV1).
               pkgs.ffmpeg
+              # Makes the JavaScript side of the web front end. Its version must be the
+              # same as the `wasm-bindgen` crate version in `crates/da-web/Cargo.toml`.
+              pkgs.wasm-bindgen-cli_0_2_130
               da-cli
+              da-web
             ];
             shellHook = ''
               export PROJECT_ROOT="$PWD"

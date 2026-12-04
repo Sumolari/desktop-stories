@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Desktop Adventures</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+  body { margin: 0 auto; padding: 1rem; max-width: 60rem; display: grid; gap: 1rem;
+         grid-template-columns: auto 1fr; align-items: start; }
+  header, #load { grid-column: 1 / -1; }
+  h1 { font-size: 1.2rem; margin: 0; }
+  canvas { width: min(36rem, 90vw); image-rendering: pixelated; background: #000;
+           display: block; }
+  #status { font-variant-numeric: tabular-nums; margin: .5rem 0 0; }
+  #side { display: grid; gap: 1rem; min-width: 14rem; }
+  #log { height: 14rem; overflow-y: auto; white-space: pre-wrap; margin: 0;
+         border: 1px solid #8884; padding: .5rem; font-size: .9rem; }
+  #inventory { list-style: none; padding: 0; margin: 0; display: grid; gap: .25rem; }
+  #inventory button { width: 100%; text-align: left; }
+  kbd { border: 1px solid #8886; border-radius: 3px; padding: 0 .25rem; }
+  .keys { font-size: .85rem; line-height: 1.6; margin: 0; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Desktop Adventures</h1>
+</header>
+
+<form id="load">
+  <p>Select the two files of the original game. They stay on your computer: this page
+     sends them to no server.</p>
+  <label>Data file (<code>desktop.daw</code> or <code>desktop.da_</code>)
+    <input type="file" id="daw" required></label><br>
+  <label>Program (<code>deskadv.exe</code> or <code>deskadv.ex_</code>)
+    <input type="file" id="exe" required></label><br>
+  <button>Load</button>
+  <output id="load-error"></output>
+</form>
+
+<main id="game" hidden>
+  <canvas id="screen" width="288" height="288"></canvas>
+  <p id="status"></p>
+</main>
+
+<aside id="side" hidden>
+  <form id="zone-form">
+    <label>Zone <input type="number" id="zone" min="0" value="69" size="4"></label>
+    <button>Start</button>
+    <output id="zone-error"></output>
+  </form>
+  <section>
+    <strong>Inventory</strong> (click or press 1 to 9 to drop an item on the hero)
+    <ul id="inventory"></ul>
+    <button id="test-items">Give test items</button>
+  </section>
+  <pre id="log" aria-live="polite"></pre>
+  <p class="keys">
+    <kbd>←↑→↓</kbd> walk · <kbd>Shift</kbd>+arrow push ·
+    <kbd>Space</kbd> or <kbd>Enter</kbd> close a text, take an item ·
+    <kbd>A</kbd> or <kbd>Insert</kbd> attack · <kbd>+</kbd> <kbd>-</kbd> game speed ·
+    <kbd>Page Up</kbd> <kbd>Page Down</kbd> other zone
+  </p>
+</aside>
+
+<script type="module" src="main.js"></script>
+</body>
+</html>

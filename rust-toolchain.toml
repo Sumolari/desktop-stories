@@ -1,3 +1,5 @@
 [toolchain]
 channel = "stable"
 components = ["rustfmt", "clippy", "rust-src", "rust-analyzer"]
+# The web front end (`crates/da-web`).
+targets = ["wasm32-unknown-unknown"]

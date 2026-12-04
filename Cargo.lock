@@ -314,6 +314,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "da-web"
+version = "0.1.0"
+dependencies = [
+ "da-engine",
+ "da-formats",
+ "da-render",
+ "da-session",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "darling"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
