@@ -24,6 +24,7 @@ Insert or A = attack, W = equip the next weapon (the viewer does not check the i
 1 to 9 = drop that inventory item on the hero, I = show the inventory in the terminal,
 G = give the hero test items (Hierbabuena, Botiquín, Plátanos, Tequila),
 Page Up/Page Down = previous/next zone, Home = start-up image, Escape = quit,
+F = show the frames presented in the last second (one for each screen refresh),
 + or - = faster or slower game (tick length 96 to 185 ms, default 140 ms, as in the
 original \"Velocidad del Juego\" option).";
 
@@ -37,6 +38,10 @@ const WINDOW_SIZE: u32 = 18 * 32;
 const SEED: u64 = 0;
 /// How much one press of + or - changes the tick length.
 const SPEED_STEP: Duration = Duration::from_millis(10);
+/// The shortest time of one frame. With vsync, presenting a frame waits for the screen
+/// refresh, so frames are longer; without vsync, this limit keeps the loop from using a
+/// whole processor core.
+const MIN_FRAME_TIME: Duration = Duration::from_millis(2);
 /// The keys of the buttons. The original game uses Shift to push and Space or Insert to
 /// attack.
 const KEYS: [(Scancode, Buttons); 10] = [
@@ -99,6 +104,11 @@ fn run() -> Result<()> {
         .position_centered()
         .resizable()
         .build()?;
+    // The renderer reads this hint when it is made: then each present waits for the
+    // screen refresh, so the window shows one frame for each refresh.
+    if !sdl3::hint::set("SDL_RENDER_VSYNC", "1") {
+        eprintln!("da-viewer: cannot ask for vsync; frames are limited to one each 2 ms");
+    }
     let mut canvas = window.into_canvas();
     let texture_creator = canvas.texture_creator();
     let mut events = sdl.event_pump()?;
@@ -109,6 +119,7 @@ fn run() -> Result<()> {
     };
     let mut texture = show_page(&mut canvas, &texture_creator, &game, &page)?;
     let mut last_frame = Instant::now();
+    let mut frame_rate = FrameRate::new(last_frame);
     loop {
         let mut next_page = None;
         let mut redraw = false;
@@ -128,6 +139,7 @@ fn run() -> Result<()> {
             match (&mut page, key) {
                 (_, Keycode::Escape) => return Ok(()),
                 (_, Keycode::Home) => next_page = Some(Page::Startup),
+                (_, Keycode::F) => println!("frames in the last second: {}", frame_rate.last),
                 (Page::Startup, Keycode::Up | Keycode::Down | Keycode::Left | Keycode::Right) => {
                     next_page = Some(enter(first_zone.unwrap_or(0), tick_length)?);
                 }
@@ -148,9 +160,9 @@ fn run() -> Result<()> {
         }
 
         let now = Instant::now();
+        frame_rate.count(now);
         let elapsed = now.duration_since(last_frame);
         last_frame = now;
-        let mut wait = tick_length;
         if let Page::Playing(session) = &mut page {
             session.set_held(held_buttons(&events.keyboard_state()));
             let outcomes = session.advance(&game, elapsed);
@@ -158,7 +170,6 @@ fn run() -> Result<()> {
                 report(&game, outcome);
             }
             redraw |= !outcomes.is_empty();
-            wait = session.until_next_tick();
         }
         if let Some(next) = next_page {
             page = next;
@@ -169,7 +180,34 @@ fn run() -> Result<()> {
         }
 
         present(&mut canvas, &texture)?;
-        std::thread::sleep(wait.min(tick_length));
+        std::thread::sleep(MIN_FRAME_TIME.saturating_sub(now.elapsed()));
+    }
+}
+
+/// Counts the frames that the window presents in each second.
+struct FrameRate {
+    start: Instant,
+    frames: u32,
+    /// The frames of the last whole second.
+    last: u32,
+}
+
+impl FrameRate {
+    fn new(now: Instant) -> Self {
+        Self {
+            start: now,
+            frames: 0,
+            last: 0,
+        }
+    }
+
+    fn count(&mut self, now: Instant) {
+        self.frames += 1;
+        if now.duration_since(self.start) >= Duration::from_secs(1) {
+            self.last = self.frames;
+            self.frames = 0;
+            self.start = now;
+        }
     }
 }
 
