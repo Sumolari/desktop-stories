@@ -118,24 +118,24 @@ fn run() -> Result<()> {
         None => Page::Startup,
     };
     let mut texture = show_page(&mut canvas, &texture_creator, &game, &page)?;
-    let mut last_frame = Instant::now();
-    let mut frame_rate = FrameRate::new(last_frame);
+    let mut frame_rate = FrameRate::new(Instant::now());
     loop {
         let mut next_page = None;
         let mut redraw = false;
+        let mut outcomes = Vec::new();
         for event in events.poll_iter() {
-            let (key, scancode) = match event {
-                Event::Quit { .. } => return Ok(()),
-                Event::KeyDown {
-                    keycode: Some(key),
-                    scancode,
-                    ..
-                } => (key, scancode),
-                _ => continue,
-            };
-            if let (Page::Playing(session), Some(button)) = (&mut page, scancode.and_then(button)) {
-                session.press(button);
+            if let Event::Quit { .. } = event {
+                return Ok(());
             }
+            let Some(key_event) = KeyEvent::of(&event) else {
+                continue;
+            };
+            if let Page::Playing(session) = &mut page {
+                outcomes.extend(key_event.play(&game, session));
+            }
+            let (true, Some(key)) = (key_event.down, key_event.keycode) else {
+                continue;
+            };
             match (&mut page, key) {
                 (_, Keycode::Escape) => return Ok(()),
                 (_, Keycode::Home) => next_page = Some(Page::Startup),
@@ -161,16 +161,17 @@ fn run() -> Result<()> {
 
         let now = Instant::now();
         frame_rate.count(now);
-        let elapsed = now.duration_since(last_frame);
-        last_frame = now;
         if let Page::Playing(session) = &mut page {
+            // The same clock as the event times (SDL_GetTicksNS), in milliseconds.
+            let sdl_now = Duration::from_millis(sdl3::timer::ticks());
+            outcomes.extend(session.advance_to(&game, sdl_now));
+            // In case a key event was lost, for example when the window lost the focus.
             session.set_held(held_buttons(&events.keyboard_state()));
-            let outcomes = session.advance(&game, elapsed);
-            for outcome in &outcomes {
-                report(&game, outcome);
-            }
-            redraw |= !outcomes.is_empty();
         }
+        for outcome in &outcomes {
+            report(&game, outcome);
+        }
+        redraw |= !outcomes.is_empty();
         if let Some(next) = next_page {
             page = next;
             redraw = true;
@@ -181,6 +182,52 @@ fn run() -> Result<()> {
 
         present(&mut canvas, &texture)?;
         std::thread::sleep(MIN_FRAME_TIME.saturating_sub(now.elapsed()));
+    }
+}
+
+/// A key that went down or up, with its time on the SDL clock (`SDL_GetTicksNS`).
+struct KeyEvent {
+    keycode: Option<Keycode>,
+    scancode: Option<Scancode>,
+    time: Duration,
+    down: bool,
+}
+
+impl KeyEvent {
+    fn of(event: &Event) -> Option<Self> {
+        let (keycode, scancode, timestamp, down) = match *event {
+            Event::KeyDown {
+                keycode,
+                scancode,
+                timestamp,
+                ..
+            } => (keycode, scancode, timestamp, true),
+            Event::KeyUp {
+                keycode,
+                scancode,
+                timestamp,
+                ..
+            } => (keycode, scancode, timestamp, false),
+            _ => return None,
+        };
+        Some(Self {
+            keycode,
+            scancode,
+            time: Duration::from_nanos(timestamp),
+            down,
+        })
+    }
+
+    /// Runs the ticks that were due before the event, then presses or releases its
+    /// button, so that the event reaches the first tick after it.
+    fn play(&self, game: &GameData, session: &mut Session) -> Vec<Outcome> {
+        let outcomes = session.advance_to(game, self.time);
+        match (self.scancode.and_then(button), self.down) {
+            (Some(button), true) => session.press(button),
+            (Some(button), false) => session.release(button),
+            (None, _) => {}
+        }
+        outcomes
     }
 }
 

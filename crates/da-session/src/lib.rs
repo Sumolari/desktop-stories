@@ -24,6 +24,8 @@ pub struct Session {
     queued: Vec<Command>,
     /// Time that went by and that no tick has used yet.
     behind: Duration,
+    /// The time of the front-end clock that [`Session::advance_to`] got last.
+    time: Option<Duration>,
 }
 
 impl Session {
@@ -35,6 +37,7 @@ impl Session {
             pressed: Buttons::NONE,
             queued: Vec::new(),
             behind: Duration::ZERO,
+            time: None,
         }
     }
 
@@ -100,6 +103,19 @@ impl Session {
             outcomes.push(self.apply(game, Command::Tick(buttons)));
         }
         outcomes
+    }
+
+    /// As [`Session::advance`], up to the time `now` of the front-end clock. A front end
+    /// that gets input events with times calls this with the time of each event before
+    /// it gives the event to the session: then each press and release reaches the ticks
+    /// in the order in which they happened, also when many events and ticks fall into one
+    /// frame. The first call only sets the time; a time before the last one does nothing.
+    pub fn advance_to(&mut self, game: &GameData, now: Duration) -> Vec<Outcome> {
+        let elapsed = self
+            .time
+            .map_or(Duration::ZERO, |time| now.saturating_sub(time));
+        self.time = Some(self.time.map_or(now, |time| time.max(now)));
+        self.advance(game, elapsed)
     }
 
     /// Applies `command` at once, without the clock. For front ends that step the game
@@ -175,6 +191,27 @@ mod tests {
         assert_eq!(
             session.advance(&game, tick)[0].command,
             Command::Tick(Buttons::NONE)
+        );
+    }
+
+    #[test]
+    fn events_with_times_reach_the_ticks_in_their_order() {
+        let (game, mut session) = session();
+        let tick = session.state().tick_length();
+        let start = Duration::from_secs(5);
+        assert_eq!(session.advance_to(&game, start), []);
+        // Up is pressed after the first tick time, in the same frame.
+        let mut outcomes = session.advance_to(&game, start + tick + tick / 4);
+        session.press(Buttons::UP);
+        outcomes.extend(session.advance_to(&game, start + tick * 2));
+        assert_eq!(
+            outcomes.iter().map(|o| o.command).collect::<Vec<_>>(),
+            [Command::Tick(Buttons::NONE), Command::Tick(Buttons::UP)]
+        );
+        assert_eq!(
+            session.advance_to(&game, start),
+            [],
+            "time does not go back"
         );
     }
 
