@@ -21,12 +21,19 @@ pub mod flags {
     pub const PUSHABLE: u32 = 0x8;
     /// Drawn above the hero.
     pub const ROOF: u32 = 0x10;
+    /// A weapon item or a weapon frame. On 23 tiles. In `DESKADV.EXE`, only an item with
+    /// this flag can be equipped as the weapon.
+    pub const WEAPON: u32 = 0x40;
     /// A frame of a character. On 111 tiles. In `DESKADV.EXE`, a bump into such a tile
     /// goes to the character code, not to the push or hotspot code.
     pub const CHARACTER: u32 = 0x100;
     /// A frame of an enemy, with [`CHARACTER`]. In `DESKADV.EXE`, a bump into such a tile
     /// plays `INDYHURT.WAV` and damages the hero.
     pub const ENEMY: u32 = 0x2_0000;
+    /// On a floor tile: characters do not walk onto it (`DESKADV.EXE`, character moves).
+    /// On 50 floor tiles. The same bit is also on item tiles and character frames, where
+    /// it has other meanings.
+    pub const STOPS_CHARACTERS: u32 = 0x1_0000;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

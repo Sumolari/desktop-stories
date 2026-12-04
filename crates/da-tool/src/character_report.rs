@@ -42,10 +42,7 @@ pub fn characters_report(game: &GameData) -> String {
     let mut line = |text: String| writeln!(report, "{text}").expect("writing to a String");
 
     line(format!("CHARACTERS ({})", game.characters.len()));
-    line(
-        "Frames: 3 rows of 8 tile numbers, '-' for none. Health and damage are not confirmed."
-            .into(),
-    );
+    line("Frames: 3 rows of 8 tile numbers, '-' for none.".into());
     for (number, character) in &game.characters {
         let reference = match (character.kind, character.reference) {
             (_, None) => "none".to_owned(),

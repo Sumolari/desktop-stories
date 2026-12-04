@@ -4,9 +4,10 @@
 //! 0x2918; the events start in segment 4):
 //!
 //! - An event starts a check of all actions of the zone, in stored order. The events are:
-//!   the hero enters the zone, the hero walks against a cell with an object, and the
-//!   hero stands on a cell. The original sends "stands on" in every tick of play, also
-//!   when the hero does not move.
+//!   the hero enters the zone, the hero walks against a cell with an object, the hero
+//!   stands on a cell, and the hero uses an item on a cell. The original sends "stands
+//!   on" in every tick of play, also when the hero does not move. Each hit step of an
+//!   attack sends "use item on" with the item of the weapon.
 //! - A disabled action is skipped. The conditions of an action are checked when the
 //!   check reaches it, so it sees the changes of the actions before it. If all are true,
 //!   all its instructions run.
@@ -83,6 +84,8 @@ pub struct Trigger {
     pub standing: Option<Position>,
     /// The cell that the hero walked against.
     pub bumped: Option<Position>,
+    /// The cell that the hero used an item on, and the item.
+    pub used_item: Option<(Position, u16)>,
 }
 
 /// Text that the game shows until the player presses the action button.
@@ -224,7 +227,7 @@ impl ScriptRun {
     }
 
     fn holds(&self, command: &Command, world: &World) -> bool {
-        let [a0, a1, a2, a3, _] = command.arguments;
+        let [a0, a1, a2, a3, a4] = command.arguments;
         let state = world.zone_state();
         let has_item =
             |item: i16| item_tile(item).is_some_and(|item| world.inventory.contains(&item));
@@ -239,6 +242,11 @@ impl ScriptRun {
                     && self.trigger.bumped == position(a0, a1)
                     && tile_is(state, position(a0, a1), OBJECT_LAYER, a2)
             }
+            c::USE_ITEM_ON => self.trigger.used_item.is_some_and(|(cell, item)| {
+                position(a0, a1) == Some(cell)
+                    && layer(a2).is_some_and(|layer| state.tile(cell, layer) == item_tile(a3))
+                    && item_tile(a4) == Some(item)
+            }),
             c::ZONE_SET_UP => self.trigger.set_up,
             c::HEALTH_BELOW => world.health.value() < a0,
             c::GAME_WON => world.ended == Some(GameEnd::Won),
@@ -263,8 +271,9 @@ impl ScriptRun {
                 .is_some_and(|(cell, layer)| state.tile(cell, layer) == item_tile(a0)),
             ALWAYS_TRUE_CONDITION => true,
             opcode if opcode > LAST_KNOWN_CONDITION => true,
-            // Item use, puzzles, the world map, vehicles, the mission and health are not in
-            // the engine yet.
+            // Puzzles, the world map, vehicles and the mission are not in the engine yet.
+            // For "use item on" with item -1, the original compares with the item that
+            // the world gives to the zone.
             _ => false,
         }
     }
@@ -617,6 +626,48 @@ mod tests {
                 Event::ActionStarted { zone: 0, action: 1 },
             ]
         );
+    }
+
+    /// The whip hits the wall at (2, 1) in its first and last steps.
+    #[test]
+    fn an_attack_uses_the_weapon_item_on_the_cells_it_hits() {
+        const WHIP: i16 = 449;
+        let wall = i16::try_from(WALL).unwrap();
+        let mut game = game_with(vec![
+            action(
+                vec![command(c::USE_ITEM_ON, &[2, 1, 1, wall, WHIP])],
+                vec![command(i::ADD_TO_COUNTER, &[1])],
+            ),
+            action(
+                vec![command(c::USE_ITEM_ON, &[2, 1, 1, wall, WHIP + 1])],
+                vec![command(i::ADD_TO_COUNTER, &[100])],
+            ),
+        ]);
+        let mut whip = game.characters[&0].clone();
+        whip.frames = [None; da_formats::character::FRAME_COUNT];
+        whip.frames[da_formats::character::ITEM_FRAME] = Some(u16::try_from(WHIP).unwrap());
+        game.characters.insert(99, whip);
+        crate::attack::tests::add_weapon_tile(&mut game, u16::try_from(WHIP).unwrap());
+        let mut state = ready(&game);
+        assert!(
+            state
+                .world
+                .equip_weapon(&game, u16::try_from(WHIP).unwrap())
+        );
+        state.world.hero.facing = crate::world::Direction::Right;
+        let hero = state.world.hero.position;
+        let attack_and_walk = Buttons::ATTACK.with(Buttons::DOWN);
+        let ticks = state.run(&game, std::iter::repeat_n(attack_and_walk, 4));
+        assert!(
+            ticks
+                .iter()
+                .all(|tick| tick.state.world.hero.position == hero)
+        );
+        let last = &ticks.last().unwrap().state;
+        assert_eq!(last.world.zone_state().counter, 2);
+        assert_eq!(last.world.swing, None);
+        let walked = last.step(&game, Buttons::DOWN).state;
+        assert_ne!(walked.world.hero.position, hero);
     }
 
     #[test]

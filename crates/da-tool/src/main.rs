@@ -96,9 +96,13 @@ fn play(daw: &str, exe: &str, script: &str, output_dir: &str) -> Result<()> {
     let game = load_game(daw, exe)?;
     let text = fs::read_to_string(script).map_err(|error| format!("{script}: {error}"))?;
     let script = InputScript::parse(&text).map_err(|error| format!("{script}: {error}"))?;
-    let start = script
-        .start(&game)
-        .ok_or(format!("cannot start in zone {}", script.zone))?;
+    let start = script.start(&game).ok_or_else(|| match script.weapon {
+        Some(item) => format!(
+            "cannot start in zone {}, or no weapon has item {item}",
+            script.zone
+        ),
+        None => format!("cannot start in zone {}", script.zone),
+    })?;
     let ticks = start.run(&game, script.per_tick());
 
     let output_dir = PathBuf::from(output_dir);

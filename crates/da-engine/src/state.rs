@@ -2,6 +2,8 @@ use std::time::Duration;
 
 use da_formats::GameData;
 
+use crate::attack;
+use crate::characters;
 use crate::input::Buttons;
 use crate::random::{Random, RandomKind};
 use crate::script::{
@@ -20,7 +22,7 @@ pub const MAX_TICK_LENGTH: Duration = Duration::from_millis(185);
 /// The sound that the original plays when the hero pushes an object (`PUSH.WAV`).
 const PUSH_SOUND: u16 = 1;
 /// `INDYHURT.WAV`.
-const HURT_SOUND: u16 = 4;
+pub(crate) const HURT_SOUND: u16 = 4;
 
 /// Everything that decides what happens next. Two equal states that get the same
 /// buttons always give equal next states.
@@ -145,9 +147,10 @@ impl GameState {
     /// The state one tick later, when `input` is held during this tick.
     ///
     /// Order in a tick: a message or a found item waits for the action button; a wait
-    /// counts down; a script
-    /// check in progress goes on; if no check is left, the hero walks, and a bump or a new
-    /// zone starts a check; last, the cell that the hero stands on starts a check.
+    /// counts down; a script check in progress goes on. If no check is left, the
+    /// characters act, and then the hero attacks or walks: a hit step, a bump or a new
+    /// zone starts a check. Last, if the hero did not attack, the cell that the hero
+    /// stands on starts a check.
     #[must_use]
     pub fn step(&self, game: &GameData, input: Buttons) -> Tick {
         let mut state = self.clone();
@@ -192,11 +195,22 @@ impl GameState {
             };
         }
         state.run_scripts(game, &mut events);
+        let mut attacked = false;
         if state.script.is_none() {
-            state.script = state.walk(game, input, &mut events);
+            if state.world.ended.is_none() {
+                state.move_characters(game, &mut events);
+                attacked = state.world.swing.is_some()
+                    || (input.contains(Buttons::ATTACK) && attack::start(&mut state.world));
+            }
+            state.script = if attacked {
+                attack::step(&mut state.world, game, &mut events)
+                    .map(|trigger| ScriptRun::new(state.world.zone, trigger))
+            } else {
+                state.walk(game, input, &mut events)
+            };
             state.run_scripts(game, &mut events);
         }
-        if state.script.is_none() {
+        if state.script.is_none() && !attacked {
             state.script = Some(ScriptRun::new(
                 state.world.zone,
                 Trigger {
@@ -297,6 +311,15 @@ impl GameState {
                 Some(self.entry_check())
             }
         }
+    }
+
+    /// The characters of the zone act before the hero, as in the timer tick of the
+    /// original in normal play. Their move check uses the parity of `GetTickCount()`; the
+    /// engine uses the time since the start of the run (ticks × tick length) as that clock.
+    fn move_characters(&mut self, game: &GameData, events: &mut Vec<Event>) {
+        let clock = u128::from(self.tick) * self.tick_length.as_millis();
+        let side = if clock.is_multiple_of(2) { 1 } else { -1 };
+        characters::tick(&mut self.world, game, &mut self.random, side, events);
     }
 
     /// The first check for the hero coming into the current zone. The first one in a zone

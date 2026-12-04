@@ -2,11 +2,13 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
 use da_formats::GameData;
-use da_formats::character::CharacterKind;
+use da_formats::character::{CharacterKind, ITEM_FRAME};
 use da_formats::render::Sprite;
 use da_formats::tile::flags;
 use da_formats::zone::Zone;
 use da_formats::zone_extras::{Hotspot, hotspot_kind};
+
+use crate::attack::{self, Swing};
 
 /// Frames of a character, as seen on the hero frame sheet: rows of 8, where row 0 is
 /// standing and rows 1 and 2 are the two walking steps. In each row, column 0 faces up,
@@ -209,6 +211,37 @@ pub struct PlacedCharacter {
     pub enabled: bool,
     /// Damage that the character has taken.
     pub damage: u16,
+    /// The shot of a character with a weapon. A rolling rock (movement 5) keeps its start
+    /// cell here instead.
+    pub shot: Shot,
+    /// Movement 1: ticks of attack or of retreat, and hits on the hero.
+    pub counter: u16,
+    /// Movement 1: the character moves away from the hero or at random.
+    pub retreating: bool,
+    /// Movement 5: `false` after the rock stopped, so that it starts again from its start
+    /// cell.
+    pub rolling: bool,
+    /// Movement 5: the frame of the rolling rock, 0 to 3.
+    pub roll_frame: u16,
+}
+
+/// A shot flies one cell in each tick, in the direction (`dx`, `dy`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shot {
+    pub position: Position,
+    pub dx: i32,
+    pub dy: i32,
+    /// Ticks since the shot started; 0 when there is no shot.
+    pub ticks: u16,
+}
+
+impl Shot {
+    pub(crate) const NONE: Self = Self {
+        position: Position { x: 0, y: 0 },
+        dx: 0,
+        dy: 0,
+        ticks: 0,
+    };
 }
 
 /// A zone as it is now: scripts change its tiles and turn its hotspots and actions
@@ -250,6 +283,11 @@ impl ZoneState {
                             },
                             enabled: true,
                             damage: 0,
+                            shot: Shot::NONE,
+                            counter: 0,
+                            retreating: false,
+                            rolling: false,
+                            roll_frame: 0,
                         })
                         .collect()
                 }),
@@ -358,9 +396,16 @@ pub struct World {
     /// How the game ended, for the "game won" and "game lost" conditions.
     pub ended: Option<GameEnd>,
     pub health: Health,
+    /// The number of character ticks, for the characters that move only in odd ones.
+    pub character_ticks: u16,
     /// Change it with [`World::set_difficulty`].
     difficulty: u16,
     pub hero: Hero,
+    /// The character number of the equipped weapon. Change it with
+    /// [`World::equip_weapon`].
+    pub weapon: Option<u16>,
+    /// The attack in progress.
+    pub swing: Option<Swing>,
     /// Item tiles, in the order the hero got them.
     pub inventory: Vec<u16>,
     /// Where the hero stood when going through a door, to go back to through a
@@ -386,6 +431,7 @@ impl World {
             ending: None,
             ended: None,
             health: Health::FULL,
+            character_ticks: 0,
             difficulty: DEFAULT_DIFFICULTY,
             hero: Hero {
                 position,
@@ -393,6 +439,8 @@ impl World {
                 steps: 0,
                 visible: true,
             },
+            weapon: None,
+            swing: None,
             inventory: Vec::new(),
             came_from: Vec::new(),
             zones: BTreeMap::from([(zone, state)]),
@@ -435,6 +483,8 @@ impl World {
         self.zone = zone;
         self.hero.position = position;
         self.overlays.clear();
+        // The zone change animation replaces the timer mode of the swing.
+        self.swing = None;
         true
     }
 
@@ -499,6 +549,29 @@ impl World {
     /// Keeps `difficulty` in [`MIN_DIFFICULTY`]..=[`MAX_DIFFICULTY`].
     pub fn set_difficulty(&mut self, difficulty: u16) {
         self.difficulty = difficulty.clamp(MIN_DIFFICULTY, MAX_DIFFICULTY);
+    }
+
+    /// Equips the weapon whose item is `item`: the first character whose item frame is
+    /// `item`, if the item tile has [`flags::WEAPON`]. Returns false, and changes
+    /// nothing, when it cannot. In the original, the player drags a weapon item from the
+    /// inventory and drops it on the hero or on the weapon box of the side panel. This
+    /// function does not check the inventory.
+    pub fn equip_weapon(&mut self, game: &GameData, item: u16) -> bool {
+        let is_weapon = game
+            .tiles
+            .get(usize::from(item))
+            .is_some_and(|tile| tile.has(flags::WEAPON));
+        let Some(number) = game
+            .characters
+            .iter()
+            .find(|(_, character)| character.frames[ITEM_FRAME] == Some(item))
+            .map(|(number, _)| *number)
+            .filter(|_| is_weapon)
+        else {
+            return false;
+        };
+        self.weapon = Some(number);
+        true
     }
 
     /// Damages the hero by `amount`, scaled by the difficulty. At the most damage, the
@@ -621,15 +694,22 @@ impl World {
     /// The tiles to draw above the objects of the current zone.
     #[must_use]
     pub fn sprites(&self, game: &GameData) -> Vec<Sprite> {
-        hero_tile(game, &self.hero)
+        let hero = hero_tile(game, &self.hero)
             .filter(|_| self.hero.visible)
             .map(|tile| Sprite {
                 x: self.hero.position.x,
                 y: self.hero.position.y,
                 tile,
-            })
-            .into_iter()
-            .collect()
+            });
+        match attack::sprites(self, game) {
+            Some(swing) => swing
+                .hero
+                .or(hero)
+                .into_iter()
+                .chain(swing.weapon)
+                .collect(),
+            None => hero.into_iter().collect(),
+        }
     }
 }
 

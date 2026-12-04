@@ -20,6 +20,9 @@ const NONE: u16 = 0xFFFF;
 const MARKER: &[u8; 4] = b"ICHA";
 const NAME_LEN: usize = 16;
 pub const FRAME_COUNT: usize = 24;
+/// For a weapon, the frame that is the tile of its item. `DESKADV.EXE` equips the weapon
+/// whose item frame is the item that the player selects.
+pub const ITEM_FRAME: usize = 7;
 const RECORD_CONTENT_LEN: usize = NAME_LEN + 2 + 2 + FRAME_COUNT * 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,10 +55,11 @@ pub struct Character {
     /// For a weapon: its sound number (index into `SNDS`).
     /// For an enemy: the character number of its weapon, if it has one.
     pub reference: Option<u16>,
-    /// Probably health: large values for strong enemies. Not confirmed.
+    /// For an enemy: the damage that kills it. `DESKADV.EXE` adds the damage of each hit
+    /// of the hero's weapon, and the enemy dies when the sum is not less than this.
     pub health: u16,
-    /// The damage that the character does to the hero. `DESKADV.EXE` reads it from `CAUX`
-    /// and uses it when the hero bumps into the character.
+    /// `CAUX`. For an enemy: the damage that it does to the hero when the hero bumps into
+    /// it or its shot hits the hero. For a weapon: the damage of one hit by the hero.
     pub damage: u16,
 }
 

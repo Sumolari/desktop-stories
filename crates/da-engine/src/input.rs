@@ -8,6 +8,8 @@
 //! zone 8         start zone (optional, default 0)
 //! tick 140       tick length in milliseconds, 96 to 185 (optional, default 140)
 //! difficulty 50  difficulty, 1 to 100 (optional, default 50)
+//! weapon 449     equip the weapon whose item is tile 449, the whip (optional, default
+//!                none)
 //! random c       random generator (optional): `c` (default) for the C library rand() of
 //!                the original, `splitmix` for SplitMix64, or `sequence 5 0 32767` for
 //!                these numbers again and again, to debug a run
@@ -16,6 +18,7 @@
 //! 4 up+left      hold Up and Left for 4 ticks
 //! 1 action       press the action button (closes a message)
 //! 4 push+left    push the object on the left
+//! 4 attack       attack with the weapon, which takes 4 ticks
 //! ```
 
 use std::fmt;
@@ -31,13 +34,14 @@ use crate::state::GameState;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Buttons(u8);
 
-const BUTTON_NAMES: [(Buttons, &str); 6] = [
+const BUTTON_NAMES: [(Buttons, &str); 7] = [
     (Buttons::UP, "up"),
     (Buttons::DOWN, "down"),
     (Buttons::LEFT, "left"),
     (Buttons::RIGHT, "right"),
     (Buttons::ACTION, "action"),
     (Buttons::PUSH, "push"),
+    (Buttons::ATTACK, "attack"),
 ];
 const DIRECTIONS: [Buttons; 4] = [Buttons::UP, Buttons::DOWN, Buttons::LEFT, Buttons::RIGHT];
 
@@ -51,6 +55,8 @@ impl Buttons {
     pub const ACTION: Self = Self(16);
     /// Held with a direction to push the object ahead. The original game uses Shift.
     pub const PUSH: Self = Self(32);
+    /// Attacks with the equipped weapon. The original game uses Space or Insert.
+    pub const ATTACK: Self = Self(64);
 
     #[must_use]
     pub fn contains(self, other: Self) -> bool {
@@ -114,6 +120,8 @@ pub struct InputScript {
     pub tick_length: Option<Duration>,
     /// `None` keeps the default of the game state.
     pub difficulty: Option<u16>,
+    /// The item of the weapon to equip at the start.
+    pub weapon: Option<u16>,
     /// The random generator, made from the seed.
     pub random: RandomKind,
     pub segments: Vec<Segment>,
@@ -180,6 +188,9 @@ impl InputScript {
                             .map_err(|e| error(format!("difficulty: {e}")))?,
                     );
                 }
+                ["weapon", value] => {
+                    script.weapon = Some(value.parse().map_err(|e| error(format!("weapon: {e}")))?);
+                }
                 [ticks, buttons] => script.segments.push(Segment {
                     ticks: ticks
                         .parse()
@@ -192,9 +203,10 @@ impl InputScript {
         Ok(script)
     }
 
-    /// The state at the start of the run: zone, random generator, tick length and
-    /// difficulty of the script.
-    /// Returns `None` if the zone does not exist or has no free cell.
+    /// The state at the start of the run: zone, random generator, tick length,
+    /// difficulty and weapon of the script.
+    /// Returns `None` if the zone does not exist or has no free cell, or if no character
+    /// has the weapon item.
     #[must_use]
     pub fn start(&self, game: &GameData) -> Option<GameState> {
         let mut state = GameState::with_random(game, self.zone, self.random.build(self.seed))?;
@@ -203,6 +215,11 @@ impl InputScript {
         }
         if let Some(difficulty) = self.difficulty {
             state.world.set_difficulty(difficulty);
+        }
+        if let Some(item) = self.weapon
+            && !state.world.equip_weapon(game, item)
+        {
+            return None;
         }
         Some(state)
     }
@@ -246,6 +263,7 @@ impl InputScript {
             zone,
             tick_length: None,
             difficulty: None,
+            weapon: None,
             random: RandomKind::default(),
             segments,
         }
@@ -261,6 +279,9 @@ impl fmt::Display for InputScript {
         }
         if let Some(difficulty) = self.difficulty {
             writeln!(f, "difficulty {difficulty}")?;
+        }
+        if let Some(item) = self.weapon {
+            writeln!(f, "weapon {item}")?;
         }
         match &self.random {
             RandomKind::CLibrary => {}

@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use da_engine::{Buttons, DEFAULT_TICK_LENGTH, GameState};
 use da_formats::GameData;
+use da_formats::character::{CharacterKind, ITEM_FRAME};
 use da_formats::image::IndexedImage;
 use sdl3::event::Event;
 use sdl3::keyboard::{KeyboardState, Keycode, Scancode};
@@ -18,6 +19,7 @@ const USAGE: &str = "usage: da-viewer <daw-file> <exe-file> [zone-number]
 Without a zone number the window shows the start-up image first.
 Keys: arrows = walk (hold to keep walking; also leave the start-up image),
 Space or Enter = close a message (the message text shows in the terminal),
+Insert or A = attack, W = equip the next weapon (the viewer does not check the inventory),
 Page Up/Page Down = previous/next zone, Home = start-up image, Escape = quit,
 + or - = faster or slower game (tick length 96 to 185 ms, default 140 ms, as in the
 original \"Velocidad del Juego\" option).";
@@ -113,8 +115,7 @@ fn run() -> Result<()> {
                 (Page::Playing(state), Keycode::PageUp) => {
                     Some(enter(state.world.zone.saturating_sub(1), tick_length)?)
                 }
-                (Page::Playing(state), _) if let Some(faster) = speed_key(key) => {
-                    let state = with_speed_changed(state, faster);
+                (Page::Playing(state), _) if let Some(state) = changed(&game, state, key) => {
                     tick_length = state.tick_length();
                     Some(Page::Playing(state))
                 }
@@ -167,6 +168,15 @@ fn present(canvas: &mut WindowCanvas, texture: &Texture) -> Result<()> {
     Ok(())
 }
 
+/// The state after a key that changes the game: W for the weapon, + or - for the speed.
+fn changed(game: &GameData, state: &GameState, key: Keycode) -> Option<Box<GameState>> {
+    if key == Keycode::W {
+        Some(with_next_weapon(game, state))
+    } else {
+        speed_key(key).map(|faster| with_speed_changed(state, faster))
+    }
+}
+
 /// `Some(true)` for the keys that make the game faster, `Some(false)` for slower.
 fn speed_key(key: Keycode) -> Option<bool> {
     match key {
@@ -199,10 +209,38 @@ fn held_buttons(keyboard: &KeyboardState) -> Buttons {
         (Scancode::Return, Buttons::ACTION),
         (Scancode::LShift, Buttons::PUSH),
         (Scancode::RShift, Buttons::PUSH),
+        (Scancode::Insert, Buttons::ATTACK),
+        (Scancode::A, Buttons::ATTACK),
     ]
     .into_iter()
     .filter(|(scancode, _)| keyboard.is_scancode_pressed(*scancode))
     .fold(Buttons::NONE, |buttons, (_, button)| buttons.with(button))
+}
+
+/// A copy of `state` with the next weapon of the game equipped, after the last one none.
+fn with_next_weapon(game: &GameData, state: &GameState) -> Box<GameState> {
+    let mut state = Box::new(state.clone());
+    let weapons: Vec<(u16, u16)> = game
+        .characters
+        .iter()
+        .filter(|(_, character)| character.kind == CharacterKind::Weapon)
+        .filter_map(|(number, character)| Some((*number, character.frames[ITEM_FRAME]?)))
+        .collect();
+    let next = match state.world.weapon {
+        None => weapons.first(),
+        Some(current) => weapons
+            .iter()
+            .skip_while(|(number, _)| *number != current)
+            .nth(1),
+    };
+    if let Some(&(number, item)) = next {
+        state.world.equip_weapon(game, item);
+        println!("weapon: {}", game.characters[&number].name);
+    } else {
+        state.world.weapon = None;
+        println!("weapon: none");
+    }
+    state
 }
 
 /// Renders the page into a new texture and sets the window title and logical size for it.

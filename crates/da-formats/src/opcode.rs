@@ -130,7 +130,10 @@ const CONDITIONS: [Option<OpcodeInfo>; 23] = [
         "use item on",
         &["x", "y", "layer", "tile", "item"],
         Confirmed,
-        "action names OnUseKey, UseItem; item -1 means any item",
+        "EXE: the hero uses the item on x, y, the layer has the tile, and the item is the \
+         used one; for item -1 the original takes the item from the world entry of the \
+         zone, and any item is true when that entry has none; each hit step of an attack \
+         uses the weapon's item; action names OnUseKey, UseItem",
     ),
     op(
         "zone set up",

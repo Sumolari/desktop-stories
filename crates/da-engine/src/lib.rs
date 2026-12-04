@@ -5,6 +5,8 @@
 //! during one tick. It uses nothing else (no clock, no global random source), so a start
 //! state and a list of inputs always give the same run.
 
+mod attack;
+mod characters;
 pub mod input;
 pub mod random;
 mod rng;
@@ -14,6 +16,7 @@ mod state;
 mod test_game;
 mod world;
 
+pub use attack::{DEATH_SOUND, Swing};
 pub use input::{Buttons, InputScript};
 pub use random::{CRand, RAND_MAX, Random, RandomGenerator, RandomKind, Sequence};
 pub use rng::Rng;
@@ -23,5 +26,5 @@ pub use script::{
 pub use state::{DEFAULT_TICK_LENGTH, Event, GameState, MAX_TICK_LENGTH, MIN_TICK_LENGTH, Tick};
 pub use world::{
     CharacterBump, DEFAULT_DIFFICULTY, Direction, GameEnd, Health, Hero, MAX_DIFFICULTY,
-    MIN_DIFFICULTY, PlacedCharacter, Position, Push, Step, World, ZoneState,
+    MIN_DIFFICULTY, PlacedCharacter, Position, Push, Shot, Step, World, ZoneState,
 };
