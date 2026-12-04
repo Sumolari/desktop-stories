@@ -52,7 +52,7 @@ pub use convert::{
 };
 
 /// The version of the schema that this crate writes and reads.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 /// A protobuf length is a varint of at most 10 bytes.
 const MAX_VARINT_BYTES: usize = 10;
 
@@ -332,6 +332,13 @@ mod tests {
             Command::DropItemOnHero { item: 1038 },
             Command::Tick(Buttons::NONE),
             Command::Tick(Buttons::RIGHT),
+            Command::Press(Buttons::DOWN_LEFT),
+            Command::Release(Buttons::DOWN_LEFT.with(Buttons::PUSH)),
+            Command::Mouse(da_engine::MouseEvent {
+                action: da_engine::MouseAction::LeftDown,
+                at: da_engine::Point { x: -3, y: 40 },
+            }),
+            Command::Tick(Buttons::UP_RIGHT),
         ];
         let mut outcomes = start.run(&game, commands);
         let last = &mut outcomes.last_mut().unwrap().state;
@@ -372,8 +379,12 @@ mod tests {
     fn json_lines_give_back_the_same_run() {
         let bytes = round_trip(Format::JsonLines);
         let text = String::from_utf8(bytes).unwrap();
-        assert_eq!(text.lines().count(), 5, "a header and four outcomes");
+        assert_eq!(text.lines().count(), 9, "a header and eight outcomes");
         assert!(text.contains(r#""dropItemOnHero":1038"#), "{text}");
+        assert!(
+            text.contains(r#""mouse":{"action":"MOUSE_ACTION_LEFT_DOWN","at":{"x":-3,"y":40}}"#),
+            "{text}"
+        );
     }
 
     #[test]

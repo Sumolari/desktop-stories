@@ -5,13 +5,14 @@ use da_formats::GameData;
 use crate::attack;
 use crate::characters;
 use crate::command::Command;
+use crate::controls::{self, Controls, Heading, MouseAction, MouseEvent, Point, Pose};
 use crate::input::Buttons;
 use crate::items;
 use crate::random::{Random, RandomKind};
 use crate::script::{
     EntryCheck, Message, Pause, ScriptRun, Trigger, ZONE_CHANGE_TICKS_BETWEEN_CHECKS,
 };
-use crate::world::{CharacterBump, Direction, GameEnd, OBJECT_LAYER, Position, Step, World};
+use crate::world::{CharacterBump, GameEnd, OBJECT_LAYER, Position, Step, World};
 
 /// The tick length when the player has not set one. The original gets each tick from a
 /// Windows timer. The player sets its interval with "Opciones → Velocidad del Juego…",
@@ -38,7 +39,8 @@ pub struct GameState {
     /// results. Any generator can replace it, for example to debug a run.
     pub random: Random,
     pub world: World,
-    /// The buttons of the previous tick, to find the buttons pressed in this tick.
+    /// The buttons held after the last command, to find the buttons that the next tick
+    /// presses and releases.
     pub previous_input: Buttons,
     /// The script check in progress. The hero cannot move while there is one.
     pub script: Option<ScriptRun>,
@@ -49,6 +51,8 @@ pub struct GameState {
     /// An item that blinks at a cell. The game stops until the player presses the action
     /// button, and then the hero gets the item.
     pub found_item: Option<(u16, Position)>,
+    /// The state of the keys, the mouse and the walk (see [`crate::controls`]).
+    pub controls: Controls,
 }
 
 /// What happened during one tick, for tests and traces.
@@ -57,9 +61,10 @@ pub enum Event {
     Moved {
         to: Position,
     },
-    /// The hero turned to `facing`, but could not move.
+    /// The hero tried to walk in `heading`, but an object or the edge of the zone is in
+    /// the way.
     Blocked {
-        facing: Direction,
+        heading: Heading,
     },
     ChangedZone {
         from: u16,
@@ -120,6 +125,7 @@ pub struct GameStateParts {
     pub wait: u32,
     pub message: Option<Message>,
     pub found_item: Option<(u16, Position)>,
+    pub controls: Controls,
 }
 
 /// The result of one command: the command, what happened, and the new state.
@@ -129,14 +135,6 @@ pub struct Outcome {
     pub events: Vec<Event>,
     pub state: GameState,
 }
-
-/// When more than one direction is held, the first one in this list wins.
-const DIRECTION_PRIORITY: [(Buttons, Direction); 4] = [
-    (Buttons::UP, Direction::Up),
-    (Buttons::DOWN, Direction::Down),
-    (Buttons::LEFT, Direction::Left),
-    (Buttons::RIGHT, Direction::Right),
-];
 
 impl GameState {
     /// The state at tick 0, with the hero in `zone` and the random generator of the
@@ -160,6 +158,7 @@ impl GameState {
             wait: 0,
             message: None,
             found_item: None,
+            controls: Controls::default(),
         };
         state.script = Some(state.entry_check());
         Some(state)
@@ -167,79 +166,23 @@ impl GameState {
 
     /// The state one tick later, when `input` is held during this tick.
     ///
-    /// Order in a tick: a message or a found item waits for the action button; a wait
-    /// counts down; a script check in progress goes on. If no check is left, the
-    /// characters act, and then the hero attacks or walks: a hit step, a bump or a new
-    /// zone starts a check. Last, if the hero did not attack, the cell that the hero
-    /// stands on starts a check.
+    /// Order in a tick: the buttons that changed since the last command count as pressed
+    /// or released, and the system repeats the last key held (see [`crate::controls`]); a
+    /// message waits for the action button and a found item for the attack button or a
+    /// click; a wait counts down; a script
+    /// check in progress goes on. If no check is left, the characters act, and then the
+    /// hero attacks, walks (walking mode) or stands (standing mode): a hit step, a bump or
+    /// a new zone starts a check. Last, in the standing mode, the cell that the hero stands
+    /// on starts a check.
     #[must_use]
     pub fn step(&self, game: &GameData, input: Buttons) -> Outcome {
         let mut state = self.clone();
         let mut events = Vec::new();
         state.tick += 1;
-        let pressed = input.without(state.previous_input);
-        state.previous_input = input;
-        if let Some(end) = state.world.ending.take() {
-            state.world.ended = Some(end);
-            events.push(Event::GameEnded { end });
-            events.push(Event::Sound { sound: end.sound() });
-        }
-
-        if state.message.is_some() {
-            if !pressed.contains(Buttons::ACTION) {
-                return Outcome {
-                    command: Command::Tick(input),
-                    events,
-                    state,
-                };
-            }
-            state.message = None;
-        }
-        if let Some((item, _)) = state.found_item {
-            if !pressed.contains(Buttons::ACTION) {
-                return Outcome {
-                    command: Command::Tick(input),
-                    events,
-                    state,
-                };
-            }
-            state.found_item = None;
-            state.world.inventory.push(item);
-            events.push(Event::ItemAdded { item });
-        }
-        if state.wait > 0 {
-            state.wait -= 1;
-            return Outcome {
-                command: Command::Tick(input),
-                events,
-                state,
-            };
-        }
-        state.run_scripts(game, &mut events);
-        let mut attacked = false;
-        if state.script.is_none() {
-            if state.world.ended.is_none() {
-                state.move_characters(game, &mut events);
-                attacked = state.world.swing.is_some()
-                    || (input.contains(Buttons::ATTACK) && attack::start(&mut state.world));
-            }
-            state.script = if attacked {
-                attack::step(&mut state.world, game, &mut events)
-                    .map(|trigger| ScriptRun::new(state.world.zone, trigger))
-            } else {
-                state.walk(game, input, &mut events)
-            };
-            state.run_scripts(game, &mut events);
-        }
-        if state.script.is_none() && !attacked {
-            state.script = Some(ScriptRun::new(
-                state.world.zone,
-                Trigger {
-                    standing: Some(state.world.hero.position),
-                    ..Trigger::default()
-                },
-            ));
-            state.run_scripts(game, &mut events);
+        state.follow_buttons(input);
+        state.run_tick(game, &mut events);
+        if !state.normal_play() {
+            state.controls.walking = false;
         }
         Outcome {
             command: Command::Tick(input),
@@ -248,20 +191,95 @@ impl GameState {
         }
     }
 
+    fn run_tick(&mut self, game: &GameData, events: &mut Vec<Event>) {
+        let pressed = std::mem::take(&mut self.controls.pressed);
+        if let Some(end) = self.world.ending.take() {
+            self.world.ended = Some(end);
+            events.push(Event::GameEnded { end });
+            events.push(Event::Sound { sound: end.sound() });
+        }
+        if self.message.is_some() {
+            if !pressed.contains(Buttons::ACTION) {
+                return;
+            }
+            self.message = None;
+        }
+        let clicked = std::mem::take(&mut self.controls.take_item);
+        if let Some((item, _)) = self.found_item {
+            if !pressed.contains(Buttons::ATTACK) && !clicked {
+                return;
+            }
+            self.found_item = None;
+            self.world.inventory.push(item);
+            events.push(Event::ItemAdded { item });
+        }
+        if self.wait > 0 {
+            self.wait -= 1;
+            return;
+        }
+        self.run_scripts(game, events);
+        let mut attacked = false;
+        let mut walked = false;
+        if self.script.is_none() {
+            if self.world.ended.is_none() {
+                if self.controls.mouse_walk {
+                    self.controls.walking = true;
+                }
+                self.move_characters(game, events);
+                attacked = self.world.swing.is_some();
+            }
+            self.script = if attacked {
+                attack::step(&mut self.world, game, events)
+                    .map(|trigger| ScriptRun::new(self.world.zone, trigger))
+            } else if self.controls.walking {
+                walked = true;
+                self.walk(game, events)
+            } else {
+                self.world.hero.pose = Pose::standing(self.world.hero.heading);
+                None
+            };
+            self.run_scripts(game, events);
+        }
+        if self.script.is_none() && !attacked && !walked {
+            self.script = Some(ScriptRun::new(
+                self.world.zone,
+                Trigger {
+                    standing: Some(self.world.hero.position),
+                    ..Trigger::default()
+                },
+            ));
+            self.run_scripts(game, events);
+        }
+    }
+
     /// The state after `command`.
     #[must_use]
     pub fn apply(&self, game: &GameData, command: Command) -> Outcome {
-        match command {
-            Command::Tick(buttons) => self.step(game, buttons),
-            Command::DropItemOnHero { item } => {
-                let mut state = self.clone();
-                let events = state.drop_item_on_hero(game, item);
-                Outcome {
-                    command,
-                    events,
-                    state,
+        let mut state = self.clone();
+        let events = match command {
+            Command::Tick(buttons) => return self.step(game, buttons),
+            Command::DropItemOnHero { item } => state.drop_item_on_hero(game, item),
+            Command::Press(buttons) => {
+                for key in buttons.each() {
+                    state.key_down(key, false);
                 }
+                Vec::new()
             }
+            Command::Release(buttons) => {
+                for key in buttons.each() {
+                    state.key_up(key);
+                }
+                Vec::new()
+            }
+            Command::Mouse(event) => {
+                state.mouse(event);
+                Vec::new()
+            }
+        };
+        Outcome {
+            command,
+            events,
+            state,
         }
     }
 
@@ -290,16 +308,160 @@ impl GameState {
     /// nothing when the drop is not allowed or the hero does not have the item.
     pub fn drop_item_on_hero(&mut self, game: &GameData, item: u16) -> Vec<Event> {
         let mut events = Vec::new();
-        let normal_play = self.message.is_none()
+        if self.normal_play() && self.world.inventory.contains(&item) {
+            self.message = items::drop_on_hero(&mut self.world, game, item, &mut events);
+        }
+        events
+    }
+
+    /// Not during a text, a found item, a script check, a wait, an attack, or after the
+    /// end of the game. Only normal play has the standing and walking modes.
+    fn normal_play(&self) -> bool {
+        self.message.is_none()
             && self.found_item.is_none()
             && self.script.is_none()
             && self.wait == 0
             && self.world.swing.is_none()
-            && self.world.ended.is_none();
-        if normal_play && self.world.inventory.contains(&item) {
-            self.message = items::drop_on_hero(&mut self.world, game, item, &mut events);
+            && self.world.ended.is_none()
+    }
+
+    /// The key messages for the buttons of a tick: the released buttons, then the pressed
+    /// ones; else the repeat of the last key pressed, if it is still held.
+    fn follow_buttons(&mut self, input: Buttons) {
+        let released = self.previous_input.without(input);
+        let pressed = input.without(self.previous_input);
+        for key in released.each() {
+            self.key_up(key);
         }
-        events
+        for key in pressed.each() {
+            self.key_down(key, false);
+        }
+        if pressed.is_empty()
+            && let Some(key) = self.controls.repeat.filter(|&key| input.contains(key))
+        {
+            self.key_down(key, true);
+        }
+    }
+
+    /// `WM_KEYDOWN` of one button (`seg4:0x877C`).
+    fn key_down(&mut self, key: Buttons, repeat: bool) {
+        self.previous_input = self.previous_input.with(key);
+        if !repeat {
+            self.controls.pressed = self.controls.pressed.with(key);
+        }
+        self.controls.repeat = Some(key);
+        if let Some(heading) = key.walk_heading() {
+            self.controls.key = Some(heading);
+            self.controls.keyboard = true;
+            if self.normal_play() {
+                self.controls.walking = true;
+            }
+        } else if key == Buttons::ATTACK && self.normal_play() && !self.controls.walking {
+            attack::start(&mut self.world);
+        }
+    }
+
+    /// `WM_KEYUP` of one button (`seg4:0x8D78`): any key ends the walk.
+    fn key_up(&mut self, key: Buttons) {
+        self.previous_input = self.previous_input.without(key);
+        if self.controls.repeat == Some(key) {
+            self.controls.repeat = None;
+        }
+        let controls = &mut self.controls;
+        controls.keyboard = false;
+        controls.key = None;
+        if controls.walking {
+            controls.walking = false;
+            controls.mouse_walk = false;
+        }
+    }
+
+    /// A mouse message, after the cursor question that Windows asks before it.
+    fn mouse(&mut self, MouseEvent { action, at }: MouseEvent) {
+        self.set_cursor();
+        match action {
+            MouseAction::Move => self.mouse_move(at, self.controls.left_button),
+            MouseAction::LeftDown => {
+                self.controls.left_button = true;
+                self.controls.item_click = self.found_item_at(at);
+                if !self.normal_play() {
+                    return;
+                }
+                if self.controls.walking {
+                    self.controls.walking = false;
+                } else if controls::near_play_area(self.zone_width(), self.world.hero.position, at)
+                {
+                    let controls = &mut self.controls;
+                    controls.mouse_walk = true;
+                    controls.step_counter = controls.step_counter.wrapping_add(1);
+                    controls.walking = true;
+                }
+            }
+            MouseAction::LeftUp => {
+                let on_item = self.found_item_at(at);
+                let controls = &mut self.controls;
+                controls.take_item |= std::mem::take(&mut controls.item_click) && on_item;
+                controls.left_button = false;
+                controls.mouse_walk = false;
+                controls.walking = false;
+            }
+            MouseAction::RightDown => {
+                if self.normal_play() && !self.controls.walking {
+                    attack::start(&mut self.world);
+                }
+            }
+        }
+    }
+
+    /// The cursor at `at` is on the cell of a found item (`seg4:0x58DA`, `seg4:0x5FC2`).
+    fn found_item_at(&self, at: Point) -> bool {
+        let cell = |pixel: i32| usize::try_from(pixel / controls::CELL).ok();
+        self.found_item
+            .is_some_and(|(_, item)| cell(at.x) == Some(item.x) && cell(at.y) == Some(item.y))
+    }
+
+    /// `WM_MOUSEMOVE` (`seg4:0x699C`) with the cursor at `at`, and the left button down
+    /// when `left`.
+    fn mouse_move(&mut self, at: Point, left: bool) {
+        let width = self.zone_width();
+        let hero = self.world.hero.position;
+        let controls = &mut self.controls;
+        controls.cursor = Some(at);
+        controls.key = None;
+        if controls.keyboard {
+            controls.walking = false;
+        }
+        controls.keyboard = false;
+        if !controls::in_play_area(width, hero, at) && !controls.mouse_walk {
+            return;
+        }
+        controls.mouse_walk = left;
+        self.world.hero.heading = controls::mouse_heading(width, hero, at);
+    }
+
+    /// `WM_SETCURSOR` (`seg4:0x6668`): out of the keyboard mode, the hero shows the frame
+    /// of its direction.
+    fn set_cursor(&mut self) {
+        let Some(cursor) = self.controls.cursor else {
+            return;
+        };
+        let near = controls::near_play_area(self.zone_width(), self.world.hero.position, cursor);
+        if !self.normal_play() || self.controls.keyboard || !(near || self.controls.mouse_walk) {
+            return;
+        }
+        let step = if self.controls.walking {
+            self.controls.step_counter
+        } else {
+            0
+        };
+        self.world.hero.pose = Pose {
+            heading: self.world.hero.heading,
+            step,
+        };
+    }
+
+    fn zone_width(&self) -> usize {
+        self.world.current_zone().width
     }
 
     #[must_use]
@@ -314,6 +476,7 @@ impl GameState {
             wait,
             message,
             found_item,
+            controls,
         } = self.clone();
         GameStateParts {
             tick,
@@ -325,6 +488,7 @@ impl GameState {
             wait,
             message,
             found_item,
+            controls,
         }
     }
 
@@ -342,6 +506,7 @@ impl GameState {
             wait,
             message,
             found_item,
+            controls,
         } = parts;
         let mut state = Self {
             tick,
@@ -353,6 +518,7 @@ impl GameState {
             wait,
             message,
             found_item,
+            controls,
         };
         state.set_tick_length(tick_length);
         state
@@ -376,30 +542,46 @@ impl GameState {
         u32::try_from(ticks).unwrap_or(u32::MAX)
     }
 
-    /// Walks one cell if a direction is held, as the original does in each tick, and returns the script check that the step starts:
-    /// a bump into an object, or the entry into another zone.
-    fn walk(
-        &mut self,
-        game: &GameData,
-        input: Buttons,
-        events: &mut Vec<Event>,
-    ) -> Option<ScriptRun> {
-        let direction = DIRECTION_PRIORITY
-            .iter()
-            .find(|(button, _)| input.contains(*button))
-            .map(|(_, direction)| *direction)?;
+    /// A tick of the walking mode (`seg4:0x24E0`): counts the step, takes a kept walk key
+    /// as the direction, and walks one cell (`seg4:0x733E`). Returns the script check that
+    /// the step starts: a bump into an object, or the entry into another zone.
+    fn walk(&mut self, game: &GameData, events: &mut Vec<Event>) -> Option<ScriptRun> {
+        let controls = &mut self.controls;
+        controls.step_counter = controls.step_counter.wrapping_add(1);
+        if controls.step_counter > 3 {
+            controls.step_counter = 0;
+        }
+        if let Some(heading) = controls.key.take() {
+            self.world.hero.heading = heading;
+            controls.mouse_walk = false;
+        }
+        let heading = self.world.hero.heading;
+        if heading == Heading::NONE {
+            self.world.hero.pose = Pose::standing(heading);
+            return None;
+        }
+        let pushing = self.previous_input.contains(Buttons::PUSH) && !heading.is_diagonal();
         let from = self.world.zone;
-        let pushing = input.contains(Buttons::PUSH);
-        let ahead = self
-            .world
-            .hero
-            .position
-            .neighbour(direction)
+        let ahead = heading
+            .from(self.world.hero.position)
             .filter(|&cell| self.world.zone_state().tile(cell, OBJECT_LAYER).is_some());
-        match self.world.walk(game, direction) {
+        let step = self
+            .world
+            .walk(game, heading, self.controls.step_counter, pushing);
+        let script = match step {
             Step::Moved => {
                 let to = self.world.hero.position;
                 events.push(Event::Moved { to });
+                None
+            }
+            Step::Pulled(pull) => {
+                let to = self.world.hero.position;
+                events.push(Event::Moved { to });
+                events.push(Event::Pushed {
+                    from: pull.from,
+                    to: pull.to,
+                });
+                events.push(Event::Sound { sound: PUSH_SOUND });
                 None
             }
             Step::FoundItem { item, at } => {
@@ -408,9 +590,9 @@ impl GameState {
                 None
             }
             Step::Blocked => {
-                events.push(Event::Blocked { facing: direction });
+                events.push(Event::Blocked { heading });
                 ahead.map(|cell| ScriptRun {
-                    push: pushing.then_some(direction),
+                    push: heading.cardinal().filter(|_| pushing),
                     ..ScriptRun::new(
                         from,
                         Trigger {
@@ -427,7 +609,14 @@ impl GameState {
                 });
                 Some(self.entry_check())
             }
+        };
+        if !self.controls.keyboard
+            && let Some(cursor) = self.controls.cursor
+        {
+            self.mouse_move(cursor, true);
         }
+        self.set_cursor();
+        script
     }
 
     /// The characters of the zone act before the hero, as in the timer tick of the
@@ -538,6 +727,10 @@ impl GameState {
             });
             events.push(Event::Sound { sound: PUSH_SOUND });
             if push.hero_moved {
+                self.world.hero.pose = Pose {
+                    heading: self.world.hero.heading,
+                    step: self.controls.step_counter,
+                };
                 events.push(Event::Moved { to: push.from });
             }
         } else if let Some(cell) = script.trigger.bumped
@@ -579,14 +772,16 @@ mod tests {
         let game = game();
         let ticks = GameState::new(&game, 0, 0)
             .unwrap()
-            .run(&game, std::iter::repeat_n(Buttons::LEFT, 7));
+            .run(&game, std::iter::repeat_n(Buttons::LEFT, 8));
         let moved: Vec<u64> = ticks
             .iter()
             .filter(|tick| !tick.events.is_empty())
             .map(|tick| tick.state.tick)
             .collect();
-        let first_free_tick = 2 + u64::from(ZONE_CHANGE_TICKS_BETWEEN_CHECKS);
-        assert_eq!(moved, [first_free_tick]);
+        // The checks end in this tick, and the key repeat starts the walking mode in the
+        // next one.
+        let last_check_tick = 2 + u64::from(ZONE_CHANGE_TICKS_BETWEEN_CHECKS);
+        assert_eq!(moved, [last_check_tick + 1]);
     }
 
     #[test]
@@ -628,15 +823,141 @@ mod tests {
     }
 
     #[test]
-    fn up_wins_over_left() {
+    fn the_last_walk_key_pressed_counts() {
         let game = game();
         let start = ready(&game, 0, 0);
-        let tick = start.step(&game, Buttons::UP.with(Buttons::LEFT));
-        assert_eq!(tick.events, [Event::ChangedZone { from: 0, to: 1 }]);
+        let both = Buttons::UP.with(Buttons::LEFT);
+        let left = [Event::Moved {
+            to: Position { x: 0, y: 1 },
+        }];
+        assert_eq!(
+            start.step(&game, both).events,
+            left,
+            "keys new in the same tick count in the order of their names"
+        );
+        let ticks = start.run(
+            &game,
+            [
+                Command::Press(Buttons::LEFT),
+                Command::Press(Buttons::UP),
+                Command::Tick(both),
+            ],
+        );
+        assert_eq!(ticks[2].events, [Event::ChangedZone { from: 0, to: 1 }]);
     }
 
     #[test]
-    fn bumping_into_an_item_on_an_item_hotspot_shows_it_until_the_action_button() {
+    fn the_release_of_any_key_stops_the_walk_and_a_short_press_does_not_walk() {
+        let game = game();
+        let start = ready(&game, 0, 0);
+        let hero = start.world.hero.position;
+        let walked = |commands: &[Command]| {
+            let ticks = start.run(&game, commands.iter().copied());
+            ticks.last().unwrap().state.world.hero.position != hero
+        };
+        let left = Command::Press(Buttons::LEFT);
+        let tick = Command::Tick(Buttons::LEFT);
+        assert!(walked(&[left, tick]));
+        assert!(!walked(&[
+            left,
+            Command::Release(Buttons::LEFT),
+            Command::Tick(Buttons::NONE)
+        ]));
+        let release_push = Command::Release(Buttons::PUSH);
+        assert!(!walked(&[
+            left,
+            Command::Press(Buttons::PUSH),
+            release_push,
+            tick
+        ]));
+    }
+
+    #[test]
+    fn a_held_left_button_walks_towards_the_cursor_and_the_hero_turns_to_it() {
+        let game = game();
+        let start = ready(&game, 0, 0);
+        assert_eq!(start.world.hero.position, Position { x: 1, y: 1 });
+        let mouse = |action, x, y| {
+            Command::Mouse(MouseEvent {
+                action,
+                at: Point { x, y },
+            })
+        };
+        let ticks = start.run(
+            &game,
+            [
+                mouse(MouseAction::Move, 16, 47),
+                mouse(MouseAction::Move, 16, 48),
+                mouse(MouseAction::LeftDown, 16, 48),
+                Command::Tick(Buttons::NONE),
+            ],
+        );
+        let turned = &ticks[1].state.world.hero;
+        assert_eq!(turned.heading, Heading::LEFT);
+        assert_eq!(
+            turned.pose,
+            Pose::standing(Heading::LEFT),
+            "the second move turns it"
+        );
+        let walked = &ticks[3];
+        assert_eq!(
+            walked.events,
+            [Event::Moved {
+                to: Position { x: 0, y: 1 }
+            }]
+        );
+        let after = &walked.state;
+        assert_eq!(
+            after.world.hero.pose.heading,
+            Heading::NONE,
+            "on the cursor cell"
+        );
+        let released = after.apply(&game, mouse(MouseAction::LeftUp, 16, 48)).state;
+        assert!(!released.controls.walking && !released.controls.mouse_walk);
+    }
+
+    #[test]
+    fn shift_pulls_an_object_behind_the_hero() {
+        let mut game = game();
+        game.tiles[usize::from(crate::test_game::ROCK)].flags |= da_formats::tile::flags::PUSHABLE;
+        let mut start = ready(&game, 0, 0);
+        let rock = Position { x: 0, y: 2 };
+        start.world.hero.position = Position { x: 0, y: 1 };
+        start
+            .world
+            .zone_state_mut()
+            .set_tile(rock, OBJECT_LAYER, Some(crate::test_game::ROCK));
+        let ticks = start.run(
+            &game,
+            [
+                Command::Press(Buttons::PUSH),
+                Command::Tick(Buttons::PUSH.with(Buttons::UP)),
+            ],
+        );
+        let pulled = Position { x: 0, y: 1 };
+        assert_eq!(
+            ticks[1].events,
+            [
+                Event::Moved {
+                    to: Position { x: 0, y: 0 }
+                },
+                Event::Pushed {
+                    from: rock,
+                    to: pulled
+                },
+                Event::Sound { sound: PUSH_SOUND },
+            ]
+        );
+        let zone = ticks[1].state.world.zone_state();
+        assert_eq!(
+            zone.tile(pulled, OBJECT_LAYER),
+            Some(crate::test_game::ROCK)
+        );
+        assert_eq!(zone.tile(rock, OBJECT_LAYER), None);
+    }
+
+    #[test]
+    fn bumping_into_an_item_on_an_item_hotspot_shows_it_until_the_attack_button() {
         let game = game();
         let mut start = ready(&game, 0, 0);
         let left = Position { x: 0, y: 1 };
@@ -654,7 +975,7 @@ mod tests {
             bump.events,
             [
                 Event::Blocked {
-                    facing: Direction::Left
+                    heading: Heading::LEFT
                 },
                 Event::ItemShown {
                     item: crate::test_game::ITEM,
@@ -663,8 +984,39 @@ mod tests {
             ]
         );
         assert_eq!(bump.state.world.zone_state().tile(left, OBJECT_LAYER), None);
-        let taken = bump.state.step(&game, Buttons::ACTION);
+        let enter = bump.state.step(&game, Buttons::ACTION);
+        assert_eq!(
+            enter.state.world.inventory,
+            [],
+            "the action button does not take it"
+        );
+        let taken = bump.state.step(&game, Buttons::ATTACK);
         assert_eq!(taken.state.world.inventory, [crate::test_game::ITEM]);
+        assert_eq!(taken.state.world.swing, None, "and does not attack");
+        let mouse = |action, x| {
+            Command::Mouse(MouseEvent {
+                action,
+                at: Point { x, y: 40 },
+            })
+        };
+        let off_item = [
+            mouse(MouseAction::LeftDown, 10),
+            mouse(MouseAction::LeftUp, 40),
+            Command::Tick(Buttons::NONE),
+        ];
+        let ticks = bump.state.run(&game, off_item);
+        assert_eq!(
+            ticks[2].state.world.inventory,
+            [],
+            "the release is not on the item"
+        );
+        let click = [
+            mouse(MouseAction::LeftDown, 10),
+            mouse(MouseAction::LeftUp, 20),
+            Command::Tick(Buttons::NONE),
+        ];
+        let ticks = bump.state.run(&game, click);
+        assert_eq!(ticks[2].state.world.inventory, [crate::test_game::ITEM]);
     }
 
     #[test]

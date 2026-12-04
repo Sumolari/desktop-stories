@@ -82,14 +82,23 @@ pub fn frame_shifted(
         height: CANVAS_SIZE,
         pixels: vec![TRANSPARENT_INDEX; CANVAS_SIZE * CANVAS_SIZE],
     };
-    let left = CANVAS_SIZE.saturating_sub(zone.width) / 2;
-    let top = CANVAS_SIZE.saturating_sub(zone.height) / 2;
+    let (left, top) = zone_origin(zone.width, zone.height);
     for (y, row) in zone.pixels.chunks(zone.width).take(CANVAS_SIZE).enumerate() {
         let start = (top + y) * CANVAS_SIZE + left;
         let width = row.len().min(CANVAS_SIZE - left);
         canvas.pixels[start..start + width].copy_from_slice(&row[..width]);
     }
     Ok(canvas)
+}
+
+/// The canvas pixel of the top left corner of a zone picture of `width` × `height`
+/// pixels in [`frame`].
+#[must_use]
+pub fn zone_origin(width: usize, height: usize) -> (usize, usize) {
+    (
+        CANVAS_SIZE.saturating_sub(width) / 2,
+        CANVAS_SIZE.saturating_sub(height) / 2,
+    )
 }
 
 /// The two lines of the status bar: the tick and the command that led to the scene, then

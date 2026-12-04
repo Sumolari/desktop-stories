@@ -37,6 +37,12 @@ message Command {
     Buttons tick = 1;
     // Drop this inventory item on the hero, between two ticks.
     uint32 drop_item_on_hero = 2;
+    // Press these buttons, between two ticks.
+    Buttons press = 3;
+    // Release these buttons, between two ticks.
+    Buttons release = 4;
+    // A mouse message, between two ticks.
+    MouseEvent mouse = 5;
   }
 }
 
@@ -48,13 +54,41 @@ message Buttons {
   bool action = 5;
   bool push = 6;
   bool attack = 7;
+  bool up_left = 8;
+  bool up_right = 9;
+  bool down_left = 10;
+  bool down_right = 11;
+}
+
+message MouseEvent {
+  MouseAction action = 1;
+  // The cursor, in pixels from the top left corner of the zone view.
+  Point at = 2;
+}
+
+enum MouseAction {
+  MOUSE_ACTION_UNSPECIFIED = 0;
+  MOUSE_ACTION_MOVE = 1;
+  MOUSE_ACTION_LEFT_DOWN = 2;
+  MOUSE_ACTION_LEFT_UP = 3;
+  MOUSE_ACTION_RIGHT_DOWN = 4;
+}
+
+message Point {
+  sint32 x = 1;
+  sint32 y = 2;
+}
+
+// A step of -1, 0 or 1 on each axis.
+message Heading {
+  sint32 dx = 1;
+  sint32 dy = 2;
 }
 
 message Event {
+  reserved 2;
   oneof kind {
     Position moved = 1;
-    // The hero turned to this direction, but could not move.
-    Direction blocked = 2;
     ZoneChange changed_zone = 3;
     Push pushed = 4;
     ItemAt item_shown = 5;
@@ -68,6 +102,8 @@ message Event {
     // A script instruction that the engine does not have yet.
     uint32 not_implemented = 12;
     GameEnd game_ended = 13;
+    // The hero tried to walk in this direction, but could not move.
+    Heading blocked = 14;
   }
 }
 
@@ -92,7 +128,7 @@ message GameState {
   uint64 tick_length_us = 2;
   Random random = 3;
   World world = 4;
-  // The buttons of the previous tick.
+  // The buttons held after the last command.
   Buttons previous_input = 5;
   // The script check in progress, if any.
   ScriptRun script = 6;
@@ -102,6 +138,37 @@ message GameState {
   Text message = 8;
   // The item that blinks at a cell, if any.
   ItemAt found_item = 9;
+  Controls controls = 10;
+}
+
+// The state of the keys, the mouse and the walk.
+message Controls {
+  // The walking mode; else the standing mode.
+  bool walking = 1;
+  // The last walk came from a key, not from the mouse.
+  bool keyboard = 2;
+  // The direction of a walk key that the next walking tick takes, if any.
+  Heading key = 3;
+  // The key that the system repeats while it is held, if any.
+  Buttons repeat = 4;
+  // The buttons pressed since the last tick.
+  Buttons pressed = 5;
+  // The last cursor position, if any.
+  Point cursor = 6;
+  bool left_button = 7;
+  // The left button walk is held.
+  bool mouse_walk = 8;
+  // Selects the walking frame, from 0 to 3.
+  uint32 step_counter = 9;
+  // The left button went down on the cell of a found item.
+  bool item_click = 10;
+  // A click on the cell of a found item takes it at the next tick.
+  bool take_item = 11;
+}
+
+message Pose {
+  Heading heading = 1;
+  uint32 step = 2;
 }
 
 message Random {
@@ -148,10 +215,14 @@ message Health {
 }
 
 message Hero {
+  reserved 2, 3;
+  reserved "facing", "steps";
   Position position = 1;
-  Direction facing = 2;
-  uint64 steps = 3;
   bool visible = 4;
+  // The direction of the walk and of the attack.
+  Heading heading = 5;
+  // The direction and step that the sprite frame shows.
+  Pose pose = 6;
 }
 
 message Swing {

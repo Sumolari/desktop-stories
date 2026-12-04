@@ -74,12 +74,12 @@ fn state_text(state: &GameState) -> String {
     let hero = &state.world.hero;
     let items: Vec<String> = state.world.inventory.iter().map(u16::to_string).collect();
     let mut text = format!(
-        "tick {:5} zone {:3} hero {:2},{:2} {:<5} health {:3} items [{}]",
+        "tick {:5} zone {:3} hero {:2},{:2} {:<10} health {:3} items [{}]",
         state.tick,
         state.world.zone,
         hero.position.x,
         hero.position.y,
-        format!("{:?}", hero.facing).to_lowercase(),
+        hero.heading.to_string(),
         state.world.health.value(),
         items.join(" "),
     );
@@ -98,7 +98,7 @@ fn state_text(state: &GameState) -> String {
 fn event_text(event: &Event) -> String {
     match event {
         Event::Moved { to } => format!("moved to {},{}", to.x, to.y),
-        Event::Blocked { facing } => format!("blocked {facing:?}").to_lowercase(),
+        Event::Blocked { heading } => format!("blocked {heading}"),
         Event::ChangedZone { from, to } => format!("zone {from} -> {to}"),
         Event::ItemShown { item, at } => format!("item {item} shown at {},{}", at.x, at.y),
         Event::Pushed { from, to } => format!("pushed {},{} -> {},{}", from.x, from.y, to.x, to.y),

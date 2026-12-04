@@ -8,13 +8,15 @@ use da_formats::zone::Zone;
 use da_formats::zone_extras::{Hotspot, hotspot_kind};
 
 use crate::attack::{self, Swing};
+use crate::characters;
+use crate::controls::{Heading, Pose};
 use crate::scene::Sprite;
 
 /// Frames of a character, as seen on the hero frame sheet: rows of 8, where row 0 is
-/// standing and rows 1 and 2 are the two walking steps. In each row, column 0 faces up,
-/// 1 down, 3 left and 6 right (columns 2, 4, 5 and 7 repeat these in the hero data).
+/// standing and rows 1 and 2 are the two walking steps. Each column is a direction (see
+/// [`Heading::frame_column`]); the hero data repeats the frames of up, down, left and
+/// right in the diagonal columns.
 const FRAMES_PER_ROW: usize = 8;
-const WALK_ROWS: [usize; 2] = [1, 2];
 /// The layer of the ground.
 pub(crate) const FLOOR_LAYER: usize = 0;
 /// The layer of walls, objects, items and characters. Floors are below it, roofs above
@@ -31,17 +33,6 @@ pub enum Direction {
     Down,
     Left,
     Right,
-}
-
-impl Direction {
-    fn frame_column(self) -> usize {
-        match self {
-            Self::Up => 0,
-            Self::Down => 1,
-            Self::Left => 3,
-            Self::Right => 6,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,9 +62,10 @@ impl Position {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Hero {
     pub position: Position,
-    pub facing: Direction,
-    /// Counts the steps, to change between the walking frames.
-    pub steps: usize,
+    /// The direction of the walk and of an attack (see [`crate::controls`]).
+    pub heading: Heading,
+    /// The frame that the hero shows.
+    pub pose: Pose,
     /// Scripts hide the hero during animations, for example in a vehicle.
     pub visible: bool,
 }
@@ -82,7 +74,9 @@ pub struct Hero {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
     Moved,
-    /// The hero turned, but an object or the edge of the zone is in the way.
+    /// The hero moved and pulled an object behind it into the cell that it left.
+    Pulled(Push),
+    /// An object or the edge of the zone is in the way.
     Blocked,
     /// The hero went through a door into another zone, or back out of it.
     ChangedZone,
@@ -332,7 +326,7 @@ impl ZoneState {
                 let character = game.characters.get(&placed.character?)?;
                 Some((
                     placed.position,
-                    character.frames[Direction::Down.frame_column()]?,
+                    character.frames[Heading::DOWN.frame_column()]?,
                 ))
             })
             .collect();
@@ -529,8 +523,8 @@ impl World {
             difficulty: DEFAULT_DIFFICULTY,
             hero: Hero {
                 position,
-                facing: Direction::Down,
-                steps: 0,
+                heading: Heading::NONE,
+                pose: Pose::default(),
                 visible: true,
             },
             weapon: None,
@@ -582,18 +576,23 @@ impl World {
         true
     }
 
-    /// Moves the hero one cell, as the original game does. If the object layer of the
-    /// cell ahead has a tile, the hero bumps into it and the hotspots of the cell are not
-    /// used: a door in a wall opens only after a script removes the wall tile. Else the
-    /// hero goes onto the cell if it is free, and a hotspot there takes effect. A door
-    /// takes the hero to another zone also when the cell is not free.
-    pub fn walk(&mut self, game: &GameData, direction: Direction) -> Step {
-        self.hero.facing = direction;
+    /// Moves the hero one cell in `heading`, as the original game does (see
+    /// [`crate::controls`]). If the object layer of the cell ahead has a tile, the hero
+    /// bumps into it and the hotspots of the cell are not used: a door in a wall opens
+    /// only after a script removes the wall tile. Else the hero goes onto the cell, shows
+    /// the walking frame of `step_counter`, and a hotspot there takes effect. On a cell
+    /// without a hotspot and with `pull`, the hero pulls the object behind it.
+    pub fn walk(
+        &mut self,
+        game: &GameData,
+        heading: Heading,
+        step_counter: u8,
+        pull: bool,
+    ) -> Step {
         let state = self.zone_state();
-        let Some(target) = self
-            .hero
-            .position
-            .neighbour(direction)
+        let from = self.hero.position;
+        let Some(target) = heading
+            .from(from)
             .filter(|target| state.zone.cell(target.x, target.y).is_some())
         else {
             return Step::Blocked;
@@ -601,14 +600,14 @@ impl World {
         if state.tile(target, OBJECT_LAYER).is_some() {
             return Step::Blocked;
         }
-        let free = state.is_free(game, target);
         let hotspot = state
             .hotspot_at(target)
             .map(|hotspot| (hotspot.kind, hotspot.argument));
-        if free {
-            self.hero.position = target;
-            self.hero.steps += 1;
-        }
+        self.hero.position = target;
+        self.hero.pose = Pose {
+            heading,
+            step: step_counter,
+        };
 
         match hotspot {
             Some((hotspot_kind::DOOR_IN, Some(destination))) => {
@@ -626,13 +625,40 @@ impl World {
             }
             _ => {}
         }
-        if !free {
-            return Step::Blocked;
+        let plain_cell = hotspot.is_none_or(|(kind, _)| kind == HOTSPOT_KIND_HERO_CAN_ENTER);
+        if pull
+            && plain_cell
+            && let Some(pulled) = self.pull(game, from, heading)
+        {
+            return Step::Pulled(pulled);
         }
         match self.find_item(game, target) {
             Some(item) => Step::FoundItem { item, at: target },
             None => Step::Moved,
         }
+    }
+
+    /// After a step from `left` in `heading`: moves a pushable object from the cell behind
+    /// `left` into `left`, if `left` has no object (`seg4:0x82B7`).
+    fn pull(&mut self, game: &GameData, left: Position, heading: Heading) -> Option<Push> {
+        let behind = Heading::new(-heading.dx, -heading.dy).from(left)?;
+        let state = self.zone_state();
+        let tile = state.tile(behind, OBJECT_LAYER)?;
+        let pushable = game
+            .tiles
+            .get(usize::from(tile))
+            .is_some_and(|tile| tile.has(flags::PUSHABLE));
+        if !pushable || state.tile(left, OBJECT_LAYER).is_some() {
+            return None;
+        }
+        let state = self.zone_state_mut();
+        state.set_tile(behind, OBJECT_LAYER, None);
+        state.set_tile(left, OBJECT_LAYER, Some(tile));
+        Some(Push {
+            from: behind,
+            to: left,
+            hero_moved: false,
+        })
     }
 
     #[must_use]
@@ -762,7 +788,6 @@ impl World {
         state.set_tile(to, OBJECT_LAYER, Some(tile));
         if hero_moved {
             self.hero.position = from;
-            self.hero.steps += 1;
         }
         Some(Push {
             from,
@@ -819,8 +844,9 @@ fn hero_tile(game: &GameData, hero: &Hero) -> Option<u16> {
         .characters
         .values()
         .find(|character| character.kind == CharacterKind::Hero)?;
-    let row = WALK_ROWS[hero.steps % WALK_ROWS.len()];
-    character.frames[row * FRAMES_PER_ROW + hero.facing.frame_column()]
+    let row = hero.pose.frame_row();
+    character.frames[row * FRAMES_PER_ROW + hero.pose.heading.frame_column()]
+        .or(character.frames[characters::FALLBACK_FRAME])
 }
 
 #[cfg(test)]
@@ -920,12 +946,15 @@ pub(crate) mod tests {
         world.zone_state_mut().hotspots.push(item_hotspot(1, 2));
         let at = Position { x: 1, y: 2 };
         assert_eq!(
-            world.walk(&game, Direction::Down),
+            world.walk(&game, Direction::Down.into(), 1, false),
             Step::FoundItem { item: ITEM, at }
         );
         assert_eq!(world.hero.position, at);
-        world.walk(&game, Direction::Up);
-        assert_eq!(world.walk(&game, Direction::Down), Step::Moved);
+        world.walk(&game, Direction::Up.into(), 1, false);
+        assert_eq!(
+            world.walk(&game, Direction::Down.into(), 1, false),
+            Step::Moved
+        );
     }
 
     #[test]
@@ -955,7 +984,10 @@ pub(crate) mod tests {
     #[test]
     fn items_on_the_object_layer_block() {
         let (game, mut world) = world_with_tile_left(ITEM);
-        assert_eq!(world.walk(&game, Direction::Left), Step::Blocked);
+        assert_eq!(
+            world.walk(&game, Direction::Left.into(), 1, false),
+            Step::Blocked
+        );
     }
 
     #[test]
@@ -963,26 +995,51 @@ pub(crate) mod tests {
         let mut game = game();
         game.hotspots.remove(&0);
         let mut world = World::new(&game, 0).unwrap();
-        assert_eq!(world.walk(&game, Direction::Right), Step::Blocked);
-        assert_eq!(world.hero.facing, Direction::Right);
-        assert_eq!(world.walk(&game, Direction::Left), Step::Moved);
-        assert_eq!(world.walk(&game, Direction::Left), Step::Blocked);
+        assert_eq!(world.walk(&game, Heading::RIGHT, 1, false), Step::Blocked);
+        assert_eq!(
+            world.hero.pose,
+            Pose::default(),
+            "a bump does not turn the hero"
+        );
+        assert_eq!(
+            world.walk(&game, Direction::Left.into(), 1, false),
+            Step::Moved
+        );
+        assert_eq!(
+            world.walk(&game, Direction::Left.into(), 1, false),
+            Step::Blocked
+        );
         assert_eq!(world.hero.position, Position { x: 0, y: 1 });
-        assert_eq!(world.walk(&game, Direction::Down), Step::Moved);
-        assert_eq!(world.walk(&game, Direction::Down), Step::Blocked);
+        assert_eq!(
+            world.walk(&game, Direction::Down.into(), 1, false),
+            Step::Moved
+        );
+        assert_eq!(
+            world.walk(&game, Direction::Down.into(), 1, false),
+            Step::Blocked
+        );
     }
 
     #[test]
     fn doors_lead_in_and_back_out() {
         let game = game();
         let mut world = World::new(&game, 0).unwrap();
-        assert_eq!(world.walk(&game, Direction::Up), Step::ChangedZone);
+        assert_eq!(
+            world.walk(&game, Direction::Up.into(), 1, false),
+            Step::ChangedZone
+        );
         assert_eq!(
             (world.zone, world.hero.position),
             (1, Position { x: 0, y: 1 })
         );
-        assert_eq!(world.walk(&game, Direction::Right), Step::Moved);
-        assert_eq!(world.walk(&game, Direction::Left), Step::ChangedZone);
+        assert_eq!(
+            world.walk(&game, Direction::Right.into(), 1, false),
+            Step::Moved
+        );
+        assert_eq!(
+            world.walk(&game, Direction::Left.into(), 1, false),
+            Step::ChangedZone
+        );
         assert_eq!(
             (world.zone, world.hero.position),
             (0, Position { x: 1, y: 0 })
@@ -993,27 +1050,39 @@ pub(crate) mod tests {
     fn door_in_a_wall_opens_only_after_the_wall_is_gone() {
         let game = game();
         let mut world = World::new(&game, 0).unwrap();
-        assert_eq!(world.walk(&game, Direction::Right), Step::Blocked);
+        assert_eq!(
+            world.walk(&game, Direction::Right.into(), 1, false),
+            Step::Blocked
+        );
         assert_eq!(world.zone, 0);
         let door = Position { x: 2, y: 1 };
         world.zone_state_mut().set_tile(door, OBJECT_LAYER, None);
-        assert_eq!(world.walk(&game, Direction::Right), Step::ChangedZone);
+        assert_eq!(
+            world.walk(&game, Direction::Right.into(), 1, false),
+            Step::ChangedZone
+        );
         assert_eq!(world.zone, 1);
-        world.walk(&game, Direction::Right);
-        assert_eq!(world.walk(&game, Direction::Left), Step::ChangedZone);
+        world.walk(&game, Direction::Right.into(), 1, false);
+        assert_eq!(
+            world.walk(&game, Direction::Left.into(), 1, false),
+            Step::ChangedZone
+        );
         assert_eq!((world.zone, world.hero.position), (0, door));
     }
 
     #[test]
-    fn hero_sprite_changes_frame_with_each_step() {
-        let game = game();
+    fn hero_sprite_shows_the_frame_of_the_direction_and_the_step_counter() {
+        let mut game = game();
+        game.hotspots.remove(&0);
         let mut world = World::new(&game, 0).unwrap();
         let tile = |world: &World| world.sprites(&game)[0].tile;
-        assert_eq!(tile(&world), 100 + 8 + 1, "row 1, facing down");
-        world.walk(&game, Direction::Left);
-        assert_eq!(tile(&world), 100 + 16 + 3, "row 2, facing left");
-        world.walk(&game, Direction::Down);
-        assert_eq!(tile(&world), 100 + 8 + 1, "row 1, facing down");
+        assert_eq!(tile(&world), 100 + 1, "row 0, facing down");
+        world.walk(&game, Heading::UP_LEFT, 1, false);
+        assert_eq!(tile(&world), 100 + 8 + 2, "row 1, facing up-left");
+        world.walk(&game, Heading::DOWN, 3, false);
+        assert_eq!(tile(&world), 100 + 16 + 1, "row 2, facing down");
+        world.walk(&game, Heading::RIGHT, 2, false);
+        assert_eq!(tile(&world), 100 + 6, "row 0, facing right");
     }
 
     #[test]

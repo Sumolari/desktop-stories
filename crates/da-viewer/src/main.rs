@@ -3,11 +3,12 @@ use std::fs;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use da_engine::Buttons;
+use da_engine::{Buttons, MouseAction};
 use da_formats::GameData;
 use da_frontend::{Key, KeyChange, Picture, Play, Toggle, key_help};
 use sdl3::event::Event;
-use sdl3::keyboard::{KeyboardState, Keycode, Scancode};
+use sdl3::keyboard::{KeyboardState, Keycode, Mod, Scancode};
+use sdl3::mouse::MouseButton;
 use sdl3::pixels::{Color, PixelFormat};
 use sdl3::render::{ScaleMode, Texture, TextureCreator, WindowCanvas};
 use sdl3::sys::render::SDL_LOGICAL_PRESENTATION_LETTERBOX;
@@ -28,18 +29,37 @@ const WINDOW_SIZE: u32 = 18 * 32;
 const MIN_FRAME_TIME: Duration = Duration::from_millis(2);
 /// The game buttons use the place of the key on the keyboard (scancode), as the original
 /// game; the other keys use the character on the key (keycode), so that `+` works on
-/// every keyboard layout.
-const BUTTON_KEYS: [(Scancode, Buttons); 10] = [
+/// every keyboard layout. Space attacks, as in the original game, and also closes a
+/// text.
+const BUTTON_KEYS: [(Scancode, Buttons); 15] = [
     (Scancode::Up, Buttons::UP),
     (Scancode::Down, Buttons::DOWN),
     (Scancode::Left, Buttons::LEFT),
     (Scancode::Right, Buttons::RIGHT),
-    (Scancode::Space, Buttons::ACTION),
+    (Scancode::Home, Buttons::UP_LEFT),
+    (Scancode::PageUp, Buttons::UP_RIGHT),
+    (Scancode::End, Buttons::DOWN_LEFT),
+    (Scancode::PageDown, Buttons::DOWN_RIGHT),
+    (Scancode::Space, Buttons::ACTION.with(Buttons::ATTACK)),
     (Scancode::Return, Buttons::ACTION),
+    (Scancode::KpEnter, Buttons::ACTION),
     (Scancode::LShift, Buttons::PUSH),
     (Scancode::RShift, Buttons::PUSH),
     (Scancode::Insert, Buttons::ATTACK),
     (Scancode::A, Buttons::ATTACK),
+];
+/// With Num Lock off, the number pad keys are the arrows, Home, Page Up, End, Page Down
+/// and Insert, as for the original game. With Num Lock on, they do not walk.
+const NUM_PAD_KEYS: [(Scancode, Buttons); 9] = [
+    (Scancode::Kp8, Buttons::UP),
+    (Scancode::Kp2, Buttons::DOWN),
+    (Scancode::Kp4, Buttons::LEFT),
+    (Scancode::Kp6, Buttons::RIGHT),
+    (Scancode::Kp7, Buttons::UP_LEFT),
+    (Scancode::Kp9, Buttons::UP_RIGHT),
+    (Scancode::Kp1, Buttons::DOWN_LEFT),
+    (Scancode::Kp3, Buttons::DOWN_RIGHT),
+    (Scancode::Kp0, Buttons::ATTACK),
 ];
 const ITEM_KEYS: [Keycode; 9] = [
     Keycode::_1,
@@ -110,6 +130,10 @@ fn run() -> Result<()> {
             if let Event::Quit { .. } = event {
                 return Ok(());
             }
+            if let Some((action, x, y, time)) = mouse_event(&event, &canvas) {
+                play.mouse(action, x, y, time);
+                continue;
+            }
             let Some(key_event) = KeyEvent::of(&event) else {
                 continue;
             };
@@ -128,7 +152,8 @@ fn run() -> Result<()> {
         // The same clock as the event times (SDL_GetTicksNS), in milliseconds.
         let redraw = play.advance_to(Duration::from_millis(sdl3::timer::ticks()));
         // In case a key event was lost, for example when the window lost the focus.
-        play.set_held(held_buttons(&events.keyboard_state()));
+        let num_lock = sdl.keyboard().mod_state().contains(Mod::NUMMOD);
+        play.set_held(held_buttons(&events.keyboard_state(), num_lock));
         for line in play.take_log() {
             println!("{line}");
         }
@@ -150,22 +175,25 @@ fn run() -> Result<()> {
 struct KeyEvent {
     keycode: Option<Keycode>,
     scancode: Option<Scancode>,
+    num_lock: bool,
     time: Duration,
     change: KeyChange,
 }
 
 impl KeyEvent {
     fn of(event: &Event) -> Option<Self> {
-        let (keycode, scancode, timestamp, change) = match *event {
+        let (keycode, scancode, keymod, timestamp, change) = match *event {
             Event::KeyDown {
                 keycode,
                 scancode,
+                keymod,
                 timestamp,
                 repeat,
                 ..
             } => (
                 keycode,
                 scancode,
+                keymod,
                 timestamp,
                 if repeat {
                     KeyChange::Repeat
@@ -176,21 +204,26 @@ impl KeyEvent {
             Event::KeyUp {
                 keycode,
                 scancode,
+                keymod,
                 timestamp,
                 ..
-            } => (keycode, scancode, timestamp, KeyChange::Up),
+            } => (keycode, scancode, keymod, timestamp, KeyChange::Up),
             _ => return None,
         };
         Some(Self {
             keycode,
             scancode,
+            num_lock: keymod.contains(Mod::NUMMOD),
             time: Duration::from_nanos(timestamp),
             change,
         })
     }
 
     fn key(&self) -> Option<Key> {
-        if let Some(button) = self.scancode.and_then(button) {
+        if let Some(button) = self
+            .scancode
+            .and_then(|scancode| button(scancode, self.num_lock))
+        {
             return Some(Key::Button(button));
         }
         let keycode = self.keycode?;
@@ -203,9 +236,9 @@ impl KeyEvent {
             Keycode::I => Key::Inventory,
             Keycode::Plus | Keycode::Equals | Keycode::KpPlus => Key::Faster,
             Keycode::Minus | Keycode::KpMinus => Key::Slower,
-            Keycode::PageDown => Key::NextZone,
-            Keycode::PageUp => Key::PreviousZone,
-            Keycode::Home => Key::StartupImage,
+            Keycode::N => Key::NextZone,
+            Keycode::P => Key::PreviousZone,
+            Keycode::H => Key::StartupImage,
             _ => {
                 let name = keycode.name();
                 let mut letters = name.chars();
@@ -218,6 +251,47 @@ impl KeyEvent {
     }
 }
 
+/// A mouse message of the game, with the cursor in the pixels of the picture and the
+/// time on the SDL clock.
+fn mouse_event(event: &Event, canvas: &WindowCanvas) -> Option<(MouseAction, i32, i32, Duration)> {
+    let (action, x, y, timestamp) = match event.get_converted_coords(canvas)? {
+        Event::MouseMotion {
+            x, y, timestamp, ..
+        } => (MouseAction::Move, x, y, timestamp),
+        Event::MouseButtonDown {
+            mouse_btn: MouseButton::Left,
+            x,
+            y,
+            timestamp,
+            ..
+        } => (MouseAction::LeftDown, x, y, timestamp),
+        Event::MouseButtonUp {
+            mouse_btn: MouseButton::Left,
+            x,
+            y,
+            timestamp,
+            ..
+        } => (MouseAction::LeftUp, x, y, timestamp),
+        Event::MouseButtonDown {
+            mouse_btn: MouseButton::Right,
+            x,
+            y,
+            timestamp,
+            ..
+        } => (MouseAction::RightDown, x, y, timestamp),
+        _ => return None,
+    };
+    Some((action, pixel(x), pixel(y), Duration::from_nanos(timestamp)))
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "a cursor position; the cast saturates"
+)]
+fn pixel(value: f32) -> i32 {
+    value.floor() as i32
+}
+
 /// Shows `texture` on a black window.
 fn present(canvas: &mut WindowCanvas, texture: &Texture) -> Result<()> {
     canvas.set_draw_color(Color::RGB(0, 0, 0));
@@ -227,16 +301,20 @@ fn present(canvas: &mut WindowCanvas, texture: &Texture) -> Result<()> {
     Ok(())
 }
 
-fn button(scancode: Scancode) -> Option<Buttons> {
-    BUTTON_KEYS
-        .iter()
-        .find(|(key, _)| *key == scancode)
-        .map(|(_, button)| *button)
+/// The keys of the game buttons, with the number pad when Num Lock is off.
+fn button_keys(num_lock: bool) -> impl Iterator<Item = (Scancode, Buttons)> {
+    let num_pad = if num_lock { &[][..] } else { &NUM_PAD_KEYS[..] };
+    BUTTON_KEYS.iter().chain(num_pad).copied()
 }
 
-fn held_buttons(keyboard: &KeyboardState) -> Buttons {
-    BUTTON_KEYS
-        .into_iter()
+fn button(scancode: Scancode, num_lock: bool) -> Option<Buttons> {
+    button_keys(num_lock)
+        .find(|(key, _)| *key == scancode)
+        .map(|(_, button)| button)
+}
+
+fn held_buttons(keyboard: &KeyboardState, num_lock: bool) -> Buttons {
+    button_keys(num_lock)
         .filter(|(scancode, _)| keyboard.is_scancode_pressed(*scancode))
         .fold(Buttons::NONE, |buttons, (_, button)| buttons.with(button))
 }

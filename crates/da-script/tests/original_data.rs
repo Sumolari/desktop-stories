@@ -15,9 +15,10 @@ fn load() -> GameData {
 }
 
 /// Zone 1: the set-up script makes one of five rocks pushable, by random choice. Pushing
-/// it away makes bananas (tile 1133) appear in its cell, under the hero, who follows the
-/// rock. After a step back, bumping into them makes them blink, and the action button
-/// takes them. The first 6 ticks are the entry checks of the start zone.
+/// it away and then standing still makes bananas (tile 1133) appear in its cell, under the
+/// hero, who follows the rock: the original checks the cell under the hero only in the
+/// standing mode. After a step back, bumping into them makes them blink, and the attack
+/// button (Space) takes them. The first 6 ticks are the entry checks of the start zone.
 /// With seed 6 the pushable rock is at (11, 10), right of the hero after two steps.
 #[test]
 #[ignore = "needs the original game files in binary/"]
@@ -25,7 +26,7 @@ fn pushing_the_right_rock_reveals_the_bananas() {
     const BANANAS: u16 = 1133;
     let game = load();
     let script = InputScript::parse(
-        "seed 6\nzone 1\n6 -\n1 down\n1 right\n1 push+right\n1 left\n1 right\n1 action\n",
+        "seed 6\nzone 1\n7 -\n1 down\n1 right\n1 push+right\n1 -\n1 left\n1 right\n1 attack\n",
     )
     .unwrap();
     let start = script.start(&game).unwrap();
@@ -43,16 +44,18 @@ fn pushing_the_right_rock_reveals_the_bananas() {
     let rock = Position { x: 11, y: 10 };
     let pushed = ticks
         .iter()
-        .find(|tick| {
+        .position(|tick| {
             tick.events.contains(&Event::Pushed {
                 from: rock,
                 to: Position { x: 12, y: 10 },
             })
         })
         .unwrap();
-    assert_eq!(pushed.state.world.hero.position, rock);
-    assert_eq!(pushed.state.world.zone_state().tile(rock, 1), Some(BANANAS));
-    assert_eq!(pushed.state.world.inventory, []);
+    assert_eq!(ticks[pushed].state.world.hero.position, rock);
+    assert_eq!(ticks[pushed].state.world.zone_state().tile(rock, 1), None);
+    let stood = &ticks[pushed + 1].state;
+    assert_eq!(stood.world.zone_state().tile(rock, 1), Some(BANANAS));
+    assert_eq!(stood.world.inventory, []);
 
     let last = &ticks.last().unwrap().state;
     assert_eq!(last.world.inventory, [BANANAS]);
@@ -106,7 +109,7 @@ fn closed_hut_door_says_no_go() {
     const NOGO: u16 = 8;
     let game = load();
     let script =
-        InputScript::parse("random sequence 0\nzone 8\n6 -\n4 right\n6 down\n2 left\n2 up\n")
+        InputScript::parse("random sequence 0\nzone 8\n7 -\n4 right\n6 down\n2 left\n2 up\n")
             .unwrap();
     let start = script.start(&game).unwrap();
     let ticks = start.run(&game, script.commands());
@@ -127,12 +130,13 @@ fn closed_hut_door_says_no_go() {
 /// Zone 251 has no placed characters, and one step up from the start cell goes through a
 /// door into zone 275. In zones with enemies, the enemies stand still in the engine, so
 /// they can block a door that the original opens when they move. The first 6 ticks are
-/// the entry checks of the start zone.
+/// the entry checks of the start zone. The checks end in tick 7, so the key pressed then
+/// starts the walk only with its repeat in tick 8.
 const THROUGH_A_DOOR: &str = "seed 1
 zone 251
 6 -
-1 up
-6 -
+2 up
+5 -
 ";
 
 #[test]
@@ -153,7 +157,7 @@ fn scripted_walk_goes_through_a_door() {
         })
         .filter(|(_, event)| matches!(event, Event::ChangedZone { .. }))
         .collect();
-    assert_eq!(entered, [(7, Event::ChangedZone { from: 251, to: 275 })]);
+    assert_eq!(entered, [(8, Event::ChangedZone { from: 251, to: 275 })]);
     let last = &ticks.last().unwrap().state;
     assert_eq!(
         (last.world.zone, last.world.hero.position),

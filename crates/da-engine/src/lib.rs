@@ -9,6 +9,7 @@
 mod attack;
 mod characters;
 mod command;
+pub mod controls;
 pub mod input;
 mod items;
 pub mod random;
@@ -22,6 +23,7 @@ mod world;
 
 pub use attack::{DEATH_SOUND, Swing};
 pub use command::Command;
+pub use controls::{Controls, Heading, MouseAction, MouseEvent, Point, Pose};
 pub use input::Buttons;
 pub use items::{BANANA_TEXT, BANANA_WAVE};
 pub use random::{CRand, RAND_MAX, Random, RandomGenerator, RandomKind, Sequence};

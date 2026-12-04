@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use da_engine::{Buttons, Command, GameState, Outcome, Scene};
+use da_engine::{Buttons, Command, GameState, MouseEvent, Outcome, Scene};
 use da_formats::GameData;
 
 /// When the front end falls this far behind the game (for example after the computer
@@ -17,9 +17,6 @@ pub const MAX_LAG: Duration = Duration::from_secs(1);
 pub struct Session {
     state: GameState,
     held: Buttons,
-    /// Buttons pressed since the last tick. The next tick gets them even when the player
-    /// released them before it, so that a short press is not lost.
-    pressed: Buttons,
     /// Commands to apply before the next tick, in order.
     queued: Vec<Command>,
     /// Time that went by and that no tick has used yet.
@@ -34,7 +31,6 @@ impl Session {
         Self {
             state,
             held: Buttons::NONE,
-            pressed: Buttons::NONE,
             queued: Vec::new(),
             behind: Duration::ZERO,
             time: None,
@@ -63,20 +59,34 @@ impl Session {
         self.held
     }
 
+    /// Presses the buttons of `buttons` that are not held, before the next tick.
     pub fn press(&mut self, buttons: Buttons) {
-        self.held = self.held.with(buttons);
-        self.pressed = self.pressed.with(buttons);
+        let new = buttons.without(self.held);
+        if !new.is_empty() {
+            self.held = self.held.with(new);
+            self.queue(Command::Press(new));
+        }
     }
 
+    /// Releases the buttons of `buttons` that are held, before the next tick.
     pub fn release(&mut self, buttons: Buttons) {
-        self.held = self.held.without(buttons);
+        let gone = self.held.common(buttons);
+        if !gone.is_empty() {
+            self.held = self.held.without(gone);
+            self.queue(Command::Release(gone));
+        }
     }
 
-    /// Sets all held buttons at once, for front ends that read the whole keyboard. The
-    /// buttons that were not held before count as pressed.
+    /// Sets all held buttons at once, for front ends that read the whole keyboard: the
+    /// buttons that are gone count as released, then the new ones as pressed.
     pub fn set_held(&mut self, buttons: Buttons) {
-        self.pressed = self.pressed.with(buttons.without(self.held));
-        self.held = buttons;
+        self.release(self.held.without(buttons));
+        self.press(buttons);
+    }
+
+    /// Gives a mouse message to the game before the next tick.
+    pub fn mouse(&mut self, event: MouseEvent) {
+        self.queue(Command::Mouse(event));
     }
 
     /// Applies `command` before the next tick, for example a drop of an item. A
@@ -86,7 +96,7 @@ impl Session {
     }
 
     /// Lets `elapsed` go by: applies the queued commands, then runs each tick that is
-    /// due, with the held and pressed buttons. Returns the outcomes in order.
+    /// due, with the held buttons. Returns the outcomes in order.
     pub fn advance(&mut self, game: &GameData, elapsed: Duration) -> Vec<Outcome> {
         let mut outcomes: Vec<Outcome> = std::mem::take(&mut self.queued)
             .into_iter()
@@ -98,9 +108,7 @@ impl Session {
         }
         while self.behind >= self.state.tick_length() {
             self.behind -= self.state.tick_length();
-            let buttons = self.held.with(self.pressed);
-            self.pressed = Buttons::NONE;
-            outcomes.push(self.apply(game, Command::Tick(buttons)));
+            outcomes.push(self.apply(game, Command::Tick(self.held)));
         }
         outcomes
     }
@@ -174,32 +182,50 @@ mod tests {
         assert_eq!(session.advance(&game, MAX_LAG * 10).len(), 1);
     }
 
+    fn commands(outcomes: &[Outcome]) -> Vec<Command> {
+        outcomes.iter().map(|outcome| outcome.command).collect()
+    }
+
     #[test]
     fn a_short_press_reaches_the_next_tick() {
         let (game, mut session) = session();
         session.press(Buttons::ACTION);
         session.release(Buttons::ACTION);
         let tick = session.state().tick_length();
-        let outcomes = session.advance(&game, tick * 2);
-        assert_eq!(outcomes[0].command, Command::Tick(Buttons::ACTION));
-        assert_eq!(outcomes[1].command, Command::Tick(Buttons::NONE));
+        assert_eq!(
+            commands(&session.advance(&game, tick * 2)),
+            [
+                Command::Press(Buttons::ACTION),
+                Command::Release(Buttons::ACTION),
+                Command::Tick(Buttons::NONE),
+                Command::Tick(Buttons::NONE),
+            ]
+        );
     }
 
     #[test]
     fn held_buttons_stay_until_released() {
         let (game, mut session) = session();
         session.set_held(Buttons::UP);
+        session.press(Buttons::UP);
         let tick = session.state().tick_length();
-        let outcomes = session.advance(&game, tick * 2);
-        assert!(
-            outcomes
-                .iter()
-                .all(|outcome| outcome.command == Command::Tick(Buttons::UP))
-        );
-        session.set_held(Buttons::NONE);
         assert_eq!(
-            session.advance(&game, tick)[0].command,
-            Command::Tick(Buttons::NONE)
+            commands(&session.advance(&game, tick * 2)),
+            [
+                Command::Press(Buttons::UP),
+                Command::Tick(Buttons::UP),
+                Command::Tick(Buttons::UP),
+            ],
+            "a second press of a held button is not a new press"
+        );
+        session.set_held(Buttons::LEFT);
+        assert_eq!(
+            commands(&session.advance(&game, tick)),
+            [
+                Command::Release(Buttons::UP),
+                Command::Press(Buttons::LEFT),
+                Command::Tick(Buttons::LEFT),
+            ]
         );
     }
 
@@ -212,10 +238,21 @@ mod tests {
         // Up is pressed after the first tick time, in the same frame.
         let mut outcomes = session.advance_to(&game, start + tick + tick / 4);
         session.press(Buttons::UP);
+        let at = da_engine::Point { x: 1, y: 2 };
+        let mouse = da_engine::MouseEvent {
+            action: da_engine::MouseAction::Move,
+            at,
+        };
+        session.mouse(mouse);
         outcomes.extend(session.advance_to(&game, start + tick * 2));
         assert_eq!(
-            outcomes.iter().map(|o| o.command).collect::<Vec<_>>(),
-            [Command::Tick(Buttons::NONE), Command::Tick(Buttons::UP)]
+            commands(&outcomes),
+            [
+                Command::Tick(Buttons::NONE),
+                Command::Press(Buttons::UP),
+                Command::Mouse(mouse),
+                Command::Tick(Buttons::UP)
+            ]
         );
         assert_eq!(
             session.advance_to(&game, start),

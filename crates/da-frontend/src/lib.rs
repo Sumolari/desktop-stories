@@ -9,9 +9,13 @@ pub mod toggles;
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use da_engine::{Buttons, Command, DEFAULT_TICK_LENGTH, Event, GameEnd, GameState, Outcome};
+use da_engine::{
+    Buttons, Command, DEFAULT_TICK_LENGTH, Event, GameEnd, GameState, MouseAction, MouseEvent,
+    Outcome, Point,
+};
 use da_formats::GameData;
 use da_formats::character::{CharacterKind, ITEM_FRAME};
+use da_formats::tile::TILE_SIZE;
 use da_render::MissingTile;
 use da_session::Session;
 
@@ -42,8 +46,11 @@ const TEST_ITEMS: [u16; 4] = [696, 1085, 1133, 1038];
 /// The keys that mean something to [`Play`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
-    /// A button of the game. The original game uses the arrows to walk, Shift to push,
-    /// Space or Enter for action, and Space or Insert to attack.
+    /// A button of the game. The original game uses the arrows, and Home, Page Up, End
+    /// and Page Down for the diagonals, to walk (also the number pad with Num Lock off);
+    /// Shift to push and pull; and Space or Insert to attack and to take a found item.
+    /// Texts close in a window of their own; the engine closes them with the action
+    /// button.
     Button(Buttons),
     /// Equips the next weapon of the game (W). It does not check the inventory.
     NextWeapon,
@@ -56,10 +63,10 @@ pub enum Key {
     /// Makes the game faster (+) or slower (-).
     Faster,
     Slower,
-    /// Starts a new game in the next or previous zone (Page Down, Page Up).
+    /// Starts a new game in the next or previous zone (N, P).
     NextZone,
     PreviousZone,
-    /// Shows the start-up image (Home).
+    /// Shows the start-up image (H).
     StartupImage,
     /// Turns a toggle on or off (the key of the toggle in [`TOGGLES`]).
     FlipToggle(Toggle),
@@ -79,20 +86,24 @@ pub fn key_help() -> String {
         text
     });
     format!(
-        "arrows = walk (hold to keep walking; also leave the start-up image), Shift + arrow \
-         = push, Space or Enter = close a text or take an item, Insert or A = attack, W = \
+        "arrows, and Home, Page Up, End or Page Down for the diagonals = walk (hold to keep \
+         walking; also leave the start-up image), left mouse button = walk towards the \
+         cursor, right mouse button = attack, Shift + walk = push and pull, Space = attack, \
+         close a text or take a found item (as in the original game), Enter = close a text, \
+         Insert or A = attack (with Num Lock off, the number pad walks and 0 attacks), W = \
          equip the next weapon (no inventory check), G = give test items (Hierbabuena, \
          Botiquín, Plátanos, Tequila), I = show the inventory, 1 to 9 = drop that inventory \
          item on the hero, + or - = faster or slower game (tick length 96 to 185 ms, default \
-         140 ms, as in the original \"Velocidad del Juego\" option), Page Up or Page Down = \
-         previous or next zone, Home = start-up image{toggles}"
+         140 ms, as in the original \"Velocidad del Juego\" option), P or N = previous or next \
+         zone, H = start-up image{toggles}"
     )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyChange {
     Down,
-    /// The key stays down, and the system sends the key again.
+    /// The key stays down, and the system sends the key again. A button ignores it: the
+    /// engine repeats the last key itself.
     Repeat,
     Up,
 }
@@ -265,6 +276,25 @@ impl Play {
         }
     }
 
+    /// Gives a mouse message at `time` of the front-end clock, with the cursor at pixel
+    /// (`x`, `y`) of [`Play::picture`]. Nothing happens on the start-up image.
+    pub fn mouse(&mut self, action: MouseAction, x: i32, y: i32, time: Duration) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        let zone = session.state().world.current_zone();
+        let (left, top) = da_render::zone_origin(zone.width * TILE_SIZE, zone.height * TILE_SIZE);
+        let pixel = |origin: usize| i32::try_from(origin).unwrap_or(i32::MAX);
+        let at = Point {
+            x: x.saturating_sub(pixel(left)),
+            y: y.saturating_sub(pixel(top)),
+        };
+        // As for a key: the ticks that were due before the message run first.
+        let outcomes = session.advance_to(&self.game, time);
+        session.mouse(MouseEvent { action, at });
+        self.report(&outcomes);
+    }
+
     /// Drops `item` on the hero before the next tick.
     pub fn drop_item(&mut self, item: u16) {
         if let Some(session) = &mut self.session {
@@ -345,9 +375,17 @@ impl Play {
 
     fn button(&mut self, button: Buttons, change: KeyChange, time: Duration) {
         let Some(session) = &mut self.session else {
-            const ARROWS: [Buttons; 4] =
-                [Buttons::UP, Buttons::DOWN, Buttons::LEFT, Buttons::RIGHT];
-            if change == KeyChange::Down && ARROWS.contains(&button) {
+            const WALK_KEYS: [Buttons; 8] = [
+                Buttons::UP,
+                Buttons::DOWN,
+                Buttons::LEFT,
+                Buttons::RIGHT,
+                Buttons::UP_LEFT,
+                Buttons::UP_RIGHT,
+                Buttons::DOWN_LEFT,
+                Buttons::DOWN_RIGHT,
+            ];
+            if change == KeyChange::Down && WALK_KEYS.contains(&button) {
                 self.start_or_log(self.zone);
             }
             return;
@@ -356,7 +394,8 @@ impl Play {
         // the first tick after it.
         let outcomes = session.advance_to(&self.game, time);
         match change {
-            KeyChange::Down | KeyChange::Repeat => session.press(button),
+            KeyChange::Down => session.press(button),
+            KeyChange::Repeat => {}
             KeyChange::Up => session.release(button),
         }
         self.report(&outcomes);
@@ -577,10 +616,11 @@ mod tests {
         let arrows = [Buttons::DOWN, Buttons::LEFT, Buttons::RIGHT, Buttons::UP];
         let step = arrows.into_iter().cycle().take(40).find(|&arrow| {
             let before = play.cells_now.clone();
+            // The release of a key before the tick stops the walk, so it comes after it.
             play.key(Key::Button(arrow), KeyChange::Down, time);
-            play.key(Key::Button(arrow), KeyChange::Up, time);
             time += TICK;
             play.advance_to(time);
+            play.key(Key::Button(arrow), KeyChange::Up, time);
             let (Some(before), Some(now)) = (before, &play.cells_now) else {
                 return false;
             };

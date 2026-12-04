@@ -2,20 +2,15 @@
 //! (`seg4:0x877C`), the swing of timer mode 8 (`seg4:0x9FE`), the hits (`seg4:0xA628`) and
 //! the damage to a character (`seg3:0x1B1E`).
 //!
-//! - The attack starts in normal play when a weapon is equipped and the cell ahead of the
-//!   hero is in the zone. The original starts it on each `WM_KEYDOWN` of Space or Insert
-//!   and on each press of the right mouse button (`seg4:0x6F44`). It does not read the
-//!   repeat flags of `WM_KEYDOWN`, so the key repeat of Windows starts more attacks
-//!   while the key is held, after the repeat delay of the Windows keyboard settings. The
-//!   engine starts an attack in each tick in which the attack button is held.
-//! - The original attacks in its last direction (`seg4:0x877C`). That direction is
-//!   (0, 0) at the start, so no attack is possible before the first arrow key or mouse
-//!   move. An arrow key sets it, also when the hero cannot move. A mouse move over the
-//!   play area sets it from the hero to the cursor (`seg4:0x699C`), and (0, 0) is no
-//!   attack. After a step without an arrow key held, the original sets it again from the
-//!   last mouse position. A diagonal becomes up for up-left and up-right, left for
-//!   down-left, and right for down-right. The engine has no mouse and uses the direction
-//!   that the hero faces.
+//! - The attack starts in the standing mode of normal play (see [`crate::controls`]) when
+//!   a weapon is equipped and the cell ahead of the hero is in the zone. The original
+//!   starts it on each `WM_KEYDOWN` of Space or Insert (`seg4:0x87E9`) and on each press
+//!   of the right mouse button (`seg4:0x6F44`). It does not read the repeat flags of
+//!   `WM_KEYDOWN`, so the key repeat of Windows starts more attacks while the key is held.
+//!   The engine does the same with its key repeat.
+//! - The original attacks in the direction of the hero ([`crate::controls::Heading::attack_direction`]).
+//!   That direction is (0, 0) at the start, so no attack is possible before the first walk
+//!   key or mouse move.
 //! - A swing has 4 steps, one in each tick. The characters act in these ticks, but the
 //!   hero does not walk and the cell under the hero starts no check.
 //! - Step 0 plays the weapon sound. Each of steps 1 to 3 can hit one cell, as the item
@@ -115,11 +110,14 @@ impl Reach {
     }
 }
 
-/// Starts an attack if the hero has a weapon and the cell ahead is in the zone.
+/// Starts an attack if the hero has a direction and a weapon, and the cell ahead is in
+/// the zone.
 pub(crate) fn start(world: &mut World) -> bool {
     let zone = world.current_zone();
     let hero = world.hero.position;
-    let facing = world.hero.facing;
+    let Some(facing) = world.hero.heading.attack_direction() else {
+        return false;
+    };
     let ahead_is_in_zone = match facing {
         Direction::Up => hero.y > 0,
         Direction::Down => hero.y + 1 < zone.height,
@@ -330,7 +328,7 @@ pub(crate) mod tests {
         add_weapon_tile(&mut game, item);
         game.characters.insert(HERO_WEAPON, weapon);
         assert!(world.equip_weapon(&game, item));
-        world.hero.facing = facing;
+        world.hero.heading = facing.into();
         (game, world)
     }
 

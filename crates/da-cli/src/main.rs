@@ -57,9 +57,15 @@ An input script is a text file. `#` starts a comment. Lines:
   weapon 449     equip the weapon whose item is tile 449 (optional)
   item 696       give the hero item 696 at the start (optional, one line per item)
   random c       random generator: c (default), splitmix, or sequence 5 0 32767
-  12 right       hold Right for 12 ticks (also: up, down, left, action, push, attack;
-                 join them with +; - for nothing)
+  12 right       hold Right for 12 ticks (also: up, down, left, up-left, up-right,
+                 down-left, down-right, action, push, attack; join them with +; - for
+                 nothing). New buttons count as pressed, missing ones as released
   drop 696       drop item 696 on the hero before the next tick
+  press up       press Up before the next tick
+  release up     release Up before the next tick
+  mouse move 140 96
+                 a mouse message before the next tick (move, left-down, left-up or
+                 right-down) at a pixel of the zone
 
 The stream format is --format, or else the extension of --output (.jsonl, .binpb,
 .pb), or else JSON Lines. The schema is crates/da-stream/proto/da/stream/v1/stream.proto.";

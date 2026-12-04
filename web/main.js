@@ -9,8 +9,9 @@ const canvas = $("screen");
 const context = canvas.getContext("2d");
 
 let game = null;
-/** The game keys that are down now, to release them when the page loses the focus. */
-const down = new Set();
+/** The game keys that are down now (code to key), to release them when the page loses
+ * the focus. */
+const down = new Map();
 
 await init();
 
@@ -58,7 +59,7 @@ function start(zone) {
 window.addEventListener("keydown", (event) => {
   if (!game || event.target instanceof HTMLInputElement) return;
   if (game.key(event.code, event.key, true, event.repeat, event.timeStamp)) {
-    down.add(event.code);
+    down.set(event.code, event.key);
     event.preventDefault();
   }
 });
@@ -70,8 +71,36 @@ window.addEventListener("keyup", (event) => {
   }
 });
 
+/** The game picture pixel under the mouse pointer. */
+function picturePixel(event) {
+  const box = canvas.getBoundingClientRect();
+  return [
+    Math.floor(((event.clientX - box.left) * canvas.width) / box.width),
+    Math.floor(((event.clientY - box.top) * canvas.height) / box.height),
+  ];
+}
+
+function mouse(action, event) {
+  if (!game) return;
+  const [x, y] = picturePixel(event);
+  game.mouse(action, x, y, event.timeStamp);
+}
+
+// The window gets the moves and the release of the left button also out of the canvas,
+// so that a walk with the button held goes on and ends.
+window.addEventListener("mousemove", (event) => mouse("move", event));
+canvas.addEventListener("mousedown", (event) => {
+  if (event.button === 0) mouse("left-down", event);
+  if (event.button === 2) mouse("right-down", event);
+  event.preventDefault();
+});
+window.addEventListener("mouseup", (event) => {
+  if (event.button === 0) mouse("left-up", event);
+});
+canvas.addEventListener("contextmenu", (event) => event.preventDefault());
+
 window.addEventListener("blur", () => {
-  for (const code of down) game.key(code, "", false, false, performance.now());
+  for (const [code, key] of down) game.key(code, key, false, false, performance.now());
   down.clear();
 });
 

@@ -654,10 +654,17 @@ mod tests {
                 .world
                 .equip_weapon(&game, u16::try_from(WHIP).unwrap())
         );
-        state.world.hero.facing = crate::world::Direction::Right;
+        state.world.hero.heading = crate::controls::Heading::RIGHT;
         let hero = state.world.hero.position;
+        // A walk key pressed during the swing does not walk.
         let attack_and_walk = Buttons::ATTACK.with(Buttons::DOWN);
-        let ticks = state.run(&game, std::iter::repeat_n(attack_and_walk, 4));
+        let ticks = state.run(
+            &game,
+            std::iter::once(crate::Command::Press(Buttons::ATTACK)).chain(std::iter::repeat_n(
+                crate::Command::Tick(attack_and_walk),
+                4,
+            )),
+        );
         assert!(
             ticks
                 .iter()
@@ -683,8 +690,8 @@ mod tests {
         let bumped = ready(&game).run(&game, std::iter::repeat_n(Buttons::RIGHT, 20));
         let shown = &bumped.last().unwrap().state;
         assert_eq!(shown.found_item, Some((7, Position { x: 2, y: 1 })));
-        assert_eq!(shown.world.inventory, [], "not before the action button");
-        let ticks = shown.run(&game, [Buttons::ACTION, Buttons::NONE, Buttons::RIGHT]);
+        assert_eq!(shown.world.inventory, [], "not before the attack button");
+        let ticks = shown.run(&game, [Buttons::ATTACK, Buttons::NONE, Buttons::RIGHT]);
         let last = &ticks.last().unwrap().state;
         assert_eq!(last.world.inventory, [u16::try_from(ITEM).unwrap()]);
         let added = bumped
@@ -927,7 +934,7 @@ mod tests {
             tick.events,
             [
                 Event::Blocked {
-                    facing: crate::world::Direction::Right
+                    heading: crate::controls::Heading::RIGHT
                 },
                 Event::Pushed {
                     from: rock,

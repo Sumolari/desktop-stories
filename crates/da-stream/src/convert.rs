@@ -7,9 +7,10 @@ use std::fmt;
 use std::time::Duration;
 
 use da_engine::{
-    Buttons, CRand, Command, Direction, EntryCheck, Event, GameEnd, GameState, GameStateParts,
-    Health, Hero, Message, Outcome, PlacedCharacter, Position, Random, Rng, ScriptRun, Sequence,
-    Shot, Swing, Trigger, World, WorldParts, ZoneState,
+    Buttons, CRand, Command, Controls, Direction, EntryCheck, Event, GameEnd, GameState,
+    GameStateParts, Heading, Health, Hero, Message, MouseAction, MouseEvent, Outcome,
+    PlacedCharacter, Point, Pose, Position, Random, Rng, ScriptRun, Sequence, Shot, Swing, Trigger,
+    World, WorldParts, ZoneState,
 };
 use da_formats::zone::{LAYERS, Zone};
 use da_formats::zone_extras::Hotspot;
@@ -77,10 +78,17 @@ impl Bounded for u64 {
 
 #[must_use]
 pub fn command_to_schema(command: Command) -> s::Command {
+    use s::command::Kind;
     s::Command {
         kind: Some(match command {
-            Command::Tick(buttons) => s::command::Kind::Tick(buttons_to_schema(buttons)),
-            Command::DropItemOnHero { item } => s::command::Kind::DropItemOnHero(u32::from(item)),
+            Command::Tick(buttons) => Kind::Tick(buttons_to_schema(buttons)),
+            Command::DropItemOnHero { item } => Kind::DropItemOnHero(u32::from(item)),
+            Command::Press(buttons) => Kind::Press(buttons_to_schema(buttons)),
+            Command::Release(buttons) => Kind::Release(buttons_to_schema(buttons)),
+            Command::Mouse(event) => Kind::Mouse(s::MouseEvent {
+                action: mouse_action_to_schema(event.action).into(),
+                at: Some(point_to_schema(event.at)),
+            }),
         }),
     }
 }
@@ -88,15 +96,122 @@ pub fn command_to_schema(command: Command) -> s::Command {
 /// # Errors
 /// Returns an error when a field is missing or out of range.
 pub fn command_from_schema(command: s::Command) -> Result<Command> {
+    use s::command::Kind;
     Ok(match required(command.kind, "command")? {
-        s::command::Kind::Tick(buttons) => Command::Tick(buttons_from_schema(buttons)),
-        s::command::Kind::DropItemOnHero(item) => Command::DropItemOnHero {
+        Kind::Tick(buttons) => Command::Tick(buttons_from_schema(buttons)),
+        Kind::DropItemOnHero(item) => Command::DropItemOnHero {
             item: number(item, "command.drop_item_on_hero")?,
         },
+        Kind::Press(buttons) => Command::Press(buttons_from_schema(buttons)),
+        Kind::Release(buttons) => Command::Release(buttons_from_schema(buttons)),
+        Kind::Mouse(event) => Command::Mouse(MouseEvent {
+            action: mouse_action_from_schema(event.action, "command.mouse.action")?,
+            at: point_from_schema(required(event.at, "command.mouse.at")?),
+        }),
     })
 }
 
-const BUTTONS: [Buttons; 7] = [
+fn mouse_action_to_schema(action: MouseAction) -> s::MouseAction {
+    match action {
+        MouseAction::Move => s::MouseAction::Move,
+        MouseAction::LeftDown => s::MouseAction::LeftDown,
+        MouseAction::LeftUp => s::MouseAction::LeftUp,
+        MouseAction::RightDown => s::MouseAction::RightDown,
+    }
+}
+
+fn mouse_action_from_schema(action: i32, field: &'static str) -> Result<MouseAction> {
+    match s::MouseAction::try_from(action) {
+        Ok(s::MouseAction::Move) => Ok(MouseAction::Move),
+        Ok(s::MouseAction::LeftDown) => Ok(MouseAction::LeftDown),
+        Ok(s::MouseAction::LeftUp) => Ok(MouseAction::LeftUp),
+        Ok(s::MouseAction::RightDown) => Ok(MouseAction::RightDown),
+        _ => Err(out_of_range(field)),
+    }
+}
+
+fn point_to_schema(point: Point) -> s::Point {
+    s::Point {
+        x: point.x,
+        y: point.y,
+    }
+}
+
+fn point_from_schema(point: s::Point) -> Point {
+    Point {
+        x: point.x,
+        y: point.y,
+    }
+}
+
+fn heading_to_schema(heading: Heading) -> s::Heading {
+    s::Heading {
+        dx: i32::from(heading.dx),
+        dy: i32::from(heading.dy),
+    }
+}
+
+fn heading_from_schema(heading: Option<s::Heading>, field: &'static str) -> Result<Heading> {
+    let heading = heading.unwrap_or_default();
+    let step = |value: i32| match value {
+        -1..=1 => i8::try_from(value).map_err(|_| out_of_range(field)),
+        _ => Err(out_of_range(field)),
+    };
+    Ok(Heading::new(step(heading.dx)?, step(heading.dy)?))
+}
+
+fn pose_to_schema(pose: Pose) -> s::Pose {
+    s::Pose {
+        heading: Some(heading_to_schema(pose.heading)),
+        step: u32::from(pose.step),
+    }
+}
+
+fn pose_from_schema(pose: Option<s::Pose>, field: &'static str) -> Result<Pose> {
+    let pose = pose.unwrap_or_default();
+    Ok(Pose {
+        heading: heading_from_schema(pose.heading, field)?,
+        step: number(pose.step, field)?,
+    })
+}
+
+fn controls_to_schema(controls: &Controls) -> s::Controls {
+    s::Controls {
+        walking: controls.walking,
+        keyboard: controls.keyboard,
+        key: controls.key.map(heading_to_schema),
+        repeat: controls.repeat.map(buttons_to_schema),
+        pressed: Some(buttons_to_schema(controls.pressed)),
+        cursor: controls.cursor.map(point_to_schema),
+        left_button: controls.left_button,
+        mouse_walk: controls.mouse_walk,
+        item_click: controls.item_click,
+        take_item: controls.take_item,
+        step_counter: u32::from(controls.step_counter),
+    }
+}
+
+fn controls_from_schema(controls: Option<s::Controls>) -> Result<Controls> {
+    let controls = controls.unwrap_or_default();
+    Ok(Controls {
+        walking: controls.walking,
+        keyboard: controls.keyboard,
+        key: controls
+            .key
+            .map(|key| heading_from_schema(Some(key), "state.controls.key"))
+            .transpose()?,
+        repeat: controls.repeat.map(buttons_from_schema),
+        pressed: buttons_from_schema(controls.pressed.unwrap_or_default()),
+        cursor: controls.cursor.map(point_from_schema),
+        left_button: controls.left_button,
+        mouse_walk: controls.mouse_walk,
+        item_click: controls.item_click,
+        take_item: controls.take_item,
+        step_counter: number(controls.step_counter, "state.controls.step_counter")?,
+    })
+}
+
+const BUTTONS: [Buttons; 11] = [
     Buttons::UP,
     Buttons::DOWN,
     Buttons::LEFT,
@@ -104,11 +219,26 @@ const BUTTONS: [Buttons; 7] = [
     Buttons::ACTION,
     Buttons::PUSH,
     Buttons::ATTACK,
+    Buttons::UP_LEFT,
+    Buttons::UP_RIGHT,
+    Buttons::DOWN_LEFT,
+    Buttons::DOWN_RIGHT,
 ];
 
 fn buttons_to_schema(buttons: Buttons) -> s::Buttons {
-    let [up, down, left, right, action, push, attack] =
-        BUTTONS.map(|button| buttons.contains(button));
+    let [
+        up,
+        down,
+        left,
+        right,
+        action,
+        push,
+        attack,
+        up_left,
+        up_right,
+        down_left,
+        down_right,
+    ] = BUTTONS.map(|button| buttons.contains(button));
     s::Buttons {
         up,
         down,
@@ -117,6 +247,10 @@ fn buttons_to_schema(buttons: Buttons) -> s::Buttons {
         action,
         push,
         attack,
+        up_left,
+        up_right,
+        down_left,
+        down_right,
     }
 }
 
@@ -129,6 +263,10 @@ fn buttons_from_schema(buttons: s::Buttons) -> Buttons {
         buttons.action,
         buttons.push,
         buttons.attack,
+        buttons.up_left,
+        buttons.up_right,
+        buttons.down_left,
+        buttons.down_right,
     ];
     BUTTONS
         .iter()
@@ -142,7 +280,7 @@ pub fn event_to_schema(event: &Event) -> s::Event {
     use s::event::Kind;
     let kind = match event {
         Event::Moved { to } => Kind::Moved(position_to_schema(*to)),
-        Event::Blocked { facing } => Kind::Blocked(direction_to_schema(*facing).into()),
+        Event::Blocked { heading } => Kind::Blocked(heading_to_schema(*heading)),
         Event::ChangedZone { from, to } => Kind::ChangedZone(s::ZoneChange {
             from: u32::from(*from),
             to: u32::from(*to),
@@ -175,8 +313,8 @@ pub fn event_from_schema(event: s::Event) -> Result<Event> {
         Kind::Moved(to) => Event::Moved {
             to: position_from_schema(to, "event.moved")?,
         },
-        Kind::Blocked(facing) => Event::Blocked {
-            facing: direction_from_schema(facing, "event.blocked")?,
+        Kind::Blocked(heading) => Event::Blocked {
+            heading: heading_from_schema(Some(heading), "event.blocked")?,
         },
         Kind::ChangedZone(change) => Event::ChangedZone {
             from: number(change.from, "event.changed_zone.from")?,
@@ -255,6 +393,7 @@ pub fn state_to_schema(state: &GameState) -> s::GameState {
         wait,
         message,
         found_item,
+        controls,
     } = state.to_parts();
     s::GameState {
         tick,
@@ -269,6 +408,7 @@ pub fn state_to_schema(state: &GameState) -> s::GameState {
             text: message.text,
         }),
         found_item: found_item.map(|(item, at)| item_at_to_schema(item, at)),
+        controls: Some(controls_to_schema(&controls)),
     }
 }
 
@@ -296,6 +436,7 @@ pub fn state_from_schema(state: s::GameState) -> Result<GameState> {
             .found_item
             .map(|found| item_at_from_schema(&found, "state.found_item"))
             .transpose()?,
+        controls: controls_from_schema(state.controls)?,
     }))
 }
 
@@ -357,9 +498,9 @@ fn world_to_schema(world: &World) -> s::World {
         difficulty: u32::from(difficulty),
         hero: Some(s::Hero {
             position: Some(position_to_schema(hero.position)),
-            facing: direction_to_schema(hero.facing).into(),
-            steps: wide(hero.steps),
             visible: hero.visible,
+            heading: Some(heading_to_schema(hero.heading)),
+            pose: Some(pose_to_schema(hero.pose)),
         }),
         weapon: weapon.map(u32::from),
         swing: swing.map(|swing| s::Swing {
@@ -410,8 +551,8 @@ fn world_from_schema(world: s::World) -> Result<World> {
         hero: Hero {
             position: optional_position(hero.position.as_ref(), "world.hero.position")?
                 .ok_or_else(|| missing("world.hero.position"))?,
-            facing: direction_from_schema(hero.facing, "world.hero.facing")?,
-            steps: number(hero.steps, "world.hero.steps")?,
+            heading: heading_from_schema(hero.heading, "world.hero.heading")?,
+            pose: pose_from_schema(hero.pose, "world.hero.pose")?,
             visible: hero.visible,
         },
         weapon: world

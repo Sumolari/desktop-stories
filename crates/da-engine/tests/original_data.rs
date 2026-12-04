@@ -51,7 +51,8 @@ fn in_front_of(game: &GameData, zone: u16, door: Position) -> Option<(World, Dir
     DIRECTIONS.into_iter().find_map(|direction| {
         let mut world = World::new(game, zone)?;
         world.hero.position = cell_before(door, direction)?;
-        let came_through = world.clone().walk(game, direction) == Step::ChangedZone;
+        let came_through =
+            world.clone().walk(game, direction.into(), 1, false) == Step::ChangedZone;
         came_through.then_some((world, direction))
     })
 }
@@ -82,7 +83,10 @@ fn every_reachable_door_leads_in_and_back_out() {
             let Some((mut world, direction)) = in_front_of(&game, zone, door_position) else {
                 continue;
             };
-            assert_eq!(world.walk(&game, direction), Step::ChangedZone);
+            assert_eq!(
+                world.walk(&game, direction.into(), 1, false),
+                Step::ChangedZone
+            );
             assert_eq!(world.zone, door.argument.unwrap(), "door in zone {zone}");
 
             let destination = world.zone;
@@ -96,13 +100,13 @@ fn every_reachable_door_leads_in_and_back_out() {
             }
             let Some(step_off) = DIRECTIONS
                 .into_iter()
-                .find(|&d| world.clone().walk(&game, d) == Step::Moved)
+                .find(|&d| world.clone().walk(&game, d.into(), 1, false) == Step::Moved)
             else {
                 continue;
             };
-            world.walk(&game, step_off);
+            world.walk(&game, step_off.into(), 1, false);
             assert_eq!(
-                world.walk(&game, opposite(step_off)),
+                world.walk(&game, opposite(step_off).into(), 1, false),
                 Step::ChangedZone,
                 "exit of zone {destination}"
             );

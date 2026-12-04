@@ -47,7 +47,7 @@ const RETREAT_TICKS: u16 = 3;
 /// Movement 1 retreats when a hit makes its counter larger than this.
 const HITS_BEFORE_RETREAT: u16 = 1;
 /// The frame that the original uses when a character has no frame for a direction.
-const FALLBACK_FRAME: usize = 1;
+pub(crate) const FALLBACK_FRAME: usize = 1;
 
 /// A cell or a step, with signed coordinates: the move check can give cells outside the
 /// zone.

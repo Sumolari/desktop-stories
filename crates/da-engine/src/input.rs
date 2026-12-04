@@ -3,18 +3,37 @@
 
 use std::fmt;
 
+use crate::controls::Heading;
+
 /// The buttons held during one tick.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub struct Buttons(u8);
+pub struct Buttons(u16);
 
-const BUTTON_NAMES: [(Buttons, &str); 7] = [
+const BUTTON_NAMES: [(Buttons, &str); 11] = [
     (Buttons::UP, "up"),
     (Buttons::DOWN, "down"),
     (Buttons::LEFT, "left"),
     (Buttons::RIGHT, "right"),
+    (Buttons::UP_LEFT, "up-left"),
+    (Buttons::UP_RIGHT, "up-right"),
+    (Buttons::DOWN_LEFT, "down-left"),
+    (Buttons::DOWN_RIGHT, "down-right"),
     (Buttons::ACTION, "action"),
     (Buttons::PUSH, "push"),
     (Buttons::ATTACK, "attack"),
+];
+
+/// The walk keys of the original and their directions (`seg4:0x2536`). Two of them held
+/// together do not make a diagonal: the last one pressed counts.
+pub(crate) const WALK_KEYS: [(Buttons, Heading); 8] = [
+    (Buttons::UP, Heading::UP),
+    (Buttons::DOWN, Heading::DOWN),
+    (Buttons::LEFT, Heading::LEFT),
+    (Buttons::RIGHT, Heading::RIGHT),
+    (Buttons::UP_LEFT, Heading::UP_LEFT),
+    (Buttons::UP_RIGHT, Heading::UP_RIGHT),
+    (Buttons::DOWN_LEFT, Heading::DOWN_LEFT),
+    (Buttons::DOWN_RIGHT, Heading::DOWN_RIGHT),
 ];
 
 impl Buttons {
@@ -29,6 +48,12 @@ impl Buttons {
     pub const PUSH: Self = Self(32);
     /// Attacks with the equipped weapon. The original game uses Space or Insert.
     pub const ATTACK: Self = Self(64);
+    /// The diagonal walk keys. The original game uses Home, Page Up, End and Page Down,
+    /// which are also 7, 9, 1 and 3 of the number pad when Num Lock is off.
+    pub const UP_LEFT: Self = Self(128);
+    pub const UP_RIGHT: Self = Self(256);
+    pub const DOWN_LEFT: Self = Self(512);
+    pub const DOWN_RIGHT: Self = Self(1024);
 
     #[must_use]
     pub fn contains(self, other: Self) -> bool {
@@ -36,13 +61,40 @@ impl Buttons {
     }
 
     #[must_use]
-    pub fn with(self, other: Self) -> Self {
+    pub const fn with(self, other: Self) -> Self {
         Self(self.0 | other.0)
     }
 
     #[must_use]
     pub fn without(self, other: Self) -> Self {
         Self(self.0 & !other.0)
+    }
+
+    /// The buttons that are in both `self` and `other`.
+    #[must_use]
+    pub fn common(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+
+    #[must_use]
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Each button of `self` alone, in the order of their names.
+    pub fn each(self) -> impl Iterator<Item = Self> {
+        BUTTON_NAMES
+            .iter()
+            .map(|&(button, _)| button)
+            .filter(move |&button| self.contains(button))
+    }
+
+    /// The direction of a walk key.
+    pub(crate) fn walk_heading(self) -> Option<Heading> {
+        WALK_KEYS
+            .iter()
+            .find(|&&(key, _)| key == self)
+            .map(|&(_, heading)| heading)
     }
 }
 

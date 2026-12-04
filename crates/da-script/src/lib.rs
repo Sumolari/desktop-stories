@@ -21,12 +21,22 @@
 //! 4 push+left    push the object on the left
 //! 4 attack       attack with the weapon, which takes 4 ticks
 //! drop 696       drop item 696 on the hero before the next tick
+//! press up       press Up before the next tick; a hold line after it keeps it held
+//! release up     release Up before the next tick
+//! mouse move 140 96
+//!                a mouse message before the next tick: `move`, `left-down`, `left-up`
+//!                or `right-down`, at a pixel of the zone view (0 0 is its top left
+//!                corner)
 //! ```
+//!
+//! A hold line presses the buttons that are new since the last line, and releases the
+//! buttons that it does not hold, before its first tick. The engine repeats the last key
+//! pressed in each tick while it is held, as the system does for the original.
 
 use std::fmt;
 use std::time::Duration;
 
-use da_engine::{Buttons, Command, GameState, RandomKind, Rng};
+use da_engine::{Buttons, Command, GameState, MouseAction, MouseEvent, Point, RandomKind, Rng};
 use da_formats::GameData;
 
 const DIRECTIONS: [Buttons; 4] = [Buttons::UP, Buttons::DOWN, Buttons::LEFT, Buttons::RIGHT];
@@ -37,6 +47,12 @@ pub enum Segment {
     Hold { ticks: u32, buttons: Buttons },
     /// Drop `item` from the inventory on the hero, before the next tick.
     Drop { item: u16 },
+    /// Press `buttons` before the next tick.
+    Press { buttons: Buttons },
+    /// Release `buttons` before the next tick.
+    Release { buttons: Buttons },
+    /// A mouse message before the next tick.
+    Mouse(MouseEvent),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -128,6 +144,23 @@ impl InputScript {
                 ["drop", value] => script.segments.push(Segment::Drop {
                     item: value.parse().map_err(|e| error(format!("drop: {e}")))?,
                 }),
+                ["press", buttons] => script.segments.push(Segment::Press {
+                    buttons: buttons.parse().map_err(error)?,
+                }),
+                ["release", buttons] => script.segments.push(Segment::Release {
+                    buttons: buttons.parse().map_err(error)?,
+                }),
+                ["mouse", action, x, y] => script.segments.push(Segment::Mouse(MouseEvent {
+                    action: MouseAction::NAMES
+                        .iter()
+                        .find(|(_, name)| name == action)
+                        .map(|(action, _)| *action)
+                        .ok_or_else(|| error(format!("unknown mouse action {action:?}")))?,
+                    at: Point {
+                        x: x.parse().map_err(|e| error(format!("mouse x: {e}")))?,
+                        y: y.parse().map_err(|e| error(format!("mouse y: {e}")))?,
+                    },
+                })),
                 [ticks, buttons] => script.segments.push(Segment::Hold {
                     ticks: ticks
                         .parse()
@@ -169,12 +202,15 @@ impl InputScript {
                 std::iter::repeat_n(Command::Tick(buttons), ticks as usize)
             }
             Segment::Drop { item } => std::iter::repeat_n(Command::DropItemOnHero { item }, 1),
+            Segment::Press { buttons } => std::iter::repeat_n(Command::Press(buttons), 1),
+            Segment::Release { buttons } => std::iter::repeat_n(Command::Release(buttons), 1),
+            Segment::Mouse(event) => std::iter::repeat_n(Command::Mouse(event), 1),
         })
     }
 
     /// A script of `total_ticks` ticks with random buttons held for random times:
     /// one direction most of the time, sometimes nothing, sometimes two directions,
-    /// sometimes a short press of the action button.
+    /// sometimes a short press of Space (the action and attack buttons).
     /// The same arguments always give the same script.
     #[must_use]
     pub fn random(seed: u64, zone: u16, total_ticks: u32) -> Self {
@@ -192,8 +228,11 @@ impl InputScript {
                 0..=4 => (length, Buttons::NONE),
                 5..=16 => (length, direction()),
                 17..=18 => (length, direction().with(direction())),
-                // A short press, as a player closes a message.
-                _ => (length.min(ACTION_PRESS_TICKS), Buttons::ACTION),
+                // A short press of Space, as a player closes a message or takes an item.
+                _ => (
+                    length.min(ACTION_PRESS_TICKS),
+                    Buttons::ACTION.with(Buttons::ATTACK),
+                ),
             };
             let ticks = length.min(remaining);
             remaining -= ticks;
@@ -240,6 +279,9 @@ impl fmt::Display for InputScript {
             match segment {
                 Segment::Hold { ticks, buttons } => writeln!(f, "{ticks} {buttons}")?,
                 Segment::Drop { item } => writeln!(f, "drop {item}")?,
+                Segment::Press { buttons } => writeln!(f, "{}", Command::Press(*buttons))?,
+                Segment::Release { buttons } => writeln!(f, "{}", Command::Release(*buttons))?,
+                Segment::Mouse(event) => writeln!(f, "{}", Command::Mouse(*event))?,
             }
         }
         Ok(())
@@ -321,6 +363,32 @@ mod tests {
         );
         let game = da_engine::test_game::game();
         assert_eq!(script.start(&game).unwrap().world.inventory, [696, 1038]);
+    }
+
+    #[test]
+    fn key_and_mouse_lines_give_commands_between_ticks() {
+        let script = InputScript::parse(
+            "press up\n2 up\nrelease up\nmouse left-down 140 -4\n1 -\nmouse fly 1 2\n",
+        );
+        assert_eq!(script.unwrap_err().line, 6);
+        let script =
+            InputScript::parse("press up\n2 up\nrelease up\nmouse left-down 140 -4\n1 -\n")
+                .unwrap();
+        assert_eq!(InputScript::parse(&script.to_string()).unwrap(), script);
+        assert_eq!(
+            script.commands().collect::<Vec<_>>(),
+            [
+                Command::Press(Buttons::UP),
+                Command::Tick(Buttons::UP),
+                Command::Tick(Buttons::UP),
+                Command::Release(Buttons::UP),
+                Command::Mouse(MouseEvent {
+                    action: MouseAction::LeftDown,
+                    at: Point { x: 140, y: -4 },
+                }),
+                Command::Tick(Buttons::NONE),
+            ]
+        );
     }
 
     #[test]

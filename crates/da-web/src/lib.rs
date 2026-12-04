@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use da_engine::Buttons;
+use da_engine::{Buttons, MouseAction};
 use da_formats::GameData;
 use da_frontend::{Key, KeyChange, Play, TOGGLES, Toggle};
 use wasm_bindgen::prelude::*;
@@ -60,6 +60,17 @@ impl WebGame {
             (true, true) => KeyChange::Repeat,
         };
         self.play.key(key, change, duration(time_ms))
+    }
+
+    /// Gives a mouse event: `action` is `move`, `left-down`, `left-up` or `right-down`,
+    /// and (`x`, `y`) is a pixel of the picture. Returns whether the game knows the
+    /// action.
+    pub fn mouse(&mut self, action: &str, x: i32, y: i32, time_ms: f64) -> bool {
+        let Some((action, _)) = MouseAction::NAMES.iter().find(|(_, name)| *name == action) else {
+            return false;
+        };
+        self.play.mouse(*action, x, y, duration(time_ms));
+        true
     }
 
     /// Counts a frame at `time_ms` (the `requestAnimationFrame` time), runs the ticks
@@ -155,14 +166,26 @@ mod web_image {
 
 /// The game buttons use the place of the key on the keyboard (`code`), as the original
 /// game; the other keys use the character on the key (`key`), so that `+` works on every
-/// keyboard layout.
+/// keyboard layout. With Num Lock off, the number pad keys give the arrows, Home, Page
+/// Up, End, Page Down and Insert as `key`, and act as these keys, as for the original
+/// game. Space attacks, as in the original game, and also closes a text.
 fn key_of(code: &str, key: &str) -> Option<Key> {
-    let button = match code {
+    let place = if code.starts_with("Numpad") && code != "NumpadEnter" {
+        key
+    } else {
+        code
+    };
+    let button = match place {
         "ArrowUp" => Some(Buttons::UP),
         "ArrowDown" => Some(Buttons::DOWN),
         "ArrowLeft" => Some(Buttons::LEFT),
         "ArrowRight" => Some(Buttons::RIGHT),
-        "Space" | "Enter" | "NumpadEnter" => Some(Buttons::ACTION),
+        "Home" => Some(Buttons::UP_LEFT),
+        "PageUp" => Some(Buttons::UP_RIGHT),
+        "End" => Some(Buttons::DOWN_LEFT),
+        "PageDown" => Some(Buttons::DOWN_RIGHT),
+        "Space" => Some(Buttons::ACTION.with(Buttons::ATTACK)),
+        "Enter" | "NumpadEnter" => Some(Buttons::ACTION),
         "ShiftLeft" | "ShiftRight" => Some(Buttons::PUSH),
         "Insert" | "KeyA" => Some(Buttons::ATTACK),
         _ => None,
@@ -176,9 +199,9 @@ fn key_of(code: &str, key: &str) -> Option<Key> {
         "i" | "I" => Key::Inventory,
         "+" => Key::Faster,
         "-" => Key::Slower,
-        "PageDown" => Key::NextZone,
-        "PageUp" => Key::PreviousZone,
-        "Home" => Key::StartupImage,
+        "n" | "N" => Key::NextZone,
+        "p" | "P" => Key::PreviousZone,
+        "h" | "H" => Key::StartupImage,
         _ => {
             let mut characters = key.chars();
             let (Some(character), None) = (characters.next(), characters.next()) else {
@@ -209,6 +232,23 @@ mod tests {
         assert_eq!(key_of("Digit3", "3"), Some(Key::DropItem(2)));
         assert_eq!(key_of("Digit0", "0"), None);
         assert_eq!(key_of("KeyQ", "q"), None);
+        assert_eq!(key_of("End", "End"), Some(Key::Button(Buttons::DOWN_LEFT)));
+        assert_eq!(key_of("KeyN", "n"), Some(Key::NextZone));
+        let space = Buttons::ACTION.with(Buttons::ATTACK);
+        assert_eq!(key_of("Space", " "), Some(Key::Button(space)));
+        assert_eq!(
+            key_of("Numpad7", "Home"),
+            Some(Key::Button(Buttons::UP_LEFT))
+        );
+        assert_eq!(
+            key_of("Numpad0", "Insert"),
+            Some(Key::Button(Buttons::ATTACK))
+        );
+        assert_eq!(
+            key_of("Numpad8", "8"),
+            Some(Key::DropItem(7)),
+            "Num Lock on"
+        );
         assert_eq!(
             key_of("Semicolon", "M"),
             Some(Key::FlipToggle(Toggle::SmoothMovement))
