@@ -20,9 +20,14 @@ Without a zone number the window shows the start-up image first.
 Keys: arrows = walk (hold to keep walking; also leave the start-up image),
 Space or Enter = close a message (the message text shows in the terminal),
 Insert or A = attack, W = equip the next weapon (the viewer does not check the inventory),
+1 to 9 = drop that inventory item on the hero, I = show the inventory in the terminal,
+G = give the hero test items (Hierbabuena, Botiquín, Plátanos, Tequila),
 Page Up/Page Down = previous/next zone, Home = start-up image, Escape = quit,
 + or - = faster or slower game (tick length 96 to 185 ms, default 140 ms, as in the
 original \"Velocidad del Juego\" option).";
+
+/// The items that G gives: three healing items and one harmful item.
+const TEST_ITEMS: [u16; 4] = [696, 1085, 1133, 1038];
 
 /// The game picture is 18 × 18 tiles of 32 pixels.
 const WINDOW_SIZE: u32 = 18 * 32;
@@ -168,13 +173,77 @@ fn present(canvas: &mut WindowCanvas, texture: &Texture) -> Result<()> {
     Ok(())
 }
 
-/// The state after a key that changes the game: W for the weapon, + or - for the speed.
+/// The state after a key that changes the game: W for the weapon, G and 1 to 9 for
+/// items, + or - for the speed. I only shows the inventory.
 fn changed(game: &GameData, state: &GameState, key: Keycode) -> Option<Box<GameState>> {
-    if key == Keycode::W {
-        Some(with_next_weapon(game, state))
-    } else {
-        speed_key(key).map(|faster| with_speed_changed(state, faster))
+    match key {
+        Keycode::W => Some(with_next_weapon(game, state)),
+        Keycode::I => {
+            print_inventory(game, state);
+            None
+        }
+        Keycode::G => {
+            let mut state = Box::new(state.clone());
+            state.world.inventory.extend(TEST_ITEMS);
+            print_inventory(game, &state);
+            Some(state)
+        }
+        _ => {
+            if let Some(index) = item_key(key) {
+                return Some(with_item_dropped(game, state, index));
+            }
+            speed_key(key).map(|faster| with_speed_changed(state, faster))
+        }
     }
+}
+
+/// The inventory index of keys 1 to 9.
+fn item_key(key: Keycode) -> Option<usize> {
+    [
+        Keycode::_1,
+        Keycode::_2,
+        Keycode::_3,
+        Keycode::_4,
+        Keycode::_5,
+        Keycode::_6,
+        Keycode::_7,
+        Keycode::_8,
+        Keycode::_9,
+    ]
+    .iter()
+    .position(|&number| number == key)
+}
+
+fn item_name(game: &GameData, item: u16) -> &str {
+    game.tile_names
+        .get(&item)
+        .map_or("(no name)", String::as_str)
+}
+
+fn print_inventory(game: &GameData, state: &GameState) {
+    println!("inventory:");
+    for (index, &item) in state.world.inventory.iter().enumerate() {
+        println!("  {} = {item} {}", index + 1, item_name(game, item));
+    }
+}
+
+/// A copy of `state` after the player drops inventory item `index` on the hero.
+fn with_item_dropped(game: &GameData, state: &GameState, index: usize) -> Box<GameState> {
+    let mut state = Box::new(state.clone());
+    let Some(&item) = state.world.inventory.get(index) else {
+        println!("no item {}", index + 1);
+        return state;
+    };
+    let events = state.drop_item_on_hero(game, item);
+    if events.is_empty() {
+        println!("cannot drop {item} {} now", item_name(game, item));
+    } else {
+        println!("dropped {item} {}: {events:?}", item_name(game, item));
+    }
+    if let Some(message) = &state.message {
+        println!("{}\n(press Space or Enter)\n", message.text);
+    }
+    state
 }
 
 /// `Some(true)` for the keys that make the game faster, `Some(false)` for slower.
@@ -256,8 +325,12 @@ fn show_page<'a>(
         Page::Playing(state) => {
             let world = &state.world;
             let zone = world.current_zone();
+            let weapon = world
+                .weapon
+                .and_then(|number| game.characters.get(&number))
+                .map_or("none", |character| character.name.as_str());
             let title = format!(
-                "zone {} of {} - kind {} - {}x{} - hero at {}, {}",
+                "zone {} of {} - kind {} - {}x{} - hero at {}, {} - health {} - weapon {weapon}",
                 world.zone,
                 game.zones.len() - 1,
                 zone.kind,
@@ -265,6 +338,7 @@ fn show_page<'a>(
                 zone.height,
                 world.hero.position.x,
                 world.hero.position.y,
+                world.health.value(),
             );
             (da_replay::frame(game, state)?, title)
         }
