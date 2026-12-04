@@ -574,6 +574,13 @@ impl World {
         true
     }
 
+    /// Heals the hero by `amount`, as the health code of the original does: the
+    /// difficulty does not change it, and the best health is [`Health::FULL`].
+    pub fn heal(&mut self, amount: u16) {
+        let amount = i16::try_from(amount).unwrap_or(i16::MAX);
+        self.health.change(amount, self.difficulty);
+    }
+
     /// Damages the hero by `amount`, scaled by the difficulty. At the most damage, the
     /// next tick ends the game as lost, if it is not already won.
     pub fn hurt(&mut self, amount: u16) {

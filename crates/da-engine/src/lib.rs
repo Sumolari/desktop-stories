@@ -8,6 +8,7 @@
 mod attack;
 mod characters;
 pub mod input;
+mod items;
 pub mod random;
 mod rng;
 mod script;
@@ -17,7 +18,8 @@ mod test_game;
 mod world;
 
 pub use attack::{DEATH_SOUND, Swing};
-pub use input::{Buttons, InputScript};
+pub use input::{Buttons, InputScript, Segment};
+pub use items::{BANANA_TEXT, BANANA_WAVE};
 pub use random::{CRand, RAND_MAX, Random, RandomGenerator, RandomKind, Sequence};
 pub use rng::Rng;
 pub use script::{

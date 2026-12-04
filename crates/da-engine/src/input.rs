@@ -10,6 +10,7 @@
 //! difficulty 50  difficulty, 1 to 100 (optional, default 50)
 //! weapon 449     equip the weapon whose item is tile 449, the whip (optional, default
 //!                none)
+//! item 696       give the hero item 696 at the start (optional, one line per item)
 //! random c       random generator (optional): `c` (default) for the C library rand() of
 //!                the original, `splitmix` for SplitMix64, or `sequence 5 0 32767` for
 //!                these numbers again and again, to debug a run
@@ -19,6 +20,7 @@
 //! 1 action       press the action button (closes a message)
 //! 4 push+left    push the object on the left
 //! 4 attack       attack with the weapon, which takes 4 ticks
+//! drop 696       drop item 696 on the hero before the next tick
 //! ```
 
 use std::fmt;
@@ -28,7 +30,7 @@ use da_formats::GameData;
 
 use crate::random::RandomKind;
 use crate::rng::Rng;
-use crate::state::GameState;
+use crate::state::{GameState, Tick};
 
 /// The buttons held during one tick.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -107,9 +109,11 @@ impl std::str::FromStr for Buttons {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Segment {
-    pub ticks: u32,
-    pub buttons: Buttons,
+pub enum Segment {
+    /// Hold `buttons` for `ticks` ticks.
+    Hold { ticks: u32, buttons: Buttons },
+    /// Drop `item` from the inventory on the hero, before the next tick.
+    Drop { item: u16 },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -122,6 +126,8 @@ pub struct InputScript {
     pub difficulty: Option<u16>,
     /// The item of the weapon to equip at the start.
     pub weapon: Option<u16>,
+    /// The inventory at the start.
+    pub items: Vec<u16>,
     /// The random generator, made from the seed.
     pub random: RandomKind,
     pub segments: Vec<Segment>,
@@ -191,7 +197,15 @@ impl InputScript {
                 ["weapon", value] => {
                     script.weapon = Some(value.parse().map_err(|e| error(format!("weapon: {e}")))?);
                 }
-                [ticks, buttons] => script.segments.push(Segment {
+                ["item", value] => {
+                    script
+                        .items
+                        .push(value.parse().map_err(|e| error(format!("item: {e}")))?);
+                }
+                ["drop", value] => script.segments.push(Segment::Drop {
+                    item: value.parse().map_err(|e| error(format!("drop: {e}")))?,
+                }),
+                [ticks, buttons] => script.segments.push(Segment::Hold {
                     ticks: ticks
                         .parse()
                         .map_err(|e| error(format!("tick count: {e}")))?,
@@ -204,7 +218,7 @@ impl InputScript {
     }
 
     /// The state at the start of the run: zone, random generator, tick length,
-    /// difficulty and weapon of the script.
+    /// difficulty, weapon and items of the script.
     /// Returns `None` if the zone does not exist or has no free cell, or if no character
     /// has the weapon item.
     #[must_use]
@@ -221,14 +235,43 @@ impl InputScript {
         {
             return None;
         }
+        state.world.inventory.extend(&self.items);
         Some(state)
     }
 
-    /// The buttons of each tick, in order.
+    /// The buttons of each tick, in order. Drops are not in it: use [`InputScript::run`]
+    /// for them.
     pub fn per_tick(&self) -> impl Iterator<Item = Buttons> + '_ {
-        self.segments
-            .iter()
-            .flat_map(|segment| std::iter::repeat_n(segment.buttons, segment.ticks as usize))
+        self.segments.iter().flat_map(|segment| match *segment {
+            Segment::Hold { ticks, buttons } => std::iter::repeat_n(buttons, ticks as usize),
+            Segment::Drop { .. } => std::iter::repeat_n(Buttons::NONE, 0),
+        })
+    }
+
+    /// Runs the script from `start` and returns every tick. The events of a drop come
+    /// first in the tick after it; a drop after the last tick has no effect.
+    #[must_use]
+    pub fn run(&self, game: &GameData, start: &GameState) -> Vec<Tick> {
+        let mut state = start.clone();
+        let mut dropped = Vec::new();
+        let mut ticks = Vec::new();
+        for segment in &self.segments {
+            match *segment {
+                Segment::Drop { item } => dropped.extend(state.drop_item_on_hero(game, item)),
+                Segment::Hold {
+                    ticks: count,
+                    buttons,
+                } => {
+                    for _ in 0..count {
+                        let mut tick = state.step(game, buttons);
+                        tick.events.splice(0..0, dropped.drain(..));
+                        state = tick.state.clone();
+                        ticks.push(tick);
+                    }
+                }
+            }
+        }
+        ticks
     }
 
     /// A script of `total_ticks` ticks with random buttons held for random times:
@@ -256,7 +299,7 @@ impl InputScript {
             };
             let ticks = length.min(remaining);
             remaining -= ticks;
-            segments.push(Segment { ticks, buttons });
+            segments.push(Segment::Hold { ticks, buttons });
         }
         Self {
             seed,
@@ -264,6 +307,7 @@ impl InputScript {
             tick_length: None,
             difficulty: None,
             weapon: None,
+            items: Vec::new(),
             random: RandomKind::default(),
             segments,
         }
@@ -283,6 +327,9 @@ impl fmt::Display for InputScript {
         if let Some(item) = self.weapon {
             writeln!(f, "weapon {item}")?;
         }
+        for item in &self.items {
+            writeln!(f, "item {item}")?;
+        }
         match &self.random {
             RandomKind::CLibrary => {}
             RandomKind::SplitMix => writeln!(f, "random splitmix")?,
@@ -292,7 +339,10 @@ impl fmt::Display for InputScript {
             }
         }
         for segment in &self.segments {
-            writeln!(f, "{} {}", segment.ticks, segment.buttons)?;
+            match segment {
+                Segment::Hold { ticks, buttons } => writeln!(f, "{ticks} {buttons}")?,
+                Segment::Drop { item } => writeln!(f, "drop {item}")?,
+            }
         }
         Ok(())
     }

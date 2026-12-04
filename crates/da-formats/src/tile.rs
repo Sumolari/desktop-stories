@@ -34,6 +34,12 @@ pub mod flags {
     /// On 50 floor tiles. The same bit is also on item tiles and character frames, where
     /// it has other meanings.
     pub const STOPS_CHARACTERS: u32 = 0x1_0000;
+    /// On an item: the item heals when the player drops it on the hero. On 4 tiles. Only
+    /// 3 of them heal: `DESKADV.EXE` chooses the amount from the tile number.
+    pub const HEALING: u32 = 0x40_0000;
+    /// On an item: the item damages the hero when the player drops it on the hero. On 2
+    /// tiles, one of them the tequila.
+    pub const HARMFUL: u32 = 0x20_0000;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

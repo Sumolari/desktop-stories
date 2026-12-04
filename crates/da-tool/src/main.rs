@@ -103,7 +103,7 @@ fn play(daw: &str, exe: &str, script: &str, output_dir: &str) -> Result<()> {
         ),
         None => format!("cannot start in zone {}", script.zone),
     })?;
-    let ticks = start.run(&game, script.per_tick());
+    let ticks = script.run(&game, &start);
 
     let output_dir = PathBuf::from(output_dir);
     fs::create_dir_all(&output_dir)?;

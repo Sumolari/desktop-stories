@@ -99,6 +99,7 @@ fn event_text(event: &Event) -> String {
         Event::ActionStarted { zone, action } => format!("action {zone}/{action}"),
         Event::Said { text } => format!("says {text:?}"),
         Event::Sound { sound } => format!("sound {sound}"),
+        Event::ProgramWave { resource } => format!("program wave {resource}"),
         Event::ItemAdded { item } => format!("item +{item}"),
         Event::ItemRemoved { item } => format!("item -{item}"),
         Event::NotImplemented { opcode } => format!("not implemented: instruction {opcode}"),

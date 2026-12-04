@@ -5,6 +5,7 @@ use da_formats::GameData;
 use crate::attack;
 use crate::characters;
 use crate::input::Buttons;
+use crate::items;
 use crate::random::{Random, RandomKind};
 use crate::script::{
     EntryCheck, Message, Pause, ScriptRun, Trigger, ZONE_CHANGE_TICKS_BETWEEN_CHECKS,
@@ -83,6 +84,11 @@ pub enum Event {
     },
     Sound {
         sound: u16,
+    },
+    /// A `WAVE` resource of `DESKADV.EXE`, which the original plays without the sound
+    /// list.
+    ProgramWave {
+        resource: u16,
     },
     ItemAdded {
         item: u16,
@@ -239,6 +245,24 @@ impl GameState {
                 tick
             })
             .collect()
+    }
+
+    /// The player drops `item` from the inventory on the hero, between two ticks. The
+    /// original allows it only in normal play: not during a text, a found item, a script
+    /// check, a wait, an attack, or after the end of the game. Returns what happened;
+    /// nothing when the drop is not allowed or the hero does not have the item.
+    pub fn drop_item_on_hero(&mut self, game: &GameData, item: u16) -> Vec<Event> {
+        let mut events = Vec::new();
+        let normal_play = self.message.is_none()
+            && self.found_item.is_none()
+            && self.script.is_none()
+            && self.wait == 0
+            && self.world.swing.is_none()
+            && self.world.ended.is_none();
+        if normal_play && self.world.inventory.contains(&item) {
+            self.message = items::drop_on_hero(&mut self.world, game, item, &mut events);
+        }
+        events
     }
 
     /// The time of one tick.
