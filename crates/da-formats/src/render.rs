@@ -47,12 +47,28 @@ pub fn render_zone_with(
     sprites: &[Sprite],
     overlays: &[Sprite],
 ) -> Result<IndexedImage, MissingTile> {
+    render_cells(zone.width, &zone.cells, tiles, sprites, overlays)
+}
+
+/// As [`render_zone_with`], for the cells of a zone that is `width` cells wide.
+///
+/// # Errors
+/// Returns an error when a cell, a sprite or an overlay refers to a tile that does not
+/// exist.
+pub fn render_cells(
+    width: usize,
+    cells: &[[Option<u16>; LAYERS]],
+    tiles: &[Tile],
+    sprites: &[Sprite],
+    overlays: &[Sprite],
+) -> Result<IndexedImage, MissingTile> {
+    let height = cells.len().checked_div(width).unwrap_or(0);
     let tile = |tile_id: u16| tiles.get(usize::from(tile_id)).ok_or(MissingTile(tile_id));
-    let mut image = blank(zone.width * TILE_SIZE, zone.height * TILE_SIZE);
+    let mut image = blank(width * TILE_SIZE, height * TILE_SIZE);
     let draw_layers = |image: &mut IndexedImage, layers: std::ops::Range<usize>| {
-        for (cell_index, cell) in zone.cells.iter().enumerate() {
-            let left = (cell_index % zone.width) * TILE_SIZE;
-            let top = (cell_index / zone.width) * TILE_SIZE;
+        for (cell_index, cell) in cells.iter().enumerate() {
+            let left = (cell_index % width) * TILE_SIZE;
+            let top = (cell_index / width) * TILE_SIZE;
             for layer in layers.clone() {
                 let Some(tile_id) = cell[layer] else { continue };
                 draw_tile(image, tile(tile_id)?, left, top, layer > 0);
@@ -62,7 +78,7 @@ pub fn render_zone_with(
     };
     let draw_sprites = |image: &mut IndexedImage, sprites: &[Sprite]| {
         for sprite in sprites {
-            if sprite.x < zone.width && sprite.y < zone.height {
+            if sprite.x < width && sprite.y < height {
                 let (left, top) = (sprite.x * TILE_SIZE, sprite.y * TILE_SIZE);
                 draw_tile(image, tile(sprite.tile)?, left, top, true);
             }

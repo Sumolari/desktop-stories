@@ -115,6 +115,7 @@ mod tests {
     use super::*;
     use crate::attack::tests::add_weapon_tile;
     use crate::characters::tests::tile;
+    use crate::command::Command;
     use crate::input::{Buttons, InputScript};
     use crate::state::{GameState, ready};
     use crate::test_game;
@@ -247,10 +248,15 @@ mod tests {
         assert_eq!(InputScript::parse(&script.to_string()).unwrap(), script);
         let mut start = state;
         start.world.inventory = script.items.clone();
-        let ticks = script.run(&game, &start);
-        assert_eq!(ticks.len(), 2);
+        let ticks = start.run(&game, script.commands());
+        assert_eq!(ticks.len(), 3);
         assert_eq!(ticks[0].events, []);
+        assert_eq!(ticks[1].command, Command::DropItemOnHero { item: TEQUILA });
+        assert_eq!(
+            ticks[1].state.tick, ticks[0].state.tick,
+            "a drop is not a tick"
+        );
         assert_eq!(ticks[1].events[0], Event::ItemRemoved { item: TEQUILA });
-        assert_eq!(ticks[1].state.world.inventory, [MINT]);
+        assert_eq!(ticks[2].state.world.inventory, [MINT]);
     }
 }

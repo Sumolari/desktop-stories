@@ -1,0 +1,85 @@
+use da_formats::GameData;
+use da_formats::character::ITEM_FRAME;
+use da_formats::render::Sprite;
+use da_formats::zone::LAYERS;
+
+use crate::script::Message;
+use crate::state::GameState;
+use crate::world::{GameEnd, Position};
+
+/// What the screen shows for a game state, without pixels. A renderer draws it with the
+/// tiles and the palette of the game; it does not need the rules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Scene {
+    pub tick: u64,
+    pub zone: u16,
+    /// The size of the zone, in cells.
+    pub width: usize,
+    pub height: usize,
+    /// The tiles of each cell, row by row, from the floor layer up.
+    pub cells: Vec<[Option<u16>; LAYERS]>,
+    /// Tiles above the objects and below the roofs: the hero and the weapon.
+    pub sprites: Vec<Sprite>,
+    /// Tiles that scripts drew on the screen, above everything.
+    pub overlays: Vec<Sprite>,
+    /// The text on the screen. The game waits for the action button.
+    pub message: Option<Message>,
+    /// The item that blinks at a cell. The game waits for the action button.
+    pub found_item: Option<(u16, Position)>,
+    /// As the "health below" condition gives it: 300 is full, 1 is the worst.
+    pub health: i16,
+    /// The item tile of the equipped weapon.
+    pub weapon: Option<u16>,
+    pub inventory: Vec<u16>,
+    pub ended: Option<GameEnd>,
+}
+
+impl Scene {
+    #[must_use]
+    pub fn new(game: &GameData, state: &GameState) -> Self {
+        let world = &state.world;
+        let zone = world.current_zone();
+        Self {
+            tick: state.tick,
+            zone: world.zone,
+            width: zone.width,
+            height: zone.height,
+            cells: zone.cells.clone(),
+            sprites: world.sprites(game),
+            overlays: world.overlay_sprites(),
+            message: state.message.clone(),
+            found_item: state.found_item,
+            health: world.health.value(),
+            weapon: world
+                .weapon
+                .and_then(|number| game.characters.get(&number))
+                .and_then(|character| character.frames[ITEM_FRAME]),
+            inventory: world.inventory.clone(),
+            ended: world.ended,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::ready;
+    use crate::test_game::game;
+
+    #[test]
+    fn a_scene_has_the_zone_and_the_hero_of_the_state() {
+        let game = game();
+        let state = ready(&game, 0, 0);
+        let scene = Scene::new(&game, &state);
+        assert_eq!((scene.zone, scene.width, scene.height), (0, 3, 3));
+        assert_eq!(scene.cells, state.world.current_zone().cells);
+        let hero = state.world.hero.position;
+        assert!(
+            scene
+                .sprites
+                .iter()
+                .any(|sprite| (sprite.x, sprite.y) == (hero.x, hero.y))
+        );
+        assert_eq!(scene.health, 300);
+    }
+}

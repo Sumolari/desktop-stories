@@ -28,9 +28,10 @@ use std::time::Duration;
 
 use da_formats::GameData;
 
+use crate::command::Command;
 use crate::random::RandomKind;
 use crate::rng::Rng;
-use crate::state::{GameState, Tick};
+use crate::state::GameState;
 
 /// The buttons held during one tick.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -239,39 +240,14 @@ impl InputScript {
         Some(state)
     }
 
-    /// The buttons of each tick, in order. Drops are not in it: use [`InputScript::run`]
-    /// for them.
-    pub fn per_tick(&self) -> impl Iterator<Item = Buttons> + '_ {
+    /// The commands of the script, in order: one for each tick, and one for each drop.
+    pub fn commands(&self) -> impl Iterator<Item = Command> + '_ {
         self.segments.iter().flat_map(|segment| match *segment {
-            Segment::Hold { ticks, buttons } => std::iter::repeat_n(buttons, ticks as usize),
-            Segment::Drop { .. } => std::iter::repeat_n(Buttons::NONE, 0),
-        })
-    }
-
-    /// Runs the script from `start` and returns every tick. The events of a drop come
-    /// first in the tick after it; a drop after the last tick has no effect.
-    #[must_use]
-    pub fn run(&self, game: &GameData, start: &GameState) -> Vec<Tick> {
-        let mut state = start.clone();
-        let mut dropped = Vec::new();
-        let mut ticks = Vec::new();
-        for segment in &self.segments {
-            match *segment {
-                Segment::Drop { item } => dropped.extend(state.drop_item_on_hero(game, item)),
-                Segment::Hold {
-                    ticks: count,
-                    buttons,
-                } => {
-                    for _ in 0..count {
-                        let mut tick = state.step(game, buttons);
-                        tick.events.splice(0..0, dropped.drain(..));
-                        state = tick.state.clone();
-                        ticks.push(tick);
-                    }
-                }
+            Segment::Hold { ticks, buttons } => {
+                std::iter::repeat_n(Command::Tick(buttons), ticks as usize)
             }
-        }
-        ticks
+            Segment::Drop { item } => std::iter::repeat_n(Command::DropItemOnHero { item }, 1),
+        })
     }
 
     /// A script of `total_ticks` ticks with random buttons held for random times:
@@ -361,7 +337,7 @@ mod tests {
         assert_eq!((script.seed, script.zone), (42, 8));
         assert_eq!(script.tick_length, Some(Duration::from_millis(96)));
         assert_eq!(script.difficulty, Some(70));
-        let ticks: Vec<Buttons> = script.per_tick().collect();
+        let ticks: Vec<Command> = script.commands().collect();
         let up_left = Buttons::UP.with(Buttons::LEFT);
         assert_eq!(
             ticks,
@@ -373,6 +349,7 @@ mod tests {
                 up_left,
                 up_left
             ]
+            .map(Command::Tick)
         );
     }
 
@@ -410,7 +387,7 @@ mod tests {
     #[test]
     fn random_script_has_the_requested_length_and_repeats() {
         let script = InputScript::random(9, 0, 777);
-        assert_eq!(script.per_tick().count(), 777);
+        assert_eq!(script.commands().count(), 777);
         assert_eq!(script, InputScript::random(9, 0, 777));
         assert_ne!(script, InputScript::random(10, 0, 777));
     }

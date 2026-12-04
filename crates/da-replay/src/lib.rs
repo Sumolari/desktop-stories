@@ -6,9 +6,9 @@ mod font;
 use std::fmt::{self, Write as _};
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{self, Stdio};
 
-use da_engine::{Buttons, Event, GameEnd, GameState, Tick};
+use da_engine::{Buttons, Command, Event, GameEnd, GameState, Outcome, Scene};
 use da_formats::GameData;
 use da_formats::image::IndexedImage;
 use da_formats::render::{self, MissingTile, TRANSPARENT_INDEX};
@@ -23,12 +23,20 @@ pub const CANVAS_SIZE: usize = 18 * TILE_SIZE;
 /// # Errors
 /// Returns an error when the zone refers to a tile that does not exist.
 pub fn frame(game: &GameData, state: &GameState) -> Result<IndexedImage, MissingTile> {
-    let world = &state.world;
-    let zone = render::render_zone_with(
-        world.current_zone(),
+    scene_frame(game, &Scene::new(game, state))
+}
+
+/// The picture of a scene, as [`frame`] draws it.
+///
+/// # Errors
+/// Returns an error when the scene refers to a tile that does not exist.
+pub fn scene_frame(game: &GameData, scene: &Scene) -> Result<IndexedImage, MissingTile> {
+    let zone = render::render_cells(
+        scene.width,
+        &scene.cells,
         &game.tiles,
-        &world.sprites(game),
-        &world.overlay_sprites(),
+        &scene.sprites,
+        &scene.overlays,
     )?;
     let mut canvas = IndexedImage {
         width: CANVAS_SIZE,
@@ -45,10 +53,10 @@ pub fn frame(game: &GameData, state: &GameState) -> Result<IndexedImage, Missing
     Ok(canvas)
 }
 
-/// One line for the start state and one for each tick: the input, the state after the
-/// tick and the events. Two runs are the same when their traces are the same.
+/// One line for the start state and one for each command: the command, the state after
+/// it and the events. Two runs are the same when their traces are the same.
 #[must_use]
-pub fn trace(start: &GameState, ticks: &[Tick]) -> String {
+pub fn trace(start: &GameState, ticks: &[Outcome]) -> String {
     let mut text = String::new();
     let mut line = |args: fmt::Arguments| writeln!(text, "{args}").expect("writing to a String");
     line(format_args!("start {}", state_text(start)));
@@ -56,7 +64,7 @@ pub fn trace(start: &GameState, ticks: &[Tick]) -> String {
         let events: Vec<String> = tick.events.iter().map(event_text).collect();
         line(format_args!(
             "{:<6} {} | {}",
-            tick.input.to_string(),
+            tick.command.to_string(),
             state_text(&tick.state),
             events.join(", ")
         ));
@@ -232,19 +240,20 @@ impl From<std::io::Error> for VideoError {
 }
 
 /// Writes the run as an AV1 video in an MP4 file, one frame for each tick at game speed.
-/// The first frame shows the start state. It uses `ffmpeg` with the SVT-AV1 encoder.
+/// The first frame shows the start state. Commands between ticks have no frame: the next
+/// tick shows their result. It uses `ffmpeg` with the SVT-AV1 encoder.
 ///
 /// # Errors
 /// Returns an error when a frame cannot be drawn, or `ffmpeg` is missing or fails.
 pub fn write_video(
     game: &GameData,
     start: &GameState,
-    ticks: &[Tick],
+    ticks: &[Outcome],
     output: &Path,
 ) -> Result<(), VideoError> {
     let size = format!("{CANVAS_SIZE}x{}", CANVAS_SIZE + BAR_HEIGHT);
     let frame_rate = format!("1000/{}", start.tick_length().as_millis());
-    let mut ffmpeg = Command::new("ffmpeg")
+    let mut ffmpeg = process::Command::new("ffmpeg")
         .args(["-hide_banner", "-loglevel", "error", "-y"])
         .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &size])
         .args(["-framerate", &frame_rate, "-i", "-"])
@@ -263,8 +272,13 @@ pub fn write_video(
             .stdin
             .take()
             .ok_or_else(|| std::io::Error::other("no input pipe to ffmpeg"))?;
-        let frames = std::iter::once((start, Buttons::NONE))
-            .chain(ticks.iter().map(|tick| (&tick.state, tick.input)));
+        let frames =
+            std::iter::once((start, Buttons::NONE)).chain(ticks.iter().filter_map(|tick| {
+                match tick.command {
+                    Command::Tick(buttons) => Some((&tick.state, buttons)),
+                    Command::DropItemOnHero { .. } => None,
+                }
+            }));
         for (state, buttons) in frames {
             input.write_all(&video_frame(game, state, buttons)?.pixels)?;
         }

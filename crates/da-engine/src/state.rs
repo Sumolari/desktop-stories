@@ -4,6 +4,7 @@ use da_formats::GameData;
 
 use crate::attack;
 use crate::characters;
+use crate::command::Command;
 use crate::input::Buttons;
 use crate::items;
 use crate::random::{Random, RandomKind};
@@ -107,10 +108,10 @@ pub enum Event {
     },
 }
 
-/// The result of one tick: the buttons that were held, what happened, and the new state.
+/// The result of one command: the command, what happened, and the new state.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Tick {
-    pub input: Buttons,
+pub struct Outcome {
+    pub command: Command,
     pub events: Vec<Event>,
     pub state: GameState,
 }
@@ -158,7 +159,7 @@ impl GameState {
     /// zone starts a check. Last, if the hero did not attack, the cell that the hero
     /// stands on starts a check.
     #[must_use]
-    pub fn step(&self, game: &GameData, input: Buttons) -> Tick {
+    pub fn step(&self, game: &GameData, input: Buttons) -> Outcome {
         let mut state = self.clone();
         let mut events = Vec::new();
         state.tick += 1;
@@ -172,8 +173,8 @@ impl GameState {
 
         if state.message.is_some() {
             if !pressed.contains(Buttons::ACTION) {
-                return Tick {
-                    input,
+                return Outcome {
+                    command: Command::Tick(input),
                     events,
                     state,
                 };
@@ -182,8 +183,8 @@ impl GameState {
         }
         if let Some((item, _)) = state.found_item {
             if !pressed.contains(Buttons::ACTION) {
-                return Tick {
-                    input,
+                return Outcome {
+                    command: Command::Tick(input),
                     events,
                     state,
                 };
@@ -194,8 +195,8 @@ impl GameState {
         }
         if state.wait > 0 {
             state.wait -= 1;
-            return Tick {
-                input,
+            return Outcome {
+                command: Command::Tick(input),
                 events,
                 state,
             };
@@ -226,23 +227,45 @@ impl GameState {
             ));
             state.run_scripts(game, &mut events);
         }
-        Tick {
-            input,
+        Outcome {
+            command: Command::Tick(input),
             events,
             state,
         }
     }
 
-    /// Steps once for each input, and returns every tick in order.
+    /// The state after `command`.
     #[must_use]
-    pub fn run(&self, game: &GameData, inputs: impl IntoIterator<Item = Buttons>) -> Vec<Tick> {
+    pub fn apply(&self, game: &GameData, command: Command) -> Outcome {
+        match command {
+            Command::Tick(buttons) => self.step(game, buttons),
+            Command::DropItemOnHero { item } => {
+                let mut state = self.clone();
+                let events = state.drop_item_on_hero(game, item);
+                Outcome {
+                    command,
+                    events,
+                    state,
+                }
+            }
+        }
+    }
+
+    /// Applies each command (or the buttons of one tick) in order, and returns every
+    /// outcome.
+    #[must_use]
+    pub fn run(
+        &self,
+        game: &GameData,
+        commands: impl IntoIterator<Item = impl Into<Command>>,
+    ) -> Vec<Outcome> {
         let mut state = self.clone();
-        inputs
+        commands
             .into_iter()
-            .map(|input| {
-                let tick = state.step(game, input);
-                state = tick.state.clone();
-                tick
+            .map(|command| {
+                let outcome = state.apply(game, command.into());
+                state = outcome.state.clone();
+                outcome
             })
             .collect()
     }
@@ -581,8 +604,8 @@ mod tests {
         let script = InputScript::random(5, 0, 300);
         let start = script.start(&game).unwrap();
         assert_eq!(
-            start.run(&game, script.per_tick()),
-            start.run(&game, script.per_tick())
+            start.run(&game, script.commands()),
+            start.run(&game, script.commands())
         );
     }
 

@@ -5,78 +5,63 @@
 //! example `rand() % n + 1`. So any generator with this contract can replace the default
 //! one. To debug a run, [`Sequence`] gives chosen numbers.
 //!
-//! To add a generator, implement [`RandomGenerator`] and give it to [`Random::new`].
-
-use std::any::Any;
-use std::fmt;
+//! [`Random`] is an enum of the known generators, so that a game state is plain data that
+//! a stream can write and read again. To add a generator, implement [`RandomGenerator`]
+//! and add a variant to [`Random`].
 
 use crate::rng::Rng;
 
 /// The largest number of `rand()` in the original.
 pub const RAND_MAX: u16 = 0x7FFF;
 
-pub trait RandomGenerator: fmt::Debug + Clone + PartialEq + Send + Sync + 'static {
+pub trait RandomGenerator {
     /// The next number, in `0..=RAND_MAX`, as C `rand()`. [`Random`] limits larger numbers to `RAND_MAX`.
     fn rand(&mut self) -> u16;
 }
 
-/// The object-safe form of [`RandomGenerator`], so that [`Random`] can hold any generator
-/// and still be cloned and compared.
-trait AnyGenerator: fmt::Debug + Send + Sync {
-    fn rand(&mut self) -> u16;
-    fn clone_box(&self) -> Box<dyn AnyGenerator>;
-    fn equals(&self, other: &dyn AnyGenerator) -> bool;
-    fn as_any(&self) -> &dyn Any;
+/// The generator of a game state, with its state. Two `Random` values are equal when they
+/// hold the same kind of generator in the same state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Random {
+    CLibrary(CRand),
+    SplitMix(Rng),
+    Sequence(Sequence),
 }
-
-impl<T: RandomGenerator> AnyGenerator for T {
-    fn rand(&mut self) -> u16 {
-        RandomGenerator::rand(self)
-    }
-
-    fn clone_box(&self) -> Box<dyn AnyGenerator> {
-        Box::new(self.clone())
-    }
-
-    fn equals(&self, other: &dyn AnyGenerator) -> bool {
-        other.as_any().downcast_ref::<T>() == Some(self)
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
-/// The generator of a game state. Two `Random` values are equal when they hold the same
-/// kind of generator in the same state.
-#[derive(Debug)]
-pub struct Random(Box<dyn AnyGenerator>);
 
 impl Random {
     #[must_use]
-    pub fn new(generator: impl RandomGenerator) -> Self {
-        Self(Box::new(generator))
+    pub fn new(generator: impl Into<Self>) -> Self {
+        generator.into()
     }
 
     /// The next number, in `0..=RAND_MAX`.
     pub fn rand(&mut self) -> u16 {
-        self.0.rand().min(RAND_MAX)
+        match self {
+            Self::CLibrary(generator) => generator.rand(),
+            Self::SplitMix(generator) => generator.rand(),
+            Self::Sequence(generator) => generator.rand(),
+        }
+        .min(RAND_MAX)
     }
 }
 
-impl Clone for Random {
-    fn clone(&self) -> Self {
-        Self(self.0.clone_box())
+impl From<CRand> for Random {
+    fn from(generator: CRand) -> Self {
+        Self::CLibrary(generator)
     }
 }
 
-impl PartialEq for Random {
-    fn eq(&self, other: &Self) -> bool {
-        self.0.equals(other.0.as_ref())
+impl From<Rng> for Random {
+    fn from(generator: Rng) -> Self {
+        Self::SplitMix(generator)
     }
 }
 
-impl Eq for Random {}
+impl From<Sequence> for Random {
+    fn from(generator: Sequence) -> Self {
+        Self::Sequence(generator)
+    }
+}
 
 /// The `rand()` of the C library of the original (`seg2:0x635C`): a linear congruential
 /// generator with a 32-bit state that gives bits 16 to 30 of the state.
@@ -90,6 +75,17 @@ impl CRand {
     #[must_use]
     pub const fn new(seed: u16) -> Self {
         Self { state: seed as u32 }
+    }
+
+    /// A generator with this full 32-bit state, as [`CRand::state`] gives it.
+    #[must_use]
+    pub const fn from_state(state: u32) -> Self {
+        Self { state }
+    }
+
+    #[must_use]
+    pub const fn state(&self) -> u32 {
+        self.state
     }
 
     /// The `srand` call of the original for a world seed (`seg3:0x85CC`): the low 16 bits,
@@ -127,10 +123,24 @@ pub struct Sequence {
 impl Sequence {
     #[must_use]
     pub fn new(values: Vec<u16>) -> Self {
-        Self {
-            values,
-            position: 0,
-        }
+        Self::at(values, 0)
+    }
+
+    /// A sequence that gives `values[position]` next.
+    #[must_use]
+    pub fn at(values: Vec<u16>, position: usize) -> Self {
+        Self { values, position }
+    }
+
+    #[must_use]
+    pub fn values(&self) -> &[u16] {
+        &self.values
+    }
+
+    /// The index of the next value.
+    #[must_use]
+    pub fn position(&self) -> usize {
+        self.position
     }
 }
 
@@ -204,6 +214,18 @@ mod tests {
         let numbers: Vec<u16> = (0..4).map(|_| random.rand()).collect();
         assert_eq!(numbers, [3, RAND_MAX, 3, RAND_MAX]);
         assert_eq!(Random::new(Sequence::new(Vec::new())).rand(), 0);
+    }
+
+    #[test]
+    fn a_generator_continues_from_its_saved_state() {
+        let mut random = CRand::new(1);
+        RandomGenerator::rand(&mut random);
+        let mut copy = CRand::from_state(random.state());
+        assert_eq!(copy.rand(), random.rand());
+        let mut sequence = Sequence::new(vec![1, 2, 3]);
+        sequence.rand();
+        let mut copy = Sequence::at(sequence.values().to_vec(), sequence.position());
+        assert_eq!(copy.rand(), sequence.rand());
     }
 
     #[test]

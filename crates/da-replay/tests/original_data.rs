@@ -33,7 +33,7 @@ fn scripted_walk_goes_through_a_door() {
     let start = script.start(&game).unwrap();
     assert_eq!(start.world.hero.position, Position { x: 8, y: 8 });
 
-    let ticks = start.run(&game, script.per_tick());
+    let ticks = start.run(&game, script.commands());
     let entered: Vec<(u64, Event)> = ticks
         .iter()
         .flat_map(|tick| {
@@ -73,7 +73,7 @@ fn video_shows_every_tick() {
     let game = load();
     let script = InputScript::parse(THROUGH_A_DOOR).unwrap();
     let start = script.start(&game).unwrap();
-    let ticks = start.run(&game, script.per_tick());
+    let ticks = start.run(&game, script.commands());
     let path = std::env::temp_dir().join(format!("da-replay-test-{}.mp4", std::process::id()));
     da_replay::write_video(&game, &start, &ticks, &path).unwrap();
 
@@ -106,11 +106,12 @@ fn video_shows_every_tick() {
     );
 
     let drawn: Vec<Vec<u8>> = std::iter::once(da_replay::video_frame(&game, &start, Buttons::NONE))
-        .chain(
-            ticks
-                .iter()
-                .map(|tick| da_replay::video_frame(&game, &tick.state, tick.input)),
-        )
+        .chain(ticks.iter().map(|tick| match tick.command {
+            da_engine::Command::Tick(buttons) => {
+                da_replay::video_frame(&game, &tick.state, buttons)
+            }
+            da_engine::Command::DropItemOnHero { .. } => unreachable!("no drops"),
+        }))
         .map(|frame| frame.unwrap().pixels)
         .collect();
     let mut worst: f64 = 0.0;

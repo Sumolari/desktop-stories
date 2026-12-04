@@ -139,7 +139,7 @@ fn pushing_the_right_rock_reveals_the_bananas() {
             .random,
         4
     );
-    let ticks = start.run(&game, script.per_tick());
+    let ticks = start.run(&game, script.commands());
 
     let rock = Position { x: 11, y: 10 };
     let pushed = ticks
@@ -179,7 +179,7 @@ fn every_zone_runs_with_random_input() {
         };
         started += 1;
         for event in start
-            .run(&game, script.per_tick())
+            .run(&game, script.commands())
             .iter()
             .flat_map(|tick| &tick.events)
         {
@@ -210,7 +210,7 @@ fn closed_hut_door_says_no_go() {
         InputScript::parse("random sequence 0\nzone 8\n6 -\n4 right\n6 down\n2 left\n2 up\n")
             .unwrap();
     let start = script.start(&game).unwrap();
-    let ticks = start.run(&game, script.per_tick());
+    let ticks = start.run(&game, script.commands());
     let events: Vec<&Event> = ticks.iter().flat_map(|tick| &tick.events).collect();
     assert!(events.contains(&&Event::Sound { sound: NOGO }));
     assert!(
