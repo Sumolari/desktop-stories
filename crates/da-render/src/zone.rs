@@ -40,18 +40,11 @@ pub fn render_zone_with(
     sprites: &[Sprite],
     overlays: &[Sprite],
 ) -> Result<IndexedImage, MissingTile> {
-    render_cells(
-        zone.width,
-        &zone.cells,
-        tiles,
-        sprites,
-        Shift::NONE,
-        overlays,
-    )
+    render_cells(zone.width, &zone.cells, tiles, sprites, &[], overlays)
 }
 
-/// A move of the sprites from their cells, in pixels: for example, a hero that walks
-/// from one cell to the next one.
+/// A move of a sprite from its cell, in pixels: for example, a hero that walks from one
+/// cell to the next one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Shift {
     pub x: isize,
@@ -62,8 +55,9 @@ impl Shift {
     pub const NONE: Self = Self { x: 0, y: 0 };
 }
 
-/// As [`render_zone_with`], for the cells of a zone that is `width` cells wide. The
-/// sprites move by `sprite_shift`; the parts outside the zone are not drawn.
+/// As [`render_zone_with`], for the cells of a zone that is `width` cells wide. Sprite
+/// `i` moves by `sprite_shifts[i]`, or not at all if `sprite_shifts` is shorter; the
+/// parts outside the zone are not drawn.
 ///
 /// # Errors
 /// Returns an error when a cell, a sprite or an overlay refers to a tile that does not
@@ -73,7 +67,7 @@ pub fn render_cells(
     cells: &[[Option<u16>; LAYERS]],
     tiles: &[Tile],
     sprites: &[Sprite],
-    sprite_shift: Shift,
+    sprite_shifts: &[Shift],
     overlays: &[Sprite],
 ) -> Result<IndexedImage, MissingTile> {
     let height = cells.len().checked_div(width).unwrap_or(0);
@@ -90,8 +84,9 @@ pub fn render_cells(
         }
         Ok(())
     };
-    let draw_sprites = |image: &mut IndexedImage, sprites: &[Sprite], shift: Shift| {
-        for sprite in sprites {
+    let draw_sprites = |image: &mut IndexedImage, sprites: &[Sprite], shifts: &[Shift]| {
+        for (index, sprite) in sprites.iter().enumerate() {
+            let shift = shifts.get(index).copied().unwrap_or_default();
             if sprite.x < width && sprite.y < height {
                 let left = (sprite.x * TILE_SIZE).cast_signed() + shift.x;
                 let top = (sprite.y * TILE_SIZE).cast_signed() + shift.y;
@@ -101,9 +96,9 @@ pub fn render_cells(
         Ok(())
     };
     draw_layers(&mut image, 0..LAYERS - 1)?;
-    draw_sprites(&mut image, sprites, sprite_shift)?;
+    draw_sprites(&mut image, sprites, sprite_shifts)?;
     draw_layers(&mut image, LAYERS - 1..LAYERS)?;
-    draw_sprites(&mut image, overlays, Shift::NONE)?;
+    draw_sprites(&mut image, overlays, &[])?;
     Ok(image)
 }
 
@@ -224,7 +219,8 @@ mod tests {
             tile: 1,
         }];
         let half = TILE_SIZE.cast_signed() / 2;
-        let image = render_cells(2, &cells, &tiles, &hero, Shift { x: half, y: 0 }, &[]).unwrap();
+        let image =
+            render_cells(2, &cells, &tiles, &hero, &[Shift { x: half, y: 0 }], &[]).unwrap();
         let row: Vec<u8> = image.pixels[..image.width].to_vec();
         assert_eq!(row[TILE_SIZE / 2 - 1], 1, "floor before the hero");
         assert_eq!(
@@ -235,7 +231,14 @@ mod tests {
         assert_eq!(row[TILE_SIZE + TILE_SIZE / 2 - 1], 5);
         assert_eq!(row[TILE_SIZE + TILE_SIZE / 2], 1, "floor after the hero");
 
-        let left = render_cells(2, &cells, &tiles, &hero, Shift { x: -half, y: -half }, &[]);
+        let left = render_cells(
+            2,
+            &cells,
+            &tiles,
+            &hero,
+            &[Shift { x: -half, y: -half }],
+            &[],
+        );
         let left = left.unwrap();
         assert_eq!(left.pixels[0], 5, "the part in the zone is drawn");
         assert_eq!(left.pixels[left.width * (TILE_SIZE / 2)], 1);

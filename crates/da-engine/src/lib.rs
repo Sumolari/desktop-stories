@@ -36,5 +36,6 @@ pub use state::{
 };
 pub use world::{
     CharacterBump, DEFAULT_DIFFICULTY, Direction, GameEnd, Health, Hero, MAX_DIFFICULTY,
-    MIN_DIFFICULTY, PlacedCharacter, Position, Push, Shot, Step, World, WorldParts, ZoneState,
+    MIN_DIFFICULTY, OBJECT_LAYER, PlacedCharacter, Position, Push, Shot, Step, World, WorldParts,
+    ZoneState,
 };

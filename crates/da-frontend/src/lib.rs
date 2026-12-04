@@ -3,21 +3,20 @@
 //! line, and shows the log lines to the player. The meaning of each key is only here.
 
 pub mod frame_stats;
+mod motion;
 pub mod toggles;
 
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use da_engine::{
-    Buttons, Command, DEFAULT_TICK_LENGTH, Event, GameEnd, GameState, Outcome, Position,
-};
+use da_engine::{Buttons, Command, DEFAULT_TICK_LENGTH, Event, GameEnd, GameState, Outcome};
 use da_formats::GameData;
 use da_formats::character::{CharacterKind, ITEM_FRAME};
-use da_formats::tile::TILE_SIZE;
-use da_render::{MissingTile, Shift};
+use da_render::MissingTile;
 use da_session::Session;
 
 pub use crate::frame_stats::{FrameRates, FrameStats};
+use crate::motion::{Cells, Motion};
 pub use crate::toggles::{TOGGLES, Toggle, ToggleInfo, Toggles};
 
 /// The debug text of [`Toggle::FrameStats`] changes at most this often, so that it can
@@ -111,11 +110,11 @@ pub struct Play {
     log: Vec<String>,
     redraw: bool,
     toggles: Toggles,
-    /// The zone and the cell of the hero before and after the last tick.
-    hero_before: Option<(u16, Position)>,
-    hero_now: Option<(u16, Position)>,
-    /// The move of the hero from its cell at the last [`Play::advance_to`].
-    hero_shift: Shift,
+    /// The cells of the hero and the characters before and after the last tick.
+    cells_before: Option<Cells>,
+    cells_now: Option<Cells>,
+    /// The smooth movement at the last [`Play::advance_to`].
+    motion: Motion,
     frame_stats: FrameStats,
     /// The debug text of [`Toggle::FrameStats`], and when it changed last.
     frame_stats_text: String,
@@ -134,9 +133,9 @@ impl Play {
             log: Vec::new(),
             redraw: true,
             toggles: Toggles::default(),
-            hero_before: None,
-            hero_now: None,
-            hero_shift: Shift::NONE,
+            cells_before: None,
+            cells_now: None,
+            motion: Motion::default(),
             frame_stats: FrameStats::default(),
             frame_stats_text: String::new(),
             frame_stats_time: None,
@@ -209,8 +208,8 @@ impl Play {
         let mut state = GameState::new(&self.game, zone, SEED)
             .ok_or_else(|| format!("zone {zone} does not exist or has no free cell"))?;
         state.set_tick_length(self.tick_length);
-        self.hero_before = None;
-        self.hero_now = Some((state.world.zone, state.world.hero.position));
+        self.cells_before = None;
+        self.cells_now = Some(Cells::of(&state.world));
         self.session = Some(Session::new(state));
         self.zone = zone;
         self.redraw = true;
@@ -245,38 +244,24 @@ impl Play {
             let outcomes = session.advance_to(&self.game, time);
             self.report(&outcomes);
         }
-        let shift = self.current_hero_shift();
-        if shift != self.hero_shift {
-            self.hero_shift = shift;
+        let motion = self.current_motion();
+        if motion != self.motion {
+            self.motion = motion;
             self.redraw = true;
         }
         std::mem::take(&mut self.redraw)
     }
 
-    /// With [`Toggle::SmoothMovement`], the move of the hero back to the cell before the
-    /// last tick, for the part of the tick that did not go by yet.
-    fn current_hero_shift(&self) -> Shift {
-        let (Some(session), Some((zone_before, before)), Some((zone_now, now))) =
-            (&self.session, self.hero_before, self.hero_now)
-        else {
-            return Shift::NONE;
-        };
-        let dx = before.x.cast_signed() - now.x.cast_signed();
-        let dy = before.y.cast_signed() - now.y.cast_signed();
-        let one_step = dx.abs() + dy.abs() == 1;
-        if !self.toggles.is_on(Toggle::SmoothMovement) || zone_before != zone_now || !one_step {
-            return Shift::NONE;
-        }
-        let left = 1.0 - ease_in_out(session.tick_progress());
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_precision_loss,
-            reason = "values of at most one tile, 32 pixels"
-        )]
-        let pixels = |cells: isize| (cells as f64 * TILE_SIZE as f64 * left).round() as isize;
-        Shift {
-            x: pixels(dx),
-            y: pixels(dy),
+    /// With [`Toggle::SmoothMovement`], the motion of the hero and the characters for the
+    /// part of the tick that went by.
+    fn current_motion(&self) -> Motion {
+        match (&self.session, &self.cells_before, &self.cells_now) {
+            (Some(session), Some(before), Some(now))
+                if self.toggles.is_on(Toggle::SmoothMovement) =>
+            {
+                Motion::between(before, now, session.tick_progress())
+            }
+            _ => Motion::default(),
         }
     }
 
@@ -341,7 +326,9 @@ impl Play {
         let image = match &self.session {
             None => self.game.startup_image.clone(),
             Some(session) => {
-                da_render::frame_shifted(&self.game, &session.scene(&self.game), self.hero_shift)?
+                let mut scene = session.scene(&self.game);
+                let shifts = self.motion.apply(&mut scene);
+                da_render::frame_shifted(&self.game, &scene, &shifts)?
             }
         };
         let mut rgba = image.to_rgba(&self.game.palette);
@@ -450,9 +437,8 @@ impl Play {
         for outcome in outcomes {
             self.redraw = true;
             if let Command::Tick(_) = outcome.command {
-                let world = &outcome.state.world;
-                self.hero_before = self.hero_now;
-                self.hero_now = Some((world.zone, world.hero.position));
+                self.cells_before = self.cells_now.take();
+                self.cells_now = Some(Cells::of(&outcome.state.world));
             }
             if let Command::DropItemOnHero { item } = outcome.command {
                 let name = self.item_name(item);
@@ -473,15 +459,6 @@ impl Play {
             }
         }
     }
-}
-
-/// The smooth movement curve: the part of a step that is done at `progress` of the tick
-/// (both from 0 to 1). It starts and ends slowly (cubic "smoothstep", `3t² − 2t³`), so a
-/// step looks like a stride and not like a slide; at a progress of 1/2, half of the step
-/// is done.
-fn ease_in_out(progress: f64) -> f64 {
-    let t = progress.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 /// Equips the next weapon of the game, after the last one none. Returns a log line.
@@ -511,6 +488,8 @@ fn equip_next_weapon(game: &GameData, state: &mut GameState) -> String {
 #[cfg(test)]
 mod tests {
     use da_engine::{MIN_TICK_LENGTH, test_game};
+    use da_formats::tile::TILE_SIZE;
+    use da_render::Shift;
 
     use super::*;
 
@@ -597,17 +576,15 @@ mod tests {
         // A step through a door changes the zone; the test needs a step inside a zone.
         let arrows = [Buttons::DOWN, Buttons::LEFT, Buttons::RIGHT, Buttons::UP];
         let step = arrows.into_iter().cycle().take(40).find(|&arrow| {
-            let before = play.hero_now;
+            let before = play.cells_now.clone();
             play.key(Key::Button(arrow), KeyChange::Down, time);
             play.key(Key::Button(arrow), KeyChange::Up, time);
             time += TICK;
             play.advance_to(time);
-            let (Some((zone_before, at_before)), Some((zone_now, at_now))) =
-                (before, play.hero_now)
-            else {
+            let (Some(before), Some(now)) = (before, &play.cells_now) else {
                 return false;
             };
-            zone_before == zone_now && at_before != at_now
+            before.zone == now.zone && before.hero != now.hero
         });
         let step = step.expect("the hero can walk in a test zone");
         let full = TILE_SIZE.cast_signed();
@@ -617,15 +594,15 @@ mod tests {
             Buttons::LEFT => Shift { x: part, y: 0 },
             _ => Shift { x: -part, y: 0 },
         };
-        assert_eq!(play.hero_shift, expected(full), "right after the tick");
+        assert_eq!(play.motion.hero, expected(full), "right after the tick");
         play.advance_to(time + TICK / 4);
         // The curve starts slowly: after 1/4 of the tick, 5/32 of the step is done.
-        assert_eq!(play.hero_shift, expected(27), "a quarter of a tick later");
+        assert_eq!(play.motion.hero, expected(27), "a quarter of a tick later");
         assert!(play.advance_to(time + TICK / 2), "the picture changes");
-        assert_eq!(play.hero_shift, expected(full / 2), "half a tick later");
+        assert_eq!(play.motion.hero, expected(full / 2), "half a tick later");
         play.set_toggle(Toggle::SmoothMovement, false);
         play.advance_to(time + TICK / 2);
-        assert_eq!(play.hero_shift, Shift::NONE, "without the toggle");
+        assert_eq!(play.motion.hero, Shift::NONE, "without the toggle");
     }
 
     #[test]

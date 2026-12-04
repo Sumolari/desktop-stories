@@ -56,24 +56,25 @@ impl RgbImage {
 /// # Errors
 /// Returns an error when the scene refers to a tile that does not exist.
 pub fn frame(game: &GameData, scene: &Scene) -> Result<IndexedImage, MissingTile> {
-    frame_shifted(game, scene, Shift::NONE)
+    frame_shifted(game, scene, &[])
 }
 
-/// As [`frame`], with the sprites (the hero and the weapon) moved by `sprite_shift`.
+/// As [`frame`], with sprite `i` of the scene moved by `sprite_shifts[i]` (see
+/// [`render_cells`]).
 ///
 /// # Errors
 /// Returns an error when the scene refers to a tile that does not exist.
 pub fn frame_shifted(
     game: &GameData,
     scene: &Scene,
-    sprite_shift: Shift,
+    sprite_shifts: &[Shift],
 ) -> Result<IndexedImage, MissingTile> {
     let zone = render_cells(
         scene.width,
         &scene.cells,
         &game.tiles,
         &scene.sprites,
-        sprite_shift,
+        sprite_shifts,
         &scene.overlays,
     )?;
     let mut canvas = IndexedImage {

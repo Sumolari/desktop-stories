@@ -17,8 +17,9 @@ const FRAMES_PER_ROW: usize = 8;
 const WALK_ROWS: [usize; 2] = [1, 2];
 /// The layer of the ground.
 pub(crate) const FLOOR_LAYER: usize = 0;
-/// The layer of walls, objects and items. Floors are below it, roofs above it.
-pub(crate) const OBJECT_LAYER: usize = 1;
+/// The layer of walls, objects, items and characters. Floors are below it, roofs above
+/// it.
+pub const OBJECT_LAYER: usize = 1;
 /// After a push the hero goes into the cell of the object, unless a hotspot is there
 /// that is not of this kind. The walk code of the original game also ignores it. Its
 /// meaning is not known.
