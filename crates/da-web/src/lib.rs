@@ -1,19 +1,28 @@
 //! Desktop Adventures in a web browser. The page (`web/`) gives the bytes of the game
-//! files that the player chose, the key events with their `event.timeStamp`, and the
+//! files that the player chose, the key, mouse and gamepad input with its time, and the
 //! `requestAnimationFrame` times; [`WebGame`] runs the ticks that are due and gives the
 //! RGBA pixels for a canvas. All times are milliseconds of the page clock
 //! (`performance.now()`).
 
+use std::collections::HashMap;
 use std::time::Duration;
 
-use da_engine::{Buttons, MouseAction};
 use da_formats::GameData;
-use da_frontend::{Key, KeyChange, Play, TOGGLES, Toggle};
+use da_frontend::{Action, Play, TOGGLES, Toggle, help_lines};
+use da_input::{
+    Change, ControlKind, Device, GamepadPoller, GamepadStyle, KeyCode, PointerAction, PointerEvent,
+    Transition,
+};
 use wasm_bindgen::prelude::*;
+
+/// The device of the buttons of the page, for example "Give test items".
+const PAGE: Device = Device::program(0);
 
 #[wasm_bindgen]
 pub struct WebGame {
     play: Play,
+    /// The gamepads by their W3C `Gamepad.index`.
+    gamepads: HashMap<u32, GamepadPoller>,
 }
 
 #[wasm_bindgen]
@@ -29,6 +38,7 @@ impl WebGame {
         let game = GameData::from_bytes(daw, exe)?;
         Ok(Self {
             play: Play::new(game, first_zone),
+            gamepads: HashMap::new(),
         })
     }
 
@@ -48,29 +58,73 @@ impl WebGame {
         self.play.start(zone).map_err(|error| JsError::new(&error))
     }
 
-    /// Gives a key event: its `code` and `key`, whether it went down, and whether it is
-    /// a repeat. Returns whether the key means something to the game.
-    pub fn key(&mut self, code: &str, key: &str, down: bool, repeat: bool, time_ms: f64) -> bool {
-        let Some(key) = key_of(code, key) else {
-            return false;
-        };
-        let change = match (down, repeat) {
-            (false, _) => KeyChange::Up,
-            (true, false) => KeyChange::Down,
-            (true, true) => KeyChange::Repeat,
-        };
-        self.play.key(key, change, duration(time_ms))
+    /// Gives a key event: its `code` and `key`, and whether it went down (also for a
+    /// repeat) or up. Returns whether the key means something to the game.
+    pub fn key(&mut self, code: &str, key: &str, down: bool, time_ms: f64) -> bool {
+        let (code, character) = key_input(code, key);
+        let change = if down { Change::Down } else { Change::Up };
+        self.play
+            .key(Device::KEYBOARD, code, character, change, duration(time_ms))
     }
 
-    /// Gives a mouse event: `action` is `move`, `left-down`, `left-up` or `right-down`,
-    /// and (`x`, `y`) is a pixel of the picture. Returns whether the game knows the
-    /// action.
-    pub fn mouse(&mut self, action: &str, x: i32, y: i32, time_ms: f64) -> bool {
-        let Some((action, _)) = MouseAction::NAMES.iter().find(|(_, name)| *name == action) else {
+    /// Ends all keys, for example when the page loses the focus.
+    pub fn release_keyboard(&mut self, time_ms: f64) {
+        self.play
+            .release_device(Device::KEYBOARD, duration(time_ms));
+    }
+
+    /// Gives a mouse event: `action` is a name of [`PointerAction::NAMES`], and (`x`,
+    /// `y`) is a pixel of the picture. Returns whether the action has that name.
+    pub fn pointer(&mut self, action: &str, x: i32, y: i32, time_ms: f64) -> bool {
+        let Some(action) = PointerAction::from_name(action) else {
             return false;
         };
-        self.play.mouse(*action, x, y, duration(time_ms));
+        self.play.pointer(PointerEvent {
+            device: Device::MOUSE,
+            action,
+            x,
+            y,
+            time: duration(time_ms),
+        });
         true
+    }
+
+    /// Gives a poll of a gamepad with the W3C standard mapping: `index` is its
+    /// `Gamepad.index`, `buttons` holds 1 for each pressed button, and `axes` the axes,
+    /// in the order of the standard mapping.
+    pub fn gamepad(&mut self, index: u32, buttons: &[u8], axes: &[f32], time_ms: f64) {
+        let pressed: Vec<bool> = buttons.iter().map(|&button| button != 0).collect();
+        let device = Device::gamepad(index);
+        let events =
+            self.gamepads
+                .entry(index)
+                .or_default()
+                .poll(device, &pressed, axes, duration(time_ms));
+        for event in events {
+            self.play.control(event);
+        }
+    }
+
+    /// Ends all that a gamepad holds, when it goes away.
+    pub fn gamepad_removed(&mut self, index: u32, time_ms: f64) {
+        self.gamepads.remove(&index);
+        self.play
+            .release_device(Device::gamepad(index), duration(time_ms));
+    }
+
+    /// The controls of each action: of the keyboard when `gamepad_id` is empty, else of a
+    /// gamepad with this W3C `Gamepad.id`, with the button names of its maker.
+    #[must_use]
+    pub fn help(&self, gamepad_id: &str) -> Vec<web_help::HelpEntry> {
+        let (kind, style) = if gamepad_id.is_empty() {
+            (ControlKind::Keyboard, GamepadStyle::Generic)
+        } else {
+            (ControlKind::Gamepad, GamepadStyle::from_name(gamepad_id))
+        };
+        help_lines(self.play.bindings(), kind, style)
+            .into_iter()
+            .map(|(labels, text)| web_help::HelpEntry { labels, text })
+            .collect()
     }
 
     /// Counts a frame at `time_ms` (the `requestAnimationFrame` time), runs the ticks
@@ -85,8 +139,14 @@ impl WebGame {
     }
 
     pub fn give_test_items(&mut self) {
-        self.play
-            .key(Key::TestItems, KeyChange::Down, Duration::ZERO);
+        for change in [Change::Down, Change::Up] {
+            self.play.input(Transition {
+                device: PAGE,
+                action: Action::TestItems,
+                change,
+                time: Duration::ZERO,
+            });
+        }
     }
 
     #[must_use]
@@ -164,56 +224,33 @@ mod web_image {
     }
 }
 
+mod web_help {
+    use wasm_bindgen::prelude::*;
+
+    /// The labels of the controls of one action, and the text of the action.
+    #[wasm_bindgen(getter_with_clone)]
+    pub struct HelpEntry {
+        pub labels: Vec<String>,
+        pub text: String,
+    }
+}
+
 /// The game buttons use the place of the key on the keyboard (`code`), as the original
 /// game; the other keys use the character on the key (`key`), so that `+` works on every
 /// keyboard layout. With Num Lock off, the number pad keys give the arrows, Home, Page
 /// Up, End, Page Down and Insert as `key`, and act as these keys, as for the original
-/// game. Space attacks, as in the original game, and also closes a text.
-fn key_of(code: &str, key: &str) -> Option<Key> {
-    let place = if code.starts_with("Numpad") && code != "NumpadEnter" {
-        key
-    } else {
-        code
-    };
-    let button = match place {
-        "ArrowUp" => Some(Buttons::UP),
-        "ArrowDown" => Some(Buttons::DOWN),
-        "ArrowLeft" => Some(Buttons::LEFT),
-        "ArrowRight" => Some(Buttons::RIGHT),
-        "Home" => Some(Buttons::UP_LEFT),
-        "PageUp" => Some(Buttons::UP_RIGHT),
-        "End" => Some(Buttons::DOWN_LEFT),
-        "PageDown" => Some(Buttons::DOWN_RIGHT),
-        "Space" => Some(Buttons::ACTION.with(Buttons::ATTACK)),
-        "Enter" | "NumpadEnter" => Some(Buttons::ACTION),
-        "ShiftLeft" | "ShiftRight" => Some(Buttons::PUSH),
-        "Insert" | "KeyA" => Some(Buttons::ATTACK),
+/// game.
+fn key_input(code: &str, key: &str) -> (Option<KeyCode>, Option<char>) {
+    let num_pad_navigation = (code.starts_with("Numpad") && code != "NumpadEnter")
+        .then(|| KeyCode::from_code(key))
+        .flatten();
+    let place = num_pad_navigation.or_else(|| KeyCode::from_code(code));
+    let mut characters = key.chars();
+    let character = match (characters.next(), characters.next()) {
+        (Some(character), None) => Some(character),
         _ => None,
     };
-    if let Some(button) = button {
-        return Some(Key::Button(button));
-    }
-    Some(match key {
-        "w" | "W" => Key::NextWeapon,
-        "g" | "G" => Key::TestItems,
-        "i" | "I" => Key::Inventory,
-        "+" => Key::Faster,
-        "-" => Key::Slower,
-        "n" | "N" => Key::NextZone,
-        "p" | "P" => Key::PreviousZone,
-        "h" | "H" => Key::StartupImage,
-        _ => {
-            let mut characters = key.chars();
-            let (Some(character), None) = (characters.next(), characters.next()) else {
-                return None;
-            };
-            match character.to_digit(10) {
-                Some(digit @ 1..=9) => Key::DropItem(digit as usize - 1),
-                Some(_) => return None,
-                None => Key::FlipToggle(Toggle::of_key(character)?),
-            }
-        }
-    })
+    (place, character)
 }
 
 /// A time of the page clock. A time that is not a number or is before zero is zero.
@@ -225,33 +262,53 @@ fn duration(time_ms: f64) -> Duration {
 mod tests {
     use super::*;
 
+    fn game() -> WebGame {
+        let game = da_engine::test_game::game();
+        WebGame {
+            play: Play::new(game, 0),
+            gamepads: HashMap::new(),
+        }
+    }
+
     #[test]
-    fn buttons_use_the_key_place_and_the_other_keys_use_the_character() {
-        assert_eq!(key_of("KeyA", "q"), Some(Key::Button(Buttons::ATTACK)));
-        assert_eq!(key_of("BracketRight", "+"), Some(Key::Faster));
-        assert_eq!(key_of("Digit3", "3"), Some(Key::DropItem(2)));
-        assert_eq!(key_of("Digit0", "0"), None);
-        assert_eq!(key_of("KeyQ", "q"), None);
-        assert_eq!(key_of("End", "End"), Some(Key::Button(Buttons::DOWN_LEFT)));
-        assert_eq!(key_of("KeyN", "n"), Some(Key::NextZone));
-        let space = Buttons::ACTION.with(Buttons::ATTACK);
-        assert_eq!(key_of("Space", " "), Some(Key::Button(space)));
+    fn keys_use_their_place_or_their_character() {
+        assert_eq!(key_input("KeyA", "q"), (Some(KeyCode::KeyA), Some('q')));
+        assert_eq!(key_input("Numpad7", "Home"), (Some(KeyCode::Home), None));
         assert_eq!(
-            key_of("Numpad7", "Home"),
-            Some(Key::Button(Buttons::UP_LEFT))
+            key_input("Numpad0", "Insert"),
+            (Some(KeyCode::Insert), None)
         );
         assert_eq!(
-            key_of("Numpad0", "Insert"),
-            Some(Key::Button(Buttons::ATTACK))
-        );
-        assert_eq!(
-            key_of("Numpad8", "8"),
-            Some(Key::DropItem(7)),
+            key_input("Numpad8", "8"),
+            (Some(KeyCode::Numpad8), Some('8')),
             "Num Lock on"
         );
-        assert_eq!(
-            key_of("Semicolon", "M"),
-            Some(Key::FlipToggle(Toggle::SmoothMovement))
-        );
+        assert_eq!(key_input("Space", " "), (Some(KeyCode::Space), Some(' ')));
+        assert_eq!(key_input("Fn", "Unidentified"), (None, None));
+    }
+
+    #[test]
+    fn only_keys_with_an_action_are_used() {
+        let mut game = game();
+        assert!(game.key("KeyA", "q", true, 0.0));
+        assert!(game.key("BracketRight", "+", true, 0.0));
+        assert!(game.key("Digit3", "3", true, 0.0));
+        assert!(!game.key("Digit0", "0", true, 0.0));
+        assert!(!game.key("KeyQ", "q", true, 0.0));
+        assert!(game.key("Semicolon", "M", true, 0.0));
+        assert!(game.toggle_on("smooth-movement").unwrap());
+    }
+
+    #[test]
+    fn help_names_the_buttons_of_the_gamepad() {
+        let game = game();
+        let help = game.help("054c-0ce6-DualSense Wireless Controller");
+        let attack = help
+            .iter()
+            .find(|entry| entry.text.starts_with("attack, take"))
+            .unwrap();
+        assert_eq!(attack.labels, ["✕"]);
+        let keys = game.help("");
+        assert!(keys.iter().any(|entry| entry.labels == ["Space"]));
     }
 }

@@ -1,6 +1,7 @@
-// Connects the page to the game: file inputs, keys, the canvas and the frame loop.
-// Key events and frames use the same clock (performance.now), so the game applies each
-// key at the time when it happened.
+// Connects the page to the game: file inputs, keys, the mouse, gamepads, the canvas and
+// the frame loop. Input events and frames use the same clock (performance.now), so the
+// game applies each input at the time when it happened. The game decides what each
+// control means and gives the help texts; the page only gives the events.
 
 import init, { WebGame } from "./pkg/da_web.js";
 
@@ -9,9 +10,6 @@ const canvas = $("screen");
 const context = canvas.getContext("2d");
 
 let game = null;
-/** The game keys that are down now (code to key), to release them when the page loses
- * the focus. */
-const down = new Map();
 
 await init();
 
@@ -29,6 +27,7 @@ $("load").addEventListener("submit", async (event) => {
   }
   $("zone").max = game.last_zone();
   showToggles();
+  showHelp($("key-help"), "");
   $("load").hidden = true;
   $("game").hidden = false;
   $("side").hidden = false;
@@ -55,20 +54,13 @@ function start(zone) {
   }
 }
 
-// The game decides what each key means; the page only gives the events.
 window.addEventListener("keydown", (event) => {
   if (!game || event.target instanceof HTMLInputElement) return;
-  if (game.key(event.code, event.key, true, event.repeat, event.timeStamp)) {
-    down.set(event.code, event.key);
-    event.preventDefault();
-  }
+  if (game.key(event.code, event.key, true, event.timeStamp)) event.preventDefault();
 });
 
 window.addEventListener("keyup", (event) => {
-  if (game?.key(event.code, event.key, false, false, event.timeStamp)) {
-    down.delete(event.code);
-    event.preventDefault();
-  }
+  if (game?.key(event.code, event.key, false, event.timeStamp)) event.preventDefault();
 });
 
 /** The game picture pixel under the mouse pointer. */
@@ -83,28 +75,48 @@ function picturePixel(event) {
 function mouse(action, event) {
   if (!game) return;
   const [x, y] = picturePixel(event);
-  game.mouse(action, x, y, event.timeStamp);
+  game.pointer(action, x, y, event.timeStamp);
 }
 
 // The window gets the moves and the release of the left button also out of the canvas,
 // so that a walk with the button held goes on and ends.
 window.addEventListener("mousemove", (event) => mouse("move", event));
 canvas.addEventListener("mousedown", (event) => {
-  if (event.button === 0) mouse("left-down", event);
-  if (event.button === 2) mouse("right-down", event);
+  if (event.button === 0) mouse("primary-down", event);
+  if (event.button === 2) mouse("secondary-down", event);
   event.preventDefault();
 });
 window.addEventListener("mouseup", (event) => {
-  if (event.button === 0) mouse("left-up", event);
+  if (event.button === 0) mouse("primary-up", event);
+  if (event.button === 2) mouse("secondary-up", event);
 });
 canvas.addEventListener("contextmenu", (event) => event.preventDefault());
 
-window.addEventListener("blur", () => {
-  for (const [code, key] of down) game.key(code, key, false, false, performance.now());
-  down.clear();
+window.addEventListener("blur", () => game?.release_keyboard(performance.now()));
+
+// The browser gives the state of a gamepad only when the page asks for it, so each frame
+// gives a poll of each gamepad with the standard mapping.
+function pollGamepads(time) {
+  for (const pad of navigator.getGamepads()) {
+    if (pad?.mapping !== "standard") continue;
+    const buttons = Uint8Array.from(pad.buttons, (button) => (button.pressed ? 1 : 0));
+    game.gamepad(pad.index, buttons, Float32Array.from(pad.axes), time);
+  }
+}
+
+window.addEventListener("gamepadconnected", (event) => {
+  if (!game || event.gamepad.mapping !== "standard") return;
+  log(`gamepad: ${event.gamepad.id}`);
+  showHelp($("gamepad-help"), event.gamepad.id);
+  $("gamepad-help").hidden = false;
+});
+
+window.addEventListener("gamepaddisconnected", (event) => {
+  game?.gamepad_removed(event.gamepad.index, performance.now());
 });
 
 function frame(time) {
+  pollGamepads(time);
   if (game.frame(time)) draw();
   for (const line of game.take_log()) log(line);
   requestAnimationFrame(frame);
@@ -159,6 +171,24 @@ function showInventory() {
       return entry;
     }),
   );
+}
+
+/** The controls of each action, from the bindings of the game: of the keyboard, or of the
+ * gamepad with this id. */
+function showHelp(view, gamepadId) {
+  const entries = game.help(gamepadId).map((entry) => {
+    const item = document.createElement("span");
+    entry.labels.forEach((label, index) => {
+      if (index > 0) item.append(" or ");
+      const key = document.createElement("kbd");
+      key.textContent = label;
+      item.append(key);
+    });
+    item.append(` ${entry.text}`);
+    entry.free();
+    return item;
+  });
+  view.replaceChildren(...entries.flatMap((item, index) => (index > 0 ? [" · ", item] : [item])));
 }
 
 function log(line) {

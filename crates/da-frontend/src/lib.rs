@@ -1,12 +1,13 @@
-//! What the front ends share. A front end changes its own key events into [`Key`]
-//! values and gives them to [`Play`] with their times, shows the picture and the status
-//! line, and shows the log lines to the player. The meaning of each key is only here.
+//! What the front ends share. A front end changes the raw events of its devices into the
+//! `da-input` types (keys, gamepad controls, pointer events) and gives them to [`Play`]
+//! with their times; it shows the picture, the status line, the log lines and the help
+//! of [`input`]. The meaning of each control is only in the bindings of [`input`].
 
 pub mod frame_stats;
+pub mod input;
 mod motion;
 pub mod toggles;
 
-use std::fmt::Write as _;
 use std::time::Duration;
 
 use da_engine::{
@@ -16,10 +17,15 @@ use da_engine::{
 use da_formats::GameData;
 use da_formats::character::{CharacterKind, ITEM_FRAME};
 use da_formats::tile::TILE_SIZE;
+use da_input::{
+    Bindings, Change, Control, ControlEvent, Device, KeyCode, Mixer, PointerAction, PointerEvent,
+    Transition,
+};
 use da_render::MissingTile;
 use da_session::Session;
 
 pub use crate::frame_stats::{FrameRates, FrameStats};
+pub use crate::input::{Action, default_bindings, gamepad_help, help_lines, key_help};
 use crate::motion::{Cells, Motion};
 pub use crate::toggles::{TOGGLES, Toggle, ToggleInfo, Toggles};
 
@@ -40,73 +46,8 @@ pub struct Picture {
 const SEED: u64 = 0;
 /// How much one press of + or - changes the tick length.
 const SPEED_STEP: Duration = Duration::from_millis(10);
-/// The items of [`Key::TestItems`]: three healing items and one harmful item.
+/// The items of [`Action::TestItems`]: three healing items and one harmful item.
 const TEST_ITEMS: [u16; 4] = [696, 1085, 1133, 1038];
-
-/// The keys that mean something to [`Play`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Key {
-    /// A button of the game. The original game uses the arrows, and Home, Page Up, End
-    /// and Page Down for the diagonals, to walk (also the number pad with Num Lock off);
-    /// Shift to push and pull; and Space or Insert to attack and to take a found item.
-    /// Texts close in a window of their own; the engine closes them with the action
-    /// button.
-    Button(Buttons),
-    /// Equips the next weapon of the game (W). It does not check the inventory.
-    NextWeapon,
-    /// Adds [`TEST_ITEMS`] to the inventory (G).
-    TestItems,
-    /// Writes the inventory to the log (I).
-    Inventory,
-    /// Drops the inventory item at this index on the hero (1 to 9).
-    DropItem(usize),
-    /// Makes the game faster (+) or slower (-).
-    Faster,
-    Slower,
-    /// Starts a new game in the next or previous zone (N, P).
-    NextZone,
-    PreviousZone,
-    /// Shows the start-up image (H).
-    StartupImage,
-    /// Turns a toggle on or off (the key of the toggle in [`TOGGLES`]).
-    FlipToggle(Toggle),
-}
-
-/// The usual keys of all [`Key`] values, for the help text of a front end.
-#[must_use]
-pub fn key_help() -> String {
-    let toggles = TOGGLES.iter().fold(String::new(), |mut text, info| {
-        let default = if info.default { "on" } else { "off" };
-        let key = info.key.to_ascii_uppercase();
-        let _ = write!(
-            text,
-            ", {key} = {} on or off (default {default})",
-            info.name
-        );
-        text
-    });
-    format!(
-        "arrows, and Home, Page Up, End or Page Down for the diagonals = walk (hold to keep \
-         walking; also leave the start-up image), left mouse button = walk towards the \
-         cursor, right mouse button = attack, Shift + walk = push and pull, Space = attack, \
-         close a text or take a found item (as in the original game), Enter = close a text, \
-         Insert or A = attack (with Num Lock off, the number pad walks and 0 attacks), W = \
-         equip the next weapon (no inventory check), G = give test items (Hierbabuena, \
-         Botiquín, Plátanos, Tequila), I = show the inventory, 1 to 9 = drop that inventory \
-         item on the hero, + or - = faster or slower game (tick length 96 to 185 ms, default \
-         140 ms, as in the original \"Velocidad del Juego\" option), P or N = previous or next \
-         zone, H = start-up image{toggles}"
-    )
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KeyChange {
-    Down,
-    /// The key stays down, and the system sends the key again. A button ignores it: the
-    /// engine repeats the last key itself.
-    Repeat,
-    Up,
-}
 
 #[derive(Debug)]
 pub struct Play {
@@ -130,6 +71,8 @@ pub struct Play {
     /// The debug text of [`Toggle::FrameStats`], and when it changed last.
     frame_stats_text: String,
     frame_stats_time: Option<Duration>,
+    /// The held controls of all devices.
+    mixer: Mixer<Action>,
 }
 
 impl Play {
@@ -150,6 +93,7 @@ impl Play {
             frame_stats: FrameStats::default(),
             frame_stats_text: String::new(),
             frame_stats_time: None,
+            mixer: Mixer::new(default_bindings()),
         }
     }
 
@@ -227,24 +171,108 @@ impl Play {
         Ok(())
     }
 
-    /// Gives a key event at `time` of the front-end clock. Returns whether the key means
-    /// something here, so that the front end does not also use it (for example to scroll
-    /// a page).
-    pub fn key(&mut self, key: Key, change: KeyChange, time: Duration) -> bool {
-        if let Key::Button(button) = key {
-            self.button(button, change, time);
-        } else if change == KeyChange::Down {
-            self.action(key);
-        }
+    #[must_use]
+    pub fn bindings(&self) -> &Bindings<Action> {
+        self.mixer.bindings()
+    }
+
+    /// Uses other bindings from `time` of the front-end clock on.
+    pub fn set_bindings(&mut self, bindings: Bindings<Action>, time: Duration) {
+        let transitions = self.mixer.set_bindings(bindings, Device::KEYBOARD, time);
+        self.run(&transitions);
+    }
+
+    /// Gives a keyboard key of `device` at `time` of the front-end clock: `code` is its
+    /// place, if the platform knows it, and `character` the character that it types. A
+    /// repeat of a held key is a [`Change::Down`] again. Returns whether the key has an
+    /// action, so that the front end does not also use it (for example to scroll a page).
+    pub fn key(
+        &mut self,
+        device: Device,
+        code: Option<KeyCode>,
+        character: Option<char>,
+        change: Change,
+        time: Duration,
+    ) -> bool {
+        let Some(transitions) = self.mixer.key(device, code, character, change, time) else {
+            return false;
+        };
+        self.run(&transitions);
         true
     }
 
-    /// Sets the buttons whose keys are down now, for a front end that can read the
-    /// keyboard: then a lost key event, for example when the window lost the focus,
-    /// does not leave a button down.
-    pub fn set_held(&mut self, buttons: Buttons) {
+    /// Gives a control of a device that went down or up, for example a gamepad button.
+    pub fn control(&mut self, event: ControlEvent) {
+        let transitions = self.mixer.control(event);
+        self.run(&transitions);
+    }
+
+    /// Starts or ends an action without a control: the input of a program, for example an
+    /// agent, a script or a recorded stream.
+    pub fn input(&mut self, transition: Transition<Action>) {
+        let transitions = self.mixer.action(transition);
+        self.run(&transitions);
+    }
+
+    /// Ends all that `device` holds, for example when a gamepad goes away or the window
+    /// loses the keyboard focus.
+    pub fn release_device(&mut self, device: Device, time: Duration) {
+        let transitions = self.mixer.release_device(device, time);
+        self.run(&transitions);
+    }
+
+    /// Ends the controls of `device` for which `released` is true. For a front end that
+    /// can read the device state: then a lost event does not leave a control down.
+    pub fn release_controls(
+        &mut self,
+        device: Device,
+        released: impl Fn(Control) -> bool,
+        time: Duration,
+    ) {
+        let transitions = self.mixer.release_controls(device, released, time);
+        self.run(&transitions);
+    }
+
+    /// Runs what the actions that started or ended do.
+    fn run(&mut self, transitions: &[Transition<Action>]) {
+        let Some(time) = transitions.first().map(|transition| transition.time) else {
+            return;
+        };
+        let mut buttons_changed = false;
+        for transition in transitions {
+            match (transition.action, transition.change) {
+                (Action::Button(_), _) => buttons_changed = true,
+                (action, Change::Down) => self.action(action),
+                (_, Change::Up) => {}
+            }
+            if self.session.is_none()
+                && transition.change == Change::Down
+                && transition.action.walks()
+            {
+                self.start_or_log(self.zone);
+            }
+        }
+        if buttons_changed {
+            self.give_held_buttons(time);
+        }
+    }
+
+    /// Gives the buttons of the active actions to the game.
+    fn give_held_buttons(&mut self, time: Duration) {
+        let held =
+            self.mixer
+                .active()
+                .into_iter()
+                .fold(Buttons::NONE, |held, action| match action {
+                    Action::Button(button) => held.with(button),
+                    _ => held,
+                });
         if let Some(session) = &mut self.session {
-            session.set_held(buttons);
+            // The ticks that were due before the event run first, so that the event
+            // reaches the first tick after it.
+            let outcomes = session.advance_to(&self.game, time);
+            session.set_held(held);
+            self.report(&outcomes);
         }
     }
 
@@ -276,9 +304,16 @@ impl Play {
         }
     }
 
-    /// Gives a mouse message at `time` of the front-end clock, with the cursor at pixel
-    /// (`x`, `y`) of [`Play::picture`]. Nothing happens on the start-up image.
-    pub fn mouse(&mut self, action: MouseAction, x: i32, y: i32, time: Duration) {
+    /// Gives a pointer event, with the pointer at a pixel of [`Play::picture`]. The game
+    /// gets it as a mouse message. Nothing happens on the start-up image.
+    pub fn pointer(&mut self, event: PointerEvent) {
+        let action = match event.action {
+            PointerAction::Move => MouseAction::Move,
+            PointerAction::PrimaryDown => MouseAction::LeftDown,
+            PointerAction::PrimaryUp => MouseAction::LeftUp,
+            PointerAction::SecondaryDown => MouseAction::RightDown,
+            PointerAction::SecondaryUp => return,
+        };
         let Some(session) = &mut self.session else {
             return;
         };
@@ -286,11 +321,11 @@ impl Play {
         let (left, top) = da_render::zone_origin(zone.width * TILE_SIZE, zone.height * TILE_SIZE);
         let pixel = |origin: usize| i32::try_from(origin).unwrap_or(i32::MAX);
         let at = Point {
-            x: x.saturating_sub(pixel(left)),
-            y: y.saturating_sub(pixel(top)),
+            x: event.x.saturating_sub(pixel(left)),
+            y: event.y.saturating_sub(pixel(top)),
         };
         // As for a key: the ticks that were due before the message run first.
-        let outcomes = session.advance_to(&self.game, time);
+        let outcomes = session.advance_to(&self.game, event.time);
         session.mouse(MouseEvent { action, at });
         self.report(&outcomes);
     }
@@ -376,41 +411,15 @@ impl Play {
         })
     }
 
-    fn button(&mut self, button: Buttons, change: KeyChange, time: Duration) {
-        let Some(session) = &mut self.session else {
-            const WALK_KEYS: [Buttons; 8] = [
-                Buttons::UP,
-                Buttons::DOWN,
-                Buttons::LEFT,
-                Buttons::RIGHT,
-                Buttons::UP_LEFT,
-                Buttons::UP_RIGHT,
-                Buttons::DOWN_LEFT,
-                Buttons::DOWN_RIGHT,
-            ];
-            if change == KeyChange::Down && WALK_KEYS.contains(&button) {
-                self.start_or_log(self.zone);
-            }
-            return;
-        };
-        // The ticks that were due before the event run first, so that the event reaches
-        // the first tick after it.
-        let outcomes = session.advance_to(&self.game, time);
-        match change {
-            KeyChange::Down => session.press(button),
-            KeyChange::Repeat => {}
-            KeyChange::Up => session.release(button),
-        }
-        self.report(&outcomes);
-    }
-
-    fn action(&mut self, key: Key) {
+    fn action(&mut self, key: Action) {
         self.redraw = true;
         match key {
-            Key::StartupImage => self.session = None,
-            Key::NextZone => self.start_or_log(self.zone.saturating_add(1).min(self.last_zone())),
-            Key::PreviousZone => self.start_or_log(self.zone.saturating_sub(1)),
-            Key::FlipToggle(toggle) => {
+            Action::StartupImage => self.session = None,
+            Action::NextZone => {
+                self.start_or_log(self.zone.saturating_add(1).min(self.last_zone()));
+            }
+            Action::PreviousZone => self.start_or_log(self.zone.saturating_sub(1)),
+            Action::FlipToggle(toggle) => {
                 let on = !self.toggles.is_on(toggle);
                 self.toggles.set(toggle, on);
                 self.log
@@ -420,29 +429,29 @@ impl Play {
         }
     }
 
-    /// The keys that change the current game outside the rules.
-    fn game_action(&mut self, key: Key) {
+    /// The actions that change the current game outside the rules.
+    fn game_action(&mut self, key: Action) {
         let Some(session) = &mut self.session else {
             return;
         };
         let state = session.state_mut();
         match key {
-            Key::NextWeapon => {
+            Action::NextWeapon => {
                 let line = equip_next_weapon(&self.game, state);
                 self.log.push(line);
             }
-            Key::TestItems => {
+            Action::TestItems => {
                 state.world.inventory.extend(TEST_ITEMS);
                 self.log_inventory();
             }
-            Key::Inventory => self.log_inventory(),
-            Key::DropItem(index) => match state.world.inventory.get(index) {
+            Action::Inventory => self.log_inventory(),
+            Action::DropItem(index) => match state.world.inventory.get(index) {
                 Some(&item) => session.queue(Command::DropItemOnHero { item }),
                 None => self.log.push(format!("no item {}", index + 1)),
             },
-            Key::Faster | Key::Slower => {
+            Action::Faster | Action::Slower => {
                 let length = state.tick_length();
-                state.set_tick_length(if key == Key::Faster {
+                state.set_tick_length(if key == Action::Faster {
                     length.saturating_sub(SPEED_STEP)
                 } else {
                     length + SPEED_STEP
@@ -451,11 +460,11 @@ impl Play {
                 self.log
                     .push(format!("tick length: {} ms", self.tick_length.as_millis()));
             }
-            Key::Button(_)
-            | Key::StartupImage
-            | Key::NextZone
-            | Key::PreviousZone
-            | Key::FlipToggle(_) => {}
+            Action::Button(_)
+            | Action::StartupImage
+            | Action::NextZone
+            | Action::PreviousZone
+            | Action::FlipToggle(_) => {}
         }
     }
 
@@ -531,6 +540,7 @@ fn equip_next_weapon(game: &GameData, state: &mut GameState) -> String {
 mod tests {
     use da_engine::{MIN_TICK_LENGTH, test_game};
     use da_formats::tile::TILE_SIZE;
+    use da_input::GamepadButton;
     use da_render::Shift;
 
     use super::*;
@@ -543,23 +553,38 @@ mod tests {
         play
     }
 
-    fn down(play: &mut Play, key: Key) {
-        play.key(key, KeyChange::Down, Duration::ZERO);
+    /// A program device for the tests.
+    const TEST: Device = Device::program(0);
+
+    fn act(play: &mut Play, action: Action, change: Change, time: Duration) {
+        play.input(Transition {
+            device: TEST,
+            action,
+            change,
+            time,
+        });
+    }
+
+    /// Starts and ends `action` at once.
+    fn tap(play: &mut Play, action: Action) {
+        act(play, action, Change::Down, Duration::ZERO);
+        act(play, action, Change::Up, Duration::ZERO);
+    }
+
+    fn key(play: &mut Play, code: KeyCode, change: Change, time: Duration) -> bool {
+        play.key(Device::KEYBOARD, Some(code), None, change, time)
     }
 
     #[test]
-    fn an_arrow_leaves_the_start_up_image() {
+    fn a_walk_leaves_the_start_up_image() {
         let mut play = Play::new(test_game::game(), 0);
         assert_eq!(play.status(), "start-up image");
-        play.key(
-            Key::Button(Buttons::ACTION),
-            KeyChange::Down,
-            Duration::ZERO,
-        );
+        tap(&mut play, Action::Button(Buttons::ACTION));
         assert_eq!(play.status(), "start-up image");
-        play.key(Key::Button(Buttons::UP), KeyChange::Down, Duration::ZERO);
+        key(&mut play, KeyCode::ArrowUp, Change::Down, Duration::ZERO);
         assert!(play.status().starts_with("zone 0 "), "{}", play.status());
-        down(&mut play, Key::StartupImage);
+        assert!(play.mixer.is_active(Action::Button(Buttons::UP)));
+        tap(&mut play, Action::StartupImage);
         assert_eq!(play.status(), "start-up image");
     }
 
@@ -567,12 +592,55 @@ mod tests {
     fn a_tap_between_two_ticks_reaches_the_next_tick() {
         let mut play = playing();
         let start = Duration::from_secs(3);
-        let up = Key::Button(Buttons::UP);
         assert!(play.advance_to(start), "a new game must be drawn");
-        play.key(up, KeyChange::Down, start + TICK / 4);
-        play.key(up, KeyChange::Up, start + TICK / 2);
+        assert!(key(
+            &mut play,
+            KeyCode::ArrowUp,
+            Change::Down,
+            start + TICK / 4
+        ));
+        assert!(key(
+            &mut play,
+            KeyCode::ArrowUp,
+            Change::Up,
+            start + TICK / 2
+        ));
         assert!(play.advance_to(start + TICK));
         assert!(!play.advance_to(start + TICK + TICK / 2));
+    }
+
+    #[test]
+    fn keys_without_an_action_are_not_used() {
+        let mut play = playing();
+        assert!(!key(&mut play, KeyCode::KeyQ, Change::Down, Duration::ZERO));
+        assert!(play.key(
+            Device::KEYBOARD,
+            None,
+            Some('N'),
+            Change::Down,
+            Duration::ZERO
+        ));
+        assert_eq!(play.zone(), play.last_zone());
+    }
+
+    #[test]
+    fn two_devices_hold_a_button_until_both_let_it_go() {
+        let mut play = playing();
+        let pad = Device::gamepad(3);
+        let south = Control::Gamepad(GamepadButton::South);
+        let attack = Action::Button(Buttons::ACTION.with(Buttons::ATTACK));
+        let time = Duration::ZERO;
+        key(&mut play, KeyCode::Space, Change::Down, time);
+        play.control(ControlEvent {
+            device: pad,
+            control: south,
+            change: Change::Down,
+            time,
+        });
+        key(&mut play, KeyCode::Space, Change::Up, time);
+        assert!(play.mixer.is_active(attack));
+        play.release_device(pad, time);
+        assert!(!play.mixer.is_active(attack));
     }
 
     #[test]
@@ -583,7 +651,7 @@ mod tests {
         play.advance_to(TICK);
         assert_eq!(play.take_log(), ["cannot drop 9999  now"]);
         assert_eq!(play.take_log(), Vec::<String>::new());
-        down(&mut play, Key::DropItem(0));
+        tap(&mut play, Action::DropItem(0));
         assert_eq!(play.take_log(), ["no item 1"]);
     }
 
@@ -591,10 +659,11 @@ mod tests {
     fn the_speed_stays_in_the_limits_of_the_original_and_in_the_next_game() {
         let mut play = playing();
         for _ in 0..20 {
-            down(&mut play, Key::Faster);
+            tap(&mut play, Action::Faster);
         }
-        play.key(Key::Slower, KeyChange::Repeat, Duration::ZERO);
-        let fastest = format!("tick {} ms", MIN_TICK_LENGTH.as_millis());
+        act(&mut play, Action::Slower, Change::Down, Duration::ZERO);
+        act(&mut play, Action::Slower, Change::Down, Duration::ZERO);
+        let fastest = format!("tick {} ms", (MIN_TICK_LENGTH + SPEED_STEP).as_millis());
         assert!(play.status().ends_with(&fastest), "{}", play.status());
         play.start(0).unwrap();
         assert!(play.status().ends_with(&fastest), "{}", play.status());
@@ -603,11 +672,7 @@ mod tests {
     #[test]
     fn smooth_movement_draws_the_hero_between_the_two_cells_of_a_step() {
         let mut play = playing();
-        play.key(
-            Key::FlipToggle(Toggle::SmoothMovement),
-            KeyChange::Down,
-            Duration::ZERO,
-        );
+        tap(&mut play, Action::FlipToggle(Toggle::SmoothMovement));
         assert_eq!(play.take_log(), ["smooth-movement: on"]);
         let mut time = Duration::from_secs(1);
         // The entry script of the zone runs first; the hero cannot walk then.
@@ -620,10 +685,10 @@ mod tests {
         let step = arrows.into_iter().cycle().take(40).find(|&arrow| {
             let before = play.cells_now.clone();
             // The release of a key before the tick stops the walk, so it comes after it.
-            play.key(Key::Button(arrow), KeyChange::Down, time);
+            act(&mut play, Action::Button(arrow), Change::Down, time);
             time += TICK;
             play.advance_to(time);
-            play.key(Key::Button(arrow), KeyChange::Up, time);
+            act(&mut play, Action::Button(arrow), Change::Up, time);
             let (Some(before), Some(now)) = (before, &play.cells_now) else {
                 return false;
             };
@@ -647,7 +712,6 @@ mod tests {
         play.advance_to(time + TICK / 2);
         assert_eq!(play.motion.hero, Shift::NONE, "without the toggle");
     }
-
     #[test]
     fn frame_stats_make_a_text_only_with_the_toggle() {
         // The test game has no hero tiles, so this test checks the text, not the picture;
@@ -681,9 +745,9 @@ mod tests {
     #[test]
     fn the_zone_keys_stay_in_the_zones_of_the_game() {
         let mut play = playing();
-        down(&mut play, Key::PreviousZone);
+        tap(&mut play, Action::PreviousZone);
         assert_eq!(play.zone(), 0);
-        down(&mut play, Key::NextZone);
+        tap(&mut play, Action::NextZone);
         assert_eq!(play.zone(), play.last_zone());
         assert_eq!(play.take_log(), Vec::<String>::new());
     }

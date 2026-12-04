@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 da-engine = { path = "../da-engine" }
 da-formats = { path = "../da-formats" }
+da-input = { path = "../da-input" }
 da-render = { path = "../da-render" }
 da-session = { path = "../da-session" }
 

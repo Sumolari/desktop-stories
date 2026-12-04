@@ -1,12 +1,18 @@
+use std::collections::HashMap;
 use std::error::Error;
 use std::fs;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use da_engine::{Buttons, MouseAction};
 use da_formats::GameData;
-use da_frontend::{Key, KeyChange, Picture, Play, Toggle, key_help};
-use sdl3::event::Event;
+use da_frontend::{Picture, Play, gamepad_help, key_help};
+use da_input::{
+    Axis, Change, Control, ControlEvent, Device, GamepadButton, GamepadStyle, KeyCode,
+    PointerAction, PointerEvent, StickReader,
+};
+use sdl3::GamepadSubsystem;
+use sdl3::event::{Event, WindowEvent};
+use sdl3::gamepad::{self, Gamepad};
 use sdl3::keyboard::{KeyboardState, Keycode, Mod, Scancode};
 use sdl3::mouse::MouseButton;
 use sdl3::pixels::{Color, PixelFormat};
@@ -17,7 +23,8 @@ use sdl3::video::WindowContext;
 const USAGE: &str = "usage: da-viewer <daw-file> <exe-file> [zone-number]
 
 Without a zone number the window shows the start-up image first, and the arrows start
-zone 0. Texts of the game and results of the keys show in the terminal.
+zone 0. Texts of the game and results of the keys show in the terminal. Gamepads work
+too; the terminal shows their buttons when they connect.
 Keys of the viewer: Escape = quit.
 Keys of the game: ";
 
@@ -27,53 +34,115 @@ const WINDOW_SIZE: u32 = 18 * 32;
 /// refresh, so frames are longer; without vsync, this limit keeps the loop from using a
 /// whole processor core.
 const MIN_FRAME_TIME: Duration = Duration::from_millis(2);
-/// The game buttons use the place of the key on the keyboard (scancode), as the original
-/// game; the other keys use the character on the key (keycode), so that `+` works on
-/// every keyboard layout. Space attacks, as in the original game, and also closes a
-/// text.
-const BUTTON_KEYS: [(Scancode, Buttons); 15] = [
-    (Scancode::Up, Buttons::UP),
-    (Scancode::Down, Buttons::DOWN),
-    (Scancode::Left, Buttons::LEFT),
-    (Scancode::Right, Buttons::RIGHT),
-    (Scancode::Home, Buttons::UP_LEFT),
-    (Scancode::PageUp, Buttons::UP_RIGHT),
-    (Scancode::End, Buttons::DOWN_LEFT),
-    (Scancode::PageDown, Buttons::DOWN_RIGHT),
-    (Scancode::Space, Buttons::ACTION.with(Buttons::ATTACK)),
-    (Scancode::Return, Buttons::ACTION),
-    (Scancode::KpEnter, Buttons::ACTION),
-    (Scancode::LShift, Buttons::PUSH),
-    (Scancode::RShift, Buttons::PUSH),
-    (Scancode::Insert, Buttons::ATTACK),
-    (Scancode::A, Buttons::ATTACK),
+/// The SDL scancodes of the keys that `da-input` knows by place.
+const SCANCODES: [(Scancode, KeyCode); 96] = [
+    (Scancode::A, KeyCode::KeyA),
+    (Scancode::B, KeyCode::KeyB),
+    (Scancode::C, KeyCode::KeyC),
+    (Scancode::D, KeyCode::KeyD),
+    (Scancode::E, KeyCode::KeyE),
+    (Scancode::F, KeyCode::KeyF),
+    (Scancode::G, KeyCode::KeyG),
+    (Scancode::H, KeyCode::KeyH),
+    (Scancode::I, KeyCode::KeyI),
+    (Scancode::J, KeyCode::KeyJ),
+    (Scancode::K, KeyCode::KeyK),
+    (Scancode::L, KeyCode::KeyL),
+    (Scancode::M, KeyCode::KeyM),
+    (Scancode::N, KeyCode::KeyN),
+    (Scancode::O, KeyCode::KeyO),
+    (Scancode::P, KeyCode::KeyP),
+    (Scancode::Q, KeyCode::KeyQ),
+    (Scancode::R, KeyCode::KeyR),
+    (Scancode::S, KeyCode::KeyS),
+    (Scancode::T, KeyCode::KeyT),
+    (Scancode::U, KeyCode::KeyU),
+    (Scancode::V, KeyCode::KeyV),
+    (Scancode::W, KeyCode::KeyW),
+    (Scancode::X, KeyCode::KeyX),
+    (Scancode::Y, KeyCode::KeyY),
+    (Scancode::Z, KeyCode::KeyZ),
+    (Scancode::_0, KeyCode::Digit0),
+    (Scancode::_1, KeyCode::Digit1),
+    (Scancode::_2, KeyCode::Digit2),
+    (Scancode::_3, KeyCode::Digit3),
+    (Scancode::_4, KeyCode::Digit4),
+    (Scancode::_5, KeyCode::Digit5),
+    (Scancode::_6, KeyCode::Digit6),
+    (Scancode::_7, KeyCode::Digit7),
+    (Scancode::_8, KeyCode::Digit8),
+    (Scancode::_9, KeyCode::Digit9),
+    (Scancode::Up, KeyCode::ArrowUp),
+    (Scancode::Down, KeyCode::ArrowDown),
+    (Scancode::Left, KeyCode::ArrowLeft),
+    (Scancode::Right, KeyCode::ArrowRight),
+    (Scancode::Home, KeyCode::Home),
+    (Scancode::End, KeyCode::End),
+    (Scancode::PageUp, KeyCode::PageUp),
+    (Scancode::PageDown, KeyCode::PageDown),
+    (Scancode::Insert, KeyCode::Insert),
+    (Scancode::Delete, KeyCode::Delete),
+    (Scancode::Space, KeyCode::Space),
+    (Scancode::Return, KeyCode::Enter),
+    (Scancode::Escape, KeyCode::Escape),
+    (Scancode::Tab, KeyCode::Tab),
+    (Scancode::Backspace, KeyCode::Backspace),
+    (Scancode::LShift, KeyCode::ShiftLeft),
+    (Scancode::RShift, KeyCode::ShiftRight),
+    (Scancode::LCtrl, KeyCode::ControlLeft),
+    (Scancode::RCtrl, KeyCode::ControlRight),
+    (Scancode::LAlt, KeyCode::AltLeft),
+    (Scancode::RAlt, KeyCode::AltRight),
+    (Scancode::LGui, KeyCode::MetaLeft),
+    (Scancode::RGui, KeyCode::MetaRight),
+    (Scancode::Kp0, KeyCode::Numpad0),
+    (Scancode::Kp1, KeyCode::Numpad1),
+    (Scancode::Kp2, KeyCode::Numpad2),
+    (Scancode::Kp3, KeyCode::Numpad3),
+    (Scancode::Kp4, KeyCode::Numpad4),
+    (Scancode::Kp5, KeyCode::Numpad5),
+    (Scancode::Kp6, KeyCode::Numpad6),
+    (Scancode::Kp7, KeyCode::Numpad7),
+    (Scancode::Kp8, KeyCode::Numpad8),
+    (Scancode::Kp9, KeyCode::Numpad9),
+    (Scancode::KpEnter, KeyCode::NumpadEnter),
+    (Scancode::KpPlus, KeyCode::NumpadAdd),
+    (Scancode::KpMinus, KeyCode::NumpadSubtract),
+    (Scancode::KpPeriod, KeyCode::NumpadDecimal),
+    (Scancode::Minus, KeyCode::Minus),
+    (Scancode::Equals, KeyCode::Equal),
+    (Scancode::LeftBracket, KeyCode::BracketLeft),
+    (Scancode::RightBracket, KeyCode::BracketRight),
+    (Scancode::Semicolon, KeyCode::Semicolon),
+    (Scancode::Apostrophe, KeyCode::Quote),
+    (Scancode::Comma, KeyCode::Comma),
+    (Scancode::Period, KeyCode::Period),
+    (Scancode::Slash, KeyCode::Slash),
+    (Scancode::Backslash, KeyCode::Backslash),
+    (Scancode::Grave, KeyCode::Backquote),
+    (Scancode::F1, KeyCode::F1),
+    (Scancode::F2, KeyCode::F2),
+    (Scancode::F3, KeyCode::F3),
+    (Scancode::F4, KeyCode::F4),
+    (Scancode::F5, KeyCode::F5),
+    (Scancode::F6, KeyCode::F6),
+    (Scancode::F7, KeyCode::F7),
+    (Scancode::F8, KeyCode::F8),
+    (Scancode::F9, KeyCode::F9),
+    (Scancode::F10, KeyCode::F10),
+    (Scancode::F11, KeyCode::F11),
+    (Scancode::F12, KeyCode::F12),
 ];
-/// With Num Lock off, the number pad keys are the arrows, Home, Page Up, End, Page Down
-/// and Insert, as for the original game. With Num Lock on, they do not walk.
-const NUM_PAD_KEYS: [(Scancode, Buttons); 9] = [
-    (Scancode::Kp8, Buttons::UP),
-    (Scancode::Kp2, Buttons::DOWN),
-    (Scancode::Kp4, Buttons::LEFT),
-    (Scancode::Kp6, Buttons::RIGHT),
-    (Scancode::Kp7, Buttons::UP_LEFT),
-    (Scancode::Kp9, Buttons::UP_RIGHT),
-    (Scancode::Kp1, Buttons::DOWN_LEFT),
-    (Scancode::Kp3, Buttons::DOWN_RIGHT),
-    (Scancode::Kp0, Buttons::ATTACK),
-];
-const ITEM_KEYS: [Keycode; 9] = [
-    Keycode::_1,
-    Keycode::_2,
-    Keycode::_3,
-    Keycode::_4,
-    Keycode::_5,
-    Keycode::_6,
-    Keycode::_7,
-    Keycode::_8,
-    Keycode::_9,
-];
+/// The full travel of an SDL stick or trigger axis.
+const AXIS_RANGE: f32 = 32_767.0;
 
 type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
+
+/// An open SDL gamepad: SDL gives its events only while it is open.
+struct OpenGamepad {
+    _gamepad: Gamepad,
+    sticks: StickReader,
+}
 
 fn main() -> ExitCode {
     match run() {
@@ -90,7 +159,10 @@ fn run() -> Result<()> {
     let (daw, exe, first_zone) = match args.as_slice() {
         [daw, exe] => (daw, exe, None),
         [daw, exe, zone] => (daw, exe, Some(zone.parse::<u16>()?)),
-        _ => return Err(format!("{USAGE}{}.", key_help()).into()),
+        _ => {
+            let help = key_help(&da_frontend::default_bindings());
+            return Err(format!("{USAGE}{help}.").into());
+        }
     };
     let read = |path: &str| fs::read(path).map_err(|error| format!("{path}: {error}"));
     let game = GameData::from_bytes(&read(daw)?, &read(exe)?)?;
@@ -121,39 +193,52 @@ fn run() -> Result<()> {
     }
     let mut canvas = window.into_canvas();
     let texture_creator = canvas.texture_creator();
+    let gamepads = sdl.gamepad()?;
+    let mut open_gamepads: HashMap<u32, OpenGamepad> = HashMap::new();
     let mut events = sdl.event_pump()?;
 
     let mut texture = None;
     let start = Instant::now();
     loop {
         for event in events.poll_iter() {
-            if let Event::Quit { .. } = event {
-                return Ok(());
+            match event {
+                Event::Quit { .. }
+                | Event::KeyDown {
+                    keycode: Some(Keycode::Escape),
+                    ..
+                } => return Ok(()),
+                Event::Window {
+                    win_event: WindowEvent::FocusLost,
+                    timestamp,
+                    ..
+                } => play.release_device(Device::KEYBOARD, Duration::from_nanos(timestamp)),
+                _ => {}
             }
-            if let Some((action, x, y, time)) = mouse_event(&event, &canvas) {
-                play.mouse(action, x, y, time);
-                continue;
-            }
-            let Some(key_event) = KeyEvent::of(&event) else {
-                continue;
-            };
-            match (key_event.change, key_event.keycode) {
-                (KeyChange::Down, Some(Keycode::Escape)) => return Ok(()),
-                _ => {
-                    if let Some(key) = key_event.key() {
-                        play.key(key, key_event.change, key_event.time);
-                    }
-                }
+            if let Some(pointer) = pointer_event(&event, &canvas) {
+                play.pointer(pointer);
+            } else if let Some((code, character, change, time)) = key_event(&event) {
+                play.key(Device::KEYBOARD, code, character, change, time);
+            } else {
+                gamepad_event(&mut play, &gamepads, &mut open_gamepads, &event);
             }
         }
 
         let now = Instant::now();
         play.count_frame(now.duration_since(start));
         // The same clock as the event times (SDL_GetTicksNS), in milliseconds.
-        let redraw = play.advance_to(Duration::from_millis(sdl3::timer::ticks()));
+        let time = Duration::from_millis(sdl3::timer::ticks());
         // In case a key event was lost, for example when the window lost the focus.
         let num_lock = sdl.keyboard().mod_state().contains(Mod::NUMMOD);
-        play.set_held(held_buttons(&events.keyboard_state(), num_lock));
+        let keyboard = events.keyboard_state();
+        play.release_controls(
+            Device::KEYBOARD,
+            |control| match control {
+                Control::Key(code) => !key_down(&keyboard, code, num_lock),
+                _ => false,
+            },
+            time,
+        );
+        let redraw = play.advance_to(time);
         for line in play.take_log() {
             println!("{line}");
         }
@@ -171,117 +256,204 @@ fn run() -> Result<()> {
     }
 }
 
-/// A key that went down or up, with its time on the SDL clock (`SDL_GetTicksNS`).
-struct KeyEvent {
-    keycode: Option<Keycode>,
-    scancode: Option<Scancode>,
-    num_lock: bool,
-    time: Duration,
-    change: KeyChange,
-}
-
-impl KeyEvent {
-    fn of(event: &Event) -> Option<Self> {
-        let (keycode, scancode, keymod, timestamp, change) = match *event {
-            Event::KeyDown {
-                keycode,
-                scancode,
-                keymod,
-                timestamp,
-                repeat,
-                ..
-            } => (
-                keycode,
-                scancode,
-                keymod,
-                timestamp,
-                if repeat {
-                    KeyChange::Repeat
-                } else {
-                    KeyChange::Down
-                },
-            ),
-            Event::KeyUp {
-                keycode,
-                scancode,
-                keymod,
-                timestamp,
-                ..
-            } => (keycode, scancode, keymod, timestamp, KeyChange::Up),
-            _ => return None,
-        };
-        Some(Self {
+/// A keyboard key that went down or up: its place, its character, and its time on the
+/// SDL clock (`SDL_GetTicksNS`). With Num Lock off, the number pad keys are the arrows,
+/// Home, Page Up, End, Page Down and Insert, as for the original game.
+fn key_event(event: &Event) -> Option<(Option<KeyCode>, Option<char>, Change, Duration)> {
+    let (keycode, scancode, keymod, timestamp, change) = match *event {
+        Event::KeyDown {
             keycode,
             scancode,
-            num_lock: keymod.contains(Mod::NUMMOD),
-            time: Duration::from_nanos(timestamp),
-            change,
-        })
-    }
+            keymod,
+            timestamp,
+            ..
+        } => (keycode, scancode, keymod, timestamp, Change::Down),
+        Event::KeyUp {
+            keycode,
+            scancode,
+            keymod,
+            timestamp,
+            ..
+        } => (keycode, scancode, keymod, timestamp, Change::Up),
+        _ => return None,
+    };
+    let num_lock = keymod.contains(Mod::NUMMOD);
+    let code = scancode
+        .and_then(key_code)
+        .map(|code| code.with_num_lock(num_lock));
+    let character = keycode.and_then(|keycode| {
+        let name = keycode.name();
+        let mut characters = name.chars();
+        match (characters.next(), characters.next()) {
+            (Some(character), None) => Some(character.to_ascii_lowercase()),
+            _ => None,
+        }
+    });
+    Some((code, character, change, Duration::from_nanos(timestamp)))
+}
 
-    fn key(&self) -> Option<Key> {
-        if let Some(button) = self
-            .scancode
-            .and_then(|scancode| button(scancode, self.num_lock))
-        {
-            return Some(Key::Button(button));
-        }
-        let keycode = self.keycode?;
-        if let Some(index) = ITEM_KEYS.iter().position(|&key| key == keycode) {
-            return Some(Key::DropItem(index));
-        }
-        Some(match keycode {
-            Keycode::W => Key::NextWeapon,
-            Keycode::G => Key::TestItems,
-            Keycode::I => Key::Inventory,
-            Keycode::Plus | Keycode::Equals | Keycode::KpPlus => Key::Faster,
-            Keycode::Minus | Keycode::KpMinus => Key::Slower,
-            Keycode::N => Key::NextZone,
-            Keycode::P => Key::PreviousZone,
-            Keycode::H => Key::StartupImage,
-            _ => {
-                let name = keycode.name();
-                let mut letters = name.chars();
-                let (Some(letter), None) = (letters.next(), letters.next()) else {
-                    return None;
-                };
-                Key::FlipToggle(Toggle::of_key(letter)?)
+fn key_code(scancode: Scancode) -> Option<KeyCode> {
+    SCANCODES
+        .iter()
+        .find(|(known, _)| *known == scancode)
+        .map(|&(_, code)| code)
+}
+
+/// Whether a key that gives `code` is down now.
+fn key_down(keyboard: &KeyboardState, code: KeyCode, num_lock: bool) -> bool {
+    SCANCODES.iter().any(|&(scancode, known)| {
+        known.with_num_lock(num_lock) == code && keyboard.is_scancode_pressed(scancode)
+    })
+}
+
+/// Opens and closes gamepads, and gives their buttons and axes to `play`.
+fn gamepad_event(
+    play: &mut Play,
+    gamepads: &GamepadSubsystem,
+    open: &mut HashMap<u32, OpenGamepad>,
+    event: &Event,
+) {
+    match *event {
+        Event::GamepadAdded { which, .. } => match gamepads.open(which) {
+            Ok(gamepad) => {
+                let name = gamepad.name().unwrap_or_default();
+                let style = GamepadStyle::from_name(&name);
+                println!(
+                    "gamepad {} ({name}): {}",
+                    which.raw(),
+                    gamepad_help(play.bindings(), style)
+                );
+                open.insert(
+                    which.raw(),
+                    OpenGamepad {
+                        _gamepad: gamepad,
+                        sticks: StickReader::default(),
+                    },
+                );
             }
-        })
+            Err(error) => eprintln!("da-viewer: cannot open gamepad {}: {error}", which.raw()),
+        },
+        Event::GamepadRemoved {
+            which, timestamp, ..
+        } => {
+            open.remove(&which.raw());
+            play.release_device(
+                Device::gamepad(which.raw()),
+                Duration::from_nanos(timestamp),
+            );
+        }
+        Event::GamepadButtonDown {
+            which,
+            button,
+            timestamp,
+        }
+        | Event::GamepadButtonUp {
+            which,
+            button,
+            timestamp,
+        } => {
+            let Some(button) = gamepad_button(button) else {
+                return;
+            };
+            let change = if matches!(event, Event::GamepadButtonDown { .. }) {
+                Change::Down
+            } else {
+                Change::Up
+            };
+            play.control(ControlEvent {
+                device: Device::gamepad(which.raw()),
+                control: Control::Gamepad(button),
+                change,
+                time: Duration::from_nanos(timestamp),
+            });
+        }
+        Event::GamepadAxisMotion {
+            which,
+            axis,
+            value,
+            timestamp,
+        } => {
+            let Some(gamepad) = open.get_mut(&which.raw()) else {
+                return;
+            };
+            let axis = match axis {
+                gamepad::Axis::LeftX => Axis::LeftX,
+                gamepad::Axis::LeftY => Axis::LeftY,
+                gamepad::Axis::RightX => Axis::RightX,
+                gamepad::Axis::RightY => Axis::RightY,
+                gamepad::Axis::TriggerLeft => Axis::LeftTrigger,
+                gamepad::Axis::TriggerRight => Axis::RightTrigger,
+            };
+            let device = Device::gamepad(which.raw());
+            let time = Duration::from_nanos(timestamp);
+            let value = f32::from(value) / AXIS_RANGE;
+            for event in gamepad.sticks.axis(device, axis, value, time) {
+                play.control(event);
+            }
+        }
+        _ => {}
     }
 }
 
-/// A mouse message of the game, with the cursor in the pixels of the picture and the
+fn gamepad_button(button: gamepad::Button) -> Option<GamepadButton> {
+    use gamepad::Button;
+    Some(match button {
+        Button::South => GamepadButton::South,
+        Button::East => GamepadButton::East,
+        Button::West => GamepadButton::West,
+        Button::North => GamepadButton::North,
+        Button::LeftShoulder => GamepadButton::LeftShoulder,
+        Button::RightShoulder => GamepadButton::RightShoulder,
+        Button::Back => GamepadButton::Back,
+        Button::Start => GamepadButton::Start,
+        Button::Guide => GamepadButton::Guide,
+        Button::LeftStick => GamepadButton::LeftStick,
+        Button::RightStick => GamepadButton::RightStick,
+        Button::DPadUp => GamepadButton::DPadUp,
+        Button::DPadDown => GamepadButton::DPadDown,
+        Button::DPadLeft => GamepadButton::DPadLeft,
+        Button::DPadRight => GamepadButton::DPadRight,
+        _ => return None,
+    })
+}
+
+/// A pointer event of the mouse, with the cursor in the pixels of the picture and the
 /// time on the SDL clock.
-fn mouse_event(event: &Event, canvas: &WindowCanvas) -> Option<(MouseAction, i32, i32, Duration)> {
+fn pointer_event(event: &Event, canvas: &WindowCanvas) -> Option<PointerEvent> {
+    let button_action = |button, down| match (button, down) {
+        (MouseButton::Left, true) => Some(PointerAction::PrimaryDown),
+        (MouseButton::Left, false) => Some(PointerAction::PrimaryUp),
+        (MouseButton::Right, true) => Some(PointerAction::SecondaryDown),
+        (MouseButton::Right, false) => Some(PointerAction::SecondaryUp),
+        _ => None,
+    };
     let (action, x, y, timestamp) = match event.get_converted_coords(canvas)? {
         Event::MouseMotion {
             x, y, timestamp, ..
-        } => (MouseAction::Move, x, y, timestamp),
+        } => (PointerAction::Move, x, y, timestamp),
         Event::MouseButtonDown {
-            mouse_btn: MouseButton::Left,
+            mouse_btn,
             x,
             y,
             timestamp,
             ..
-        } => (MouseAction::LeftDown, x, y, timestamp),
+        } => (button_action(mouse_btn, true)?, x, y, timestamp),
         Event::MouseButtonUp {
-            mouse_btn: MouseButton::Left,
+            mouse_btn,
             x,
             y,
             timestamp,
             ..
-        } => (MouseAction::LeftUp, x, y, timestamp),
-        Event::MouseButtonDown {
-            mouse_btn: MouseButton::Right,
-            x,
-            y,
-            timestamp,
-            ..
-        } => (MouseAction::RightDown, x, y, timestamp),
+        } => (button_action(mouse_btn, false)?, x, y, timestamp),
         _ => return None,
     };
-    Some((action, pixel(x), pixel(y), Duration::from_nanos(timestamp)))
+    Some(PointerEvent {
+        device: Device::MOUSE,
+        action,
+        x: pixel(x),
+        y: pixel(y),
+        time: Duration::from_nanos(timestamp),
+    })
 }
 
 #[allow(
@@ -299,24 +471,6 @@ fn present(canvas: &mut WindowCanvas, texture: &Texture) -> Result<()> {
     canvas.copy(texture, None, None)?;
     canvas.present();
     Ok(())
-}
-
-/// The keys of the game buttons, with the number pad when Num Lock is off.
-fn button_keys(num_lock: bool) -> impl Iterator<Item = (Scancode, Buttons)> {
-    let num_pad = if num_lock { &[][..] } else { &NUM_PAD_KEYS[..] };
-    BUTTON_KEYS.iter().chain(num_pad).copied()
-}
-
-fn button(scancode: Scancode, num_lock: bool) -> Option<Buttons> {
-    button_keys(num_lock)
-        .find(|(key, _)| *key == scancode)
-        .map(|(_, button)| button)
-}
-
-fn held_buttons(keyboard: &KeyboardState, num_lock: bool) -> Buttons {
-    button_keys(num_lock)
-        .filter(|(scancode, _)| keyboard.is_scancode_pressed(*scancode))
-        .fold(Buttons::NONE, |buttons, (_, button)| buttons.with(button))
 }
 
 /// Puts `picture` into a new texture and sets the logical size of the window for it.
