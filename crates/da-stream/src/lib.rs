@@ -11,11 +11,30 @@
 
 mod convert;
 
+/// The code that `prost` and `pbjson` make from the schemas. Its modules follow the
+/// protobuf packages, because the code of one package refers to the other by them.
 #[allow(clippy::all, clippy::pedantic, missing_docs)]
-pub mod schema {
-    include!(concat!(env!("OUT_DIR"), "/da.stream.v1.rs"));
-    include!(concat!(env!("OUT_DIR"), "/da.stream.v1.serde.rs"));
+mod generated {
+    pub mod da {
+        pub mod stream {
+            pub mod v1 {
+                include!(concat!(env!("OUT_DIR"), "/da.stream.v1.rs"));
+                include!(concat!(env!("OUT_DIR"), "/da.stream.v1.serde.rs"));
+            }
+        }
+        pub mod control {
+            pub mod v1 {
+                include!(concat!(env!("OUT_DIR"), "/da.control.v1.rs"));
+                include!(concat!(env!("OUT_DIR"), "/da.control.v1.serde.rs"));
+            }
+        }
+    }
 }
+
+/// The messages of `proto/da/control/v1/control.proto`, for `da-cli serve`.
+pub use generated::da::control::v1 as control;
+/// The messages of `proto/da/stream/v1/stream.proto`.
+pub use generated::da::stream::v1 as schema;
 
 use std::fmt;
 use std::io::{self, BufRead, Write};
@@ -23,7 +42,9 @@ use std::path::Path;
 use std::str::FromStr;
 
 use da_engine::{GameState, Outcome};
-use prost::Message as _;
+use prost::Message;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 pub use convert::{
     DecodeError, command_from_schema, command_to_schema, event_from_schema, event_to_schema,
@@ -103,15 +124,7 @@ impl<W: Write> Writer<W> {
     }
 
     fn write_entry(&mut self, entry: &schema::Entry) -> io::Result<()> {
-        match self.format {
-            Format::JsonLines => {
-                serde_json::to_writer(&mut self.output, entry)?;
-                self.output.write_all(b"\n")
-            }
-            Format::Protobuf => self
-                .output
-                .write_all(&entry.encode_length_delimited_to_vec()),
-        }
+        write_message(self.format, &mut self.output, entry)
     }
 }
 
@@ -175,7 +188,7 @@ impl<R: BufRead> Reader<R> {
     pub fn new(format: Format, input: R) -> Result<Self, ReadError> {
         let mut input = input;
         let Some(schema::entry::Kind::Header(header)) =
-            read_entry(format, &mut input)?.and_then(|entry| entry.kind)
+            read_message::<schema::Entry>(format, &mut input)?.and_then(|entry| entry.kind)
         else {
             return Err(ReadError::NoHeader);
         };
@@ -197,7 +210,7 @@ impl<R: BufRead> Reader<R> {
     }
 
     fn next_outcome(&mut self) -> Result<Option<Outcome>, ReadError> {
-        let Some(entry) = read_entry(self.format, &mut self.input)? else {
+        let Some(entry) = read_message::<schema::Entry>(self.format, &mut self.input)? else {
             return Ok(None);
         };
         match entry.kind {
@@ -219,11 +232,34 @@ impl<R: BufRead> Iterator for Reader<R> {
     }
 }
 
-/// The next entry, or `None` at the end of the input.
-fn read_entry(
+/// Writes one message of a schema in `format`: a JSON line, or a protobuf message with
+/// its length before it.
+///
+/// # Errors
+/// Returns an error when the output fails.
+pub fn write_message<M: Message + Serialize>(
+    format: Format,
+    output: &mut impl Write,
+    message: &M,
+) -> io::Result<()> {
+    match format {
+        Format::JsonLines => {
+            serde_json::to_writer(&mut *output, message)?;
+            output.write_all(b"\n")
+        }
+        Format::Protobuf => output.write_all(&message.encode_length_delimited_to_vec()),
+    }
+}
+
+/// Reads the next message of a schema in `format`, as [`write_message`] writes it. Gives
+/// `None` at the end of the input. Empty JSON lines are skipped.
+///
+/// # Errors
+/// Returns an error when the input fails or the message is bad.
+pub fn read_message<M: Message + Default + DeserializeOwned>(
     format: Format,
     input: &mut impl BufRead,
-) -> Result<Option<schema::Entry>, ReadError> {
+) -> Result<Option<M>, ReadError> {
     match format {
         Format::JsonLines => {
             let mut line = String::new();
@@ -248,7 +284,7 @@ fn read_entry(
             })?;
             let mut bytes = vec![0; length];
             input.read_exact(&mut bytes)?;
-            schema::Entry::decode(bytes.as_slice())
+            M::decode(bytes.as_slice())
                 .map(Some)
                 .map_err(ReadError::Protobuf)
         }
@@ -278,6 +314,8 @@ fn read_varint(input: &mut impl BufRead) -> io::Result<Option<u64>> {
 #[cfg(test)]
 mod tests {
     use da_engine::{Buttons, Command, Message, Position, ScriptRun, Swing, Trigger, test_game};
+
+    use prost::Message as _;
 
     use super::*;
 

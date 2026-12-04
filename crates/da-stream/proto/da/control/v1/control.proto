@@ -1,0 +1,58 @@
+// Requests to a live game and their responses, for `da-cli serve`: one request on each
+// input line and one response on each output line (JSON Lines, protobuf JSON mapping),
+// or both length-delimited as protobuf.
+
+syntax = "proto3";
+
+package da.control.v1;
+
+import "da/stream/v1/stream.proto";
+
+message Request {
+  // Given back in the response.
+  uint64 id = 1;
+  oneof kind {
+    // Starts a new game from an input script (see `da-cli run --help`). The commands of
+    // the script are applied too.
+    string new_game = 2;
+    Apply apply = 3;
+    // Gives the current state.
+    Empty get_state = 4;
+    // Gives a PNG picture of the current state.
+    Picture picture = 5;
+  }
+}
+
+message Empty {}
+
+// Applies commands in order, and gives their outcomes.
+message Apply {
+  repeated da.stream.v1.Command commands = 1;
+  // Commands in the form of the input script lines, for example "4 up" or "drop 696",
+  // applied after `commands`.
+  string script = 2;
+  // Leave out the states of the outcomes, which are large; the response then has only
+  // the commands and the events, and `state` has the last state.
+  bool events_only = 3;
+}
+
+message Picture {
+  // Add the status bar below the zone.
+  bool status_bar = 1;
+}
+
+message Response {
+  uint64 id = 1;
+  oneof kind {
+    string error = 2;
+    da.stream.v1.GameState state = 3;
+    Applied applied = 4;
+    bytes png = 5;
+  }
+}
+
+message Applied {
+  repeated da.stream.v1.Outcome outcomes = 1;
+  // The state after the last command.
+  da.stream.v1.GameState state = 2;
+}

@@ -1,0 +1,22 @@
+[package]
+name = "da-control"
+description = "Control of a live Desktop Adventures game: the requests of da-cli serve and of the MCP server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+da-engine = { path = "../da-engine" }
+da-formats = { path = "../da-formats" }
+da-media = { path = "../da-media" }
+da-render = { path = "../da-render" }
+da-script = { path = "../da-script" }
+da-session = { path = "../da-session" }
+da-stream = { path = "../da-stream" }
+
+[dev-dependencies]
+da-engine = { path = "../da-engine", features = ["test-support"] }
+
+[lints]
+workspace = true

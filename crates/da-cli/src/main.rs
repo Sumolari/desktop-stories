@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
+use da_control::{Controller, trace};
 use da_engine::{Command, GameState, Scene};
 use da_formats::GameData;
 use da_formats::daw::Container;
@@ -19,12 +20,11 @@ use da_media::VideoWriter;
 use da_render as render;
 use da_render::RgbImage;
 use da_script::InputScript;
-use da_stream::{Format, Reader, Writer};
+use da_stream::{Format, ReadError, Reader, Writer, control};
 
 mod action_report;
 mod character_report;
 mod puzzle_report;
-mod trace;
 mod zone_report;
 use zone_report::MarkColors;
 
@@ -63,6 +63,18 @@ An input script is a text file. `#` starts a comment. Lines:
 
 The stream format is --format, or else the extension of --output (.jsonl, .binpb,
 .pb), or else JSON Lines. The schema is crates/da-stream/proto/da/stream/v1/stream.proto.";
+
+const SERVE_HELP: &str =
+    "Keeps a live game and answers requests: one request on each line of standard
+input, one response on each line of standard output, in the same order. The messages
+are those of crates/da-stream/proto/da/control/v1/control.proto, as JSON Lines
+(protobuf JSON mapping) or, with --format protobuf, as length-delimited protobuf.
+
+Examples of JSON requests:
+  {\"id\": 1, \"newGame\": \"zone 69\\nitem 1038\\n\"}
+  {\"id\": 2, \"apply\": {\"script\": \"4 up\\ndrop 1038\\n\", \"eventsOnly\": true}}
+  {\"id\": 3, \"getState\": {}}
+  {\"id\": 4, \"picture\": {\"statusBar\": true}}";
 
 const STREAM_INPUT_HELP: &str =
     "The stream file, or - for standard input. Its format is --format, or else its
@@ -140,6 +152,15 @@ enum Commands {
         #[arg(long)]
         format: Option<Format>,
     },
+    /// Keeps a live game and answers requests on standard input and output.
+    #[command(long_about = SERVE_HELP)]
+    Serve {
+        #[command(flatten)]
+        game: GameFiles,
+        /// jsonl (default) or protobuf.
+        #[arg(long, default_value = "jsonl")]
+        format: Format,
+    },
     /// Writes an input script with random buttons and timing to standard output. The same
     /// seed always gives the same script.
     RandomInput {
@@ -189,6 +210,7 @@ fn main() -> ExitCode {
             !no_status,
         ),
         Commands::Trace { stream, format } => trace_stream(&stream, format),
+        Commands::Serve { game, format } => serve(&game, format),
         Commands::RandomInput { seed, ticks, zone } => {
             print!("{}", InputScript::random(seed, zone, ticks));
             Ok(())
@@ -325,6 +347,26 @@ fn render_stream(
     }
     eprintln!("drew {pictures} pictures");
     Ok(())
+}
+
+fn serve(files: &GameFiles, format: Format) -> Result<()> {
+    let mut controller = Controller::new(load_game(files)?);
+    let mut input = io::stdin().lock();
+    let mut output = io::stdout().lock();
+    loop {
+        let response = match da_stream::read_message::<control::Request>(format, &mut input) {
+            Ok(Some(request)) => controller.handle(request),
+            Ok(None) => return Ok(()),
+            // The bad request was read to its end, so the next one can follow.
+            Err(error @ (ReadError::Json(_) | ReadError::Protobuf(_))) => control::Response {
+                id: 0,
+                kind: Some(control::response::Kind::Error(error.to_string())),
+            },
+            Err(error) => return Err(error.into()),
+        };
+        da_stream::write_message(format, &mut output, &response)?;
+        output.flush()?;
+    }
 }
 
 fn trace_stream(stream: &Path, format: Option<Format>) -> Result<()> {

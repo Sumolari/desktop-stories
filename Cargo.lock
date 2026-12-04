@@ -157,11 +157,25 @@ name = "da-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "da-control",
  "da-engine",
  "da-formats",
  "da-media",
  "da-render",
  "da-script",
+ "da-stream",
+]
+
+[[package]]
+name = "da-control"
+version = "0.1.0"
+dependencies = [
+ "da-engine",
+ "da-formats",
+ "da-media",
+ "da-render",
+ "da-script",
+ "da-session",
  "da-stream",
 ]
 

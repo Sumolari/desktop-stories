@@ -36,9 +36,29 @@ pub fn write_indexed_png(path: &Path, image: &IndexedImage, palette: &Palette) -
 /// # Errors
 /// Returns an error when the file cannot be written.
 pub fn write_rgb_png(path: &Path, image: &RgbImage) -> io::Result<()> {
-    write_png(path, image.width, image.height, &image.pixels, |encoder| {
-        encoder.set_color(png::ColorType::Rgb);
-    })
+    encode_rgb_png(BufWriter::new(File::create(path)?), image)
+}
+
+/// The bytes of a PNG file of `image`.
+///
+/// # Errors
+/// Returns an error when the image is too large for PNG.
+pub fn rgb_png_bytes(image: &RgbImage) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    encode_rgb_png(&mut bytes, image)?;
+    Ok(bytes)
+}
+
+fn encode_rgb_png(output: impl Write, image: &RgbImage) -> io::Result<()> {
+    encode_png(
+        output,
+        image.width,
+        image.height,
+        &image.pixels,
+        |encoder| {
+            encoder.set_color(png::ColorType::Rgb);
+        },
+    )
 }
 
 fn write_png(
@@ -48,14 +68,26 @@ fn write_png(
     pixels: &[u8],
     set_up: impl FnOnce(&mut png::Encoder<BufWriter<File>>),
 ) -> io::Result<()> {
+    encode_png(
+        BufWriter::new(File::create(path)?),
+        width,
+        height,
+        pixels,
+        set_up,
+    )
+}
+
+fn encode_png<W: Write>(
+    output: W,
+    width: usize,
+    height: usize,
+    pixels: &[u8],
+    set_up: impl FnOnce(&mut png::Encoder<W>),
+) -> io::Result<()> {
     let size = |length: usize| {
         u32::try_from(length).map_err(|_| io::Error::other("image too large for PNG"))
     };
-    let mut encoder = png::Encoder::new(
-        BufWriter::new(File::create(path)?),
-        size(width)?,
-        size(height)?,
-    );
+    let mut encoder = png::Encoder::new(output, size(width)?, size(height)?);
     encoder.set_depth(png::BitDepth::Eight);
     set_up(&mut encoder);
     encoder

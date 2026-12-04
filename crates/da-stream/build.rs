@@ -5,15 +5,18 @@ use std::error::Error;
 
 use prost::Message as _;
 
-const SCHEMA: &str = "proto/da/stream/v1/stream.proto";
+const SCHEMAS: [&str; 2] = [
+    "proto/da/stream/v1/stream.proto",
+    "proto/da/control/v1/control.proto",
+];
 
 fn main() -> Result<(), Box<dyn Error>> {
-    println!("cargo:rerun-if-changed={SCHEMA}");
-    let descriptors = protox::compile([SCHEMA], ["proto"])?;
+    println!("cargo:rerun-if-changed=proto");
+    let descriptors = protox::compile(SCHEMAS, ["proto"])?;
     let encoded = descriptors.encode_to_vec();
     prost_build::Config::new().compile_fds(descriptors)?;
     pbjson_build::Builder::new()
         .register_descriptors(&encoded)?
-        .build(&[".da.stream.v1"])?;
+        .build(&[".da"])?;
     Ok(())
 }
