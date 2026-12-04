@@ -102,21 +102,32 @@ pub(crate) fn drop_on_hero(
     None
 }
 
+/// The exact flags of the locator item. The original puts such an item at the top of the
+/// inventory.
+const LOCATOR_FLAGS: u32 = flags::MAP | flags::ITEM | flags::TRANSPARENT;
+/// The position where the original puts a new item when the inventory has more than one.
+const NEW_ITEM_INDEX: usize = 2;
+
 /// Adds `item` to the inventory, as `seg4:0xAFBA` does: with sound 3 (`SHPOONK.WAV`), and
 /// not a second time when the item has [`flags::MAP`]. The player takes a found item,
 /// the hero takes an item from a hotspot, and scripts add items, all with this routine.
+///
+/// The position in the list: the locator goes first; with more than one item in the
+/// inventory, a new item goes to position 2; else it goes last.
 pub(crate) fn add(world: &mut World, game: &GameData, item: u16, events: &mut Vec<Event>) {
-    let map = game
-        .tiles
-        .get(usize::from(item))
-        .is_some_and(|tile| tile.has(flags::MAP));
-    if map && world.inventory.contains(&item) {
+    let item_flags = game.tiles.get(usize::from(item)).map_or(0, |tile| tile.flags);
+    if item_flags & flags::MAP != 0 && world.inventory.contains(&item) {
         return;
     }
     events.push(Event::Sound {
         sound: PICK_UP_SOUND,
     });
-    world.inventory.push(item);
+    let index = if item_flags == LOCATOR_FLAGS {
+        0
+    } else {
+        NEW_ITEM_INDEX.min(world.inventory.len())
+    };
+    world.inventory.insert(index, item);
     events.push(Event::ItemAdded { item });
 }
 
@@ -391,5 +402,20 @@ mod tests {
         game.tiles[usize::from(test_game::ITEM)].flags &= !flags::MAP;
         add(&mut world, &game, test_game::ITEM, &mut events);
         assert_eq!(world.inventory, [test_game::ITEM; 2]);
+    }
+
+    #[test]
+    fn a_new_item_goes_to_position_2_and_the_locator_goes_first() {
+        let mut game = test_game::game();
+        let (a, b, c) = (test_game::FLOOR, test_game::WALL, test_game::ROCK);
+        game.tiles[usize::from(test_game::ITEM)].flags = LOCATOR_FLAGS;
+        let mut world = World::new(&game, 0).unwrap();
+        let mut events = Vec::new();
+        for item in [a, b, c, test_game::ITEM] {
+            add(&mut world, &game, item, &mut events);
+        }
+        assert_eq!(world.inventory, [test_game::ITEM, a, b, c]);
+        add(&mut world, &game, a, &mut events);
+        assert_eq!(world.inventory, [test_game::ITEM, a, a, b, c]);
     }
 }
