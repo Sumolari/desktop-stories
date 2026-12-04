@@ -40,7 +40,14 @@
             exec cargo run --quiet --release --manifest-path "$PROJECT_ROOT/Cargo.toml" --package da-cli -- "$@"
           '';
           # Builds the web front end into web/pkg. `da-web serve` then serves the web
-          # folder at http://localhost:8000 (browsers do not load WebAssembly from file://).
+          # folder on port 8000 of all network interfaces, also for other devices of the
+          # local network (browsers do not load WebAssembly from file://). Browsers give
+          # gamepads only to secure pages: http://localhost is one, a LAN address is not.
+          #
+          # `da-web serve [DAW EXE]` also serves the game files, so that the page loads them
+          # and the player does not choose them: the two files given, or else the files in
+          # binary/ (desktop.daw or desktop.da_, deskadv.exe or deskadv.ex_). It links them
+          # into web/game/. All devices that can open the page can then download them.
           da-web = pkgs.writeShellScriptBin "da-web" ''
             : "''${PROJECT_ROOT:?enter the development shell from the project root}"
             set -e
@@ -49,7 +56,27 @@
             wasm-bindgen --target web --no-typescript --out-dir "$PROJECT_ROOT/web/pkg" \
               "$PROJECT_ROOT/target/wasm32-unknown-unknown/release/da_web.wasm"
             if [ "''${1:-}" = serve ]; then
-              exec ${pkgs.miniserve}/bin/miniserve --interfaces 127.0.0.1 --port 8000 \
+              first_file() {
+                for name in "$@"; do
+                  if [ -f "$PROJECT_ROOT/binary/$name" ]; then
+                    echo "$PROJECT_ROOT/binary/$name"
+                    return
+                  fi
+                done
+              }
+              daw="''${2:-$(first_file desktop.daw DESKTOP.DAW desktop.da_ DESKTOP.DA_)}"
+              exe="''${3:-$(first_file deskadv.exe DESKADV.EXE deskadv.ex_ DESKADV.EX_)}"
+              game="$PROJECT_ROOT/web/game"
+              rm -rf "$game"
+              if [ -f "$daw" ] && [ -f "$exe" ]; then
+                mkdir "$game"
+                ln -s "$(realpath "$daw")" "$game/desktop.daw"
+                ln -s "$(realpath "$exe")" "$game/deskadv.exe"
+                echo "da-web: the page loads $daw and $exe"
+              else
+                echo "da-web: no game files; the page asks for them"
+              fi
+              exec ${pkgs.miniserve}/bin/miniserve --interfaces 0.0.0.0 --interfaces :: --port 8000 \
                 --index index.html "$PROJECT_ROOT/web"
             fi
           '';

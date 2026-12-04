@@ -1,2 +1,3 @@
-# Made by `da-web` (see flake.nix).
+# Made by `da-web` (see flake.nix): the build, and links to the local game files.
 pkg/
+game/

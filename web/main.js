@@ -20,11 +20,33 @@ $("load").addEventListener("submit", async (event) => {
     const [daw, exe] = await Promise.all(
       [$("daw"), $("exe")].map(async (input) => new Uint8Array(await input.files[0].arrayBuffer())),
     );
-    game = new WebGame(daw, exe, Number($("zone").value));
+    begin(daw, exe);
   } catch (error) {
     $("load-error").textContent = `Cannot read the files: ${error.message ?? error}`;
-    return;
   }
+});
+
+// `da-web serve` links the game files of the computer into game/ when it finds them. Then
+// the page loads them, and the player does not choose files.
+const served = await Promise.all(["game/desktop.daw", "game/deskadv.exe"].map(fetchBytes)).catch(
+  () => null,
+);
+try {
+  if (served) begin(...served);
+} catch (error) {
+  $("load-error").textContent = `Cannot read the files of the server: ${error.message ?? error}`;
+}
+if (!game) $("load").hidden = false;
+
+async function fetchBytes(path) {
+  const response = await fetch(path);
+  if (!response.ok) throw new Error(`${path}: ${response.status}`);
+  return new Uint8Array(await response.arrayBuffer());
+}
+
+/** Starts the page with the bytes of the two game files. */
+function begin(daw, exe) {
+  game = new WebGame(daw, exe, Number($("zone").value));
   $("zone").max = game.last_zone();
   showToggles();
   showHelp($("key-help"), "");
@@ -32,7 +54,7 @@ $("load").addEventListener("submit", async (event) => {
   $("game").hidden = false;
   $("side").hidden = false;
   requestAnimationFrame(frame);
-});
+}
 
 $("zone-form").addEventListener("submit", (event) => {
   event.preventDefault();
