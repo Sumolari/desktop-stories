@@ -75,3 +75,27 @@ fn the_world_control_dialog() {
         ]
     );
 }
+
+/// The arrow icons of the main window (`seg4:0x9C32`): pairs of an unlit and a lit arrow
+/// for down, left, up and right.
+#[test]
+#[ignore = "needs the original game files"]
+fn the_arrow_icons() {
+    use da_formats::icon::{IconPixel, icons};
+    use da_formats::palette::Rgb;
+    let icons = icons(&ne::resources(&program()).unwrap()).unwrap();
+    let green = Rgb { r: 0, g: 255, b: 0 };
+    let black = Rgb { r: 0, g: 0, b: 0 };
+    for id in 196..=203 {
+        let icon = &icons[&id];
+        assert_eq!((icon.width, icon.height), (32, 32));
+        assert!(
+            icon.pixels
+                .iter()
+                .all(|pixel| !matches!(pixel, IconPixel::Screen(color) if *color != black)),
+            "masked pixels keep the screen"
+        );
+        let lit = icon.pixels.contains(&IconPixel::Color(green));
+        assert_eq!(lit, id % 2 == 1, "icon {id}");
+    }
+}

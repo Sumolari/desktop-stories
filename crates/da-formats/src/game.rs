@@ -4,6 +4,7 @@ use std::fmt;
 use crate::action::{self, Action};
 use crate::character::{self, Character};
 use crate::daw::{self, Container, Tag};
+use crate::icon::{self, Icon};
 use crate::image::{IndexedImage, WrongSize};
 use crate::names;
 use crate::ne;
@@ -44,6 +45,8 @@ pub struct GameData {
     pub actions: BTreeMap<u16, Vec<Action>>,
     /// The string table of the executable, by string number.
     pub strings: BTreeMap<u16, String>,
+    /// The icons of the executable, by group icon number.
+    pub icons: BTreeMap<u16, Icon>,
 }
 
 #[derive(Debug)]
@@ -124,6 +127,7 @@ impl GameData {
             zax3: section(Tag::ZONE_AUX_3)?,
             zax4: section(Tag::ZONE_AUX_4)?,
         };
+        let resources = ne::resources(&exe_file)?;
         Ok(Self {
             palette,
             startup_image: IndexedImage::startup(container.section(Tag::STARTUP_IMAGE)?.data)?,
@@ -143,7 +147,8 @@ impl GameData {
             zone_names: names::parse_numbered_names(container.section(Tag::ZONE_NAMES)?.data)?,
             puzzle_names: names::parse_puzzle_names(container.section(Tag::PUZZLE_NAMES)?.data)?,
             action_names: names::parse_action_names(container.section(Tag::ACTION_NAMES)?.data)?,
-            strings: ne::strings(&ne::resources(&exe_file)?)?,
+            strings: ne::strings(&resources)?,
+            icons: icon::icons(&resources)?,
         })
     }
 }

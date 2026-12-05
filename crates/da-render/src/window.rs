@@ -1,6 +1,6 @@
 //! The client area of the main window, as the original paints it (`seg3:0xE5EE`): the
-//! background, the 3D lines around the parts, the play area and the inventory. See
-//! [`da_engine::window`] for the places.
+//! background, the 3D lines around the parts, the play area, the inventory, the weapon
+//! box, the health meter and the arrows. See [`da_engine::window`] for the places.
 //!
 //! The window colors are Windows system colors. In the 256 color mode of the original,
 //! Windows keeps 20 static palette entries (0 to 9 and 246 to 255) for them; the game
@@ -9,10 +9,11 @@
 //! colors are the static entries of the Windows 3.1 default colors: button face light
 //! gray, shadow dark gray, highlight white, text black.
 
-use da_engine::Scene;
 use da_engine::inventory;
 use da_engine::window::{self, INVENTORY, INVENTORY_ROWS, PLAY_AREA, ROW_HEIGHT, Rect};
+use da_engine::{Health, Neighbors, Point, Scene};
 use da_formats::GameData;
+use da_formats::icon::{Icon, IconPixel};
 use da_formats::image::IndexedImage;
 use da_formats::palette::{Palette, Rgb};
 use da_formats::tile::TILE_SIZE;
@@ -87,6 +88,9 @@ pub fn window_frame(
     image.bevel(window::SCROLL_BAR.grown(2), 2, Style::Sunken);
     image.inventory(game, scene)?;
     image.scroll_bar(scene);
+    image.weapon_box(game, scene)?;
+    image.health_meter(scene.meter);
+    image.arrows(game, scene.neighbors);
     let play_area = crate::frame_shifted(game, scene, sprite_shifts)?;
     image.copy(
         &play_area,
@@ -147,6 +151,12 @@ impl Canvas {
             height,
             pixels: vec![color; width * height],
         })
+    }
+
+    fn get(&self, x: i32, y: i32) -> Option<&u8> {
+        let image = &self.0;
+        let (x, y) = (usize::try_from(x).ok()?, usize::try_from(y).ok()?);
+        (x < image.width).then(|| image.pixels.get(y * image.width + x))?
     }
 
     fn put(&mut self, x: i32, y: i32, color: u8) {
@@ -248,6 +258,116 @@ impl Canvas {
         Ok(())
     }
 
+    /// The weapon box (`seg4:0xADF2`): 2 sunken lines around it, the item tile of the
+    /// weapon as in an inventory row, and 1 raised line on it. Without a weapon the
+    /// original does not clear the box, so the last weapon stays until the window paints
+    /// again; here the box is empty.
+    fn weapon_box(&mut self, game: &GameData, scene: &Scene) -> Result<(), MissingTile> {
+        let area = window::WEAPON_BOX;
+        self.bevel(area.grown(2), 2, Style::Sunken);
+        if let Some(item) = scene.weapon {
+            let inner = usize::try_from(ROW_HEIGHT - 2).unwrap_or(0);
+            let image = tile_image(game, item, inner)?;
+            let background = nearest_index(&game.palette, BUTTON_FACE_RGB);
+            self.copy(
+                &image,
+                area.left + 1,
+                area.top + 1,
+                Transparent::Fill(background),
+            );
+        }
+        self.bevel(area, 1, Style::Raised);
+        Ok(())
+    }
+
+    /// The health meter: a sunken round frame (`seg4:0x9F68`, two `Chord` calls on the
+    /// meter grown by 2), and the meter (`seg4:0xA242`): a disk in the color of the
+    /// damage, with the part that is not damaged in the color of the level over it. The
+    /// damage part grows clockwise from the top.
+    fn health_meter(&mut self, health: Health) {
+        let area = window::HEALTH;
+        let center = Point {
+            x: area.left + 16,
+            y: area.top + 16,
+        };
+        let frame = area.grown(2);
+        for y in frame.top..frame.bottom {
+            for x in frame.left..frame.right {
+                let at = Point {
+                    x: x - center.x,
+                    y: y - center.y,
+                };
+                if let Some(color) = meter_color(health, at) {
+                    self.put(x, y, color);
+                } else if in_disk(at, 18) {
+                    // The second chord, in the shadow color, covers the top left half
+                    // and the line between the halves.
+                    let shadow = at.x + at.y <= 0;
+                    self.put(
+                        x,
+                        y,
+                        if shadow {
+                            BUTTON_SHADOW
+                        } else {
+                            BUTTON_HIGHLIGHT
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    /// The arrows (`seg4:0x9C32`): the button face behind them, then one icon for each
+    /// direction, lit when the neighbor cell has a zone.
+    fn arrows(&mut self, game: &GameData, neighbors: Neighbors) {
+        let area = window::ARROWS;
+        self.fill(
+            Rect {
+                left: area.left - 4,
+                bottom: area.bottom + 4,
+                ..area
+            },
+            BUTTON_FACE,
+        );
+        let arrows = [
+            (neighbors.up, UP_ICONS, 11, 0),
+            (neighbors.left, LEFT_ICONS, -3, 14),
+            (neighbors.down, DOWN_ICONS, 11, 29),
+            (neighbors.right, RIGHT_ICONS, 26, 14),
+        ];
+        for (lit, [unlit_icon, lit_icon], x, y) in arrows {
+            let id = if lit { lit_icon } else { unlit_icon };
+            if let Some(icon) = game.icons.get(&id) {
+                self.icon(icon, area.left + x, area.top + y);
+            }
+        }
+    }
+
+    /// An icon as `DrawIcon` draws it, with the colors of the static palette entries.
+    fn icon(&mut self, icon: &Icon, x: i32, y: i32) {
+        let statics = static_palette();
+        for (row_y, row) in (y..).zip(icon.pixels.chunks(icon.width.max(1))) {
+            for (column_x, pixel) in (x..).zip(row) {
+                let color = match *pixel {
+                    IconPixel::Color(color) => color,
+                    IconPixel::Screen(Rgb { r: 0, g: 0, b: 0 }) => continue,
+                    IconPixel::Screen(change) => {
+                        let Some(&below) = self.get(column_x, row_y) else {
+                            continue;
+                        };
+                        let below = statics.0[usize::from(below)];
+                        Rgb {
+                            r: below.r ^ change.r,
+                            g: below.g ^ change.g,
+                            b: below.b ^ change.b,
+                        }
+                    }
+                };
+                self.put(column_x, row_y, nearest_index(&statics, color));
+            }
+        }
+    }
+
     /// The scroll bar of the inventory. The original uses a Windows scroll bar control
     /// with the range 0 to 1, or 0 to the item count less 7 with more than 7 items
     /// (`seg4:0x29E4`). The look is not from the original: square arrow buttons and a
@@ -296,6 +416,74 @@ fn nearest_index(palette: &Palette, color: Rgb) -> u8 {
         .zip(&palette.0)
         .min_by_key(|(_, entry)| distance(entry))
         .map_or(0, |(index, _)| index)
+}
+
+/// The `ICON` resources of the arrows: unlit, then lit.
+const UP_ICONS: [u16; 2] = [0xCA, 0xCB];
+const LEFT_ICONS: [u16; 2] = [0xC6, 0xC7];
+const DOWN_ICONS: [u16; 2] = [0xC4, 0xC5];
+const RIGHT_ICONS: [u16; 2] = [0xC8, 0xC9];
+
+/// The colors of the meter for each level: damage, then not damaged (`seg4:0xA31A`).
+const METER_COLORS: [(u8, u8); 3] = [(YELLOW, GREEN), (RED, YELLOW), (BLACK, RED)];
+const RED: u8 = 249;
+const GREEN: u8 = 250;
+const YELLOW: u8 = 251;
+/// The pixel offsets of a quarter circle of radius 16, in steps of 1 point (`DS:0x588`).
+/// The meter reads one entry past the end at 25, 50 and 75 points (the word 646): the
+/// point is then far out on an axis, which gives the same direction.
+const METER_STEPS: [i32; 26] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15, 15, 16, 16, 646,
+];
+
+/// A palette with only the static entries, for the colors of the icons.
+fn static_palette() -> Palette {
+    window_palette(&Palette([Rgb { r: 0, g: 0, b: 0 }; 256]))
+}
+
+/// The pixel `at` (from the center of the meter) is in the round area of `radius`, as a
+/// GDI ellipse fills it.
+fn in_disk(at: Point, radius: i32) -> bool {
+    at.x * at.x + at.y * at.y <= radius * radius + radius
+}
+
+/// The color of the meter at `at`, from its center, or `None` out of the meter. The
+/// original draws nothing for 0 points or for a level out of 1 to 3.
+fn meter_color(health: Health, at: Point) -> Option<u8> {
+    let (damage, rest) = *METER_COLORS.get(usize::try_from(health.level - 1).ok()?)?;
+    if health.points == 0 || !in_disk(at, 16) {
+        return None;
+    }
+    if health.points == 100 {
+        return Some(damage);
+    }
+    let end = meter_point(health.points);
+    let clockwise = |point: Point| {
+        let angle = f64::from(point.x).atan2(f64::from(-point.y));
+        if angle < 0.0 {
+            angle + std::f64::consts::TAU
+        } else {
+            angle
+        }
+    };
+    let on_top_radius = at.x == 0 && at.y < 0;
+    Some(if on_top_radius || clockwise(at) >= clockwise(end) {
+        rest
+    } else {
+        damage
+    })
+}
+
+/// The end of the damage part, from the center, for `points` (`seg4:0xA467`).
+fn meter_point(points: i16) -> Point {
+    let step = |index: i16| METER_STEPS[usize::try_from(index).unwrap_or(0).min(25)];
+    let (x, y) = match points {
+        1..=24 => (step(points), -step(25 - points)),
+        25..=49 => (step(50 - points), step(points - 25)),
+        50..=74 => (-step(points - 50), step(75 - points)),
+        _ => (-step(100 - points), -step(points - 75)),
+    };
+    Point { x, y }
 }
 
 #[cfg(test)]
@@ -406,5 +594,73 @@ mod tests {
             bottom: 152,
         };
         assert_eq!(colors_in(&window, tile), [ITEM_COLOR]);
+    }
+
+    #[test]
+    fn the_health_meter_shows_the_damage_clockwise_from_the_top_in_the_level_colors() {
+        let (game, mut scene) = scene_with(Vec::new());
+        let center = Point { x: 459, y: 272 };
+        let at = |window: &IndexedImage, x, y| pixel(window, center.x + x, center.y + y);
+        let window = window_frame(&game, &scene, &[]).unwrap();
+        assert_eq!(at(&window, 10, -5), GREEN, "full health");
+        assert_eq!(at(&window, -10, 5), GREEN);
+        assert_eq!(at(&window, -17, 0), BUTTON_SHADOW, "the frame");
+        assert_eq!(at(&window, 17, 0), BUTTON_HIGHLIGHT);
+        assert_eq!(at(&window, 0, 20), BUTTON_FACE);
+
+        scene.meter = Health {
+            level: 2,
+            points: 50,
+        };
+        let window = window_frame(&game, &scene, &[]).unwrap();
+        assert_eq!(at(&window, 10, 0), RED, "damage on the right half");
+        assert_eq!(at(&window, -10, 0), YELLOW);
+
+        scene.meter = Health {
+            level: 3,
+            points: 100,
+        };
+        let window = window_frame(&game, &scene, &[]).unwrap();
+        assert_eq!(at(&window, -10, 0), BLACK);
+    }
+
+    #[test]
+    fn the_meter_points_follow_the_table_of_the_original() {
+        assert_eq!(meter_point(1), Point { x: 1, y: -16 });
+        assert_eq!(meter_point(25), Point { x: 646, y: 0 });
+        assert_eq!(meter_point(50), Point { x: 0, y: 646 });
+        assert_eq!(meter_point(62), Point { x: -11, y: 11 });
+        assert_eq!(meter_point(99), Point { x: -1, y: -16 });
+    }
+
+    #[test]
+    fn the_weapon_box_shows_the_weapon_tile_and_the_arrows_their_icons() {
+        const ITEM_COLOR: u8 = 77;
+        let (mut game, mut scene) = scene_with(Vec::new());
+        game.tiles[usize::from(ITEM)].pixels.fill(ITEM_COLOR);
+        let icon = |color| Icon {
+            width: 1,
+            height: 1,
+            pixels: vec![IconPixel::Color(color)],
+        };
+        game.icons.insert(UP_ICONS[0], icon(rgb(255, 0, 0)));
+        game.icons.insert(UP_ICONS[1], icon(rgb(0, 255, 0)));
+        let window = window_frame(&game, &scene, &[]).unwrap();
+        let box_inside = Rect {
+            left: 385,
+            top: 257,
+            right: 415,
+            bottom: 287,
+        };
+        assert_eq!(colors_in(&window, box_inside), [BUTTON_FACE]);
+        assert_eq!(pixel(&window, 336, 250), RED, "unlit up arrow");
+
+        scene.weapon = Some(ITEM);
+        scene.neighbors.up = true;
+        let window = window_frame(&game, &scene, &[]).unwrap();
+        assert_eq!(colors_in(&window, box_inside), [ITEM_COLOR]);
+        assert_eq!(pixel(&window, 384, 256), BUTTON_HIGHLIGHT);
+        assert_eq!(pixel(&window, 382, 254), BUTTON_SHADOW);
+        assert_eq!(pixel(&window, 336, 250), GREEN, "lit up arrow");
     }
 }

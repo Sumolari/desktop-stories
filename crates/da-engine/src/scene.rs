@@ -7,7 +7,7 @@ use crate::map_view;
 use crate::script::Message;
 use crate::state::GameState;
 use crate::window;
-use crate::world::{GameEnd, Position};
+use crate::world::{GameEnd, Health, Neighbors, Position};
 
 /// A tile drawn on a cell above the objects and below the roofs, for example the hero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +44,10 @@ pub struct Scene {
     pub found_item: Option<(u16, Position)>,
     /// As the "health below" condition gives it: 300 is full, 1 is the worst.
     pub health: i16,
+    /// The damage that the health meter shows.
+    pub meter: Health,
+    /// The lit arrows of the main window.
+    pub neighbors: Neighbors,
     /// The item tile of the equipped weapon.
     pub weapon: Option<u16>,
     pub inventory: Vec<u16>,
@@ -109,6 +113,8 @@ impl Scene {
             message: state.message.clone(),
             found_item: state.found_item,
             health: world.health.value(),
+            meter: world.health,
+            neighbors: world.neighbors(),
             weapon: world
                 .weapon
                 .and_then(|number| game.characters.get(&number))

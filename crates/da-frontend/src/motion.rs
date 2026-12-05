@@ -244,6 +244,8 @@ mod tests {
             message: None,
             found_item: None,
             health: 300,
+            meter: da_engine::Health::FULL,
+            neighbors: da_engine::Neighbors::default(),
             weapon: None,
             inventory: Vec::new(),
             inventory_scroll: 0,

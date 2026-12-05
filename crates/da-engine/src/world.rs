@@ -129,6 +129,49 @@ pub const DEFAULT_DIFFICULTY: u16 = 50;
 pub const MIN_DIFFICULTY: u16 = 1;
 pub const MAX_DIFFICULTY: u16 = 100;
 
+/// The zone kinds in which the arrows of the main window stay unlit (`seg5:0x930`).
+const NO_ARROW_KINDS: [u16; 4] = [8, 9, 13, 14];
+
+/// The neighbor cells of the current world cell that have a zone: the lit arrows of the
+/// main window.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the 4 independent bits of the original, one for each arrow"
+)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Neighbors {
+    pub up: bool,
+    pub down: bool,
+    pub left: bool,
+    pub right: bool,
+}
+
+impl World {
+    /// The neighbors of the current world cell that have a zone (`seg5:0x930`); none
+    /// without a world map or in a zone of kind 8, 9, 13 or 14.
+    #[must_use]
+    pub fn neighbors(&self) -> Neighbors {
+        let Some(map) = &self.map else {
+            return Neighbors::default();
+        };
+        if NO_ARROW_KINDS.contains(&self.current_zone().kind) {
+            return Neighbors::default();
+        }
+        let generator::Point { x, y } = map.current;
+        let has_zone = |x: Option<usize>, y: Option<usize>| {
+            x.zip(y)
+                .filter(|&(x, y)| x < generator::SIDE && y < generator::SIDE)
+                .is_some_and(|(x, y)| map.cells[generator::Point { x, y }.index()].zone.is_some())
+        };
+        Neighbors {
+            up: has_zone(Some(x), y.checked_sub(1)),
+            down: has_zone(Some(x), y.checked_add(1)),
+            left: has_zone(x.checked_sub(1), Some(y)),
+            right: has_zone(x.checked_add(1), Some(y)),
+        }
+    }
+}
+
 /// The damage of the hero, in the two values that the original keeps: `points` (1 to 100)
 /// and `level` (1 to 3). The start is level 1 with 1 point. The original changes them only
 /// as [`Health::change`] does, so `points` can go out of 1..=100 after a very large change.
@@ -1166,6 +1209,31 @@ pub(crate) mod tests {
             generator::Point { x: 0, y: 0 },
             "a zone that is not on the map keeps the current cell"
         );
+    }
+
+    #[test]
+    fn the_arrows_show_the_neighbor_cells_with_a_zone_but_not_in_some_zone_kinds() {
+        let mut game = game();
+        let mut world = World::new(&game, 0).unwrap();
+        assert_eq!(world.neighbors(), Neighbors::default(), "no map");
+        let point = |x, y| generator::Point { x, y };
+        let mut map = map_with_zone_at(&[point(2, 1), point(1, 2)], 1);
+        map.current = point(1, 1);
+        world.map = Some(map);
+        assert_eq!(
+            world.neighbors(),
+            Neighbors {
+                right: true,
+                down: true,
+                ..Neighbors::default()
+            }
+        );
+        game.zones[0].kind = 13;
+        let world = World {
+            map: world.map.clone(),
+            ..World::new(&game, 0).unwrap()
+        };
+        assert_eq!(world.neighbors(), Neighbors::default(), "zone kind 13");
     }
 
     #[test]
