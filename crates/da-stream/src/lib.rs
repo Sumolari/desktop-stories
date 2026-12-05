@@ -52,7 +52,7 @@ pub use convert::{
 };
 
 /// The version of the schema that this crate writes and reads.
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 /// A protobuf length is a varint of at most 10 bytes.
 const MAX_VARINT_BYTES: usize = 10;
 
@@ -324,6 +324,21 @@ mod tests {
     fn run() -> (GameState, Vec<Outcome>) {
         let game = test_game::game();
         let mut start = GameState::new(&game, 0, 7).unwrap();
+        let changes = da_engine::ZoneChanges {
+            hotspots: [(
+                1,
+                vec![da_formats::zone_extras::Hotspot {
+                    kind: 0,
+                    x: 1,
+                    y: 2,
+                    enabled: 1,
+                    argument: Some(3),
+                }],
+            )]
+            .into(),
+            object_tiles: [((1, 1, 2), 3)].into(),
+        };
+        start.world = da_engine::World::with_changes(&game, 0, changes).unwrap();
         start.world.inventory = vec![3, 1038];
         start.world.weapon = Some(0);
         start.world.overlays.push((Position { x: 1, y: 2 }, 3));

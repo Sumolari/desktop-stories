@@ -240,6 +240,17 @@ impl Shot {
     };
 }
 
+/// The changes that a generated world makes to the zone data (see
+/// [`crate::generator::ZoneMemory`]). A zone uses them when the hero enters it the first
+/// time.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ZoneChanges {
+    /// The hotspots of the zones whose hotspots changed, by zone number.
+    pub hotspots: BTreeMap<u16, Vec<Hotspot>>,
+    /// Item tiles on the object layer: (zone, x, y) to tile.
+    pub object_tiles: BTreeMap<(u16, u16, u16), u16>,
+}
+
 /// A zone as it is now: scripts change its tiles and turn its hotspots and actions
 /// on and off. The values stay when the hero leaves and comes back.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -259,10 +270,28 @@ pub struct ZoneState {
 }
 
 impl ZoneState {
-    fn new(game: &GameData, number: u16) -> Option<Self> {
+    fn new(game: &GameData, number: u16, changes: &ZoneChanges) -> Option<Self> {
+        let mut zone = game.zones.get(usize::from(number))?.clone();
+        for (&(_, x, y), &tile) in changes
+            .object_tiles
+            .range((number, 0, 0)..=(number, u16::MAX, u16::MAX))
+        {
+            let index = usize::from(y) * zone.width + usize::from(x);
+            if usize::from(x) < zone.width
+                && let Some(cell) = zone.cells.get_mut(index)
+            {
+                cell[OBJECT_LAYER] = Some(tile);
+            }
+        }
+        let hotspots = changes
+            .hotspots
+            .get(&number)
+            .or_else(|| game.hotspots.get(&number))
+            .cloned()
+            .unwrap_or_default();
         Some(Self {
-            zone: game.zones.get(usize::from(number))?.clone(),
-            hotspots: game.hotspots.get(&number).cloned().unwrap_or_default(),
+            zone,
+            hotspots,
             actions_enabled: vec![true; game.actions.get(&number).map_or(0, Vec::len)],
             characters: game
                 .zone_extras
@@ -409,6 +438,8 @@ pub struct World {
     came_from: Vec<(u16, Position)>,
     /// Every zone that the hero has visited, as it is now.
     zones: BTreeMap<u16, ZoneState>,
+    /// The changes of a generated world, for the zones that the hero has not visited yet.
+    zone_changes: ZoneChanges,
     /// Tiles that scripts drew on the screen with "draw tile over", in drawing order. The
     /// original draws them into its screen image only, so each one stays until the game
     /// draws its cell again: a redraw instruction or a zone change.
@@ -430,6 +461,7 @@ pub struct WorldParts {
     pub inventory: Vec<u16>,
     pub came_from: Vec<(u16, Position)>,
     pub zones: BTreeMap<u16, ZoneState>,
+    pub zone_changes: ZoneChanges,
     pub overlays: Vec<(Position, u16)>,
 }
 
@@ -449,6 +481,7 @@ impl World {
             inventory,
             came_from,
             zones,
+            zone_changes,
             overlays,
         } = self.clone();
         WorldParts {
@@ -464,6 +497,7 @@ impl World {
             inventory,
             came_from,
             zones,
+            zone_changes,
             overlays,
         }
     }
@@ -485,6 +519,7 @@ impl World {
             inventory,
             came_from,
             zones,
+            zone_changes,
             overlays,
         } = parts;
         if !zones.contains_key(&zone) {
@@ -503,6 +538,7 @@ impl World {
             inventory,
             came_from,
             zones,
+            zone_changes,
             overlays,
         };
         world.set_difficulty(difficulty);
@@ -513,7 +549,13 @@ impl World {
     /// nearest to its centre. Returns `None` if the zone does not exist or has no free cell.
     #[must_use]
     pub fn new(game: &GameData, zone: u16) -> Option<Self> {
-        let state = ZoneState::new(game, zone)?;
+        Self::with_changes(game, zone, ZoneChanges::default())
+    }
+
+    /// As [`World::new`], in a generated world with these zone changes.
+    #[must_use]
+    pub fn with_changes(game: &GameData, zone: u16, zone_changes: ZoneChanges) -> Option<Self> {
+        let state = ZoneState::new(game, zone, &zone_changes)?;
         let position = state.arrival(game)?;
         Some(Self {
             zone,
@@ -533,6 +575,7 @@ impl World {
             inventory: Vec::new(),
             came_from: Vec::new(),
             zones: BTreeMap::from([(zone, state)]),
+            zone_changes,
             overlays: Vec::new(),
         })
     }
@@ -561,7 +604,7 @@ impl World {
     pub fn enter(&mut self, game: &GameData, zone: u16, position: Option<Position>) -> bool {
         let state = match self.zones.entry(zone) {
             Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => match ZoneState::new(game, zone) {
+            Entry::Vacant(entry) => match ZoneState::new(game, zone, &self.zone_changes) {
                 Some(state) => entry.insert(state),
                 None => return false,
             },

@@ -41,6 +41,7 @@ use da_formats::GameData;
 use da_formats::zone_extras::Hotspot;
 
 use crate::random::{CRand, Random};
+use crate::world::ZoneChanges;
 pub use plan::{CELLS, Point, SIDE};
 use plan::{
     CENTER, KEEP_FREE, LINE, LINE_EAST, LINE_NORTH, LINE_SOUTH, LINE_WEST, NORMAL, PUZZLE, Plan,
@@ -146,19 +147,18 @@ impl ZoneMemory {
         }
     }
 
-    /// Writes the changes into the game data, as the original changes its zone objects:
-    /// the hotspots with their items, and the item tiles on the object layer.
-    pub fn apply_to(&self, data: &mut GameData) {
-        data.hotspots.clone_from(&self.hotspots);
-        for (&(zone, x, y), &tile) in &self.object_tiles {
-            if let Some(found) = data.zones.get_mut(usize::from(zone)) {
-                let index = usize::from(y) * found.width + usize::from(x);
-                if usize::from(x) < found.width
-                    && let Some(cell) = found.cells.get_mut(index)
-                {
-                    cell[OBJECT_LAYER] = Some(tile);
-                }
-            }
+    /// The changes against the game data, to start a game in the world (see
+    /// [`crate::GameState::start_world`]).
+    #[must_use]
+    pub fn changes(&self, data: &GameData) -> ZoneChanges {
+        ZoneChanges {
+            hotspots: self
+                .hotspots
+                .iter()
+                .filter(|&(zone, hotspots)| data.hotspots.get(zone) != Some(hotspots))
+                .map(|(&zone, hotspots)| (zone, hotspots.clone()))
+                .collect(),
+            object_tiles: self.object_tiles.clone(),
         }
     }
 }

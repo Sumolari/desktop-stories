@@ -208,38 +208,45 @@ mod world_start {
     use da_engine::{GameState, OBJECT_LAYER, Position};
 
     /// The game starts in zone 120, the only kind 11 zone, at cell (11, 5), in front of its
-    /// door at (11, 4). The map is on a hotspot of its zone, and on the object layer when
-    /// that cell was empty.
+    /// door at (11, 4). The game data does not change: the zone with the map gets the map
+    /// on a hotspot when the hero enters it, and on the object layer when that cell was
+    /// empty.
     #[test]
     #[ignore = "needs the original game files"]
     fn a_new_world_starts_in_the_center_zone_with_its_items() {
-        let original = super::load();
-        let mut data = original.clone();
+        let data = super::load();
         let mut zones = ZoneMemory::new(&data);
         let world = generator::generate(&data, &mut zones, &Options::default(), 1..).unwrap();
-        zones.apply_to(&mut data);
-        let state = GameState::start_world(&data, &world).unwrap();
+        let mut state = GameState::start_world(&data, &world, &zones).unwrap();
         assert_eq!(state.world.zone, 120);
         assert_eq!(state.world.hero.position, Position { x: 11, y: 5 });
-        let start = data.zones[120].cell(11, 5).unwrap();
-        assert_eq!(start[OBJECT_LAYER], None);
+        assert_eq!(data.zones[120].cell(11, 5).unwrap()[OBJECT_LAYER], None);
 
-        let map_cell = world
+        let map_zone = world
             .cells
             .iter()
             .find(|cell| cell.given_item == Some(443))
+            .and_then(|cell| cell.zone)
             .unwrap();
-        let map_zone = map_cell.zone.unwrap();
-        let hotspot = data.hotspots[&map_zone]
+        assert!(state.world.enter(&data, map_zone, None));
+        let zone = state.world.zone_state();
+        let hotspot = zone
+            .hotspots
             .iter()
             .find(|hotspot| hotspot.argument == Some(443))
             .expect("the map is on a hotspot of its zone");
-        let tile = data.zones[usize::from(map_zone)]
-            .cell(usize::from(hotspot.x), usize::from(hotspot.y))
+        let position = Position {
+            x: usize::from(hotspot.x),
+            y: usize::from(hotspot.y),
+        };
+        let before = data.zones[usize::from(map_zone)]
+            .cell(position.x, position.y)
             .unwrap()[OBJECT_LAYER];
-        let before = original.zones[usize::from(map_zone)]
-            .cell(usize::from(hotspot.x), usize::from(hotspot.y))
-            .unwrap()[OBJECT_LAYER];
-        assert_eq!(tile, before.or(Some(443)));
+        assert_eq!(zone.tile(position, OBJECT_LAYER), before.or(Some(443)));
+        assert!(
+            data.hotspots[&map_zone]
+                .iter()
+                .all(|hotspot| hotspot.argument != Some(443))
+        );
     }
 }

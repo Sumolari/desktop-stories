@@ -154,12 +154,32 @@ impl GameState {
     /// As [`GameState::new`], with `random` as the random generator.
     #[must_use]
     pub fn with_random(game: &GameData, zone: u16, random: Random) -> Option<Self> {
+        Some(Self::from_world(World::new(game, zone)?, random))
+    }
+
+    /// The state at tick 0 of a generated world: the hero in the center zone at
+    /// [`generator::HERO_START`], the zones with the changes of `zones`, and the random
+    /// generator as the world generator left it, as in the original. Returns `None` if
+    /// the center cell has no zone.
+    #[must_use]
+    pub fn start_world(
+        game: &GameData,
+        world: &generator::GeneratedWorld,
+        zones: &generator::ZoneMemory,
+    ) -> Option<Self> {
+        let mut start = World::with_changes(game, world.start_zone()?, zones.changes(game))?;
+        let generator::Point { x, y } = generator::HERO_START;
+        start.hero.position = Position { x, y };
+        Some(Self::from_world(start, Random::from(world.random)))
+    }
+
+    fn from_world(world: World, random: Random) -> Self {
         let mut state = Self {
             tick: 0,
             palette_step: 0,
             tick_length: DEFAULT_TICK_LENGTH,
             random,
-            world: World::new(game, zone)?,
+            world,
             previous_input: Buttons::NONE,
             script: None,
             wait: 0,
@@ -168,19 +188,7 @@ impl GameState {
             controls: Controls::default(),
         };
         state.script = Some(state.entry_check());
-        Some(state)
-    }
-
-    /// The state at tick 0 of a generated world: the hero in the center zone at
-    /// [`generator::HERO_START`], and the random generator as the world generator left
-    /// it, as in the original. Apply the [`generator::ZoneMemory`] of the world to `game`
-    /// first. Returns `None` if the center cell has no zone.
-    #[must_use]
-    pub fn start_world(game: &GameData, world: &generator::GeneratedWorld) -> Option<Self> {
-        let mut state = Self::with_random(game, world.start_zone()?, Random::from(world.random))?;
-        let generator::Point { x, y } = generator::HERO_START;
-        state.world.hero.position = Position { x, y };
-        Some(state)
+        state
     }
 
     /// The state one tick later, when `input` is held during this tick.

@@ -212,6 +212,29 @@ message World {
   repeated ZoneState zones = 12;
   // Tiles that scripts drew on the screen, in drawing order.
   repeated Overlay overlays = 13;
+  // The changes that a generated world makes to the zone data. A zone uses them when
+  // the hero enters it the first time. Empty for a game that does not start in a
+  // generated world.
+  ZoneChanges zone_changes = 14;
+}
+
+message ZoneChanges {
+  // The hotspots of the zones whose hotspots changed, with the items on them.
+  repeated ZoneHotspots hotspots = 1;
+  // Item tiles on the object layer.
+  repeated ObjectTile object_tiles = 2;
+}
+
+message ZoneHotspots {
+  uint32 zone = 1;
+  repeated Hotspot hotspots = 2;
+}
+
+message ObjectTile {
+  uint32 zone = 1;
+  uint32 x = 2;
+  uint32 y = 3;
+  uint32 tile = 4;
 }
 
 message Health {

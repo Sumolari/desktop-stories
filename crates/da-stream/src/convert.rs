@@ -10,7 +10,7 @@ use da_engine::{
     Buttons, CRand, Command, Controls, Direction, EntryCheck, Event, GameEnd, GameState,
     GameStateParts, Heading, Health, Hero, Message, MouseAction, MouseEvent, Outcome,
     PlacedCharacter, Point, Pose, Position, Random, Rng, ScriptRun, Sequence, Shot, Swing, Trigger,
-    World, WorldParts, ZoneState,
+    World, WorldParts, ZoneChanges, ZoneState,
 };
 use da_formats::zone::{LAYERS, Zone};
 use da_formats::zone_extras::Hotspot;
@@ -489,6 +489,7 @@ fn world_to_schema(world: &World) -> s::World {
         inventory,
         came_from,
         zones,
+        zone_changes,
         overlays,
     } = world.to_parts();
     s::World {
@@ -531,6 +532,7 @@ fn world_to_schema(world: &World) -> s::World {
                 tile: u32::from(tile),
             })
             .collect(),
+        zone_changes: Some(zone_changes_to_schema(&zone_changes)),
     }
 }
 
@@ -605,10 +607,88 @@ fn world_from_schema(world: s::World) -> Result<World> {
                 ))
             })
             .collect::<Result<_>>()?,
+        zone_changes: zone_changes_from_schema(world.zone_changes.unwrap_or_default())?,
     };
     World::from_parts(parts).ok_or(DecodeError {
         field: "world.zones",
         problem: "no state for the current zone",
+    })
+}
+
+fn hotspot_to_schema(hotspot: &Hotspot) -> s::Hotspot {
+    s::Hotspot {
+        kind: hotspot.kind,
+        x: u32::from(hotspot.x),
+        y: u32::from(hotspot.y),
+        enabled: u32::from(hotspot.enabled),
+        argument: hotspot.argument.map(u32::from),
+    }
+}
+
+fn zone_changes_to_schema(changes: &ZoneChanges) -> s::ZoneChanges {
+    s::ZoneChanges {
+        hotspots: changes
+            .hotspots
+            .iter()
+            .map(|(&zone, hotspots)| s::ZoneHotspots {
+                zone: u32::from(zone),
+                hotspots: hotspots.iter().map(hotspot_to_schema).collect(),
+            })
+            .collect(),
+        object_tiles: changes
+            .object_tiles
+            .iter()
+            .map(|(&(zone, x, y), &tile)| s::ObjectTile {
+                zone: u32::from(zone),
+                x: u32::from(x),
+                y: u32::from(y),
+                tile: u32::from(tile),
+            })
+            .collect(),
+    }
+}
+
+fn zone_changes_from_schema(changes: s::ZoneChanges) -> Result<ZoneChanges> {
+    let field = "world.zone_changes.hotspots";
+    Ok(ZoneChanges {
+        hotspots: changes
+            .hotspots
+            .into_iter()
+            .map(|zone| {
+                let hotspots = zone
+                    .hotspots
+                    .iter()
+                    .map(|hotspot| {
+                        Ok(Hotspot {
+                            kind: hotspot.kind,
+                            x: number(hotspot.x, field)?,
+                            y: number(hotspot.y, field)?,
+                            enabled: number(hotspot.enabled, field)?,
+                            argument: hotspot
+                                .argument
+                                .map(|argument| number(argument, field))
+                                .transpose()?,
+                        })
+                    })
+                    .collect::<Result<_>>()?;
+                Ok((number(zone.zone, field)?, hotspots))
+            })
+            .collect::<Result<_>>()?,
+        object_tiles: changes
+            .object_tiles
+            .iter()
+            .map(|tile| {
+                let field = "world.zone_changes.object_tiles";
+                Ok((
+                    (
+                        number(tile.zone, field)?,
+                        number(tile.x, field)?,
+                        number(tile.y, field)?,
+                    ),
+                    number(tile.tile, field)?,
+                ))
+            })
+            .collect::<Result<_>>()?,
     })
 }
 
@@ -631,17 +711,7 @@ fn zone_state_to_schema(number: u16, state: &ZoneState) -> s::ZoneState {
                 })
                 .collect(),
         }),
-        hotspots: state
-            .hotspots
-            .iter()
-            .map(|hotspot| s::Hotspot {
-                kind: hotspot.kind,
-                x: u32::from(hotspot.x),
-                y: u32::from(hotspot.y),
-                enabled: u32::from(hotspot.enabled),
-                argument: hotspot.argument.map(u32::from),
-            })
-            .collect(),
+        hotspots: state.hotspots.iter().map(hotspot_to_schema).collect(),
         actions_enabled: state.actions_enabled.clone(),
         characters: state
             .characters
