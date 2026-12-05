@@ -33,6 +33,13 @@ pub mod hotspot_kind {
     /// Exit back to the zone that the hero came from. No argument. 163 of the 164 zones
     /// that a door leads to have exactly one.
     pub const DOOR_OUT: u32 = 10;
+    /// Tunnel entrance, in the A zone of a tunnel. The argument is the B zone. Confirmed
+    /// in `DESKADV.EXE` (code segment 4, 0x2BF0): the hero comes out on the first
+    /// [`TUNNEL_EXIT`] of the B zone.
+    pub const TUNNEL_ENTRANCE: u32 = 3;
+    /// Tunnel exit, in the B zone of a tunnel. The argument is the A zone. The hero goes
+    /// back to the first [`TUNNEL_ENTRANCE`] of the A zone.
+    pub const TUNNEL_EXIT: u32 = 4;
     /// Kinds that hold an item tile in the argument. The original game gives the item when
     /// the hero walks onto the cell, or bumps into a tile there that is not an object or a
     /// character. Confirmed in `DESKADV.EXE` (code segment 4, jump tables at 0x757C and

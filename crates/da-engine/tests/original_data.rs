@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use da_engine::{Direction, Position, Step, World};
+use da_engine::{Buttons, Direction, Event, GameState, Position, Step, World};
 use da_formats::GameData;
 use da_formats::zone_extras::{Hotspot, hotspot_kind};
 
@@ -254,5 +254,52 @@ mod world_start {
                 .iter()
                 .all(|hotspot| hotspot.argument != Some(443))
         );
+    }
+}
+
+/// The first hotspot of `kind` in `zone`, as a cell.
+fn first_hotspot(game: &GameData, zone: u16, kind: u32) -> Position {
+    let hotspot = game.hotspots[&zone]
+        .iter()
+        .find(|hotspot| hotspot.kind == kind)
+        .expect("a tunnel hotspot");
+    Position {
+        x: usize::from(hotspot.x),
+        y: usize::from(hotspot.y),
+    }
+}
+
+/// World 1 has the tunnel `Tunnel4A` (zone 73) to `Tunnel4B` (zone 74). The hero who
+/// stands on the tunnel hotspot of one end comes out on the tunnel hotspot of the other
+/// end.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn standing_on_a_tunnel_hotspot_takes_the_hero_to_the_other_end() {
+    const A: u16 = 73;
+    const B: u16 = 74;
+    let game = load();
+    let mut zones = da_engine::generator::ZoneMemory::new(&game);
+    let world = da_engine::generator::generate(
+        &game,
+        &mut zones,
+        &da_engine::generator::Options::default(),
+        1..,
+    )
+    .expect("world 1");
+    let entrance = first_hotspot(&game, A, hotspot_kind::TUNNEL_ENTRANCE);
+    let exit = first_hotspot(&game, B, hotspot_kind::TUNNEL_EXIT);
+    for (from, at, to, comes_out) in [(A, entrance, B, exit), (B, exit, A, entrance)] {
+        let mut state = GameState::start_world(&game, &world, &zones).expect("start");
+        while state.script.is_some() || state.wait > 0 {
+            state = state.step(&game, Buttons::NONE).state;
+        }
+        assert!(state.world.enter(&game, from, Some(at)));
+        let tick = state.step(&game, Buttons::NONE);
+        assert!(
+            tick.events.contains(&Event::ChangedZone { from, to }),
+            "zone {from} to {to}: {:?}",
+            tick.events
+        );
+        assert_eq!(tick.state.world.hero.position, comes_out);
     }
 }

@@ -792,6 +792,7 @@ impl GameState {
                 self.world.find_current_cell();
                 self.script = Some(self.entry_check());
             }
+        } else if self.pass_tunnel(game, script, events) {
         } else if script.entry == Some(EntryCheck::Arrival) {
             self.script = Some(self.look_check(EntryCheck::FirstLook));
         } else if script.entry == Some(EntryCheck::FirstLook) {
@@ -841,6 +842,34 @@ impl GameState {
         {
             self.show_found_item(item, cell, events);
         }
+    }
+
+    /// After the standing check (`seg4:0x26CD`), and after a bump check without "take item
+    /// at" (`seg4:0x74D9`), the hero goes through a tunnel on its cell. Like a door, this
+    /// starts the entry checks of the new zone, and the walk and the bump end. The door
+    /// mode also replaces the found item mode of a standing check (`+0x4A` 9 becomes 6),
+    /// so that item is lost.
+    fn pass_tunnel(
+        &mut self,
+        game: &GameData,
+        script: &ScriptRun,
+        events: &mut Vec<Event>,
+    ) -> bool {
+        let after_check = script.trigger.standing.is_some()
+            || (script.trigger.bumped.is_some() && script.found_item.is_none());
+        let from = self.world.zone;
+        if !after_check || !self.world.pass_tunnel(game) {
+            return false;
+        }
+        events.push(Event::ChangedZone {
+            from,
+            to: self.world.zone,
+        });
+        self.found_item = None;
+        self.controls.walking = false;
+        self.world.find_current_cell();
+        self.script = Some(self.entry_check());
+        true
     }
 
     /// The item blinks at `at`, and the game stops until the action button takes it.

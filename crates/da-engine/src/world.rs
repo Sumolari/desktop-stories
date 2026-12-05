@@ -29,6 +29,8 @@ pub const OBJECT_LAYER: usize = 1;
 const HOTSPOT_KIND_HERO_CAN_ENTER: u32 = 12;
 /// The zone kind of a room: a step out of it is not possible (`seg3:0x17AA`).
 const ROOM_KIND: u16 = 8;
+/// The zone kinds of the two ends of a tunnel (`Tunnel1A`, `Tunnel1B`, ...).
+const TUNNEL_KINDS: [u16; 2] = [6, 7];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
@@ -828,6 +830,74 @@ impl World {
             step: step_counter,
         };
         Step::CrossedEdge
+    }
+
+    /// In a tunnel zone, takes the hero through each enabled tunnel hotspot on the hero
+    /// cell (`seg4:0x30A8`). Returns true when the hero went into another zone. The
+    /// original calls this after the standing check and after a bump.
+    ///
+    /// For each passage (`seg4:0x2BF0`): the target zone in the argument must be on the
+    /// world map (`seg5:0x8C0`), and its first hotspot of the opposite tunnel kind, also a
+    /// disabled one, is where the hero comes out. The original goes on with the next
+    /// hotspots from the same hero cell, so the last passage wins.
+    pub(crate) fn pass_tunnel(&mut self, game: &GameData) -> bool {
+        if !TUNNEL_KINDS.contains(&self.current_zone().kind) {
+            return false;
+        }
+        let hero = self.hero.position;
+        let tunnels: Vec<Hotspot> = self
+            .zone_state()
+            .hotspots
+            .iter()
+            .filter(|hotspot| {
+                hotspot.enabled != 0
+                    && (hotspot.kind == hotspot_kind::TUNNEL_ENTRANCE
+                        || hotspot.kind == hotspot_kind::TUNNEL_EXIT)
+                    && usize::from(hotspot.x) == hero.x
+                    && usize::from(hotspot.y) == hero.y
+            })
+            .copied()
+            .collect();
+        let passage = tunnels
+            .iter()
+            .rev()
+            .find_map(|&tunnel| self.tunnel_exit(game, tunnel));
+        passage.is_some_and(|(zone, position)| self.enter(game, zone, Some(position)))
+    }
+
+    /// The zone and the cell where `tunnel` takes the hero, if it can.
+    fn tunnel_exit(&self, game: &GameData, tunnel: Hotspot) -> Option<(u16, Position)> {
+        let zone = tunnel.argument?;
+        let on_map = self
+            .map
+            .as_ref()
+            .is_some_and(|map| map.cells.iter().any(|cell| cell.zone == Some(zone)));
+        if !on_map {
+            return None;
+        }
+        let exit_kind = if tunnel.kind == hotspot_kind::TUNNEL_ENTRANCE {
+            hotspot_kind::TUNNEL_EXIT
+        } else {
+            hotspot_kind::TUNNEL_ENTRANCE
+        };
+        let new_state;
+        let state = if let Some(state) = self.zones.get(&zone) {
+            state
+        } else {
+            new_state = ZoneState::new(game, zone, &self.zone_changes)?;
+            &new_state
+        };
+        let exit = state
+            .hotspots
+            .iter()
+            .find(|hotspot| hotspot.kind == exit_kind)?;
+        Some((
+            zone,
+            Position {
+                x: usize::from(exit.x),
+                y: usize::from(exit.y),
+            },
+        ))
     }
 
     /// After a step from `left` in `heading`: moves a pushable object from the cell behind
