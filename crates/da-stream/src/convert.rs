@@ -192,6 +192,7 @@ fn controls_to_schema(controls: &Controls) -> s::Controls {
         map_open: controls.map_open,
         map_blink: controls.map_blink,
         map_ticks: u32::from(controls.map_ticks),
+        map_teleport: controls.map_teleport,
         step_counter: u32::from(controls.step_counter),
     }
 }
@@ -215,6 +216,7 @@ fn controls_from_schema(controls: Option<s::Controls>) -> Result<Controls> {
         map_open: controls.map_open,
         map_blink: controls.map_blink,
         map_ticks: number(controls.map_ticks, "state.controls.map_ticks")?,
+        map_teleport: controls.map_teleport,
         step_counter: number(controls.step_counter, "state.controls.step_counter")?,
     })
 }

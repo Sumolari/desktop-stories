@@ -40,6 +40,10 @@ pub mod hotspot_kind {
     /// Tunnel exit, in the B zone of a tunnel. The argument is the A zone. The hero goes
     /// back to the first [`TUNNEL_ENTRANCE`] of the A zone.
     pub const TUNNEL_EXIT: u32 = 4;
+    /// Teleporter. With the locator as the first item, a step onto it opens the world map
+    /// (`seg4:0x807E`), and a click on a kind 1 cell with a teleporter takes the hero to
+    /// the first enabled teleporter of that zone (`seg4:0x532A`).
+    pub const TELEPORTER: u32 = 13;
     /// Kinds that hold an item tile in the argument. The original game gives the item when
     /// the hero walks onto the cell, or bumps into a tile there that is not an object or a
     /// character. Confirmed in `DESKADV.EXE` (code segment 4, jump tables at 0x757C and

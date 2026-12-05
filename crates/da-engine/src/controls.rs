@@ -280,6 +280,9 @@ pub struct Controls {
     pub map_blink: bool,
     /// The ticks since the last change of `map_blink` (`+0x92`).
     pub map_ticks: u8,
+    /// A teleporter opened the map (`+0x64`): a click on a kind 1 cell can take the hero
+    /// there. Every way out of the map clears it.
+    pub map_teleport: bool,
     /// Counts the ticks of the walking mode, for the walking frames (`+0x98`).
     pub step_counter: u8,
 }

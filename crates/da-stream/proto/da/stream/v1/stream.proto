@@ -177,6 +177,8 @@ message Controls {
   bool map_blink = 13;
   // The ticks of the map since the last change of the blink.
   uint32 map_ticks = 14;
+  // A teleporter opened the map: a click on a cell with a teleporter takes the hero there.
+  bool map_teleport = 15;
 }
 
 message Pose {

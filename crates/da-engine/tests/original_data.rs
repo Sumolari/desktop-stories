@@ -332,6 +332,7 @@ fn a_click_on_the_map_shows_the_text_of_the_cell() {
                 x: 4 + 28 * x + 14,
                 y: 4 + 28 * y + 14,
             },
+            false,
         )
     };
     let text = |text: &str| MapClick::Text(text.to_owned());

@@ -28,6 +28,8 @@ pub const MAX_TICK_LENGTH: Duration = Duration::from_millis(185);
 const PUSH_SOUND: u16 = 1;
 /// `INDYHURT.WAV`.
 pub(crate) const HURT_SOUND: u16 = 4;
+/// `SCHWING.WAV`, when a teleporter opens the map.
+const TELEPORT_SOUND: u16 = 0;
 
 /// Everything that decides what happens next. Two equal states that get the same
 /// buttons always give equal next states.
@@ -325,10 +327,7 @@ impl GameState {
                 state.any_key_up();
                 Vec::new()
             }
-            Command::Mouse(event) => {
-                state.mouse(game, event);
-                Vec::new()
-            }
+            Command::Mouse(event) => state.mouse(game, event),
         };
         Outcome {
             command,
@@ -423,12 +422,30 @@ impl GameState {
     fn map_key(&mut self) {
         if self.controls.map_open && self.message.is_none() {
             self.controls.map_open = false;
+            self.controls.map_teleport = false;
         } else if self.normal_play()
             && !self.controls.walking
             && self.world.inventory.first() == Some(&map_view::LOCATOR)
         {
             self.controls.map_open = true;
         }
+    }
+
+    /// A step onto a teleporter with the locator as the first item (`seg4:0x8154`) plays
+    /// `SCHWING.WAV` and opens the map for a teleport. The walk ends. The original then
+    /// waits in a loop of 2000 calls while a sound plays; the engine does not wait.
+    fn open_teleport_map(&mut self, events: &mut Vec<Event>) {
+        if self.world.inventory.first() != Some(&map_view::LOCATOR) {
+            return;
+        }
+        events.push(Event::Sound {
+            sound: TELEPORT_SOUND,
+        });
+        let controls = &mut self.controls;
+        controls.map_open = true;
+        controls.map_teleport = true;
+        controls.walking = false;
+        controls.mouse_walk = false;
     }
 
     /// A tick of the map (`seg4:0x278E`): only the blink of the current cell changes. A
@@ -451,10 +468,30 @@ impl GameState {
 
     /// A press of the left button on the map (see [`map_view::click`]). A text shows in a
     /// bubble over the map (`seg4:0x9E6A`), and the map waits for it.
-    fn map_click(&mut self, game: &GameData, at: Point) {
+    ///
+    /// A teleport (`seg4:0x53CE`) puts the hero on the teleporter and goes on in the
+    /// standing mode: the original sets the zone without the zone change mode, so no
+    /// entry check runs, and the door stack stays as it is.
+    fn map_click(&mut self, game: &GameData, at: Point) -> Vec<Event> {
+        let mut events = Vec::new();
+        let teleport = std::mem::take(&mut self.controls.map_teleport);
         self.controls.mouse_walk = false;
-        match map_view::click(game, &self.world, at) {
+        match map_view::click(game, &self.world, at, teleport) {
             MapClick::Close => self.controls.map_open = false,
+            MapClick::Teleport {
+                zone,
+                position,
+                cell,
+            } => {
+                self.controls.map_open = false;
+                let from = self.world.zone;
+                if self.world.enter(game, zone, Some(position)) {
+                    events.push(Event::ChangedZone { from, to: zone });
+                    if let Some(map) = &mut self.world.map {
+                        map.current = cell;
+                    }
+                }
+            }
             MapClick::Text(text) => {
                 self.message = Some(Message {
                     speaker: None,
@@ -463,6 +500,7 @@ impl GameState {
             }
             MapClick::Nothing => {}
         }
+        events
     }
 
     /// `WM_KEYUP` of one button (`seg4:0x8D78`): any key ends the walk.
@@ -486,7 +524,7 @@ impl GameState {
     }
 
     /// A mouse message, after the cursor question that Windows asks before it.
-    fn mouse(&mut self, game: &GameData, MouseEvent { action, at }: MouseEvent) {
+    fn mouse(&mut self, game: &GameData, MouseEvent { action, at }: MouseEvent) -> Vec<Event> {
         self.set_cursor();
         match action {
             MouseAction::Move => self.mouse_move(at, self.controls.left_button),
@@ -495,12 +533,12 @@ impl GameState {
                 self.controls.item_click = self.found_item_at(at);
                 if self.controls.map_open {
                     if self.message.is_none() {
-                        self.map_click(game, at);
+                        return self.map_click(game, at);
                     }
-                    return;
+                    return Vec::new();
                 }
                 if !self.normal_play() {
-                    return;
+                    return Vec::new();
                 }
                 if self.controls.walking {
                     self.controls.walking = false;
@@ -525,6 +563,7 @@ impl GameState {
                 }
             }
         }
+        Vec::new()
     }
 
     /// The cursor at `at` is on the cell of a found item (`seg4:0x58DA`, `seg4:0x5FC2`).
@@ -703,6 +742,12 @@ impl GameState {
                     to: pull.to,
                 });
                 events.push(Event::Sound { sound: PUSH_SOUND });
+                None
+            }
+            Step::Teleporter => {
+                let to = self.world.hero.position;
+                events.push(Event::Moved { to });
+                self.open_teleport_map(events);
                 None
             }
             Step::FoundItem { item, at } => {

@@ -77,7 +77,7 @@ impl MapScene {
                 tile: map_view::MARKER,
             });
         Some(Self {
-            icons: map_view::icons(game, &state.world),
+            icons: map_view::icons(game, &state.world, state.controls.map_teleport),
             marker,
         })
     }

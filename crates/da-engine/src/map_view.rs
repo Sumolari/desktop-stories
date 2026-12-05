@@ -9,11 +9,11 @@
 
 use da_formats::GameData;
 use da_formats::tile::flags;
-use da_formats::zone_extras::Hotspot;
+use da_formats::zone_extras::{Hotspot, hotspot_kind};
 
 use crate::controls::Point;
 use crate::generator::{self, Cell};
-use crate::world::World;
+use crate::world::{Position, World};
 
 /// The item that opens the map: the original compares the first item with this tile.
 pub const LOCATOR: u16 = 443;
@@ -35,27 +35,27 @@ const ICONS: [u16; 20] = [
 ];
 /// The icon of a cell that the hero has not visited.
 const UNVISITED: usize = 17;
-/// A hotspot kind that `seg3:0x4048` looks for in kind 1 zones without a given item. The
-/// same code gives another icon while the map is open from the walk code (view
-/// `+0x64`); guess: a teleporter.
-const HOTSPOT_KIND_13: u32 = 13;
+/// The icon of a kind 1 cell with a teleporter, and the icon while a teleporter opened the
+/// map.
+const TELEPORTER_ICON: usize = 19;
+const TELEPORT_TARGET_ICON: usize = 18;
 
 /// The icon tile of each world cell, row by row; `None` for no icon.
 #[must_use]
-pub fn icons(game: &GameData, world: &World) -> Vec<Option<u16>> {
+pub fn icons(game: &GameData, world: &World, teleport: bool) -> Vec<Option<u16>> {
     let Some(map) = &world.map else {
         return vec![None; generator::CELLS];
     };
     map.cells
         .iter()
-        .map(|cell| icon(game, world, cell).map(|icon| ICONS[icon]))
+        .map(|cell| icon(game, world, cell, teleport).map(|icon| ICONS[icon]))
         .collect()
 }
 
 /// The icon number of a cell (`seg3:0x4048`), from the zone kind that the generator
 /// asked for. The original also shows the icons of the cells that are not visited when
 /// game `+0xC3E` is set (by `seg5:0x1170`); the engine does not have that flag.
-fn icon(game: &GameData, world: &World, cell: &Cell) -> Option<usize> {
+fn icon(game: &GameData, world: &World, cell: &Cell, teleport: bool) -> Option<usize> {
     let zone = cell.zone?;
     let kind = cell.kind?;
     let solved_or = |solved: usize, not_solved: usize| {
@@ -72,7 +72,13 @@ fn icon(game: &GameData, world: &World, cell: &Cell) -> Option<usize> {
         11 => 1,
         1..=7 | 10 | 15..=17 if !cell.visited => UNVISITED,
         1 if cell.given_item.is_some() => finished_or(3, 2),
-        1 if has_kind_13_hotspot(game, world, zone) => 19,
+        1 if teleporter(game, world, zone).is_some() => {
+            if teleport {
+                TELEPORT_TARGET_ICON
+            } else {
+                TELEPORTER_ICON
+            }
+        }
         1 | 12 => 0,
         2 => solved_or(10, 6),
         3 => solved_or(11, 7),
@@ -94,15 +100,19 @@ fn icon(game: &GameData, world: &World, cell: &Cell) -> Option<usize> {
     })
 }
 
-/// The zone has a hotspot of kind 13 with the enabled word 1.
-fn has_kind_13_hotspot(game: &GameData, world: &World, zone: u16) -> bool {
+/// The cell of the first teleporter of `zone` with the enabled word 1.
+fn teleporter(game: &GameData, world: &World, zone: u16) -> Option<Position> {
     world
         .zone_hotspots(game, zone, |hotspots: &[Hotspot]| {
             hotspots
                 .iter()
-                .any(|hotspot| hotspot.kind == HOTSPOT_KIND_13 && hotspot.enabled == 1)
+                .find(|hotspot| hotspot.kind == hotspot_kind::TELEPORTER && hotspot.enabled == 1)
+                .map(|hotspot| Position {
+                    x: usize::from(hotspot.x),
+                    y: usize::from(hotspot.y),
+                })
         })
-        .unwrap_or(false)
+        .flatten()
 }
 
 /// What a click on the map does.
@@ -110,6 +120,13 @@ fn has_kind_13_hotspot(game: &GameData, world: &World, zone: u16) -> bool {
 pub enum MapClick {
     /// The map closes.
     Close,
+    /// The map closes, and the hero goes to `position` in `zone`, which becomes the
+    /// current cell `cell`.
+    Teleport {
+        zone: u16,
+        position: Position,
+        cell: generator::Point,
+    },
     /// A text shows in a bubble, which can be empty, and the map stays.
     Text(String),
     /// Nothing happens, and the map stays.
@@ -147,17 +164,29 @@ mod item_class {
 const KEYS_THAT_ARE_TOOLS: [u16; 4] = [0x213, 0x285, 0x43F, 0x433];
 
 /// A click at `at` on the map (`seg4:0x518E`): the map closes out of the map, for a cell
-/// that is not visited, and for the kinds without a text. Kind 1 closes it too, unless
-/// the walk code opened the map (view `+0x64`, not in the engine).
+/// that is not visited, and for the kinds without a text. Kind 1 closes it too, unless a
+/// teleporter opened the map (`teleport`), the locator is still the first item, and the
+/// zone has an enabled teleporter.
 #[must_use]
-pub fn click(game: &GameData, world: &World, at: Point) -> MapClick {
-    let Some(cell) = cell_at(at)
+pub fn click(game: &GameData, world: &World, at: Point, teleport: bool) -> MapClick {
+    let Some((point, cell)) = cell_at(at)
         .zip(world.map.as_ref())
-        .map(|(cell, map)| map.cells[cell.index()])
-        .filter(|cell| cell.visited)
+        .map(|(point, map)| (point, map.cells[point.index()]))
+        .filter(|(_, cell)| cell.visited)
     else {
         return MapClick::Close;
     };
+    if cell.kind == Some(1) {
+        let target = cell
+            .zone
+            .filter(|_| teleport && world.inventory.first() == Some(&LOCATOR))
+            .and_then(|zone| Some((zone, teleporter(game, world, zone)?)));
+        return target.map_or(MapClick::Close, |(zone, position)| MapClick::Teleport {
+            zone,
+            position,
+            cell: point,
+        });
+    }
     let string = |number: u16| game.strings.get(&number).cloned().unwrap_or_default();
     let needs = |item: Option<u16>| {
         item.map_or_else(String::new, |item| {
@@ -252,7 +281,7 @@ mod tests {
     use crate::command::Command;
     use crate::controls::{MouseAction, MouseEvent};
     use crate::input::Buttons;
-    use crate::state::{GameState, ready};
+    use crate::state::{Event, GameState, ready};
     use crate::test_game::game;
     use crate::world::WorldMap;
 
@@ -270,7 +299,11 @@ mod tests {
 
     /// A ready state in a world map with the cells `(index, cell)`, and the locator first.
     fn with_map(cells: &[(usize, Cell)]) -> GameState {
-        let mut state = ready(&game(), 0, 0);
+        with_map_in(&game(), cells)
+    }
+
+    fn with_map_in(game: &GameData, cells: &[(usize, Cell)]) -> GameState {
+        let mut state = ready(game, 0, 0);
         let mut map = WorldMap {
             seed: 0,
             cells: [Cell::default(); generator::CELLS],
@@ -335,7 +368,7 @@ mod tests {
                 },
             ),
         ]);
-        let icons = icons(&game(), &state.world);
+        let icons = icons(&game(), &state.world, false);
         assert_eq!(
             icons[..7],
             [
@@ -436,5 +469,47 @@ mod tests {
         assert_eq!(waiting.controls.map_blink, shown.controls.map_blink);
         let closed = waiting.step(&game, Buttons::ACTION).state;
         assert!(closed.controls.map_open && closed.message.is_none());
+    }
+
+    #[test]
+    fn a_teleporter_opens_the_map_and_a_click_takes_the_hero_to_another_teleporter() {
+        let mut game = game();
+        let teleporter = |x, y| Hotspot {
+            kind: hotspot_kind::TELEPORTER,
+            x,
+            y,
+            enabled: 1,
+            argument: None,
+        };
+        game.hotspots.entry(0).or_default().push(teleporter(0, 1));
+        game.hotspots.entry(1).or_default().push(teleporter(1, 1));
+        let target = Cell {
+            zone: Some(1),
+            ..cell(1, true)
+        };
+        let mut state = with_map_in(&game, &[(0, cell(1, true)), (1, target)]);
+        state.world.hero.position = Position { x: 0, y: 0 };
+
+        let step = state.step(&game, Buttons::DOWN);
+        assert!(step.events.contains(&Event::Sound { sound: 0 }));
+        let opened = step.state.step(&game, Buttons::NONE).state;
+        assert!(opened.controls.map_open && opened.controls.map_teleport);
+        assert_eq!(
+            icons(&game, &opened.world, true)[1],
+            Some(ICONS[TELEPORT_TARGET_ICON])
+        );
+
+        let teleport = opened.apply(&game, click(center(1), center(0)));
+        assert_eq!(teleport.events, [Event::ChangedZone { from: 0, to: 1 }]);
+        let arrived = teleport.state;
+        assert!(!arrived.controls.map_open && !arrived.controls.map_teleport);
+        assert_eq!(arrived.world.hero.position, Position { x: 1, y: 1 });
+        let map = arrived.world.map.as_ref().unwrap();
+        assert_eq!(map.current, generator::Point { x: 1, y: 0 });
+
+        let by_key = apply(&arrived, Command::Press(Buttons::MAP));
+        let closed = by_key.apply(&game, click(center(0), center(0))).state;
+        assert!(!closed.controls.map_open);
+        assert_eq!(closed.world.zone, 1);
     }
 }

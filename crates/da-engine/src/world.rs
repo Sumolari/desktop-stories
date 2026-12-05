@@ -90,6 +90,8 @@ pub enum Step {
     CrossedEdge,
     /// The hero cannot go over the edge of the zone: the original plays `NOGO.WAV`.
     NoGo,
+    /// The hero went onto a teleporter (`seg4:0x807E`). There is no pull and no found item.
+    Teleporter,
     /// The hero went onto a cell with an item hotspot, and found its item.
     FoundItem {
         item: u16,
@@ -715,6 +717,7 @@ impl World {
                     return Step::ChangedZone;
                 }
             }
+            Some((hotspot_kind::TELEPORTER, _)) => return Step::Teleporter,
             Some((hotspot_kind::DOOR_OUT, _)) => {
                 if let Some((zone, position)) = self.came_from.pop() {
                     self.enter(game, zone, Some(position));
