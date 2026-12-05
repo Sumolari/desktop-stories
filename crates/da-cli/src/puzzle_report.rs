@@ -20,14 +20,15 @@ pub fn puzzles_report(game: &GameData) -> String {
             .get(&puzzle.item)
             .map_or("(no name)", String::as_str);
         line(format!(
-            "\n{number:3} {name}  kind {:#x}  item class {}  mask {:#06x}  unused {}  item {} {item}",
-            puzzle.kind, puzzle.item_class, puzzle.unknown_mask, puzzle.unused, puzzle.item
+            "\n{number:3} {name}  kind {:#x}  item class {}  mask {:#06x}  item {} {item}",
+            puzzle.kind, puzzle.item_class, puzzle.unknown_mask, puzzle.item
         ));
         for (role, text) in [
             ("request", &puzzle.request),
             ("thanks ", &puzzle.thanks),
             ("offer  ", &puzzle.offer),
             ("extra  ", &puzzle.extra),
+            ("fifth  ", &puzzle.fifth_text),
         ] {
             if !text.is_empty() {
                 line(format!(

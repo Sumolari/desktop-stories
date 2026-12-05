@@ -7,8 +7,7 @@
 //! | `u32`            | kind                                                     |
 //! | `u32`            | item class                                               |
 //! | `u16`            | unknown bit mask                                         |
-//! | 4 × text         | request, thanks, offer, extra                            |
-//! | `u16`            | unused (0 in every puzzle of the original data)          |
+//! | 5 × text         | request, thanks, offer, extra, fifth text                |
 //! | `u16`            | item tile                                                |
 //!
 //! A text is a `u16` length followed by that many Windows-1252 bytes (no zero byte).
@@ -41,8 +40,9 @@ pub struct Puzzle {
     pub offer: String,
     /// For `…GO` puzzles the mission briefing; for some others what a rescued person says.
     pub extra: String,
-    /// 0 in every puzzle of the original data.
-    pub unused: u16,
+    /// Empty in every puzzle of the original data. `DESKADV.EXE` reads it as a fifth text
+    /// (`seg3:0xDB1`, into the puzzle object at `+0x30`).
+    pub fifth_text: String,
     pub item: u16,
 }
 
@@ -91,7 +91,7 @@ pub fn parse_puzzles(data: &[u8]) -> Result<BTreeMap<u16, Puzzle>, Error> {
             thanks: reader.text()?,
             offer: reader.text()?,
             extra: reader.text()?,
-            unused: reader.u16()?,
+            fifth_text: reader.text()?,
             item: reader.u16()?,
         };
         if reader.offset != end {
@@ -144,7 +144,7 @@ impl<'a> Reader<'a> {
 mod tests {
     use super::*;
 
-    fn record(number: u16, texts: [&[u8]; 4], item: u16) -> Vec<u8> {
+    fn record(number: u16, texts: [&[u8]; 5], item: u16) -> Vec<u8> {
         let mut content = 0_u32.to_le_bytes().to_vec();
         content.extend(1_u32.to_le_bytes());
         content.extend(0x11F_u16.to_le_bytes());
@@ -152,7 +152,6 @@ mod tests {
             content.extend(u16::try_from(text.len()).unwrap().to_le_bytes());
             content.extend_from_slice(text);
         }
-        content.extend(0_u16.to_le_bytes());
         content.extend(item.to_le_bytes());
 
         let mut data = number.to_le_bytes().to_vec();
@@ -171,6 +170,7 @@ mod tests {
                 b"Gracias.",
                 b"Te dar\xE9 una LATA.",
                 b"",
+                b"",
             ],
             510,
         );
@@ -188,8 +188,17 @@ mod tests {
     }
 
     #[test]
+    fn reads_a_fifth_text_before_the_item() {
+        let mut data = record(3, [b"a", b"b", b"c", b"d", b"quinto"], 444);
+        data.extend(NONE.to_le_bytes());
+        let puzzle = &parse_puzzles(&data).unwrap()[&3];
+        assert_eq!(puzzle.fifth_text, "quinto");
+        assert_eq!(puzzle.item, 444);
+    }
+
+    #[test]
     fn rejects_length_that_does_not_match_content() {
-        let mut data = record(0, [b"a", b"b", b"c", b"d"], 1);
+        let mut data = record(0, [b"a", b"b", b"c", b"d", b""], 1);
         data[6] += 1;
         data.push(0);
         data.extend(NONE.to_le_bytes());
@@ -201,7 +210,7 @@ mod tests {
 
     #[test]
     fn needs_end_marker() {
-        let data = record(0, [b"a", b"b", b"c", b"d"], 1);
+        let data = record(0, [b"a", b"b", b"c", b"d", b""], 1);
         assert_eq!(
             parse_puzzles(&data).unwrap_err(),
             Error::Truncated { offset: data.len() }
