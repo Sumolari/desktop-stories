@@ -2,3 +2,15 @@ commit-msg:
   commands:
     conventional-commit:
       run: cog verify --ignore-merge-commits --ignore-fixup-commits --file {1}
+
+pre-commit:
+  commands:
+    tests:
+      glob: "*.{rs,proto,toml,lock}"
+      # The original game files are not in the repository. With them in binary/, the
+      # tests that are ignored by default run too.
+      run: >-
+        if [ -f binary/desktop.da_ ] && [ -f binary/deskadv.ex_ ];
+        then cargo test --workspace --quiet -- --include-ignored;
+        else cargo test --workspace --quiet;
+        fi
