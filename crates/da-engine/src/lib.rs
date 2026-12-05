@@ -10,6 +10,7 @@ mod attack;
 mod characters;
 mod command;
 pub mod controls;
+pub mod generator;
 pub mod input;
 mod items;
 pub mod random;

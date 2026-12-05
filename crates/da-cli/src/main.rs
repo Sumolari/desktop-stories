@@ -10,7 +10,7 @@ use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
 use da_control::{Controller, trace};
-use da_engine::{Command, GameState, Scene};
+use da_engine::{Command, GameState, Scene, generator};
 use da_formats::GameData;
 use da_formats::daw::Container;
 use da_formats::image::IndexedImage;
@@ -26,6 +26,7 @@ mod action_report;
 mod character_report;
 mod puzzle_report;
 mod resource_report;
+mod world_report;
 mod zone_report;
 use zone_report::MarkColors;
 
@@ -193,6 +194,22 @@ enum Commands {
         /// The program, `deskadv.exe` or `deskadv.ex_`.
         exe: PathBuf,
     },
+    /// Generates a world as the original game does, and writes its plan, cells and gate
+    /// puzzles to standard output. When a seed fails, the next seed is tried, as the
+    /// original takes a new seed after a fail.
+    World {
+        #[command(flatten)]
+        game: GameFiles,
+        /// The first seed.
+        #[arg(long, default_value_t = 1)]
+        seed: i32,
+        /// 1 is the smallest world, 3 the largest (`WorldSize` in `DESKADV.INI`).
+        #[arg(long, default_value_t = 2)]
+        size: u16,
+        /// The games that the player won (`Count` in `DESKADV.INI`).
+        #[arg(long, default_value_t = 0)]
+        games_won: u16,
+    },
     /// Writes PNG files and reports to check the decoded data.
     #[command(long_about = DATA_HELP)]
     Data {
@@ -234,6 +251,12 @@ fn main() -> ExitCode {
         Commands::Expand { output_dir, files } => expand(&output_dir, &files),
         Commands::Sections { daw } => sections(&daw),
         Commands::Resources { exe } => resources(&exe),
+        Commands::World {
+            game,
+            seed,
+            size,
+            games_won,
+        } => world(&game, seed, size, games_won),
         Commands::Data { game, output_dir } => export_data(&game, &output_dir),
     };
     match result {
@@ -441,6 +464,20 @@ fn sections(daw: &Path) -> Result<()> {
             section.data.len()
         );
     }
+    Ok(())
+}
+
+fn world(files: &GameFiles, seed: i32, world_size: u16, games_won: u16) -> Result<()> {
+    let game = load_game(files)?;
+    let options = generator::Options {
+        world_size,
+        games_won,
+        ..generator::Options::default()
+    };
+    let mut zones = generator::ZoneMemory::new(&game);
+    let world =
+        generator::generate(&game, &mut zones, &options, seed..).ok_or("no seed gives a world")?;
+    print!("{}", world_report::world_report(&game, &world));
     Ok(())
 }
 

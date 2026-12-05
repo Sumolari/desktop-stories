@@ -118,3 +118,87 @@ fn every_reachable_door_leads_in_and_back_out() {
     println!("checked {checked} doors");
     assert_eq!(checked, 66, "doors checked");
 }
+
+mod generator {
+    use da_engine::generator::{self, GeneratedWorld, Options, ZoneMemory};
+    use da_formats::GameData;
+
+    fn options(world_size: u16) -> Options {
+        Options {
+            world_size,
+            ..Options::default()
+        }
+    }
+
+    fn world(data: &GameData, world_size: u16, seed: i32) -> Option<GeneratedWorld> {
+        generator::attempt(data, &mut ZoneMemory::new(data), &options(world_size), seed)
+    }
+
+    #[test]
+    #[ignore = "needs the original game files"]
+    fn the_same_seed_gives_the_same_world() {
+        let data = super::load();
+        let first = generator::generate(&data, &mut ZoneMemory::new(&data), &options(2), 1..);
+        let second = generator::generate(&data, &mut ZoneMemory::new(&data), &options(2), 1..);
+        assert!(first.is_some());
+        assert_eq!(first, second);
+    }
+
+    /// The Rust generator gave this world for seed 1 when it was written. It is not
+    /// compared with the original game (no Windows 3.1 runner here); the test finds
+    /// changes of the generator.
+    #[test]
+    #[ignore = "needs the original game files"]
+    fn seed_1_gives_the_recorded_world() {
+        let data = super::load();
+        let world = world(&data, 2, 1).unwrap();
+        assert_eq!(world.goal, 111);
+        assert_eq!(
+            world.gate_puzzles,
+            [45, 24, 114, 4, 69, 20, 128, 111].map(Some)
+        );
+        assert_eq!(world.cells[world.center.index()].zone, Some(120));
+        assert_eq!(world.history_keys, [160, 166]);
+    }
+
+    #[test]
+    #[ignore = "needs the original game files"]
+    fn each_zone_has_the_kind_that_its_cell_asked_for_and_the_gates_lead_to_the_goal() {
+        let data = super::load();
+        let mut made = [0; 4];
+        for world_size in 1..=3 {
+            for seed in 1..=200 {
+                let Some(world) = world(&data, world_size, seed) else {
+                    continue;
+                };
+                made[usize::from(world_size)] += 1;
+                for cell in world.cells.iter().filter(|cell| cell.has_zone_pointer) {
+                    let zone = &data.zones[usize::from(cell.zone.unwrap())];
+                    let asked = cell.kind.unwrap();
+                    assert!(
+                        zone.kind == asked || (asked == 17 && zone.kind == 18),
+                        "seed {seed}: zone kind {} in a cell of kind {asked}",
+                        zone.kind
+                    );
+                }
+                let mut gates: Vec<_> = world
+                    .cells
+                    .iter()
+                    .filter(|cell| cell.gate.is_some())
+                    .collect();
+                gates.sort_by_key(|cell| cell.gate);
+                assert_eq!(gates.len() + 1, world.gate_puzzles.len(), "seed {seed}");
+                for pair in gates.windows(2) {
+                    assert_eq!(pair[0].given_item, pair[1].needed_item, "seed {seed}");
+                }
+                assert_eq!(
+                    gates.last().unwrap().given_item,
+                    world.goal_item,
+                    "seed {seed}"
+                );
+            }
+        }
+        println!("worlds made from 200 seeds, by size: {:?}", &made[1..]);
+        assert!(made[1..].iter().all(|&count| count > 0));
+    }
+}
