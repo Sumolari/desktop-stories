@@ -25,6 +25,7 @@ use da_stream::{Format, ReadError, Reader, Writer, control};
 mod action_report;
 mod character_report;
 mod puzzle_report;
+mod resource_report;
 mod zone_report;
 use zone_report::MarkColors;
 
@@ -186,6 +187,12 @@ enum Commands {
     },
     /// Lists the sections of a data file.
     Sections { daw: PathBuf },
+    /// Writes the menus, dialogs and strings of the program to standard output, with
+    /// their command and string numbers.
+    Resources {
+        /// The program, `deskadv.exe` or `deskadv.ex_`.
+        exe: PathBuf,
+    },
     /// Writes PNG files and reports to check the decoded data.
     #[command(long_about = DATA_HELP)]
     Data {
@@ -226,6 +233,7 @@ fn main() -> ExitCode {
         }
         Commands::Expand { output_dir, files } => expand(&output_dir, &files),
         Commands::Sections { daw } => sections(&daw),
+        Commands::Resources { exe } => resources(&exe),
         Commands::Data { game, output_dir } => export_data(&game, &output_dir),
     };
     match result {
@@ -433,6 +441,13 @@ fn sections(daw: &Path) -> Result<()> {
             section.data.len()
         );
     }
+    Ok(())
+}
+
+fn resources(exe: &Path) -> Result<()> {
+    let file = read(exe)?;
+    let program = szdd::expand_if_packed(&file)?;
+    print!("{}", resource_report::resources_report(&program)?);
     Ok(())
 }
 
