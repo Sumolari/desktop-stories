@@ -34,6 +34,8 @@ pub enum Action {
     /// Starts a new game in the next or previous zone.
     NextZone,
     PreviousZone,
+    /// Starts a new game in a new generated world ("Nuevo Mundo", Ctrl+N in the original).
+    NewWorld,
     /// Shows the start-up image.
     StartupImage,
     /// Turns a toggle on or off.
@@ -76,6 +78,7 @@ impl Action {
             Self::Slower => "slower game (tick length up to 185 ms)".to_owned(),
             Self::NextZone => "next zone".to_owned(),
             Self::PreviousZone => "previous zone".to_owned(),
+            Self::NewWorld => "new world".to_owned(),
             Self::StartupImage => "start-up image".to_owned(),
             Self::FlipToggle(toggle) => {
                 let info = toggle.info();
@@ -167,6 +170,7 @@ pub fn default_bindings() -> Bindings<Action> {
         (Control::Key(KeyCode::NumpadSubtract), Action::Slower),
         (Control::Char('p'), Action::PreviousZone),
         (Control::Char('n'), Action::NextZone),
+        (Control::Char('b'), Action::NewWorld),
         (Control::Char('h'), Action::StartupImage),
     ];
     for (control, action) in others {

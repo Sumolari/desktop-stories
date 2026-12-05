@@ -58,6 +58,16 @@ impl WebGame {
         self.play.start(zone).map_err(|error| JsError::new(&error))
     }
 
+    /// Starts a game in a new generated world, in its center zone.
+    ///
+    /// # Errors
+    /// Returns an error when no seed gives a world.
+    pub fn start_world(&mut self) -> Result<(), JsError> {
+        self.play
+            .start_world()
+            .map_err(|error| JsError::new(&error))
+    }
+
     /// Gives a key event: its `code` and `key`, and whether it went down (also for a
     /// repeat) or up. Returns whether the key means something to the game.
     pub fn key(&mut self, code: &str, key: &str, down: bool, time_ms: f64) -> bool {

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use da_engine::{
     Buttons, Command, DEFAULT_TICK_LENGTH, Event, GameEnd, GameState, MouseAction, MouseEvent,
-    Outcome, Point,
+    Outcome, Point, generator,
 };
 use da_formats::GameData;
 use da_formats::character::{CharacterKind, ITEM_FRAME};
@@ -47,6 +47,11 @@ const SEED: u64 = 0;
 const SPEED_STEP: Duration = Duration::from_millis(10);
 /// The items of [`Action::TestItems`]: three healing items and one harmful item.
 const TEST_ITEMS: [u16; 4] = [696, 1085, 1133, 1038];
+/// The seed of the first new world. The original takes the seeds from the clock; fixed
+/// seeds make two sessions with the same keys play the same, as [`SEED`] does.
+const FIRST_WORLD_SEED: i32 = 1;
+/// The middle world size of the original, between "Más pequeño" (1) and "Más grande" (3).
+const WORLD_SIZE: u16 = 2;
 
 #[derive(Debug)]
 pub struct Play {
@@ -72,12 +77,18 @@ pub struct Play {
     frame_stats_time: Option<Duration>,
     /// The held controls of all devices.
     mixer: Mixer<Action>,
+    /// What the generator keeps from one world to the next, as the original does.
+    world_options: generator::Options,
+    zone_memory: generator::ZoneMemory,
+    /// The first seed to try for the next world.
+    next_world_seed: i32,
 }
 
 impl Play {
     /// Shows the start-up image. The arrows then start a game in `first_zone`.
     #[must_use]
     pub fn new(game: GameData, first_zone: u16) -> Self {
+        let zone_memory = generator::ZoneMemory::new(&game);
         Self {
             game,
             session: None,
@@ -93,6 +104,12 @@ impl Play {
             frame_stats_text: String::new(),
             frame_stats_time: None,
             mixer: Mixer::new(default_bindings()),
+            world_options: generator::Options {
+                world_size: WORLD_SIZE,
+                ..generator::Options::default()
+            },
+            zone_memory,
+            next_world_seed: FIRST_WORLD_SEED,
         }
     }
 
@@ -159,15 +176,43 @@ impl Play {
     /// # Errors
     /// Returns an error when the zone does not exist or has no free cell.
     pub fn start(&mut self, zone: u16) -> Result<(), String> {
-        let mut state = GameState::new(&self.game, zone, SEED)
+        let state = GameState::new(&self.game, zone, SEED)
             .ok_or_else(|| format!("zone {zone} does not exist or has no free cell"))?;
+        self.begin(state);
+        Ok(())
+    }
+
+    /// Starts a new game in a new world of the generator, in its center zone, with the
+    /// tick length of the last game. Each world takes the next seed after the last world,
+    /// and the generator keeps its history and zone changes from one world to the next.
+    ///
+    /// # Errors
+    /// Returns an error when no seed gives a world.
+    pub fn start_world(&mut self) -> Result<(), String> {
+        let first = self.next_world_seed;
+        let world = generator::generate(
+            &self.game,
+            &mut self.zone_memory,
+            &self.world_options,
+            first..,
+        )
+        .ok_or_else(|| format!("no seed from {first} on gives a world"))?;
+        let state = GameState::start_world(&self.game, &world, &self.zone_memory)
+            .ok_or_else(|| format!("the world of seed {} has no start zone", world.seed))?;
+        self.world_options.history.clone_from(&world.history);
+        self.next_world_seed = world.seed.wrapping_add(1);
+        self.log.push(format!("new world: seed {}", world.seed));
+        self.begin(state);
+        Ok(())
+    }
+
+    fn begin(&mut self, mut state: GameState) {
         state.set_tick_length(self.tick_length);
+        self.zone = state.world.zone;
         self.cells_before = None;
         self.cells_now = Some(Cells::of(&state.world));
         self.session = Some(Session::new(state));
-        self.zone = zone;
         self.redraw = true;
-        Ok(())
     }
 
     #[must_use]
@@ -430,6 +475,11 @@ impl Play {
                 self.start_or_log(self.zone.saturating_add(1).min(self.last_zone()));
             }
             Action::PreviousZone => self.start_or_log(self.zone.saturating_sub(1)),
+            Action::NewWorld => {
+                if let Err(error) = self.start_world() {
+                    self.log.push(error);
+                }
+            }
             Action::FlipToggle(toggle) => {
                 let on = !self.toggles.is_on(toggle);
                 self.toggles.set(toggle, on);
@@ -475,6 +525,7 @@ impl Play {
             | Action::StartupImage
             | Action::NextZone
             | Action::PreviousZone
+            | Action::NewWorld
             | Action::FlipToggle(_) => {}
         }
     }

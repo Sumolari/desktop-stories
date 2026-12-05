@@ -58,7 +58,12 @@ function begin(daw, exe) {
 
 $("zone-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  start(Number($("zone").value));
+  startWith(() => game.start(Number($("zone").value)));
+  document.activeElement.blur();
+});
+
+$("new-world").addEventListener("click", () => {
+  startWith(() => game.start_world());
   document.activeElement.blur();
 });
 
@@ -67,10 +72,11 @@ $("test-items").addEventListener("click", () => {
   document.activeElement.blur();
 });
 
-function start(zone) {
+/** Runs `startGame`, a function that starts a game, and shows its error. */
+function startWith(startGame) {
   $("zone-error").textContent = "";
   try {
-    game.start(zone);
+    startGame();
   } catch (error) {
     $("zone-error").textContent = error.message ?? String(error);
   }
