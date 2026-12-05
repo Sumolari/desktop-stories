@@ -6,6 +6,7 @@ use crate::character::{self, Character};
 use crate::daw::{self, Container, Tag};
 use crate::image::{IndexedImage, WrongSize};
 use crate::names;
+use crate::ne;
 use crate::palette::{self, Palette};
 use crate::puzzle::{self, Puzzle};
 use crate::szdd;
@@ -41,6 +42,8 @@ pub struct GameData {
     /// Scripts by zone number, in stored order. The name of action `n` of zone `z`
     /// is `action_names[z][n]`.
     pub actions: BTreeMap<u16, Vec<Action>>,
+    /// The string table of the executable, by string number.
+    pub strings: BTreeMap<u16, String>,
 }
 
 #[derive(Debug)]
@@ -55,6 +58,7 @@ pub enum LoadError {
     Zone(zone::Error),
     Names(names::Truncated),
     ZoneExtras(zone_extras::Error),
+    Program(ne::Error),
 }
 
 impl fmt::Display for LoadError {
@@ -70,6 +74,7 @@ impl fmt::Display for LoadError {
             Self::Zone(error) => error.fmt(f),
             Self::Names(error) => error.fmt(f),
             Self::ZoneExtras(error) => error.fmt(f),
+            Self::Program(error) => error.fmt(f),
         }
     }
 }
@@ -97,6 +102,7 @@ from_error!(
     zone::Error => Zone,
     names::Truncated => Names,
     zone_extras::Error => ZoneExtras,
+    ne::Error => Program,
 );
 
 impl GameData {
@@ -137,6 +143,7 @@ impl GameData {
             zone_names: names::parse_numbered_names(container.section(Tag::ZONE_NAMES)?.data)?,
             puzzle_names: names::parse_puzzle_names(container.section(Tag::PUZZLE_NAMES)?.data)?,
             action_names: names::parse_action_names(container.section(Tag::ACTION_NAMES)?.data)?,
+            strings: ne::strings(&ne::resources(&exe_file)?)?,
         })
     }
 }

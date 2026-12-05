@@ -8,6 +8,7 @@
 //! changed.
 
 use da_formats::GameData;
+use da_formats::tile::flags;
 use da_formats::zone_extras::Hotspot;
 
 use crate::controls::Point;
@@ -102,6 +103,129 @@ fn has_kind_13_hotspot(game: &GameData, world: &World, zone: u16) -> bool {
                 .any(|hotspot| hotspot.kind == HOTSPOT_KIND_13 && hotspot.enabled == 1)
         })
         .unwrap_or(false)
+}
+
+/// What a click on the map does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MapClick {
+    /// The map closes.
+    Close,
+    /// A text shows in a bubble, which can be empty, and the map stays.
+    Text(String),
+    /// Nothing happens, and the map stays.
+    Nothing,
+}
+
+/// String numbers of the texts in the string table of the program.
+mod text {
+    pub const SOLVED: u16 = 0xE00D;
+    pub const NEEDS: u16 = 0xE00E;
+    pub const FINDS: u16 = 0xE00F;
+    pub const A_MAP: u16 = 0xE010;
+    pub const SOMETHING_USEFUL: u16 = 0xE011;
+    pub const A_WEAPON: u16 = 0xE012;
+    pub const LUCASIO: u16 = 0xE013;
+    pub const YOU_WON: u16 = 0xE014;
+    pub const UNKNOWN: u16 = 0xE015;
+    pub const A_TOOL: u16 = 0xE016;
+    pub const A_PART: u16 = 0xE017;
+    pub const A_VALUABLE: u16 = 0xE018;
+    pub const A_KEY: u16 = 0xE019;
+    pub const OPEN: u16 = 0xE01A;
+}
+
+/// Item classes in the tile flags of item tiles, named after the texts of the map.
+mod item_class {
+    pub const KEY: u32 = 0x1_0000;
+    pub const TOOL: u32 = 0x2_0000;
+    pub const PART: u32 = 0x4_0000;
+    pub const VALUABLE: u32 = 0x8_0000;
+}
+
+/// Items with the key class that the map calls tools: "Caña de Bambú", "Tablón", "Rama"
+/// and "Remo".
+const KEYS_THAT_ARE_TOOLS: [u16; 4] = [0x213, 0x285, 0x43F, 0x433];
+
+/// A click at `at` on the map (`seg4:0x518E`): the map closes out of the map, for a cell
+/// that is not visited, and for the kinds without a text. Kind 1 closes it too, unless
+/// the walk code opened the map (view `+0x64`, not in the engine).
+#[must_use]
+pub fn click(game: &GameData, world: &World, at: Point) -> MapClick {
+    let Some(cell) = cell_at(at)
+        .zip(world.map.as_ref())
+        .map(|(cell, map)| map.cells[cell.index()])
+        .filter(|cell| cell.visited)
+    else {
+        return MapClick::Close;
+    };
+    let string = |number: u16| game.strings.get(&number).cloned().unwrap_or_default();
+    let needs = |item: Option<u16>| {
+        item.map_or_else(String::new, |item| {
+            string(text::NEEDS) + &needed_class(game, item).map_or_else(String::new, string)
+        })
+    };
+    MapClick::Text(match cell.kind {
+        Some(2..=7) if cell.solved => string(text::OPEN),
+        Some(15) if cell.solved && cell.finished => string(text::SOLVED),
+        Some(2..=7 | 15) => needs(cell.needed_item),
+        Some(10) if cell.finished => string(text::YOU_WON),
+        Some(10) => string(text::UNKNOWN),
+        Some(11) => string(text::LUCASIO),
+        Some(16) => {
+            let Some(item) = cell.needed_item else {
+                return MapClick::Nothing;
+            };
+            if cell.solved {
+                string(text::SOLVED)
+            } else {
+                let name = game.tile_names.get(&item).map_or("", String::as_str);
+                string(text::NEEDS) + name + "..."
+            }
+        }
+        Some(17) if cell.finished => string(text::SOLVED),
+        Some(17) => cell.given_item.map_or_else(String::new, |item| {
+            string(text::FINDS) + &found_class(game, item).map_or_else(String::new, string)
+        }),
+        _ => return MapClick::Close,
+    })
+}
+
+/// The text for the class of an item that a cell needs (`seg4:0x5515`).
+fn needed_class(game: &GameData, item: u16) -> Option<u16> {
+    let flags = tile_flags(game, item);
+    if flags & item_class::TOOL != 0 {
+        Some(text::A_TOOL)
+    } else if flags & item_class::PART != 0 {
+        Some(text::A_PART)
+    } else if flags & item_class::VALUABLE != 0 {
+        Some(text::A_VALUABLE)
+    } else if flags & item_class::KEY == 0 {
+        None
+    } else if KEYS_THAT_ARE_TOOLS.contains(&item) {
+        Some(text::A_TOOL)
+    } else {
+        Some(text::A_KEY)
+    }
+}
+
+/// The text for the class of an item that a cell gives (`seg4:0x583A`).
+fn found_class(game: &GameData, item: u16) -> Option<u16> {
+    let flags = tile_flags(game, item);
+    if flags & flags::MAP != 0 {
+        Some(text::A_MAP)
+    } else if flags & flags::WEAPON != 0 {
+        Some(text::A_WEAPON)
+    } else if flags & flags::ITEM != 0 {
+        Some(text::SOMETHING_USEFUL)
+    } else {
+        None
+    }
+}
+
+fn tile_flags(game: &GameData, tile: u16) -> u32 {
+    game.tiles
+        .get(usize::from(tile))
+        .map_or(0, |tile| tile.flags)
 }
 
 /// The world cell of a click at `at` (`seg4:0x518E`): the original computes it from the
@@ -281,5 +405,36 @@ mod tests {
                 .map_open
         );
         assert!(!apply(&state, click(1, 1)).controls.map_open);
+    }
+
+    #[test]
+    fn a_text_of_the_map_waits_for_the_action_button() {
+        const LUCASIO: &str = "Lucasio";
+        let mut game = game();
+        game.strings.insert(text::LUCASIO, LUCASIO.to_owned());
+        let opened = with_map(&[(0, cell(11, true))]).apply(&game, Command::Press(Buttons::MAP));
+        let state = opened
+            .state
+            .apply(&game, Command::Release(Buttons::MAP))
+            .state;
+        let shown = state.apply(&game, click(center(0), center(0))).state;
+        assert_eq!(
+            shown.message.as_ref().map(|message| message.text.as_str()),
+            Some(LUCASIO)
+        );
+        let mut waiting = shown.clone();
+        for command in [
+            Command::Tick(Buttons::NONE),
+            Command::Tick(Buttons::NONE),
+            Command::Tick(Buttons::NONE),
+            Command::Press(Buttons::MAP),
+            click(1, 1),
+        ] {
+            waiting = waiting.apply(&game, command).state;
+        }
+        assert!(waiting.controls.map_open && waiting.message.is_some());
+        assert_eq!(waiting.controls.map_blink, shown.controls.map_blink);
+        let closed = waiting.step(&game, Buttons::ACTION).state;
+        assert!(closed.controls.map_open && closed.message.is_none());
     }
 }

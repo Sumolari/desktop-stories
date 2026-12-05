@@ -303,3 +303,40 @@ fn standing_on_a_tunnel_hotspot_takes_the_hero_to_the_other_end() {
         assert_eq!(tick.state.world.hero.position, comes_out);
     }
 }
+
+/// The texts of a click on the map of world 1, with every cell visited. The tunnel cell
+/// (6, 2) needs "Escudo Azteca", a valuable; the kind 16 cell (1, 2) needs "Collar"; the
+/// start cell (4, 5) is kind 11; a kind 1 cell closes the map.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn a_click_on_the_map_shows_the_text_of_the_cell() {
+    use da_engine::map_view::{self, MapClick};
+    let game = load();
+    let mut zones = da_engine::generator::ZoneMemory::new(&game);
+    let world = da_engine::generator::generate(
+        &game,
+        &mut zones,
+        &da_engine::generator::Options::default(),
+        1..,
+    )
+    .expect("world 1");
+    let mut state = GameState::start_world(&game, &world, &zones).expect("start");
+    for cell in &mut state.world.map.as_mut().expect("a world map").cells {
+        cell.visited = true;
+    }
+    let click = |x: i32, y: i32| {
+        map_view::click(
+            &game,
+            &state.world,
+            da_engine::Point {
+                x: 4 + 28 * x + 14,
+                y: 4 + 28 * y + 14,
+            },
+        )
+    };
+    let text = |text: &str| MapClick::Text(text.to_owned());
+    assert_eq!(click(6, 2), text("necesita un valioso..."));
+    assert_eq!(click(1, 2), text("necesita Collar..."));
+    assert_eq!(click(4, 5), text("Lucasio"));
+    assert_eq!(click(3, 0), MapClick::Close);
+}

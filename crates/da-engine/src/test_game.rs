@@ -96,5 +96,6 @@ pub fn game() -> GameData {
         sounds: Vec::new(),
         puzzles: BTreeMap::new(),
         actions: BTreeMap::new(),
+        strings: BTreeMap::new(),
     }
 }

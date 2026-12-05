@@ -9,7 +9,7 @@ use crate::controls::{self, Controls, Heading, MouseAction, MouseEvent, Point, P
 use crate::generator;
 use crate::input::Buttons;
 use crate::items;
-use crate::map_view;
+use crate::map_view::{self, MapClick};
 use crate::random::{Random, RandomKind};
 use crate::script::{
     EntryCheck, Message, Pause, ScriptRun, Trigger, ZONE_CHANGE_TICKS_BETWEEN_CHECKS,
@@ -326,7 +326,7 @@ impl GameState {
                 Vec::new()
             }
             Command::Mouse(event) => {
-                state.mouse(event);
+                state.mouse(game, event);
                 Vec::new()
             }
         };
@@ -421,7 +421,7 @@ impl GameState {
     /// The M key (`seg4:0x8A54`), also when the system repeats it: closes the map, or
     /// opens it in the standing mode when the first item is the locator.
     fn map_key(&mut self) {
-        if self.controls.map_open {
+        if self.controls.map_open && self.message.is_none() {
             self.controls.map_open = false;
         } else if self.normal_play()
             && !self.controls.walking
@@ -431,8 +431,16 @@ impl GameState {
         }
     }
 
-    /// A tick of the map (`seg4:0x278E`): only the blink of the current cell changes.
+    /// A tick of the map (`seg4:0x278E`): only the blink of the current cell changes. A
+    /// text of the map stops the blink until the action button closes it.
     fn map_tick(&mut self) {
+        let pressed = std::mem::take(&mut self.controls.pressed);
+        if self.message.is_some() {
+            if !pressed.contains(Buttons::ACTION) {
+                return;
+            }
+            self.message = None;
+        }
         let controls = &mut self.controls;
         controls.map_ticks = controls.map_ticks.saturating_add(1);
         if controls.map_ticks >= map_view::BLINK_TICKS {
@@ -441,22 +449,19 @@ impl GameState {
         }
     }
 
-    /// A press of the left button on the map (`seg4:0x518E`). The map closes for a cell out
-    /// of the map, a cell that the hero has not visited, and a cell of a kind without a
-    /// text. The texts of the other cells are not in the engine yet, so the map stays.
-    fn map_click(&mut self, at: Point) {
+    /// A press of the left button on the map (see [`map_view::click`]). A text shows in a
+    /// bubble over the map (`seg4:0x9E6A`), and the map waits for it.
+    fn map_click(&mut self, game: &GameData, at: Point) {
         self.controls.mouse_walk = false;
-        let shows_text = map_view::cell_at(at)
-            .zip(self.world.map.as_ref())
-            .map(|(cell, map)| map.cells[cell.index()])
-            .is_some_and(|cell| {
-                cell.visited
-                    && cell
-                        .kind
-                        .is_some_and(|kind| matches!(kind, 1..=7 | 10 | 11 | 15..=17))
-            });
-        if !shows_text {
-            self.controls.map_open = false;
+        match map_view::click(game, &self.world, at) {
+            MapClick::Close => self.controls.map_open = false,
+            MapClick::Text(text) => {
+                self.message = Some(Message {
+                    speaker: None,
+                    text,
+                });
+            }
+            MapClick::Nothing => {}
         }
     }
 
@@ -481,7 +486,7 @@ impl GameState {
     }
 
     /// A mouse message, after the cursor question that Windows asks before it.
-    fn mouse(&mut self, MouseEvent { action, at }: MouseEvent) {
+    fn mouse(&mut self, game: &GameData, MouseEvent { action, at }: MouseEvent) {
         self.set_cursor();
         match action {
             MouseAction::Move => self.mouse_move(at, self.controls.left_button),
@@ -489,7 +494,9 @@ impl GameState {
                 self.controls.left_button = true;
                 self.controls.item_click = self.found_item_at(at);
                 if self.controls.map_open {
-                    self.map_click(at);
+                    if self.message.is_none() {
+                        self.map_click(game, at);
+                    }
                     return;
                 }
                 if !self.normal_play() {
