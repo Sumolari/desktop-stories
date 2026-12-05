@@ -62,8 +62,10 @@
 //! - Direction (0, 0): the hero shows the standing frame.
 //! - A tile on the object layer of the target cell: the hero bumps into it and does not
 //!   turn. The hero pushes the object if Shift is held.
-//! - A target cell out of the zone: the original goes into the next zone of the world
-//!   map. The engine does not have the world map yet, and the hero does not move.
+//! - A target cell out of the zone: the hero goes into the zone of the next world cell, or
+//!   the original plays `NOGO.WAV` (see `World::cross_edge` for the rules). The change
+//!   has no frames: the original slides the view in 18 steps of 50 ms inside one timer
+//!   message (`seg4:0x47B8`), runs only the arrival check, and ends in the standing mode.
 //! - Else the hero goes into the cell: no other layer of the cell is checked, also not in
 //!   a diagonal step. A hotspot of the cell takes effect. On a cell without a hotspot,
 //!   with Shift held, the hero pulls a pushable object from the cell behind into the cell

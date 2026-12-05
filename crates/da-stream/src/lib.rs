@@ -52,7 +52,7 @@ pub use convert::{
 };
 
 /// The version of the schema that this crate writes and reads.
-pub const FORMAT_VERSION: u32 = 4;
+pub const FORMAT_VERSION: u32 = 5;
 /// A protobuf length is a varint of at most 10 bytes.
 const MAX_VARINT_BYTES: usize = 10;
 
@@ -351,6 +351,7 @@ mod tests {
             needed_item: Some(3),
             given_item: Some(1038),
             hotspot_item: Some(3),
+            visited: true,
             solved: true,
             finished: true,
         };

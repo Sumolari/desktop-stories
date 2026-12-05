@@ -659,7 +659,27 @@ impl GameState {
                     from,
                     to: self.world.zone,
                 });
+                self.world.find_current_cell();
                 Some(self.entry_check())
+            }
+            Step::CrossedEdge => {
+                events.push(Event::ChangedZone {
+                    from,
+                    to: self.world.zone,
+                });
+                // The slide into the new zone ends in the standing mode (`seg4:0x4C48`).
+                self.controls.walking = false;
+                Some(ScriptRun {
+                    entry: Some(EntryCheck::Edge),
+                    ..self.entry_check()
+                })
+            }
+            Step::NoGo => {
+                events.push(Event::Blocked { heading });
+                events.push(Event::Sound {
+                    sound: items::NO_GO_SOUND,
+                });
+                None
             }
         };
         if !self.controls.keyboard
@@ -696,6 +716,14 @@ impl GameState {
                     ..Trigger::default()
                 },
             )
+        }
+    }
+
+    /// After the checks of a zone entry, the original marks the current world cell as
+    /// visited (`seg4:0x04EF` after a door, `seg4:0x4C0B` after an edge).
+    fn mark_visited(&mut self) {
+        if let Some(map) = &mut self.world.map {
+            map.current_cell_mut().visited = true;
         }
     }
 
@@ -754,14 +782,22 @@ impl GameState {
                     from,
                     to: self.world.zone,
                 });
+                self.world.find_current_cell();
                 self.script = Some(self.entry_check());
             }
         } else if script.entry == Some(EntryCheck::Arrival) {
             self.script = Some(self.look_check(EntryCheck::FirstLook));
         } else if script.entry == Some(EntryCheck::FirstLook) {
             self.world.zone_state_mut().place_characters(game);
+            self.mark_visited();
             self.wait = ZONE_CHANGE_TICKS_BETWEEN_CHECKS;
             self.script = Some(self.look_check(EntryCheck::SecondLook));
+        } else if script.entry == Some(EntryCheck::Edge) {
+            // Only at the first visit (`seg4:0x488F`), unlike after a door.
+            if script.trigger.set_up {
+                self.world.zone_state_mut().place_characters(game);
+            }
+            self.mark_visited();
         } else if let Some(bump) = script
             .trigger
             .bumped

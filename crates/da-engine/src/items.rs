@@ -29,7 +29,7 @@ use crate::world::{Health, OBJECT_LAYER, Position, World};
 /// `SCHWING.WAV`.
 const ITEM_SOUND: u16 = 0;
 /// `NOGO.WAV`.
-const NO_GO_SOUND: u16 = 8;
+pub(crate) const NO_GO_SOUND: u16 = 8;
 /// `SHPOONK.WAV`, when an item goes into the inventory.
 const PICK_UP_SOUND: u16 = 3;
 /// The damage of a harmful item, before the difficulty scales it.

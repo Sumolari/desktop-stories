@@ -163,8 +163,11 @@ impl ZoneMemory {
     }
 }
 
-/// One cell of the world (game `+0x394`, 0x16 bytes each). The word at `+0x0C` is not
-/// kept: its use is not known.
+/// One cell of the world (game `+0x394`, 0x16 bytes each).
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one field for each flag word of the cell in the original"
+)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Cell {
     pub zone: Option<u16>,
@@ -182,6 +185,9 @@ pub struct Cell {
     pub given_item: Option<u16>,
     /// For a gate cell, the character item on its kind 1 hotspot.
     pub hotspot_item: Option<u16>,
+    /// `+0x0C`: the hero came into the zone of the cell, through an edge (`seg4:0x4C0B`)
+    /// or a door (`seg4:0x04EF`).
+    pub visited: bool,
     /// `+0x0E`: set by script instruction 33 (`MARK_PUZZLE_SOLVED`).
     pub solved: bool,
     /// `+0x10`: set by instruction 33, and when the hero takes a found item that is the

@@ -60,7 +60,8 @@ const ALWAYS_TRUE_CONDITION: u16 = 7;
 /// Ticks between the checks at frame 5 and frame 10 of a zone change.
 pub const ZONE_CHANGE_TICKS_BETWEEN_CHECKS: u32 = 5;
 
-/// The checks that a zone change starts, in this order.
+/// The checks that a zone change starts. A door starts the first three, in this order;
+/// an edge starts only [`EntryCheck::Edge`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryCheck {
     /// Frame 5: "zone set up" and "zone entered".
@@ -69,6 +70,9 @@ pub enum EntryCheck {
     FirstLook,
     /// Frame 10: "after zone change".
     SecondLook,
+    /// After a walk over the edge of the zone into the next world cell (`seg4:0x47B8`):
+    /// "zone set up" and "zone entered", with no "after zone change" checks.
+    Edge,
 }
 
 /// The event that started a check, for the conditions that test events.

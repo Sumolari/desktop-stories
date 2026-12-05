@@ -632,6 +632,7 @@ fn map_to_schema(map: &WorldMap) -> s::WorldMap {
                 needed_item: cell.needed_item.map(u32::from),
                 given_item: cell.given_item.map(u32::from),
                 hotspot_item: cell.hotspot_item.map(u32::from),
+                visited: cell.visited,
                 solved: cell.solved,
                 finished: cell.finished,
             })
@@ -658,6 +659,7 @@ fn map_from_schema(map: &s::WorldMap) -> Result<WorldMap> {
                 needed_item: item(cell.needed_item)?,
                 given_item: item(cell.given_item)?,
                 hotspot_item: item(cell.hotspot_item)?,
+                visited: cell.visited,
                 solved: cell.solved,
                 finished: cell.finished,
             })
@@ -927,6 +929,7 @@ fn script_to_schema(script: &ScriptRun) -> s::ScriptRun {
                 EntryCheck::Arrival => s::EntryCheck::Arrival,
                 EntryCheck::FirstLook => s::EntryCheck::FirstLook,
                 EntryCheck::SecondLook => s::EntryCheck::SecondLook,
+                EntryCheck::Edge => s::EntryCheck::Edge,
             }
             .into()
         }),
@@ -975,6 +978,7 @@ fn script_from_schema(script: s::ScriptRun) -> Result<ScriptRun> {
                 Ok(s::EntryCheck::Arrival) => Ok(EntryCheck::Arrival),
                 Ok(s::EntryCheck::FirstLook) => Ok(EntryCheck::FirstLook),
                 Ok(s::EntryCheck::SecondLook) => Ok(EntryCheck::SecondLook),
+                Ok(s::EntryCheck::Edge) => Ok(EntryCheck::Edge),
                 _ => Err(out_of_range("state.script.entry")),
             })
             .transpose()?,

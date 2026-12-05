@@ -27,6 +27,8 @@ pub const OBJECT_LAYER: usize = 1;
 /// that is not of this kind. The walk code of the original game also ignores it. Its
 /// meaning is not known.
 const HOTSPOT_KIND_HERO_CAN_ENTER: u32 = 12;
+/// The zone kind of a room: a step out of it is not possible (`seg3:0x17AA`).
+const ROOM_KIND: u16 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
@@ -77,10 +79,15 @@ pub enum Step {
     Moved,
     /// The hero moved and pulled an object behind it into the cell that it left.
     Pulled(Push),
-    /// An object or the edge of the zone is in the way.
+    /// An object is in the way, or a step out of the zone goes to a corner, or the game
+    /// has no world map.
     Blocked,
     /// The hero went through a door into another zone, or back out of it.
     ChangedZone,
+    /// The hero walked over the edge of the zone into the zone of the next world cell.
+    CrossedEdge,
+    /// The hero cannot go over the edge of the zone: the original plays `NOGO.WAV`.
+    NoGo,
     /// The hero went onto a cell with an item hotspot, and found its item.
     FoundItem {
         item: u16,
@@ -684,7 +691,7 @@ impl World {
             .from(from)
             .filter(|target| state.zone.cell(target.x, target.y).is_some())
         else {
-            return Step::Blocked;
+            return self.cross_edge(game, heading, step_counter);
         };
         if state.tile(target, OBJECT_LAYER).is_some() {
             return Step::Blocked;
@@ -725,6 +732,102 @@ impl World {
             Some(item) => Step::FoundItem { item, at: target },
             None => Step::Moved,
         }
+    }
+
+    /// After a door, "change zone" or the game start (`seg4:0x02B9`), when the original is
+    /// not in a replay (`+0x10C6`): in the last row of the world map that has a cell with
+    /// the current zone, the first such cell becomes the current cell. A zone that is not
+    /// on the map, such as a room, keeps the current cell.
+    pub(crate) fn find_current_cell(&mut self) {
+        let zone = self.zone;
+        let Some(map) = &mut self.map else {
+            return;
+        };
+        let found = (0..generator::SIDE).rev().find_map(|y| {
+            (0..generator::SIDE)
+                .find(|&x| map.cells[generator::Point { x, y }.index()].zone == Some(zone))
+                .map(|x| generator::Point { x, y })
+        });
+        if let Some(cell) = found {
+            map.current = cell;
+        }
+    }
+
+    /// A step out of the zone (`seg4:0x77BA` to `seg4:0x7DC2`). The target has exactly one
+    /// coordinate out of the zone (`seg3:0x17AA`); then the hero goes into the zone of the
+    /// next world cell in that direction, on the opposite edge, with the other coordinate
+    /// of the target. In a room (zone kind 8), when the next cell is not on the map or has
+    /// no zone, or when the object layer of the arrival cell has a tile, the original plays
+    /// `NOGO.WAV`. A step to a corner does nothing. A game without a world map stops the
+    /// hero.
+    fn cross_edge(&mut self, game: &GameData, heading: Heading, step_counter: u8) -> Step {
+        if self.current_zone().kind == ROOM_KIND {
+            return Step::NoGo;
+        }
+        let Some(map) = &self.map else {
+            return Step::Blocked;
+        };
+        let zone = self.current_zone();
+        let target_x = self
+            .hero
+            .position
+            .x
+            .checked_add_signed(isize::from(heading.dx));
+        let target_y = self
+            .hero
+            .position
+            .y
+            .checked_add_signed(isize::from(heading.dy));
+        let inside_x = target_x.filter(|&x| x < zone.width);
+        let inside_y = target_y.filter(|&y| y < zone.height);
+        let cell_step: (i8, i8) = match (inside_x, inside_y) {
+            (Some(_), None) => (0, heading.dy),
+            (None, Some(_)) => (heading.dx, 0),
+            _ => return Step::Blocked,
+        };
+        let next = map
+            .current
+            .x
+            .checked_add_signed(isize::from(cell_step.0))
+            .zip(map.current.y.checked_add_signed(isize::from(cell_step.1)))
+            .filter(|&(x, y)| x < generator::SIDE && y < generator::SIDE)
+            .map(|(x, y)| generator::Point { x, y });
+        let Some((next, next_zone)) =
+            next.and_then(|next| Some((next, map.cells[next.index()].zone?)))
+        else {
+            return Step::NoGo;
+        };
+        let Some(size) = game.zones.get(usize::from(next_zone)) else {
+            return Step::NoGo;
+        };
+        let arrival = Position {
+            x: match cell_step.0 {
+                -1 => size.width.saturating_sub(1),
+                1 => 0,
+                _ => inside_x.unwrap_or_default(),
+            },
+            y: match cell_step.1 {
+                -1 => size.height.saturating_sub(1),
+                1 => 0,
+                _ => inside_y.unwrap_or_default(),
+            },
+        };
+        let arrival_has_object = match self.zones.get(&next_zone) {
+            Some(state) => state.tile(arrival, OBJECT_LAYER).is_some(),
+            None => ZoneState::new(game, next_zone, &self.zone_changes)
+                .is_none_or(|state| state.tile(arrival, OBJECT_LAYER).is_some()),
+        };
+        if arrival_has_object || !self.enter(game, next_zone, Some(arrival)) {
+            return Step::NoGo;
+        }
+        if let Some(map) = &mut self.map {
+            map.current = next;
+        }
+        self.hero.pose = Pose {
+            heading,
+            step: step_counter,
+        };
+        Step::CrossedEdge
     }
 
     /// After a step from `left` in `heading`: moves a pushable object from the cell behind
@@ -940,6 +1043,42 @@ pub(crate) mod tests {
     use super::*;
     use crate::test_game::{WALL, game};
     use da_formats::tile::Tile;
+
+    fn map_with_zone_at(cells: &[generator::Point], zone: u16) -> WorldMap {
+        let mut map = WorldMap {
+            seed: 0,
+            cells: [generator::Cell::default(); generator::CELLS],
+            current: generator::Point { x: 0, y: 0 },
+            goal: 0,
+            goal_item: None,
+        };
+        for cell in cells {
+            map.cells[cell.index()].zone = Some(zone);
+        }
+        map
+    }
+
+    #[test]
+    fn the_current_cell_after_a_door_is_in_the_last_row_with_the_zone() {
+        let mut world = World::new(&game(), 0).unwrap();
+        let first_row = generator::Point { x: 7, y: 2 };
+        let last_row_first = generator::Point { x: 1, y: 6 };
+        let last_row_second = generator::Point { x: 5, y: 6 };
+        world.map = Some(map_with_zone_at(
+            &[first_row, last_row_first, last_row_second],
+            0,
+        ));
+        world.find_current_cell();
+        assert_eq!(world.map.as_ref().unwrap().current, last_row_first);
+
+        world.map = Some(map_with_zone_at(&[first_row], 1));
+        world.find_current_cell();
+        assert_eq!(
+            world.map.as_ref().unwrap().current,
+            generator::Point { x: 0, y: 0 },
+            "a zone that is not on the map keeps the current cell"
+        );
+    }
 
     #[test]
     fn starts_in_the_centre_without_an_exit() {

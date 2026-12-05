@@ -245,6 +245,8 @@ message MapCell {
   optional uint32 given_item = 6;
   // The item for the item hotspots of kind 1.
   optional uint32 hotspot_item = 7;
+  // The hero came into the zone of the cell.
+  bool visited = 10;
   // Set by the script instruction "mark puzzle solved".
   bool solved = 8;
   // Set by "mark puzzle solved", and when the hero takes the given item.
@@ -416,4 +418,6 @@ enum EntryCheck {
   ENTRY_CHECK_ARRIVAL = 1;
   ENTRY_CHECK_FIRST_LOOK = 2;
   ENTRY_CHECK_SECOND_LOOK = 3;
+  // The arrival check after a walk over the edge of a zone into the next world cell.
+  ENTRY_CHECK_EDGE = 4;
 }
