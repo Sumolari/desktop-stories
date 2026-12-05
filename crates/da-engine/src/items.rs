@@ -102,6 +102,8 @@ pub(crate) fn drop_on_hero(
     None
 }
 
+/// The hotspot kind whose item comes from the current world cell.
+const WORLD_ITEM_KIND: u32 = 1;
 /// The exact flags of the locator item. The original puts such an item at the top of the
 /// inventory.
 const LOCATOR_FLAGS: u32 = flags::MAP | flags::ITEM | flags::TRANSPARENT;
@@ -143,8 +145,8 @@ pub(crate) fn add(world: &mut World, game: &GameData, item: u16, events: &mut Ve
 ///   item of the hotspot, so the item becomes visible.
 /// - Kind 5: the same, but the hero takes a tile with [`flags::ITEM`] or [`flags::MAP`],
 ///   and the pass goes on in the other cases.
-/// - Kind 1: an empty object layer gets the item of the current world map cell. The
-///   engine does not have the world map, so it does nothing here.
+/// - Kind 1: an empty object layer gets the item of the current world cell (`+0x0A`, its
+///   `hotspot_item`), also with the hero on the cell (`seg4:0x32D6`).
 /// - Other kinds: nothing.
 pub(crate) fn hotspot_pass(world: &mut World, game: &GameData, events: &mut Vec<Event>) {
     let hero = world.hero.position;
@@ -160,15 +162,25 @@ pub(crate) fn hotspot_pass(world: &mut World, game: &GameData, events: &mut Vec<
             x: usize::from(hotspot.x),
             y: usize::from(hotspot.y),
         };
-        let wanted = match hotspot.kind {
-            0 | 2 | 6 | 8 => flags::ITEM | flags::WEAPON,
-            5 => flags::ITEM | flags::MAP,
-            _ => continue,
-        };
         if hotspot.enabled == 0 {
             continue;
         }
         let tile = state.tile(cell, OBJECT_LAYER);
+        let wanted = match hotspot.kind {
+            0 | 2 | 6 | 8 => flags::ITEM | flags::WEAPON,
+            5 => flags::ITEM | flags::MAP,
+            WORLD_ITEM_KIND => {
+                let item = world
+                    .map
+                    .as_ref()
+                    .and_then(|map| map.current_cell().hotspot_item);
+                if tile.is_none() && item.is_some() {
+                    world.zone_state_mut().set_tile(cell, OBJECT_LAYER, item);
+                }
+                continue;
+            }
+            _ => continue,
+        };
         if cell != hero {
             if tile.is_none() {
                 world

@@ -30,9 +30,12 @@ use da_formats::GameData;
 use da_formats::action::Command;
 use da_formats::opcode::{conditions as c, instructions as i};
 
+use crate::generator;
 use crate::random::Random;
 use crate::state::Event;
-use crate::world::{Direction, FLOOR_LAYER, GameEnd, OBJECT_LAYER, Position, World, ZoneState};
+use crate::world::{
+    Direction, FLOOR_LAYER, GameEnd, OBJECT_LAYER, Position, World, WorldMap, ZoneState,
+};
 
 /// The damage that "lose game" does to the hero before it ends the game.
 const LOSE_GAME_DAMAGE: u16 = 300;
@@ -246,19 +249,46 @@ impl ScriptRun {
                     && self.trigger.bumped == position(a0, a1)
                     && tile_is(state, position(a0, a1), OBJECT_LAYER, a2)
             }
+            // Item -1 is the item that the current world cell needs; a negative item, also
+            // when the cell needs none, accepts any item (`seg3:0x2B95`).
             c::USE_ITEM_ON => self.trigger.used_item.is_some_and(|(cell, item)| {
+                let wanted = if a4 == -1 {
+                    word(current_cell(world).and_then(|cell| cell.needed_item))
+                } else {
+                    a4
+                };
                 position(a0, a1) == Some(cell)
                     && layer(a2).is_some_and(|layer| state.tile(cell, layer) == item_tile(a3))
-                    && item_tile(a4) == Some(item)
+                    && (wanted < 0 || item_tile(wanted) == Some(item))
             }),
-            c::ZONE_SET_UP => self.trigger.set_up,
+            // Also: the zone is not on the world map, or the current cell is not visited
+            // (`seg3:0x2BF4`).
+            c::ZONE_SET_UP => {
+                self.trigger.set_up
+                    && world.map.as_ref().is_none_or(|map| {
+                        !map.cells.iter().any(|cell| cell.zone == Some(world.zone))
+                            || !map.current_cell().visited
+                    })
+            }
             c::HEALTH_BELOW => world.health.value() < a0,
             c::GAME_WON => world.ended == Some(GameEnd::Won),
             c::GAME_LOST => world.ended == Some(GameEnd::Lost),
             c::ZONE_ENTERED => self.trigger.entered,
             c::AFTER_ZONE_CHANGE => self.trigger.after_zone_change,
             c::COUNTER_IS => state.counter == a0,
+            // Item -1 is the item that the current world cell gives (`seg3:0x2C9F`).
+            c::HAS_ITEM if a0 == -1 => current_cell(world)
+                .and_then(|cell| cell.given_item)
+                .is_some_and(|item| world.inventory.contains(&item)),
             c::HAS_ITEM => has_item(a0),
+            c::PUZZLE_SOLVED => current_cell(world).is_some_and(|cell| cell.finished),
+            c::REQUIRED_ITEM_IS => {
+                current_cell(world).is_some_and(|cell| word(cell.needed_item) == a0)
+            }
+            c::MISSION_ITEM_IS => world
+                .map
+                .as_ref()
+                .is_some_and(|map| word(map.goal_item) == a0),
             c::RANDOM_ABOVE => state.random > a0,
             c::RANDOM_IS => state.random == a0,
             c::RANDOM_BELOW => state.random < a0,
@@ -275,9 +305,8 @@ impl ScriptRun {
                 .is_some_and(|(cell, layer)| state.tile(cell, layer) == item_tile(a0)),
             ALWAYS_TRUE_CONDITION => true,
             opcode if opcode > LAST_KNOWN_CONDITION => true,
-            // Puzzles, the world map, vehicles and the mission are not in the engine yet.
-            // For "use item on" with item -1, the original compares with the item that
-            // the world gives to the zone.
+            // Conditions 0 (a click on a cell, `seg3:0x2A64`) and 11 (zone field `+0x7FC`,
+            // `seg3:0x2D24`) are not in the engine yet.
             _ => false,
         }
     }
@@ -369,17 +398,9 @@ impl ScriptRun {
             i::WALK_HERO => return self.walk_hero(command, world),
             i::WIN_GAME | i::LOSE_GAME => end_game(command, world),
             i::ADD_ITEM => add_item(a0, game, world, events),
-            // -1 is the item of the world cell, and the world map is not in the engine yet.
-            i::TAKE_ITEM_AT => {
-                self.last_action = true;
-                match (item_tile(a0), position(a1, a2)) {
-                    (Some(item), Some(cell)) => self.found_item = Some((item, cell)),
-                    _ => events.push(Event::NotImplemented {
-                        opcode: command.opcode,
-                    }),
-                }
-            }
+            i::TAKE_ITEM_AT => self.take_item_at(command, world),
             i::REMOVE_ITEM => remove_item(a0, world, events),
+            i::MARK_PUZZLE_SOLVED => mark_solved(world),
             i::CHANGE_ZONE => {
                 if let (Ok(zone), Some(cell)) = (u16::try_from(a0), position(a1, a2))
                     && usize::from(zone) < game.zones.len()
@@ -395,6 +416,19 @@ impl ScriptRun {
 }
 
 impl ScriptRun {
+    /// A negative item is the item that the current world cell gives; when the cell gives
+    /// none, the instruction does nothing and the check goes on (`seg3:0x38B5`).
+    fn take_item_at(&mut self, command: &Command, world: &World) {
+        let [item, x, y, ..] = command.arguments;
+        if let (Some(item), Some(cell)) = (
+            item_or_cell(item, world, |cell| cell.given_item),
+            position(x, y),
+        ) {
+            self.last_action = true;
+            self.found_item = Some((item, cell));
+        }
+    }
+
     /// One step of "walk hero": x and y each go one cell toward the end, and the axes that
     /// change move the hero. Repeats the instruction after a wait until the end is
     /// reached.
@@ -493,12 +527,18 @@ fn delay(units: i16) -> Duration {
     WAIT_UNIT * u32::try_from(units).unwrap_or(0)
 }
 
-/// -1 is the item that the world cell needs, and the world map is not in the engine yet.
+/// Sets the cell words `+0x0E` and `+0x10` of the current world cell (`seg3:0x39E0`).
+fn mark_solved(world: &mut World) {
+    if let Some(map) = &mut world.map {
+        let cell = map.current_cell_mut();
+        cell.solved = true;
+        cell.finished = true;
+    }
+}
+
+/// A negative item is the item that the current world cell needs (`seg3:0x399A`).
 fn remove_item(item: i16, world: &mut World, events: &mut Vec<Event>) {
-    let Some(item) = item_tile(item) else {
-        events.push(Event::NotImplemented {
-            opcode: i::REMOVE_ITEM,
-        });
+    let Some(item) = item_or_cell(item, world, |cell| cell.needed_item) else {
         return;
     };
     if let Some(index) = world.inventory.iter().position(|&held| held == item) {
@@ -510,6 +550,30 @@ fn remove_item(item: i16, world: &mut World, events: &mut Vec<Event>) {
 fn add_item(item: i16, game: &GameData, world: &mut World, events: &mut Vec<Event>) {
     if let Some(item) = item_tile(item) {
         crate::items::add(world, game, item, events);
+    }
+}
+
+/// The current world cell. `None` in a game without a world map.
+fn current_cell(world: &World) -> Option<&generator::Cell> {
+    world.map.as_ref().map(WorldMap::current_cell)
+}
+
+/// A cell field as the original stores it: -1 for no item.
+fn word(item: Option<u16>) -> i16 {
+    item.map_or(-1, |item| i16::try_from(item).unwrap_or(i16::MAX))
+}
+
+/// The item of an instruction argument. A negative argument stands for an item of the
+/// current world cell (`field`); `None` when the cell has no such item.
+fn item_or_cell(
+    item: i16,
+    world: &World,
+    field: fn(&generator::Cell) -> Option<u16>,
+) -> Option<u16> {
+    if item < 0 {
+        current_cell(world).and_then(field)
+    } else {
+        item_tile(item)
     }
 }
 
@@ -1218,5 +1282,144 @@ mod tests {
         assert_eq!(rolled(3, 0), 1);
         assert_eq!(rolled(-3, 32767), 2);
         assert_eq!(rolled(0, 5), 0);
+    }
+
+    const NEEDED: u16 = 11;
+    const GIVEN: u16 = 12;
+
+    /// A game state in zone 0, with zone 0 in the current cell of a world map. The cell
+    /// needs [`NEEDED`] and gives [`GIVEN`].
+    fn in_world(game: &GameData) -> GameState {
+        let mut state = start(game);
+        let mut cells = [generator::Cell::default(); generator::CELLS];
+        cells[0] = generator::Cell {
+            zone: Some(0),
+            needed_item: Some(NEEDED),
+            given_item: Some(GIVEN),
+            ..generator::Cell::default()
+        };
+        state.world.map = Some(WorldMap {
+            seed: 0,
+            cells,
+            current: generator::Point { x: 0, y: 0 },
+            goal: 0,
+            goal_item: Some(GIVEN),
+        });
+        state
+    }
+
+    fn cell(state: &GameState) -> generator::Cell {
+        *state.world.map.as_ref().unwrap().current_cell()
+    }
+
+    #[test]
+    fn item_minus_one_is_the_needed_or_the_given_item_of_the_world_cell() {
+        let game = game_with(vec![action(
+            vec![command(c::ZONE_SET_UP, &[])],
+            vec![
+                command(i::REMOVE_ITEM, &[-1]),
+                command(i::TAKE_ITEM_AT, &[-1, 1, 1]),
+            ],
+        )]);
+        let mut state = in_world(&game);
+        state.world.inventory = vec![GIVEN, NEEDED];
+        let state = state.step(&game, Buttons::NONE).state;
+        assert_eq!(state.world.inventory, [GIVEN]);
+        assert_eq!(state.found_item, Some((GIVEN, Position { x: 1, y: 1 })));
+    }
+
+    #[test]
+    fn take_item_minus_one_without_a_world_map_does_nothing_and_the_check_goes_on() {
+        let game = game_with(vec![
+            action(
+                vec![command(c::ZONE_SET_UP, &[])],
+                vec![command(i::TAKE_ITEM_AT, &[-1, 1, 1])],
+            ),
+            action(
+                vec![command(c::ZONE_SET_UP, &[])],
+                vec![command(i::SET_COUNTER, &[2])],
+            ),
+        ]);
+        let state = start(&game).step(&game, Buttons::NONE).state;
+        assert_eq!(state.found_item, None);
+        assert_eq!(state.world.zone_state().counter, 2);
+    }
+
+    #[test]
+    fn the_world_conditions_read_the_current_cell_and_the_goal() {
+        let wanted = |opcode: u16, argument: i16| {
+            action(
+                vec![command(opcode, &[argument])],
+                vec![command(i::ADD_TO_COUNTER, &[1])],
+            )
+        };
+        let game = game_with(vec![
+            action(
+                vec![command(c::ZONE_SET_UP, &[])],
+                vec![command(i::MARK_PUZZLE_SOLVED, &[])],
+            ),
+            wanted(c::PUZZLE_SOLVED, 0),
+            wanted(c::REQUIRED_ITEM_IS, i16::try_from(NEEDED).unwrap()),
+            wanted(c::REQUIRED_ITEM_IS, i16::try_from(GIVEN).unwrap()),
+            wanted(c::MISSION_ITEM_IS, i16::try_from(GIVEN).unwrap()),
+            wanted(c::HAS_ITEM, -1),
+        ]);
+        let mut state = in_world(&game);
+        state.world.inventory = vec![GIVEN];
+        let state = state.step(&game, Buttons::NONE).state;
+        assert!(cell(&state).solved && cell(&state).finished);
+        assert_eq!(
+            state.world.zone_state().counter,
+            8,
+            "all but the wrong required item, in the set-up and the standing check"
+        );
+    }
+
+    #[test]
+    fn use_item_minus_one_wants_the_needed_item_and_any_item_without_one() {
+        let used = |item: u16| crate::script::Trigger {
+            used_item: Some((Position { x: 1, y: 1 }, item)),
+            ..crate::script::Trigger::default()
+        };
+        let condition = command(c::USE_ITEM_ON, &[1, 1, 1, -1, -1]);
+        let game = game_with(Vec::new());
+        let mut state = in_world(&game);
+        let check =
+            |state: &GameState, item| ScriptRun::new(0, used(item)).holds(&condition, &state.world);
+        assert!(check(&state, NEEDED));
+        assert!(!check(&state, GIVEN));
+        state
+            .world
+            .map
+            .as_mut()
+            .unwrap()
+            .current_cell_mut()
+            .needed_item = None;
+        assert!(check(&state, GIVEN));
+    }
+
+    #[test]
+    fn set_up_does_not_hold_again_in_a_visited_world_cell() {
+        let game = game_with(vec![action(
+            vec![command(c::ZONE_SET_UP, &[])],
+            vec![command(i::SET_COUNTER, &[2])],
+        )]);
+        let mut state = in_world(&game);
+        state.world.map.as_mut().unwrap().current_cell_mut().visited = true;
+        let state = state.step(&game, Buttons::NONE).state;
+        assert_eq!(state.world.zone_state().counter, 0);
+    }
+
+    #[test]
+    fn taking_the_given_item_finishes_the_world_cell() {
+        let game = game_with(vec![action(
+            vec![command(c::ZONE_SET_UP, &[])],
+            vec![command(i::TAKE_ITEM_AT, &[-1, 1, 1])],
+        )]);
+        let state = in_world(&game).step(&game, Buttons::NONE).state;
+        assert!(!cell(&state).finished);
+        let state = state.step(&game, Buttons::ATTACK).state;
+        assert_eq!(state.world.inventory, [GIVEN]);
+        assert!(cell(&state).finished && !cell(&state).solved);
     }
 }

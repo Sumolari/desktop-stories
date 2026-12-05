@@ -242,6 +242,13 @@ impl GameState {
             }
             self.found_item = None;
             items::add(&mut self.world, game, item, events);
+            // The item that the current world cell gives finishes the cell (`seg4:0x6090`,
+            // `seg4:0x89C4`).
+            if let Some(map) = &mut self.world.map
+                && map.current_cell().given_item == Some(item)
+            {
+                map.current_cell_mut().finished = true;
+            }
         }
         if self.wait > 0 {
             self.wait -= 1;
