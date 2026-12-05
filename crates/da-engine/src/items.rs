@@ -930,4 +930,22 @@ mod tests {
         let events = run(&game, &mut state, &[row(5), cell_click(TARGET)]);
         assert_eq!(sounds(&events), [NO_GO_SOUND], "the check needs the rock");
     }
+
+    #[test]
+    fn a_weapon_item_without_a_character_takes_the_weapon_away() {
+        const NO_CHARACTER: u16 = 450;
+        let (mut game, mut state) = game_and_state();
+        add_weapon_tile(&mut game, NO_CHARACTER);
+        state.world.inventory.push(NO_CHARACTER);
+        state.drop_item_on_hero(&game, WHIP);
+        assert_eq!(state.world.weapon, Some(1));
+        let events = state.drop_item_on_hero(&game, NO_CHARACTER);
+        assert_eq!(state.world.weapon, None, "seg4:0x41AA");
+        assert_eq!(sounds(&events), []);
+
+        state.drop_item_on_hero(&game, WHIP);
+        let events = run(&game, &mut state, &[row(6), click(400, 272)]);
+        assert_eq!(state.world.weapon, None, "seg4:0x5CDE");
+        assert_eq!(sounds(&events), [NO_GO_SOUND]);
+    }
 }
