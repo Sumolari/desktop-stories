@@ -202,3 +202,44 @@ mod generator {
         assert!(made[1..].iter().all(|&count| count > 0));
     }
 }
+
+mod world_start {
+    use da_engine::generator::{self, Options, ZoneMemory};
+    use da_engine::{GameState, OBJECT_LAYER, Position};
+
+    /// The game starts in zone 120, the only kind 11 zone, at cell (11, 5), in front of its
+    /// door at (11, 4). The map is on a hotspot of its zone, and on the object layer when
+    /// that cell was empty.
+    #[test]
+    #[ignore = "needs the original game files"]
+    fn a_new_world_starts_in_the_center_zone_with_its_items() {
+        let original = super::load();
+        let mut data = original.clone();
+        let mut zones = ZoneMemory::new(&data);
+        let world = generator::generate(&data, &mut zones, &Options::default(), 1..).unwrap();
+        zones.apply_to(&mut data);
+        let state = GameState::start_world(&data, &world).unwrap();
+        assert_eq!(state.world.zone, 120);
+        assert_eq!(state.world.hero.position, Position { x: 11, y: 5 });
+        let start = data.zones[120].cell(11, 5).unwrap();
+        assert_eq!(start[OBJECT_LAYER], None);
+
+        let map_cell = world
+            .cells
+            .iter()
+            .find(|cell| cell.given_item == Some(443))
+            .unwrap();
+        let map_zone = map_cell.zone.unwrap();
+        let hotspot = data.hotspots[&map_zone]
+            .iter()
+            .find(|hotspot| hotspot.argument == Some(443))
+            .expect("the map is on a hotspot of its zone");
+        let tile = data.zones[usize::from(map_zone)]
+            .cell(usize::from(hotspot.x), usize::from(hotspot.y))
+            .unwrap()[OBJECT_LAYER];
+        let before = original.zones[usize::from(map_zone)]
+            .cell(usize::from(hotspot.x), usize::from(hotspot.y))
+            .unwrap()[OBJECT_LAYER];
+        assert_eq!(tile, before.or(Some(443)));
+    }
+}

@@ -6,6 +6,7 @@ use crate::attack;
 use crate::characters;
 use crate::command::Command;
 use crate::controls::{self, Controls, Heading, MouseAction, MouseEvent, Point, Pose};
+use crate::generator;
 use crate::input::Buttons;
 use crate::items;
 use crate::random::{Random, RandomKind};
@@ -167,6 +168,18 @@ impl GameState {
             controls: Controls::default(),
         };
         state.script = Some(state.entry_check());
+        Some(state)
+    }
+
+    /// The state at tick 0 of a generated world: the hero in the center zone at
+    /// [`generator::HERO_START`], and the random generator as the world generator left
+    /// it, as in the original. Apply the [`generator::ZoneMemory`] of the world to `game`
+    /// first. Returns `None` if the center cell has no zone.
+    #[must_use]
+    pub fn start_world(game: &GameData, world: &generator::GeneratedWorld) -> Option<Self> {
+        let mut state = Self::with_random(game, world.start_zone()?, Random::from(world.random))?;
+        let generator::Point { x, y } = generator::HERO_START;
+        state.world.hero.position = Position { x, y };
         Some(state)
     }
 

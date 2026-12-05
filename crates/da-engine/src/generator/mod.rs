@@ -60,6 +60,9 @@ const OBJECT_LAYER: usize = 1;
 /// Hotspot kinds whose argument the end of the generator draws on the object layer.
 const DRAWN_KINDS: [u32; 7] = [0, 1, 2, 5, 6, 7, 8];
 const KIND_11: u32 = 11;
+/// The hero cell after a new world: the generator sets the hero position (game `+0x10A2`,
+/// `+0x10A4`, in pixels) to 352, 160.
+pub const HERO_START: Point = Point { x: 11, y: 5 };
 
 /// The `rand()` calls of the generator.
 pub(crate) struct Dice {
@@ -142,6 +145,22 @@ impl ZoneMemory {
             bare_walkthru: false,
         }
     }
+
+    /// Writes the changes into the game data, as the original changes its zone objects:
+    /// the hotspots with their items, and the item tiles on the object layer.
+    pub fn apply_to(&self, data: &mut GameData) {
+        data.hotspots.clone_from(&self.hotspots);
+        for (&(zone, x, y), &tile) in &self.object_tiles {
+            if let Some(found) = data.zones.get_mut(usize::from(zone)) {
+                let index = usize::from(y) * found.width + usize::from(x);
+                if usize::from(x) < found.width
+                    && let Some(cell) = found.cells.get_mut(index)
+                {
+                    cell[OBJECT_LAYER] = Some(tile);
+                }
+            }
+        }
+    }
 }
 
 /// One cell of the world (game `+0x394`, 0x16 bytes each).
@@ -182,6 +201,14 @@ pub struct GeneratedWorld {
     pub history_keys: [u16; 2],
     /// The C library generator after the world, as the game continues with it.
     pub random: CRand,
+}
+
+impl GeneratedWorld {
+    /// The zone of the center cell, where the game starts.
+    #[must_use]
+    pub fn start_zone(&self) -> Option<u16> {
+        self.cells[self.center.index()].zone
+    }
 }
 
 /// Generates a world with the first seed that works, as the callers of the original
