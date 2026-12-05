@@ -164,3 +164,17 @@ fn scripted_walk_goes_through_a_door() {
         (275, Position { x: 4, y: 8 })
     );
 }
+
+/// A script can start in a generated world: the center zone is always zone 120, with the
+/// hero at (11, 5), and one step up goes through its door at (11, 4) into zone 108.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn a_world_script_starts_in_the_center_zone() {
+    let game = load();
+    let script = InputScript::parse("world 1\n10 -\n1 up\n").unwrap();
+    let start = script.start(&game).unwrap();
+    assert_eq!(start.world.zone, 120);
+    assert_eq!(start.world.hero.position, Position { x: 11, y: 5 });
+    let end = start.run(&game, script.commands()).pop().unwrap().state;
+    assert_eq!(end.world.zone, 108);
+}

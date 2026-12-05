@@ -11,6 +11,14 @@
 //! weapon 449     equip the weapon whose item is tile 449, the whip (optional, default
 //!                none)
 //! item 696       give the hero item 696 at the start (optional, one line per item)
+//! world 7        start in the world that the generator of the original makes from seed 7
+//!                (when a seed fails, the next one), in the center zone; then `seed`,
+//!                `zone` and `random` have no effect: the game goes on with the C library
+//!                rand() as the generator left it (optional, default none)
+//! world-size 2   size of the generated world: 1 is the smallest, 3 the largest
+//!                (optional, default 2)
+//! games-won 0    games that the player won, for the choice of the goal (optional,
+//!                default 0)
 //! random c       random generator (optional): `c` (default) for the C library rand() of
 //!                the original, `splitmix` for SplitMix64, or `sequence 5 0 32767` for
 //!                these numbers again and again, to debug a run
@@ -41,10 +49,13 @@ use std::time::Duration;
 
 use da_engine::{
     Buttons, Command, GameState, MouseAction, MouseEvent, OTHER_KEY, Point, RandomKind, Rng,
+    generator,
 };
 use da_formats::GameData;
 
 const DIRECTIONS: [Buttons; 4] = [Buttons::UP, Buttons::DOWN, Buttons::LEFT, Buttons::RIGHT];
+/// The middle size, between "Más pequeño" (1) and "Más grande" (3).
+const DEFAULT_WORLD_SIZE: u16 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Segment {
@@ -74,6 +85,12 @@ pub struct InputScript {
     pub weapon: Option<u16>,
     /// The inventory at the start.
     pub items: Vec<u16>,
+    /// The seed of a generated world to start in.
+    pub world: Option<i32>,
+    /// The size of the generated world (`WorldSize` in `DESKADV.INI`).
+    pub world_size: Option<u16>,
+    /// The games that the player won (`Count` in `DESKADV.INI`).
+    pub games_won: u16,
     /// The random generator, made from the seed.
     pub random: RandomKind,
     pub segments: Vec<Segment>,
@@ -143,6 +160,21 @@ impl InputScript {
                 ["weapon", value] => {
                     script.weapon = Some(value.parse().map_err(|e| error(format!("weapon: {e}")))?);
                 }
+                ["world", value] => {
+                    script.world = Some(value.parse().map_err(|e| error(format!("world: {e}")))?);
+                }
+                ["world-size", value] => {
+                    script.world_size = Some(
+                        value
+                            .parse()
+                            .map_err(|e| error(format!("world-size: {e}")))?,
+                    );
+                }
+                ["games-won", value] => {
+                    script.games_won = value
+                        .parse()
+                        .map_err(|e| error(format!("games-won: {e}")))?;
+                }
                 ["item", value] => {
                     script
                         .items
@@ -182,13 +214,25 @@ impl InputScript {
         Ok(script)
     }
 
-    /// The state at the start of the run: zone, random generator, tick length,
-    /// difficulty, weapon and items of the script.
-    /// Returns `None` if the zone does not exist or has no free cell, or if no character
-    /// has the weapon item.
+    /// The state at the start of the run: generated world or zone, random generator, tick
+    /// length, difficulty, weapon and items of the script.
+    /// Returns `None` if the zone does not exist or has no free cell, if no seed from the
+    /// world seed on gives a world, or if no character has the weapon item.
     #[must_use]
     pub fn start(&self, game: &GameData) -> Option<GameState> {
-        let mut state = GameState::with_random(game, self.zone, self.random.build(self.seed))?;
+        let mut state = match self.world {
+            Some(seed) => {
+                let options = generator::Options {
+                    world_size: self.world_size.unwrap_or(DEFAULT_WORLD_SIZE),
+                    games_won: self.games_won,
+                    ..generator::Options::default()
+                };
+                let mut zones = generator::ZoneMemory::new(game);
+                let world = generator::generate(game, &mut zones, &options, seed..)?;
+                GameState::start_world(game, &world, &zones)?
+            }
+            None => GameState::with_random(game, self.zone, self.random.build(self.seed))?,
+        };
         if let Some(length) = self.tick_length {
             state.set_tick_length(length);
         }
@@ -251,12 +295,8 @@ impl InputScript {
         Self {
             seed,
             zone,
-            tick_length: None,
-            difficulty: None,
-            weapon: None,
-            items: Vec::new(),
-            random: RandomKind::default(),
             segments,
+            ..Self::default()
         }
     }
 }
@@ -273,6 +313,15 @@ impl fmt::Display for InputScript {
         }
         if let Some(item) = self.weapon {
             writeln!(f, "weapon {item}")?;
+        }
+        if let Some(seed) = self.world {
+            writeln!(f, "world {seed}")?;
+        }
+        if let Some(size) = self.world_size {
+            writeln!(f, "world-size {size}")?;
+        }
+        if self.games_won != 0 {
+            writeln!(f, "games-won {}", self.games_won)?;
         }
         for item in &self.items {
             writeln!(f, "item {item}")?;
@@ -335,6 +384,16 @@ mod tests {
         let error = InputScript::parse("seed 1\n2 jump\n").unwrap_err();
         assert_eq!(error.line, 2);
         assert!(error.message.contains("jump"));
+    }
+
+    #[test]
+    fn reads_and_writes_a_world_start() {
+        let script = InputScript::parse("world 7\nworld-size 3\ngames-won 10\n2 up\n").unwrap();
+        assert_eq!(
+            (script.world, script.world_size, script.games_won),
+            (Some(7), Some(3), 10)
+        );
+        assert_eq!(InputScript::parse(&script.to_string()).unwrap(), script);
     }
 
     #[test]
