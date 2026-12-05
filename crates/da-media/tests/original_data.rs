@@ -16,12 +16,14 @@ fn load() -> GameData {
     GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).expect("game data")
 }
 
-/// One step up from the start cell of zone 251 goes through a door into zone 275.
+/// One step up from the start cell of zone 251 goes through a door into zone 275. The key
+/// pressed in tick 7, when the entry checks end, starts the walk only with its repeat in
+/// tick 8 (as in `da-script`'s door test).
 const THROUGH_A_DOOR: &str = "seed 1
 zone 251
 6 -
-1 up
-6 -
+2 up
+5 -
 ";
 
 /// Mean difference of one colour channel between a decoded frame and the drawn frame.
@@ -37,9 +39,26 @@ fn difference(a: &[u8], b: &[u8]) -> u64 {
         .sum()
 }
 
+/// The differences of `got` to `own` and to `other`, only on the bytes where `own` and
+/// `other` differ. The two drawn frames of two ticks can differ in a small part only
+/// (for example the tick number), and on the whole frame the loss of the encoder is
+/// larger than that part.
+fn differences_where_frames_differ(got: &[u8], own: &[u8], other: &[u8]) -> (u64, u64) {
+    got.iter()
+        .zip(own.iter().zip(other))
+        .filter(|(_, (own, other))| own != other)
+        .fold((0, 0), |(to_own, to_other), (got, (own, other))| {
+            (
+                to_own + u64::from(got.abs_diff(*own)),
+                to_other + u64::from(got.abs_diff(*other)),
+            )
+        })
+}
+
 /// Encodes the door walk and decodes it with `ffmpeg`. Each decoded frame must be close to
-/// the frame drawn for its tick, and nearer to it than to the frames of the ticks before
-/// and after (the tick number in the status bar is different in each frame).
+/// the frame drawn for its tick. Its status bar must be nearer to the status bar of its
+/// tick than to those of the ticks before and after, on the pixels where they differ: the
+/// tick number is different in each frame, and in sharp text the encoder keeps it.
 #[test]
 #[ignore = "needs the original game files in binary/ and ffmpeg"]
 fn video_shows_every_tick() {
@@ -91,6 +110,8 @@ fn video_shows_every_tick() {
 
     let drawn: Vec<Vec<u8>> = drawn.into_iter().map(|frame| frame.pixels).collect();
     let mut worst: f64 = 0.0;
+    // The status bar below the zone shows the tick number in sharp text.
+    let bar = da_render::STATUS_FRAME_WIDTH * da_render::STATUS_FRAME_WIDTH * 3;
     for (index, got) in frames.iter().enumerate() {
         let own = difference(got, &drawn[index]);
         #[expect(clippy::cast_precision_loss, reason = "a mean for a test limit")]
@@ -105,8 +126,13 @@ fn video_shows_every_tick() {
             .flatten()
         {
             if let Some(other) = drawn.get(neighbour) {
+                let (to_own, to_other) = differences_where_frames_differ(
+                    &got[bar..],
+                    &drawn[index][bar..],
+                    &other[bar..],
+                );
                 assert!(
-                    own < difference(got, other),
+                    to_own < to_other,
                     "frame {index} is nearer to the frame of tick {neighbour}"
                 );
             }

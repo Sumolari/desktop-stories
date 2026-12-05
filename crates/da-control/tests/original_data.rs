@@ -20,5 +20,6 @@ fn a_picture_of_the_game_is_a_png_file() {
     let png = controller.png(true).unwrap();
     assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
     let picture = controller.picture(false).unwrap();
-    assert_eq!((picture.width, picture.height), (576, 576));
+    let view = da_render::VIEW_SIZE;
+    assert_eq!((picture.width, picture.height), (view, view));
 }
