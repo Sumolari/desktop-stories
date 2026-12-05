@@ -21,6 +21,7 @@ mod script;
 mod state;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_game;
+pub mod window;
 mod world;
 
 pub use attack::{DEATH_SOUND, Swing};

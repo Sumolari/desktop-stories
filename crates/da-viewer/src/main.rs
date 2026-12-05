@@ -4,6 +4,7 @@ use std::fs;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use da_engine::window::CLIENT;
 use da_formats::GameData;
 use da_frontend::{Picture, Play, gamepad_help, key_help};
 use da_input::{
@@ -28,8 +29,14 @@ too; the terminal shows their buttons when they connect.
 Keys of the viewer: Escape = quit.
 Keys of the game: ";
 
-/// The window shows the play area (9 × 9 tiles of 32 pixels) at twice its size.
-const WINDOW_SIZE: u32 = 2 * 9 * 32;
+/// The window shows the client area of the main window of the original at twice its size.
+const WINDOW_SCALE: u32 = 2;
+
+/// A window size for `pixels` pixels of the picture.
+fn window_size(pixels: i32) -> u32 {
+    u32::try_from(pixels).unwrap_or(0) * WINDOW_SCALE
+}
+
 /// The shortest time of one frame. With vsync, presenting a frame waits for the screen
 /// refresh, so frames are longer; without vsync, this limit keeps the loop from using a
 /// whole processor core.
@@ -182,7 +189,11 @@ fn run() -> Result<()> {
     let sdl = sdl3::init()?;
     let window = sdl
         .video()?
-        .window("da-viewer", WINDOW_SIZE, WINDOW_SIZE)
+        .window(
+            "da-viewer",
+            window_size(CLIENT.width()),
+            window_size(CLIENT.height()),
+        )
         .position_centered()
         .resizable()
         .build()?;

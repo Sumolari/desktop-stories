@@ -3,7 +3,9 @@
 //! desktop window, browser canvas) can use it.
 
 mod font;
+mod item_font;
 mod palette_cycle;
+mod window;
 mod zone;
 
 use da_engine::generator::SIDE;
@@ -14,6 +16,7 @@ use da_formats::palette::Palette;
 use da_formats::tile::TILE_SIZE;
 
 pub use palette_cycle::animated_palette;
+pub use window::{window_frame, window_palette};
 pub use zone::{
     MissingTile, Shift, TRANSPARENT_INDEX, render_cells, render_zone, render_zone_with, tile_atlas,
 };

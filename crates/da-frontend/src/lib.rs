@@ -375,11 +375,11 @@ impl Play {
         let Some(session) = &mut self.session else {
             return;
         };
-        // The picture is the play area, as the engine wants the point.
-        let at = Point {
+        // The picture is the window; the engine wants a point of the play area.
+        let at = da_engine::window::to_play_area(Point {
             x: event.x,
             y: event.y,
-        };
+        });
         // As for a key: the ticks that were due before the message run first.
         let outcomes = session.advance_to(&self.game, event.time);
         session.mouse(MouseEvent { action, at });
@@ -438,8 +438,8 @@ impl Play {
         std::mem::take(&mut self.log)
     }
 
-    /// The picture of the current page. The game picture is the same as in the videos of
-    /// `da-cli render`.
+    /// The picture of the current page: the start-up image, or the client area of the main
+    /// window of the original, with the play area as in the videos of `da-cli render`.
     ///
     /// # Errors
     /// Returns an error when the game data does not have a tile of the zone.
@@ -450,8 +450,8 @@ impl Play {
                 let mut scene = session.scene(&self.game);
                 let shifts = self.motion.apply(&mut scene);
                 (
-                    da_render::frame_shifted(&self.game, &scene, &shifts)?,
-                    da_render::scene_palette(&self.game, &scene),
+                    da_render::window_frame(&self.game, &scene, &shifts)?,
+                    da_render::window_palette(&da_render::scene_palette(&self.game, &scene)),
                 )
             }
         };
