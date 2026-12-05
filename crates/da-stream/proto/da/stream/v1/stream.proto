@@ -179,6 +179,20 @@ message Controls {
   uint32 map_ticks = 14;
   // A teleporter opened the map: a click on a cell with a teleporter takes the hero there.
   bool map_teleport = 15;
+  // The left button went down on the inventory in the standing mode.
+  bool inventory_press = 16;
+  // The first item that the inventory shows.
+  uint32 inventory_scroll = 17;
+  // The item that the cursor carries, if any.
+  Carried carried = 18;
+  // The left button holds the thumb of the scroll bar, this many pixels below its top.
+  optional sint32 scroll_thumb = 19;
+}
+
+message Carried {
+  uint32 item = 1;
+  // Its place in the inventory.
+  uint32 index = 2;
 }
 
 message Pose {

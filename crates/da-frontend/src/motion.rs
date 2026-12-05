@@ -246,6 +246,8 @@ mod tests {
             health: 300,
             weapon: None,
             inventory: Vec::new(),
+            inventory_scroll: 0,
+            carried: None,
             ended: None,
             map: None,
         };

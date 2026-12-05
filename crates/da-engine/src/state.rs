@@ -5,15 +5,17 @@ use da_formats::GameData;
 use crate::attack;
 use crate::characters;
 use crate::command::Command;
-use crate::controls::{self, Controls, Heading, MouseAction, MouseEvent, Point, Pose};
+use crate::controls::{self, Carried, Controls, Heading, MouseAction, MouseEvent, Point, Pose};
 use crate::generator;
 use crate::input::Buttons;
+use crate::inventory::{self, ScrollPart};
 use crate::items;
 use crate::map_view::{self, MapClick};
 use crate::random::{Random, RandomKind};
 use crate::script::{
     EntryCheck, Message, Pause, ScriptRun, Trigger, ZONE_CHANGE_TICKS_BETWEEN_CHECKS,
 };
+use crate::window;
 use crate::world::{CharacterBump, GameEnd, OBJECT_LAYER, Position, Step, World, WorldMap};
 
 /// The tick length when the player has not set one. The original gets each tick from a
@@ -217,6 +219,9 @@ impl GameState {
         state.follow_buttons(input);
         if state.controls.map_open {
             state.map_tick();
+        } else if state.controls.carried.is_some() {
+            // Timer mode 4 only turns the palette and draws the item (`seg4:0x26DA`).
+            state.controls.pressed = Buttons::NONE;
         } else {
             state.run_tick(game, &mut events);
         }
@@ -377,6 +382,7 @@ impl GameState {
             && self.wait == 0
             && self.world.swing.is_none()
             && self.world.ended.is_none()
+            && self.controls.carried.is_none()
     }
 
     /// The key messages for the buttons of a tick: the released buttons, then the pressed
@@ -525,11 +531,17 @@ impl GameState {
 
     /// A mouse message, after the cursor question that Windows asks before it.
     fn mouse(&mut self, game: &GameData, MouseEvent { action, at }: MouseEvent) -> Vec<Event> {
+        let in_window = window::from_play_area(at);
+        if self.scroll_bar_mouse(action, in_window) {
+            return Vec::new();
+        }
+        self.keep_or_put_back(in_window);
         self.set_cursor();
         match action {
             MouseAction::Move => self.mouse_move(at, self.controls.left_button),
             MouseAction::LeftDown => {
                 self.controls.left_button = true;
+                self.controls.inventory_press = false;
                 self.controls.item_click = self.found_item_at(at);
                 if self.controls.map_open {
                     if self.message.is_none() {
@@ -542,6 +554,8 @@ impl GameState {
                 }
                 if self.controls.walking {
                     self.controls.walking = false;
+                } else if window::INVENTORY.contains(in_window) {
+                    self.controls.inventory_press = true;
                 } else if controls::near_play_area(at) {
                     let controls = &mut self.controls;
                     controls.mouse_walk = true;
@@ -550,12 +564,20 @@ impl GameState {
                 }
             }
             MouseAction::LeftUp => {
+                let standing = self.normal_play() && !self.controls.walking;
                 let on_item = self.found_item_at(at);
                 let controls = &mut self.controls;
                 controls.take_item |= std::mem::take(&mut controls.item_click) && on_item;
                 controls.left_button = false;
                 controls.mouse_walk = false;
                 controls.walking = false;
+                if let Some(carried) = controls.carried.take() {
+                    return self.drop_carried(game, carried.item, at, in_window);
+                }
+                let pressed = std::mem::take(&mut self.controls.inventory_press);
+                if standing && pressed && window::INVENTORY.contains(in_window) {
+                    self.inventory_click(game, in_window);
+                }
             }
             MouseAction::RightDown => {
                 if self.normal_play() && !self.controls.walking {
@@ -564,6 +586,112 @@ impl GameState {
             }
         }
         Vec::new()
+    }
+
+    /// The scroll bar is a control of its own, so it gets the mouse messages on it, and
+    /// all of them while it holds the thumb. It works in every mode, but not during a text,
+    /// which disables the window. Returns true when the scroll bar took the message.
+    fn scroll_bar_mouse(&mut self, action: MouseAction, at: Point) -> bool {
+        let count = self.world.inventory.len();
+        let scroll = self.controls.inventory_scroll;
+        if let Some(grab) = self.controls.scroll_thumb {
+            let position = inventory::thumb_position(at.y - grab, count);
+            self.controls.inventory_scroll =
+                inventory::scrolled(scroll, count, ScrollPart::Thumb, position);
+            if action == MouseAction::LeftUp {
+                self.controls.scroll_thumb = None;
+            }
+            return true;
+        }
+        if self.message.is_some() || !window::SCROLL_BAR.contains(at) {
+            return false;
+        }
+        match action {
+            MouseAction::LeftDown => match inventory::part_at(at, scroll, count) {
+                Some(ScrollPart::Thumb) => {
+                    self.controls.scroll_thumb = Some(at.y - inventory::thumb(scroll, count).top);
+                }
+                Some(part) => {
+                    self.controls.inventory_scroll = inventory::scrolled(scroll, count, part, 0);
+                }
+                None => {}
+            },
+            // A button up after a press out of the scroll bar goes to the window.
+            MouseAction::LeftUp => return !self.controls.left_button,
+            MouseAction::Move | MouseAction::RightDown => {}
+        }
+        true
+    }
+
+    /// The cursor question with an item carried (`seg4:0x6668`): the item goes back to the
+    /// inventory when the cursor leaves the window (unless the left button holds the
+    /// walk), and when the last cursor position is above y 14 or right of x 472 above
+    /// y 240, both in window pixels.
+    fn keep_or_put_back(&mut self, in_window: Point) {
+        if self.controls.carried.is_none() {
+            return;
+        }
+        let out_of_window = !window::CLIENT.contains(in_window) && !self.controls.mouse_walk;
+        let last = self.controls.cursor.map(window::from_play_area);
+        let in_put_back_area = last.is_some_and(|at| at.y < 14 || (at.x > 472 && at.y < 240));
+        if out_of_window || in_put_back_area {
+            self.controls.carried = None;
+        }
+    }
+
+    /// A button up on the inventory after a press there, in the standing mode
+    /// (`seg4:0x5A2F`): the locator opens the world map, and another item goes to the
+    /// cursor.
+    fn inventory_click(&mut self, game: &GameData, at: Point) {
+        let Some((index, &item)) = inventory::index_at(at, self.controls.inventory_scroll)
+            .and_then(|index| Some((index, self.world.inventory.get(index)?)))
+        else {
+            return;
+        };
+        if items::is_locator(game, item) {
+            let controls = &mut self.controls;
+            controls.map_teleport = false;
+            controls.map_open = true;
+            controls.mouse_walk = false;
+        } else {
+            self.controls.carried = Some(Carried {
+                item,
+                index: u16::try_from(index).unwrap_or(u16::MAX),
+            });
+        }
+    }
+
+    /// A button up with an item carried (`seg4:0x5C60`): the item leaves the cursor, and
+    /// the place under it decides what happens. Out of the weapon box and the health
+    /// meter, the zone cell under the point gets the item (see [`items::drop_at`]); the
+    /// original divides negative pixels toward 0, so the pixels just left of or above the
+    /// zone count as cell 0.
+    fn drop_carried(
+        &mut self,
+        game: &GameData,
+        item: u16,
+        at: Point,
+        in_window: Point,
+    ) -> Vec<Event> {
+        let mut events = Vec::new();
+        if window::WEAPON_BOX.contains(in_window) {
+            items::drop_on_weapon_box(&mut self.world, game, item, &mut events);
+            return events;
+        }
+        if window::HEALTH.contains(in_window)
+            && items::drop_on_health(&mut self.world, game, item, &mut events)
+        {
+            return events;
+        }
+        let origin = controls::view_origin(self.zone_width(), self.world.hero.position);
+        let cell = |pixel: i32| usize::try_from(pixel / controls::CELL).ok();
+        let target = cell(at.x + origin.x)
+            .zip(cell(at.y + origin.y))
+            .map(|(x, y)| Position { x, y });
+        if let Some(message) = items::drop_at(&mut self.world, game, item, target, &mut events) {
+            self.message = Some(message);
+        }
+        events
     }
 
     /// The cursor at `at` is on the cell of a found item (`seg4:0x58DA`, `seg4:0x5FC2`).

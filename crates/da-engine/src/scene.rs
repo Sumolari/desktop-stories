@@ -2,10 +2,11 @@ use da_formats::GameData;
 use da_formats::character::ITEM_FRAME;
 use da_formats::zone::LAYERS;
 
-use crate::controls::{Point, view_origin};
+use crate::controls::{Carried, Point, view_origin};
 use crate::map_view;
 use crate::script::Message;
 use crate::state::GameState;
+use crate::window;
 use crate::world::{GameEnd, Position};
 
 /// A tile drawn on a cell above the objects and below the roofs, for example the hero.
@@ -46,6 +47,12 @@ pub struct Scene {
     /// The item tile of the equipped weapon.
     pub weapon: Option<u16>,
     pub inventory: Vec<u16>,
+    /// The first item that the inventory shows.
+    pub inventory_scroll: u16,
+    /// The item that the cursor carries: its place in the inventory, and the top left
+    /// window pixel of its tile, 16 pixels left of and above the last cursor position
+    /// (`seg4:0x6304`).
+    pub carried: Option<(Carried, Point)>,
     pub ended: Option<GameEnd>,
     /// The world map, when it shows in the play area instead of the zone.
     pub map: Option<MapScene>,
@@ -107,6 +114,21 @@ impl Scene {
                 .and_then(|number| game.characters.get(&number))
                 .and_then(|character| character.frames[ITEM_FRAME]),
             inventory: world.inventory.clone(),
+            inventory_scroll: state.controls.inventory_scroll,
+            carried: state
+                .controls
+                .carried
+                .zip(state.controls.cursor)
+                .map(|(carried, cursor)| {
+                    let at = window::from_play_area(cursor);
+                    (
+                        carried,
+                        Point {
+                            x: at.x - 16,
+                            y: at.y - 16,
+                        },
+                    )
+                }),
             ended: world.ended,
             map: MapScene::new(game, state),
         }

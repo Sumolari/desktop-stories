@@ -7,7 +7,7 @@ use std::fmt;
 use std::time::Duration;
 
 use da_engine::{
-    Buttons, CRand, Command, Controls, Direction, EntryCheck, Event, GameEnd, GameState,
+    Buttons, CRand, Carried, Command, Controls, Direction, EntryCheck, Event, GameEnd, GameState,
     GameStateParts, Heading, Health, Hero, Message, MouseAction, MouseEvent, Outcome,
     PlacedCharacter, Point, Pose, Position, Random, Rng, ScriptRun, Sequence, Shot, Swing, Trigger,
     World, WorldMap, WorldParts, ZoneChanges, ZoneState, generator,
@@ -194,6 +194,13 @@ fn controls_to_schema(controls: &Controls) -> s::Controls {
         map_ticks: u32::from(controls.map_ticks),
         map_teleport: controls.map_teleport,
         step_counter: u32::from(controls.step_counter),
+        inventory_press: controls.inventory_press,
+        inventory_scroll: u32::from(controls.inventory_scroll),
+        carried: controls.carried.map(|carried| s::Carried {
+            item: u32::from(carried.item),
+            index: u32::from(carried.index),
+        }),
+        scroll_thumb: controls.scroll_thumb,
     }
 }
 
@@ -218,6 +225,18 @@ fn controls_from_schema(controls: Option<s::Controls>) -> Result<Controls> {
         map_ticks: number(controls.map_ticks, "state.controls.map_ticks")?,
         map_teleport: controls.map_teleport,
         step_counter: number(controls.step_counter, "state.controls.step_counter")?,
+        inventory_press: controls.inventory_press,
+        inventory_scroll: number(controls.inventory_scroll, "state.controls.inventory_scroll")?,
+        carried: controls
+            .carried
+            .map(|carried| -> Result<Carried> {
+                Ok(Carried {
+                    item: number(carried.item, "state.controls.carried.item")?,
+                    index: number(carried.index, "state.controls.carried.index")?,
+                })
+            })
+            .transpose()?,
+        scroll_thumb: controls.scroll_thumb,
     })
 }
 

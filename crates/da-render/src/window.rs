@@ -10,6 +10,7 @@
 //! gray, shadow dark gray, highlight white, text black.
 
 use da_engine::Scene;
+use da_engine::inventory;
 use da_engine::window::{self, INVENTORY, INVENTORY_ROWS, PLAY_AREA, ROW_HEIGHT, Rect};
 use da_formats::GameData;
 use da_formats::image::IndexedImage;
@@ -87,7 +88,16 @@ pub fn window_frame(
     image.inventory(game, scene)?;
     image.scroll_bar(scene);
     let play_area = crate::frame_shifted(game, scene, sprite_shifts)?;
-    image.copy(&play_area, PLAY_AREA.left, PLAY_AREA.top, None);
+    image.copy(
+        &play_area,
+        PLAY_AREA.left,
+        PLAY_AREA.top,
+        Transparent::Opaque,
+    );
+    if let Some((carried, at)) = scene.carried {
+        let tile = tile_image(game, carried.item, TILE_SIZE)?;
+        image.copy(&tile, at.x, at.y, Transparent::Skip);
+    }
     Ok(image.0)
 }
 
@@ -96,6 +106,34 @@ enum Style {
     /// Highlight on the top and left lines, shadow on the bottom and right lines.
     Raised,
     Sunken,
+}
+
+/// What [`Canvas::copy`] does with the transparent pixels of the source.
+#[derive(Clone, Copy)]
+enum Transparent {
+    /// It copies them as they are.
+    Opaque,
+    /// It puts this color in their place.
+    Fill(u8),
+    /// It keeps the pixels below them.
+    Skip,
+}
+
+/// The top left `size` × `size` pixels of the tile `item`.
+fn tile_image(game: &GameData, item: u16, size: usize) -> Result<IndexedImage, MissingTile> {
+    let tile = game.tiles.get(usize::from(item)).ok_or(MissingTile(item))?;
+    let pixels = tile
+        .pixels
+        .chunks(TILE_SIZE)
+        .take(size)
+        .flat_map(|row| row.iter().take(size))
+        .copied()
+        .collect();
+    Ok(IndexedImage {
+        width: size,
+        height: size,
+        pixels,
+    })
 }
 
 struct Canvas(IndexedImage);
@@ -156,13 +194,13 @@ impl Canvas {
         }
     }
 
-    /// Copies `source` with its top left corner at (`x`, `y`). With `transparent`, the
-    /// transparent pixels of `source` get that color.
-    fn copy(&mut self, source: &IndexedImage, x: i32, y: i32, transparent: Option<u8>) {
+    /// Copies `source` with its top left corner at (`x`, `y`).
+    fn copy(&mut self, source: &IndexedImage, x: i32, y: i32, transparent: Transparent) {
         for (row_y, row) in (y..).zip(source.pixels.chunks(source.width.max(1))) {
             for (column_x, &pixel) in (x..).zip(row) {
                 let color = match transparent {
-                    Some(color) if pixel == TRANSPARENT_INDEX => color,
+                    Transparent::Fill(color) if pixel == TRANSPARENT_INDEX => color,
+                    Transparent::Skip if pixel == TRANSPARENT_INDEX => continue,
                     _ => pixel,
                 };
                 self.put(column_x, row_y, color);
@@ -177,7 +215,11 @@ impl Canvas {
         let tile_background = nearest_index(&game.palette, BUTTON_FACE_RGB);
         let row_tops = (INVENTORY.top..).step_by(usize::try_from(ROW_HEIGHT).unwrap_or(1));
         for (row, top) in (0..INVENTORY_ROWS).zip(row_tops) {
-            let item = scene.inventory.get(row).copied();
+            let index = row + usize::from(scene.inventory_scroll);
+            let item = scene.inventory.get(index).copied();
+            let carried = scene
+                .carried
+                .is_some_and(|(carried, _)| usize::from(carried.index) == index);
             let icon = Rect {
                 left: INVENTORY.left,
                 top,
@@ -186,23 +228,11 @@ impl Canvas {
             };
             self.fill(icon, BUTTON_FACE);
             self.bevel(icon, 1, Style::Raised);
-            if let Some(item) = item {
-                let tile = game.tiles.get(usize::from(item)).ok_or(MissingTile(item))?;
-                let inner = ROW_HEIGHT - 2;
-                let pixels: Vec<u8> = tile
-                    .pixels
-                    .chunks(TILE_SIZE)
-                    .take(usize::try_from(inner).unwrap_or(0))
-                    .flat_map(|row| row.iter().take(usize::try_from(inner).unwrap_or(0)))
-                    .copied()
-                    .collect();
-                let width = usize::try_from(inner).unwrap_or(0);
-                let image = IndexedImage {
-                    width,
-                    height: width,
-                    pixels,
-                };
-                self.copy(&image, icon.left + 1, icon.top + 1, Some(tile_background));
+            if let Some(item) = item.filter(|_| !carried) {
+                let inner = usize::try_from(ROW_HEIGHT - 2).unwrap_or(0);
+                let image = tile_image(game, item, inner)?;
+                let background = Transparent::Fill(tile_background);
+                self.copy(&image, icon.left + 1, icon.top + 1, background);
             }
             let name = Rect {
                 left: icon.right + 1,
@@ -223,32 +253,15 @@ impl Canvas {
     /// (`seg4:0x29E4`). The look is not from the original: square arrow buttons and a
     /// square thumb in the style of Windows 3.1.
     fn scroll_bar(&mut self, scene: &Scene) {
-        const BUTTON: i32 = 16;
-        let bar = window::SCROLL_BAR;
-        self.fill(bar, BUTTON_FACE);
-        let up = Rect {
-            bottom: bar.top + BUTTON,
-            ..bar
-        };
-        let down = Rect {
-            top: bar.bottom - BUTTON,
-            ..bar
-        };
-        self.button(up);
-        self.arrow(up, -1);
-        self.button(down);
-        self.arrow(down, 1);
-        let count = i32::try_from(scene.inventory.len()).unwrap_or(i32::MAX);
-        let rows = i32::try_from(INVENTORY_ROWS).unwrap_or(0);
-        let maximum = if count > rows { count - rows } else { 1 };
-        let position = 0;
-        let track = (down.top - up.bottom - BUTTON).max(0);
-        let thumb_top = up.bottom + track * position / maximum;
-        self.button(Rect {
-            top: thumb_top,
-            bottom: thumb_top + BUTTON,
-            ..bar
-        });
+        self.fill(window::SCROLL_BAR, BUTTON_FACE);
+        self.button(inventory::UP_BUTTON);
+        self.arrow(inventory::UP_BUTTON, -1);
+        self.button(inventory::DOWN_BUTTON);
+        self.arrow(inventory::DOWN_BUTTON, 1);
+        self.button(inventory::thumb(
+            scene.inventory_scroll,
+            scene.inventory.len(),
+        ));
     }
 
     /// A button of the scroll bar: a black frame around a raised face.
@@ -359,5 +372,39 @@ mod tests {
         assert_eq!(palette.0[usize::from(BUTTON_FACE)], rgb(192, 192, 192));
         assert_eq!(palette.0[usize::from(BUTTON_SHADOW)], rgb(128, 128, 128));
         assert_eq!(palette.0[usize::from(BUTTON_HIGHLIGHT)], rgb(255, 255, 255));
+    }
+
+    #[test]
+    fn the_carried_item_leaves_its_row_and_follows_the_cursor() {
+        const ITEM_COLOR: u8 = 77;
+        let (mut game, mut scene) = scene_with(vec![ITEM, ITEM, ITEM]);
+        game.tiles[usize::from(ITEM)].pixels.fill(ITEM_COLOR);
+        scene.inventory_scroll = 1;
+        let carried = da_engine::Carried {
+            item: ITEM,
+            index: 1,
+        };
+        scene.carried = Some((carried, da_engine::Point { x: 100, y: 120 }));
+        let window = window_frame(&game, &scene, &[]).unwrap();
+        let icon = |row: i32| Rect {
+            left: 312,
+            top: 12 + 32 * row,
+            right: 342,
+            bottom: 42 + 32 * row,
+        };
+        assert_eq!(
+            colors_in(&window, icon(0)),
+            [BUTTON_FACE],
+            "item 1 is carried"
+        );
+        assert_eq!(colors_in(&window, icon(1)), [ITEM_COLOR], "item 2");
+        assert_eq!(colors_in(&window, icon(2)), [BUTTON_FACE], "no item 3");
+        let tile = Rect {
+            left: 100,
+            top: 120,
+            right: 132,
+            bottom: 152,
+        };
+        assert_eq!(colors_in(&window, tile), [ITEM_COLOR]);
     }
 }

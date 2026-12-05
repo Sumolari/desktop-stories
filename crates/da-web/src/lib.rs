@@ -144,10 +144,6 @@ impl WebGame {
         self.play.advance_to(duration(time_ms))
     }
 
-    pub fn drop_item(&mut self, item: u16) {
-        self.play.drop_item(item);
-    }
-
     pub fn give_test_items(&mut self) {
         for change in [Change::Down, Change::Up] {
             self.play.input(Transition {
@@ -157,16 +153,6 @@ impl WebGame {
                 time: Duration::ZERO,
             });
         }
-    }
-
-    #[must_use]
-    pub fn inventory(&self) -> Vec<u16> {
-        self.play.inventory()
-    }
-
-    #[must_use]
-    pub fn item_name(&self, item: u16) -> String {
-        self.play.item_name(item).to_owned()
     }
 
     #[must_use]

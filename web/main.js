@@ -169,7 +169,6 @@ function draw() {
   $("status").textContent = game.status();
   if (document.activeElement !== $("zone")) $("zone").value = game.zone();
   for (const box of $("toggles").querySelectorAll("input")) box.checked = game.toggle_on(box.name);
-  showInventory();
 }
 
 /** One checkbox for each toggle of the central list in `da-frontend`. */
@@ -188,24 +187,6 @@ function showToggles() {
     label.append(box, ` ${name}`);
     $("toggles").append(label);
   }
-}
-
-function showInventory() {
-  const list = $("inventory");
-  list.replaceChildren(
-    ...Array.from(game.inventory(), (item, index) => {
-      const button = document.createElement("button");
-      const key = index < 9 ? `${index + 1}: ` : "";
-      button.textContent = `${key}${game.item_name(item) || "item"} (${item})`;
-      button.addEventListener("click", () => {
-        game.drop_item(item);
-        button.blur();
-      });
-      const entry = document.createElement("li");
-      entry.append(button);
-      return entry;
-    }),
-  );
 }
 
 /** The controls of each action, from the bindings of the game: of the keyboard, or of the

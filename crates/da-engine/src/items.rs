@@ -53,11 +53,7 @@ pub(crate) fn drop_on_hero(
 ) -> Option<Message> {
     let tile = game.tiles.get(usize::from(item))?;
     if tile.has(flags::WEAPON) {
-        let weapon = game
-            .characters
-            .iter()
-            .find(|(_, character)| character.frames[ITEM_FRAME] == Some(item))
-            .map(|(number, _)| *number);
+        let weapon = weapon_of(game, item);
         if weapon.is_some() && weapon != world.weapon {
             events.push(Event::Sound { sound: ITEM_SOUND });
         }
@@ -83,11 +79,7 @@ pub(crate) fn drop_on_hero(
                         text: BANANA_TEXT.into(),
                     }
                 });
-        let amount = HEALING_AMOUNTS
-            .iter()
-            .find(|(tile, _)| *tile == item)
-            .map_or(0, |(_, amount)| *amount);
-        world.heal(amount);
+        world.heal(healing_amount(item));
         remove(world, item, events);
         events.push(Event::Sound { sound: ITEM_SOUND });
         return message;
@@ -100,6 +92,111 @@ pub(crate) fn drop_on_hero(
     }
     events.push(Event::Sound { sound: NO_GO_SOUND });
     None
+}
+
+/// A carried item dropped on the weapon box (`seg4:0x5CDE`). An item without
+/// [`flags::WEAPON`] plays sound 8. A weapon item becomes the equipped weapon, with sound 0
+/// when it is a different weapon; when no character has the item, sound 8 and no weapon
+/// is equipped.
+pub(crate) fn drop_on_weapon_box(
+    world: &mut World,
+    game: &GameData,
+    item: u16,
+    events: &mut Vec<Event>,
+) {
+    if !game
+        .tiles
+        .get(usize::from(item))
+        .is_some_and(|tile| tile.has(flags::WEAPON))
+    {
+        events.push(Event::Sound { sound: NO_GO_SOUND });
+        return;
+    }
+    let weapon = weapon_of(game, item);
+    if weapon.is_none() {
+        events.push(Event::Sound { sound: NO_GO_SOUND });
+    } else if weapon != world.weapon {
+        events.push(Event::Sound { sound: ITEM_SOUND });
+    }
+    world.weapon = weapon;
+}
+
+/// A carried item dropped on the health meter (`seg4:0x5E6C`): a healing item or a harmful
+/// item has the same effect as on the hero, without the text of the bananas. Returns false
+/// for other items: then the original drops the item at the zone cell under the cursor.
+pub(crate) fn drop_on_health(
+    world: &mut World,
+    game: &GameData,
+    item: u16,
+    events: &mut Vec<Event>,
+) -> bool {
+    let Some(tile) = game.tiles.get(usize::from(item)) else {
+        return false;
+    };
+    if tile.has(flags::HEALING) {
+        if world.health == Health::FULL {
+            events.push(Event::Sound { sound: NO_GO_SOUND });
+            return true;
+        }
+        world.heal(healing_amount(item));
+        events.push(Event::Sound { sound: ITEM_SOUND });
+        remove(world, item, events);
+        return true;
+    }
+    if tile.has(flags::HARMFUL) {
+        world.hurt(HARMFUL_DAMAGE);
+        events.push(Event::Sound { sound: HURT_SOUND });
+        remove(world, item, events);
+        return true;
+    }
+    false
+}
+
+/// What a carried item dropped at zone cell `cell` does (`seg4:0x3E48`), or at no cell
+/// for a point above or left of the zone. Returns the text that the hero then says, if
+/// any.
+/// - On the hero cell: [`drop_on_hero`].
+/// - On one of the 8 cells around the hero: not in the engine yet; nothing happens.
+/// - Farther: sound 8.
+pub(crate) fn drop_at(
+    world: &mut World,
+    game: &GameData,
+    item: u16,
+    cell: Option<Position>,
+    events: &mut Vec<Event>,
+) -> Option<Message> {
+    let hero = world.hero.position;
+    match cell {
+        Some(cell) if cell == hero => drop_on_hero(world, game, item, events),
+        Some(cell) if cell.x.abs_diff(hero.x) <= 1 && cell.y.abs_diff(hero.y) <= 1 => None,
+        _ => {
+            events.push(Event::Sound { sound: NO_GO_SOUND });
+            None
+        }
+    }
+}
+
+/// The character whose item frame is `item`: the weapon that the item equips.
+fn weapon_of(game: &GameData, item: u16) -> Option<u16> {
+    game.characters
+        .iter()
+        .find(|(_, character)| character.frames[ITEM_FRAME] == Some(item))
+        .map(|(number, _)| *number)
+}
+
+fn healing_amount(item: u16) -> u16 {
+    HEALING_AMOUNTS
+        .iter()
+        .find(|(tile, _)| *tile == item)
+        .map_or(0, |(_, amount)| *amount)
+}
+
+/// The item has exactly the flags of the locator: a click on it in the inventory opens
+/// the world map (`seg4:0x5AAC`).
+pub(crate) fn is_locator(game: &GameData, item: u16) -> bool {
+    game.tiles
+        .get(usize::from(item))
+        .is_some_and(|tile| tile.flags == LOCATOR_FLAGS)
 }
 
 /// The hotspot kind whose item comes from the current world cell.
@@ -432,5 +529,128 @@ mod tests {
         assert_eq!(world.inventory, [test_game::ITEM, a, b, c]);
         add(&mut world, &game, a, &mut events);
         assert_eq!(world.inventory, [test_game::ITEM, a, a, b, c]);
+    }
+
+    /// The commands of a press and a release of the left button at window pixel (`x`, `y`).
+    fn click(x: i32, y: i32) -> [Command; 2] {
+        let at = crate::window::to_play_area(crate::controls::Point { x, y });
+        let event = |action| Command::Mouse(crate::controls::MouseEvent { action, at });
+        [
+            event(crate::controls::MouseAction::LeftDown),
+            event(crate::controls::MouseAction::LeftUp),
+        ]
+    }
+
+    /// A window pixel in the name box of inventory row `row`.
+    fn row(row: i32) -> [Command; 2] {
+        click(400, 11 + 32 * row + 16)
+    }
+
+    fn run(game: &GameData, state: &mut GameState, commands: &[[Command; 2]]) -> Vec<Event> {
+        let outcomes = state.run(game, commands.iter().flatten().copied());
+        *state = outcomes.last().unwrap().state.clone();
+        outcomes
+            .into_iter()
+            .flat_map(|outcome| outcome.events)
+            .collect()
+    }
+
+    const TWO_TICKS: [Command; 2] = [Command::Tick(Buttons::NONE), Command::Tick(Buttons::NONE)];
+
+    #[test]
+    fn a_click_on_an_item_carries_it_and_a_click_on_the_weapon_box_equips_it() {
+        let (game, mut state) = game_and_state();
+        run(&game, &mut state, &[row(5)]);
+        let carried = state.controls.carried.unwrap();
+        assert_eq!((carried.item, carried.index), (WHIP, 5));
+        let before = state.clone();
+        run(&game, &mut state, &[TWO_TICKS]);
+        assert_eq!(state.world, before.world, "the carry mode stops the game");
+        let events = run(&game, &mut state, &[click(400, 272)]);
+        assert_eq!(sounds(&events), [ITEM_SOUND]);
+        assert_eq!(state.world.weapon, Some(1));
+        assert_eq!(state.controls.carried, None);
+        run(&game, &mut state, &[row(4)]);
+        let events = run(&game, &mut state, &[click(400, 272)]);
+        assert_eq!(sounds(&events), [NO_GO_SOUND], "the rock is no weapon");
+        assert_eq!(state.world.weapon, Some(1));
+    }
+
+    #[test]
+    fn the_health_meter_takes_healing_and_harmful_items_and_gives_others_to_the_zone() {
+        let (game, mut state) = game_and_state();
+        let events = run(&game, &mut state, &[row(3), click(459, 272)]);
+        assert_eq!(sounds(&events), [HURT_SOUND]);
+        assert!(!state.world.inventory.contains(&TEQUILA));
+        let events = run(&game, &mut state, &[row(0), click(459, 272)]);
+        assert!(events.contains(&Event::ItemRemoved { item: MINT }));
+        // The rock, now in row 2, goes to zone cell (13, 8), which is far from the hero.
+        let events = run(&game, &mut state, &[row(2), click(459, 272)]);
+        assert_eq!(sounds(&events), [NO_GO_SOUND]);
+        assert!(state.world.inventory.contains(&ROCK_ITEM));
+    }
+
+    #[test]
+    fn a_drop_on_the_hero_cell_uses_the_item_and_a_far_cell_says_no() {
+        let (game, mut state) = game_and_state();
+        state.world.hurt(200);
+        let hurt = state.world.health.value();
+        let hero = crate::window::from_play_area(crate::controls::Point { x: 48, y: 48 });
+        let events = run(&game, &mut state, &[row(0), click(hero.x, hero.y)]);
+        assert_eq!(state.world.health.value(), hurt + 50);
+        assert_eq!(sounds(&events), [ITEM_SOUND]);
+        let events = run(&game, &mut state, &[row(0), click(200, 200)]);
+        assert_eq!(sounds(&events), [NO_GO_SOUND]);
+        assert!(state.world.inventory.contains(&MINT));
+    }
+
+    #[test]
+    fn the_carried_item_goes_back_when_the_cursor_goes_right_of_the_inventory() {
+        let (game, mut state) = game_and_state();
+        run(&game, &mut state, &[row(2)]);
+        let at = crate::window::to_play_area(crate::controls::Point { x: 476, y: 100 });
+        let moved = Command::Mouse(crate::controls::MouseEvent {
+            action: crate::controls::MouseAction::Move,
+            at,
+        });
+        run(
+            &game,
+            &mut state,
+            &[[moved, Command::Tick(Buttons::NONE)]],
+        );
+        assert!(
+            state.controls.carried.is_some(),
+            "the last position was in the play area"
+        );
+        run(&game, &mut state, &[[moved, Command::Tick(Buttons::NONE)]]);
+        assert_eq!(state.controls.carried, None);
+        assert_eq!(state.world.inventory.len(), 6);
+    }
+
+    #[test]
+    fn a_click_on_the_locator_opens_the_world_map() {
+        let (mut game, mut state) = game_and_state();
+        game.tiles[usize::from(ROCK_ITEM)].flags = LOCATOR_FLAGS;
+        run(&game, &mut state, &[row(4)]);
+        assert!(state.controls.map_open);
+        assert_eq!(state.controls.carried, None);
+    }
+
+    #[test]
+    fn the_scroll_bar_moves_the_rows_of_the_inventory() {
+        let (game, mut state) = game_and_state();
+        state.world.inventory.extend([MINT, MINT, WHIP]);
+        let down_button = click(488, 230);
+        run(&game, &mut state, &[down_button, down_button]);
+        assert_eq!(state.controls.inventory_scroll, 2);
+        run(&game, &mut state, &[click(488, 230)]);
+        assert_eq!(
+            state.controls.inventory_scroll, 2,
+            "9 items show 7 rows from item 2"
+        );
+        run(&game, &mut state, &[row(0)]);
+        assert_eq!(state.controls.carried.unwrap().item, BANANAS);
+        run(&game, &mut state, &[click(488, 14)]);
+        assert_eq!(state.controls.inventory_scroll, 1);
     }
 }

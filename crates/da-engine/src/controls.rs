@@ -285,6 +285,24 @@ pub struct Controls {
     pub map_teleport: bool,
     /// Counts the ticks of the walking mode, for the walking frames (`+0x98`).
     pub step_counter: u8,
+    /// The left button went down on the inventory in the standing mode (`+0x3C`).
+    pub inventory_press: bool,
+    /// The first item that the inventory shows (scroll bar `+0x1E`).
+    pub inventory_scroll: u16,
+    /// The item that the cursor carries (timer mode 4, `+0xAE`).
+    pub carried: Option<Carried>,
+    /// The left button holds the thumb of the scroll bar, this many pixels below the top of
+    /// the thumb.
+    pub scroll_thumb: Option<i32>,
+}
+
+/// An item that the player took from the inventory to drop it somewhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Carried {
+    /// The item tile (`+0xA8`).
+    pub item: u16,
+    /// Its place in the inventory (`+0xAC`); the inventory does not show its tile.
+    pub index: u16,
 }
 
 /// The top left pixel of the view of the play area (`seg3:0xBD3A`).
