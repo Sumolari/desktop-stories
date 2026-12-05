@@ -99,6 +99,7 @@ fn button_description(button: Buttons) -> String {
         Buttons::ACTION => "close a text".to_owned(),
         Buttons::ATTACK => "attack".to_owned(),
         Buttons::PUSH => "hold to push and pull".to_owned(),
+        Buttons::MAP => "open and close the world map".to_owned(),
         other => format!("game buttons {other:?}"),
     }
 }
@@ -142,6 +143,7 @@ pub fn default_bindings() -> Bindings<Action> {
         (Control::Key(KeyCode::ShiftRight), Buttons::PUSH),
         (Control::Key(KeyCode::Insert), Buttons::ATTACK),
         (Control::Key(KeyCode::KeyA), Buttons::ATTACK),
+        (Control::Key(KeyCode::KeyM), Buttons::MAP),
         (Control::Gamepad(GamepadButton::South), ATTACK_AND_ACTION),
         (Control::Gamepad(GamepadButton::East), Buttons::ACTION),
         (Control::Gamepad(GamepadButton::West), Buttons::ATTACK),

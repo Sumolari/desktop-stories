@@ -9,7 +9,7 @@ use crate::controls::Heading;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Buttons(u16);
 
-const BUTTON_NAMES: [(Buttons, &str); 11] = [
+const BUTTON_NAMES: [(Buttons, &str); 12] = [
     (Buttons::UP, "up"),
     (Buttons::DOWN, "down"),
     (Buttons::LEFT, "left"),
@@ -21,6 +21,7 @@ const BUTTON_NAMES: [(Buttons, &str); 11] = [
     (Buttons::ACTION, "action"),
     (Buttons::PUSH, "push"),
     (Buttons::ATTACK, "attack"),
+    (Buttons::MAP, "map"),
 ];
 
 /// The walk keys of the original and their directions (`seg4:0x2536`). Two of them held
@@ -54,6 +55,9 @@ impl Buttons {
     pub const UP_RIGHT: Self = Self(256);
     pub const DOWN_LEFT: Self = Self(512);
     pub const DOWN_RIGHT: Self = Self(1024);
+    /// Opens and closes the world map when the locator is the first item. The original
+    /// game uses M.
+    pub const MAP: Self = Self(2048);
 
     #[must_use]
     pub fn contains(self, other: Self) -> bool {

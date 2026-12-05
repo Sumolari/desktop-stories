@@ -9,6 +9,7 @@ use crate::controls::{self, Controls, Heading, MouseAction, MouseEvent, Point, P
 use crate::generator;
 use crate::input::Buttons;
 use crate::items;
+use crate::map_view;
 use crate::random::{Random, RandomKind};
 use crate::script::{
     EntryCheck, Message, Pause, ScriptRun, Trigger, ZONE_CHANGE_TICKS_BETWEEN_CHECKS,
@@ -207,11 +208,16 @@ impl GameState {
         let mut state = self.clone();
         let mut events = Vec::new();
         state.tick += 1;
-        if state.message.is_none() {
+        // Timer mode 7 does not turn the palette.
+        if state.message.is_none() && !state.controls.map_open {
             state.palette_step += 1;
         }
         state.follow_buttons(input);
-        state.run_tick(game, &mut events);
+        if state.controls.map_open {
+            state.map_tick();
+        } else {
+            state.run_tick(game, &mut events);
+        }
         if !state.normal_play() {
             state.controls.walking = false;
         }
@@ -362,10 +368,11 @@ impl GameState {
         events
     }
 
-    /// Not during a text, a found item, a script check, a wait, an attack, or after the
-    /// end of the game. Only normal play has the standing and walking modes.
+    /// Not during a text, a found item, a script check, a wait, an attack, the map, or
+    /// after the end of the game. Only normal play has the standing and walking modes.
     fn normal_play(&self) -> bool {
-        self.message.is_none()
+        !self.controls.map_open
+            && self.message.is_none()
             && self.found_item.is_none()
             && self.script.is_none()
             && self.wait == 0
@@ -406,6 +413,50 @@ impl GameState {
             }
         } else if key == Buttons::ATTACK && self.normal_play() && !self.controls.walking {
             attack::start(&mut self.world);
+        } else if key == Buttons::MAP {
+            self.map_key();
+        }
+    }
+
+    /// The M key (`seg4:0x8A54`), also when the system repeats it: closes the map, or
+    /// opens it in the standing mode when the first item is the locator.
+    fn map_key(&mut self) {
+        if self.controls.map_open {
+            self.controls.map_open = false;
+        } else if self.normal_play()
+            && !self.controls.walking
+            && self.world.inventory.first() == Some(&map_view::LOCATOR)
+        {
+            self.controls.map_open = true;
+        }
+    }
+
+    /// A tick of the map (`seg4:0x278E`): only the blink of the current cell changes.
+    fn map_tick(&mut self) {
+        let controls = &mut self.controls;
+        controls.map_ticks = controls.map_ticks.saturating_add(1);
+        if controls.map_ticks >= map_view::BLINK_TICKS {
+            controls.map_blink = !controls.map_blink;
+            controls.map_ticks = 0;
+        }
+    }
+
+    /// A press of the left button on the map (`seg4:0x518E`). The map closes for a cell out
+    /// of the map, a cell that the hero has not visited, and a cell of a kind without a
+    /// text. The texts of the other cells are not in the engine yet, so the map stays.
+    fn map_click(&mut self, at: Point) {
+        self.controls.mouse_walk = false;
+        let shows_text = map_view::cell_at(at)
+            .zip(self.world.map.as_ref())
+            .map(|(cell, map)| map.cells[cell.index()])
+            .is_some_and(|cell| {
+                cell.visited
+                    && cell
+                        .kind
+                        .is_some_and(|kind| matches!(kind, 1..=7 | 10 | 11 | 15..=17))
+            });
+        if !shows_text {
+            self.controls.map_open = false;
         }
     }
 
@@ -437,6 +488,10 @@ impl GameState {
             MouseAction::LeftDown => {
                 self.controls.left_button = true;
                 self.controls.item_click = self.found_item_at(at);
+                if self.controls.map_open {
+                    self.map_click(at);
+                    return;
+                }
                 if !self.normal_play() {
                     return;
                 }

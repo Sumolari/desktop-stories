@@ -6,7 +6,8 @@ mod font;
 mod palette_cycle;
 mod zone;
 
-use da_engine::{Command, Point, Scene};
+use da_engine::generator::SIDE;
+use da_engine::{Command, MapScene, Point, Scene, map_view};
 use da_formats::GameData;
 use da_formats::image::IndexedImage;
 use da_formats::palette::Palette;
@@ -82,6 +83,9 @@ pub fn frame_shifted(
     scene: &Scene,
     sprite_shifts: &[Shift],
 ) -> Result<IndexedImage, MissingTile> {
+    if let Some(map) = &scene.map {
+        return map_picture(game, map);
+    }
     let zone = render_cells(
         scene.width,
         &scene.cells,
@@ -91,6 +95,45 @@ pub fn frame_shifted(
         &scene.overlays,
     )?;
     Ok(view_of(&zone, scene.view))
+}
+
+/// The world map in the play area, as [`da_engine::map_view`] describes it.
+fn map_picture(game: &GameData, map: &MapScene) -> Result<IndexedImage, MissingTile> {
+    let mut view = IndexedImage {
+        width: VIEW_SIZE,
+        height: VIEW_SIZE,
+        pixels: vec![map_view::BACKGROUND; VIEW_SIZE * VIEW_SIZE],
+    };
+    let tile_pixels = |tile: u16| {
+        game.tiles
+            .get(usize::from(tile))
+            .map(|found| &found.pixels)
+            .ok_or(MissingTile(tile))
+    };
+    let corner = |cell: usize| map_view::MARGIN + map_view::ICON_SIZE * cell;
+    for (index, icon) in map.icons.iter().enumerate() {
+        let Some(icon) = *icon else { continue };
+        let pixels = tile_pixels(icon)?;
+        let (left, top) = (corner(index % SIDE), corner(index / SIDE));
+        for y in 0..map_view::ICON_SIZE {
+            let start = (top + y) * VIEW_SIZE + left;
+            view.pixels[start..start + map_view::ICON_SIZE]
+                .copy_from_slice(&pixels[y * TILE_SIZE..y * TILE_SIZE + map_view::ICON_SIZE]);
+        }
+    }
+    if let Some(marker) = map.marker {
+        let pixels = tile_pixels(marker.tile)?;
+        let (left, top) = (corner(marker.x), corner(marker.y));
+        for (y, row) in pixels.as_chunks::<TILE_SIZE>().0.iter().enumerate() {
+            let start = (top + y) * VIEW_SIZE + left;
+            for (target, &source) in view.pixels[start..start + TILE_SIZE].iter_mut().zip(row) {
+                if source != TRANSPARENT_INDEX {
+                    *target = source;
+                }
+            }
+        }
+    }
+    Ok(view)
 }
 
 /// The [`VIEW_SIZE`] × [`VIEW_SIZE`] part of `zone` with its top left corner at `origin`.

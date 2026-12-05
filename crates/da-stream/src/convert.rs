@@ -189,6 +189,9 @@ fn controls_to_schema(controls: &Controls) -> s::Controls {
         mouse_walk: controls.mouse_walk,
         item_click: controls.item_click,
         take_item: controls.take_item,
+        map_open: controls.map_open,
+        map_blink: controls.map_blink,
+        map_ticks: u32::from(controls.map_ticks),
         step_counter: u32::from(controls.step_counter),
     }
 }
@@ -209,11 +212,14 @@ fn controls_from_schema(controls: Option<s::Controls>) -> Result<Controls> {
         mouse_walk: controls.mouse_walk,
         item_click: controls.item_click,
         take_item: controls.take_item,
+        map_open: controls.map_open,
+        map_blink: controls.map_blink,
+        map_ticks: number(controls.map_ticks, "state.controls.map_ticks")?,
         step_counter: number(controls.step_counter, "state.controls.step_counter")?,
     })
 }
 
-const BUTTONS: [Buttons; 11] = [
+const BUTTONS: [Buttons; 12] = [
     Buttons::UP,
     Buttons::DOWN,
     Buttons::LEFT,
@@ -225,6 +231,7 @@ const BUTTONS: [Buttons; 11] = [
     Buttons::UP_RIGHT,
     Buttons::DOWN_LEFT,
     Buttons::DOWN_RIGHT,
+    Buttons::MAP,
 ];
 
 fn buttons_to_schema(buttons: Buttons) -> s::Buttons {
@@ -240,6 +247,7 @@ fn buttons_to_schema(buttons: Buttons) -> s::Buttons {
         up_right,
         down_left,
         down_right,
+        map,
     ] = BUTTONS.map(|button| buttons.contains(button));
     s::Buttons {
         up,
@@ -253,6 +261,7 @@ fn buttons_to_schema(buttons: Buttons) -> s::Buttons {
         up_right,
         down_left,
         down_right,
+        map,
     }
 }
 
@@ -269,6 +278,7 @@ fn buttons_from_schema(buttons: s::Buttons) -> Buttons {
         buttons.up_right,
         buttons.down_left,
         buttons.down_right,
+        buttons.map,
     ];
     BUTTONS
         .iter()

@@ -247,6 +247,7 @@ mod tests {
             weapon: None,
             inventory: Vec::new(),
             ended: None,
+            map: None,
         };
         let motion = Motion {
             hero: Shift { x: 0, y: -5 },

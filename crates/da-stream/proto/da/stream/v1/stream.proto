@@ -60,6 +60,8 @@ message Buttons {
   bool up_right = 9;
   bool down_left = 10;
   bool down_right = 11;
+  // Opens and closes the world map (M in the original).
+  bool map = 12;
 }
 
 message MouseEvent {
@@ -169,6 +171,12 @@ message Controls {
   bool item_click = 10;
   // A click on the cell of a found item takes it at the next tick.
   bool take_item = 11;
+  // The world map shows in the play area.
+  bool map_open = 12;
+  // The marker on the current world cell shows.
+  bool map_blink = 13;
+  // The ticks of the map since the last change of the blink.
+  uint32 map_ticks = 14;
 }
 
 message Pose {

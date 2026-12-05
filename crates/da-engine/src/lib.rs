@@ -13,6 +13,7 @@ pub mod controls;
 pub mod generator;
 pub mod input;
 mod items;
+pub mod map_view;
 pub mod random;
 mod rng;
 mod scene;
@@ -29,7 +30,7 @@ pub use input::Buttons;
 pub use items::{BANANA_TEXT, BANANA_WAVE};
 pub use random::{CRand, RAND_MAX, Random, RandomGenerator, RandomKind, Sequence};
 pub use rng::Rng;
-pub use scene::{Scene, Sprite};
+pub use scene::{MapScene, Scene, Sprite};
 pub use script::{
     EntryCheck, Message, ScriptRun, Trigger, WAIT_UNIT, ZONE_CHANGE_TICKS_BETWEEN_CHECKS,
 };

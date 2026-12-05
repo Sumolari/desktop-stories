@@ -272,6 +272,14 @@ pub struct Controls {
     pub item_click: bool,
     /// A click on the cell of a found item takes it at the next tick.
     pub take_item: bool,
+    /// The world map shows in the play area (`+0x9E`, timer mode 7 with `+0x4C` = 4).
+    pub map_open: bool,
+    /// The current cell of the map shows its marker (`+0x4A`). It changes every
+    /// [`crate::map_view::BLINK_TICKS`] ticks of the map, and it stays from one map to
+    /// the next.
+    pub map_blink: bool,
+    /// The ticks since the last change of `map_blink` (`+0x92`).
+    pub map_ticks: u8,
     /// Counts the ticks of the walking mode, for the walking frames (`+0x98`).
     pub step_counter: u8,
 }

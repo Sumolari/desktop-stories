@@ -880,17 +880,12 @@ impl World {
         } else {
             hotspot_kind::TUNNEL_ENTRANCE
         };
-        let new_state;
-        let state = if let Some(state) = self.zones.get(&zone) {
-            state
-        } else {
-            new_state = ZoneState::new(game, zone, &self.zone_changes)?;
-            &new_state
-        };
-        let exit = state
-            .hotspots
-            .iter()
-            .find(|hotspot| hotspot.kind == exit_kind)?;
+        let exit = self.zone_hotspots(game, zone, |hotspots| {
+            hotspots
+                .iter()
+                .find(|hotspot| hotspot.kind == exit_kind)
+                .copied()
+        })??;
         Some((
             zone,
             Position {
@@ -898,6 +893,22 @@ impl World {
                 y: usize::from(exit.y),
             },
         ))
+    }
+
+    /// `read` with the hotspots of `zone` as they are now: as the hero left them, or as
+    /// the zone starts. `None` if the zone does not exist.
+    pub(crate) fn zone_hotspots<R>(
+        &self,
+        game: &GameData,
+        zone: u16,
+        read: impl FnOnce(&[Hotspot]) -> R,
+    ) -> Option<R> {
+        match self.zones.get(&zone) {
+            Some(state) => Some(read(&state.hotspots)),
+            None => {
+                ZoneState::new(game, zone, &self.zone_changes).map(|state| read(&state.hotspots))
+            }
+        }
     }
 
     /// After a step from `left` in `heading`: moves a pushable object from the cell behind

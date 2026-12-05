@@ -3,6 +3,7 @@ use da_formats::character::ITEM_FRAME;
 use da_formats::zone::LAYERS;
 
 use crate::controls::{Point, view_origin};
+use crate::map_view;
 use crate::script::Message;
 use crate::state::GameState;
 use crate::world::{GameEnd, Position};
@@ -46,6 +47,40 @@ pub struct Scene {
     pub weapon: Option<u16>,
     pub inventory: Vec<u16>,
     pub ended: Option<GameEnd>,
+    /// The world map, when it shows in the play area instead of the zone.
+    pub map: Option<MapScene>,
+}
+
+/// The world map in the play area (see [`crate::map_view`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapScene {
+    /// The icon tile of each world cell, row by row.
+    pub icons: Vec<Option<u16>>,
+    /// The marker on the current world cell, when the blink is on. `x` and `y` are a world
+    /// cell.
+    pub marker: Option<Sprite>,
+}
+
+impl MapScene {
+    fn new(game: &GameData, state: &GameState) -> Option<Self> {
+        if !state.controls.map_open {
+            return None;
+        }
+        let marker = state
+            .world
+            .map
+            .as_ref()
+            .filter(|_| state.controls.map_blink)
+            .map(|map| Sprite {
+                x: map.current.x,
+                y: map.current.y,
+                tile: map_view::MARKER,
+            });
+        Some(Self {
+            icons: map_view::icons(game, &state.world),
+            marker,
+        })
+    }
 }
 
 impl Scene {
@@ -73,6 +108,7 @@ impl Scene {
                 .and_then(|character| character.frames[ITEM_FRAME]),
             inventory: world.inventory.clone(),
             ended: world.ended,
+            map: MapScene::new(game, state),
         }
     }
 }
