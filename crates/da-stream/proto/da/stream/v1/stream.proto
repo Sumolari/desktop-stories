@@ -216,6 +216,39 @@ message World {
   // the hero enters it the first time. Empty for a game that does not start in a
   // generated world.
   ZoneChanges zone_changes = 14;
+  // The map of a generated world. Not set for a game that starts in a zone.
+  WorldMap map = 15;
+}
+
+message WorldMap {
+  // The seed that made the world.
+  int32 seed = 1;
+  // The 10 × 10 cells, row by row from the top left.
+  repeated MapCell cells = 2;
+  // The cell of the current zone.
+  uint32 current_x = 3;
+  uint32 current_y = 4;
+  // The goal puzzle and its item.
+  uint32 goal = 5;
+  optional uint32 goal_item = 6;
+}
+
+message MapCell {
+  optional uint32 zone = 1;
+  // The cell has an entry in the zone pointer table of the original.
+  bool has_zone_pointer = 2;
+  // The zone kind that the generator asked for.
+  optional uint32 kind = 3;
+  // The gate number of a gate cell.
+  optional uint32 gate = 4;
+  optional uint32 needed_item = 5;
+  optional uint32 given_item = 6;
+  // The item for the item hotspots of kind 1.
+  optional uint32 hotspot_item = 7;
+  // Set by the script instruction "mark puzzle solved".
+  bool solved = 8;
+  // Set by "mark puzzle solved", and when the hero takes the given item.
+  bool finished = 9;
 }
 
 message ZoneChanges {

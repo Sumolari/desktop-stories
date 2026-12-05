@@ -52,7 +52,7 @@ pub use convert::{
 };
 
 /// The version of the schema that this crate writes and reads.
-pub const FORMAT_VERSION: u32 = 3;
+pub const FORMAT_VERSION: u32 = 4;
 /// A protobuf length is a varint of at most 10 bytes.
 const MAX_VARINT_BYTES: usize = 10;
 
@@ -342,6 +342,25 @@ mod tests {
         start.world.inventory = vec![3, 1038];
         start.world.weapon = Some(0);
         start.world.overlays.push((Position { x: 1, y: 2 }, 3));
+        let mut cells = [da_engine::generator::Cell::default(); da_engine::generator::CELLS];
+        cells[12] = da_engine::generator::Cell {
+            zone: Some(1),
+            has_zone_pointer: true,
+            kind: Some(2),
+            gate: Some(0),
+            needed_item: Some(3),
+            given_item: Some(1038),
+            hotspot_item: Some(3),
+            solved: true,
+            finished: true,
+        };
+        start.world.map = Some(da_engine::WorldMap {
+            seed: -5,
+            cells,
+            current: da_engine::generator::Point { x: 2, y: 1 },
+            goal: 4,
+            goal_item: Some(3),
+        });
         let commands = [
             Command::Tick(Buttons::UP.with(Buttons::ATTACK)),
             Command::DropItemOnHero { item: 1038 },

@@ -13,7 +13,7 @@ use crate::random::{Random, RandomKind};
 use crate::script::{
     EntryCheck, Message, Pause, ScriptRun, Trigger, ZONE_CHANGE_TICKS_BETWEEN_CHECKS,
 };
-use crate::world::{CharacterBump, GameEnd, OBJECT_LAYER, Position, Step, World};
+use crate::world::{CharacterBump, GameEnd, OBJECT_LAYER, Position, Step, World, WorldMap};
 
 /// The tick length when the player has not set one. The original gets each tick from a
 /// Windows timer. The player sets its interval with "Opciones → Velocidad del Juego…",
@@ -170,6 +170,7 @@ impl GameState {
         let mut start = World::with_changes(game, world.start_zone()?, zones.changes(game))?;
         let generator::Point { x, y } = generator::HERO_START;
         start.hero.position = Position { x, y };
+        start.map = Some(WorldMap::new(world));
         Some(Self::from_world(start, Random::from(world.random)))
     }
 

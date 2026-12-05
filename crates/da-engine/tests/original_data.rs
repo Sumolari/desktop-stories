@@ -220,6 +220,12 @@ mod world_start {
         let mut state = GameState::start_world(&data, &world, &zones).unwrap();
         assert_eq!(state.world.zone, 120);
         assert_eq!(state.world.hero.position, Position { x: 11, y: 5 });
+        let map = state.world.map.as_ref().unwrap();
+        assert_eq!(
+            (map.seed, map.current, map.goal),
+            (world.seed, world.center, world.goal)
+        );
+        assert_eq!(map.current_cell().zone, Some(120));
         assert_eq!(data.zones[120].cell(11, 5).unwrap()[OBJECT_LAYER], None);
 
         let map_zone = world

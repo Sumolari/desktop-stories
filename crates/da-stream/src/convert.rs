@@ -10,7 +10,7 @@ use da_engine::{
     Buttons, CRand, Command, Controls, Direction, EntryCheck, Event, GameEnd, GameState,
     GameStateParts, Heading, Health, Hero, Message, MouseAction, MouseEvent, Outcome,
     PlacedCharacter, Point, Pose, Position, Random, Rng, ScriptRun, Sequence, Shot, Swing, Trigger,
-    World, WorldParts, ZoneChanges, ZoneState,
+    World, WorldMap, WorldParts, ZoneChanges, ZoneState, generator,
 };
 use da_formats::zone::{LAYERS, Zone};
 use da_formats::zone_extras::Hotspot;
@@ -490,6 +490,7 @@ fn world_to_schema(world: &World) -> s::World {
         came_from,
         zones,
         zone_changes,
+        map,
         overlays,
     } = world.to_parts();
     s::World {
@@ -533,6 +534,7 @@ fn world_to_schema(world: &World) -> s::World {
             })
             .collect(),
         zone_changes: Some(zone_changes_to_schema(&zone_changes)),
+        map: map.as_ref().map(map_to_schema),
     }
 }
 
@@ -608,10 +610,80 @@ fn world_from_schema(world: s::World) -> Result<World> {
             })
             .collect::<Result<_>>()?,
         zone_changes: zone_changes_from_schema(world.zone_changes.unwrap_or_default())?,
+        map: world.map.as_ref().map(map_from_schema).transpose()?,
     };
     World::from_parts(parts).ok_or(DecodeError {
         field: "world.zones",
         problem: "no state for the current zone",
+    })
+}
+
+fn map_to_schema(map: &WorldMap) -> s::WorldMap {
+    s::WorldMap {
+        seed: map.seed,
+        cells: map
+            .cells
+            .iter()
+            .map(|cell| s::MapCell {
+                zone: cell.zone.map(u32::from),
+                has_zone_pointer: cell.has_zone_pointer,
+                kind: cell.kind.map(u32::from),
+                gate: cell.gate.map(wide),
+                needed_item: cell.needed_item.map(u32::from),
+                given_item: cell.given_item.map(u32::from),
+                hotspot_item: cell.hotspot_item.map(u32::from),
+                solved: cell.solved,
+                finished: cell.finished,
+            })
+            .collect(),
+        current_x: wide(map.current.x),
+        current_y: wide(map.current.y),
+        goal: u32::from(map.goal),
+        goal_item: map.goal_item.map(u32::from),
+    }
+}
+
+fn map_from_schema(map: &s::WorldMap) -> Result<WorldMap> {
+    let field = "world.map.cells";
+    let cells: Vec<generator::Cell> = map
+        .cells
+        .iter()
+        .map(|cell| {
+            let item = |item: Option<u32>| item.map(|item| number(item, field)).transpose();
+            Ok(generator::Cell {
+                zone: item(cell.zone)?,
+                has_zone_pointer: cell.has_zone_pointer,
+                kind: item(cell.kind)?,
+                gate: cell.gate.map(|gate| number(gate, field)).transpose()?,
+                needed_item: item(cell.needed_item)?,
+                given_item: item(cell.given_item)?,
+                hotspot_item: item(cell.hotspot_item)?,
+                solved: cell.solved,
+                finished: cell.finished,
+            })
+        })
+        .collect::<Result<_>>()?;
+    let side = |value: u32, field| {
+        number::<usize, _>(value, field)
+            .ok()
+            .filter(|&value| value < generator::SIDE)
+            .ok_or_else(|| out_of_range(field))
+    };
+    Ok(WorldMap {
+        seed: map.seed,
+        cells: cells.try_into().map_err(|_| DecodeError {
+            field,
+            problem: "not one entry for each cell of the world",
+        })?,
+        current: generator::Point {
+            x: side(map.current_x, "world.map.current_x")?,
+            y: side(map.current_y, "world.map.current_y")?,
+        },
+        goal: number(map.goal, "world.map.goal")?,
+        goal_item: map
+            .goal_item
+            .map(|item| number(item, "world.map.goal_item"))
+            .transpose()?,
     })
 }
 

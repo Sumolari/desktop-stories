@@ -10,6 +10,7 @@ use da_formats::zone_extras::{Hotspot, hotspot_kind};
 use crate::attack::{self, Swing};
 use crate::characters;
 use crate::controls::{Heading, Pose};
+use crate::generator;
 use crate::scene::Sprite;
 
 /// Frames of a character, as seen on the hero frame sheet: rows of 8, where row 0 is
@@ -251,6 +252,42 @@ pub struct ZoneChanges {
     pub object_tiles: BTreeMap<(u16, u16, u16), u16>,
 }
 
+/// The map of a generated world in play: its cells, the current cell and the goal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorldMap {
+    /// The seed that made the world.
+    pub seed: i32,
+    /// Row by row from the top left.
+    pub cells: [generator::Cell; generator::CELLS],
+    /// The cell of the current zone (game `+0xC28`, `+0xC2A`).
+    pub current: generator::Point,
+    pub goal: u16,
+    pub goal_item: Option<u16>,
+}
+
+impl WorldMap {
+    /// The map at the start of a game in `world`: the current cell is the center.
+    #[must_use]
+    pub fn new(world: &generator::GeneratedWorld) -> Self {
+        Self {
+            seed: world.seed,
+            cells: world.cells,
+            current: world.center,
+            goal: world.goal,
+            goal_item: world.goal_item,
+        }
+    }
+
+    #[must_use]
+    pub fn current_cell(&self) -> &generator::Cell {
+        &self.cells[self.current.index()]
+    }
+
+    pub fn current_cell_mut(&mut self) -> &mut generator::Cell {
+        &mut self.cells[self.current.index()]
+    }
+}
+
 /// A zone as it is now: scripts change its tiles and turn its hotspots and actions
 /// on and off. The values stay when the hero leaves and comes back.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -440,6 +477,8 @@ pub struct World {
     zones: BTreeMap<u16, ZoneState>,
     /// The changes of a generated world, for the zones that the hero has not visited yet.
     zone_changes: ZoneChanges,
+    /// The map of a generated world. `None` for a game that starts in a zone.
+    pub map: Option<WorldMap>,
     /// Tiles that scripts drew on the screen with "draw tile over", in drawing order. The
     /// original draws them into its screen image only, so each one stays until the game
     /// draws its cell again: a redraw instruction or a zone change.
@@ -462,6 +501,7 @@ pub struct WorldParts {
     pub came_from: Vec<(u16, Position)>,
     pub zones: BTreeMap<u16, ZoneState>,
     pub zone_changes: ZoneChanges,
+    pub map: Option<WorldMap>,
     pub overlays: Vec<(Position, u16)>,
 }
 
@@ -482,6 +522,7 @@ impl World {
             came_from,
             zones,
             zone_changes,
+            map,
             overlays,
         } = self.clone();
         WorldParts {
@@ -498,6 +539,7 @@ impl World {
             came_from,
             zones,
             zone_changes,
+            map,
             overlays,
         }
     }
@@ -520,6 +562,7 @@ impl World {
             came_from,
             zones,
             zone_changes,
+            map,
             overlays,
         } = parts;
         if !zones.contains_key(&zone) {
@@ -539,6 +582,7 @@ impl World {
             came_from,
             zones,
             zone_changes,
+            map,
             overlays,
         };
         world.set_difficulty(difficulty);
@@ -576,6 +620,7 @@ impl World {
             came_from: Vec::new(),
             zones: BTreeMap::from([(zone, state)]),
             zone_changes,
+            map: None,
             overlays: Vec::new(),
         })
     }
