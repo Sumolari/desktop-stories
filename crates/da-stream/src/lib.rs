@@ -52,7 +52,7 @@ pub use convert::{
 };
 
 /// The version of the schema that this crate writes and reads.
-pub const FORMAT_VERSION: u32 = 8;
+pub const FORMAT_VERSION: u32 = 9;
 /// A protobuf length is a varint of at most 10 bytes.
 const MAX_VARINT_BYTES: usize = 10;
 
@@ -361,6 +361,7 @@ mod tests {
             current: da_engine::generator::Point { x: 2, y: 1 },
             goal: 4,
             goal_item: Some(3),
+            gate_puzzles: vec![Some(7), None, Some(4)],
         });
         let commands = [
             Command::Tick(Buttons::UP.with(Buttons::ATTACK)),

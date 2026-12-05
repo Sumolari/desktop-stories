@@ -21,6 +21,7 @@
 use da_formats::GameData;
 use da_formats::character::ITEM_FRAME;
 use da_formats::tile::flags;
+use da_formats::zone_extras::Hotspot;
 
 use crate::script::Message;
 use crate::state::{Event, HURT_SOUND};
@@ -152,28 +153,158 @@ pub(crate) fn drop_on_health(
     false
 }
 
-/// What a carried item dropped at zone cell `cell` does (`seg4:0x3E48`), or at no cell
-/// for a point above or left of the zone. Returns the text that the hero then says, if
-/// any.
-/// - On the hero cell: [`drop_on_hero`].
-/// - On one of the 8 cells around the hero: not in the engine yet; nothing happens.
-/// - Farther: sound 8.
-pub(crate) fn drop_at(
+/// The hotspot kind where the generator puts the item that a zone needs (`seg3:0x6124`).
+const NEEDED_ITEM_KIND: u32 = 12;
+/// The hotspot kind where the generator puts the item that a zone gives (`seg3:0x627A`).
+const GIVEN_ITEM_KIND: u32 = 0;
+/// The item class of keys (tile flags `+0x406` bit 0). A drop next to the hero does not
+/// take a key from the inventory.
+const KEY_CLASS: u32 = 0x1_0000;
+
+/// Where a carried item lands, from the zone cell under the button (`seg4:0x3F04`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DropPlace {
+    Hero,
+    /// One of the 8 cells around the hero.
+    Near(Position),
+    Far,
+}
+
+impl DropPlace {
+    pub(crate) fn of(hero: Position, cell: Option<Position>) -> Self {
+        match cell {
+            Some(cell) if cell == hero => Self::Hero,
+            Some(cell) if cell.x.abs_diff(hero.x) <= 1 && cell.y.abs_diff(hero.y) <= 1 => {
+                Self::Near(cell)
+            }
+            _ => Self::Far,
+        }
+    }
+}
+
+/// What a drop next to the hero gives: the sound for the end of the "use item" check,
+/// the text that the character at the cell says first, and the item that then shows at
+/// the cell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NearDrop {
+    pub sound: u16,
+    pub message: Option<Message>,
+    pub found: Option<(u16, Position)>,
+}
+
+/// A carried item dropped on `target`, one of the 8 cells around the hero
+/// (`seg4:0x41EA`). The current world cell decides; without a world map nothing happens.
+/// - A gate cell that is not solved, with the item that it needs: by the kind of the gate
+///   puzzle. Kind 0, when the object tile at `target` is the character item of the cell
+///   and an enabled hotspot is there: if the cell gives an item, the hero loses the item,
+///   the cell is solved and finished, the character says the "thanks" text of the puzzle,
+///   and the given item shows. Kind 1, when an enabled hotspot of kind 12 is there: the
+///   cell is solved, the hero loses the item unless it is a key, and the given item shows
+///   when an enabled hotspot of kind 0 at `target` holds it (the cell is then finished).
+/// - Another cell, with the item that it needs: when the first enabled hotspot at
+///   `target` has kind 12, the cell is solved and the hero loses the item unless it is a
+///   key.
+///
+/// The sound is 0 when one of these happens, else 8. Kind 0 with no given item plays
+/// sound 0 and changes nothing.
+pub(crate) fn drop_near(
     world: &mut World,
     game: &GameData,
     item: u16,
-    cell: Option<Position>,
+    target: Position,
     events: &mut Vec<Event>,
-) -> Option<Message> {
-    let hero = world.hero.position;
-    match cell {
-        Some(cell) if cell == hero => drop_on_hero(world, game, item, events),
-        Some(cell) if cell.x.abs_diff(hero.x) <= 1 && cell.y.abs_diff(hero.y) <= 1 => None,
-        _ => {
-            events.push(Event::Sound { sound: NO_GO_SOUND });
-            None
+) -> NearDrop {
+    let mut drop = NearDrop {
+        sound: NO_GO_SOUND,
+        message: None,
+        found: None,
+    };
+    let Some(map) = world.map.as_ref() else {
+        return drop;
+    };
+    let cell = *map.current_cell();
+    let gate_puzzle = cell
+        .gate
+        .filter(|_| !cell.solved)
+        .map(|gate| map.gate_puzzles.get(gate).copied().flatten());
+    if cell.needed_item != Some(item) {
+        return drop;
+    }
+    let state = world.zone_state();
+    let at_target = |hotspot: &&Hotspot| {
+        usize::from(hotspot.x) == target.x && usize::from(hotspot.y) == target.y
+    };
+    let first_enabled = state
+        .hotspots
+        .iter()
+        .filter(at_target)
+        .find(|hotspot| hotspot.enabled == 1)
+        .copied();
+    let enabled_of_kind = |kind: u32, argument: Option<Option<u16>>| {
+        state.hotspots.iter().filter(at_target).any(|hotspot| {
+            hotspot.enabled != 0
+                && hotspot.kind == kind
+                && argument.is_none_or(|argument| hotspot.argument == argument)
+        })
+    };
+    let object = state.tile(target, OBJECT_LAYER);
+    let has_switch = enabled_of_kind(NEEDED_ITEM_KIND, None);
+    let gives_here = enabled_of_kind(GIVEN_ITEM_KIND, Some(cell.given_item));
+    let is_key = game
+        .tiles
+        .get(usize::from(item))
+        .is_some_and(|tile| tile.has(KEY_CLASS));
+    let mut lose_item = false;
+    let mut solved = false;
+    let mut finished = false;
+    match gate_puzzle {
+        Some(puzzle) => {
+            let Some(puzzle) = puzzle.and_then(|puzzle| game.puzzles.get(&puzzle)) else {
+                return drop;
+            };
+            match puzzle.kind {
+                0 if cell.hotspot_item == object && first_enabled.is_some() => {
+                    drop.sound = ITEM_SOUND;
+                    if let Some(given) = cell.given_item {
+                        lose_item = true;
+                        solved = true;
+                        finished = true;
+                        drop.message = Some(Message {
+                            speaker: Some(target),
+                            text: puzzle.thanks.clone(),
+                        });
+                        drop.found = Some((given, target));
+                    }
+                }
+                1 if has_switch => {
+                    drop.sound = ITEM_SOUND;
+                    lose_item = !is_key;
+                    solved = true;
+                    if let Some(given) = cell.given_item.filter(|_| gives_here) {
+                        finished = true;
+                        drop.found = Some((given, target));
+                    }
+                }
+                _ => {}
+            }
+        }
+        None => {
+            if first_enabled.is_some_and(|hotspot| hotspot.kind == NEEDED_ITEM_KIND) {
+                drop.sound = ITEM_SOUND;
+                lose_item = !is_key;
+                solved = true;
+            }
         }
     }
+    if let Some(map) = world.map.as_mut() {
+        let cell = map.current_cell_mut();
+        cell.solved |= solved;
+        cell.finished |= finished;
+    }
+    if lose_item {
+        remove(world, item, events);
+    }
+    drop
 }
 
 /// The character whose item frame is `item`: the weapon that the item equips.
@@ -613,11 +744,7 @@ mod tests {
             action: crate::controls::MouseAction::Move,
             at,
         });
-        run(
-            &game,
-            &mut state,
-            &[[moved, Command::Tick(Buttons::NONE)]],
-        );
+        run(&game, &mut state, &[[moved, Command::Tick(Buttons::NONE)]]);
         assert!(
             state.controls.carried.is_some(),
             "the last position was in the play area"
@@ -652,5 +779,155 @@ mod tests {
         assert_eq!(state.controls.carried.unwrap().item, BANANAS);
         run(&game, &mut state, &[click(488, 14)]);
         assert_eq!(state.controls.inventory_scroll, 1);
+    }
+
+    const CHARACTER_TILE: u16 = test_game::ROCK;
+    const GIVEN: u16 = MINT;
+    const GATE_PUZZLE: u16 = 5;
+    const TARGET: Position = Position { x: 2, y: 1 };
+
+    /// The window pixel at the center of zone cell `cell` (the zone has the width 9).
+    fn cell_click(cell: Position) -> [Command; 2] {
+        let center = |cell: usize| i32::try_from(cell).unwrap() * 32 + 16 + 12;
+        click(center(cell.x), center(cell.y))
+    }
+
+    /// A gate cell that needs the rock and gives a mint, with its character tile on
+    /// [`TARGET`], next to the hero, and an enabled hotspot of `kind` there.
+    fn gate(puzzle_kind: u32, hotspot_kind: u32) -> (GameData, GameState) {
+        let (mut game, mut state) = game_and_state();
+        game.puzzles.insert(
+            GATE_PUZZLE,
+            da_formats::puzzle::Puzzle {
+                kind: puzzle_kind,
+                item_class: 0,
+                unknown_mask: 0,
+                request: String::new(),
+                thanks: "Gracias".into(),
+                offer: String::new(),
+                extra: String::new(),
+                fifth_text: String::new(),
+                item: ROCK_ITEM,
+            },
+        );
+        let mut cells = [crate::generator::Cell::default(); crate::generator::CELLS];
+        cells[0] = crate::generator::Cell {
+            gate: Some(0),
+            needed_item: Some(ROCK_ITEM),
+            given_item: Some(GIVEN),
+            hotspot_item: Some(CHARACTER_TILE),
+            ..crate::generator::Cell::default()
+        };
+        state.world.map = Some(crate::world::WorldMap {
+            seed: 0,
+            cells,
+            current: crate::generator::Point { x: 0, y: 0 },
+            goal: 0,
+            goal_item: None,
+            gate_puzzles: vec![Some(GATE_PUZZLE)],
+        });
+        let zone = state.world.zone_state_mut();
+        zone.set_tile(TARGET, OBJECT_LAYER, Some(CHARACTER_TILE));
+        zone.hotspots.push(Hotspot {
+            kind: hotspot_kind,
+            x: 2,
+            y: 1,
+            enabled: 1,
+            argument: Some(GIVEN),
+        });
+        (game, state)
+    }
+
+    fn current_cell(state: &GameState) -> crate::generator::Cell {
+        *state.world.map.as_ref().unwrap().current_cell()
+    }
+
+    #[test]
+    fn the_needed_item_next_to_the_hero_gets_thanks_and_the_given_item() {
+        let (game, mut state) = gate(0, 1);
+        let events = run(&game, &mut state, &[row(4), cell_click(TARGET)]);
+        assert!(events.contains(&Event::ItemRemoved { item: ROCK_ITEM }));
+        assert_eq!(
+            state.message,
+            Some(Message {
+                speaker: Some(TARGET),
+                text: "Gracias".into(),
+            })
+        );
+        let cell = current_cell(&state);
+        assert!(cell.solved && cell.finished);
+        let events = run(
+            &game,
+            &mut state,
+            &[[Command::Tick(Buttons::ACTION), Command::Tick(Buttons::NONE)]],
+        );
+        assert!(events.contains(&Event::ItemShown {
+            item: GIVEN,
+            at: TARGET
+        }));
+        assert_eq!(sounds(&events), [ITEM_SOUND]);
+        assert_eq!(state.found_item, Some((GIVEN, TARGET)));
+    }
+
+    #[test]
+    fn another_item_or_another_place_next_to_the_hero_says_no() {
+        let (game, mut state) = gate(0, 1);
+        let events = run(&game, &mut state, &[row(5), cell_click(TARGET)]);
+        assert_eq!(sounds(&events), [NO_GO_SOUND], "the whip is not needed");
+        let events = run(
+            &game,
+            &mut state,
+            &[row(4), cell_click(Position { x: 1, y: 2 })],
+        );
+        assert_eq!(sounds(&events), [NO_GO_SOUND], "no character there");
+        assert!(state.world.inventory.contains(&ROCK_ITEM));
+        assert!(!current_cell(&state).solved);
+    }
+
+    #[test]
+    fn a_kind_1_gate_takes_the_item_on_its_kind_12_hotspot() {
+        let (game, mut state) = gate(1, NEEDED_ITEM_KIND);
+        let events = run(&game, &mut state, &[row(4), cell_click(TARGET)]);
+        assert_eq!(sounds(&events), [ITEM_SOUND]);
+        assert!(!state.world.inventory.contains(&ROCK_ITEM));
+        let cell = current_cell(&state);
+        assert!(
+            cell.solved && !cell.finished,
+            "no kind 0 hotspot holds the mint"
+        );
+        assert_eq!(state.message, None);
+        assert_eq!(state.found_item, None);
+    }
+
+    #[test]
+    fn a_sound_of_the_use_item_check_replaces_the_sound_of_the_drop() {
+        let (mut game, mut state) = game_and_state();
+        let rock = i16::try_from(CHARACTER_TILE).unwrap();
+        let item = i16::try_from(ROCK_ITEM).unwrap();
+        let command = |opcode, arguments: [i16; 5]| da_formats::action::Command {
+            opcode,
+            arguments,
+            text: String::new(),
+        };
+        game.actions.insert(
+            0,
+            vec![da_formats::action::Action {
+                conditions: vec![command(
+                    da_formats::opcode::conditions::USE_ITEM_ON,
+                    [2, 1, 1, rock, item],
+                )],
+                instructions: vec![command(
+                    da_formats::opcode::instructions::PLAY_SOUND,
+                    [5, 0, 0, 0, 0],
+                )],
+            }],
+        );
+        let zone = state.world.zone_state_mut();
+        zone.actions_enabled = vec![true];
+        zone.set_tile(TARGET, OBJECT_LAYER, Some(CHARACTER_TILE));
+        let events = run(&game, &mut state, &[row(4), cell_click(TARGET)]);
+        assert_eq!(sounds(&events), [5]);
+        let events = run(&game, &mut state, &[row(5), cell_click(TARGET)]);
+        assert_eq!(sounds(&events), [NO_GO_SOUND], "the check needs the rock");
     }
 }

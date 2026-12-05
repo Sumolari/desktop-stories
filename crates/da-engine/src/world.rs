@@ -274,6 +274,8 @@ pub struct WorldMap {
     pub current: generator::Point,
     pub goal: u16,
     pub goal_item: Option<u16>,
+    /// The puzzle of each gate, in gate order, then the goal (game `+0x132`).
+    pub gate_puzzles: Vec<Option<u16>>,
 }
 
 impl WorldMap {
@@ -286,6 +288,7 @@ impl WorldMap {
             current: world.center,
             goal: world.goal,
             goal_item: world.goal_item,
+            gate_puzzles: world.gate_puzzles.clone(),
         }
     }
 
@@ -1135,6 +1138,7 @@ pub(crate) mod tests {
             current: generator::Point { x: 0, y: 0 },
             goal: 0,
             goal_item: None,
+            gate_puzzles: Vec::new(),
         };
         for cell in cells {
             map.cells[cell.index()].zone = Some(zone);

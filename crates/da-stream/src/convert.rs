@@ -672,6 +672,13 @@ fn map_to_schema(map: &WorldMap) -> s::WorldMap {
         current_y: wide(map.current.y),
         goal: u32::from(map.goal),
         goal_item: map.goal_item.map(u32::from),
+        gate_puzzles: map
+            .gate_puzzles
+            .iter()
+            .map(|puzzle| s::GatePuzzle {
+                puzzle: puzzle.map(u32::from),
+            })
+            .collect(),
     }
 }
 
@@ -717,6 +724,15 @@ fn map_from_schema(map: &s::WorldMap) -> Result<WorldMap> {
             .goal_item
             .map(|item| number(item, "world.map.goal_item"))
             .transpose()?,
+        gate_puzzles: map
+            .gate_puzzles
+            .iter()
+            .map(|gate| {
+                gate.puzzle
+                    .map(|puzzle| number(puzzle, "world.map.gate_puzzles"))
+                    .transpose()
+            })
+            .collect::<Result<_>>()?,
     })
 }
 
@@ -974,6 +990,8 @@ fn script_to_schema(script: &ScriptRun) -> s::ScriptRun {
         next_zone: script.next_zone.map(u32::from),
         push: script.push.map(|push| direction_to_schema(push).into()),
         prevents_push: script.prevents_push,
+        played_sound: script.played_sound,
+        drop_sound: script.drop_sound.map(u32::from),
     }
 }
 
@@ -1030,6 +1048,11 @@ fn script_from_schema(script: s::ScriptRun) -> Result<ScriptRun> {
             .map(|push| direction_from_schema(push, "state.script.push"))
             .transpose()?,
         prevents_push: script.prevents_push,
+        played_sound: script.played_sound,
+        drop_sound: script
+            .drop_sound
+            .map(|sound| number(sound, "state.script.drop_sound"))
+            .transpose()?,
     })
 }
 

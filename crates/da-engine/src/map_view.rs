@@ -310,6 +310,7 @@ mod tests {
             current: generator::Point { x: 0, y: 0 },
             goal: 0,
             goal_item: None,
+            gate_puzzles: Vec::new(),
         };
         for &(index, cell) in cells {
             map.cells[index] = cell;

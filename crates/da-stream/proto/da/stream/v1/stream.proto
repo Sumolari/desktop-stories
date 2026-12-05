@@ -255,6 +255,12 @@ message WorldMap {
   // The goal puzzle and its item.
   uint32 goal = 5;
   optional uint32 goal_item = 6;
+  // The puzzle of each gate, in gate order, then the goal.
+  repeated GatePuzzle gate_puzzles = 7;
+}
+
+message GatePuzzle {
+  optional uint32 puzzle = 1;
 }
 
 message MapCell {
@@ -396,6 +402,11 @@ message ScriptRun {
   optional uint32 next_zone = 11;
   optional Direction push = 12;
   bool prevents_push = 13;
+  // An instruction played a sound.
+  bool played_sound = 14;
+  // The sound that a drop of an item plays when the check is done and no instruction
+  // played a sound.
+  optional uint32 drop_sound = 15;
 }
 
 message Trigger {

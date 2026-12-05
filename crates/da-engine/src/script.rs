@@ -135,6 +135,11 @@ pub struct ScriptRun {
     /// An instruction changed a tile, showed text or ended the check. The original does
     /// not push then.
     pub prevents_push: bool,
+    /// An instruction played a sound (bit 0 of the result of `seg3:0x2918`).
+    pub played_sound: bool,
+    /// A drop of an item next to the hero started the check (`seg4:0x46CC`): this sound
+    /// plays when the check is done, if no instruction played a sound.
+    pub drop_sound: Option<u16>,
 }
 
 /// Why [`ScriptRun::resume`] stopped.
@@ -164,6 +169,8 @@ impl ScriptRun {
             next_zone: None,
             push: None,
             prevents_push: false,
+            played_sound: false,
+            drop_sound: None,
         }
     }
 
@@ -368,6 +375,7 @@ impl ScriptRun {
                 if let Ok(sound) = u16::try_from(a0) {
                     events.push(Event::Sound { sound });
                 }
+                self.played_sound = true;
             }
             // The original divides by 0 when the range is 0; the engine gives 0.
             i::ROLL_RANDOM => {
@@ -1304,6 +1312,7 @@ mod tests {
             current: generator::Point { x: 0, y: 0 },
             goal: 0,
             goal_item: Some(GIVEN),
+            gate_puzzles: Vec::new(),
         });
         state
     }

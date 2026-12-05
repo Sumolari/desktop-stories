@@ -663,7 +663,7 @@ impl GameState {
 
     /// A button up with an item carried (`seg4:0x5C60`): the item leaves the cursor, and
     /// the place under it decides what happens. Out of the weapon box and the health
-    /// meter, the zone cell under the point gets the item (see [`items::drop_at`]); the
+    /// meter, the zone cell under the point gets the item (see [`items::DropPlace`]); the
     /// original divides negative pixels toward 0, so the pixels just left of or above the
     /// zone count as cell 0.
     fn drop_carried(
@@ -688,8 +688,32 @@ impl GameState {
         let target = cell(at.x + origin.x)
             .zip(cell(at.y + origin.y))
             .map(|(x, y)| Position { x, y });
-        if let Some(message) = items::drop_at(&mut self.world, game, item, target, &mut events) {
-            self.message = Some(message);
+        match items::DropPlace::of(self.world.hero.position, target) {
+            items::DropPlace::Hero => {
+                self.message = items::drop_on_hero(&mut self.world, game, item, &mut events);
+            }
+            items::DropPlace::Near(target) => {
+                let drop = items::drop_near(&mut self.world, game, item, target, &mut events);
+                self.message = drop.message;
+                self.script = Some(ScriptRun {
+                    found_item: drop.found,
+                    drop_sound: Some(drop.sound),
+                    ..ScriptRun::new(
+                        self.world.zone,
+                        Trigger {
+                            used_item: Some((target, item)),
+                            ..Trigger::default()
+                        },
+                    )
+                });
+                // The original runs the check at once, after the text.
+                if self.message.is_none() {
+                    self.run_scripts(game, &mut events);
+                }
+            }
+            items::DropPlace::Far => events.push(Event::Sound {
+                sound: items::NO_GO_SOUND,
+            }),
         }
         events
     }
@@ -1077,13 +1101,16 @@ impl GameState {
         {
             self.show_found_item(item, cell, events);
         }
+        if let Some(sound) = script.drop_sound.filter(|_| !script.played_sound) {
+            events.push(Event::Sound { sound });
+        }
     }
 
-    /// After the standing check (`seg4:0x26CD`), and after a bump check without "take item
-    /// at" (`seg4:0x74D9`), the hero goes through a tunnel on its cell. Like a door, this
-    /// starts the entry checks of the new zone, and the walk and the bump end. The door
-    /// mode also replaces the found item mode of a standing check (`+0x4A` 9 becomes 6),
-    /// so that item is lost.
+    /// After the standing check (`seg4:0x26CD`), after the check of a drop next to the hero
+    /// (`seg4:0x4733`), and after a bump check without "take item at" (`seg4:0x74D9`), the
+    /// hero goes through a tunnel on its cell. Like a door, this starts the entry checks of
+    /// the new zone, and the walk and the bump end. The door mode also replaces the found
+    /// item mode of a standing check (`+0x4A` 9 becomes 6), so that item is lost.
     fn pass_tunnel(
         &mut self,
         game: &GameData,
@@ -1091,6 +1118,7 @@ impl GameState {
         events: &mut Vec<Event>,
     ) -> bool {
         let after_check = script.trigger.standing.is_some()
+            || script.drop_sound.is_some()
             || (script.trigger.bumped.is_some() && script.found_item.is_none());
         let from = self.world.zone;
         if !after_check || !self.world.pass_tunnel(game) {
