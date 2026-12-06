@@ -425,11 +425,17 @@ const ORIGINAL_WALK_ENEMIES_LAST_TICK: usize = 128;
 #[test]
 #[ignore = "needs the original game files in binary/"]
 fn a_walk_with_enemies_is_the_walk_of_the_original() {
+    check_walk(ORIGINAL_WALK, ORIGINAL_WALK_TICKS, ORIGINAL_WALK_LAST_TICK);
+}
+
+/// Compares the hero cell and the state of the C library `rand()` with `expected` (tick,
+/// x, y, state, at each change), from original tick 1 to `last_tick`.
+fn check_walk(script: &str, expected: &[(usize, usize, usize, u32)], last_tick: usize) {
     let game = load();
-    let outcomes = run(&game, ORIGINAL_WALK);
-    let mut expected = ORIGINAL_WALK_TICKS.iter().peekable();
+    let outcomes = run(&game, script);
+    let mut expected = expected.iter().peekable();
     let mut now = (0, 0, 0);
-    for tick in 1..=ORIGINAL_WALK_LAST_TICK {
+    for tick in 1..=last_tick {
         if let Some(&(_, x, y, random)) = expected.next_if(|entry| entry.0 == tick) {
             now = (x, y, random);
         }
@@ -1190,4 +1196,43 @@ fn the_frames_of_a_door_are_those_of_the_original() {
             "tick {tick}"
         );
     }
+}
+
+/// In the world of [`ORIGINAL_WALK`], a walk left and up through the door of zone 120 into
+/// zone 107, and back out. The entry check of zone 107 does "roll random 10" at frame 5 of
+/// the zone change: the `rand()` state changes in tick 17, as in the original.
+const ORIGINAL_ROLL_AT_A_DOOR: &str = "world 1120660242
+used-zones 70 11 196 103 364 352 84 161 354 224 81 33 324
+recent-goals 134 106 136 49
+15 -
+3 -
+6 left
+1 -
+1 up
+15 -
+1 up
+2 -
+1 down
+26 -
+";
+
+/// [`ORIGINAL_ROLL_AT_A_DOOR`] in the original, as [`ORIGINAL_WALK_TICKS`], until tick 55.
+const ORIGINAL_ROLL_AT_A_DOOR_TICKS: &[(usize, usize, usize, u32)] = &[
+    (1, 11, 5, 4_250_292_570),
+    (4, 10, 5, 4_250_292_570),
+    (5, 9, 5, 4_250_292_570),
+    (6, 8, 5, 4_250_292_570),
+    (7, 7, 5, 4_250_292_570),
+    (8, 6, 5, 4_250_292_570),
+    (9, 5, 5, 4_250_292_570),
+    (11, 4, 8, 4_250_292_570),
+    (17, 4, 8, 3_922_563_765),
+    (27, 4, 7, 3_922_563_765),
+    (30, 5, 4, 3_922_563_765),
+];
+
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn a_roll_at_frame_5_of_a_door_is_that_of_the_original() {
+    check_walk(ORIGINAL_ROLL_AT_A_DOOR, ORIGINAL_ROLL_AT_A_DOOR_TICKS, 55);
 }
