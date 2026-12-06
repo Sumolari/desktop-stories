@@ -427,10 +427,12 @@ impl Run<'_> {
             placed.position = placed.shot.position;
             placed.roll_frame = 0;
         } else if self.character.movement == movement::ROLL {
+            // The directions of the four roll frames (`seg4:0x1DF9`): up, down, left, down-left.
             let column = match placed.roll_frame {
                 0 => 0,
                 1 => 1,
-                _ => 3,
+                2 => 3,
+                _ => 4,
             };
             set_object(self.world, at, character_frame(self.character, column));
             placed.roll_frame = (placed.roll_frame + 1) % 4;
@@ -782,6 +784,22 @@ pub(crate) mod tests {
         run(&game, &mut world, Vec::new(), 2);
         assert_eq!(placed(&world).position, at(5, 4));
         assert_eq!(world.zone_state().tile(at(5, 6), OBJECT_LAYER), None);
+    }
+
+    #[test]
+    fn a_rolling_rock_shows_the_frames_of_up_down_left_and_down_left() {
+        let (game, mut world) = world_with(enemy(movement::ROLL, false), (5, 0), at(0, 9));
+        let mut frames = Vec::new();
+        for _ in 0..5 {
+            run(&game, &mut world, Vec::new(), 1);
+            frames.push(
+                world
+                    .zone_state()
+                    .tile(placed(&world).position, OBJECT_LAYER),
+            );
+        }
+        let frame = |column| Some(ENEMY_FRAME + column);
+        assert_eq!(frames, [frame(0), frame(1), frame(3), frame(4), frame(0)]);
     }
 
     #[test]

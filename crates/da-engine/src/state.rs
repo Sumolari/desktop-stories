@@ -1138,6 +1138,23 @@ impl GameState {
         })
     }
 
+    /// The zone change of the "change zone" action: the original sets the target zone (game
+    /// `+0x90`) and timer mode 6. The hero keeps its cell, and the frames and the entry
+    /// checks follow. Returns false (and nothing changes) if the hero cannot enter `zone`.
+    pub fn change_zone(&mut self, game: &GameData, zone: u16, events: &mut Vec<Event>) -> bool {
+        let from = self.world.zone;
+        if !self.world.enter(game, zone, Some(self.world.hero.position)) {
+            return false;
+        }
+        events.push(Event::ChangedZone {
+            from,
+            to: self.world.zone,
+        });
+        self.world.find_current_cell();
+        self.script = Some(self.door_check());
+        true
+    }
+
     /// The entry check of a zone change with frames (a door, a tunnel, "change zone" or
     /// the start of a game): it runs at frame 5, after the ticks of frames 0 to 4.
     fn door_check(&mut self) -> ScriptRun {
@@ -1221,15 +1238,7 @@ impl GameState {
             self.show_found_item(item, at, events);
         }
         if let Some(zone) = script.next_zone {
-            let from = self.world.zone;
-            if self.world.enter(game, zone, Some(self.world.hero.position)) {
-                events.push(Event::ChangedZone {
-                    from,
-                    to: self.world.zone,
-                });
-                self.world.find_current_cell();
-                self.script = Some(self.door_check());
-            }
+            self.change_zone(game, zone, events);
         } else if self.pass_tunnel(game, script, events) {
         } else if script.entry == Some(EntryCheck::Arrival) {
             self.script = Some(self.look_check(EntryCheck::FirstLook));
