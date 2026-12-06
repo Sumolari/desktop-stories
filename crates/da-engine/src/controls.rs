@@ -80,7 +80,7 @@
 use std::fmt;
 
 use crate::input::{Buttons, WALK_KEYS};
-use crate::world::{Direction, Position};
+use crate::world::{Direction, GameEnd, Position};
 
 /// The cell size in pixels.
 pub(crate) const CELL: i32 = 32;
@@ -278,7 +278,8 @@ pub struct Controls {
     /// [`crate::map_view::BLINK_TICKS`] ticks of the map, and it stays from one map to
     /// the next.
     pub map_blink: bool,
-    /// The ticks since the last change of `map_blink` (`+0x92`).
+    /// The ticks since the last change of `map_blink` (`+0x92`). The won screen counts its
+    /// ticks here too.
     pub map_ticks: u8,
     /// A teleporter opened the map (`+0x64`): a click on a kind 1 cell can take the hero
     /// there. Every way out of the map clears it.
@@ -294,6 +295,20 @@ pub struct Controls {
     /// The left button holds the thumb of the scroll bar, this many pixels below the top of
     /// the thumb.
     pub scroll_thumb: Option<i32>,
+    /// The screen at the end of the game (timer mode 7 with `+0x4C` = 2 or 3).
+    pub end_screen: Option<EndScreen>,
+}
+
+/// The screen at the end of a game: the zone of kind 13 (won) or 14 (lost) without the hero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndScreen {
+    pub end: GameEnd,
+    /// The score that the won screen shows.
+    pub score: Option<u16>,
+    /// The zone and the hero cell at the end of the game (`+0x108E`, `+0x108A`, `+0x108C`).
+    /// A click on the won screen goes back there.
+    pub zone: u16,
+    pub hero: Position,
 }
 
 /// An item that the player took from the inventory to drop it somewhere.

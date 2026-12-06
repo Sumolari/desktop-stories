@@ -12,6 +12,7 @@ use crate::characters;
 use crate::controls::{Heading, Pose};
 use crate::generator;
 use crate::scene::Sprite;
+use crate::score::ScoreRecord;
 
 /// Frames of a character, as seen on the hero frame sheet: rows of 8, where row 0 is
 /// standing and rows 1 and 2 are the two walking steps. Each column is a direction (see
@@ -234,6 +235,9 @@ impl Health {
     }
 }
 
+/// The original keeps the count of won games up to this number.
+pub const MOST_GAMES_WON: u16 = 11;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GameEnd {
     Won,
@@ -247,6 +251,23 @@ impl GameEnd {
         match self {
             Self::Won => 17,
             Self::Lost => 16,
+        }
+    }
+
+    /// The count of won games (`DESKADV.INI`, `OPTIONS`, `Count`) after this end: a won game
+    /// adds 1, up to [`MOST_GAMES_WON`] (`seg4:0x2115`). The original compares signed words.
+    #[must_use]
+    pub fn games_won_after(self, games_won: u16) -> u16 {
+        match self {
+            Self::Won => {
+                let count = games_won.wrapping_add(1);
+                if count.cast_signed() > MOST_GAMES_WON.cast_signed() {
+                    MOST_GAMES_WON
+                } else {
+                    count
+                }
+            }
+            Self::Lost => games_won,
         }
     }
 }
@@ -319,6 +340,8 @@ pub struct WorldMap {
     pub goal_item: Option<u16>,
     /// The puzzle of each gate, in gate order, then the goal (game `+0x132`).
     pub gate_puzzles: Vec<Option<u16>>,
+    /// See [`generator::GeneratedWorld::score_weight`].
+    pub score_weight: u16,
 }
 
 impl WorldMap {
@@ -332,6 +355,7 @@ impl WorldMap {
             goal: world.goal,
             goal_item: world.goal_item,
             gate_puzzles: world.gate_puzzles.clone(),
+            score_weight: world.score_weight,
         }
     }
 
@@ -540,6 +564,8 @@ pub struct World {
     /// original draws them into its screen image only, so each one stays until the game
     /// draws its cell again: a redraw instruction or a zone change.
     pub overlays: Vec<(Position, u16)>,
+    /// What the score of a won game counts.
+    pub score: ScoreRecord,
 }
 
 /// A [`World`] as plain data, to save it and load it again.
@@ -560,6 +586,8 @@ pub struct WorldParts {
     pub zone_changes: ZoneChanges,
     pub map: Option<WorldMap>,
     pub overlays: Vec<(Position, u16)>,
+    /// What the score of a won game counts.
+    pub score: ScoreRecord,
 }
 
 impl World {
@@ -581,6 +609,7 @@ impl World {
             zone_changes,
             map,
             overlays,
+            score,
         } = self.clone();
         WorldParts {
             zone,
@@ -598,6 +627,7 @@ impl World {
             zone_changes,
             map,
             overlays,
+            score,
         }
     }
 
@@ -621,6 +651,7 @@ impl World {
             zone_changes,
             map,
             overlays,
+            score,
         } = parts;
         if !zones.contains_key(&zone) {
             return None;
@@ -641,6 +672,7 @@ impl World {
             zone_changes,
             map,
             overlays,
+            score,
         };
         world.set_difficulty(difficulty);
         Some(world)
@@ -679,6 +711,7 @@ impl World {
             zone_changes,
             map: None,
             overlays: Vec::new(),
+            score: ScoreRecord::default(),
         })
     }
 
@@ -1182,6 +1215,7 @@ pub(crate) mod tests {
             goal: 0,
             goal_item: None,
             gate_puzzles: Vec::new(),
+            score_weight: 0,
         };
         for cell in cells {
             map.cells[cell.index()].zone = Some(zone);
@@ -1558,5 +1592,16 @@ pub(crate) mod tests {
         assert_eq!(world.difficulty(), MIN_DIFFICULTY);
         world.set_difficulty(500);
         assert_eq!(world.difficulty(), MAX_DIFFICULTY);
+    }
+
+    #[test]
+    fn a_won_game_counts_up_to_11_with_a_signed_compare() {
+        assert_eq!(GameEnd::Won.games_won_after(0), 1);
+        assert_eq!(GameEnd::Won.games_won_after(10), 11);
+        assert_eq!(GameEnd::Won.games_won_after(11), 11);
+        assert_eq!(GameEnd::Won.games_won_after(40), 11);
+        assert_eq!(GameEnd::Won.games_won_after(0x8000), 0x8001);
+        assert_eq!(GameEnd::Won.games_won_after(0xFFFF), 0);
+        assert_eq!(GameEnd::Lost.games_won_after(3), 3);
     }
 }

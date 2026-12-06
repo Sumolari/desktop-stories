@@ -311,6 +311,7 @@ mod tests {
             goal: 0,
             goal_item: None,
             gate_puzzles: Vec::new(),
+            score_weight: 0,
         };
         for &(index, cell) in cells {
             map.cells[index] = cell;
@@ -415,6 +416,7 @@ mod tests {
         }
         assert_eq!(blinks, [false, false, true, true, true, false]);
         assert_eq!(state.palette_step, open.palette_step);
+        state.world.score = open.world.score;
         assert_eq!(state.world, open.world);
     }
 

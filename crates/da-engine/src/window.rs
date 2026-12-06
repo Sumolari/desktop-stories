@@ -91,6 +91,8 @@ pub const ARROWS: Rect = Rect {
     right: 365,
     bottom: 290,
 };
+/// The top left corner of the score on the won screen (`seg4:0x22DA`).
+pub const SCORE_AT: Point = Point { x: 216, y: 232 };
 
 /// The height of one row of the inventory, and the size of its icon box.
 pub const ROW_HEIGHT: i32 = 32;

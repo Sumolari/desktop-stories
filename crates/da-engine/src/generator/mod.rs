@@ -207,6 +207,9 @@ pub struct GeneratedWorld {
     pub gate_puzzles: Vec<Option<u16>>,
     pub goal: u16,
     pub goal_item: Option<u16>,
+    /// Game `+0x48`: 2 × (the lines and the tunnels of the ring placement) + the length of
+    /// [`GeneratedWorld::gate_puzzles`]. The score of a won game uses it.
+    pub score_weight: u16,
     /// The history to write back.
     pub history: History,
     /// The two `rand() % 255 + 1` values of the history writer (zones, then goals).
@@ -265,7 +268,7 @@ pub fn attempt(
     }
 
     let mut plan = Plan::default();
-    run.make_plan(&mut plan, center, max_tunnels, max_lines);
+    let counters = run.make_plan(&mut plan, center, max_tunnels, max_lines);
     let mut order = [None; CELLS];
     let gates = plan::place_gates(&mut plan, &mut run.dice, &mut order);
 
@@ -317,6 +320,8 @@ pub fn attempt(
         gate_puzzles: run.gate_puzzles,
         goal,
         goal_item,
+        score_weight: u16::try_from(2 * (counters.lines + counters.tunnels) + gates + 1)
+            .unwrap_or(u16::MAX),
         history: History {
             used_zones: run.used_zones,
             recent_goals: run.recent_goals,
@@ -414,8 +419,14 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// The plan before the gates.
-    fn make_plan(&mut self, plan: &mut Plan, center: Point, max_tunnels: usize, max_lines: usize) {
+    /// The plan before the gates. Returns the counters of the ring placement.
+    fn make_plan(
+        &mut self,
+        plan: &mut Plan,
+        center: Point,
+        max_tunnels: usize,
+        max_lines: usize,
+    ) -> RingCounters {
         let ranges = size_ranges(self.options.world_size);
         plan.set(center, CENTER);
         let mut counters = RingCounters {
@@ -433,6 +444,7 @@ impl<'a> Run<'a> {
         let border = self.dice.between(ranges[3]);
         plan::place_border(plan, &mut self.dice, border);
         plan::place_strips(plan, &mut self.dice, counters.tunnels);
+        counters
     }
 
     /// The second pass (`seg3:0x8F1A`): a tunnel zone for each 101 cell, and the zone

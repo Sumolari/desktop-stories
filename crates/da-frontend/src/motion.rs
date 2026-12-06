@@ -251,6 +251,7 @@ mod tests {
             inventory_scroll: 0,
             carried: None,
             ended: None,
+            score: None,
             map: None,
         };
         let motion = Motion {

@@ -570,7 +570,23 @@ impl Play {
                 self.log
                     .push(format!("{} (press Space or Enter)", message.text));
             }
+            for event in &outcome.events {
+                if let Event::GameEnded { end } = *event {
+                    let games_won = &mut self.world_options.games_won;
+                    *games_won = end.games_won_after(*games_won);
+                    if end == GameEnd::Won {
+                        self.log.push(format!("game won: {games_won} games won"));
+                    }
+                }
+            }
         }
+    }
+
+    /// The count of won games, which the next world uses (`DESKADV.INI`, `OPTIONS`,
+    /// `Count`). It starts at 0, as the original without an INI file.
+    #[must_use]
+    pub fn games_won(&self) -> u16 {
+        self.world_options.games_won
     }
 }
 

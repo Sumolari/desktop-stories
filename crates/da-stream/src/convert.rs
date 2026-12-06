@@ -7,10 +7,10 @@ use std::fmt;
 use std::time::Duration;
 
 use da_engine::{
-    Buttons, CRand, Carried, Command, Controls, Direction, EntryCheck, Event, GameEnd, GameState,
-    GameStateParts, Heading, Health, Hero, Message, MouseAction, MouseEvent, Outcome,
-    PlacedCharacter, Point, Pose, Position, Random, Rng, ScriptRun, Sequence, Shot, Swing, Trigger,
-    World, WorldMap, WorldParts, ZoneChanges, ZoneState, generator,
+    Buttons, CRand, Carried, Command, Controls, Direction, EndScreen, EntryCheck, Event, GameEnd,
+    GameState, GameStateParts, Heading, Health, Hero, Message, MouseAction, MouseEvent, Outcome,
+    PlacedCharacter, Point, Pose, Position, Random, Rng, ScoreRecord, ScriptRun, Sequence, Shot,
+    Swing, Trigger, World, WorldMap, WorldParts, ZoneChanges, ZoneState, generator,
 };
 use da_formats::zone::{LAYERS, Zone};
 use da_formats::zone_extras::Hotspot;
@@ -201,6 +201,12 @@ fn controls_to_schema(controls: &Controls) -> s::Controls {
             index: u32::from(carried.index),
         }),
         scroll_thumb: controls.scroll_thumb,
+        end_screen: controls.end_screen.map(|screen| s::EndScreen {
+            end: game_end_to_schema(screen.end).into(),
+            score: screen.score.map(u32::from),
+            zone: u32::from(screen.zone),
+            hero: Some(position_to_schema(screen.hero)),
+        }),
     }
 }
 
@@ -237,6 +243,19 @@ fn controls_from_schema(controls: Option<s::Controls>) -> Result<Controls> {
             })
             .transpose()?,
         scroll_thumb: controls.scroll_thumb,
+        end_screen: controls
+            .end_screen
+            .map(|screen| -> Result<EndScreen> {
+                let field = "state.controls.end_screen";
+                Ok(EndScreen {
+                    end: game_end_from_schema(screen.end, field)?,
+                    score: screen.score.map(|score| number(score, field)).transpose()?,
+                    zone: number(screen.zone, field)?,
+                    hero: optional_position(screen.hero.as_ref(), field)?
+                        .ok_or_else(|| missing(field))?,
+                })
+            })
+            .transpose()?,
     })
 }
 
@@ -523,6 +542,7 @@ fn world_to_schema(world: &World) -> s::World {
         zone_changes,
         map,
         overlays,
+        score,
     } = world.to_parts();
     s::World {
         zone: u32::from(zone),
@@ -566,6 +586,11 @@ fn world_to_schema(world: &World) -> s::World {
             .collect(),
         zone_changes: Some(zone_changes_to_schema(&zone_changes)),
         map: map.as_ref().map(map_to_schema),
+        score: Some(s::ScoreRecord {
+            played_us: wide(score.played.as_micros()),
+            difficulty_count: u32::from(score.difficulty_count),
+            difficulty_sum: u32::from(score.difficulty_sum),
+        }),
     }
 }
 
@@ -642,6 +667,14 @@ fn world_from_schema(world: s::World) -> Result<World> {
             .collect::<Result<_>>()?,
         zone_changes: zone_changes_from_schema(world.zone_changes.unwrap_or_default())?,
         map: world.map.as_ref().map(map_from_schema).transpose()?,
+        score: {
+            let score = world.score.unwrap_or_default();
+            ScoreRecord {
+                played: Duration::from_micros(score.played_us),
+                difficulty_count: number(score.difficulty_count, "world.score.difficulty_count")?,
+                difficulty_sum: number(score.difficulty_sum, "world.score.difficulty_sum")?,
+            }
+        },
     };
     World::from_parts(parts).ok_or(DecodeError {
         field: "world.zones",
@@ -679,6 +712,7 @@ fn map_to_schema(map: &WorldMap) -> s::WorldMap {
                 puzzle: puzzle.map(u32::from),
             })
             .collect(),
+        score_weight: u32::from(map.score_weight),
     }
 }
 
@@ -711,6 +745,7 @@ fn map_from_schema(map: &s::WorldMap) -> Result<WorldMap> {
     };
     Ok(WorldMap {
         seed: map.seed,
+        score_weight: number(map.score_weight, "world.map.score_weight")?,
         cells: cells.try_into().map_err(|_| DecodeError {
             field,
             problem: "not one entry for each cell of the world",

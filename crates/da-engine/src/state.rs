@@ -5,7 +5,9 @@ use da_formats::GameData;
 use crate::attack;
 use crate::characters;
 use crate::command::Command;
-use crate::controls::{self, Carried, Controls, Heading, MouseAction, MouseEvent, Point, Pose};
+use crate::controls::{
+    self, Carried, Controls, EndScreen, Heading, MouseAction, MouseEvent, Point, Pose,
+};
 use crate::generator;
 use crate::input::Buttons;
 use crate::inventory::{self, ScrollPart};
@@ -30,8 +32,15 @@ pub const MAX_TICK_LENGTH: Duration = Duration::from_millis(185);
 const PUSH_SOUND: u16 = 1;
 /// `INDYHURT.WAV`.
 pub(crate) const HURT_SOUND: u16 = 4;
-/// `SCHWING.WAV`, when a teleporter opens the map.
-const TELEPORT_SOUND: u16 = 0;
+/// The zone kinds of the won screen (zone `YouWin`) and the lost screen (zone `TryAgain`).
+const WON_ZONE_KIND: u16 = 13;
+const LOST_ZONE_KIND: u16 = 14;
+/// The won screen counts its ticks up to this number (`seg4:0x2774`).
+const MOST_WON_TICKS: u8 = 51;
+/// A click on the won screen goes back to the game only after more ticks than this.
+const WON_SCREEN_TICKS: u8 = 50;
+/// Zone `Ending15H`: a game won in this zone stays on the won screen (`seg4:0x50F4`).
+const NO_RETURN_ZONE: u16 = 338;
 
 /// Everything that decides what happens next. Two equal states that get the same
 /// buttons always give equal next states.
@@ -116,8 +125,8 @@ pub enum Event {
     NotImplemented {
         opcode: u16,
     },
-    /// The game ended. The original then plays [`GameEnd::sound`] and, for a won game, adds
-    /// 1 to the number of won games.
+    /// The game ended. For a won game, the original then counts it (see
+    /// [`GameEnd::games_won_after`]) and writes the count to `DESKADV.INI`.
     GameEnded {
         end: GameEnd,
     },
@@ -212,13 +221,26 @@ impl GameState {
         let mut state = self.clone();
         let mut events = Vec::new();
         state.tick += 1;
-        // Timer mode 7 does not turn the palette.
-        if state.message.is_none() && !state.controls.map_open {
+        state.world.score.played += state.tick_length;
+        let ending = state.world.ending.take();
+        // Timer mode 7 does not turn the palette, and neither does the tick that ends the
+        // game.
+        if ending.is_none()
+            && state.message.is_none()
+            && !state.controls.map_open
+            && state.controls.end_screen.is_none()
+        {
             state.palette_step += 1;
         }
         state.follow_buttons(input);
-        if state.controls.map_open {
+        if let Some(end) = ending {
+            state.end_game(game, end, &mut events);
+        } else if state.controls.map_open {
             state.map_tick();
+        } else if let Some(screen) = state.controls.end_screen {
+            if screen.end == GameEnd::Won {
+                state.controls.map_ticks = (state.controls.map_ticks + 1).min(MOST_WON_TICKS);
+            }
         } else if state.controls.carried.is_some() {
             // Timer mode 4 only turns the palette and draws the item (`seg4:0x26DA`).
             state.controls.pressed = Buttons::NONE;
@@ -228,6 +250,7 @@ impl GameState {
         if !state.normal_play() {
             state.controls.walking = false;
         }
+        state.count_item_sounds(&events);
         Outcome {
             command: Command::Tick(input),
             events,
@@ -237,11 +260,6 @@ impl GameState {
 
     fn run_tick(&mut self, game: &GameData, events: &mut Vec<Event>) {
         let pressed = std::mem::take(&mut self.controls.pressed);
-        if let Some(end) = self.world.ending.take() {
-            self.world.ended = Some(end);
-            events.push(Event::GameEnded { end });
-            events.push(Event::Sound { sound: end.sound() });
-        }
         if self.message.is_some() {
             if !pressed.contains(Buttons::ACTION) {
                 return;
@@ -271,13 +289,11 @@ impl GameState {
         let mut attacked = false;
         let mut walked = false;
         if self.script.is_none() {
-            if self.world.ended.is_none() {
-                if self.controls.mouse_walk {
-                    self.controls.walking = true;
-                }
-                self.move_characters(game, events);
-                attacked = self.world.swing.is_some();
+            if self.controls.mouse_walk {
+                self.controls.walking = true;
             }
+            self.move_characters(game, events);
+            attacked = self.world.swing.is_some();
             self.script = if attacked {
                 attack::step(&mut self.world, game, events)
                     .map(|trigger| ScriptRun::new(self.world.zone, trigger))
@@ -334,6 +350,7 @@ impl GameState {
             }
             Command::Mouse(event) => state.mouse(game, event),
         };
+        state.count_item_sounds(&events);
         Outcome {
             command,
             events,
@@ -362,8 +379,8 @@ impl GameState {
 
     /// The player drops `item` from the inventory on the hero, between two ticks. The
     /// original allows it only in normal play: not during a text, a found item, a script
-    /// check, a wait, an attack, or after the end of the game. Returns what happened;
-    /// nothing when the drop is not allowed or the hero does not have the item.
+    /// check, a wait, an attack, or on the end screen. Returns what happened; nothing when
+    /// the drop is not allowed or the hero does not have the item.
     pub fn drop_item_on_hero(&mut self, game: &GameData, item: u16) -> Vec<Event> {
         let mut events = Vec::new();
         if self.normal_play() && self.world.inventory.contains(&item) {
@@ -372,8 +389,8 @@ impl GameState {
         events
     }
 
-    /// Not during a text, a found item, a script check, a wait, an attack, the map, or
-    /// after the end of the game. Only normal play has the standing and walking modes.
+    /// Not during a text, a found item, a script check, a wait, an attack, the map, or on
+    /// the end screen. Only normal play has the standing and walking modes.
     fn normal_play(&self) -> bool {
         !self.controls.map_open
             && self.message.is_none()
@@ -381,8 +398,85 @@ impl GameState {
             && self.script.is_none()
             && self.wait == 0
             && self.world.swing.is_none()
-            && self.world.ended.is_none()
+            && self.controls.end_screen.is_none()
             && self.controls.carried.is_none()
+    }
+
+    fn count_item_sounds(&mut self, events: &[Event]) {
+        let difficulty = self.world.difficulty();
+        for event in events {
+            if *event
+                == (Event::Sound {
+                    sound: items::ITEM_SOUND,
+                })
+            {
+                self.world.score.add_item_sound(difficulty);
+            }
+        }
+    }
+
+    /// The end of the game, at the start of the tick after "win game" or "lose game"
+    /// (`seg4:0x20A8`). The hero is hidden, and the zone of the won or lost screen becomes
+    /// the current zone: after a won game with the frames of a door (`seg4:0x0000`), then
+    /// the score; after a lost game at once. The original then shows the screen in timer
+    /// mode 7, so the check in progress does not go on.
+    fn end_game(&mut self, game: &GameData, end: GameEnd, events: &mut Vec<Event>) {
+        let mut screen = EndScreen {
+            end,
+            score: None,
+            zone: self.world.zone,
+            hero: self.world.hero.position,
+        };
+        self.world.ended = Some(end);
+        self.world.hero.visible = false;
+        self.controls.mouse_walk = false;
+        self.script = None;
+        self.message = None;
+        self.wait = 0;
+        self.found_item = None;
+        events.push(Event::GameEnded { end });
+        let kind = match end {
+            GameEnd::Won => WON_ZONE_KIND,
+            GameEnd::Lost => LOST_ZONE_KIND,
+        };
+        let zone = game.zones.iter().position(|zone| zone.kind == kind);
+        if let Some(zone) = zone.and_then(|zone| u16::try_from(zone).ok()) {
+            let from = self.world.zone;
+            if self.world.enter(game, zone, Some(Position { x: 0, y: 0 })) {
+                events.push(Event::ChangedZone { from, to: zone });
+            }
+        }
+        if end == GameEnd::Won {
+            let weight = self.world.map.as_ref().map_or(0, |map| map.score_weight);
+            screen.score = Some(self.world.score.score(weight));
+        }
+        events.push(Event::Sound { sound: end.sound() });
+        self.controls.map_ticks = 0;
+        self.controls.end_screen = Some(screen);
+    }
+
+    /// A press of the left button on the end screen (`seg4:0x50BE`). On the won screen,
+    /// after [`WON_SCREEN_TICKS`] ticks, the hero goes back to the cell where the game was
+    /// won, and the game goes on in the standing mode. The original sets the zone without
+    /// the zone change mode, so no check runs.
+    fn end_screen_click(&mut self, game: &GameData, screen: EndScreen) -> Vec<Event> {
+        let mut events = Vec::new();
+        if screen.end != GameEnd::Won
+            || self.controls.map_ticks <= WON_SCREEN_TICKS
+            || screen.zone == NO_RETURN_ZONE
+        {
+            return events;
+        }
+        let from = self.world.zone;
+        if self.world.enter(game, screen.zone, Some(screen.hero)) {
+            events.push(Event::ChangedZone {
+                from,
+                to: screen.zone,
+            });
+        }
+        self.world.hero.visible = true;
+        self.controls.end_screen = None;
+        events
     }
 
     /// The key messages for the buttons of a tick: the released buttons, then the pressed
@@ -445,7 +539,7 @@ impl GameState {
             return;
         }
         events.push(Event::Sound {
-            sound: TELEPORT_SOUND,
+            sound: items::ITEM_SOUND,
         });
         let controls = &mut self.controls;
         controls.map_open = true;
@@ -543,6 +637,9 @@ impl GameState {
                 self.controls.left_button = true;
                 self.controls.inventory_press = false;
                 self.controls.item_click = self.found_item_at(at);
+                if let Some(screen) = self.controls.end_screen {
+                    return self.end_screen_click(game, screen);
+                }
                 if self.controls.map_open {
                     if self.message.is_none() {
                         return self.map_click(game, at);
@@ -1520,5 +1617,101 @@ mod tests {
         let tick = state.step(&game, Buttons::LEFT);
         assert!(tick.events.contains(&Event::Sound { sound: HURT_SOUND }));
         assert_eq!(tick.state.world.health, crate::world::Health::FULL);
+    }
+
+    /// The test game with a won zone (2) and a lost zone (3).
+    fn game_with_end_zones() -> GameData {
+        let mut game = game();
+        for kind in [WON_ZONE_KIND, LOST_ZONE_KIND] {
+            let mut zone = game.zones[1].clone();
+            zone.kind = kind;
+            game.zones.push(zone);
+        }
+        game
+    }
+
+    const LEFT_CLICK: Command = Command::Mouse(MouseEvent {
+        action: MouseAction::LeftDown,
+        at: Point { x: 10, y: 10 },
+    });
+
+    fn ticks(game: &GameData, state: &GameState, count: usize) -> GameState {
+        let outcomes = state.run(game, std::iter::repeat_n(Buttons::NONE, count));
+        outcomes.last().map_or_else(|| state.clone(), |outcome| outcome.state.clone())
+    }
+
+    #[test]
+    fn a_won_game_shows_the_won_zone_and_a_click_after_51_ticks_goes_back() {
+        let game = game_with_end_zones();
+        let mut state = ready(&game, 0, 0);
+        state.world.score.add_item_sound(60);
+        state.world.ending = Some(GameEnd::Won);
+        let hero = state.world.hero.position;
+        let end = state.step(&game, Buttons::NONE);
+        assert_eq!(
+            end.events,
+            [
+                Event::GameEnded { end: GameEnd::Won },
+                Event::ChangedZone { from: 0, to: 2 },
+                Event::Sound { sound: 17 },
+            ]
+        );
+        let screen = end.state;
+        assert_eq!(screen.world.zone, 2);
+        assert!(!screen.world.hero.visible);
+        assert_eq!(screen.palette_step, state.palette_step);
+        // Without a map the weight is 0: 300 for the time and 4 × 60 for the difficulty.
+        assert_eq!(screen.controls.end_screen.unwrap().score, Some(540));
+
+        let early = ticks(&game, &screen, 50);
+        assert!(early.apply(&game, LEFT_CLICK).state.controls.end_screen.is_some());
+        let back = ticks(&game, &early, 1).apply(&game, LEFT_CLICK);
+        assert_eq!(back.events, [Event::ChangedZone { from: 2, to: 0 }]);
+        let world = &back.state.world;
+        assert_eq!((world.zone, world.hero.position), (0, hero));
+        assert!(world.hero.visible);
+        assert_eq!(world.ended, Some(GameEnd::Won));
+        assert_eq!(back.state.controls.end_screen, None);
+    }
+
+    #[test]
+    fn a_lost_game_shows_the_lost_zone_until_a_new_game() {
+        let game = game_with_end_zones();
+        let mut state = ready(&game, 0, 0);
+        state.world.ending = Some(GameEnd::Lost);
+        let end = state.step(&game, Buttons::NONE);
+        assert_eq!(
+            end.events,
+            [
+                Event::GameEnded { end: GameEnd::Lost },
+                Event::ChangedZone { from: 0, to: 3 },
+                Event::Sound { sound: 16 },
+            ]
+        );
+        assert_eq!(end.state.controls.end_screen.unwrap().score, None);
+        let later = ticks(&game, &end.state, 60).apply(&game, LEFT_CLICK).state;
+        assert_eq!(later.world.zone, 3);
+        assert_eq!(later.controls.map_ticks, 0);
+        assert!(later.controls.end_screen.is_some());
+    }
+
+    #[test]
+    fn each_item_sound_counts_the_difficulty_for_the_score() {
+        let game = game();
+        let mut state = ready(&game, 0, 0);
+        state.count_item_sounds(&[
+            Event::Sound {
+                sound: items::ITEM_SOUND,
+            },
+            Event::Sound { sound: HURT_SOUND },
+            Event::Sound {
+                sound: items::ITEM_SOUND,
+            },
+        ]);
+        let score = state.world.score;
+        assert_eq!(
+            (score.difficulty_count, score.difficulty_sum),
+            (2, 2 * crate::world::DEFAULT_DIFFICULTY)
+        );
     }
 }

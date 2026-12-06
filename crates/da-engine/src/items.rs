@@ -28,7 +28,8 @@ use crate::state::{Event, HURT_SOUND};
 use crate::world::{Health, OBJECT_LAYER, Position, World};
 
 /// `SCHWING.WAV`.
-const ITEM_SOUND: u16 = 0;
+/// The score counts the difficulty at each one (`seg3:0xE554`).
+pub(crate) const ITEM_SOUND: u16 = 0;
 /// `NOGO.WAV`.
 pub(crate) const NO_GO_SOUND: u16 = 8;
 /// `SHPOONK.WAV`, when an item goes into the inventory.
@@ -696,7 +697,9 @@ mod tests {
         assert_eq!((carried.item, carried.index), (WHIP, 5));
         let before = state.clone();
         run(&game, &mut state, &[TWO_TICKS]);
-        assert_eq!(state.world, before.world, "the carry mode stops the game");
+        let mut world = state.world.clone();
+        world.score = before.world.score;
+        assert_eq!(world, before.world, "the carry mode stops the game");
         let events = run(&game, &mut state, &[click(400, 272)]);
         assert_eq!(sounds(&events), [ITEM_SOUND]);
         assert_eq!(state.world.weapon, Some(1));
@@ -825,6 +828,7 @@ mod tests {
             goal: 0,
             goal_item: None,
             gate_puzzles: vec![Some(GATE_PUZZLE)],
+            score_weight: 0,
         });
         let zone = state.world.zone_state_mut();
         zone.set_tile(TARGET, OBJECT_LAYER, Some(CHARACTER_TILE));

@@ -8,6 +8,10 @@
 //! default static colors there (the table of Wine, `dlls/win32u/dib.c`), and the window
 //! colors are the static entries of the Windows 3.1 default colors: button face light
 //! gray, shadow dark gray, highlight white, text black.
+//!
+//! The won screen writes the score with the font of the window (`seg4:0x22F7`), which is
+//! the Windows "System" font. That font is not free, so the score uses the font of the
+//! inventory names.
 
 use da_engine::inventory;
 use da_engine::window::{self, INVENTORY, INVENTORY_ROWS, PLAY_AREA, ROW_HEIGHT, Rect};
@@ -25,6 +29,8 @@ const BLACK: u8 = 0;
 const BUTTON_FACE: u8 = 7;
 const BUTTON_SHADOW: u8 = 248;
 const BUTTON_HIGHLIGHT: u8 = 255;
+/// The text color of the score, `0xFFFFFF`.
+const WHITE: u8 = 255;
 /// The button face color, as the original asks the game palette for it
 /// (`GetNearestPaletteIndex`, `seg4:0x3592`): the background of the inventory tiles.
 const BUTTON_FACE_RGB: Rgb = Rgb {
@@ -98,6 +104,10 @@ pub fn window_frame(
         PLAY_AREA.top,
         Transparent::Opaque,
     );
+    if let Some(score) = scene.score {
+        let Point { x, y } = window::SCORE_AT;
+        item_font::draw(&mut image.0, x, y, &score.to_string(), WHITE);
+    }
     if let Some((carried, at)) = scene.carried {
         let tile = tile_image(game, carried.item, TILE_SIZE)?;
         image.copy(&tile, at.x, at.y, Transparent::Skip);
@@ -662,5 +672,21 @@ mod tests {
         assert_eq!(pixel(&window, 384, 256), BUTTON_HIGHLIGHT);
         assert_eq!(pixel(&window, 382, 254), BUTTON_SHADOW);
         assert_eq!(pixel(&window, 336, 250), GREEN, "lit up arrow");
+    }
+
+    #[test]
+    fn the_won_screen_writes_the_score_in_white() {
+        let (game, mut scene) = scene_with(Vec::new());
+        let text = Rect {
+            left: window::SCORE_AT.x,
+            top: window::SCORE_AT.y,
+            right: window::SCORE_AT.x + 30,
+            bottom: window::SCORE_AT.y + 16,
+        };
+        let before = window_frame(&game, &scene, &[]).unwrap();
+        assert!(!colors_in(&before, text).contains(&WHITE));
+        scene.score = Some(540);
+        let won = window_frame(&game, &scene, &[]).unwrap();
+        assert!(colors_in(&won, text).contains(&WHITE));
     }
 }

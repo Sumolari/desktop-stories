@@ -58,6 +58,8 @@ pub struct Scene {
     /// (`seg4:0x6304`).
     pub carried: Option<(Carried, Point)>,
     pub ended: Option<GameEnd>,
+    /// The score that the won screen writes at [`window::SCORE_AT`].
+    pub score: Option<u16>,
     /// The world map, when it shows in the play area instead of the zone.
     pub map: Option<MapScene>,
 }
@@ -136,6 +138,7 @@ impl Scene {
                     )
                 }),
             ended: world.ended,
+            score: state.controls.end_screen.and_then(|screen| screen.score),
             map: MapScene::new(game, state),
         }
     }

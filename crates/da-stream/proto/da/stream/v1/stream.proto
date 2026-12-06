@@ -187,6 +187,17 @@ message Controls {
   Carried carried = 18;
   // The left button holds the thumb of the scroll bar, this many pixels below its top.
   optional sint32 scroll_thumb = 19;
+  // The screen at the end of the game, if it shows.
+  EndScreen end_screen = 20;
+}
+
+message EndScreen {
+  GameEnd end = 1;
+  // The score that the won screen shows.
+  optional uint32 score = 2;
+  // The zone and the hero cell at the end of the game.
+  uint32 zone = 3;
+  Position hero = 4;
 }
 
 message Carried {
@@ -242,6 +253,16 @@ message World {
   ZoneChanges zone_changes = 14;
   // The map of a generated world. Not set for a game that starts in a zone.
   WorldMap map = 15;
+  // What the score of a won game counts.
+  ScoreRecord score = 16;
+}
+
+message ScoreRecord {
+  // The play time since the world start, in microseconds.
+  uint64 played_us = 1;
+  // The count and the 16-bit sum of the difficulties at the item sounds.
+  uint32 difficulty_count = 2;
+  uint32 difficulty_sum = 3;
 }
 
 message WorldMap {
@@ -257,6 +278,8 @@ message WorldMap {
   optional uint32 goal_item = 6;
   // The puzzle of each gate, in gate order, then the goal.
   repeated GatePuzzle gate_puzzles = 7;
+  // The weight that the score divides the play time by.
+  uint32 score_weight = 8;
 }
 
 message GatePuzzle {

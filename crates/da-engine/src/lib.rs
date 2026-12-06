@@ -18,6 +18,7 @@ pub mod map_view;
 pub mod random;
 mod rng;
 mod scene;
+mod score;
 mod script;
 mod state;
 #[cfg(any(test, feature = "test-support"))]
@@ -27,12 +28,15 @@ mod world;
 
 pub use attack::{DEATH_SOUND, Swing};
 pub use command::{Command, OTHER_KEY};
-pub use controls::{Carried, Controls, Heading, MouseAction, MouseEvent, Point, Pose, view_origin};
+pub use controls::{
+    Carried, Controls, EndScreen, Heading, MouseAction, MouseEvent, Point, Pose, view_origin,
+};
 pub use input::Buttons;
 pub use items::{BANANA_TEXT, BANANA_WAVE};
 pub use random::{CRand, RAND_MAX, Random, RandomGenerator, RandomKind, Sequence};
 pub use rng::Rng;
 pub use scene::{MapScene, Scene, Sprite};
+pub use score::ScoreRecord;
 pub use script::{
     EntryCheck, Message, ScriptRun, Trigger, WAIT_UNIT, ZONE_CHANGE_TICKS_BETWEEN_CHECKS,
 };
@@ -42,6 +46,6 @@ pub use state::{
 };
 pub use world::{
     CharacterBump, DEFAULT_DIFFICULTY, Direction, GameEnd, Health, Hero, MAX_DIFFICULTY,
-    MIN_DIFFICULTY, Neighbors, OBJECT_LAYER, PlacedCharacter, Position, Push, Shot, Step, World,
-    WorldMap, WorldParts, ZoneChanges, ZoneState,
+    MIN_DIFFICULTY, MOST_GAMES_WON, Neighbors, OBJECT_LAYER, PlacedCharacter, Position, Push, Shot,
+    Step, World, WorldMap, WorldParts, ZoneChanges, ZoneState,
 };

@@ -624,6 +624,7 @@ mod tests {
     use da_formats::action::Action;
 
     use super::*;
+    use crate::controls::{MouseAction, MouseEvent, Point};
     use crate::input::Buttons;
     use crate::state::GameState;
     use crate::test_game::{WALL, game};
@@ -1217,10 +1218,21 @@ mod tests {
                 Event::Sound { sound: 17 }
             ]
         );
-        let later = (0..20).fold(second.state, |state, _| {
-            state.step(&game, Buttons::NONE).state
+        let ticks = |state: GameState, count| {
+            (0..count).fold(state, |state: GameState, _| {
+                state.step(&game, Buttons::NONE).state
+            })
+        };
+        // The won screen stops the game until a click after 51 ticks.
+        let screen = ticks(second.state, 51);
+        assert_eq!(screen.world.zone_state().counter, 0);
+        let click = crate::command::Command::Mouse(MouseEvent {
+            action: MouseAction::LeftDown,
+            at: Point { x: 10, y: 10 },
         });
-        assert_eq!(later.world.zone_state().counter, 5);
+        let back = screen.apply(&game, click).state;
+        assert_eq!(back.controls.end_screen, None);
+        assert_eq!(ticks(back, 20).world.zone_state().counter, 5);
     }
 
     #[test]
@@ -1313,6 +1325,7 @@ mod tests {
             goal: 0,
             goal_item: Some(GIVEN),
             gate_puzzles: Vec::new(),
+            score_weight: 0,
         });
         state
     }
