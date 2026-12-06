@@ -94,6 +94,13 @@
               # Makes the JavaScript side of the web front end. Its version must be the
               # same as the `wasm-bindgen` crate version in `crates/da-web/Cargo.toml`.
               pkgs.wasm-bindgen-cli_0_2_130
+              # Run the original game in Windows for Workgroups 3.11, to compare it with
+              # the engine. Windows and the game are not in the repository. QEMU runs
+              # without a window and takes keys, mouse moves and screen captures through
+              # its control socket (socat connects to it).
+              pkgs.dosbox-x
+              pkgs.qemu
+              pkgs.socat
               da-cli
               da-web
             ];

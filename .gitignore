@@ -5,3 +5,8 @@ orig
 .direnv/
 target/
 binary
+
+# Windows and DOS images, and the emulator disks with Windows and the game
+/iso/
+/dosbox/
+/qemu/
