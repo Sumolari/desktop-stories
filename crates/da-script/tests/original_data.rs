@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use da_engine::{Buttons, Event, GameState, Position};
+use da_engine::{Buttons, Event, GameState, Heading, Position, Random};
 use da_formats::GameData;
 use da_script::InputScript;
 
@@ -236,4 +236,159 @@ fn a_walk_out_of_a_room_says_no_go() {
     assert!(last.events.contains(&Event::Sound { sound: NO_GO_SOUND }));
     assert_eq!(last.state.world.zone, 108);
     assert_eq!(last.state.world.hero.position, Position { x: 4, y: 8 });
+}
+
+/// In zone 120 the object at (13, 7) blocks a step to the right from (12, 7), and the cell
+/// above it is empty: after the bump check the hero steps up and to the right, onto
+/// (13, 6), and keeps its direction. The next step goes right again. The original game in
+/// QEMU makes the same steps.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn a_bump_into_an_object_steps_the_hero_around_it() {
+    let game = load();
+    let outcomes = run(&game, "world 1\n10 -\n2 down\n2 -\n3 right\n");
+    let cells: Vec<Position> = outcomes[outcomes.len() - 3..]
+        .iter()
+        .map(|outcome| outcome.state.world.hero.position)
+        .collect();
+    assert_eq!(
+        cells,
+        [
+            Position { x: 12, y: 7 },
+            Position { x: 13, y: 6 },
+            Position { x: 14, y: 6 }
+        ]
+    );
+    let hero = &outcomes[outcomes.len() - 2].state.world.hero;
+    assert_eq!(hero.heading, Heading::RIGHT);
+    assert_eq!(hero.pose.heading, Heading::RIGHT);
+}
+
+/// A walk in the world that the original made after its start world (seed 1120660242,
+/// with the history of its start `DESKADV.INI`): left over the edge of zone 120 into
+/// zone 335, where three enemies walk and one hits the hero, then down, left and up over
+/// the top edge. Recorded in QEMU tick by tick: the hero cell and the state of the C
+/// library `rand()` at the start of each tick, from tick 1, and again at each change. The
+/// original read the clock for the side of the move check, and it counted the character
+/// ticks from the program start; for the record, both were set as the engine has them
+/// (an even clock, and 4 counted ticks at tick 0).
+const ORIGINAL_WALK: &str = "world 1120660242
+used-zones 70 11 196 103 364 352 84 161 354 224 81 33 324
+recent-goals 134 106 136 49
+10 -
+3 -
+38 left
+5 -
+15 down
+5 -
+25 left
+5 -
+30 up
+3 -
+";
+
+const ORIGINAL_WALK_TICKS: &[(usize, usize, usize, u32)] = &[
+    (1, 11, 5, 4_250_292_570),
+    (4, 10, 5, 4_250_292_570),
+    (5, 9, 5, 4_250_292_570),
+    (6, 8, 5, 4_250_292_570),
+    (7, 7, 5, 4_250_292_570),
+    (8, 6, 5, 4_250_292_570),
+    (9, 5, 5, 4_250_292_570),
+    (10, 4, 5, 4_250_292_570),
+    (11, 3, 5, 4_250_292_570),
+    (12, 2, 5, 4_250_292_570),
+    (13, 1, 5, 4_250_292_570),
+    (14, 0, 5, 4_250_292_570),
+    (15, 17, 5, 4_250_292_570),
+    (16, 16, 5, 4_250_292_570),
+    (17, 15, 4, 1_033_350_824),
+    (18, 14, 4, 1_033_350_824),
+    (19, 14, 4, 486_437_318),
+    (21, 14, 4, 1_928_438_324),
+    (23, 14, 4, 3_057_228_658),
+    (25, 14, 4, 1_713_827_072),
+    (27, 14, 4, 2_873_506_398),
+    (29, 14, 4, 2_157_517_580),
+    (31, 14, 4, 931_920_522),
+    (33, 14, 4, 941_684_824),
+    (35, 14, 4, 1_275_578_358),
+    (37, 14, 4, 3_734_671_588),
+    (39, 14, 4, 2_684_893_917),
+    (41, 14, 4, 2_238_301_354),
+    (43, 14, 4, 2_382_882_585),
+    (45, 14, 4, 401_302_460),
+    (47, 14, 4, 942_166_275),
+    (49, 14, 4, 3_019_306_504),
+    (51, 14, 4, 4_088_947_423),
+    (53, 14, 5, 1_060_434_836),
+    (55, 14, 5, 3_429_655_885),
+    (57, 14, 6, 2_948_692_442),
+    (58, 14, 7, 2_948_692_442),
+    (59, 13, 8, 4_050_037_385),
+    (60, 14, 9, 4_050_037_385),
+    (61, 14, 10, 3_070_848_383),
+    (63, 14, 10, 1_749_773_317),
+    (65, 14, 10, 4_146_956_187),
+    (67, 13, 10, 1_799_742_913),
+    (69, 13, 10, 1_662_603_255),
+    (71, 13, 10, 3_902_641_085),
+    (73, 13, 10, 2_373_771_923),
+    (75, 13, 10, 2_482_123_257),
+    (77, 13, 10, 4_015_430_511),
+    (79, 13, 10, 3_015_162_997),
+    (81, 13, 10, 772_740_747),
+    (83, 13, 10, 3_874_647_857),
+    (85, 13, 10, 1_339_371_495),
+    (87, 13, 10, 1_597_163_053),
+    (89, 13, 10, 4_198_105_987),
+    (91, 13, 10, 1_255_243_113),
+    (93, 13, 10, 386_723_167),
+    (95, 13, 10, 1_802_211_557),
+    (97, 14, 9, 2_071_431_547),
+    (98, 13, 8, 2_071_431_547),
+    (99, 13, 7, 345_914_529),
+    (100, 13, 6, 345_914_529),
+    (101, 12, 5, 1_834_595_287),
+    (102, 12, 4, 1_834_595_287),
+    (103, 12, 3, 251_853_981),
+    (104, 12, 2, 251_853_981),
+    (105, 12, 1, 585_468_019),
+    (106, 12, 0, 585_468_019),
+    (107, 12, 17, 460_033_241),
+    (108, 12, 16, 460_033_241),
+    (109, 12, 15, 460_033_241),
+];
+
+/// The last tick of [`ORIGINAL_WALK_TICKS`].
+const ORIGINAL_WALK_LAST_TICK: usize = 129;
+/// The ticks of the script before tick 1 of the record: the original was at tick 0
+/// when the engine is at tick 10.
+const ORIGINAL_WALK_OFFSET: usize = 10;
+
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn a_walk_with_enemies_is_the_walk_of_the_original() {
+    let game = load();
+    let outcomes = run(&game, ORIGINAL_WALK);
+    let mut expected = ORIGINAL_WALK_TICKS.iter().peekable();
+    let mut now = (0, 0, 0);
+    for tick in 1..=ORIGINAL_WALK_LAST_TICK {
+        if let Some(&(_, x, y, random)) = expected.next_if(|entry| entry.0 == tick) {
+            now = (x, y, random);
+        }
+        let state = &outcomes[tick + ORIGINAL_WALK_OFFSET - 1].state;
+        let Random::CLibrary(random) = &state.random else {
+            panic!("a world uses the C library rand()");
+        };
+        assert_eq!(
+            (
+                state.world.hero.position.x,
+                state.world.hero.position.y,
+                random.state()
+            ),
+            now,
+            "tick {tick}"
+        );
+    }
 }

@@ -62,6 +62,8 @@
 //! - Direction (0, 0): the hero shows the standing frame.
 //! - A tile on the object layer of the target cell: the hero bumps into it and does not
 //!   turn. The hero pushes the object if Shift is held.
+//!   After the bump check, if nothing else happened, the hero steps diagonally around the
+//!   object when a cell to its side is empty (see `GameState::step_aside`).
 //! - A target cell out of the zone: the hero goes into the zone of the next world cell, or
 //!   the original plays `NOGO.WAV` (see `World::cross_edge` for the rules). The change
 //!   has no frames: the original slides the view in 18 steps of 50 ms inside one timer

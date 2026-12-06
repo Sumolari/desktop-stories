@@ -137,6 +137,8 @@ pub struct ScriptRun {
     pub prevents_push: bool,
     /// An instruction played a sound (bit 0 of the result of `seg3:0x2918`).
     pub played_sound: bool,
+    /// "move hero" or "walk hero" ran (bit 2 of the result of `seg3:0x2918`).
+    pub moved_hero: bool,
     /// A drop of an item next to the hero started the check (`seg4:0x46CC`): this sound
     /// plays when the check is done, if no instruction played a sound.
     pub drop_sound: Option<u16>,
@@ -170,6 +172,7 @@ impl ScriptRun {
             push: None,
             prevents_push: false,
             played_sound: false,
+            moved_hero: false,
             drop_sound: None,
         }
     }
@@ -387,6 +390,7 @@ impl ScriptRun {
             i::HIDE_HERO => world.hero.visible = false,
             i::SHOW_HERO => world.hero.visible = true,
             i::MOVE_HERO => {
+                self.moved_hero = true;
                 if let Some(cell) = position(a0, a1) {
                     world.hero.position = cell;
                 }
@@ -403,7 +407,10 @@ impl ScriptRun {
             | i::DISABLE_CHARACTER
             | i::ENABLE_ALL_CHARACTERS
             | i::DISABLE_ALL_CHARACTERS => set_characters_enabled(command, world),
-            i::WALK_HERO => return self.walk_hero(command, world),
+            i::WALK_HERO => {
+                self.moved_hero = true;
+                return self.walk_hero(command, world);
+            }
             i::WIN_GAME | i::LOSE_GAME => end_game(command, world),
             i::ADD_ITEM => add_item(a0, game, world, events),
             i::TAKE_ITEM_AT => self.take_item_at(command, world),

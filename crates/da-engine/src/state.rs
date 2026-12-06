@@ -969,6 +969,20 @@ impl GameState {
             return None;
         }
         let pushing = self.previous_input.contains(Buttons::PUSH) && !heading.is_diagonal();
+        let script = self.step_hero(game, heading, pushing, events);
+        self.follow_cursor();
+        script
+    }
+
+    /// The step of one cell in `heading` (`seg4:0x733E`). Returns the script check that the
+    /// step starts: a bump into an object, or the entry into another zone.
+    fn step_hero(
+        &mut self,
+        game: &GameData,
+        heading: Heading,
+        pushing: bool,
+        events: &mut Vec<Event>,
+    ) -> Option<ScriptRun> {
         items::hotspot_pass(&mut self.world, game, events);
         let from = self.world.zone;
         let ahead = heading
@@ -977,7 +991,7 @@ impl GameState {
         let step = self
             .world
             .walk(game, heading, self.controls.step_counter, pushing);
-        let script = match step {
+        match step {
             Step::Moved => {
                 let to = self.world.hero.position;
                 events.push(Event::Moved { to });
@@ -1044,22 +1058,63 @@ impl GameState {
                 });
                 None
             }
-        };
+        }
+    }
+
+    /// After each walk step out of the keyboard mode, the cursor sets the direction again
+    /// from the new hero cell (`seg4:0x86DB`).
+    fn follow_cursor(&mut self) {
         if !self.controls.keyboard
             && let Some(cursor) = self.controls.cursor
         {
             self.mouse_move(cursor, true);
         }
         self.set_cursor();
-        script
+    }
+
+    /// After a bump check that did not stop the walk, push, take an item or move the hero
+    /// (`seg4:0x767D`), the hero tries the cells to the side of the bumped cell with the move
+    /// check of the characters (`seg3:0x2710`), and steps diagonally into the first empty
+    /// one. The hero keeps its direction and its frame. When the check emptied the bumped
+    /// cell, the hero goes onto it, and a hotspot there takes no effect (`seg4:0x85EC`).
+    fn step_aside(&mut self, game: &GameData, bumped: Position, events: &mut Vec<Event>) {
+        let from = characters::cell(self.world.hero.position);
+        let ahead = characters::cell(bumped);
+        let step = (ahead.0 - from.0, ahead.1 - from.1);
+        match characters::check_move(&self.world, from, step, self.move_side()) {
+            characters::MoveCheck::Stop => {}
+            characters::MoveCheck::Free => {
+                self.world.hero.position = bumped;
+                self.world.hero.pose = Pose {
+                    heading: self.world.hero.heading,
+                    step: self.controls.step_counter,
+                };
+                events.push(Event::Moved { to: bumped });
+                self.follow_cursor();
+            }
+            characters::MoveCheck::Turn((dx, dy)) => {
+                let turned = Heading::new(
+                    i8::try_from(step.0 + dx).unwrap_or(0),
+                    i8::try_from(step.1 + dy).unwrap_or(0),
+                );
+                self.script = self.step_hero(game, turned, false, events);
+                self.world.hero.pose.heading = self.world.hero.heading;
+                self.follow_cursor();
+            }
+        }
+    }
+
+    /// The first side that the move check tries: the parity of `GetTickCount()`. The engine
+    /// uses the time since the start of the run (ticks × tick length) as that clock.
+    fn move_side(&self) -> i32 {
+        let clock = u128::from(self.tick) * self.tick_length.as_millis();
+        if clock.is_multiple_of(2) { 1 } else { -1 }
     }
 
     /// The characters of the zone act before the hero, as in the timer tick of the
-    /// original in normal play. Their move check uses the parity of `GetTickCount()`; the
-    /// engine uses the time since the start of the run (ticks × tick length) as that clock.
+    /// original in normal play.
     fn move_characters(&mut self, game: &GameData, events: &mut Vec<Event>) {
-        let clock = u128::from(self.tick) * self.tick_length.as_millis();
-        let side = if clock.is_multiple_of(2) { 1 } else { -1 };
+        let side = self.move_side();
         characters::tick(&mut self.world, game, &mut self.random, side, events);
     }
 
@@ -1197,6 +1252,12 @@ impl GameState {
             && let Some(item) = self.world.find_item(game, cell)
         {
             self.show_found_item(item, cell, events);
+        } else if let Some(cell) = script.trigger.bumped
+            && script.push.is_none()
+            && !script.prevents_push
+            && !script.moved_hero
+        {
+            self.step_aside(game, cell, events);
         }
         if let Some(sound) = script.drop_sound.filter(|_| !script.played_sound) {
             events.push(Event::Sound { sound });

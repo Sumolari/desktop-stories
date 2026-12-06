@@ -24,7 +24,8 @@
 //! a cell with an empty object layer and a floor without [`flags::STOPS_CHARACTERS`].
 //! When the object layer of the next cell is not empty, the move check tries a cell to the
 //! side. For a straight move, the original chooses the first side from the parity of
-//! `GetTickCount()`; [`tick`] takes that choice as `side`.
+//! `GetTickCount()`; [`tick`] takes that choice as `side`. The walk of the hero uses the
+//! same check after a bump.
 
 use da_formats::GameData;
 use da_formats::character::Character;
@@ -444,7 +445,7 @@ impl Run<'_> {
 
 /// The result of the move check of the original (`seg3:0x2710`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MoveCheck {
+pub(crate) enum MoveCheck {
     /// The target is outside the zone, or it and the cells to its side are not empty.
     Stop,
     /// The object layer of the target is empty.
@@ -458,7 +459,7 @@ enum MoveCheck {
 /// horizontal step the same with y; for other steps first the target without its x change,
 /// then without its y change. The original tests only one bound of each side cell, and a
 /// cell outside the zone counts as empty.
-fn check_move(world: &World, from: Cell, (dx, dy): Cell, side: i32) -> MoveCheck {
+pub(crate) fn check_move(world: &World, from: Cell, (dx, dy): Cell, side: i32) -> MoveCheck {
     let zone = &world.zone_state().zone;
     let width = i32::try_from(zone.width).unwrap_or(i32::MAX);
     let height = i32::try_from(zone.height).unwrap_or(i32::MAX);

@@ -430,6 +430,8 @@ message ScriptRun {
   // The sound that a drop of an item plays when the check is done and no instruction
   // played a sound.
   optional uint32 drop_sound = 15;
+  // "move hero" or "walk hero" ran: a bump check then does not step the hero aside.
+  bool moved_hero = 16;
 }
 
 message Trigger {

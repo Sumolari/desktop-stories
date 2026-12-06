@@ -1026,6 +1026,7 @@ fn script_to_schema(script: &ScriptRun) -> s::ScriptRun {
         push: script.push.map(|push| direction_to_schema(push).into()),
         prevents_push: script.prevents_push,
         played_sound: script.played_sound,
+        moved_hero: script.moved_hero,
         drop_sound: script.drop_sound.map(u32::from),
     }
 }
@@ -1084,6 +1085,7 @@ fn script_from_schema(script: s::ScriptRun) -> Result<ScriptRun> {
             .transpose()?,
         prevents_push: script.prevents_push,
         played_sound: script.played_sound,
+        moved_hero: script.moved_hero,
         drop_sound: script
             .drop_sound
             .map(|sound| number(sound, "state.script.drop_sound"))
