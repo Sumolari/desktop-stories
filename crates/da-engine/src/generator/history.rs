@@ -7,9 +7,10 @@
 //! `Hawaii1`, …, the goals in `Wyoming0`, … The reader reads the keys in order until a
 //! value starts with `0`, the default text of a missing key.
 //!
-//! The original writes 10 numbers in each key: a file of the original has 10 numbers in
-//! `Hawaii0` and the other 3 in `Hawaii1`. What it writes for an empty list, and for a
-//! count that is a multiple of 10, is not known.
+//! The original writes 10 numbers in each key, and no key for the rest when the count is
+//! a multiple of 10 (seen in QEMU with 10 and 20 zones). What it writes for an empty list
+//! is not known; no world was seen with less than 6 used zones, and an empty goal list
+//! gets goal 134 before the write.
 //!
 //! Mistake of the original that [`HistoryProfile`] copies: the writer does not remove the
 //! keys that it does not write. When the last world wrote `Hawaii0` and `Hawaii1` and the

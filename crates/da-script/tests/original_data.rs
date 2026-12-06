@@ -166,7 +166,9 @@ fn scripted_walk_goes_through_a_door() {
 }
 
 /// A script can start in a generated world: the center zone is always zone 120, with the
-/// hero at (11, 5), and one step up goes through its door at (11, 4) into zone 108.
+/// hero at (11, 5), and one step up goes through its door at (11, 4) into zone 108, at
+/// (4, 8). The original game in QEMU starts the hero at pixel (352, 160) and puts it at
+/// pixel (128, 256) of zone 108 after the door.
 #[test]
 #[ignore = "needs the original game files in binary/"]
 fn a_world_script_starts_in_the_center_zone() {
@@ -177,6 +179,7 @@ fn a_world_script_starts_in_the_center_zone() {
     assert_eq!(start.world.hero.position, Position { x: 11, y: 5 });
     let end = start.run(&game, script.commands()).pop().unwrap().state;
     assert_eq!(end.world.zone, 108);
+    assert_eq!(end.world.hero.position, Position { x: 4, y: 8 });
 }
 
 /// Runs `script` and returns its outcomes.

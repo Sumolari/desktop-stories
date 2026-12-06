@@ -596,6 +596,67 @@ mod generator {
         }
     }
 
+    /// The original game wrote 10 zones (size 1, seed 26) and 20 zones (size 2, seed 6)
+    /// after its start world: 10 numbers in each key and no key with 0 numbers, so the old
+    /// `Hawaii1` of the start world stays after the world of 10 zones.
+    #[test]
+    #[ignore = "needs the original game files"]
+    fn a_count_of_10_or_20_writes_no_empty_key() {
+        let data = super::load();
+        let original = [
+            (
+                1,
+                26,
+                -1_906_982_916,
+                [
+                    "Hawaii0=-1906982916,166,10,479,337,181,310,350,339,251,486,271,244",
+                    "Hawaii1=-114236220,86,3,167,119,410",
+                    "Wyoming0=-1906982916,126,5,260,232,262,175,235",
+                ],
+            ),
+            (
+                2,
+                6,
+                736_210_471,
+                [
+                    "Hawaii0=736210471,199,10,399,400,512,421,292,425,549,207,403,564",
+                    "Hawaii1=736210471,199,10,548,426,375,363,340,333,296,520,281,334",
+                    "Wyoming0=736210471,198,5,332,304,334,247,307",
+                ],
+            ),
+        ];
+        for (world_size, seed, clock_seed, profile) in original {
+            let mut history = HistoryProfile::from_text(super::ORIGINAL_START_PROFILE);
+            let options = Options {
+                world_size,
+                history: history.history(),
+                ..Options::default()
+            };
+            let mut world = generator::attempt(&data, &mut ZoneMemory::new(&data), &options, seed)
+                .expect("the world");
+            world.seed = clock_seed;
+            let written: Vec<String> = world
+                .history
+                .profile_keys(world.seed, world.history_keys)
+                .into_iter()
+                .map(|(key, value)| format!("{key}={value}"))
+                .collect();
+            let expected: Vec<&str> = profile
+                .iter()
+                .copied()
+                .filter(|line| !line.starts_with("Hawaii1=-114236220"))
+                .collect();
+            assert_eq!(written, expected, "world size {world_size}");
+            history.write(&world);
+            let text = format!("[GameData]\n{}\n", profile.join("\n"));
+            assert_eq!(
+                history,
+                HistoryProfile::from_text(&text),
+                "world size {world_size}"
+            );
+        }
+    }
+
     #[test]
     #[ignore = "needs the original game files"]
     fn each_zone_has_the_kind_that_its_cell_asked_for_and_the_gates_lead_to_the_goal() {
