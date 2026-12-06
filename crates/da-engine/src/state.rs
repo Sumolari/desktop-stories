@@ -1637,7 +1637,9 @@ mod tests {
 
     fn ticks(game: &GameData, state: &GameState, count: usize) -> GameState {
         let outcomes = state.run(game, std::iter::repeat_n(Buttons::NONE, count));
-        outcomes.last().map_or_else(|| state.clone(), |outcome| outcome.state.clone())
+        outcomes
+            .last()
+            .map_or_else(|| state.clone(), |outcome| outcome.state.clone())
     }
 
     #[test]
@@ -1664,7 +1666,14 @@ mod tests {
         assert_eq!(screen.controls.end_screen.unwrap().score, Some(540));
 
         let early = ticks(&game, &screen, 50);
-        assert!(early.apply(&game, LEFT_CLICK).state.controls.end_screen.is_some());
+        assert!(
+            early
+                .apply(&game, LEFT_CLICK)
+                .state
+                .controls
+                .end_screen
+                .is_some()
+        );
         let back = ticks(&game, &early, 1).apply(&game, LEFT_CLICK);
         assert_eq!(back.events, [Event::ChangedZone { from: 2, to: 0 }]);
         let world = &back.state.world;
