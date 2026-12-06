@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use da_engine::{Buttons, Command, Event, GameState, Heading, OBJECT_LAYER, Position, Random};
+use da_engine::{Command, Event, GameState, Heading, OBJECT_LAYER, Position, Random};
 use da_formats::GameData;
 use da_script::InputScript;
 
@@ -18,7 +18,7 @@ fn load() -> GameData {
 /// it away and then standing still makes bananas (tile 1133) appear in its cell, under the
 /// hero, who follows the rock: the original checks the cell under the hero only in the
 /// standing mode. After a step back, bumping into them makes them blink, and the attack
-/// button (Space) takes them. The first 6 ticks are the entry checks of the start zone.
+/// button (Space) takes them. The first 11 ticks are the frames of the start zone.
 /// With seed 6 the pushable rock is at (11, 10), right of the hero after two steps.
 #[test]
 #[ignore = "needs the original game files in binary/"]
@@ -26,20 +26,13 @@ fn pushing_the_right_rock_reveals_the_bananas() {
     const BANANAS: u16 = 1133;
     let game = load();
     let script = InputScript::parse(
-        "seed 6\nzone 1\n7 -\n1 down\n1 right\n1 push+right\n1 -\n1 left\n1 right\n1 attack\n",
+        "seed 6\nzone 1\n12 -\n1 down\n1 right\n1 push+right\n1 -\n1 left\n1 right\n1 attack\n",
     )
     .unwrap();
     let start = script.start(&game).unwrap();
-    assert_eq!(
-        start
-            .step(&game, Buttons::NONE)
-            .state
-            .world
-            .zone_state()
-            .random,
-        4
-    );
     let ticks = start.run(&game, script.commands());
+    // The set-up runs at frame 5 of the start, in tick 6.
+    assert_eq!(ticks[5].state.world.zone_state().random, 4);
 
     let rock = Position { x: 11, y: 10 };
     let pushed = ticks
@@ -109,7 +102,7 @@ fn closed_hut_door_says_no_go() {
     const NOGO: u16 = 8;
     let game = load();
     let script =
-        InputScript::parse("random sequence 0\nzone 8\n7 -\n4 right\n6 down\n2 left\n2 up\n")
+        InputScript::parse("random sequence 0\nzone 8\n12 -\n4 right\n6 down\n2 left\n2 up\n")
             .unwrap();
     let start = script.start(&game).unwrap();
     let ticks = start.run(&game, script.commands());
@@ -129,14 +122,13 @@ fn closed_hut_door_says_no_go() {
 
 /// Zone 251 has no placed characters, and one step up from the start cell goes through a
 /// door into zone 275. In zones with enemies, the enemies stand still in the engine, so
-/// they can block a door that the original opens when they move. The first 6 ticks are
-/// the entry checks of the start zone. The checks end in tick 7, so the key pressed then
-/// starts the walk only with its repeat in tick 8.
+/// they can block a door that the original opens when they move. The first 11 ticks are
+/// the frames of the start zone, so the hero walks from tick 12.
 const THROUGH_A_DOOR: &str = "seed 1
 zone 251
-6 -
-2 up
-5 -
+11 -
+1 up
+12 -
 ";
 
 #[test]
@@ -157,7 +149,7 @@ fn scripted_walk_goes_through_a_door() {
         })
         .filter(|(_, event)| matches!(event, Event::ChangedZone { .. }))
         .collect();
-    assert_eq!(entered, [(8, Event::ChangedZone { from: 251, to: 275 })]);
+    assert_eq!(entered, [(12, Event::ChangedZone { from: 251, to: 275 })]);
     let last = &ticks.last().unwrap().state;
     assert_eq!(
         (last.world.zone, last.world.hero.position),
@@ -173,7 +165,7 @@ fn scripted_walk_goes_through_a_door() {
 #[ignore = "needs the original game files in binary/"]
 fn a_world_script_starts_in_the_center_zone() {
     let game = load();
-    let script = InputScript::parse("world 1\n10 -\n1 up\n").unwrap();
+    let script = InputScript::parse("world 1\n15 -\n1 up\n").unwrap();
     let start = script.start(&game).unwrap();
     assert_eq!(start.world.zone, 120);
     assert_eq!(start.world.hero.position, Position { x: 11, y: 5 });
@@ -199,7 +191,7 @@ const NO_GO_SOUND: u16 = 8;
 #[ignore = "needs the original game files in binary/"]
 fn a_walk_over_the_left_edge_goes_into_the_next_world_cell() {
     let game = load();
-    let outcomes = run(&game, "world 1\n10 -\n12 left\n");
+    let outcomes = run(&game, "world 1\n15 -\n12 left\n");
     let last = outcomes.last().unwrap();
     assert!(
         last.events
@@ -218,7 +210,7 @@ fn a_walk_over_the_left_edge_goes_into_the_next_world_cell() {
 #[ignore = "needs the original game files in binary/"]
 fn a_walk_over_an_edge_to_a_cell_without_a_zone_says_no_go() {
     let game = load();
-    let outcomes = run(&game, "world 2\n10 -\n7 right\n");
+    let outcomes = run(&game, "world 2\n15 -\n7 right\n");
     let last = outcomes.last().unwrap();
     assert!(last.events.contains(&Event::Sound { sound: NO_GO_SOUND }));
     assert_eq!(last.state.world.zone, 120);
@@ -231,7 +223,7 @@ fn a_walk_over_an_edge_to_a_cell_without_a_zone_says_no_go() {
 #[ignore = "needs the original game files in binary/"]
 fn a_walk_out_of_a_room_says_no_go() {
     let game = load();
-    let outcomes = run(&game, "world 1\n10 -\n1 up\n15 -\n1 down\n");
+    let outcomes = run(&game, "world 1\n15 -\n1 up\n15 -\n1 down\n");
     let last = outcomes.last().unwrap();
     assert!(last.events.contains(&Event::Sound { sound: NO_GO_SOUND }));
     assert_eq!(last.state.world.zone, 108);
@@ -246,7 +238,7 @@ fn a_walk_out_of_a_room_says_no_go() {
 #[ignore = "needs the original game files in binary/"]
 fn a_bump_into_an_object_steps_the_hero_around_it() {
     let game = load();
-    let outcomes = run(&game, "world 1\n10 -\n2 down\n2 -\n3 right\n");
+    let outcomes = run(&game, "world 1\n15 -\n2 down\n2 -\n3 right\n");
     let cells: Vec<Position> = outcomes[outcomes.len() - 3..]
         .iter()
         .map(|outcome| outcome.state.world.hero.position)
@@ -275,7 +267,7 @@ fn a_bump_into_an_object_steps_the_hero_around_it() {
 const ORIGINAL_WALK: &str = "world 1120660242
 used-zones 70 11 196 103 364 352 84 161 354 224 81 33 324
 recent-goals 134 106 136 49
-10 -
+15 -
 3 -
 38 left
 5 -
@@ -363,8 +355,8 @@ const ORIGINAL_WALK_TICKS: &[(usize, usize, usize, u32)] = &[
 /// The last tick of [`ORIGINAL_WALK_TICKS`].
 const ORIGINAL_WALK_LAST_TICK: usize = 129;
 /// The ticks of the script before tick 1 of the record: the original was at tick 0
-/// when the engine is at tick 10.
-const ORIGINAL_WALK_OFFSET: usize = 10;
+/// when the engine is at tick 15.
+const ORIGINAL_WALK_OFFSET: usize = 15;
 
 /// A tick of the original, the health level and points, and the enemy cells.
 type EnemyTick = (usize, i16, i16, &'static [(usize, usize)]);
@@ -500,7 +492,7 @@ fn check_enemies(script: &str, expected: &[EnemyTick], last_tick: usize) {
 const ORIGINAL_PUSH: &str = "world 1120660242
 used-zones 70 11 196 103 364 352 84 161 354 224 81 33 324
 recent-goals 134 106 136 49
-10 -
+15 -
 3 -
 6 down
 2 -
@@ -574,7 +566,7 @@ const ORIGINAL_ATTACK: &str = "world 1120660242
 weapon 449
 used-zones 70 11 196 103 364 352 84 161 354 224 81 33 324
 recent-goals 134 106 136 49
-10 -
+15 -
 3 -
 16 left
 21 -
@@ -630,7 +622,7 @@ const ORIGINAL_FIGHT: &str = "world 1120660242
 weapon 449
 used-zones 70 11 196 103 364 352 84 161 354 224 81 33 324
 recent-goals 134 106 136 49
-10 -
+15 -
 3 -
 17 down
 1 -
@@ -1086,11 +1078,11 @@ fn a_fight_with_shots_and_damage_is_that_of_the_original() {
 /// the play area, down and to the left of the hero, and the left button is held. The hero
 /// walks down and to the left, then down, bumps into Bonifacio, and his text opens. In the
 /// original, the press came between the prints of ticks 18 and 19 (the mouse of the
-/// virtual machine is late by about one tick), so the script presses after engine tick 29.
+/// virtual machine is late by about one tick), so the script presses after engine tick 34.
 const ORIGINAL_MOUSE_WALK: &str = "world 1120660242
 used-zones 70 11 196 103 364 352 84 161 354 224 81 33 324
 recent-goals 134 106 136 49
-10 -
+15 -
 3 -
 mouse move 60 250
 16 -
@@ -1130,6 +1122,69 @@ fn a_mouse_walk_is_that_of_the_original() {
                 state.world.hero.position.x,
                 state.world.hero.position.y,
                 state.message.is_some()
+            ),
+            now,
+            "tick {tick}"
+        );
+    }
+}
+
+/// In the world of [`ORIGINAL_WALK`], a step up through the door of zone 120 into zone 108,
+/// a walk up in the room, and a walk down back through its door into zone 120. Each door
+/// starts a zone change of 11 frames, one in each tick (mode 6 in the original); the hero
+/// waits until the frames end.
+const ORIGINAL_DOORS: &str = "world 1120660242
+used-zones 70 11 196 103 364 352 84 161 354 224 81 33 324
+recent-goals 134 106 136 49
+15 -
+3 -
+2 up
+6 -
+8 up
+2 -
+10 down
+14 -
+";
+
+/// The original tick, the hero cell and whether a zone change is in progress, at each
+/// tick where one of them changes, until tick 44.
+const ORIGINAL_DOORS_TICKS: &[(usize, usize, usize, bool)] = &[
+    (1, 11, 5, false),
+    (4, 4, 8, true),
+    (15, 4, 8, false),
+    (16, 4, 7, false),
+    (17, 4, 6, false),
+    (18, 4, 5, false),
+    (19, 4, 4, false),
+    (22, 4, 5, false),
+    (23, 4, 6, false),
+    (24, 4, 7, false),
+    (25, 11, 4, true),
+    (36, 11, 4, false),
+];
+
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn the_frames_of_a_door_are_those_of_the_original() {
+    let game = load();
+    let outcomes = run(&game, ORIGINAL_DOORS);
+    let mut expected = ORIGINAL_DOORS_TICKS.iter().peekable();
+    let mut now = (0, 0, false);
+    for tick in 1..=44 {
+        if let Some(&(_, x, y, frames)) = expected.next_if(|entry| entry.0 == tick) {
+            now = (x, y, frames);
+        }
+        let state = &outcomes[tick + ORIGINAL_WALK_OFFSET - 1].state;
+        let frames = state.wait > 0
+            || state
+                .script
+                .as_ref()
+                .is_some_and(|script| script.entry.is_some());
+        assert_eq!(
+            (
+                state.world.hero.position.x,
+                state.world.hero.position.y,
+                frames
             ),
             now,
             "tick {tick}"

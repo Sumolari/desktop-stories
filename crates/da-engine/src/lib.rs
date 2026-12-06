@@ -38,7 +38,8 @@ pub use rng::Rng;
 pub use scene::{MapScene, Scene, Sprite};
 pub use score::ScoreRecord;
 pub use script::{
-    EntryCheck, Message, ScriptRun, Trigger, WAIT_UNIT, ZONE_CHANGE_TICKS_BETWEEN_CHECKS,
+    EntryCheck, Message, ScriptRun, Trigger, WAIT_UNIT, ZONE_CHANGE_TICKS_BEFORE_CHECKS,
+    ZONE_CHANGE_TICKS_BETWEEN_CHECKS,
 };
 pub use state::{
     DEFAULT_TICK_LENGTH, Event, GameState, GameStateParts, MAX_TICK_LENGTH, MIN_TICK_LENGTH,

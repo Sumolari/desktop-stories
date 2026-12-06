@@ -15,7 +15,8 @@ use crate::items;
 use crate::map_view::{self, MapClick};
 use crate::random::{Random, RandomKind};
 use crate::script::{
-    EntryCheck, Message, Pause, ScriptRun, Trigger, ZONE_CHANGE_TICKS_BETWEEN_CHECKS,
+    EntryCheck, Message, Pause, ScriptRun, Trigger, ZONE_CHANGE_TICKS_BEFORE_CHECKS,
+    ZONE_CHANGE_TICKS_BETWEEN_CHECKS,
 };
 use crate::window;
 use crate::world::{CharacterBump, GameEnd, OBJECT_LAYER, Position, Step, World, WorldMap};
@@ -159,7 +160,7 @@ pub struct Outcome {
 impl GameState {
     /// The state at tick 0, with the hero in `zone` and the random generator of the
     /// original for `seed`. Returns `None` if the zone does not exist or has no free cell.
-    /// The scripts of the zone run in the first tick.
+    /// The scripts of the zone run at frame 5 of the start, in tick 6.
     #[must_use]
     pub fn new(game: &GameData, zone: u16, seed: u64) -> Option<Self> {
         Self::with_random(game, zone, RandomKind::default().build(seed))
@@ -202,7 +203,7 @@ impl GameState {
             found_item: None,
             controls: Controls::default(),
         };
-        state.script = Some(state.entry_check());
+        state.script = Some(state.door_check());
         state
     }
 
@@ -223,9 +224,10 @@ impl GameState {
         state.tick += 1;
         state.world.score.played += state.tick_length;
         let ending = state.world.ending.take();
-        // Timer mode 7 does not turn the palette, and neither does the tick that ends the
-        // game.
+        // Timer modes 6, 7 and 11 do not turn the palette, and neither does the tick that
+        // ends the game.
         if ending.is_none()
+            && !state.in_zone_change_frames()
             && state.message.is_none()
             && !state.controls.map_open
             && state.controls.end_screen.is_none()
@@ -285,7 +287,14 @@ impl GameState {
             self.wait -= 1;
             return;
         }
+        let last_frame = self
+            .script
+            .as_ref()
+            .is_some_and(|script| script.entry == Some(EntryCheck::SecondLook));
         self.run_scripts(game, events);
+        if last_frame {
+            return;
+        }
         let mut attacked = false;
         let mut walked = false;
         if self.script.is_none() {
@@ -1037,7 +1046,7 @@ impl GameState {
                     to: self.world.zone,
                 });
                 self.world.find_current_cell();
-                Some(self.entry_check())
+                Some(self.door_check())
             }
             Step::CrossedEdge => {
                 events.push(Event::ChangedZone {
@@ -1116,6 +1125,24 @@ impl GameState {
     fn move_characters(&mut self, game: &GameData, events: &mut Vec<Event>) {
         let side = self.move_side();
         characters::tick(&mut self.world, game, &mut self.random, side, events);
+    }
+
+    /// The tick draws a frame of a zone change (timer modes 6 and 11): the check of frame 5
+    /// or of frame 10 is still to run.
+    fn in_zone_change_frames(&self) -> bool {
+        self.script.as_ref().is_some_and(|script| {
+            matches!(
+                script.entry,
+                Some(EntryCheck::Arrival | EntryCheck::SecondLook)
+            )
+        })
+    }
+
+    /// The entry check of a zone change with frames (a door, a tunnel, "change zone" or
+    /// the start of a game): it runs at frame 5, after the ticks of frames 0 to 4.
+    fn door_check(&mut self) -> ScriptRun {
+        self.wait = ZONE_CHANGE_TICKS_BEFORE_CHECKS;
+        self.entry_check()
     }
 
     /// The first check for the hero coming into the current zone. The first one in a zone
@@ -1201,7 +1228,7 @@ impl GameState {
                     to: self.world.zone,
                 });
                 self.world.find_current_cell();
-                self.script = Some(self.entry_check());
+                self.script = Some(self.door_check());
             }
         } else if self.pass_tunnel(game, script, events) {
         } else if script.entry == Some(EntryCheck::Arrival) {
@@ -1289,7 +1316,7 @@ impl GameState {
         self.found_item = None;
         self.controls.walking = false;
         self.world.find_current_cell();
-        self.script = Some(self.entry_check());
+        self.script = Some(self.door_check());
         true
     }
 
@@ -1319,20 +1346,22 @@ mod tests {
     use crate::test_game::game;
 
     #[test]
-    fn start_runs_the_entry_checks_of_a_zone_change() {
+    fn start_runs_the_frames_of_a_zone_change_before_the_hero_walks() {
         let game = game();
         let ticks = GameState::new(&game, 0, 0)
             .unwrap()
-            .run(&game, std::iter::repeat_n(Buttons::LEFT, 8));
+            .run(&game, std::iter::repeat_n(Buttons::LEFT, 14));
         let moved: Vec<u64> = ticks
             .iter()
             .filter(|tick| !tick.events.is_empty())
             .map(|tick| tick.state.tick)
             .collect();
-        // The checks end in this tick, and the key repeat starts the walking mode in the
-        // next one.
-        let last_check_tick = 2 + u64::from(ZONE_CHANGE_TICKS_BETWEEN_CHECKS);
-        assert_eq!(moved, [last_check_tick + 1]);
+        // Frame 0 is tick 1, frame 10 is tick 11, and the hero walks from tick 12, as in
+        // the original.
+        let frame_10_tick =
+            1 + u64::from(ZONE_CHANGE_TICKS_BEFORE_CHECKS + 1 + ZONE_CHANGE_TICKS_BETWEEN_CHECKS);
+        assert_eq!(frame_10_tick, 11);
+        assert_eq!(moved.first(), Some(&(frame_10_tick + 1)));
     }
 
     #[test]
@@ -1595,20 +1624,35 @@ mod tests {
     #[test]
     fn the_palette_stops_while_a_text_shows() {
         let game = game();
-        let mut state = GameState::new(&game, 0, 0).unwrap();
+        let mut state = ready(&game, 0, 0);
+        let start = state.palette_step;
         state = state.step(&game, Buttons::NONE).state;
-        assert_eq!(state.palette_step, 1);
+        assert_eq!(state.palette_step, start + 1);
         state.message = Some(Message {
             speaker: None,
             text: "Hola".into(),
         });
         state = state.step(&game, Buttons::NONE).state;
-        assert_eq!(state.palette_step, 1, "the text stays");
+        assert_eq!(state.palette_step, start + 1, "the text stays");
         state = state.step(&game, Buttons::ACTION).state;
         assert_eq!(state.message, None);
-        assert_eq!(state.palette_step, 1, "the tick that closes the text");
+        assert_eq!(
+            state.palette_step,
+            start + 1,
+            "the tick that closes the text"
+        );
         state = state.step(&game, Buttons::NONE).state;
-        assert_eq!(state.palette_step, 2);
+        assert_eq!(state.palette_step, start + 2);
+    }
+
+    #[test]
+    fn the_palette_stops_in_the_frames_of_the_start() {
+        let game = game();
+        let ticks = GameState::new(&game, 0, 0)
+            .unwrap()
+            .run(&game, std::iter::repeat_n(Buttons::NONE, 12));
+        let steps: Vec<u64> = ticks.iter().map(|tick| tick.state.palette_step).collect();
+        assert_eq!(steps, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
     }
 
     #[test]

@@ -16,14 +16,14 @@ fn load() -> GameData {
     GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).expect("game data")
 }
 
-/// One step up from the start cell of zone 251 goes through a door into zone 275. The key
-/// pressed in tick 7, when the entry checks end, starts the walk only with its repeat in
-/// tick 8 (as in `da-script`'s door test).
+/// One step up from the start cell of zone 251 goes through a door into zone 275. The first
+/// 11 ticks are the frames of the start zone, so the hero walks from tick 12 (as in
+/// `da-script`'s door test).
 const THROUGH_A_DOOR: &str = "seed 1
 zone 251
-6 -
-2 up
-5 -
+11 -
+1 up
+12 -
 ";
 
 /// Mean difference of one colour channel between a decoded frame and the drawn frame.

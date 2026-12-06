@@ -14,7 +14,9 @@
 //! - A zone change is an animation of 11 frames. At frame 5 the original runs the
 //!   arrival check ("zone set up", "zone entered") and then a first "after zone change"
 //!   check, in which "move hero" ends its action. At frame 10 it runs the "after zone
-//!   change" check again, in full. Here each frame is one tick.
+//!   change" check again, in full. Each frame is one tick (`seg4:0x26FE` for a door,
+//!   `seg4:0x291A` at the start of a game, counter `+0x92`); in the frame ticks the hero
+//!   and the characters do not act.
 //! - "disable action" takes effect when the action ends normally.
 //! - "take item at" ends the check after its action. The item then blinks at its cell
 //!   until the player presses the action button, and only then the hero gets it.
@@ -60,8 +62,11 @@ const LAST_KNOWN_CONDITION: u16 = 22;
 /// A condition opcode inside the known range that the interpreter treats as true.
 const ALWAYS_TRUE_CONDITION: u16 = 7;
 
-/// Ticks between the checks at frame 5 and frame 10 of a zone change.
-pub const ZONE_CHANGE_TICKS_BETWEEN_CHECKS: u32 = 5;
+/// Ticks of frames 0 to 4 of a zone change, before the checks at frame 5. Frame 0 is the
+/// tick after the step through the door, or the first tick of a game.
+pub const ZONE_CHANGE_TICKS_BEFORE_CHECKS: u32 = 5;
+/// Ticks of frames 6 to 9 of a zone change, between the checks at frame 5 and frame 10.
+pub const ZONE_CHANGE_TICKS_BETWEEN_CHECKS: u32 = 4;
 
 /// The checks that a zone change starts. A door starts the first three, in this order;
 /// an edge starts only [`EntryCheck::Edge`].
@@ -672,8 +677,21 @@ mod tests {
         }
     }
 
+    /// `state` after frames 0 to 4 and the tick of the entry checks.
+    fn after_entry_check(game: &GameData, mut state: GameState) -> GameState {
+        for _ in 0..=ZONE_CHANGE_TICKS_BEFORE_CHECKS {
+            state = state.step(game, Buttons::NONE).state;
+        }
+        state
+    }
+
+    /// The start state after frames 0 to 4: the next tick runs the entry checks.
     fn start(game: &GameData) -> GameState {
-        GameState::new(game, 0, 0).unwrap()
+        let mut state = GameState::new(game, 0, 0).unwrap();
+        for _ in 0..ZONE_CHANGE_TICKS_BEFORE_CHECKS {
+            state = state.step(game, Buttons::NONE).state;
+        }
+        state
     }
 
     fn ready(game: &GameData) -> GameState {
@@ -683,7 +701,7 @@ mod tests {
     #[test]
     /// Action 1 has no event condition, so the standing check at the end of the tick
     /// runs it again.
-    fn set_up_runs_in_the_first_tick_and_sees_earlier_actions() {
+    fn set_up_runs_in_the_check_tick_and_sees_earlier_actions() {
         let game = game_with(vec![
             action(
                 vec![command(c::ZONE_SET_UP, &[])],
@@ -865,10 +883,7 @@ mod tests {
         ]);
         let mut seen = std::collections::BTreeSet::new();
         for seed in 0..50 {
-            let state = GameState::new(&game, 0, seed)
-                .unwrap()
-                .step(&game, Buttons::NONE)
-                .state;
+            let state = after_entry_check(&game, GameState::new(&game, 0, seed).unwrap());
             let zone = state.world.zone_state();
             assert_eq!(zone.counter, zone.random, "only the matching variant ran");
             seen.insert(zone.random);
@@ -1297,10 +1312,7 @@ mod tests {
                 vec![command(i::ROLL_RANDOM, &[range])],
             )]);
             let random = crate::random::Random::new(crate::random::Sequence::new(vec![number]));
-            let state = GameState::with_random(&game, 0, random).unwrap();
-            state
-                .step(&game, Buttons::NONE)
-                .state
+            after_entry_check(&game, GameState::with_random(&game, 0, random).unwrap())
                 .world
                 .zone_state()
                 .random
