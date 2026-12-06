@@ -31,6 +31,7 @@ use da_formats::GameData;
 use da_formats::character::Character;
 use da_formats::tile::flags;
 
+use crate::controls::Heading;
 use crate::random::Random;
 use crate::state::{Event, HURT_SOUND};
 use crate::world::{FLOOR_LAYER, OBJECT_LAYER, PlacedCharacter, Position, Shot, World};
@@ -528,15 +529,11 @@ pub(crate) fn shot_frame(weapon: &Character, step: Cell) -> Option<u16> {
     weapon.frames[column]
 }
 
-/// The frame column of a direction: 0 up, 1 down, 3 left, 6 right. The horizontal part
-/// wins.
+/// The frame column of a direction, from all 8 columns as for the hero: the character tick
+/// (`seg4:0x1E9F`) uses the frame routine of the hero (`seg3:0x754`).
 fn column((dx, dy): Cell) -> usize {
-    match (dx, dy) {
-        (1, _) => 6,
-        (-1, _) => 3,
-        (_, -1) => 0,
-        _ => 1,
-    }
+    let sign = |value: i32| i8::try_from(value.signum()).unwrap_or(0);
+    Heading::new(sign(dx), sign(dy)).frame_column()
 }
 
 fn character_frame(character: &Character, column: usize) -> Option<u16> {
@@ -684,7 +681,7 @@ pub(crate) mod tests {
         assert_eq!(world.zone_state().tile(at(0, 0), OBJECT_LAYER), None);
         assert_eq!(
             world.zone_state().tile(at(1, 1), OBJECT_LAYER),
-            Some(ENEMY_FRAME + 6)
+            Some(ENEMY_FRAME + 7)
         );
         run(&game, &mut world, vec![1], 1);
         assert_eq!(placed(&world).position, at(1, 1));
