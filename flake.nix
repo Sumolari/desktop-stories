@@ -80,6 +80,16 @@
                 --index index.html "$PROJECT_ROOT/web"
             fi
           '';
+          # Runs and controls the original game in QEMU (tools/qemu/README.md):
+          # `da-qemu start` starts the machine, the other subcommands go to ctl.sh.
+          da-qemu = pkgs.writeShellScriptBin "da-qemu" ''
+            : "''${PROJECT_ROOT:?enter the development shell from the project root}"
+            if [ "''${1:-}" = start ]; then
+              shift
+              exec "$PROJECT_ROOT/tools/qemu/run.sh" "$@"
+            fi
+            exec "$PROJECT_ROOT/tools/qemu/ctl.sh" "$@"
+          '';
         in
         {
           default = pkgs.mkShell {
@@ -103,6 +113,7 @@
               pkgs.socat
               da-cli
               da-web
+              da-qemu
             ];
             shellHook = ''
               export PROJECT_ROOT="$PWD"
