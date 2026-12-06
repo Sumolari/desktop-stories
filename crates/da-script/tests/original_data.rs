@@ -188,9 +188,10 @@ fn run(game: &GameData, script: &str) -> Vec<da_engine::Outcome> {
 /// `NOGO.WAV`, which the original plays when the hero cannot go over an edge.
 const NO_GO_SOUND: u16 = 8;
 
-/// In the world of seed 1, the cell to the left of the center (4, 5) holds zone 6. After 11
-/// steps to the left the hero is on the left edge of zone 120; the next step goes into zone
-/// 6, on its right edge in the same row, and that cell becomes the current visited cell.
+/// In the world of seed 1, the cell to the left of the center (4, 5) holds zone 16. After
+/// 11 steps to the left the hero is on the left edge of zone 120; the next step goes into
+/// zone 16, on its right edge in the same row, and that cell becomes the current visited
+/// cell.
 #[test]
 #[ignore = "needs the original game files in binary/"]
 fn a_walk_over_the_left_edge_goes_into_the_next_world_cell() {
@@ -199,22 +200,22 @@ fn a_walk_over_the_left_edge_goes_into_the_next_world_cell() {
     let last = outcomes.last().unwrap();
     assert!(
         last.events
-            .contains(&Event::ChangedZone { from: 120, to: 6 })
+            .contains(&Event::ChangedZone { from: 120, to: 16 })
     );
-    assert_eq!(last.state.world.zone, 6);
+    assert_eq!(last.state.world.zone, 16);
     assert_eq!(last.state.world.hero.position, Position { x: 17, y: 5 });
     let map = last.state.world.map.as_ref().unwrap();
     assert_eq!(map.current, da_engine::generator::Point { x: 3, y: 5 });
     assert!(map.current_cell().visited);
 }
 
-/// The cell to the right of the center has no zone, so a step over the right edge of zone
-/// 120 plays `NOGO.WAV`, and the hero stays.
+/// In the world of seed 2, the cell to the right of the center has no zone, so a step over
+/// the right edge of zone 120 plays `NOGO.WAV`, and the hero stays.
 #[test]
 #[ignore = "needs the original game files in binary/"]
 fn a_walk_over_an_edge_to_a_cell_without_a_zone_says_no_go() {
     let game = load();
-    let outcomes = run(&game, "world 1\n10 -\n7 right\n");
+    let outcomes = run(&game, "world 2\n10 -\n7 right\n");
     let last = outcomes.last().unwrap();
     assert!(last.events.contains(&Event::Sound { sound: NO_GO_SOUND }));
     assert_eq!(last.state.world.zone, 120);

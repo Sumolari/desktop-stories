@@ -101,9 +101,18 @@ pub fn world_report(game: &GameData, world: &GeneratedWorld) -> String {
     for (gate, puzzle) in world.gate_puzzles.iter().enumerate() {
         line(format!("  {gate:2}  {}", puzzle_name(*puzzle)));
     }
-    line(format!(
-        "\nHISTORY TO WRITE  zones {:?}  recent goals {:?}  keys {:?}",
+    report + &history_report(world)
+}
+
+/// The history that the world writes, as lists and as the `DESKADV.INI` lines of the
+/// original.
+fn history_report(world: &GeneratedWorld) -> String {
+    let mut report = format!(
+        "\nHISTORY TO WRITE  zones {:?}  recent goals {:?}  keys {:?}\n\nDESKADV.INI [GameData]\n",
         world.history.used_zones, world.history.recent_goals, world.history_keys
-    ));
+    );
+    for (key, value) in world.history.profile_keys(world.seed, world.history_keys) {
+        writeln!(report, "{key}={value}").expect("writing to a String");
+    }
     report
 }

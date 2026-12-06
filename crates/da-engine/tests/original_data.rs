@@ -20,6 +20,34 @@ fn load() -> GameData {
     GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).expect("game data")
 }
 
+/// `DESKADV.INI` of the original game after the world that it makes at its start.
+const ORIGINAL_START_PROFILE: &str = "[GameData]\r\n\
+    Hawaii0=-114236220,86,10,156,97,282,189,450,438,170,247,440,310\r\n\
+    Hawaii1=-114236220,86,3,167,119,410\r\n\
+    Wyoming0=-114236220,251,4,385,357,387,300\r\n";
+
+/// The seed of a world that the original game made after [`ORIGINAL_START_PROFILE`]
+/// ("Nuevo Mundo", world size 2, no games won).
+const ORIGINAL_SEED: i32 = 1_120_660_242;
+
+/// The world of [`ORIGINAL_SEED`], made from fresh game data as the original did.
+fn original_world(
+    data: &GameData,
+) -> (
+    da_engine::generator::GeneratedWorld,
+    da_engine::generator::ZoneMemory,
+) {
+    use da_engine::generator::{self, History, Options, ZoneMemory};
+    let options = Options {
+        world_size: 2,
+        history: History::from_profile(ORIGINAL_START_PROFILE),
+        ..Options::default()
+    };
+    let mut zones = ZoneMemory::new(data);
+    let world = generator::attempt(data, &mut zones, &options, ORIGINAL_SEED).expect("the world");
+    (world, zones)
+}
+
 fn opposite(direction: Direction) -> Direction {
     match direction {
         Direction::Up => Direction::Down,
@@ -144,21 +172,80 @@ mod generator {
         assert_eq!(first, second);
     }
 
-    /// The Rust generator gave this world for seed 1 when it was written. It is not
-    /// compared with the original game (no Windows 3.1 runner here); the test finds
-    /// changes of the generator.
+    /// The original game in QEMU made this world (tools/qemu/README.md): the history that
+    /// it wrote to `DESKADV.INI`, and the zone and kind of each cell in its memory
+    /// (x, y, zone, kind).
     #[test]
     #[ignore = "needs the original game files"]
-    fn seed_1_gives_the_recorded_world() {
+    fn the_seed_of_the_original_gives_its_world() {
         let data = super::load();
-        let world = world(&data, 2, 1).unwrap();
-        assert_eq!(world.goal, 111);
+        let (world, _) = super::original_world(&data);
+        let written: Vec<String> = world
+            .history
+            .profile_keys(world.seed, world.history_keys)
+            .into_iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect();
         assert_eq!(
-            world.gate_puzzles,
-            [45, 24, 114, 4, 69, 20, 128, 111].map(Some)
+            written,
+            [
+                "Hawaii0=1120660242,203,10,232,233,276,277,459,343,299,418,419,207",
+                "Hawaii1=1120660242,203,9,286,237,538,524,319,294,290,312,225",
+                "Wyoming0=1120660242,212,5,346,318,348,261,345",
+            ]
         );
-        assert_eq!(world.cells[world.center.index()].zone, Some(120));
-        assert_eq!(world.history_keys, [160, 166]);
+        let cells: Vec<(usize, usize, u16, u16)> = world
+            .cells
+            .iter()
+            .enumerate()
+            .filter_map(|(index, cell)| Some((index % 10, index / 10, cell.zone?, cell.kind?)))
+            .collect();
+        assert_eq!(
+            cells,
+            [
+                (3, 0, 114, 1),
+                (7, 0, 118, 1),
+                (0, 1, 357, 1),
+                (1, 1, 38, 1),
+                (2, 1, 46, 1),
+                (3, 1, 29, 6),
+                (4, 1, 22, 17),
+                (5, 1, 43, 1),
+                (6, 1, 23, 1),
+                (7, 1, 73, 6),
+                (8, 1, 31, 1),
+                (9, 1, 49, 1),
+                (4, 2, 89, 1),
+                (5, 2, 109, 17),
+                (6, 2, 18, 1),
+                (7, 2, 37, 1),
+                (4, 3, 75, 1),
+                (5, 3, 125, 1),
+                (6, 3, 321, 17),
+                (9, 3, 140, 16),
+                (4, 4, 335, 17),
+                (5, 4, 120, 11),
+                (6, 4, 50, 1),
+                (9, 4, 30, 7),
+                (0, 5, 32, 1),
+                (1, 5, 216, 15),
+                (2, 5, 9, 1),
+                (3, 5, 4, 5),
+                (4, 5, 87, 17),
+                (5, 5, 16, 1),
+                (6, 5, 91, 17),
+                (4, 6, 116, 17),
+                (5, 6, 14, 1),
+                (6, 6, 146, 1),
+                (7, 6, 83, 4),
+                (8, 6, 215, 15),
+                (4, 7, 34, 3),
+                (4, 8, 96, 16),
+                (6, 9, 74, 7),
+                (7, 9, 1, 1),
+                (8, 9, 256, 10),
+            ]
+        );
     }
 
     #[test]
@@ -204,7 +291,6 @@ mod generator {
 }
 
 mod world_start {
-    use da_engine::generator::{self, Options, ZoneMemory};
     use da_engine::{GameState, OBJECT_LAYER, Position};
 
     /// The game starts in zone 120, the only kind 11 zone, at cell (11, 5), in front of its
@@ -215,8 +301,7 @@ mod world_start {
     #[ignore = "needs the original game files"]
     fn a_new_world_starts_in_the_center_zone_with_its_items() {
         let data = super::load();
-        let mut zones = ZoneMemory::new(&data);
-        let world = generator::generate(&data, &mut zones, &Options::default(), 1..).unwrap();
+        let (world, zones) = super::original_world(&data);
         let mut state = GameState::start_world(&data, &world, &zones).unwrap();
         assert_eq!(state.world.zone, 120);
         assert_eq!(state.world.hero.position, Position { x: 11, y: 5 });
@@ -278,14 +363,7 @@ fn standing_on_a_tunnel_hotspot_takes_the_hero_to_the_other_end() {
     const A: u16 = 73;
     const B: u16 = 74;
     let game = load();
-    let mut zones = da_engine::generator::ZoneMemory::new(&game);
-    let world = da_engine::generator::generate(
-        &game,
-        &mut zones,
-        &da_engine::generator::Options::default(),
-        1..,
-    )
-    .expect("world 1");
+    let (world, zones) = original_world(&game);
     let entrance = first_hotspot(&game, A, hotspot_kind::TUNNEL_ENTRANCE);
     let exit = first_hotspot(&game, B, hotspot_kind::TUNNEL_EXIT);
     for (from, at, to, comes_out) in [(A, entrance, B, exit), (B, exit, A, entrance)] {
@@ -304,22 +382,15 @@ fn standing_on_a_tunnel_hotspot_takes_the_hero_to_the_other_end() {
     }
 }
 
-/// The texts of a click on the map of world 1, with every cell visited. The tunnel cell
-/// (6, 2) needs "Escudo Azteca", a valuable; the kind 16 cell (1, 2) needs "Collar"; the
-/// start cell (4, 5) is kind 11; a kind 1 cell closes the map.
+/// The texts of a click on the map of the world of the original, with every cell visited.
+/// The tunnel cell (3, 1) needs "Flauta de Jade", a valuable; the kind 16 cell (9, 3)
+/// needs "Máscara Demonio"; the start cell (5, 4) is kind 11; a kind 1 cell closes the map.
 #[test]
 #[ignore = "needs the original game files in binary/"]
 fn a_click_on_the_map_shows_the_text_of_the_cell() {
     use da_engine::map_view::{self, MapClick};
     let game = load();
-    let mut zones = da_engine::generator::ZoneMemory::new(&game);
-    let world = da_engine::generator::generate(
-        &game,
-        &mut zones,
-        &da_engine::generator::Options::default(),
-        1..,
-    )
-    .expect("world 1");
+    let (world, zones) = original_world(&game);
     let mut state = GameState::start_world(&game, &world, &zones).expect("start");
     for cell in &mut state.world.map.as_mut().expect("a world map").cells {
         cell.visited = true;
@@ -336,8 +407,8 @@ fn a_click_on_the_map_shows_the_text_of_the_cell() {
         )
     };
     let text = |text: &str| MapClick::Text(text.to_owned());
-    assert_eq!(click(6, 2), text("necesita un valioso..."));
-    assert_eq!(click(1, 2), text("necesita Collar..."));
-    assert_eq!(click(4, 5), text("Lucasio"));
+    assert_eq!(click(3, 1), text("necesita un valioso..."));
+    assert_eq!(click(9, 3), text("necesita Máscara Demonio..."));
+    assert_eq!(click(5, 4), text("Lucasio"));
     assert_eq!(click(3, 0), MapClick::Close);
 }

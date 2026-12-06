@@ -32,6 +32,7 @@
 //! 7. A gate without a cell would put its zone outside the world (`seg3:0x9243`). The
 //!    gates always have cells, so this generator skips that case.
 
+mod history;
 mod plan;
 mod zones;
 
@@ -355,6 +356,8 @@ fn size_ranges(world_size: u16) -> [(usize, usize); 4] {
 }
 
 const MOST_KIND_2_CELLS: usize = 12;
+/// The plan starts with the middle 2 × 2 cells (`seg3:0x882E`); the center is one of them.
+const MIDDLE: std::ops::RangeInclusive<usize> = 4..=5;
 
 #[derive(Debug, Clone, Copy)]
 struct Find {
@@ -428,6 +431,11 @@ impl<'a> Run<'a> {
         max_lines: usize,
     ) -> RingCounters {
         let ranges = size_ranges(self.options.world_size);
+        for y in MIDDLE {
+            for x in MIDDLE {
+                plan.set(Point { x, y }, NORMAL);
+            }
+        }
         plan.set(center, CENTER);
         let mut counters = RingCounters {
             max_tunnels,

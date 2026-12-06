@@ -209,6 +209,10 @@ enum Commands {
         /// The games that the player won (`Count` in `DESKADV.INI`).
         #[arg(long, default_value_t = 0)]
         games_won: u16,
+        /// A `DESKADV.INI` file: the world starts from the history in it. Without it, the
+        /// history is empty.
+        #[arg(long)]
+        history: Option<PathBuf>,
     },
     /// Writes PNG files and reports to check the decoded data.
     #[command(long_about = DATA_HELP)]
@@ -256,7 +260,8 @@ fn main() -> ExitCode {
             seed,
             size,
             games_won,
-        } => world(&game, seed, size, games_won),
+            history,
+        } => world(&game, seed, size, games_won, history.as_deref()),
         Commands::Data { game, output_dir } => export_data(&game, &output_dir),
     };
     match result {
@@ -467,11 +472,22 @@ fn sections(daw: &Path) -> Result<()> {
     Ok(())
 }
 
-fn world(files: &GameFiles, seed: i32, world_size: u16, games_won: u16) -> Result<()> {
+fn world(
+    files: &GameFiles,
+    seed: i32,
+    world_size: u16,
+    games_won: u16,
+    history: Option<&Path>,
+) -> Result<()> {
     let game = load_game(files)?;
+    let history = match history {
+        Some(path) => generator::History::from_profile(&String::from_utf8_lossy(&read(path)?)),
+        None => generator::History::default(),
+    };
     let options = generator::Options {
         world_size,
         games_won,
+        history,
         ..generator::Options::default()
     };
     let mut zones = generator::ZoneMemory::new(&game);
