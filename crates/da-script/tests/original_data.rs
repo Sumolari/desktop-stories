@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use da_engine::{Buttons, Event, GameState, Heading, Position, Random};
+use da_engine::{Buttons, Event, GameState, Heading, OBJECT_LAYER, Position, Random};
 use da_formats::GameData;
 use da_script::InputScript;
 
@@ -460,11 +460,21 @@ fn a_walk_with_enemies_is_the_walk_of_the_original() {
 #[test]
 #[ignore = "needs the original game files in binary/"]
 fn the_enemies_and_the_health_in_a_walk_are_those_of_the_original() {
+    check_enemies(
+        ORIGINAL_WALK,
+        ORIGINAL_WALK_ENEMIES,
+        ORIGINAL_WALK_ENEMIES_LAST_TICK,
+    );
+}
+
+/// Compares the health and the cells of the living enemies of the current zone with
+/// `expected`, from original tick 1 to `last_tick`.
+fn check_enemies(script: &str, expected: &[EnemyTick], last_tick: usize) {
     let game = load();
-    let outcomes = run(&game, ORIGINAL_WALK);
-    let mut expected = ORIGINAL_WALK_ENEMIES.iter().peekable();
+    let outcomes = run(&game, script);
+    let mut expected = expected.iter().peekable();
     let mut now = (0, 0, Vec::new());
-    for tick in 1..=ORIGINAL_WALK_ENEMIES_LAST_TICK {
+    for tick in 1..=last_tick {
         if let Some(&(_, level, points, cells)) = expected.next_if(|entry| entry.0 == tick) {
             now = (level, points, cells.to_vec());
         }
@@ -473,6 +483,7 @@ fn the_enemies_and_the_health_in_a_walk_are_those_of_the_original() {
             .zone_state()
             .characters
             .iter()
+            .filter(|placed| placed.character.is_some())
             .map(|placed| (placed.position.x, placed.position.y))
             .collect();
         assert_eq!(
@@ -481,4 +492,132 @@ fn the_enemies_and_the_health_in_a_walk_are_those_of_the_original() {
             "tick {tick}"
         );
     }
+}
+
+/// A walk to the pushable object (tile 873) at (14, 11) of the start zone of the world of
+/// [`ORIGINAL_WALK`], three pushes to the right until the object is at the edge, a bump
+/// into it there, three pulls back to the left and a walk up, recorded in the original.
+const ORIGINAL_PUSH: &str = "world 1120660242
+used-zones 70 11 196 103 364 352 84 161 354 224 81 33 324
+recent-goals 134 106 136 49
+10 -
+3 -
+6 down
+2 -
+2 right
+2 -
+1 push
+7 push+right
+4 push
+3 push+left
+2 push
+2 -
+3 up
+3 -
+";
+
+/// The tile that can be pushed in [`ORIGINAL_PUSH`].
+const PUSHED_TILE: u16 = 873;
+
+/// The original tick, the hero cell and the column of [`PUSHED_TILE`] in row 11, at each
+/// tick where one of them changes, until tick 39.
+const ORIGINAL_PUSH_TICKS: &[(usize, usize, usize, usize)] = &[
+    (1, 11, 5, 14),
+    (4, 11, 6, 14),
+    (5, 11, 7, 14),
+    (6, 11, 8, 14),
+    (7, 11, 9, 14),
+    (8, 11, 10, 14),
+    (9, 11, 11, 14),
+    (12, 12, 11, 14),
+    (13, 13, 11, 14),
+    (17, 14, 11, 15),
+    (18, 15, 11, 16),
+    (19, 16, 11, 17),
+    (28, 15, 11, 16),
+    (29, 14, 11, 15),
+    (30, 13, 11, 14),
+    (35, 12, 10, 14),
+    (36, 12, 9, 14),
+    (37, 11, 8, 14),
+];
+
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn a_push_and_a_pull_are_those_of_the_original() {
+    let game = load();
+    let outcomes = run(&game, ORIGINAL_PUSH);
+    let mut expected = ORIGINAL_PUSH_TICKS.iter().peekable();
+    let mut now = (0, 0, 0);
+    for tick in 1..=39 {
+        if let Some(&(_, x, y, column)) = expected.next_if(|entry| entry.0 == tick) {
+            now = (x, y, column);
+        }
+        let world = &outcomes[tick + ORIGINAL_WALK_OFFSET - 1].state.world;
+        let columns: Vec<usize> = (0..18)
+            .filter(|&x| {
+                world.zone_state().tile(Position { x, y: 11 }, OBJECT_LAYER) == Some(PUSHED_TILE)
+            })
+            .collect();
+        assert_eq!(
+            (world.hero.position.x, world.hero.position.y, columns),
+            (now.0, now.1, vec![now.2]),
+            "tick {tick}"
+        );
+    }
+}
+
+/// With the whip, the walk of [`ORIGINAL_WALK`] into zone 335, one tick of Down to face the
+/// enemy below the hero, and the attack key held: the first swing kills the enemy at tick 44.
+/// In the original, the record equips the whip at tick 0 (game `+0xC2E` and `+0xC32`).
+const ORIGINAL_ATTACK: &str = "world 1120660242
+weapon 449
+used-zones 70 11 196 103 364 352 84 161 354 224 81 33 324
+recent-goals 134 106 136 49
+10 -
+3 -
+16 left
+21 -
+1 down
+1 -
+19 attack
+3 -
+";
+
+/// Health and the cells of the living enemies in [`ORIGINAL_ATTACK`], as in
+/// [`ORIGINAL_WALK_ENEMIES`].
+const ORIGINAL_ATTACK_ENEMIES: &[EnemyTick] = &[
+    (1, 1, 1, &[]),
+    (15, 1, 1, &[(7, 14), (11, 7), (5, 7)]),
+    (17, 1, 1, &[(7, 14), (12, 7), (4, 8)]),
+    (19, 1, 1, &[(7, 13), (13, 8), (5, 7)]),
+    (21, 1, 1, &[(7, 12), (14, 7), (6, 7)]),
+    (23, 1, 1, &[(7, 11), (14, 6), (7, 7)]),
+    (25, 1, 1, &[(7, 12), (14, 7), (7, 8)]),
+    (27, 1, 1, &[(7, 12), (13, 8), (7, 9)]),
+    (29, 1, 1, &[(7, 13), (14, 7), (7, 8)]),
+    (31, 1, 1, &[(8, 14), (15, 6), (7, 9)]),
+    (33, 1, 1, &[(7, 14), (16, 5), (8, 9)]),
+    (35, 1, 1, &[(7, 13), (16, 4), (9, 9)]),
+    (37, 1, 1, &[(7, 12), (15, 4), (8, 9)]),
+    (39, 1, 2, &[(7, 13), (15, 4), (9, 9)]),
+    (41, 1, 3, &[(7, 12), (14, 5), (9, 9)]),
+    (43, 1, 4, &[(7, 12), (14, 5), (8, 8)]),
+    (44, 1, 4, &[(7, 12), (8, 8)]),
+    (45, 1, 4, &[(7, 11), (9, 7)]),
+    (47, 1, 4, &[(7, 12), (8, 8)]),
+    (49, 1, 4, &[(7, 11), (9, 9)]),
+    (51, 1, 4, &[(7, 11), (8, 9)]),
+    (53, 1, 4, &[(7, 11), (9, 9)]),
+    (55, 1, 4, &[(7, 12), (8, 9)]),
+    (57, 1, 4, &[(7, 11), (9, 9)]),
+    (59, 1, 4, &[(7, 10), (9, 9)]),
+    (61, 1, 4, &[(8, 9), (10, 8)]),
+    (63, 1, 4, &[(8, 8), (11, 8)]),
+];
+
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn an_attack_with_the_whip_is_that_of_the_original() {
+    check_enemies(ORIGINAL_ATTACK, ORIGINAL_ATTACK_ENEMIES, 63);
 }
