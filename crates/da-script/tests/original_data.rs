@@ -2424,6 +2424,23 @@ fn object_changes(states: &[GameState], first_tick: usize) -> Vec<(usize, usize,
     changes
 }
 
+/// Checks the hero cell and the state of the C library `rand()` in `states` (the states
+/// after ticks 1, 2, ...) against `expected`: (tick, x, y, state) at each change.
+fn check_hero_and_random(states: &[GameState], expected: &[(usize, usize, usize, u32)]) {
+    let mut expected = expected.iter().peekable();
+    let mut now = (0, 0, 0);
+    for (state, tick) in states.iter().zip(1..) {
+        if let Some(&(_, x, y, random)) = expected.next_if(|entry| entry.0 == tick) {
+            now = (x, y, random);
+        }
+        let Random::CLibrary(random) = &state.random else {
+            panic!("a world uses the C library rand()");
+        };
+        let hero = state.world.hero.position;
+        assert_eq!((hero.x, hero.y, random.state()), now, "tick {tick}");
+    }
+}
+
 /// Zone 17 (`Tunnel2B`), action 2 `StepOnEnter` ("after zone change"): hide hero, move hero
 /// to (4, 4), tile 379, wait 2, move hero to (4, 5), tile 93, wait 2, show hero. After a
 /// "change zone" to it (see [`after_change_zone`]), the original: at frame 5 (tick 6)
@@ -2745,18 +2762,7 @@ const ORIGINAL_WAIT_OBJECT_CHANGES: &[(usize, usize, usize, i32)] = &[
 fn the_waits_of_a_zone_change_take_no_ticks_as_in_the_original() {
     let game = load();
     let states = after_change_zone(&game, 17, None, &[da_engine::Buttons::NONE; 49]);
-    let mut expected = ORIGINAL_WAIT_TICKS.iter().peekable();
-    let mut now = (0, 0, 0);
-    for (state, tick) in states.iter().zip(1..) {
-        if let Some(&(_, x, y, random)) = expected.next_if(|entry| entry.0 == tick) {
-            now = (x, y, random);
-        }
-        let Random::CLibrary(random) = &state.random else {
-            panic!("a world uses the C library rand()");
-        };
-        let hero = state.world.hero.position;
-        assert_eq!((hero.x, hero.y, random.state()), now, "tick {tick}");
-    }
+    check_hero_and_random(&states, ORIGINAL_WAIT_TICKS);
     assert_eq!(object_changes(&states, 7), ORIGINAL_WAIT_OBJECT_CHANGES);
 }
 
@@ -2888,17 +2894,8 @@ fn a_text_and_a_wait_after_a_bump_are_those_of_the_original() {
         })
         .collect();
     let states = after_change_zone(&game, 15, Some(Position { x: 10, y: 14 }), &buttons);
-    let mut expected = ORIGINAL_TEXT_AND_WAIT_TICKS.iter().peekable();
-    let mut now = (0, 0, 0);
+    check_hero_and_random(&states, ORIGINAL_TEXT_AND_WAIT_TICKS);
     for (state, tick) in states.iter().zip(1..) {
-        if let Some(&(_, x, y, random)) = expected.next_if(|entry| entry.0 == tick) {
-            now = (x, y, random);
-        }
-        let Random::CLibrary(random) = &state.random else {
-            panic!("a world uses the C library rand()");
-        };
-        let hero = state.world.hero.position;
-        assert_eq!((hero.x, hero.y, random.state()), now, "tick {tick}");
         assert_eq!(
             state.message.is_some(),
             (13..20).contains(&tick),
@@ -2908,5 +2905,80 @@ fn a_text_and_a_wait_after_a_bump_are_those_of_the_original() {
     assert_eq!(
         object_changes(&states, 7),
         ORIGINAL_TEXT_AND_WAIT_OBJECT_CHANGES
+    );
+}
+
+/// Zone 328 (`Ending14F`), action 4: a bump into the barrel at (5, 11) shows an explosion
+/// in three steps with three waits of 200 ms, enables character 3 and puts tile 1 at
+/// (0, 0) of layer 0. Then action 3 `Spook1` shows a text in the next check. The record
+/// puts the hero at (5, 13) before a "change zone" to it (see [`after_change_zone`]),
+/// holds Up in ticks 1 to 13 (step up in tick 12, bump in tick 13) and presses Enter in
+/// tick 30. The waits take no tick; the text opens in tick 14 and closes in tick 30. The
+/// hero cell and the state of the C library `rand()` at each change, until tick 50.
+const ORIGINAL_EXPLOSION_TICKS: &[(usize, usize, usize, u32)] = &[
+    (1, 5, 13, 4_250_292_570),
+    (12, 5, 12, 4_250_292_570),
+    (34, 5, 12, 3_240_574_679),
+    (36, 5, 12, 3_857_120_830),
+    (38, 5, 12, 2_763_267_081),
+    (40, 5, 12, 3_167_810_146),
+    (46, 5, 12, 2_569_380_607),
+    (48, 5, 12, 486_437_318),
+    (50, 5, 12, 3_227_411_315),
+];
+
+/// The object changes of the record of [`ORIGINAL_EXPLOSION_TICKS`] from tick 7 (see
+/// [`object_changes`]): the barrel goes away in tick 13, and character 3 is there from
+/// tick 14.
+const ORIGINAL_EXPLOSION_OBJECT_CHANGES: &[(usize, usize, usize, i32)] = &[
+    (13, 5, 11, -1),
+    (14, 5, 11, 1062),
+    (34, 5, 11, -1),
+    (34, 6, 12, 1064),
+    (35, 6, 12, 1065),
+    (36, 6, 12, -1),
+    (36, 7, 12, 1064),
+    (37, 7, 12, 1065),
+    (38, 8, 11, 1063),
+    (38, 7, 12, -1),
+    (39, 8, 11, 1065),
+    (40, 7, 11, 1065),
+    (40, 8, 11, -1),
+    (42, 7, 11, -1),
+    (42, 6, 12, 1065),
+    (46, 6, 12, -1),
+    (46, 7, 13, 1064),
+    (47, 7, 13, 1063),
+    (48, 7, 13, -1),
+    (48, 8, 14, 1064),
+    (49, 8, 14, 1063),
+    (50, 7, 14, 1065),
+    (50, 8, 14, -1),
+];
+
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn the_waits_of_an_explosion_after_a_bump_are_those_of_the_original() {
+    use da_engine::Buttons;
+    let game = load();
+    let buttons: Vec<Buttons> = (1..=50)
+        .map(|tick| match tick {
+            1..=13 => Buttons::UP,
+            30 => Buttons::ACTION,
+            _ => Buttons::NONE,
+        })
+        .collect();
+    let states = after_change_zone(&game, 328, Some(Position { x: 5, y: 13 }), &buttons);
+    check_hero_and_random(&states, ORIGINAL_EXPLOSION_TICKS);
+    for (state, tick) in states.iter().zip(1..) {
+        assert_eq!(
+            state.message.is_some(),
+            (14..30).contains(&tick),
+            "text, tick {tick}"
+        );
+    }
+    assert_eq!(
+        object_changes(&states, 7),
+        ORIGINAL_EXPLOSION_OBJECT_CHANGES
     );
 }
