@@ -109,7 +109,14 @@ message Event {
     GameEnd game_ended = 13;
     // The hero tried to walk in this direction, but could not move.
     Heading blocked = 14;
+    // A script wait stopped the game for a time, in the same tick; the screen showed the state.
+    Wait wait = 15;
   }
+}
+
+message Wait {
+  uint64 time_us = 1;
+  GameState state = 2;
 }
 
 message ZoneChange {

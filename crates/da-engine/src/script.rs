@@ -22,8 +22,10 @@
 //!   until the player presses the action button, and only then the hero gets it.
 //! - "change zone" puts the hero on the new cell at once, but the zone changes only
 //!   after the check.
-//! - Dialog text and `wait` stop the original program until they end. Here they pause the
-//!   check, and it goes on in a later tick.
+//! - Dialog text and `wait` stop the original program until they end. A text pauses the
+//!   check, and it goes on in a later tick. A `wait` (and each step of "walk hero") gives
+//!   an [`Event::Wait`] with the state to show, and the check goes on in the same tick:
+//!   the original timer gives no tick during the wait.
 //! - Condition opcodes that the interpreter does not know (7, and above 22) are true.
 
 use std::time::Duration;
@@ -154,7 +156,8 @@ pub struct ScriptRun {
 pub enum Pause {
     /// All actions are checked.
     Done,
-    /// The game stops for this time. The state rounds it up to whole ticks.
+    /// The game stops for this time; the check goes on in the same tick (see
+    /// [`crate::Event::Wait`]).
     Wait(Duration),
     Say(Message),
 }
@@ -838,27 +841,22 @@ mod tests {
     }
 
     #[test]
-    fn wait_pauses_for_its_ticks() {
+    fn a_wait_shows_the_state_of_its_time_and_the_check_goes_on_in_the_same_tick() {
         let game = game_with(vec![action(
             vec![command(c::ZONE_SET_UP, &[])],
             vec![command(i::WAIT, &[3]), command(i::SET_COUNTER, &[1])],
         )]);
-        let start = start(&game);
-        let wait = usize::try_from(
-            (3 * WAIT_UNIT)
-                .as_millis()
-                .div_ceil(start.tick_length().as_millis()),
-        )
-        .unwrap();
-        let ticks = start.run(&game, std::iter::repeat_n(Buttons::NONE, wait + 2));
-        let counters: Vec<i16> = ticks
+        let tick = start(&game).step(&game, Buttons::NONE);
+        let waits: Vec<(Duration, i16)> = tick
+            .events
             .iter()
-            .map(|tick| tick.state.world.zone_state().counter)
+            .filter_map(|event| match event {
+                Event::Wait { time, state } => Some((*time, state.world.zone_state().counter)),
+                _ => None,
+            })
             .collect();
-        // counters[n] is the state after tick n + 1. The wait starts in tick 1, the next
-        // `wait` ticks do nothing, and the script goes on in the tick after them.
-        assert_eq!(counters[wait], 0);
-        assert_eq!(counters[wait + 1], 1);
+        assert_eq!(waits, [(3 * WAIT_UNIT, 0)]);
+        assert_eq!(tick.state.world.zone_state().counter, 1);
     }
 
     #[test]
@@ -899,25 +897,6 @@ mod tests {
         )]);
         let tick = start(&game).step(&game, Buttons::NONE);
         assert!(tick.events.contains(&Event::NotImplemented { opcode: 99 }));
-    }
-
-    #[test]
-    fn wait_counts_time_not_ticks() {
-        let game = game_with(vec![action(
-            vec![command(c::ZONE_SET_UP, &[])],
-            vec![command(i::WAIT, &[3]), command(i::SET_COUNTER, &[1])],
-        )]);
-        let ticks_until_set = |tick_length| {
-            let mut state = start(&game);
-            state.set_tick_length(tick_length);
-            state
-                .run(&game, std::iter::repeat_n(Buttons::NONE, 10))
-                .iter()
-                .position(|tick| tick.state.world.zone_state().counter == 1)
-        };
-        // 300 ms: 4 ticks of 96 ms, 2 ticks of 185 ms; then one more tick to go on.
-        assert_eq!(ticks_until_set(Duration::from_millis(96)), Some(5));
-        assert_eq!(ticks_until_set(Duration::from_millis(185)), Some(3));
     }
 
     #[test]
@@ -1118,13 +1097,18 @@ mod tests {
         )]);
         let mut state = start(&game);
         state.world.hero.position = Position { x: 1, y: 2 };
-        let ticks = state.run(&game, std::iter::repeat_n(Buttons::NONE, 5));
-        let cells: Vec<Position> = ticks
+        let tick = state.step(&game, Buttons::NONE);
+        let cells: Vec<Position> = tick
+            .events
             .iter()
-            .map(|tick| tick.state.world.hero.position)
+            .filter_map(|event| match event {
+                Event::Wait { state, .. } => Some(state.world.hero.position),
+                _ => None,
+            })
             .collect();
         assert_eq!(cells[0], Position { x: 1, y: 1 }, "both axes moved");
         assert_eq!(cells.last(), Some(&Position { x: 2, y: 1 }));
+        assert_eq!(tick.state.world.hero.position, Position { x: 2, y: 1 });
     }
 
     #[test]

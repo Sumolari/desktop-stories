@@ -126,6 +126,13 @@ pub enum Event {
     NotImplemented {
         opcode: u16,
     },
+    /// A script `wait`, or a step of "walk hero", stopped the original program for `time`:
+    /// the timer gives no tick then, and the screen shows `state`. The check goes on in the
+    /// same tick.
+    Wait {
+        time: Duration,
+        state: Box<GameState>,
+    },
     /// The game ended. For a won game, the original then counts it (see
     /// [`GameEnd::games_won_after`]) and writes the count to `DESKADV.INI`.
     GameEnded {
@@ -947,16 +954,9 @@ impl GameState {
         self.tick_length
     }
 
-    /// Sets the time of one tick, limited to the range of the original game. Waits in
-    /// scripts that start later use it.
+    /// Sets the time of one tick, limited to the range of the original game.
     pub fn set_tick_length(&mut self, length: Duration) {
         self.tick_length = length.clamp(MIN_TICK_LENGTH, MAX_TICK_LENGTH);
-    }
-
-    /// The number of whole ticks that cover `time`.
-    fn ticks_for(&self, time: Duration) -> u32 {
-        let ticks = time.as_nanos().div_ceil(self.tick_length.as_nanos());
-        u32::try_from(ticks).unwrap_or(u32::MAX)
     }
 
     /// A tick of the walking mode (`seg4:0x24E0`): counts the step, takes a kept walk key
@@ -1214,9 +1214,11 @@ impl GameState {
             match script.resume(game, &mut self.world, &mut self.random, events) {
                 Pause::Done => self.finish(game, &script, events),
                 Pause::Wait(time) => {
-                    self.wait = self.ticks_for(time);
                     self.script = Some(script);
-                    return;
+                    events.push(Event::Wait {
+                        time,
+                        state: Box::new(self.clone()),
+                    });
                 }
                 Pause::Say(message) => {
                     self.message = Some(message);

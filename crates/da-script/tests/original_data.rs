@@ -2366,36 +2366,386 @@ const ORIGINAL_ROCK_OBJECT_CHANGES: &[(usize, usize, usize, i32)] = &[
 #[ignore = "needs the original game files in binary/"]
 fn the_object_changes_after_a_change_to_the_rock_zone_are_those_of_the_original() {
     let game = load();
+    let states = after_change_zone(&game, 332, 39);
+    assert_eq!(object_changes(&states, 7), ORIGINAL_ROCK_OBJECT_CHANGES);
+}
+
+/// The states after ticks 1 to `last_tick` of the world of [`ORIGINAL_WALK`], with a "change
+/// zone" to `zone` at tick 0 and no input, as the records that set game `+0x90` (target
+/// zone) and timer mode 6 with gdb.
+fn after_change_zone(game: &GameData, zone: u16, last_tick: usize) -> Vec<GameState> {
     let script = "world 1120660242
 used-zones 70 11 196 103 364 352 84 161 354 224 81 33 324
 recent-goals 134 106 136 49
 15 -
 ";
-    let mut state = run(&game, script).pop().unwrap().state;
-    assert!(state.change_zone(&game, 332, &mut Vec::new()));
-    let mut layers = Vec::new();
-    for _ in 1..=39 {
-        state = state.step(&game, da_engine::Buttons::NONE).state;
-        let zone = state.world.zone_state();
-        let layer: Vec<i32> = (0..18 * 18)
-            .map(|cell| {
-                let at = Position {
-                    x: cell % 18,
-                    y: cell / 18,
-                };
-                zone.tile(at, OBJECT_LAYER).map_or(-1, i32::from)
-            })
-            .collect();
-        layers.push(layer);
-    }
+    let mut state = run(game, script).pop().unwrap().state;
+    assert!(state.change_zone(game, zone, &mut Vec::new()));
+    (1..=last_tick)
+        .map(|_| {
+            state = state.step(game, da_engine::Buttons::NONE).state;
+            state.clone()
+        })
+        .collect()
+}
+
+/// Each object cell of an 18 × 18 zone that changes in `states` (the states after ticks 1,
+/// 2, ...) from `first_tick` on: the tick, the cell and the new tile (-1 for none), in
+/// the order of the rows and then the cells of a row.
+fn object_changes(states: &[GameState], first_tick: usize) -> Vec<(usize, usize, usize, i32)> {
+    let object = |tick: usize, x, y| {
+        states[tick - 1]
+            .world
+            .zone_state()
+            .tile(Position { x, y }, OBJECT_LAYER)
+            .map_or(-1, i32::from)
+    };
     let mut changes = Vec::new();
-    for tick in 7..=39 {
-        for cell in 0..18 * 18 {
-            let tile = layers[tick - 1][cell];
-            if tile != layers[tick - 2][cell] {
-                changes.push((tick, cell % 18, cell / 18, tile));
+    for tick in first_tick..=states.len() {
+        for y in 0..18 {
+            for x in 0..18 {
+                let tile = object(tick, x, y);
+                if tile != object(tick - 1, x, y) {
+                    changes.push((tick, x, y, tile));
+                }
             }
         }
     }
-    assert_eq!(changes, ORIGINAL_ROCK_OBJECT_CHANGES);
+    changes
+}
+
+/// Zone 17 (`Tunnel2B`), action 2 `StepOnEnter` ("after zone change"): hide hero, move hero
+/// to (4, 4), tile 379, wait 2, move hero to (4, 5), tile 93, wait 2, show hero. After a
+/// "change zone" to it (see [`after_change_zone`]), the original: at frame 5 (tick 6)
+/// "move hero" ends the action; at frame 10 (tick 11) the action runs in full in that one
+/// tick, because a wait stops the original program and its timer. The hero cell and the
+/// state of the C library `rand()` at each change, until tick 49.
+const ORIGINAL_WAIT_TICKS: &[(usize, usize, usize, u32)] = &[
+    (1, 11, 5, 4_250_292_570),
+    (6, 4, 4, 4_250_292_570),
+    (11, 4, 5, 4_250_292_570),
+    (12, 4, 5, 2_494_947_697),
+    (14, 4, 5, 3_057_228_658),
+    (16, 4, 5, 1_424_943_017),
+    (18, 4, 5, 931_920_522),
+    (20, 4, 5, 2_232_327_905),
+    (22, 4, 5, 4_694_572),
+    (24, 4, 5, 2_382_882_585),
+    (26, 4, 5, 3_897_274),
+    (28, 4, 5, 575_774_801),
+    (30, 4, 5, 2_511_397_596),
+    (32, 4, 5, 4_050_037_385),
+    (34, 4, 5, 335_851_188),
+    (36, 4, 5, 1_799_742_913),
+    (38, 4, 5, 3_912_315_138),
+    (40, 4, 5, 2_482_123_257),
+    (42, 4, 5, 3_411_275_290),
+    (44, 4, 5, 3_335_238_335),
+    (46, 4, 5, 3_140_354_552),
+    (48, 4, 5, 3_983_945_015),
+];
+
+/// The object changes of the record of [`ORIGINAL_WAIT_TICKS`] from tick 7 (see
+/// [`object_changes`]): the enemies of zone 17 start to move in tick 11, as soon as the
+/// action of frame 10 ends.
+const ORIGINAL_WAIT_OBJECT_CHANGES: &[(usize, usize, usize, i32)] = &[
+    (12, 1, 1, -1),
+    (12, 0, 2, 547),
+    (12, 14, 2, -1),
+    (12, 15, 2, 544),
+    (12, 14, 8, -1),
+    (12, 15, 8, 504),
+    (12, 6, 11, 507),
+    (12, 7, 12, -1),
+    (12, 4, 14, -1),
+    (12, 1, 15, -1),
+    (12, 4, 15, 547),
+    (12, 2, 16, 508),
+    (13, 0, 2, 544),
+    (13, 15, 2, 547),
+    (13, 15, 8, 501),
+    (13, 4, 15, 546),
+    (14, 0, 2, 545),
+    (14, 15, 2, -1),
+    (14, 14, 3, 547),
+    (14, 14, 7, 501),
+    (14, 15, 8, -1),
+    (14, 6, 10, 1059),
+    (14, 6, 11, -1),
+    (14, 2, 15, 1059),
+    (14, 4, 15, -1),
+    (14, 2, 16, -1),
+    (14, 3, 16, 547),
+    (15, 0, 2, 544),
+    (15, 6, 10, 507),
+    (15, 2, 15, 508),
+    (15, 3, 16, 546),
+    (16, 1, 1, 546),
+    (16, 0, 2, -1),
+    (16, 14, 3, -1),
+    (16, 14, 4, 547),
+    (16, 14, 7, -1),
+    (16, 15, 8, 504),
+    (16, 6, 10, -1),
+    (16, 7, 11, 508),
+    (16, 2, 15, -1),
+    (16, 3, 15, 508),
+    (16, 3, 16, -1),
+    (16, 3, 17, 547),
+    (17, 1, 1, 544),
+    (17, 15, 8, 501),
+    (17, 7, 11, 507),
+    (17, 3, 17, 546),
+    (18, 2, 0, 546),
+    (18, 1, 1, -1),
+    (18, 13, 4, 545),
+    (18, 14, 4, -1),
+    (18, 14, 7, 501),
+    (18, 15, 8, -1),
+    (18, 7, 11, -1),
+    (18, 7, 12, 1060),
+    (18, 4, 14, 508),
+    (18, 3, 15, -1),
+    (19, 2, 0, 544),
+    (19, 13, 4, 547),
+    (19, 7, 12, 507),
+    (19, 4, 14, 1059),
+    (20, 1, 0, 545),
+    (20, 2, 0, -1),
+    (20, 14, 3, 546),
+    (20, 13, 4, -1),
+    (20, 14, 7, -1),
+    (20, 14, 8, 503),
+    (20, 8, 11, 508),
+    (20, 7, 12, -1),
+    (20, 4, 14, -1),
+    (20, 3, 15, 507),
+    (20, 2, 17, 545),
+    (20, 3, 17, -1),
+    (21, 1, 0, 544),
+    (21, 14, 3, 547),
+    (21, 14, 8, 501),
+    (21, 8, 11, 507),
+    (21, 3, 15, 508),
+    (21, 2, 17, 546),
+    (22, 1, 0, -1),
+    (22, 2, 0, 544),
+    (22, 14, 2, 546),
+    (22, 14, 3, -1),
+    (22, 14, 8, -1),
+    (22, 15, 9, 504),
+    (22, 8, 11, -1),
+    (22, 7, 12, 507),
+    (22, 3, 15, -1),
+    (22, 3, 16, 1060),
+    (22, 1, 17, 545),
+    (22, 2, 17, -1),
+    (23, 14, 2, 547),
+    (23, 15, 9, 501),
+    (23, 3, 16, 508),
+    (23, 1, 17, 546),
+    (24, 2, 0, -1),
+    (24, 3, 0, 544),
+    (24, 14, 2, -1),
+    (24, 14, 3, 547),
+    (24, 14, 8, 501),
+    (24, 15, 9, -1),
+    (24, 6, 11, 507),
+    (24, 7, 12, -1),
+    (24, 0, 16, 545),
+    (24, 2, 16, 507),
+    (24, 3, 16, -1),
+    (24, 1, 17, -1),
+    (25, 0, 16, 546),
+    (25, 2, 16, 508),
+    (26, 3, 0, -1),
+    (26, 4, 0, 544),
+    (26, 15, 2, 546),
+    (26, 14, 3, -1),
+    (26, 13, 7, 501),
+    (26, 14, 8, -1),
+    (26, 6, 11, -1),
+    (26, 5, 12, 507),
+    (26, 1, 15, 546),
+    (26, 0, 16, -1),
+    (26, 2, 16, -1),
+    (26, 3, 17, 508),
+    (27, 4, 0, 547),
+    (27, 15, 2, 547),
+    (28, 4, 0, -1),
+    (28, 5, 0, 544),
+    (28, 15, 1, 546),
+    (28, 15, 2, -1),
+    (28, 12, 6, 501),
+    (28, 13, 7, -1),
+    (28, 4, 12, 507),
+    (28, 5, 12, -1),
+    (28, 1, 15, -1),
+    (28, 2, 16, 544),
+    (29, 5, 0, 547),
+    (29, 15, 1, 547),
+    (29, 4, 12, 1059),
+    (29, 2, 16, 546),
+    (30, 5, 0, -1),
+    (30, 6, 0, 544),
+    (30, 15, 1, -1),
+    (30, 15, 2, 547),
+    (30, 12, 6, -1),
+    (30, 13, 7, 504),
+    (30, 4, 12, -1),
+    (30, 4, 13, 1060),
+    (30, 2, 15, 546),
+    (30, 2, 16, -1),
+    (31, 6, 0, 547),
+    (31, 13, 7, 501),
+    (31, 4, 13, 1059),
+    (32, 5, 0, 545),
+    (32, 6, 0, -1),
+    (32, 16, 1, 546),
+    (32, 15, 2, -1),
+    (32, 12, 6, 501),
+    (32, 13, 7, -1),
+    (32, 4, 13, -1),
+    (32, 3, 14, 507),
+    (32, 2, 15, -1),
+    (32, 2, 16, 547),
+    (32, 3, 16, 1059),
+    (32, 3, 17, -1),
+    (33, 5, 0, 547),
+    (33, 16, 1, 547),
+    (33, 3, 14, 508),
+    (33, 2, 16, 546),
+    (33, 3, 16, 508),
+    (34, 4, 0, 545),
+    (34, 5, 0, -1),
+    (34, 15, 1, 545),
+    (34, 16, 1, -1),
+    (34, 11, 6, 501),
+    (34, 12, 6, -1),
+    (34, 4, 13, 508),
+    (34, 3, 14, -1),
+    (34, 1, 15, 545),
+    (34, 2, 16, -1),
+    (34, 3, 16, -1),
+    (34, 4, 16, 508),
+    (35, 4, 0, 547),
+    (35, 15, 1, 547),
+    (35, 4, 13, 1059),
+    (35, 1, 15, 546),
+    (35, 4, 16, 1059),
+    (36, 3, 0, 545),
+    (36, 4, 0, -1),
+    (36, 15, 1, -1),
+    (36, 15, 2, 547),
+    (36, 10, 5, 501),
+    (36, 11, 6, -1),
+    (36, 4, 13, -1),
+    (36, 3, 14, 507),
+    (36, 1, 15, -1),
+    (36, 2, 16, 544),
+    (36, 4, 16, -1),
+    (36, 3, 17, 507),
+    (37, 3, 0, 544),
+    (37, 3, 14, 508),
+    (37, 2, 16, 546),
+    (37, 3, 17, 508),
+    (38, 15, 2, -1),
+    (38, 15, 3, 547),
+    (38, 9, 5, 501),
+    (38, 10, 5, -1),
+    (38, 3, 14, -1),
+    (38, 4, 14, 508),
+    (38, 1, 15, 545),
+    (38, 2, 16, -1),
+    (38, 2, 17, 507),
+    (38, 3, 17, -1),
+    (39, 4, 14, 1059),
+    (39, 1, 15, 546),
+    (39, 2, 17, 508),
+    (40, 2, 0, 545),
+    (40, 3, 0, -1),
+    (40, 14, 3, 545),
+    (40, 15, 3, -1),
+    (40, 3, 13, 507),
+    (40, 4, 14, -1),
+    (40, 1, 15, -1),
+    (40, 0, 16, 547),
+    (40, 1, 17, 507),
+    (40, 2, 17, -1),
+    (41, 2, 0, 544),
+    (41, 14, 3, 547),
+    (41, 3, 13, 508),
+    (41, 0, 16, 546),
+    (41, 1, 17, 508),
+    (42, 2, 0, -1),
+    (42, 3, 0, 544),
+    (42, 14, 3, -1),
+    (42, 15, 3, 544),
+    (42, 8, 5, 501),
+    (42, 9, 5, -1),
+    (42, 3, 13, -1),
+    (42, 2, 14, 507),
+    (42, 0, 16, -1),
+    (42, 0, 17, 547),
+    (43, 15, 3, 547),
+    (43, 2, 14, 508),
+    (43, 0, 17, 546),
+    (44, 2, 0, 545),
+    (44, 3, 0, -1),
+    (44, 15, 3, -1),
+    (44, 14, 4, 547),
+    (44, 7, 5, 501),
+    (44, 8, 5, -1),
+    (44, 3, 13, 508),
+    (44, 2, 14, -1),
+    (44, 0, 16, 507),
+    (44, 1, 17, -1),
+    (45, 2, 0, 544),
+    (45, 0, 16, 508),
+    (46, 1, 0, 545),
+    (46, 2, 0, -1),
+    (46, 15, 3, 546),
+    (46, 14, 4, -1),
+    (46, 6, 5, 501),
+    (46, 7, 5, -1),
+    (46, 2, 12, 507),
+    (46, 3, 13, -1),
+    (46, 0, 16, -1),
+    (46, 1, 17, 508),
+    (47, 1, 0, 544),
+    (47, 15, 3, 547),
+    (47, 2, 12, 508),
+    (48, 15, 2, 546),
+    (48, 15, 3, -1),
+    (48, 7, 4, 502),
+    (48, 6, 5, -1),
+    (48, 2, 12, -1),
+    (48, 1, 13, 507),
+    (48, 0, 16, 546),
+    (48, 0, 17, 507),
+    (48, 1, 17, -1),
+    (49, 15, 2, 547),
+    (49, 7, 4, 503),
+    (49, 1, 13, 508),
+    (49, 0, 17, 508),
+];
+
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn the_waits_of_a_zone_change_take_no_ticks_as_in_the_original() {
+    let game = load();
+    let states = after_change_zone(&game, 17, 49);
+    let mut expected = ORIGINAL_WAIT_TICKS.iter().peekable();
+    let mut now = (0, 0, 0);
+    for (state, tick) in states.iter().zip(1..) {
+        if let Some(&(_, x, y, random)) = expected.next_if(|entry| entry.0 == tick) {
+            now = (x, y, random);
+        }
+        let Random::CLibrary(random) = &state.random else {
+            panic!("a world uses the C library rand()");
+        };
+        let hero = state.world.hero.position;
+        assert_eq!((hero.x, hero.y, random.state()), now, "tick {tick}");
+    }
+    assert_eq!(object_changes(&states, 7), ORIGINAL_WAIT_OBJECT_CHANGES);
 }

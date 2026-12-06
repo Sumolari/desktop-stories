@@ -109,6 +109,10 @@ fn event_text(event: &Event) -> String {
         Event::ItemAdded { item } => format!("item +{item}"),
         Event::ItemRemoved { item } => format!("item -{item}"),
         Event::NotImplemented { opcode } => format!("not implemented: instruction {opcode}"),
+        Event::Wait { time, state } => {
+            let hero = state.world.hero.position;
+            format!("wait {} ms, hero {},{}", time.as_millis(), hero.x, hero.y)
+        }
         Event::GameEnded { end } => format!(
             "game {}",
             match end {

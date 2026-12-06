@@ -362,7 +362,7 @@ fn render_stream(
     }
     let mut video: Option<VideoWriter> = None;
     let mut pictures = 0;
-    let mut show = |state: &GameState, command: Command| -> Result<()> {
+    let mut show = |state: &GameState, command: Command, name: String| -> Result<()> {
         let image = picture(state, command)?;
         if let Some(path) = video_path {
             if video.is_none() {
@@ -378,16 +378,33 @@ fn render_stream(
             }
         }
         if let Some(dir) = png_dir {
-            da_media::write_rgb_png(&dir.join(format!("tick-{:06}.png", state.tick)), &image)?;
+            da_media::write_rgb_png(&dir.join(name), &image)?;
         }
         pictures += 1;
         Ok(())
     };
-    show(&start, Command::Tick(da_engine::Buttons::NONE))?;
+    let tick_name = |state: &GameState| format!("tick-{:06}.png", state.tick);
+    show(
+        &start,
+        Command::Tick(da_engine::Buttons::NONE),
+        tick_name(&start),
+    )?;
     for outcome in reader.by_ref() {
         let outcome = outcome?;
+        let mut wait_pictures = 0;
+        for event in &outcome.events {
+            if let da_engine::Event::Wait { time, state } = event {
+                // A wait shows its state for its time, in pictures of one tick length.
+                let tick = start.tick_length().as_nanos();
+                for _ in 0..(time.as_nanos() + tick / 2) / tick {
+                    wait_pictures += 1;
+                    let name = format!("tick-{:06}-wait-{wait_pictures:03}.png", state.tick);
+                    show(state, outcome.command, name)?;
+                }
+            }
+        }
         if matches!(outcome.command, Command::Tick(_)) {
-            show(&outcome.state, outcome.command)?;
+            show(&outcome.state, outcome.command, tick_name(&outcome.state))?;
         }
     }
     if let Some(video) = video {

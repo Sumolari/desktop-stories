@@ -353,6 +353,10 @@ pub fn event_to_schema(event: &Event) -> s::Event {
         Event::ItemRemoved { item } => Kind::ItemRemoved(u32::from(*item)),
         Event::NotImplemented { opcode } => Kind::NotImplemented(u32::from(*opcode)),
         Event::GameEnded { end } => Kind::GameEnded(game_end_to_schema(*end).into()),
+        Event::Wait { time, state } => Kind::Wait(s::Wait {
+            time_us: wide(time.as_micros()),
+            state: Some(state_to_schema(state)),
+        }),
     };
     s::Event { kind: Some(kind) }
 }
@@ -404,6 +408,13 @@ pub fn event_from_schema(event: s::Event) -> Result<Event> {
         },
         Kind::GameEnded(end) => Event::GameEnded {
             end: game_end_from_schema(end, "event.game_ended")?,
+        },
+        Kind::Wait(wait) => Event::Wait {
+            time: Duration::from_micros(wait.time_us),
+            state: Box::new(state_from_schema(required(
+                wait.state,
+                "event.wait.state",
+            )?)?),
         },
     })
 }
