@@ -80,6 +80,8 @@ pub struct Play {
     /// What the generator keeps from one world to the next, as the original does.
     world_options: generator::Options,
     zone_memory: generator::ZoneMemory,
+    /// Section `GameData` of `DESKADV.INI`: the history of the next world.
+    history_profile: generator::HistoryProfile,
     /// The first seed to try for the next world.
     next_world_seed: i32,
 }
@@ -109,6 +111,7 @@ impl Play {
                 ..generator::Options::default()
             },
             zone_memory,
+            history_profile: generator::HistoryProfile::default(),
             next_world_seed: FIRST_WORLD_SEED,
         }
     }
@@ -199,7 +202,8 @@ impl Play {
         .ok_or_else(|| format!("no seed from {first} on gives a world"))?;
         let state = GameState::start_world(&self.game, &world, &self.zone_memory)
             .ok_or_else(|| format!("the world of seed {} has no start zone", world.seed))?;
-        self.world_options.history.clone_from(&world.history);
+        self.history_profile.write(&world);
+        self.world_options.history = self.history_profile.history();
         self.next_world_seed = world.seed.wrapping_add(1);
         self.log.push(format!("new world: seed {}", world.seed));
         self.begin(state);

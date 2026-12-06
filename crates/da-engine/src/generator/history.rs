@@ -10,10 +10,15 @@
 //! The original writes 10 numbers in each key: a file of the original has 10 numbers in
 //! `Hawaii0` and the other 3 in `Hawaii1`. What it writes for an empty list, and for a
 //! count that is a multiple of 10, is not known.
+//!
+//! Mistake of the original that [`HistoryProfile`] copies: the writer does not remove the
+//! keys that it does not write. When the last world wrote `Hawaii0` and `Hawaii1` and the
+//! new world writes only `Hawaii0`, the old `Hawaii1` stays, and the next world reads its
+//! zones as used zones too (seen in QEMU: a world of size 1 after the start world).
 
 use std::fmt::Write;
 
-use super::History;
+use super::{GeneratedWorld, History};
 
 const SECTION: &str = "GameData";
 const ZONE_KEY: &str = "Hawaii";
@@ -24,11 +29,7 @@ impl History {
     /// The history in the text of a `DESKADV.INI` file.
     #[must_use]
     pub fn from_profile(text: &str) -> Self {
-        let section = profile_section(text, SECTION);
-        Self {
-            used_zones: read_list(&section, ZONE_KEY),
-            recent_goals: read_list(&section, GOAL_KEY),
-        }
+        HistoryProfile::from_text(text).history()
     }
 
     /// The keys and values of section `GameData` that the original writes for this
@@ -38,6 +39,46 @@ impl History {
         let mut entries = write_list(ZONE_KEY, &self.used_zones, seed, keys[0]);
         entries.extend(write_list(GOAL_KEY, &self.recent_goals, seed, keys[1]));
         entries
+    }
+}
+
+/// Section `GameData` of `DESKADV.INI`, which the original reads at the start of each world
+/// and writes at its end.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HistoryProfile {
+    entries: Vec<(String, String)>,
+}
+
+impl HistoryProfile {
+    /// The section in the text of a `DESKADV.INI` file.
+    #[must_use]
+    pub fn from_text(text: &str) -> Self {
+        Self {
+            entries: profile_section(text, SECTION),
+        }
+    }
+
+    /// The history that the next world reads.
+    #[must_use]
+    pub fn history(&self) -> History {
+        History {
+            used_zones: read_list(&self.entries, ZONE_KEY),
+            recent_goals: read_list(&self.entries, GOAL_KEY),
+        }
+    }
+
+    /// Writes the history of `world`. A key that the world does not write keeps its value.
+    pub fn write(&mut self, world: &GeneratedWorld) {
+        for (key, value) in world.history.profile_keys(world.seed, world.history_keys) {
+            match self
+                .entries
+                .iter_mut()
+                .find(|(entry, _)| entry.eq_ignore_ascii_case(&key))
+            {
+                Some(entry) => entry.1 = value,
+                None => self.entries.push((key, value)),
+            }
+        }
     }
 }
 

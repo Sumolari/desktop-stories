@@ -43,6 +43,7 @@ use da_formats::zone_extras::Hotspot;
 
 use crate::random::{CRand, Random};
 use crate::world::ZoneChanges;
+pub use history::HistoryProfile;
 pub use plan::{CELLS, Point, SIDE};
 use plan::{
     CENTER, KEEP_FREE, LINE, LINE_EAST, LINE_NORTH, LINE_SOUTH, LINE_WEST, NORMAL, PUZZLE, Plan,

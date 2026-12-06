@@ -30,6 +30,87 @@ const ORIGINAL_START_PROFILE: &str = "[GameData]\r\n\
 /// ("Nuevo Mundo", world size 2, no games won).
 const ORIGINAL_SEED: i32 = 1_120_660_242;
 
+/// A cell of a world: (x, y, zone, kind).
+type ZoneCell = (usize, usize, u16, u16);
+
+/// The cells of the world of size 1 that the original made with seed 5 after its start
+/// world.
+const SIZE_1_CELLS: &[ZoneCell] = &[
+    (2, 6, 259, 10),
+    (3, 5, 139, 1),
+    (3, 6, 137, 1),
+    (4, 4, 23, 1),
+    (4, 5, 334, 17),
+    (4, 6, 9, 1),
+    (5, 3, 150, 17),
+    (5, 4, 120, 11),
+    (5, 5, 360, 1),
+    (5, 6, 322, 17),
+    (5, 7, 359, 1),
+    (5, 8, 68, 1),
+    (5, 9, 96, 16),
+    (6, 1, 95, 15),
+    (6, 2, 240, 2),
+    (6, 3, 118, 1),
+    (6, 4, 77, 1),
+    (6, 6, 143, 1),
+    (6, 7, 1, 1),
+    (7, 4, 101, 16),
+    (7, 7, 32, 1),
+];
+
+/// The cells of the world of size 3, as [`SIZE_1_CELLS`].
+const SIZE_3_CELLS: &[ZoneCell] = &[
+    (0, 1, 351, 16),
+    (0, 4, 8, 16),
+    (1, 1, 143, 1),
+    (1, 3, 193, 16),
+    (1, 4, 329, 1),
+    (1, 8, 133, 16),
+    (2, 0, 57, 10),
+    (2, 1, 359, 1),
+    (2, 2, 204, 15),
+    (2, 3, 44, 1),
+    (2, 4, 31, 1),
+    (2, 8, 125, 1),
+    (3, 1, 216, 15),
+    (3, 2, 136, 1),
+    (3, 4, 53, 1),
+    (3, 5, 32, 1),
+    (3, 6, 302, 17),
+    (3, 7, 41, 1),
+    (3, 8, 145, 1),
+    (3, 9, 167, 16),
+    (4, 0, 176, 16),
+    (4, 1, 46, 1),
+    (4, 2, 164, 15),
+    (4, 3, 38, 1),
+    (4, 4, 77, 1),
+    (4, 5, 97, 17),
+    (4, 6, 185, 1),
+    (4, 7, 218, 15),
+    (4, 8, 67, 1),
+    (4, 9, 35, 1),
+    (5, 0, 18, 1),
+    (5, 1, 89, 1),
+    (5, 3, 170, 15),
+    (5, 4, 120, 11),
+    (5, 5, 360, 1),
+    (5, 6, 26, 1),
+    (5, 7, 327, 1),
+    (5, 8, 111, 1),
+    (5, 9, 126, 15),
+    (6, 3, 20, 1),
+    (6, 4, 321, 17),
+    (6, 6, 12, 1),
+    (7, 1, 139, 1),
+    (7, 2, 118, 1),
+    (7, 3, 93, 15),
+    (7, 6, 45, 4),
+    (8, 3, 37, 1),
+    (8, 6, 349, 16),
+];
+
 /// The world of [`ORIGINAL_SEED`], made from fresh game data as the original did.
 fn original_world(
     data: &GameData,
@@ -148,7 +229,7 @@ fn every_reachable_door_leads_in_and_back_out() {
 }
 
 mod generator {
-    use da_engine::generator::{self, GeneratedWorld, Options, ZoneMemory};
+    use da_engine::generator::{self, GeneratedWorld, HistoryProfile, Options, ZoneMemory};
     use da_formats::GameData;
 
     fn options(world_size: u16) -> Options {
@@ -173,8 +254,8 @@ mod generator {
     }
 
     /// The original game in QEMU made this world (tools/qemu/README.md): the history that
-    /// it wrote to `DESKADV.INI`, and the zone and kind of each cell in its memory
-    /// (x, y, zone, kind).
+    /// it wrote to `DESKADV.INI`, and the cells in its memory: (x, y, zone, kind), and
+    /// (x, y, gate, needed item, given item, character) for the cells with items.
     #[test]
     #[ignore = "needs the original game files"]
     fn the_seed_of_the_original_gives_its_world() {
@@ -194,11 +275,9 @@ mod generator {
                 "Wyoming0=1120660242,212,5,346,318,348,261,345",
             ]
         );
-        let cells: Vec<(usize, usize, u16, u16)> = world
-            .cells
-            .iter()
-            .enumerate()
-            .filter_map(|(index, cell)| Some((index % 10, index / 10, cell.zone?, cell.kind?)))
+        let cells: Vec<_> = cell_rows(&world)
+            .into_iter()
+            .map(|(x, y, zone, kind, ..)| (x, y, zone, kind))
             .collect();
         assert_eq!(
             cells,
@@ -246,6 +325,275 @@ mod generator {
                 (8, 9, 256, 10),
             ]
         );
+        let items: Vec<_> = cell_rows(&world)
+            .into_iter()
+            .map(|(x, y, _, _, gate, needs, gives, character)| {
+                (x, y, gate, needs, gives, character)
+            })
+            .filter(|&(_, _, gate, needs, gives, character)| {
+                gate.is_some() || needs.is_some() || gives.is_some() || character.is_some()
+            })
+            .collect();
+        assert_eq!(
+            items,
+            [
+                (3, 1, None, Some(513), None, None),
+                (4, 1, None, None, Some(513), None),
+                (7, 1, None, Some(695), None, None),
+                (5, 2, None, None, Some(695), None),
+                (6, 3, None, None, Some(438), None),
+                (9, 3, Some(3), Some(441), Some(518), Some(491)),
+                (4, 4, None, None, Some(443), None),
+                (9, 4, None, Some(513), None, None),
+                (1, 5, Some(0), Some(1088), Some(644), None),
+                (3, 5, None, Some(524), None, None),
+                (4, 5, None, None, Some(524), None),
+                (6, 5, None, None, Some(531), None),
+                (4, 6, None, None, Some(359), None),
+                (7, 6, None, Some(531), None, None),
+                (8, 6, Some(1), Some(644), Some(509), None),
+                (4, 7, None, Some(359), None, None),
+                (4, 8, Some(2), Some(509), Some(441), Some(154)),
+                (6, 9, None, Some(695), None, None),
+                (8, 9, Some(4), Some(518), Some(456), None),
+            ]
+        );
+    }
+
+    /// The cells of a world: (x, y, zone, kind, gate, needed item, given item, character).
+    type CellRow = (
+        usize,
+        usize,
+        u16,
+        u16,
+        Option<usize>,
+        Option<u16>,
+        Option<u16>,
+        Option<u16>,
+    );
+
+    fn cell_rows(world: &GeneratedWorld) -> Vec<CellRow> {
+        world
+            .cells
+            .iter()
+            .enumerate()
+            .filter_map(|(index, cell)| {
+                Some((
+                    index % 10,
+                    index / 10,
+                    cell.zone?,
+                    cell.kind?,
+                    cell.gate,
+                    cell.needed_item,
+                    cell.given_item,
+                    cell.hotspot_item,
+                ))
+            })
+            .collect()
+    }
+
+    /// The original game made two worlds after its start world: A (seed 13034 for
+    /// `srand`), then B. World B is made from the history and the zone changes that A
+    /// left. The test compares B with the `DESKADV.INI` lines and the cells in the memory
+    /// of the original. (B from fresh zone data is the same world, so this pair checks the
+    /// history chain, not the zone changes.)
+    #[test]
+    #[ignore = "needs the original game files"]
+    fn a_world_after_a_world_is_the_world_of_the_original() {
+        let data = super::load();
+        let mut zones = ZoneMemory::new(&data);
+        let mut options = Options {
+            world_size: 2,
+            history: generator::History::from_profile(super::ORIGINAL_START_PROFILE),
+            ..Options::default()
+        };
+        let first = generator::attempt(&data, &mut zones, &options, 13034).expect("world A");
+        options.history = first.history;
+        let second =
+            generator::attempt(&data, &mut zones, &options, 2_030_595_980).expect("world B");
+        let written: Vec<String> = second
+            .history
+            .profile_keys(second.seed, second.history_keys)
+            .into_iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect();
+        assert_eq!(
+            written,
+            [
+                "Hawaii0=2030595980,189,10,202,206,434,313,292,385,539,200,217,360",
+                "Hawaii1=2030595980,189,7,315,285,411,333,524,511,276",
+                "Wyoming0=2030595980,62,6,196,168,198,111,187,173",
+            ]
+        );
+        assert_eq!(
+            cell_rows(&second),
+            [
+                (0, 0, 144, 16, Some(0), Some(518), Some(1083), Some(459)),
+                (1, 0, 36, 1, None, None, None, None),
+                (2, 0, 359, 1, None, None, None, None),
+                (3, 0, 17, 7, None, Some(531), None, None),
+                (5, 2, 245, 10, Some(11), Some(528), Some(1048), None),
+                (7, 2, 87, 17, None, None, Some(531), None),
+                (8, 2, 118, 1, None, None, None, None),
+                (9, 2, 11, 15, Some(6), Some(1039), Some(1125), None),
+                (4, 3, 361, 1, None, None, None, None),
+                (5, 3, 125, 1, None, None, None, None),
+                (6, 3, 41, 1, None, None, None, None),
+                (7, 3, 18, 1, None, None, None, None),
+                (2, 4, 1, 1, None, None, None, None),
+                (3, 4, 35, 1, None, None, None, None),
+                (4, 4, 120, 11, None, None, None, None),
+                (5, 4, 322, 17, None, None, Some(515), None),
+                (7, 4, 124, 16, Some(10), Some(514), Some(528), Some(489)),
+                (8, 4, 44, 1, None, None, None, None),
+                (9, 4, 96, 16, Some(2), Some(540), Some(883), Some(534)),
+                (3, 5, 89, 1, None, None, None, None),
+                (4, 5, 335, 17, None, None, Some(443), None),
+                (5, 5, 23, 1, None, None, None, None),
+                (6, 5, 71, 1, None, None, None, None),
+                (7, 5, 13, 6, None, Some(531), None, None),
+                (2, 6, 103, 15, Some(9), Some(1042), Some(514), None),
+                (3, 6, 46, 1, None, None, None, None),
+                (4, 6, 358, 1, None, None, None, None),
+                (5, 6, 143, 1, None, None, None, None),
+                (6, 6, 16, 1, None, None, None, None),
+                (0, 7, 126, 15, Some(3), Some(883), Some(516), None),
+                (1, 7, 20, 1, None, None, None, None),
+                (2, 7, 12, 1, None, None, None, None),
+                (3, 7, 49, 1, None, None, None, None),
+                (4, 7, 196, 16, Some(8), Some(524), Some(1042), Some(893)),
+                (6, 7, 350, 16, Some(7), Some(1125), Some(524), Some(460)),
+                (2, 8, 137, 1, None, None, None, None),
+                (4, 8, 47, 1, None, None, None, None),
+                (6, 8, 360, 1, None, None, None, None),
+                (7, 8, 207, 1, None, None, None, None),
+                (2, 9, 28, 16, Some(5), Some(455), Some(1039), Some(492)),
+                (4, 9, 171, 16, Some(4), Some(516), Some(455), Some(491)),
+                (6, 9, 55, 1, None, None, None, None),
+                (7, 9, 222, 15, Some(1), Some(1083), Some(540), None),
+            ]
+        );
+    }
+
+    /// The original game failed with seed 797 (gdb wrote the seed into the state of its
+    /// `rand`) and then made a world with seed 1. The world of seed 1 keeps the hotspot
+    /// changes of the failed attempt. The test compares the `DESKADV.INI` lines (with the
+    /// clock seed that the original wrote) and the hotspots of the zones that the failed
+    /// attempt changed, from the memory of the original: (zone, kind, x, y, argument).
+    #[test]
+    #[ignore = "needs the original game files"]
+    fn a_failed_attempt_leaves_its_hotspots_for_the_next_attempt() {
+        let data = super::load();
+        let mut zones = ZoneMemory::new(&data);
+        let options = Options {
+            world_size: 2,
+            history: generator::History::from_profile(super::ORIGINAL_START_PROFILE),
+            ..Options::default()
+        };
+        assert!(generator::attempt(&data, &mut zones, &options, 797).is_none());
+        let world = generator::attempt(&data, &mut zones, &options, 1).expect("the world");
+        let written: Vec<String> = world
+            .history
+            .profile_keys(1_054_636_890, world.history_keys)
+            .into_iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect();
+        assert_eq!(
+            written,
+            [
+                "Hawaii0=1054636890,74,10,253,254,147,148,131,427,325,269,102,157",
+                "Hawaii1=1054636890,74,9,375,247,409,420,180,156,224,209,152",
+                "Wyoming0=1054636890,225,5,359,331,361,274,330",
+            ]
+        );
+        let hotspots: Vec<(u16, u32, u16, u16, Option<u16>)> = [182, 250, 334, 349, 365]
+            .iter()
+            .flat_map(|zone| {
+                zones.hotspots[zone].iter().map(move |hotspot| {
+                    (*zone, hotspot.kind, hotspot.x, hotspot.y, hotspot.argument)
+                })
+            })
+            .collect();
+        assert_eq!(
+            hotspots,
+            [
+                (182, 1, 9, 7, Some(486)),
+                (182, 0, 8, 7, None),
+                (250, 10, 4, 8, None),
+                (250, 7, 5, 0, None),
+                (250, 0, 7, 1, Some(1048)),
+                (334, 5, 9, 5, Some(443)),
+                (334, 5, 13, 4, None),
+                (334, 5, 7, 8, None),
+                (334, 5, 4, 10, None),
+                (334, 5, 12, 12, None),
+                (349, 1, 12, 3, Some(533)),
+                (349, 1, 12, 10, None),
+                (365, 0, 13, 7, Some(528)),
+                (365, 12, 13, 7, Some(357)),
+            ]
+        );
+    }
+
+    /// The zone and kind of the cells of a world, ordered by x, then y.
+    fn zones_by_column(world: &GeneratedWorld) -> Vec<(usize, usize, u16, u16)> {
+        let mut cells: Vec<_> = cell_rows(world)
+            .into_iter()
+            .map(|(x, y, zone, kind, ..)| (x, y, zone, kind))
+            .collect();
+        cells.sort_unstable();
+        cells
+    }
+
+    /// The original game made worlds of size 1 and 3 with seed 5 after its start world (gdb
+    /// changed the world size word `+0x109E` and the state of `rand`). The writer keeps
+    /// the old `Hawaii1` of the start world when a world writes only `Hawaii0`, so the
+    /// next world reads 3 more used zones (mistake of the original, in `HistoryProfile`).
+    #[test]
+    #[ignore = "needs the original game files"]
+    fn the_world_sizes_1_and_3_are_the_worlds_of_the_original() {
+        let data = super::load();
+        let original: [(u16, i32, [&str; 3], &[super::ZoneCell]); 2] = [
+            (
+                1,
+                -1_784_176_753,
+                [
+                    "Hawaii0=-1784176753,236,8,495,337,332,331,476,570,558,386",
+                    "Hawaii1=-114236220,86,3,167,119,410",
+                    "Wyoming0=-1784176753,7,5,141,113,143,56,22",
+                ],
+                super::SIZE_1_CELLS,
+            ),
+            (
+                3,
+                -1_581_896_512,
+                [
+                    "Hawaii0=-1581896512,149,10,206,500,365,242,313,342,282,367,353,157",
+                    "Hawaii1=-1581896512,149,9,316,275,325,319,498,194,246,470,451",
+                    "Wyoming0=-1581896512,223,5,357,329,359,272,328",
+                ],
+                super::SIZE_3_CELLS,
+            ),
+        ];
+        for (world_size, clock_seed, profile, cells) in original {
+            let mut history = HistoryProfile::from_text(super::ORIGINAL_START_PROFILE);
+            let options = Options {
+                world_size,
+                history: history.history(),
+                ..Options::default()
+            };
+            let mut world = generator::attempt(&data, &mut ZoneMemory::new(&data), &options, 5)
+                .expect("the world");
+            assert_eq!(zones_by_column(&world), cells, "world size {world_size}");
+            world.seed = clock_seed;
+            history.write(&world);
+            let text = format!("[GameData]\n{}\n", profile.join("\n"));
+            assert_eq!(
+                history.history(),
+                HistoryProfile::from_text(&text).history(),
+                "world size {world_size}"
+            );
+        }
     }
 
     #[test]
