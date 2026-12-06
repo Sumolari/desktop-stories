@@ -180,6 +180,14 @@ fn run(game: &GameData, script: &str) -> Vec<da_engine::Outcome> {
     script.start(game).unwrap().run(game, script.commands())
 }
 
+/// The outcomes of the ticks of `script`, without the outcomes of its `mouse` lines.
+fn tick_outcomes(game: &GameData, script: &str) -> Vec<da_engine::Outcome> {
+    run(game, script)
+        .into_iter()
+        .filter(|outcome| matches!(outcome.command, Command::Tick(_)))
+        .collect()
+}
+
 /// `NOGO.WAV`, which the original plays when the hero cannot go over an edge.
 const NO_GO_SOUND: u16 = 8;
 
@@ -432,7 +440,7 @@ fn a_walk_with_enemies_is_the_walk_of_the_original() {
 /// x, y, state, at each change), from original tick 1 to `last_tick`.
 fn check_walk(script: &str, expected: &[(usize, usize, usize, u32)], last_tick: usize) {
     let game = load();
-    let outcomes = run(&game, script);
+    let outcomes = tick_outcomes(&game, script);
     let mut expected = expected.iter().peekable();
     let mut now = (0, 0, 0);
     for tick in 1..=last_tick {
@@ -1235,4 +1243,43 @@ const ORIGINAL_ROLL_AT_A_DOOR_TICKS: &[(usize, usize, usize, u32)] = &[
 #[ignore = "needs the original game files in binary/"]
 fn a_roll_at_frame_5_of_a_door_is_that_of_the_original() {
     check_walk(ORIGINAL_ROLL_AT_A_DOOR, ORIGINAL_ROLL_AT_A_DOOR_TICKS, 55);
+}
+
+/// The tile of the hero that the original draws in [`ORIGINAL_ROLL_AT_A_DOOR`] (view `+0x10AE`,
+/// the result of `seg3:0x76E`), at each tick where it changes, until tick 55. The record
+/// clears the direction of the hero (game `+0x9A` and `+0x9C`) before tick 1: a new game
+/// of the original keeps the direction of the game before it, and the engine starts with
+/// none.
+const ORIGINAL_HERO_FRAME_TILES: &[(usize, u16)] = &[
+    (1, 93),
+    (4, 383),
+    (5, 95),
+    (6, 384),
+    (7, 95),
+    (8, 383),
+    (9, 95),
+    (11, 382),
+    (23, 94),
+    (30, 379),
+    (42, 93),
+];
+
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn the_hero_frames_in_a_walk_through_a_door_are_those_of_the_original() {
+    let game = load();
+    let outcomes = tick_outcomes(&game, ORIGINAL_ROLL_AT_A_DOOR);
+    let mut expected = ORIGINAL_HERO_FRAME_TILES.iter().peekable();
+    let mut now = 0;
+    for tick in 1..=55 {
+        if let Some(&(_, tile)) = expected.next_if(|entry| entry.0 == tick) {
+            now = tile;
+        }
+        let world = &outcomes[tick + ORIGINAL_WALK_OFFSET - 1].state.world;
+        assert_eq!(
+            world.sprites(&game).first().map(|sprite| sprite.tile),
+            Some(now),
+            "tick {tick}"
+        );
+    }
 }
