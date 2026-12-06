@@ -19,6 +19,12 @@
 //!                (optional, default 2)
 //! games-won 0    games that the player won, for the choice of the goal (optional,
 //!                default 0)
+//! used-zones 70 11 196
+//!                the zones of the last world, as the generator reads them from
+//!                `DESKADV.INI` (optional, default none)
+//! recent-goals 134 106
+//!                the goal puzzles of the last worlds, the oldest first (optional,
+//!                default none)
 //! random c       random generator (optional): `c` (default) for the C library rand() of
 //!                the original, `splitmix` for SplitMix64, or `sequence 5 0 32767` for
 //!                these numbers again and again, to debug a run
@@ -91,6 +97,8 @@ pub struct InputScript {
     pub world_size: Option<u16>,
     /// The games that the player won (`Count` in `DESKADV.INI`).
     pub games_won: u16,
+    /// The history of the last worlds, which the generator reads.
+    pub history: generator::History,
     /// The random generator, made from the seed.
     pub random: RandomKind,
     pub segments: Vec<Segment>,
@@ -115,7 +123,32 @@ const RANDOM_SEGMENT_MAX: u64 = 40;
 /// Longest press of the action button in a random script, in ticks.
 const ACTION_PRESS_TICKS: u32 = 2;
 
+/// The directives of a generated world.
+const WORLD_DIRECTIVES: [&str; 5] = [
+    "world",
+    "world-size",
+    "games-won",
+    "used-zones",
+    "recent-goals",
+];
+
 impl InputScript {
+    fn read_world_directive(&mut self, name: &str, values: &[&str]) -> Result<(), String> {
+        let one = || match values {
+            [value] => Ok(*value),
+            _ => Err(format!("one value, not {}", values.len())),
+        };
+        match name {
+            "world" => self.world = Some(one()?.parse().map_err(|e| format!("{e}"))?),
+            "world-size" => self.world_size = Some(one()?.parse().map_err(|e| format!("{e}"))?),
+            "games-won" => self.games_won = one()?.parse().map_err(|e| format!("{e}"))?,
+            "used-zones" => self.history.used_zones = numbers(values)?,
+            "recent-goals" => self.history.recent_goals = numbers(values)?,
+            _ => return Err("not a world directive".to_owned()),
+        }
+        Ok(())
+    }
+
     /// # Errors
     /// Returns the first line that is not a valid directive or segment.
     pub fn parse(text: &str) -> Result<Self, ParseError> {
@@ -160,20 +193,10 @@ impl InputScript {
                 ["weapon", value] => {
                     script.weapon = Some(value.parse().map_err(|e| error(format!("weapon: {e}")))?);
                 }
-                ["world", value] => {
-                    script.world = Some(value.parse().map_err(|e| error(format!("world: {e}")))?);
-                }
-                ["world-size", value] => {
-                    script.world_size = Some(
-                        value
-                            .parse()
-                            .map_err(|e| error(format!("world-size: {e}")))?,
-                    );
-                }
-                ["games-won", value] => {
-                    script.games_won = value
-                        .parse()
-                        .map_err(|e| error(format!("games-won: {e}")))?;
+                [name, values @ ..] if WORLD_DIRECTIVES.contains(name) => {
+                    script
+                        .read_world_directive(name, values)
+                        .map_err(|e| error(format!("{name}: {e}")))?;
                 }
                 ["item", value] => {
                     script
@@ -225,6 +248,7 @@ impl InputScript {
                 let options = generator::Options {
                     world_size: self.world_size.unwrap_or(DEFAULT_WORLD_SIZE),
                     games_won: self.games_won,
+                    history: self.history.clone(),
                     ..generator::Options::default()
                 };
                 let mut zones = generator::ZoneMemory::new(game);
@@ -301,6 +325,21 @@ impl InputScript {
     }
 }
 
+fn numbers(values: &[&str]) -> Result<Vec<u16>, String> {
+    values
+        .iter()
+        .map(|value| value.parse().map_err(|e| format!("{e}")))
+        .collect()
+}
+
+fn words(numbers: &[u16]) -> String {
+    numbers
+        .iter()
+        .map(u16::to_string)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 impl fmt::Display for InputScript {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "seed {}", self.seed)?;
@@ -322,6 +361,12 @@ impl fmt::Display for InputScript {
         }
         if self.games_won != 0 {
             writeln!(f, "games-won {}", self.games_won)?;
+        }
+        if !self.history.used_zones.is_empty() {
+            writeln!(f, "used-zones {}", words(&self.history.used_zones))?;
+        }
+        if !self.history.recent_goals.is_empty() {
+            writeln!(f, "recent-goals {}", words(&self.history.recent_goals))?;
         }
         for item in &self.items {
             writeln!(f, "item {item}")?;
@@ -388,7 +433,12 @@ mod tests {
 
     #[test]
     fn reads_and_writes_a_world_start() {
-        let script = InputScript::parse("world 7\nworld-size 3\ngames-won 10\n2 up\n").unwrap();
+        let script = InputScript::parse(
+            "world 7\nworld-size 3\ngames-won 10\nused-zones 70 11\nrecent-goals 134\n2 up\n",
+        )
+        .unwrap();
+        assert_eq!(script.history.used_zones, [70, 11]);
+        assert_eq!(script.history.recent_goals, [134]);
         assert_eq!(
             (script.world, script.world_size, script.games_won),
             (Some(7), Some(3), 10)
