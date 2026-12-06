@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use da_engine::{Buttons, Event, GameState, Heading, OBJECT_LAYER, Position, Random};
+use da_engine::{Buttons, Command, Event, GameState, Heading, OBJECT_LAYER, Position, Random};
 use da_formats::GameData;
 use da_script::InputScript;
 
@@ -1076,6 +1076,61 @@ fn a_fight_with_shots_and_damage_is_that_of_the_original() {
             .collect();
         assert_eq!(
             (world.health.level, world.health.points, fighters),
+            now,
+            "tick {tick}"
+        );
+    }
+}
+
+/// A mouse walk in the world of [`ORIGINAL_WALK`]: the pointer moves to pixel (60, 250) of
+/// the play area, down and to the left of the hero, and the left button is held. The hero
+/// walks down and to the left, then down, bumps into Bonifacio, and his text opens. In the
+/// original, the press came between the prints of ticks 18 and 19 (the mouse of the
+/// virtual machine is late by about one tick), so the script presses after engine tick 29.
+const ORIGINAL_MOUSE_WALK: &str = "world 1120660242
+used-zones 70 11 196 103 364 352 84 161 354 224 81 33 324
+recent-goals 134 106 136 49
+10 -
+3 -
+mouse move 60 250
+16 -
+mouse left-down 60 250
+11 -
+mouse left-up 60 250
+10 -
+";
+
+/// The original tick, the hero cell and whether a text is open, at each tick where one of
+/// them changes, until tick 31.
+const ORIGINAL_MOUSE_WALK_TICKS: &[(usize, usize, usize, bool)] = &[
+    (1, 11, 5, false),
+    (20, 10, 6, false),
+    (21, 10, 7, false),
+    (22, 10, 8, false),
+    (23, 10, 8, true),
+];
+
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn a_mouse_walk_is_that_of_the_original() {
+    let game = load();
+    let ticks: Vec<_> = run(&game, ORIGINAL_MOUSE_WALK)
+        .into_iter()
+        .filter(|outcome| matches!(outcome.command, Command::Tick(_)))
+        .collect();
+    let mut expected = ORIGINAL_MOUSE_WALK_TICKS.iter().peekable();
+    let mut now = (0, 0, false);
+    for tick in 1..=31 {
+        if let Some(&(_, x, y, text)) = expected.next_if(|entry| entry.0 == tick) {
+            now = (x, y, text);
+        }
+        let state = &ticks[tick + ORIGINAL_WALK_OFFSET - 1].state;
+        assert_eq!(
+            (
+                state.world.hero.position.x,
+                state.world.hero.position.y,
+                state.message.is_some()
+            ),
             now,
             "tick {tick}"
         );
