@@ -102,6 +102,17 @@ mod tests {
         assert_eq!(record.score(10), 1 + 300);
     }
 
+    /// Two won games of the original in QEMU (world weight 16, "game won" set with gdb):
+    /// 27 seconds and no item sound gave 265; 3027 seconds (an earlier start time) and a
+    /// count of -1 in the difficulty list gave 294.
+    #[test]
+    fn the_scores_are_those_of_the_original() {
+        assert_eq!(record(27, &[]).score(16), 265);
+        let mut record = record(3027, &[]);
+        record.difficulty_count = u16::MAX;
+        assert_eq!(record.score(16), 294);
+    }
+
     #[test]
     fn a_weight_of_0_counts_a_quotient_of_0() {
         assert_eq!(record(1000, &[]).score(0), 4 + 300);
