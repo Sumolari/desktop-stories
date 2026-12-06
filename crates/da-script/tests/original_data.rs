@@ -2366,24 +2366,34 @@ const ORIGINAL_ROCK_OBJECT_CHANGES: &[(usize, usize, usize, i32)] = &[
 #[ignore = "needs the original game files in binary/"]
 fn the_object_changes_after_a_change_to_the_rock_zone_are_those_of_the_original() {
     let game = load();
-    let states = after_change_zone(&game, 332, 39);
+    let states = after_change_zone(&game, 332, None, &[da_engine::Buttons::NONE; 39]);
     assert_eq!(object_changes(&states, 7), ORIGINAL_ROCK_OBJECT_CHANGES);
 }
 
-/// The states after ticks 1 to `last_tick` of the world of [`ORIGINAL_WALK`], with a "change
-/// zone" to `zone` at tick 0 and no input, as the records that set game `+0x90` (target
-/// zone) and timer mode 6 with gdb.
-fn after_change_zone(game: &GameData, zone: u16, last_tick: usize) -> Vec<GameState> {
+/// The states after ticks 1, 2, ... of the world of [`ORIGINAL_WALK`], with a "change zone"
+/// to `zone` at tick 0, as the records that set game `+0x90` (target zone) and timer mode 6
+/// with gdb. The hero goes to `hero` first, if given (view `+0x10A2` and `+0x10A4`), and
+/// holds `buttons[n]` in tick n + 1.
+fn after_change_zone(
+    game: &GameData,
+    zone: u16,
+    hero: Option<Position>,
+    buttons: &[da_engine::Buttons],
+) -> Vec<GameState> {
     let script = "world 1120660242
 used-zones 70 11 196 103 364 352 84 161 354 224 81 33 324
 recent-goals 134 106 136 49
 15 -
 ";
     let mut state = run(game, script).pop().unwrap().state;
+    if let Some(hero) = hero {
+        state.world.hero.position = hero;
+    }
     assert!(state.change_zone(game, zone, &mut Vec::new()));
-    (1..=last_tick)
-        .map(|_| {
-            state = state.step(game, da_engine::Buttons::NONE).state;
+    buttons
+        .iter()
+        .map(|&buttons| {
+            state = state.step(game, buttons).state;
             state.clone()
         })
         .collect()
@@ -2734,7 +2744,7 @@ const ORIGINAL_WAIT_OBJECT_CHANGES: &[(usize, usize, usize, i32)] = &[
 #[ignore = "needs the original game files in binary/"]
 fn the_waits_of_a_zone_change_take_no_ticks_as_in_the_original() {
     let game = load();
-    let states = after_change_zone(&game, 17, 49);
+    let states = after_change_zone(&game, 17, None, &[da_engine::Buttons::NONE; 49]);
     let mut expected = ORIGINAL_WAIT_TICKS.iter().peekable();
     let mut now = (0, 0, 0);
     for (state, tick) in states.iter().zip(1..) {
@@ -2748,4 +2758,155 @@ fn the_waits_of_a_zone_change_take_no_ticks_as_in_the_original() {
         assert_eq!((hero.x, hero.y, random.state()), now, "tick {tick}");
     }
     assert_eq!(object_changes(&states, 7), ORIGINAL_WAIT_OBJECT_CHANGES);
+}
+
+/// Zone 15 (`Interior16A`) rolls 1 or 2 at its set-up; with 2, a bump into the loose rocks
+/// at (10, 12) starts action 5 `RevealDoor2`: enable hotspot, hero says, three tiles, sound
+/// and wait 4. The record puts the hero at (10, 14) before a "change zone" to it (see
+/// [`after_change_zone`]), holds Up in ticks 1 to 13 (the bandit at (10, 13) goes away, the
+/// hero steps up in tick 12 and bumps in tick 13) and presses Enter in tick 20. The text is
+/// a dialog in the original: when it closes, the rest of the action runs with its wait,
+/// and in that tick the hero and the characters do not act. The hero cell and the state
+/// of the C library `rand()` at each change, until tick 40.
+const ORIGINAL_TEXT_AND_WAIT_TICKS: &[(usize, usize, usize, u32)] = &[
+    (1, 10, 14, 4_250_292_570),
+    (6, 10, 14, 3_922_563_765),
+    (12, 10, 13, 1_033_350_824),
+    (21, 10, 13, 4_000_310_252),
+    (23, 10, 13, 3_227_411_315),
+    (25, 10, 13, 1_618_326_328),
+    (26, 10, 13, 1_007_183_131),
+    (27, 10, 13, 3_065_685_825),
+    (28, 10, 13, 1_713_827_072),
+    (29, 10, 13, 2_873_506_398),
+    (30, 10, 13, 769_510_344),
+    (31, 10, 13, 1_649_828_326),
+    (32, 10, 13, 4_040_593_681),
+    (33, 10, 13, 2_847_108_436),
+    (34, 10, 13, 210_798_190),
+    (35, 10, 13, 1_899_443_356),
+    (36, 10, 13, 1_275_578_358),
+    (37, 10, 13, 3_734_671_588),
+    (38, 10, 13, 3_772_991_102),
+    (39, 10, 13, 3_923_649_030),
+    (40, 10, 13, 2_846_347_441),
+];
+
+/// The object changes of the record of [`ORIGINAL_TEXT_AND_WAIT_TICKS`] from tick 7 (see
+/// [`object_changes`]).
+const ORIGINAL_TEXT_AND_WAIT_OBJECT_CHANGES: &[(usize, usize, usize, i32)] = &[
+    (12, 14, 12, 1049),
+    (12, 4, 13, -1),
+    (12, 13, 13, -1),
+    (12, 5, 14, 900),
+    (12, 9, 14, 496),
+    (13, 14, 12, 900),
+    (13, 5, 14, 1049),
+    (13, 9, 14, 494),
+    (20, 10, 12, 829),
+    (21, 4, 14, 1050),
+    (21, 5, 14, -1),
+    (22, 4, 14, 1049),
+    (23, 5, 13, 1049),
+    (23, 4, 14, -1),
+    (23, 9, 14, 493),
+    (24, 5, 13, 898),
+    (24, 9, 14, 494),
+    (25, 5, 13, -1),
+    (25, 9, 13, 494),
+    (25, 4, 14, 900),
+    (25, 9, 14, -1),
+    (26, 9, 13, 496),
+    (26, 4, 14, 1049),
+    (27, 14, 12, 898),
+    (27, 8, 13, 495),
+    (27, 9, 13, -1),
+    (27, 3, 14, 1050),
+    (27, 4, 14, -1),
+    (28, 14, 12, 900),
+    (28, 8, 13, 496),
+    (28, 3, 14, 1049),
+    (29, 14, 12, -1),
+    (29, 7, 13, 495),
+    (29, 8, 13, -1),
+    (29, 13, 13, 900),
+    (29, 3, 14, -1),
+    (29, 4, 14, 898),
+    (30, 7, 13, 496),
+    (30, 13, 13, 1050),
+    (30, 4, 14, 1049),
+    (31, 7, 13, -1),
+    (31, 8, 13, 496),
+    (31, 13, 13, -1),
+    (31, 4, 14, -1),
+    (31, 5, 14, 898),
+    (31, 12, 14, 900),
+    (32, 5, 14, 1049),
+    (32, 12, 14, 1049),
+    (33, 8, 13, -1),
+    (33, 9, 13, 496),
+    (33, 13, 13, 1049),
+    (33, 4, 14, 1050),
+    (33, 5, 14, -1),
+    (33, 12, 14, -1),
+    (34, 13, 13, 1050),
+    (34, 4, 14, 1049),
+    (35, 12, 13, 1050),
+    (35, 13, 13, -1),
+    (35, 4, 14, -1),
+    (35, 5, 14, 898),
+    (36, 11, 13, 483),
+    (36, 5, 14, 1049),
+    (37, 8, 13, 495),
+    (37, 9, 13, -1),
+    (37, 11, 13, 1050),
+    (37, 12, 13, -1),
+    (37, 4, 14, 1050),
+    (37, 5, 14, -1),
+    (38, 8, 13, 496),
+    (38, 4, 14, 1049),
+    (39, 7, 13, 495),
+    (39, 8, 13, -1),
+    (39, 9, 13, 483),
+    (39, 4, 14, -1),
+    (39, 5, 14, 898),
+    (40, 7, 13, 496),
+    (40, 9, 13, -1),
+    (40, 5, 14, 1049),
+];
+
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn a_text_and_a_wait_after_a_bump_are_those_of_the_original() {
+    use da_engine::Buttons;
+    let game = load();
+    let buttons: Vec<Buttons> = (1..=40)
+        .map(|tick| match tick {
+            1..=13 => Buttons::UP,
+            20 => Buttons::ACTION,
+            _ => Buttons::NONE,
+        })
+        .collect();
+    let states = after_change_zone(&game, 15, Some(Position { x: 10, y: 14 }), &buttons);
+    let mut expected = ORIGINAL_TEXT_AND_WAIT_TICKS.iter().peekable();
+    let mut now = (0, 0, 0);
+    for (state, tick) in states.iter().zip(1..) {
+        if let Some(&(_, x, y, random)) = expected.next_if(|entry| entry.0 == tick) {
+            now = (x, y, random);
+        }
+        let Random::CLibrary(random) = &state.random else {
+            panic!("a world uses the C library rand()");
+        };
+        let hero = state.world.hero.position;
+        assert_eq!((hero.x, hero.y, random.state()), now, "tick {tick}");
+        assert_eq!(
+            state.message.is_some(),
+            (13..20).contains(&tick),
+            "text, tick {tick}"
+        );
+    }
+    assert_eq!(
+        object_changes(&states, 7),
+        ORIGINAL_TEXT_AND_WAIT_OBJECT_CHANGES
+    );
 }

@@ -269,7 +269,10 @@ impl GameState {
 
     fn run_tick(&mut self, game: &GameData, events: &mut Vec<Event>) {
         let pressed = std::mem::take(&mut self.controls.pressed);
-        if self.message.is_some() {
+        // The original shows a text in a dialog inside the tick that started it. The rest of
+        // the check runs when the dialog closes, and in that tick nothing else acts.
+        let closed_text = self.message.is_some();
+        if closed_text {
             if !pressed.contains(Buttons::ACTION) {
                 return;
             }
@@ -299,7 +302,7 @@ impl GameState {
             .as_ref()
             .is_some_and(|script| script.entry == Some(EntryCheck::SecondLook));
         self.run_scripts(game, events);
-        if last_frame {
+        if last_frame || closed_text {
             return;
         }
         let mut attacked = false;
@@ -1654,6 +1657,30 @@ mod tests {
         );
         state = state.step(&game, Buttons::NONE).state;
         assert_eq!(state.palette_step, start + 2);
+    }
+
+    #[test]
+    fn nothing_acts_in_the_tick_that_closes_a_text() {
+        let game = game();
+        let mut state = ready(&game, 0, 0);
+        let start = state.world.hero.position;
+        // A walk down that started before the text.
+        state.previous_input = Buttons::DOWN;
+        state.controls.key = Some(crate::controls::Heading::DOWN);
+        state.controls.keyboard = true;
+        state.controls.walking = true;
+        state.message = Some(Message {
+            speaker: None,
+            text: "Hola".into(),
+        });
+        state = state.step(&game, Buttons::ACTION.with(Buttons::DOWN)).state;
+        assert_eq!(state.message, None);
+        assert_eq!(
+            state.world.hero.position, start,
+            "the tick that closes the text"
+        );
+        state = state.step(&game, Buttons::ACTION.with(Buttons::DOWN)).state;
+        assert_ne!(state.world.hero.position, start);
     }
 
     #[test]
