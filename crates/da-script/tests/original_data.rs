@@ -366,6 +366,70 @@ const ORIGINAL_WALK_LAST_TICK: usize = 129;
 /// when the engine is at tick 10.
 const ORIGINAL_WALK_OFFSET: usize = 10;
 
+/// A tick of the original, the health level and points, and the enemy cells.
+type EnemyTick = (usize, i16, i16, &'static [(usize, usize)]);
+
+/// Health (level, points) and the cells of the enemies of the current zone in the same record,
+/// at each tick where one of them changes. The original tick ends at 128 in this record.
+const ORIGINAL_WALK_ENEMIES: &[EnemyTick] = &[
+    (1, 1, 1, &[]),
+    (15, 1, 1, &[(7, 14), (11, 7), (5, 7)]),
+    (17, 1, 1, &[(7, 14), (12, 7), (4, 8)]),
+    (19, 1, 1, &[(7, 13), (13, 8), (5, 7)]),
+    (21, 1, 1, &[(7, 12), (14, 7), (6, 7)]),
+    (23, 1, 1, &[(7, 11), (14, 6), (7, 7)]),
+    (25, 1, 1, &[(7, 12), (14, 7), (7, 8)]),
+    (27, 1, 1, &[(7, 12), (13, 8), (7, 9)]),
+    (29, 1, 1, &[(7, 13), (14, 7), (7, 8)]),
+    (31, 1, 1, &[(8, 14), (15, 6), (7, 9)]),
+    (33, 1, 1, &[(7, 14), (16, 5), (8, 9)]),
+    (35, 1, 1, &[(7, 13), (16, 4), (9, 9)]),
+    (37, 1, 1, &[(7, 12), (15, 4), (8, 9)]),
+    (39, 1, 2, &[(7, 13), (15, 4), (9, 9)]),
+    (41, 1, 2, &[(7, 12), (14, 5), (9, 9)]),
+    (43, 1, 3, &[(7, 12), (14, 5), (8, 8)]),
+    (45, 1, 4, &[(7, 11), (14, 5), (7, 7)]),
+    (47, 1, 6, &[(7, 11), (14, 5), (8, 7)]),
+    (48, 1, 7, &[(7, 11), (14, 5), (8, 7)]),
+    (49, 1, 9, &[(7, 12), (14, 5), (9, 6)]),
+    (50, 1, 10, &[(7, 12), (14, 5), (9, 6)]),
+    (51, 1, 12, &[(7, 13), (14, 5), (10, 7)]),
+    (52, 1, 13, &[(7, 13), (14, 5), (10, 7)]),
+    (53, 1, 13, &[(7, 12), (14, 6), (11, 7)]),
+    (54, 1, 14, &[(7, 12), (14, 6), (11, 7)]),
+    (55, 1, 16, &[(7, 13), (14, 6), (12, 7)]),
+    (56, 1, 17, &[(7, 13), (14, 6), (12, 7)]),
+    (57, 1, 17, &[(7, 12), (15, 6), (11, 6)]),
+    (59, 1, 18, &[(7, 12), (15, 6), (10, 7)]),
+    (61, 1, 18, &[(7, 12), (14, 6), (9, 7)]),
+    (63, 1, 18, &[(7, 11), (15, 7), (8, 8)]),
+    (65, 1, 18, &[(7, 12), (16, 7), (9, 9)]),
+    (67, 1, 18, &[(7, 13), (15, 7), (8, 9)]),
+    (69, 1, 18, &[(7, 12), (15, 7), (7, 9)]),
+    (71, 1, 18, &[(7, 12), (15, 7), (7, 8)]),
+    (73, 1, 18, &[(7, 12), (15, 7), (7, 9)]),
+    (75, 1, 18, &[(7, 12), (14, 7), (7, 8)]),
+    (77, 1, 18, &[(7, 13), (15, 7), (8, 9)]),
+    (79, 1, 18, &[(7, 12), (15, 6), (8, 8)]),
+    (81, 1, 18, &[(7, 12), (16, 6), (7, 8)]),
+    (83, 1, 18, &[(7, 11), (17, 5), (8, 9)]),
+    (85, 1, 18, &[(7, 11), (17, 5), (7, 9)]),
+    (87, 1, 18, &[(7, 10), (16, 6), (7, 9)]),
+    (89, 1, 18, &[(7, 10), (17, 5), (7, 8)]),
+    (91, 1, 18, &[(7, 9), (16, 6), (7, 7)]),
+    (93, 1, 18, &[(8, 9), (16, 5), (7, 8)]),
+    (95, 1, 18, &[(8, 8), (16, 4), (8, 7)]),
+    (97, 1, 18, &[(7, 9), (17, 4), (7, 8)]),
+    (99, 1, 18, &[(7, 10), (16, 4), (8, 8)]),
+    (101, 1, 18, &[(7, 11), (16, 3), (8, 7)]),
+    (103, 1, 18, &[(7, 10), (17, 3), (7, 8)]),
+    (105, 1, 18, &[(7, 9), (17, 2), (8, 9)]),
+    (107, 1, 18, &[]),
+];
+
+/// The last tick of [`ORIGINAL_WALK_ENEMIES`].
+const ORIGINAL_WALK_ENEMIES_LAST_TICK: usize = 128;
+
 #[test]
 #[ignore = "needs the original game files in binary/"]
 fn a_walk_with_enemies_is_the_walk_of_the_original() {
@@ -387,6 +451,32 @@ fn a_walk_with_enemies_is_the_walk_of_the_original() {
                 state.world.hero.position.y,
                 random.state()
             ),
+            now,
+            "tick {tick}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn the_enemies_and_the_health_in_a_walk_are_those_of_the_original() {
+    let game = load();
+    let outcomes = run(&game, ORIGINAL_WALK);
+    let mut expected = ORIGINAL_WALK_ENEMIES.iter().peekable();
+    let mut now = (0, 0, Vec::new());
+    for tick in 1..=ORIGINAL_WALK_ENEMIES_LAST_TICK {
+        if let Some(&(_, level, points, cells)) = expected.next_if(|entry| entry.0 == tick) {
+            now = (level, points, cells.to_vec());
+        }
+        let world = &outcomes[tick + ORIGINAL_WALK_OFFSET - 1].state.world;
+        let cells = world
+            .zone_state()
+            .characters
+            .iter()
+            .map(|placed| (placed.position.x, placed.position.y))
+            .collect();
+        assert_eq!(
+            (world.health.level, world.health.points, cells),
             now,
             "tick {tick}"
         );
