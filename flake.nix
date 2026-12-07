@@ -48,6 +48,8 @@
           # and the player does not choose them: the two files given, or else the files in
           # binary/ (desktop.daw or desktop.da_, deskadv.exe or deskadv.ex_). It links them
           # into web/game/. All devices that can open the page can then download them.
+          # The server tells browsers not to keep the files (`Cache-Control: no-store`), so that
+          # a reload after a new build always loads the new WebAssembly.
           da-web = pkgs.writeShellScriptBin "da-web" ''
             : "''${PROJECT_ROOT:?enter the development shell from the project root}"
             set -e
@@ -77,7 +79,7 @@
                 echo "da-web: no game files; the page asks for them"
               fi
               exec ${pkgs.miniserve}/bin/miniserve --interfaces 0.0.0.0 --interfaces :: --port 8000 \
-                --index index.html "$PROJECT_ROOT/web"
+                --header "Cache-Control:no-store" --index index.html "$PROJECT_ROOT/web"
             fi
           '';
           # Runs and controls the original game in QEMU (tools/qemu/README.md):
