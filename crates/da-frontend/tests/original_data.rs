@@ -4,6 +4,8 @@
 use std::path::Path;
 use std::time::Duration;
 
+use da_engine::Position;
+use da_engine::controls::view_origin;
 use da_formats::GameData;
 use da_frontend::Play;
 use da_input::{Change, Device, KeyCode, PointerAction, PointerEvent};
@@ -37,7 +39,7 @@ fn new_worlds_start_in_the_center_zone_with_new_seeds() {
     assert!(seeds[1] > seeds[0], "seeds {seeds:?}");
 }
 
-/// A game in the first new world (seed 1), and the front-end clock.
+/// A game, and the front-end clock.
 struct Run {
     play: Play,
     time: Duration,
@@ -45,9 +47,19 @@ struct Run {
 }
 
 impl Run {
+    /// The first new world (seed 1).
     fn new() -> Self {
+        Self::start(Play::start_world)
+    }
+
+    /// The first debug world (seed 1): its goal zone 57 is right of the start.
+    fn debug() -> Self {
+        Self::start(Play::start_debug_world)
+    }
+
+    fn start(start: fn(&mut Play) -> Result<(), String>) -> Self {
         let mut play = Play::new(load(), 0);
-        play.start_world().unwrap();
+        start(&mut play).unwrap();
         play.take_log();
         Self {
             play,
@@ -174,5 +186,168 @@ fn a_pointer_released_during_a_text_does_not_walk_after_it() {
         run.pointer(PointerAction::Move, x, y + step % 2);
         run.wait(100);
     }
+    assert_eq!(run.texts.len(), 1, "{:?}", run.texts);
+}
+
+/// Clicks walk the hero into Marcus: the left button goes down, the hero bumps into the
+/// desk, and the button goes up while the text is open. After the text, the hero stands.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn a_click_into_a_character_does_not_walk_on_after_the_text() {
+    let mut run = Run::new();
+    run.walk_into_the_office();
+    let (x, y) = ABOVE_THE_DESK;
+    run.pointer(PointerAction::Move, x, y);
+    for _ in 0..40 {
+        run.pointer(PointerAction::PrimaryDown, x, y);
+        run.wait(100);
+        run.pointer(PointerAction::PrimaryUp, x, y);
+        run.wait(200);
+        if !run.texts.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(run.texts.len(), 1, "{}", run.play.status());
+    run.tap_key(KeyCode::Escape);
+    run.wait(3000);
+    assert_eq!(run.texts.len(), 1, "{:?}", run.texts);
+}
+
+/// Bubble buttons of the mission text of Marcus (12 lines, anchor (144, 48)), as picture
+/// pixels: the bubble window is at (43, 66) of the play area.
+const SCROLL_DOWN_BUTTON: (i32, i32) = (12 + 43 + 179 + 8, 12 + 66 + 50 + 8);
+const CLOSE_BUTTON: (i32, i32) = (12 + 43 + 179 + 8, 12 + 66 + 66 + 8);
+
+impl Run {
+    fn click(&mut self, (x, y): (i32, i32)) {
+        self.pointer(PointerAction::Move, x, y);
+        self.pointer(PointerAction::PrimaryDown, x, y);
+        self.wait(100);
+        self.pointer(PointerAction::PrimaryUp, x, y);
+        self.wait(200);
+    }
+}
+
+/// Only the mouse: clicks walk the hero into Marcus, clicks on the bubble scroll the text
+/// and close it, a click takes the item, and clicks below the hero walk away.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn the_mouse_alone_closes_a_text_and_walks_away() {
+    let mut run = Run::new();
+    run.walk_into_the_office();
+    for _ in 0..40 {
+        run.click(ABOVE_THE_DESK);
+        if !run.texts.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(run.texts.len(), 1, "{}", run.play.status());
+    for _ in 0..10 {
+        run.click(SCROLL_DOWN_BUTTON);
+    }
+    run.click(CLOSE_BUTTON);
+    run.wait(500);
+    eprintln!(
+        "after close: {} texts {}",
+        run.play.status(),
+        run.texts.len()
+    );
+    // The item of Marcus blinks on the desk (cell 4, 2).
+    run.click((12 + 4 * 32 + 16, 12 + 2 * 32 + 16));
+    run.wait(500);
+    eprintln!(
+        "after take: {} inventory {:?}",
+        run.play.status(),
+        run.play.inventory()
+    );
+    for _ in 0..10 {
+        run.click((12 + 4 * 32 + 16, 12 + 8 * 32 + 16));
+    }
+    eprintln!(
+        "after walk: {} texts {}",
+        run.play.status(),
+        run.texts.len()
+    );
+    assert_eq!(run.texts.len(), 1, "{:?}", run.texts);
+    assert!(
+        !run.play.status().contains("hero at 4, 3"),
+        "{}",
+        run.play.status()
+    );
+}
+
+impl Run {
+    /// The hero cell, from the status line.
+    fn hero(&self) -> Position {
+        let status = self.play.status();
+        let cell = status
+            .split(" · ")
+            .find_map(|part| part.strip_prefix("hero at "))
+            .expect("the hero cell in the status");
+        let (x, y) = cell.split_once(", ").unwrap();
+        Position {
+            x: x.parse().unwrap(),
+            y: y.parse().unwrap(),
+        }
+    }
+
+    /// The picture pixel at the center of `cell` of a zone 18 cells wide.
+    fn pixel_of(&self, cell: Position) -> (i32, i32) {
+        let origin = view_origin(18, self.hero());
+        let center =
+            |cell: usize, origin: i32| 12 + 32 * i32::try_from(cell).unwrap() + 16 - origin;
+        (center(cell.x, origin.x), center(cell.y, origin.y))
+    }
+}
+
+/// Clicks walk the hero into a cell whose script says a text, and the button goes up
+/// while the text is open: the game does not get that release. Enter closes the text with
+/// no move of the pointer. Windows then sends the game a mouse move with the button up,
+/// which ends the walk, so the hero does not bump into the cell again. The script text
+/// does not end the walk itself (`seg3:0x30F9`), as a text of Marcus does.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn a_click_walk_into_a_script_text_ends_with_the_text() {
+    let mut run = Run::debug();
+    // To the right edge of the start zone, up to row 0, and right into zone 57.
+    for (code, ticks) in [
+        (KeyCode::ArrowRight, 150),
+        (KeyCode::ArrowUp, 40),
+        (KeyCode::ArrowRight, 60),
+    ] {
+        for _ in 0..ticks {
+            run.key(code, Change::Down);
+            run.wait(33);
+            if run.play.status().starts_with("zone 57 ") {
+                break;
+            }
+        }
+        run.key(code, Change::Up);
+        run.wait(300);
+    }
+    run.wait(3000);
+    assert!(
+        run.play.status().starts_with("zone 57 "),
+        "{}",
+        run.play.status()
+    );
+    // Action 4 of zone 57: a bump into (8, 8) makes the hero say a text, at each bump.
+    let wall = Position { x: 8, y: 8 };
+    for _ in 0..60 {
+        let (x, y) = run.pixel_of(wall);
+        run.pointer(PointerAction::Move, x, y);
+        run.pointer(PointerAction::PrimaryDown, x, y);
+        run.wait(200);
+        run.pointer(PointerAction::PrimaryUp, x, y);
+        if !run.texts.is_empty() {
+            break;
+        }
+        run.wait(100);
+    }
+    assert_eq!(run.texts.len(), 1, "{}", run.play.status());
+    assert!(run.texts[0].starts_with("¿Qué...?"), "{:?}", run.texts);
+    run.wait(300);
+    run.tap_key(KeyCode::Enter);
+    run.wait(3000);
     assert_eq!(run.texts.len(), 1, "{:?}", run.texts);
 }

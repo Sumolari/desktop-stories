@@ -266,6 +266,7 @@ impl GameState {
             state.palette_step += 1;
         }
         state.follow_buttons(input);
+        let text_was_open = state.message.is_some();
         if let Some(end) = ending {
             state.end_game(game, end, &mut events);
         } else if state.controls.map_open {
@@ -279,6 +280,9 @@ impl GameState {
             state.controls.pressed = Buttons::NONE;
         } else {
             state.run_tick(game, &mut events);
+        }
+        if text_was_open && state.message.is_none() {
+            state.mouse_move_after_text();
         }
         if !state.normal_play() {
             state.controls.walking = false;
@@ -608,6 +612,16 @@ impl GameState {
     /// ends the mouse walk (`+0x3A`), the keyboard mode (`+0x42`) and the kept walk key
     /// (`+0x46`, `+0x40`); it also clears Shift (`+0x94`), which the engine reads from the
     /// buttons. The script interpreter clears none of them (`seg3:0x32DB`).
+    /// Windows sends a mouse move to the window under the cursor when a dialog closes. So
+    /// the game gets the cursor and the state of the left button again, and a release while
+    /// the text was open ends the mouse walk. QEMU: one call of `seg4:0x699C` after Enter
+    /// closed a text with the cursor in the play area, and no call in 15 s with no input.
+    fn mouse_move_after_text(&mut self) {
+        if let Some(cursor) = self.controls.cursor {
+            self.mouse_move(cursor, self.controls.left_button);
+        }
+    }
+
     fn close_message(&mut self, game: &GameData, pressed: Buttons) -> bool {
         let ok = pressed.contains(Buttons::ACTION);
         if !ok && !pressed.contains(Buttons::CANCEL) {
@@ -725,12 +739,14 @@ impl GameState {
     /// A mouse message, after the cursor question that Windows asks before it.
     fn mouse(&mut self, game: &GameData, MouseEvent { action, at }: MouseEvent) -> Vec<Event> {
         if self.text_is_modal() {
-            // The main window does not get the message, but the original reads the left
-            // button from each later move message (`MK_LBUTTON`, `seg4:0x6A18`).
+            // The main window does not get the message (QEMU: `+0x3A` stays 1 after a release
+            // during a text). The engine keeps the cursor and the left button for the move
+            // after the text, which reads them (`MK_LBUTTON`, `seg4:0x6A18`).
             match action {
                 MouseAction::LeftDown => self.controls.left_button = true,
                 MouseAction::LeftUp => self.controls.left_button = false,
-                MouseAction::Move | MouseAction::RightDown => {}
+                MouseAction::RightDown => {}
+                MouseAction::Move => self.controls.cursor = Some(at),
             }
             return Vec::new();
         }
@@ -2069,6 +2085,42 @@ mod tests {
 
     /// `seg4:0x9F05` clears the walk words after the text dialog of the game; the script
     /// interpreter does not (`seg3:0x32DB`).
+    /// A click walks the hero into a character whose script says a text, and the button
+    /// goes up while the text is open. The close sends the game a mouse move with the
+    /// button up, so the walk ends and the hero does not bump into the character again.
+    #[test]
+    fn the_mouse_move_after_a_script_text_ends_a_click_walk() {
+        let game = game();
+        let mut state = ready(&game, 0, 0);
+        let at = |x, y| Point { x, y };
+        let mouse = |state: &GameState, action, at| {
+            state
+                .apply(&game, Command::Mouse(MouseEvent { action, at }))
+                .state
+        };
+        state = mouse(&state, MouseAction::Move, at(280, 144));
+        state = mouse(&state, MouseAction::LeftDown, at(280, 144));
+        assert!(state.controls.mouse_walk);
+        state.message = Some(Message {
+            anchor: Point::default(),
+            text: "Hola".into(),
+            game_dialog: false,
+            gives: None,
+        });
+        state = mouse(&state, MouseAction::LeftUp, at(280, 144));
+        assert!(
+            state.controls.mouse_walk,
+            "the game does not get the release"
+        );
+        state = state.step(&game, Buttons::ACTION).state;
+        assert!(!state.controls.mouse_walk);
+        let hero = state.world.hero.position;
+        for _ in 0..10 {
+            state = state.step(&game, Buttons::NONE).state;
+        }
+        assert_eq!(state.world.hero.position, hero);
+    }
+
     #[test]
     fn only_a_text_of_the_game_dialog_ends_the_walk_when_it_closes() {
         let game = game();
