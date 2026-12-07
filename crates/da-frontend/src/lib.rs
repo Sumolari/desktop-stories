@@ -11,8 +11,8 @@ pub mod toggles;
 use std::time::Duration;
 
 use da_engine::{
-    Buttons, Command, DEFAULT_TICK_LENGTH, Event, GameEnd, GameState, MouseAction, MouseEvent,
-    Outcome, Point, generator,
+    Buttons, Command, DEFAULT_TICK_LENGTH, Event, GameEnd, GameState, Heading, MouseAction,
+    MouseEvent, Outcome, Point, generator,
 };
 use da_formats::GameData;
 use da_formats::character::{CharacterKind, ITEM_FRAME};
@@ -62,6 +62,9 @@ pub struct Play {
     zone: u16,
     /// The tick length of the last game, for the next game.
     tick_length: Duration,
+    /// The direction of the hero in the last game, also when the start-up image shows.
+    /// A new game of the original keeps it (game `+0x9A`, `+0x9C`).
+    heading: Heading,
     /// Lines for the player: texts of the game and results of the keys.
     log: Vec<String>,
     redraw: bool,
@@ -96,6 +99,7 @@ impl Play {
             session: None,
             zone: first_zone,
             tick_length: DEFAULT_TICK_LENGTH,
+            heading: Heading::NONE,
             log: Vec::new(),
             redraw: true,
             toggles: Toggles::default(),
@@ -210,8 +214,15 @@ impl Play {
         Ok(())
     }
 
+    fn last_heading(&self) -> Heading {
+        self.session
+            .as_ref()
+            .map_or(self.heading, |session| session.state().world.hero.heading)
+    }
+
     fn begin(&mut self, mut state: GameState) {
         state.set_tick_length(self.tick_length);
+        state.world.hero.heading = self.last_heading();
         self.zone = state.world.zone;
         self.cells_before = None;
         self.cells_now = Some(Cells::of(&state.world));
@@ -474,7 +485,10 @@ impl Play {
     fn action(&mut self, key: Action) {
         self.redraw = true;
         match key {
-            Action::StartupImage => self.session = None,
+            Action::StartupImage => {
+                self.heading = self.last_heading();
+                self.session = None;
+            }
             Action::NextZone => {
                 self.start_or_log(self.zone.saturating_add(1).min(self.last_zone()));
             }
@@ -669,6 +683,24 @@ mod tests {
         assert!(play.mixer.is_active(Action::Button(Buttons::UP)));
         tap(&mut play, Action::StartupImage);
         assert_eq!(play.status(), "start-up image");
+    }
+
+    /// `parity/mkgdb6.sh`: a new game of the original keeps the direction of the hero
+    /// from the game before it, also after the start-up image.
+    #[test]
+    fn a_new_game_keeps_the_direction_of_the_hero() {
+        let mut play = Play::new(test_game::game(), 0);
+        play.start(0).unwrap();
+        let heading = |play: &Play| play.session.as_ref().unwrap().state().world.hero.heading;
+        assert_eq!(heading(&play), Heading::NONE);
+        let mut state = play.session.as_ref().unwrap().state().clone();
+        state.world.hero.heading = Heading::UP_LEFT;
+        play.session = Some(Session::new(state));
+        play.start(0).unwrap();
+        assert_eq!(heading(&play), Heading::UP_LEFT);
+        tap(&mut play, Action::StartupImage);
+        play.start(0).unwrap();
+        assert_eq!(heading(&play), Heading::UP_LEFT);
     }
 
     #[test]
