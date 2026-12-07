@@ -653,9 +653,9 @@ impl GameState {
                     }
                 }
             }
-            MapClick::Text(text) => {
+            MapClick::Text { text, anchor } => {
                 self.message = Some(Message {
-                    speaker: None,
+                    anchor,
                     text,
                     game_dialog: true,
                 });
@@ -1907,7 +1907,7 @@ mod tests {
         state = state.step(&game, Buttons::NONE).state;
         assert_eq!(state.palette_step, start + 1);
         state.message = Some(Message {
-            speaker: None,
+            anchor: Point::default(),
             text: "Hola".into(),
             game_dialog: false,
         });
@@ -1935,7 +1935,7 @@ mod tests {
         state.controls.keyboard = true;
         state.controls.walking = true;
         state.message = Some(Message {
-            speaker: None,
+            anchor: Point::default(),
             text: "Hola".into(),
             game_dialog: false,
         });
@@ -1960,7 +1960,7 @@ mod tests {
             state.controls.keyboard = true;
             state.controls.mouse_walk = true;
             state.message = Some(Message {
-                speaker: None,
+                anchor: Point::default(),
                 text: "Hola".into(),
                 game_dialog,
             });
@@ -2084,7 +2084,7 @@ mod tests {
         let mut state = ready(&game, 0, 0);
         state.world.ending = Some(GameEnd::Won);
         state.message = Some(Message {
-            speaker: None,
+            anchor: Point::default(),
             text: "¡Aaaah!".into(),
             game_dialog: false,
         });

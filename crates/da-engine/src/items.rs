@@ -23,9 +23,10 @@ use da_formats::character::ITEM_FRAME;
 use da_formats::tile::flags;
 use da_formats::zone_extras::Hotspot;
 
+use crate::controls::Point;
 use crate::script::Message;
 use crate::state::{Event, HURT_SOUND};
-use crate::world::{Health, OBJECT_LAYER, Position, World};
+use crate::world::{Health, OBJECT_LAYER, Position, World, cell_center, cell_number};
 
 /// `SCHWING.WAV`.
 /// The score counts the difficulty at each one (`seg3:0xE554`).
@@ -45,6 +46,12 @@ const BANANA_CELL: Position = Position { x: 3, y: 4 };
 pub const BANANA_TEXT: &str = "Ugh. Too much fruit!";
 /// The `WAVE` resource of `DESKADV.EXE` that the original plays with [`BANANA_TEXT`].
 pub const BANANA_WAVE: u16 = 102;
+
+/// The anchor of the bananas text: the original forgets the view origin there
+/// (`seg4:0x4066`), so the bubble points at the zone pixel of the hero cell.
+fn bananas_anchor(hero: Position) -> Point {
+    cell_center(cell_number(hero.x), cell_number(hero.y))
+}
 
 /// Drops `item` on the hero. Returns the text that the hero then says, if any.
 pub(crate) fn drop_on_hero(
@@ -77,7 +84,7 @@ pub(crate) fn drop_on_hero(
                         text: BANANA_TEXT.into(),
                     });
                     Message {
-                        speaker: None,
+                        anchor: bananas_anchor(world.hero.position),
                         text: BANANA_TEXT.into(),
                         game_dialog: true,
                     }
@@ -272,7 +279,7 @@ pub(crate) fn drop_near(
                         solved = true;
                         finished = true;
                         drop.message = Some(Message {
-                            speaker: Some(target),
+                            anchor: world.cell_anchor(cell_number(target.x), cell_number(target.y)),
                             text: puzzle.thanks.clone(),
                             game_dialog: true,
                         });
@@ -856,7 +863,10 @@ mod tests {
         assert_eq!(
             state.message,
             Some(Message {
-                speaker: Some(TARGET),
+                anchor: Point {
+                    x: 2 * 32 + 16,
+                    y: 32 + 16
+                },
                 text: "Gracias".into(),
                 game_dialog: true,
             })

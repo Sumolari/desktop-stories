@@ -127,8 +127,9 @@ pub enum MapClick {
         position: Position,
         cell: generator::Point,
     },
-    /// A text shows in a bubble, which can be empty, and the map stays.
-    Text(String),
+    /// A text shows in a bubble, which can be empty, and the map stays. The bubble points
+    /// at `anchor` (see [`text_anchor`]).
+    Text { text: String, anchor: Point },
     /// Nothing happens, and the map stays.
     Nothing,
 }
@@ -193,7 +194,7 @@ pub fn click(game: &GameData, world: &World, at: Point, teleport: bool) -> MapCl
             string(text::NEEDS) + &needed_class(game, item).map_or_else(String::new, string)
         })
     };
-    MapClick::Text(match cell.kind {
+    let text = match cell.kind {
         Some(2..=7) if cell.solved => string(text::OPEN),
         Some(15) if cell.solved && cell.finished => string(text::SOLVED),
         Some(2..=7 | 15) => needs(cell.needed_item),
@@ -216,7 +217,27 @@ pub fn click(game: &GameData, world: &World, at: Point, teleport: bool) -> MapCl
             string(text::FINDS) + &found_class(game, item).map_or_else(String::new, string)
         }),
         _ => return MapClick::Close,
-    })
+    };
+    MapClick::Text {
+        text,
+        anchor: text_anchor(point),
+    }
+}
+
+/// The play-area pixel where the bubble of a text about the world cell `cell` points
+/// (`seg4:0x51A9`): the middle of the icon column, and the bottom of the icon row, but 0
+/// for the top row. The original does not add the margin of the map.
+fn text_anchor(cell: generator::Point) -> Point {
+    let step = i32::try_from(ICON_SIZE).unwrap_or(i32::MAX);
+    let number = |cell: usize| i32::try_from(cell).unwrap_or(i32::MAX);
+    Point {
+        x: number(cell.x) * step + step / 2,
+        y: if cell.y == 0 {
+            0
+        } else {
+            (number(cell.y) + 1) * step
+        },
+    }
 }
 
 /// The text for the class of an item that a cell needs (`seg4:0x5515`).

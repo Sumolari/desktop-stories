@@ -815,9 +815,12 @@ fn a_click_on_the_map_shows_the_text_of_the_cell() {
             false,
         )
     };
-    let text = |text: &str| MapClick::Text(text.to_owned());
-    assert_eq!(click(3, 1), text("necesita un valioso..."));
-    assert_eq!(click(9, 3), text("necesita Máscara Demonio..."));
-    assert_eq!(click(5, 4), text("Lucasio"));
+    let text = |text: &str, x: i32, y: i32| MapClick::Text {
+        text: text.to_owned(),
+        anchor: da_engine::Point { x, y },
+    };
+    assert_eq!(click(3, 1), text("necesita un valioso...", 98, 56));
+    assert_eq!(click(9, 3), text("necesita Máscara Demonio...", 266, 112));
+    assert_eq!(click(5, 4), text("Lucasio", 154, 140));
     assert_eq!(click(3, 0), MapClick::Close);
 }

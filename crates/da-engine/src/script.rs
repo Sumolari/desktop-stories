@@ -34,6 +34,7 @@ use da_formats::GameData;
 use da_formats::action::Command;
 use da_formats::opcode::{conditions as c, instructions as i};
 
+use crate::controls::Point;
 use crate::generator;
 use crate::random::Random;
 use crate::state::Event;
@@ -105,8 +106,10 @@ pub struct Trigger {
 /// Text that the game shows until the player presses the action button.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
-    /// The cell of the character who speaks, or `None` for the hero.
-    pub speaker: Option<Position>,
+    /// The play-area pixel where the tail of the text bubble points. The original gives
+    /// this point to its bubble dialog (`seg4:0xC3D0`) when the text opens: mostly
+    /// [`World::cell_anchor`] of the cell that speaks, or [`World::hero_anchor`].
+    pub anchor: Point,
     pub text: String,
     /// The text dialog of the game (`seg4:0x9E6A`: item drops, the inventory and the map)
     /// shows it, not the script interpreter. That dialog ends the walk when it closes.
@@ -368,14 +371,16 @@ impl ScriptRun {
                 }
             }
             i::HERO_SAYS | i::CHARACTER_SAYS => {
-                let speaker = (command.opcode == i::CHARACTER_SAYS)
-                    .then(|| position(a0, a1))
-                    .flatten();
+                let anchor = if command.opcode == i::CHARACTER_SAYS {
+                    world.cell_anchor(a0.into(), a1.into())
+                } else {
+                    world.hero_anchor()
+                };
                 events.push(Event::Said {
                     text: command.text.clone(),
                 });
                 return Some(Pause::Say(Message {
-                    speaker,
+                    anchor,
                     text: command.text.clone(),
                     game_dialog: false,
                 }));

@@ -461,8 +461,10 @@ message Trigger {
 }
 
 message Text {
-  // The cell of the character that speaks; not set for the hero or the game.
-  Position speaker = 1;
+  reserved 1;
+  reserved "speaker";
+  // The play-area pixel where the tail of the text bubble points.
+  Point anchor = 4;
   string text = 2;
   // The text dialog of the game shows it, not the script interpreter.
   bool game_dialog = 3;

@@ -471,7 +471,7 @@ pub fn state_to_schema(state: &GameState) -> s::GameState {
         script: script.as_ref().map(script_to_schema),
         wait,
         message: message.map(|message| s::Text {
-            speaker: message.speaker.map(position_to_schema),
+            anchor: Some(point_to_schema(message.anchor)),
             text: message.text,
             game_dialog: message.game_dialog,
         }),
@@ -523,7 +523,7 @@ pub fn state_from_schema(state: s::GameState) -> Result<GameState> {
             .message
             .map(|message| {
                 Ok(Message {
-                    speaker: optional_position(message.speaker.as_ref(), "state.message.speaker")?,
+                    anchor: point_from_schema(required(message.anchor, "state.message.anchor")?),
                     text: message.text,
                     game_dialog: message.game_dialog,
                 })

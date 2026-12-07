@@ -9,7 +9,7 @@ use da_formats::zone_extras::{Hotspot, hotspot_kind};
 
 use crate::attack::{self, Swing};
 use crate::characters;
-use crate::controls::{Heading, Pose};
+use crate::controls::{CELL, Heading, Point, Pose, view_origin};
 use crate::generator;
 use crate::scene::Sprite;
 use crate::score::ScoreRecord;
@@ -24,6 +24,20 @@ pub(crate) const FLOOR_LAYER: usize = 0;
 /// The layer of walls, objects, items and characters. Floors are below it, roofs above
 /// it.
 pub const OBJECT_LAYER: usize = 1;
+/// The zone pixel 16 pixels right of and below the top left pixel of the cell at `x` `y`.
+#[must_use]
+pub(crate) fn cell_center(x: i32, y: i32) -> Point {
+    Point {
+        x: x.saturating_mul(CELL) + CELL / 2,
+        y: y.saturating_mul(CELL) + CELL / 2,
+    }
+}
+
+/// A cell coordinate for [`cell_center`].
+pub(crate) fn cell_number(cell: usize) -> i32 {
+    i32::try_from(cell).unwrap_or(i32::MAX)
+}
+
 /// After a push the hero goes into the cell of the object, unless a hotspot is there
 /// that is not of this kind. The walk code of the original game also ignores it. Its
 /// meaning is not known.
@@ -734,6 +748,26 @@ impl World {
         &self.zone_state().zone
     }
 
+    /// The play-area pixel where a text bubble about the cell at `x` `y` of the current
+    /// zone points: 16 pixels right of and below the top left pixel of the cell. The
+    /// original takes the cell as it is, also out of the zone.
+    #[must_use]
+    pub fn cell_anchor(&self, x: i32, y: i32) -> Point {
+        let view = view_origin(self.current_zone().width, self.hero.position);
+        let zone_pixel = cell_center(x, y);
+        Point {
+            x: zone_pixel.x - view.x,
+            y: zone_pixel.y - view.y,
+        }
+    }
+
+    /// The anchor (see [`Self::cell_anchor`]) of the hero cell.
+    #[must_use]
+    pub fn hero_anchor(&self) -> Point {
+        let Position { x, y } = self.hero.position;
+        self.cell_anchor(cell_number(x), cell_number(y))
+    }
+
     /// Makes `zone` the current zone and puts the hero at `position`, or at the arrival cell
     /// of the zone. Returns false (and the hero stays) if the zone does not exist or has
     /// no free cell.
@@ -1304,6 +1338,20 @@ pub(crate) mod tests {
             ..World::new(&game, 0).unwrap()
         };
         assert_eq!(world.neighbors(), Neighbors::default(), "zone kind 13");
+    }
+
+    /// As the original in QEMU: zone 354 (18 × 18), with the view at (224, 32), gives the
+    /// bubble of the character at (14, 7) the anchor (240, 208).
+    #[test]
+    fn an_anchor_is_in_the_pixels_of_the_view() {
+        let mut game = game();
+        game.zones[0].width = 18;
+        game.zones[0].height = 18;
+        game.zones[0].cells = vec![[None; 3]; 18 * 18];
+        let mut world = World::new(&game, 0).unwrap();
+        world.hero.position = Position { x: 11, y: 5 };
+        assert_eq!(world.cell_anchor(14, 7), Point { x: 240, y: 208 });
+        assert_eq!(world.hero_anchor(), Point { x: 144, y: 144 });
     }
 
     #[test]

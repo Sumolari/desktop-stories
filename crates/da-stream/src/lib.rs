@@ -52,7 +52,7 @@ pub use convert::{
 };
 
 /// The version of the schema that this crate writes and reads.
-pub const FORMAT_VERSION: u32 = 15;
+pub const FORMAT_VERSION: u32 = 16;
 /// A protobuf length is a varint of at most 10 bytes.
 const MAX_VARINT_BYTES: usize = 10;
 
@@ -380,7 +380,7 @@ mod tests {
         let mut outcomes = start.run(&game, commands);
         let last = &mut outcomes.last_mut().unwrap().state;
         last.message = Some(Message {
-            speaker: Some(Position { x: 2, y: 0 }),
+            anchor: da_engine::Point { x: 80, y: 16 },
             text: "¡Hola!".into(),
             game_dialog: true,
         });

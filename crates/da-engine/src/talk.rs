@@ -7,7 +7,9 @@
 //!   is not solved, Marcus says the mission (the "extra" text of the goal puzzle); then the
 //!   cell is solved and finished, and the item of the first gate puzzle blinks on the desk
 //!   until the hero takes it. When the cell is solved, Marcus says the "offer" text of the
-//!   goal puzzle, or after a won game a text of the program.
+//!   goal puzzle, or after a won game a text of the program. While Marcus is in his
+//!   office, the bubble points 16 pixels above the middle of the desk cell; else it
+//!   points at the hero.
 //! - The bumped tile is the character item of a gate cell: when the cell is not solved,
 //!   the character says the "request" text of the cell's puzzle, a space and the "offer"
 //!   text of the next puzzle of the chain; when it is solved, the "thanks" text.
@@ -19,8 +21,9 @@
 use da_formats::GameData;
 use da_formats::puzzle::Puzzle;
 
+use crate::controls::{CELL, Point};
 use crate::script::Message;
-use crate::world::{GameEnd, OBJECT_LAYER, Position, World};
+use crate::world::{GameEnd, OBJECT_LAYER, Position, World, cell_number};
 
 /// "Mesa de Marcus". The program compares the bumped tile with this tile (`seg4:0x3829`).
 const MARCUS_DESK: u16 = 794;
@@ -63,7 +66,15 @@ pub(crate) fn talk(world: &mut World, game: &GameData, cell: Position) -> Option
         let goal = puzzle(map.gate_puzzles.last())?;
         let marcus_in_office =
             world.zone_state().tile(MARCUS_SEAT, OBJECT_LAYER) == Some(MARCUS_BRODY);
-        let speaker = marcus_in_office.then_some(cell);
+        let anchor = if marcus_in_office {
+            let below = world.cell_anchor(cell_number(cell.x), cell_number(cell.y));
+            Point {
+                x: below.x,
+                y: below.y - CELL,
+            }
+        } else {
+            world.hero_anchor()
+        };
         if current.solved {
             let text = if world.ended == Some(GameEnd::Won) {
                 let string = if marcus_in_office {
@@ -76,7 +87,7 @@ pub(crate) fn talk(world: &mut World, game: &GameData, cell: Position) -> Option
                 goal.offer.clone()
             };
             return Some(Talk {
-                message: game_dialog(speaker, text),
+                message: game_dialog(anchor, text),
                 found: None,
             });
         }
@@ -87,7 +98,7 @@ pub(crate) fn talk(world: &mut World, game: &GameData, cell: Position) -> Option
         current.solved = true;
         current.finished = true;
         return Some(Talk {
-            message: game_dialog(speaker, text),
+            message: game_dialog(anchor, text),
             found: item.map(|item| (item, cell)),
         });
     }
@@ -103,14 +114,17 @@ pub(crate) fn talk(world: &mut World, game: &GameData, cell: Position) -> Option
         format!("{}{SEPARATOR}{offer}", this.request)
     };
     Some(Talk {
-        message: game_dialog(Some(cell), text),
+        message: game_dialog(
+            world.cell_anchor(cell_number(cell.x), cell_number(cell.y)),
+            text,
+        ),
         found: None,
     })
 }
 
-fn game_dialog(speaker: Option<Position>, text: String) -> Message {
+fn game_dialog(anchor: Point, text: String) -> Message {
     Message {
-        speaker,
+        anchor,
         text,
         game_dialog: true,
     }
@@ -120,7 +134,7 @@ fn game_dialog(speaker: Option<Position>, text: String) -> Message {
 mod tests {
     use super::*;
     use crate::controls::Heading;
-    use crate::generator::{CELLS, Cell, Point};
+    use crate::generator::{self, CELLS, Cell};
     use crate::input::Buttons;
     use crate::state::{GameState, ready};
     use crate::test_game::{FLOOR, ITEM, game};
@@ -132,6 +146,19 @@ mod tests {
     const GOAL_PUZZLE: u16 = 11;
     const FIRST_ITEM: u16 = ITEM;
     const GATE_CHARACTER: u16 = 790;
+    /// The anchors in the zone of [`bump_into`], which the view shows from its top left.
+    const HERO_ANCHOR: Point = Point {
+        x: 4 * 32 + 16,
+        y: 3 * 32 + 16,
+    };
+    const TARGET_ANCHOR: Point = Point {
+        x: 4 * 32 + 16,
+        y: 2 * 32 + 16,
+    };
+    const ABOVE_TARGET: Point = Point {
+        x: 4 * 32 + 16,
+        y: 2 * 32 - 16,
+    };
 
     fn puzzle(name: &str, item: u16) -> Puzzle {
         Puzzle {
@@ -182,7 +209,7 @@ mod tests {
         state.world.map = Some(WorldMap {
             seed: 0,
             cells,
-            current: Point { x: 0, y: 0 },
+            current: generator::Point { x: 0, y: 0 },
             goal: 0,
             goal_item: None,
             gate_puzzles: vec![Some(FIRST_PUZZLE), Some(GOAL_PUZZLE)],
@@ -199,8 +226,8 @@ mod tests {
         }
     }
 
-    fn text(talk: Option<Talk>) -> Option<(Option<Position>, String)> {
-        talk.map(|talk| (talk.message.speaker, talk.message.text))
+    fn text(talk: Option<Talk>) -> Option<(Point, String)> {
+        talk.map(|talk| (talk.message.anchor, talk.message.text))
     }
 
     /// As the original in QEMU: the first bump into the desk shows the mission, and then
@@ -212,8 +239,8 @@ mod tests {
         let bumped = state.step(&game, Buttons::UP).state;
         let message = bumped.message.clone().unwrap();
         assert_eq!(
-            (message.speaker, message.text.as_str()),
-            (None, "goal extra")
+            (message.anchor, message.text.as_str()),
+            (HERO_ANCHOR, "goal extra")
         );
         assert!(message.game_dialog);
         let cell = *bumped.world.map.as_ref().unwrap().current_cell();
@@ -232,16 +259,16 @@ mod tests {
         let (game, mut state, desk) = bump_into(MARCUS_DESK, start_cell(true));
         let talk = talk(&mut state.world, &game, desk).unwrap();
         assert_eq!(talk.found, None);
-        assert_eq!(text(Some(talk)), Some((None, "goal offer".into())));
+        assert_eq!(text(Some(talk)), Some((HERO_ANCHOR, "goal offer".into())));
         state.world.ended = Some(GameEnd::Won);
         let away = text(super::talk(&mut state.world, &game, desk));
-        assert_eq!(away, Some((None, "go home".into())));
+        assert_eq!(away, Some((HERO_ANCHOR, "go home".into())));
         state
             .world
             .zone_state_mut()
             .set_tile(MARCUS_SEAT, OBJECT_LAYER, Some(MARCUS_BRODY));
         let home = text(super::talk(&mut state.world, &game, desk));
-        assert_eq!(home, Some((Some(desk), "well done".into())));
+        assert_eq!(home, Some((ABOVE_TARGET, "well done".into())));
     }
 
     #[test]
@@ -264,10 +291,13 @@ mod tests {
         };
         let (game, mut state, at) = bump_into(GATE_CHARACTER, gate_cell(false));
         let asks = text(talk(&mut state.world, &game, at));
-        assert_eq!(asks, Some((Some(at), "first request goal offer".into())));
+        assert_eq!(
+            asks,
+            Some((TARGET_ANCHOR, "first request goal offer".into()))
+        );
         let (game, mut state, at) = bump_into(GATE_CHARACTER, gate_cell(true));
         let thanks = text(talk(&mut state.world, &game, at));
-        assert_eq!(thanks, Some((Some(at), "first thanks".into())));
+        assert_eq!(thanks, Some((TARGET_ANCHOR, "first thanks".into())));
         let (game, mut state, at) = bump_into(GATE_CHARACTER - 1, gate_cell(false));
         assert_eq!(talk(&mut state.world, &game, at), None, "another character");
     }
