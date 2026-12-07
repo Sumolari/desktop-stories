@@ -17,8 +17,8 @@ pub enum Action {
     /// Holds buttons of the game. The original game uses the arrows, and Home, Page Up,
     /// End and Page Down for the diagonals, to walk (also the number pad with Num Lock
     /// off); Shift to push and pull; and Space or Insert to attack and to take a found
-    /// item. Texts close in a window of their own; the engine closes them with the action
-    /// button.
+    /// item. Texts close in a window of their own, with Enter and not with Space; the
+    /// engine closes them with the action button.
     Button(Buttons),
     /// Equips the next weapon of the game. It does not check the inventory.
     NextWeapon,
@@ -53,8 +53,6 @@ const WALK: [Buttons; 8] = [
     Buttons::LEFT,
     Buttons::UP_LEFT,
 ];
-/// Space in the original game: it attacks, takes a found item and closes a text.
-const ATTACK_AND_ACTION: Buttons = Buttons::ACTION.with(Buttons::ATTACK);
 
 impl Action {
     /// Whether the action walks, which also leaves the start-up image.
@@ -95,9 +93,8 @@ fn button_description(button: Buttons) -> String {
         return format!("walk {direction} (hold to keep walking)");
     }
     match button {
-        ATTACK_AND_ACTION => "attack, take a found item, close a text".to_owned(),
         Buttons::ACTION => "close a text".to_owned(),
-        Buttons::ATTACK => "attack".to_owned(),
+        Buttons::ATTACK => "attack, take a found item".to_owned(),
         Buttons::PUSH => "hold to push and pull".to_owned(),
         Buttons::MAP => "open and close the world map".to_owned(),
         other => format!("game buttons {other:?}"),
@@ -136,7 +133,7 @@ pub fn default_bindings() -> Bindings<Action> {
         bindings.bind(Control::Gamepad(pad), Action::Button(button));
     }
     let buttons = [
-        (Control::Key(KeyCode::Space), ATTACK_AND_ACTION),
+        (Control::Key(KeyCode::Space), Buttons::ATTACK),
         (Control::Key(KeyCode::Enter), Buttons::ACTION),
         (Control::Key(KeyCode::NumpadEnter), Buttons::ACTION),
         (Control::Key(KeyCode::ShiftLeft), Buttons::PUSH),
@@ -144,7 +141,7 @@ pub fn default_bindings() -> Bindings<Action> {
         (Control::Key(KeyCode::Insert), Buttons::ATTACK),
         (Control::Key(KeyCode::KeyA), Buttons::ATTACK),
         (Control::Key(KeyCode::KeyM), Buttons::MAP),
-        (Control::Gamepad(GamepadButton::South), ATTACK_AND_ACTION),
+        (Control::Gamepad(GamepadButton::South), Buttons::ATTACK),
         (Control::Gamepad(GamepadButton::East), Buttons::ACTION),
         (Control::Gamepad(GamepadButton::West), Buttons::ATTACK),
         (
@@ -251,10 +248,13 @@ mod tests {
         );
         assert!(keys.contains(", Home = walk up and left"), "{keys}");
         assert!(
-            keys.contains(", Space = attack, take a found item, close a text"),
+            keys.contains(", Space or Insert or A = attack, take a found item,"),
             "{keys}"
         );
-        assert!(keys.contains(", Insert or A = attack,"), "{keys}");
+        assert!(
+            keys.contains(", Enter or Num Enter = close a text"),
+            "{keys}"
+        );
         assert!(
             keys.contains(", 1 to 9 = drop that inventory item"),
             "{keys}"
@@ -265,7 +265,10 @@ mod tests {
             pad.starts_with("Left stick ↑ or D-pad ↑ = walk up"),
             "{pad}"
         );
-        assert!(pad.contains("✕ = attack, take a found item"), "{pad}");
+        assert!(
+            pad.contains("✕ or □ or R2 = attack, take a found item"),
+            "{pad}"
+        );
     }
 
     #[test]

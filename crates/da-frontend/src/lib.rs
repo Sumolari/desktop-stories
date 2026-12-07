@@ -597,8 +597,7 @@ impl Play {
                 .iter()
                 .any(|event| matches!(event, Event::Said { .. }));
             if let (true, Some(message)) = (said, &outcome.state.message) {
-                self.log
-                    .push(format!("{} (press Space or Enter)", message.text));
+                self.log.push(format!("{} (press Enter)", message.text));
             }
             for event in &outcome.events {
                 if let Event::GameEnded { end } = *event {
@@ -807,7 +806,7 @@ mod tests {
         let mut play = playing();
         let pad = Device::gamepad(3);
         let south = Control::Gamepad(GamepadButton::South);
-        let attack = Action::Button(Buttons::ACTION.with(Buttons::ATTACK));
+        let attack = Action::Button(Buttons::ATTACK);
         let time = Duration::ZERO;
         key(&mut play, KeyCode::Space, Change::Down, time);
         play.control(ControlEvent {

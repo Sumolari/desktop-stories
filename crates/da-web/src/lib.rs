@@ -303,8 +303,11 @@ mod tests {
             .iter()
             .find(|entry| entry.text.starts_with("attack, take"))
             .unwrap();
-        assert_eq!(attack.labels, ["✕"]);
+        assert_eq!(attack.labels, ["✕", "□", "R2"]);
         let keys = game.help("");
-        assert!(keys.iter().any(|entry| entry.labels == ["Space"]));
+        assert!(
+            keys.iter()
+                .any(|entry| entry.labels.first().is_some_and(|label| label == "Space"))
+        );
     }
 }
