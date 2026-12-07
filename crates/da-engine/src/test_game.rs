@@ -98,5 +98,6 @@ pub fn game() -> GameData {
         actions: BTreeMap::new(),
         strings: BTreeMap::new(),
         icons: BTreeMap::new(),
+        bitmaps: BTreeMap::new(),
     }
 }

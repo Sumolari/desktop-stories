@@ -1,4 +1,5 @@
 pub mod action;
+pub mod bitmap;
 mod bytes;
 pub mod character;
 pub mod daw;

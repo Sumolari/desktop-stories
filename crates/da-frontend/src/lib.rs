@@ -11,8 +11,8 @@ pub mod toggles;
 use std::time::Duration;
 
 use da_engine::{
-    Buttons, Command, DEFAULT_TICK_LENGTH, Event, GameEnd, GameState, Heading, MouseAction,
-    MouseEvent, Outcome, Point, generator,
+    Buttons, Command, DEFAULT_TICK_LENGTH, Event, GameEnd, GameState, Heading, Message,
+    MouseAction, MouseEvent, Outcome, Point, generator,
 };
 use da_formats::GameData;
 use da_formats::character::{CharacterKind, ITEM_FRAME};
@@ -71,6 +71,9 @@ pub struct Play {
     pointer: Option<Point>,
     /// Lines for the player: texts of the game and results of the keys.
     log: Vec<String>,
+    /// The open text when Up or Down last scrolled it, and the first line that its bubble
+    /// shows. The text dialog of the original scrolls by itself: the game does not know it.
+    text_scroll: Option<(Message, usize)>,
     redraw: bool,
     toggles: Toggles,
     /// The cells of the hero and the characters before and after the last tick.
@@ -106,6 +109,7 @@ impl Play {
             heading: Heading::NONE,
             pointer: None,
             log: Vec::new(),
+            text_scroll: None,
             redraw: true,
             toggles: Toggles::default(),
             cells_before: None,
@@ -322,7 +326,12 @@ impl Play {
         let mut buttons_changed = false;
         for transition in transitions {
             match (transition.action, transition.change) {
-                (Action::Button(_), _) => buttons_changed = true,
+                (Action::Button(button), change) => {
+                    if change == Change::Down && [Buttons::UP, Buttons::DOWN].contains(&button) {
+                        self.scroll_text(button == Buttons::DOWN);
+                    }
+                    buttons_changed = true;
+                }
                 (action, Change::Down) => self.action(action),
                 (_, Change::Up) => {}
             }
@@ -336,6 +345,34 @@ impl Play {
         if buttons_changed {
             self.give_held_buttons(time);
         }
+    }
+
+    /// The first line that the bubble of the open text shows.
+    fn text_scroll(&self) -> usize {
+        match (&self.text_scroll, self.open_text()) {
+            (Some((scrolled, line)), Some(open)) if scrolled == open => *line,
+            _ => 0,
+        }
+    }
+
+    fn open_text(&self) -> Option<&Message> {
+        self.session.as_ref()?.state().message.as_ref()
+    }
+
+    /// Up and Down scroll the open text by one line (`EM_LINESCROLL`, `seg4:0xC6EE`,
+    /// `seg4:0xC77A`).
+    fn scroll_text(&mut self, down: bool) {
+        let Some(open) = self.open_text().cloned() else {
+            return;
+        };
+        let line = self.text_scroll();
+        let line = if down {
+            (line + 1).min(da_render::last_scroll(&open.text))
+        } else {
+            line.saturating_sub(1)
+        };
+        self.text_scroll = Some((open, line));
+        self.redraw = true;
     }
 
     /// Gives the buttons of the active actions to the game.
@@ -477,7 +514,7 @@ impl Play {
                 let mut scene = session.scene(&self.game);
                 let shifts = self.motion.apply(&mut scene);
                 (
-                    da_render::window_frame(&self.game, &scene, &shifts)?,
+                    da_render::window_frame(&self.game, &scene, &shifts, self.text_scroll())?,
                     da_render::window_palette(&da_render::scene_palette(&self.game, &scene)),
                 )
             }
@@ -681,6 +718,33 @@ mod tests {
 
     fn key(play: &mut Play, code: KeyCode, change: Change, time: Duration) -> bool {
         play.key(Device::KEYBOARD, Some(code), None, change, time)
+    }
+
+    /// As the original in QEMU: Down and Up scroll a long text by one line, until its last
+    /// line shows; a new text starts at its first line.
+    #[test]
+    fn up_and_down_scroll_the_open_text() {
+        let mut play = Play::new(test_game::game(), 0);
+        play.start(0).unwrap();
+        let open = |play: &mut Play, text: &str| {
+            play.session.as_mut().unwrap().state_mut().message = Some(Message {
+                anchor: Point::default(),
+                text: text.into(),
+                game_dialog: true,
+            });
+        };
+        let long = ["a"; 7].join("\n");
+        open(&mut play, &long);
+        tap(&mut play, Action::Button(Buttons::DOWN));
+        assert_eq!(play.text_scroll(), 1);
+        for _ in 0..5 {
+            tap(&mut play, Action::Button(Buttons::DOWN));
+        }
+        assert_eq!(play.text_scroll(), 2, "7 lines, 5 show");
+        tap(&mut play, Action::Button(Buttons::UP));
+        assert_eq!(play.text_scroll(), 1);
+        open(&mut play, &format!("{long}\nb"));
+        assert_eq!(play.text_scroll(), 0);
     }
 
     #[test]

@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::action::{self, Action};
+use crate::bitmap::{self, Bitmap};
 use crate::character::{self, Character};
 use crate::daw::{self, Container, Tag};
 use crate::icon::{self, Icon};
@@ -47,6 +48,8 @@ pub struct GameData {
     pub strings: BTreeMap<u16, String>,
     /// The icons of the executable, by group icon number.
     pub icons: BTreeMap<u16, Icon>,
+    /// The named bitmaps of the executable, by name.
+    pub bitmaps: BTreeMap<String, Bitmap>,
 }
 
 #[derive(Debug)]
@@ -149,6 +152,7 @@ impl GameData {
             action_names: names::parse_action_names(container.section(Tag::ACTION_NAMES)?.data)?,
             strings: ne::strings(&resources)?,
             icons: icon::icons(&resources)?,
+            bitmaps: bitmap::bitmaps(&resources)?,
         })
     }
 }

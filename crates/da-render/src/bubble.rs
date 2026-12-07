@@ -10,10 +10,12 @@
 //! play area in all cases.
 
 use da_engine::{Message, Point};
+use da_formats::GameData;
+use da_formats::bitmap::Bitmap;
 use da_formats::image::IndexedImage;
 
 use crate::bdf_font;
-use crate::window::{BLACK, WHITE};
+use crate::window::{BLACK, WHITE, static_index};
 
 const WIDTH: i32 = 210;
 /// The most lines that the bubble shows; more lines scroll.
@@ -38,8 +40,24 @@ const CORNER: [i32; 6] = [6, 4, 3, 2, 1, 1];
 /// The height of the tail.
 const TAIL: i32 = 16;
 
-/// Draws the bubble of `message` on `play_area`. Pixels out of `play_area` are left out.
-pub fn draw(play_area: &mut IndexedImage, message: &Message) {
+/// The buttons of the bubble, in window pixels. The bitmap names are those of the program;
+/// the "DNA" pictures point up, and the "UPA" pictures point down. Each bitmap has the
+/// endings "U" (enabled), "D" (pressed), "F" (focus) and "X" (disabled).
+const BUTTON_LEFT: i32 = 179;
+const SCROLL_UP: (&str, i32) = ("DNA", 34);
+const SCROLL_DOWN: (&str, i32) = ("UPA", 50);
+const CLOSE: &str = "CLOSE";
+
+/// The first line that the bubble of `text` can show: the scroll stops when the last line
+/// shows (`seg4:0xC7AE`).
+#[must_use]
+pub fn last_scroll(text: &str) -> usize {
+    wrap(text).len().saturating_sub(MOST_LINES)
+}
+
+/// Draws the bubble of `message` on `play_area`, with the text from line `scroll` (at most
+/// [`last_scroll`]). Pixels out of `play_area` are left out.
+pub fn draw(play_area: &mut IndexedImage, game: &GameData, message: &Message, scroll: usize) {
     let lines = wrap(&message.text);
     let line_count = lines.len().max(1);
     let layout = Layout::new(message.anchor, line_count);
@@ -59,9 +77,17 @@ pub fn draw(play_area: &mut IndexedImage, message: &Message) {
         }
     }
     fill_triangle(layout.tail, |x, y| put(x, y, WHITE));
+    let scroll = scroll.min(line_count.saturating_sub(MOST_LINES));
+    for (name, top, enabled) in buttons(line_count, scroll) {
+        let ending = if enabled { 'U' } else { 'X' };
+        if let Some(bitmap) = game.bitmaps.get(&format!("{name}{ending}")) {
+            draw_bitmap(play_area, bitmap, window.x + BUTTON_LEFT, window.y + top);
+        }
+    }
     let (edit_top, _) = edit_top_and_height(line_count);
     for (line, top) in lines
         .iter()
+        .skip(scroll)
         .take(layout.shown_lines)
         .zip((edit_top..).step_by(usize::try_from(TEXT_LINE).unwrap_or(1)))
     {
@@ -72,6 +98,40 @@ pub fn draw(play_area: &mut IndexedImage, message: &Message) {
             line,
             BLACK,
         );
+    }
+}
+
+/// The buttons that show, from the top: their bitmap name, their top in window pixels, and
+/// whether they are enabled. With more lines than show, the close button is disabled until
+/// the last line shows (`seg4:0xCA61`, `seg4:0xC7FA`).
+fn buttons(line_count: usize, scroll: usize) -> Vec<(&'static str, i32, bool)> {
+    if line_count <= MOST_LINES {
+        let top = match line_count {
+            0 | 1 => 20,
+            2 => 26,
+            3 => 40,
+            4 => 64,
+            _ => 66,
+        };
+        return vec![(CLOSE, top, true)];
+    }
+    let at_end = scroll + MOST_LINES >= line_count;
+    vec![
+        (SCROLL_UP.0, SCROLL_UP.1, scroll > 0),
+        (SCROLL_DOWN.0, SCROLL_DOWN.1, !at_end),
+        (CLOSE, 66, at_end),
+    ]
+}
+
+/// Draws `bitmap` with its top left pixel at `x` `y`, in the static Windows colors.
+fn draw_bitmap(image: &mut IndexedImage, bitmap: &Bitmap, x: i32, y: i32) {
+    let width = bitmap.width;
+    for (index, &color) in bitmap.pixels.iter().enumerate() {
+        let (Ok(column), Ok(row)) = (i32::try_from(index % width), i32::try_from(index / width))
+        else {
+            continue;
+        };
+        put_pixel(image, x + column, y + row, static_index(color));
     }
 }
 
@@ -261,7 +321,7 @@ mod tests {
             text: String::new(),
             game_dialog: true,
         };
-        draw(&mut image, &message);
+        draw(&mut image, &da_engine::test_game::game(), &message, 0);
         let white_span = |y: usize| {
             let row = &image.pixels[y * 288..(y + 1) * 288];
             let first = row.iter().position(|&pixel| pixel == WHITE);
@@ -278,6 +338,25 @@ mod tests {
         assert_eq!(white_span(tail_top + 8), Some((232, 240)));
         assert_eq!(white_span(tail_top + 16), Some((240, 240)));
         assert_eq!(white_span(tail_top + 17), None);
+    }
+
+    /// As the original in QEMU: 7 lines start with up and close disabled; at the last line
+    /// down is disabled and close enabled.
+    #[test]
+    fn the_buttons_follow_the_scroll() {
+        assert_eq!(buttons(3, 0), [("CLOSE", 40, true)]);
+        assert_eq!(
+            buttons(7, 0),
+            [("DNA", 34, false), ("UPA", 50, true), ("CLOSE", 66, false)]
+        );
+        assert_eq!(
+            buttons(7, 1),
+            [("DNA", 34, true), ("UPA", 50, true), ("CLOSE", 66, false)]
+        );
+        assert_eq!(
+            buttons(7, 2),
+            [("DNA", 34, true), ("UPA", 50, false), ("CLOSE", 66, true)]
+        );
     }
 
     #[test]

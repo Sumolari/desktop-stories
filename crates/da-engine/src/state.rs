@@ -529,6 +529,10 @@ impl GameState {
     fn follow_buttons(&mut self, input: Buttons) {
         let released = self.previous_input.without(input);
         let pressed = input.without(self.previous_input);
+        if self.message.is_some() {
+            self.keys_to_text(input, pressed, released);
+            return;
+        }
         for key in released.each() {
             self.key_up(key);
         }
@@ -539,6 +543,27 @@ impl GameState {
             && let Some(key) = self.controls.repeat.filter(|&key| input.contains(key))
         {
             self.key_down(key, true);
+        }
+    }
+
+    /// The keys while a text is open. The text dialog is modal (`DoModal`, `seg1:0x4606`):
+    /// the main window is disabled and gets no key messages. The action button closes the
+    /// text. Windows repeats only the last key that went down; when it is still held after
+    /// the text closes, the main window gets its repeats.
+    fn keys_to_text(&mut self, input: Buttons, pressed: Buttons, released: Buttons) {
+        self.previous_input = input;
+        if pressed.contains(Buttons::ACTION) {
+            self.controls.pressed = self.controls.pressed.with(Buttons::ACTION);
+        }
+        if self
+            .controls
+            .repeat
+            .is_some_and(|key| released.contains(key))
+        {
+            self.controls.repeat = None;
+        }
+        if let Some(key) = pressed.each().last() {
+            self.controls.repeat = Some(key);
         }
     }
 
@@ -1922,6 +1947,50 @@ mod tests {
         );
         state = state.step(&game, Buttons::NONE).state;
         assert_eq!(state.palette_step, start + 2);
+    }
+
+    fn with_text(mut state: GameState) -> GameState {
+        state.message = Some(Message {
+            anchor: Point::default(),
+            text: "Hola".into(),
+            game_dialog: false,
+        });
+        state
+    }
+
+    #[test]
+    fn an_arrow_while_a_text_is_open_does_not_reach_the_game() {
+        let game = game();
+        let state = with_text(ready(&game, 0, 0));
+        let start = state.world.hero.position;
+        let mut state = state.step(&game, Buttons::DOWN).state;
+        assert_eq!(state.controls.key, None);
+        for input in [Buttons::NONE, Buttons::ACTION, Buttons::NONE, Buttons::NONE] {
+            state = state.step(&game, input).state;
+        }
+        assert_eq!(state.message, None);
+        assert_eq!(state.world.hero.position, start);
+    }
+
+    /// Windows repeats only the last key that went down, here the key that closed the text.
+    #[test]
+    fn an_arrow_held_when_a_text_closes_needs_a_new_press() {
+        let game = game();
+        let state = with_text(ready(&game, 0, 0));
+        let start = state.world.hero.position;
+        let held = Buttons::DOWN;
+        let mut state = state.step(&game, held).state;
+        state = state.step(&game, held.with(Buttons::ACTION)).state;
+        assert_eq!(state.message, None);
+        assert_eq!(state.world.hero.position, start);
+        for _ in 0..3 {
+            state = state.step(&game, held).state;
+        }
+        assert_eq!(state.world.hero.position, start);
+        for input in [Buttons::NONE, held, held, held] {
+            state = state.step(&game, input).state;
+        }
+        assert_ne!(state.world.hero.position, start);
     }
 
     #[test]
