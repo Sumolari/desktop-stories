@@ -1441,7 +1441,7 @@ impl GameState {
                         self.world.hurt(damage);
                     }
                 }
-                CharacterBump::Other => self.talk(game, script.trigger.bumped),
+                CharacterBump::Other => self.talk(game, script.trigger.bumped, events),
             }
         } else if let Some(direction) = script.push.filter(|_| !script.prevents_push)
             && let Some(push) = self.world.push(game, direction)
@@ -1510,8 +1510,11 @@ impl GameState {
     }
 
     /// The talk of the character at `cell` (see [`talk`]).
-    fn talk(&mut self, game: &GameData, cell: Option<Position>) {
+    fn talk(&mut self, game: &GameData, cell: Option<Position>, events: &mut Vec<Event>) {
         if let Some(message) = cell.and_then(|cell| talk::talk(&self.world, game, cell)) {
+            events.push(Event::Said {
+                text: message.text.clone(),
+            });
             self.message = Some(message);
         }
     }

@@ -111,7 +111,7 @@ mod tests {
     use crate::controls::Heading;
     use crate::generator::{self, CELLS, Cell};
     use crate::input::Buttons;
-    use crate::state::{GameState, ready};
+    use crate::state::{Event, GameState, ready};
     use crate::test_game::{FLOOR, ITEM, game};
     use crate::world::WorldMap;
     use da_formats::tile::{TILE_PIXELS, Tile, flags};
@@ -212,8 +212,12 @@ mod tests {
     fn marcus_says_the_mission_and_gives_the_item_of_the_first_gate_unless_cancelled() {
         let (game, state, desk) = bump_into(MARCUS_DESK, start_cell(false));
         assert_eq!(Heading::UP.from(state.world.hero.position), Some(desk));
-        let bumped = state.step(&game, Buttons::UP).state;
+        let outcome = state.step(&game, Buttons::UP);
+        let bumped = outcome.state;
         let message = bumped.message.clone().unwrap();
+        assert!(outcome.events.contains(&Event::Said {
+            text: "goal extra".into()
+        }));
         assert_eq!(
             (message.anchor, message.text.as_str()),
             (HERO_ANCHOR, "goal extra")
