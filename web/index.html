@@ -47,11 +47,21 @@
     <label>Zone <input type="number" id="zone" min="0" value="69" size="4"></label>
     <button>Start</button>
     <button type="button" id="new-world">New world</button>
+    <label>size
+      <select id="world-size">
+        <option value="1">1 smallest</option>
+        <option value="2" selected>2 middle</option>
+        <option value="3">3 largest</option>
+      </select>
+    </label>
+    <button type="button" id="debug-world"
+      title="The goal zone is right of the start zone, and Marcus gives the item that it needs">Debug world</button>
     <output id="zone-error"></output>
   </form>
   <section>
     <strong>Inventory</strong> (press 1 to 9 to drop an item on the hero)
     <button id="test-items">Give test items</button>
+    <button id="give-map">Give map</button>
   </section>
   <fieldset id="toggles">
     <legend>Toggles (changes that are not in the original game)</legend>

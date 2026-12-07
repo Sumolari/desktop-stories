@@ -68,6 +68,21 @@ impl WebGame {
             .map_err(|error| JsError::new(&error))
     }
 
+    /// Sets the size of the next new world: 1 is the smallest, 3 the largest.
+    pub fn set_world_size(&mut self, size: u16) {
+        self.play.set_world_size(size);
+    }
+
+    /// Starts a game in a debug world: the goal zone is right of the start zone.
+    ///
+    /// # Errors
+    /// Returns an error when no seed gives a debug world.
+    pub fn start_debug_world(&mut self) -> Result<(), JsError> {
+        self.play
+            .start_debug_world()
+            .map_err(|error| JsError::new(&error))
+    }
+
     /// Gives a key event: its `code` and `key`, and whether it went down (also for a
     /// repeat) or up. Returns whether the key means something to the game.
     pub fn key(&mut self, code: &str, key: &str, down: bool, time_ms: f64) -> bool {
@@ -144,11 +159,20 @@ impl WebGame {
         self.play.advance_to(duration(time_ms))
     }
 
+    pub fn give_map(&mut self) {
+        self.page_action(Action::GiveMap);
+    }
+
     pub fn give_test_items(&mut self) {
+        self.page_action(Action::TestItems);
+    }
+
+    /// A press and a release of `action` from a control of the page.
+    fn page_action(&mut self, action: Action) {
         for change in [Change::Down, Change::Up] {
             self.play.input(Transition {
                 device: PAGE,
-                action: Action::TestItems,
+                action,
                 change,
                 time: Duration::ZERO,
             });

@@ -48,6 +48,7 @@ async function fetchBytes(path) {
 function begin(daw, exe) {
   game = new WebGame(daw, exe, Number($("zone").value));
   $("zone").max = game.last_zone();
+  game.set_world_size(Number($("world-size").value));
   showToggles();
   showHelp($("key-help"), "");
   $("load").hidden = true;
@@ -62,8 +63,23 @@ $("zone-form").addEventListener("submit", (event) => {
   document.activeElement.blur();
 });
 
+$("world-size").addEventListener("change", () => {
+  game.set_world_size(Number($("world-size").value));
+  document.activeElement.blur();
+});
+
 $("new-world").addEventListener("click", () => {
   startWith(() => game.start_world());
+  document.activeElement.blur();
+});
+
+$("debug-world").addEventListener("click", () => {
+  startWith(() => game.start_debug_world());
+  document.activeElement.blur();
+});
+
+$("give-map").addEventListener("click", () => {
+  game.give_map();
   document.activeElement.blur();
 });
 

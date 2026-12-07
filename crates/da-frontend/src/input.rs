@@ -24,6 +24,8 @@ pub enum Action {
     NextWeapon,
     /// Adds the test items to the inventory.
     TestItems,
+    /// Puts the locator ("Mapa") first in the inventory, so that the map opens.
+    GiveMap,
     /// Writes the inventory to the log.
     Inventory,
     /// Drops the inventory item at this index on the hero.
@@ -36,6 +38,8 @@ pub enum Action {
     PreviousZone,
     /// Starts a new game in a new generated world ("Nuevo Mundo", Ctrl+N in the original).
     NewWorld,
+    /// Starts a new game in a debug world: the goal zone is right of the start zone.
+    DebugWorld,
     /// Shows the start-up image.
     StartupImage,
     /// Turns a toggle on or off.
@@ -70,6 +74,7 @@ impl Action {
             Self::TestItems => {
                 "give test items (Hierbabuena, Botiquín, Plátanos, Tequila)".to_owned()
             }
+            Self::GiveMap => "give the map (the locator) as the first item".to_owned(),
             Self::Inventory => "show the inventory".to_owned(),
             Self::DropItem(index) => format!("drop inventory item {} on the hero", index + 1),
             Self::Faster => "faster game (tick length down to 96 ms)".to_owned(),
@@ -77,6 +82,7 @@ impl Action {
             Self::NextZone => "next zone".to_owned(),
             Self::PreviousZone => "previous zone".to_owned(),
             Self::NewWorld => "new world".to_owned(),
+            Self::DebugWorld => "debug world: the goal zone right of the start".to_owned(),
             Self::StartupImage => "start-up image".to_owned(),
             Self::FlipToggle(toggle) => {
                 let info = toggle.info();
@@ -162,6 +168,7 @@ pub fn default_bindings() -> Bindings<Action> {
     let others = [
         (Control::Char('w'), Action::NextWeapon),
         (Control::Char('g'), Action::TestItems),
+        (Control::Char('l'), Action::GiveMap),
         (Control::Char('i'), Action::Inventory),
         (Control::Char('+'), Action::Faster),
         (Control::Char('='), Action::Faster),
@@ -171,6 +178,7 @@ pub fn default_bindings() -> Bindings<Action> {
         (Control::Char('p'), Action::PreviousZone),
         (Control::Char('n'), Action::NextZone),
         (Control::Char('b'), Action::NewWorld),
+        (Control::Char('v'), Action::DebugWorld),
         (Control::Char('h'), Action::StartupImage),
     ];
     for (control, action) in others {

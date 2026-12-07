@@ -32,6 +32,7 @@
 //! 7. A gate without a cell would put its zone outside the world (`seg3:0x9243`). The
 //!    gates always have cells, so this generator skips that case.
 
+mod debug;
 mod history;
 mod plan;
 mod zones;
@@ -43,6 +44,7 @@ use da_formats::zone_extras::Hotspot;
 
 use crate::random::{CRand, Random};
 use crate::world::ZoneChanges;
+pub use debug::debug_world;
 pub use history::HistoryProfile;
 pub use plan::{CELLS, Point, SIDE};
 use plan::{

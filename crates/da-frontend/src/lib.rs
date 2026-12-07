@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use da_engine::{
     Buttons, Command, DEFAULT_TICK_LENGTH, Event, GameEnd, GameState, Heading, Message,
-    MouseAction, MouseEvent, Outcome, Point, generator,
+    MouseAction, MouseEvent, Outcome, Point, generator, map_view,
 };
 use da_formats::GameData;
 use da_formats::character::{CharacterKind, ITEM_FRAME};
@@ -62,7 +62,9 @@ const TEST_ITEMS: [u16; 4] = [696, 1085, 1133, 1038];
 /// The seed of the first new world. The original takes the seeds from the clock; fixed
 /// seeds make two sessions with the same keys play the same, as [`SEED`] does.
 const FIRST_WORLD_SEED: i32 = 1;
-/// The middle world size of the original, between "Más pequeño" (1) and "Más grande" (3).
+/// The world sizes of the original: "Más pequeño" (1) to "Más grande" (3). The middle size
+/// is the first.
+pub const WORLD_SIZES: std::ops::RangeInclusive<u16> = 1..=3;
 const WORLD_SIZE: u16 = 2;
 
 #[derive(Debug)]
@@ -207,6 +209,43 @@ impl Play {
     pub fn start(&mut self, zone: u16) -> Result<(), String> {
         let state = GameState::new(&self.game, zone, SEED)
             .ok_or_else(|| format!("zone {zone} does not exist or has no free cell"))?;
+        self.begin(state);
+        Ok(())
+    }
+
+    /// The size of the next new world (see [`WORLD_SIZES`]).
+    #[must_use]
+    pub fn world_size(&self) -> u16 {
+        self.world_options.world_size
+    }
+
+    /// Sets the size of the next new world, within [`WORLD_SIZES`].
+    pub fn set_world_size(&mut self, size: u16) {
+        self.world_options.world_size = size.clamp(*WORLD_SIZES.start(), *WORLD_SIZES.end());
+    }
+
+    /// Starts a new game in a debug world (see [`generator::debug_world`]): the goal zone
+    /// is right of the start zone, and Marcus gives the item that it needs. The debug
+    /// world does not go into the history of the generator.
+    ///
+    /// # Errors
+    /// Returns an error when no seed gives a debug world.
+    pub fn start_debug_world(&mut self) -> Result<(), String> {
+        let first = self.next_world_seed;
+        let world = generator::debug_world(
+            &self.game,
+            &mut self.zone_memory,
+            &self.world_options,
+            first,
+        )
+        .ok_or_else(|| format!("no seed from {first} on gives a debug world"))?;
+        let state = GameState::start_world(&self.game, &world, &self.zone_memory)
+            .ok_or_else(|| format!("the world of seed {} has no start zone", world.seed))?;
+        self.next_world_seed = world.seed.wrapping_add(1);
+        self.log.push(format!(
+            "debug world: seed {}, goal puzzle {}",
+            world.seed, world.goal
+        ));
         self.begin(state);
         Ok(())
     }
@@ -656,6 +695,11 @@ impl Play {
                     self.log.push(error);
                 }
             }
+            Action::DebugWorld => {
+                if let Err(error) = self.start_debug_world() {
+                    self.log.push(error);
+                }
+            }
             Action::FlipToggle(toggle) => {
                 let on = !self.toggles.is_on(toggle);
                 self.toggles.set(toggle, on);
@@ -681,6 +725,12 @@ impl Play {
                 state.world.inventory.extend(TEST_ITEMS);
                 self.log_inventory();
             }
+            Action::GiveMap => {
+                let inventory = &mut state.world.inventory;
+                inventory.retain(|&item| item != map_view::LOCATOR);
+                inventory.insert(0, map_view::LOCATOR);
+                self.log_inventory();
+            }
             Action::Inventory => self.log_inventory(),
             Action::DropItem(index) => match state.world.inventory.get(index) {
                 Some(&item) => session.queue(Command::DropItemOnHero { item }),
@@ -702,6 +752,7 @@ impl Play {
             | Action::NextZone
             | Action::PreviousZone
             | Action::NewWorld
+            | Action::DebugWorld
             | Action::FlipToggle(_) => {}
         }
     }
@@ -904,6 +955,20 @@ mod tests {
         key(&mut play, KeyCode::Escape, Change::Down, ms(1000));
         play.advance_to(ms(1000) + TICK * 2);
         assert_eq!(play.open_text(), None);
+    }
+
+    #[test]
+    fn the_world_size_stays_in_the_sizes_of_the_original_and_the_map_goes_first() {
+        let mut play = Play::new(test_game::game(), 0);
+        assert_eq!(play.world_size(), 2);
+        play.set_world_size(0);
+        assert_eq!(play.world_size(), 1);
+        play.set_world_size(9);
+        assert_eq!(play.world_size(), 3);
+        play.start(0).unwrap();
+        play.session.as_mut().unwrap().state_mut().world.inventory = vec![1, map_view::LOCATOR];
+        tap(&mut play, Action::GiveMap);
+        assert_eq!(play.inventory(), [map_view::LOCATOR, 1]);
     }
 
     #[test]

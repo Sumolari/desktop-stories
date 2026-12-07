@@ -824,3 +824,40 @@ fn a_click_on_the_map_shows_the_text_of_the_cell() {
     assert_eq!(click(5, 4), text("Lucasio", 154, 140));
     assert_eq!(click(3, 0), MapClick::Close);
 }
+
+/// The debug world: the hero walks right from the start zone into the goal zone, and the
+/// goal cell is the only gate.
+#[test]
+#[ignore = "needs the original game files"]
+fn the_debug_world_has_the_goal_zone_right_of_the_start() {
+    use da_engine::generator::{self, CELLS, Options, ZoneMemory};
+    let data = load();
+    let mut zones = ZoneMemory::new(&data);
+    let options = Options {
+        world_size: 1,
+        ..Options::default()
+    };
+    let world = generator::debug_world(&data, &mut zones, &options, 1).expect("a debug world");
+    let start = world.center.index();
+    let with_zone: Vec<usize> = (0..CELLS)
+        .filter(|&index| world.cells[index].zone.is_some())
+        .collect();
+    assert_eq!(with_zone, [start, start + 1]);
+    let goal = world.cells[start + 1];
+    assert_eq!((goal.gate, goal.given_item), (Some(0), world.goal_item));
+    assert_eq!(world.gate_puzzles.last(), Some(&Some(world.goal)));
+    let mut state = GameState::start_world(&data, &world, &zones).expect("the start");
+    let start_zone = state.world.zone;
+    let mut zone_now = start_zone;
+    for _ in 0..200 {
+        state = state.step(&data, Buttons::RIGHT).state;
+        if state.message.is_some() {
+            state = state.step(&data, Buttons::ACTION).state;
+        }
+        zone_now = state.world.zone;
+        if Some(zone_now) == goal.zone {
+            break;
+        }
+    }
+    assert_eq!(Some(zone_now), goal.zone, "from zone {start_zone}");
+}
