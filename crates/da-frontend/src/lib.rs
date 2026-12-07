@@ -63,8 +63,12 @@ pub struct Play {
     /// The tick length of the last game, for the next game.
     tick_length: Duration,
     /// The direction of the hero in the last game, also when the start-up image shows.
-    /// A new game of the original keeps it (game `+0x9A`, `+0x9C`).
+    /// A new game of the original keeps it (game `+0x9A`, `+0x9C`) when the pointer is
+    /// not over the window.
     heading: Heading,
+    /// The pointer, in the play area, while it is over the picture (the client area of
+    /// the original window).
+    pointer: Option<Point>,
     /// Lines for the player: texts of the game and results of the keys.
     log: Vec<String>,
     redraw: bool,
@@ -100,6 +104,7 @@ impl Play {
             zone: first_zone,
             tick_length: DEFAULT_TICK_LENGTH,
             heading: Heading::NONE,
+            pointer: None,
             log: Vec::new(),
             redraw: true,
             toggles: Toggles::default(),
@@ -223,6 +228,9 @@ impl Play {
     fn begin(&mut self, mut state: GameState) {
         state.set_tick_length(self.tick_length);
         state.world.hero.heading = self.last_heading();
+        if let Some(at) = self.pointer {
+            state.new_game_mouse_moves(at);
+        }
         self.zone = state.world.zone;
         self.cells_before = None;
         self.cells_now = Some(Cells::of(&state.world));
@@ -380,21 +388,25 @@ impl Play {
     /// Gives a pointer event, with the pointer at a pixel of [`Play::picture`]. The game
     /// gets it as a mouse message. Nothing happens on the start-up image.
     pub fn pointer(&mut self, event: PointerEvent) {
+        let in_window = Point {
+            x: event.x,
+            y: event.y,
+        };
+        // The picture is the window; the engine wants a point of the play area.
+        let at = da_engine::window::to_play_area(in_window);
+        self.pointer = (event.action != PointerAction::Leave
+            && da_engine::window::CLIENT.contains(in_window))
+        .then_some(at);
         let action = match event.action {
             PointerAction::Move => MouseAction::Move,
             PointerAction::PrimaryDown => MouseAction::LeftDown,
             PointerAction::PrimaryUp => MouseAction::LeftUp,
             PointerAction::SecondaryDown => MouseAction::RightDown,
-            PointerAction::SecondaryUp => return,
+            PointerAction::SecondaryUp | PointerAction::Leave => return,
         };
         let Some(session) = &mut self.session else {
             return;
         };
-        // The picture is the window; the engine wants a point of the play area.
-        let at = da_engine::window::to_play_area(Point {
-            x: event.x,
-            y: event.y,
-        });
         // As for a key: the ticks that were due before the message run first.
         let outcomes = session.advance_to(&self.game, event.time);
         session.mouse(MouseEvent { action, at });
@@ -699,6 +711,38 @@ mod tests {
         play.start(0).unwrap();
         assert_eq!(heading(&play), Heading::UP_LEFT);
         tap(&mut play, Action::StartupImage);
+        play.start(0).unwrap();
+        assert_eq!(heading(&play), Heading::UP_LEFT);
+    }
+
+    /// `parity/hdwatch2.gdb`: with the pointer over the window, the mouse moves of a new
+    /// game set the direction from the pointer; after the pointer left, the direction of
+    /// the last game stays.
+    #[test]
+    fn a_new_game_takes_the_direction_from_the_pointer_over_the_window() {
+        let mut play = Play::new(test_game::game(), 0);
+        play.start(0).unwrap();
+        let pointer = |play: &mut Play, action, x, y| {
+            play.pointer(PointerEvent {
+                device: Device::MOUSE,
+                action,
+                x,
+                y,
+                time: Duration::ZERO,
+            });
+        };
+        let heading = |play: &Play| play.session.as_ref().unwrap().state().world.hero.heading;
+        let set_heading = |play: &mut Play, heading| {
+            let mut state = play.session.as_ref().unwrap().state().clone();
+            state.world.hero.heading = heading;
+            play.session = Some(Session::new(state));
+        };
+        pointer(&mut play, PointerAction::Move, 212, 212);
+        set_heading(&mut play, Heading::UP_LEFT);
+        play.start(0).unwrap();
+        assert_eq!(heading(&play), Heading::DOWN_RIGHT);
+        pointer(&mut play, PointerAction::Leave, -1, -1);
+        set_heading(&mut play, Heading::UP_LEFT);
         play.start(0).unwrap();
         assert_eq!(heading(&play), Heading::UP_LEFT);
     }

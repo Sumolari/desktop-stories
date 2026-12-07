@@ -400,12 +400,17 @@ pub(crate) fn near_play_area(at: Point) -> bool {
 /// cell compare with the cell; and further away compares with the cell grown by 8 pixels.
 #[must_use]
 pub fn mouse_heading(zone_width: usize, hero: Position, at: Point) -> Heading {
+    mouse_heading_in_view(view_origin(zone_width, hero), hero, at)
+}
+
+/// [`mouse_heading`] with the play area at `origin` of the zone.
+#[must_use]
+pub fn mouse_heading_in_view(origin: Point, hero: Position, at: Point) -> Heading {
     let edge = |value: i32| i8::from(value > PLAY_AREA - EDGE_BAND) - i8::from(value < EDGE_BAND);
     let towards_edge = Heading::new(edge(at.x), edge(at.y));
     if towards_edge != Heading::NONE {
         return towards_edge;
     }
-    let origin = view_origin(zone_width, hero);
     let pixel = |cell: usize| i32::try_from(cell).map_or(i32::MAX, |cell| cell * CELL);
     let cell = Rect::around(pixel(hero.x) - origin.x, pixel(hero.y) - origin.y, CELL);
     let inner = cell.grown(-4);
@@ -582,6 +587,20 @@ mod tests {
             mouse_heading(18, Position { x: 9, y: 9 }, at(3, 140)),
             Heading::LEFT
         );
+    }
+
+    /// The mouse moves of a new game in QEMU (`parity/hdwatch2.gdb`): cursor at client
+    /// (253, 137), hero at zone pixel (352, 160), view origin still 0 0. The original set
+    /// up-left; with the view of the hero (224, 32) the cursor is right of the hero.
+    #[test]
+    fn with_the_view_at_0_0_the_cursor_of_a_new_game_points_up_left() {
+        let hero = Position { x: 11, y: 5 };
+        let cursor = at(253 - 12, 137 - 12);
+        assert_eq!(
+            mouse_heading_in_view(Point::default(), hero, cursor),
+            Heading::UP_LEFT
+        );
+        assert_eq!(mouse_heading(18, hero, cursor), Heading::RIGHT);
     }
 
     #[test]

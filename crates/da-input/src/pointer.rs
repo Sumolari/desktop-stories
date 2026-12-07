@@ -12,15 +12,18 @@ pub enum PointerAction {
     PrimaryUp,
     SecondaryDown,
     SecondaryUp,
+    /// The pointer left the picture.
+    Leave,
 }
 
 impl PointerAction {
-    pub const NAMES: [(Self, &'static str); 5] = [
+    pub const NAMES: [(Self, &'static str); 6] = [
         (Self::Move, "move"),
         (Self::PrimaryDown, "primary-down"),
         (Self::PrimaryUp, "primary-up"),
         (Self::SecondaryDown, "secondary-down"),
         (Self::SecondaryUp, "secondary-up"),
+        (Self::Leave, "leave"),
     ];
 
     /// The action with this name in [`Self::NAMES`].

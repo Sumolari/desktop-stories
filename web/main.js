@@ -119,6 +119,8 @@ window.addEventListener("mouseup", (event) => {
   if (event.button === 2) mouse("secondary-up", event);
 });
 canvas.addEventListener("contextmenu", (event) => event.preventDefault());
+// The moves above tell when the pointer is out of the canvas but on the page.
+document.documentElement.addEventListener("mouseleave", (event) => mouse("leave", event));
 
 window.addEventListener("blur", () => game?.release_keyboard(performance.now()));
 

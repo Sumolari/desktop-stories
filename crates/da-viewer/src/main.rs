@@ -456,6 +456,11 @@ fn pointer_event(event: &Event, canvas: &WindowCanvas) -> Option<PointerEvent> {
             timestamp,
             ..
         } => (button_action(mouse_btn, false)?, x, y, timestamp),
+        Event::Window {
+            win_event: WindowEvent::MouseLeave,
+            timestamp,
+            ..
+        } => (PointerAction::Leave, -1.0, -1.0, timestamp),
         _ => return None,
     };
     Some(PointerEvent {
