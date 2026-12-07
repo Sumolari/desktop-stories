@@ -108,6 +108,8 @@ pub struct Play {
     history_profile: generator::HistoryProfile,
     /// The first seed to try for the next world.
     next_world_seed: i32,
+    /// A Ctrl key is down.
+    ctrl: bool,
 }
 
 impl Play {
@@ -141,6 +143,7 @@ impl Play {
             zone_memory,
             history_profile: generator::HistoryProfile::default(),
             next_world_seed: FIRST_WORLD_SEED,
+            ctrl: false,
         }
     }
 
@@ -317,6 +320,12 @@ impl Play {
         change: Change,
         time: Duration,
     ) -> bool {
+        if matches!(code, Some(KeyCode::ControlLeft | KeyCode::ControlRight)) {
+            self.ctrl = change == Change::Down;
+        }
+        if code == Some(KeyCode::F8) && change == Change::Down && self.ctrl {
+            self.state_information();
+        }
         let Some(transitions) = self.mixer.key(device, code, character, change, time) else {
             if device == Device::KEYBOARD {
                 self.other_key(change, time);
@@ -325,6 +334,21 @@ impl Play {
         };
         self.run(&transitions);
         true
+    }
+
+    /// Ctrl+F8 (`seg4:0x8BDA`): the original shows dialog 191 "Información de Estado" with
+    /// the zone number, the hero cell and the goal puzzle of the world (`+0x10D2`).
+    fn state_information(&mut self) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        let world = &session.state().world;
+        let goal = world.map.as_ref().map_or(0, |map| map.goal);
+        let line = format!(
+            "Información de Estado: La Zona Actual es la: {} · X: {} · Y: {} · E: {goal}",
+            world.zone, world.hero.position.x, world.hero.position.y,
+        );
+        self.log.push(line);
     }
 
     /// Gives the game a keyboard key without a game button, also a key of a front-end action:

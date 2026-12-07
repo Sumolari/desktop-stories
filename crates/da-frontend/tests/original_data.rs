@@ -383,3 +383,25 @@ fn a_key_of_a_front_end_action_ends_a_key_walk() {
     run.wait(1000);
     assert_eq!(run.hero(), stopped);
 }
+
+/// Ctrl+F8 writes what dialog 191 of the original shows (QEMU: zone 120, X 11, Y 5 and the
+/// goal puzzle at the start of a world).
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn ctrl_f8_tells_the_zone_the_hero_cell_and_the_goal() {
+    let mut run = Run::new();
+    run.wait(3000);
+    let hero = run.hero();
+    run.key(KeyCode::ControlLeft, Change::Down);
+    run.key(KeyCode::F8, Change::Down);
+    let log = run.play.take_log();
+    run.key(KeyCode::F8, Change::Up);
+    run.key(KeyCode::ControlLeft, Change::Up);
+    run.key(KeyCode::F8, Change::Down);
+    assert_eq!(run.play.take_log(), Vec::<String>::new(), "F8 without Ctrl");
+    let expected = format!(
+        "Información de Estado: La Zona Actual es la: 120 · X: {} · Y: {} · E: 105",
+        hero.x, hero.y
+    );
+    assert_eq!(log, [expected]);
+}
