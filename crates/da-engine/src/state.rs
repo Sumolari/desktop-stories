@@ -246,7 +246,13 @@ impl GameState {
         let mut events = Vec::new();
         state.tick += 1;
         state.world.score.played += state.timer.tick(state.tick_length);
-        let ending = state.world.ending.take();
+        // The original shows a text of a check in a modal dialog inside the tick, so a
+        // text after "win game" or "lose game" closes before the timer ends the game.
+        let ending = if state.message.is_none() {
+            state.world.ending.take()
+        } else {
+            None
+        };
         // Timer modes 6, 7 and 11 do not turn the palette, and neither does the tick that
         // ends the game.
         if ending.is_none()
@@ -1967,6 +1973,27 @@ mod tests {
         outcomes
             .last()
             .map_or_else(|| state.clone(), |outcome| outcome.state.clone())
+    }
+
+    /// Zone 328 (`Ending14F`) has actions with "hero says" after its "win game" action
+    /// that can run in the same check.
+    #[test]
+    fn a_text_after_the_end_of_the_game_closes_before_the_game_ends() {
+        let game = game_with_end_zones();
+        let mut state = ready(&game, 0, 0);
+        state.world.ending = Some(GameEnd::Won);
+        state.message = Some(Message {
+            speaker: None,
+            text: "¡Aaaah!".into(),
+            game_dialog: false,
+        });
+        let waiting = state.step(&game, Buttons::NONE).state;
+        assert_eq!(waiting.world.ended, None);
+        assert!(waiting.message.is_some());
+        let closed = waiting.step(&game, Buttons::ACTION).state;
+        assert_eq!((closed.world.ended, &closed.message), (None, &None));
+        let end = closed.step(&game, Buttons::NONE).state;
+        assert_eq!(end.world.ended, Some(GameEnd::Won));
     }
 
     #[test]
