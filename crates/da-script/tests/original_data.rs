@@ -2366,21 +2366,23 @@ const ORIGINAL_ROCK_OBJECT_CHANGES: &[(usize, usize, usize, i32)] = &[
 #[ignore = "needs the original game files in binary/"]
 fn the_object_changes_after_a_change_to_the_rock_zone_are_those_of_the_original() {
     let game = load();
-    let states = after_change_zone(&game, 332, None, &[da_engine::Buttons::NONE; 39]);
+    let states = after_change_zone(&game, 332, None, "39 -");
     assert_eq!(object_changes(&states, 7), ORIGINAL_ROCK_OBJECT_CHANGES);
 }
 
-/// The states after ticks 1, 2, ... of the world of [`ORIGINAL_WALK`], with a "change zone"
-/// to `zone` at tick 0, as the records that set game `+0x90` (target zone) and timer mode 6
-/// with gdb. The hero goes to `hero` first, if given (view `+0x10A2` and `+0x10A4`), and
-/// holds `buttons[n]` in tick n + 1.
+/// The states after the ticks of the commands of `input` (an input script), in the world of
+/// [`ORIGINAL_WALK`] after a "change zone" to `zone` at tick 0, as the records that set game
+/// `+0x90` (target zone) and timer mode 6 with gdb. These records also equip the whip at
+/// tick 0 (game `+0xC2E` and `+0xC32`). The hero goes to `hero` first, if given (view
+/// `+0x10A2` and `+0x10A4`).
 fn after_change_zone(
     game: &GameData,
     zone: u16,
     hero: Option<Position>,
-    buttons: &[da_engine::Buttons],
+    input: &str,
 ) -> Vec<GameState> {
     let script = "world 1120660242
+weapon 449
 used-zones 70 11 196 103 364 352 84 161 354 224 81 33 324
 recent-goals 134 106 136 49
 15 -
@@ -2390,13 +2392,14 @@ recent-goals 134 106 136 49
         state.world.hero.position = hero;
     }
     assert!(state.change_zone(game, zone, &mut Vec::new()));
-    buttons
-        .iter()
-        .map(|&buttons| {
-            state = state.step(game, buttons).state;
-            state.clone()
-        })
-        .collect()
+    let mut states = Vec::new();
+    for command in InputScript::parse(input).unwrap().commands() {
+        state = state.apply(game, command).state;
+        if matches!(command, Command::Tick(_)) {
+            states.push(state.clone());
+        }
+    }
+    states
 }
 
 /// Each object cell of an 18 × 18 zone that changes in `states` (the states after ticks 1,
@@ -2761,7 +2764,7 @@ const ORIGINAL_WAIT_OBJECT_CHANGES: &[(usize, usize, usize, i32)] = &[
 #[ignore = "needs the original game files in binary/"]
 fn the_waits_of_a_zone_change_take_no_ticks_as_in_the_original() {
     let game = load();
-    let states = after_change_zone(&game, 17, None, &[da_engine::Buttons::NONE; 49]);
+    let states = after_change_zone(&game, 17, None, "49 -");
     check_hero_and_random(&states, ORIGINAL_WAIT_TICKS);
     assert_eq!(object_changes(&states, 7), ORIGINAL_WAIT_OBJECT_CHANGES);
 }
@@ -2884,16 +2887,9 @@ const ORIGINAL_TEXT_AND_WAIT_OBJECT_CHANGES: &[(usize, usize, usize, i32)] = &[
 #[test]
 #[ignore = "needs the original game files in binary/"]
 fn a_text_and_a_wait_after_a_bump_are_those_of_the_original() {
-    use da_engine::Buttons;
     let game = load();
-    let buttons: Vec<Buttons> = (1..=40)
-        .map(|tick| match tick {
-            1..=13 => Buttons::UP,
-            20 => Buttons::ACTION,
-            _ => Buttons::NONE,
-        })
-        .collect();
-    let states = after_change_zone(&game, 15, Some(Position { x: 10, y: 14 }), &buttons);
+    let input = "13 up\n6 -\n1 action\n20 -";
+    let states = after_change_zone(&game, 15, Some(Position { x: 10, y: 14 }), input);
     check_hero_and_random(&states, ORIGINAL_TEXT_AND_WAIT_TICKS);
     for (state, tick) in states.iter().zip(1..) {
         assert_eq!(
@@ -2959,16 +2955,9 @@ const ORIGINAL_EXPLOSION_OBJECT_CHANGES: &[(usize, usize, usize, i32)] = &[
 #[test]
 #[ignore = "needs the original game files in binary/"]
 fn the_waits_of_an_explosion_after_a_bump_are_those_of_the_original() {
-    use da_engine::Buttons;
     let game = load();
-    let buttons: Vec<Buttons> = (1..=50)
-        .map(|tick| match tick {
-            1..=13 => Buttons::UP,
-            30 => Buttons::ACTION,
-            _ => Buttons::NONE,
-        })
-        .collect();
-    let states = after_change_zone(&game, 328, Some(Position { x: 5, y: 13 }), &buttons);
+    let input = "13 up\n16 -\n1 action\n20 -";
+    let states = after_change_zone(&game, 328, Some(Position { x: 5, y: 13 }), input);
     check_hero_and_random(&states, ORIGINAL_EXPLOSION_TICKS);
     for (state, tick) in states.iter().zip(1..) {
         assert_eq!(
@@ -2981,4 +2970,224 @@ fn the_waits_of_an_explosion_after_a_bump_are_those_of_the_original() {
         object_changes(&states, 7),
         ORIGINAL_EXPLOSION_OBJECT_CHANGES
     );
+}
+
+/// Zone 321 (`Weapon2`), with the whip, after a "change zone" to it (see
+/// [`after_change_zone`]) with the hero at (6, 5). In this world the zone has the machete
+/// (item 438) on its weapon hotspot at (5, 5), and an enemy (character 18) stands there.
+/// The record presses Left (the hero turns to the enemy), then Space for the whip (hits in
+/// steps 1 and 3 kill the enemy in tick 21, and action 14 puts the machete at (5, 5)),
+/// Left (a bump shows the found item), Space (the hero takes it), a click on inventory row
+/// 0 (carry mode 4 from tick 30), a click on the weapon box (the machete becomes the
+/// weapon) and Space again.
+/// The record sends each key and button just after the print of a tick, so after the
+/// start of the timer of that tick: what the timer does with it shows two ticks later, so
+/// the input script holds it from that tick. The take of the found item and the drop on
+/// the weapon box run in the message handler, so the original shows them one tick before
+/// the engine (prints 25 and 40, engine ticks 26 and 41). The hero cell and the state of
+/// the C library `rand()` at each change, until tick 59.
+const ORIGINAL_WEAPON_TICKS: &[(usize, usize, usize, u32)] = &[
+    (1, 6, 5, 4_250_292_570),
+    (12, 6, 5, 2_646_356_683),
+    (13, 6, 5, 3_167_810_146),
+    (14, 6, 5, 3_227_411_315),
+    (15, 6, 5, 4_224_647_274),
+    (16, 6, 5, 1_007_183_131),
+    (17, 6, 5, 3_057_228_658),
+    (18, 6, 5, 3_953_514_435),
+    (19, 6, 5, 3_519_931_258),
+    (20, 6, 5, 3_288_750_955),
+    (21, 6, 5, 1_989_998_722),
+    (22, 6, 5, 3_747_508_112),
+    (26, 6, 5, 210_798_190),
+    (28, 6, 5, 1_899_443_356),
+    (30, 6, 5, 310_527_386),
+    (42, 6, 5, 3_973_069_032),
+    (44, 6, 5, 3_923_649_030),
+    (46, 6, 5, 2_552_006_772),
+    (48, 6, 5, 2_086_750_130),
+    (50, 6, 5, 3_463_343_936),
+    (52, 6, 5, 2_248_549_022),
+    (54, 6, 5, 575_774_801),
+    (56, 6, 5, 1_403_535_022),
+    (58, 6, 5, 3_823_789_615),
+];
+
+/// The object changes of the record of [`ORIGINAL_WEAPON_TICKS`] from tick 7 (see
+/// [`object_changes`]).
+const ORIGINAL_WEAPON_OBJECT_CHANGES: &[(usize, usize, usize, i32)] = &[
+    (12, 13, 3, 495),
+    (12, 5, 5, 898),
+    (12, 15, 5, -1),
+    (12, 16, 5, 898),
+    (12, 8, 6, 494),
+    (12, 8, 7, -1),
+    (12, 13, 8, -1),
+    (12, 13, 9, 900),
+    (12, 7, 11, 1049),
+    (12, 12, 13, 1049),
+    (13, 16, 5, 1050),
+    (13, 13, 9, 1049),
+    (14, 15, 5, 1050),
+    (14, 16, 5, -1),
+    (14, 13, 9, 900),
+    (15, 13, 9, 1049),
+    (16, 14, 5, 1050),
+    (16, 15, 5, -1),
+    (16, 13, 8, 1049),
+    (16, 13, 9, -1),
+    (18, 14, 5, -1),
+    (18, 15, 5, 898),
+    (18, 13, 8, -1),
+    (18, 14, 8, 898),
+    (18, 7, 11, -1),
+    (18, 8, 11, 898),
+    (19, 15, 5, 1050),
+    (19, 14, 8, 1049),
+    (19, 8, 11, 1049),
+    (20, 15, 5, -1),
+    (20, 16, 5, 898),
+    (20, 14, 8, -1),
+    (20, 15, 8, 898),
+    (20, 9, 10, 1049),
+    (20, 8, 11, -1),
+    (21, 5, 5, -1),
+    (21, 16, 5, 1050),
+    (21, 15, 8, 1049),
+    (22, 16, 4, 1049),
+    (22, 5, 5, 438),
+    (22, 16, 5, -1),
+    (22, 14, 7, 1049),
+    (22, 15, 8, -1),
+    (22, 9, 10, -1),
+    (22, 10, 10, 898),
+    (23, 16, 4, 900),
+    (23, 5, 5, -1),
+    (23, 10, 10, 1049),
+    (26, 17, 3, 1049),
+    (26, 16, 4, -1),
+    (26, 14, 7, -1),
+    (26, 14, 8, 900),
+    (26, 9, 10, 1050),
+    (26, 10, 10, -1),
+    (27, 17, 3, 900),
+    (27, 14, 8, 1049),
+    (27, 9, 10, 1049),
+    (28, 17, 2, 1049),
+    (28, 17, 3, -1),
+    (28, 14, 8, -1),
+    (28, 15, 8, 898),
+    (28, 9, 10, -1),
+    (28, 10, 10, 898),
+    (29, 17, 2, 900),
+    (29, 15, 8, 1049),
+    (29, 10, 10, 1049),
+    (30, 17, 1, 1049),
+    (30, 17, 2, -1),
+    (30, 15, 8, -1),
+    (30, 16, 9, 900),
+    (30, 9, 10, 1050),
+    (30, 10, 10, -1),
+    (41, 17, 1, 900),
+    (41, 16, 9, 1049),
+    (41, 9, 10, 1049),
+    (42, 9, 10, -1),
+    (42, 10, 10, 898),
+    (43, 10, 10, 1049),
+    (44, 16, 0, 1049),
+    (44, 17, 1, -1),
+    (44, 16, 9, -1),
+    (44, 17, 10, 900),
+    (45, 16, 0, 900),
+    (45, 17, 10, 1049),
+    (46, 16, 0, -1),
+    (46, 17, 0, 898),
+    (46, 10, 10, -1),
+    (46, 11, 10, 898),
+    (46, 17, 10, -1),
+    (46, 17, 11, 900),
+    (47, 17, 0, 900),
+    (47, 11, 10, 1049),
+    (47, 17, 11, 1049),
+    (48, 17, 0, -1),
+    (48, 17, 1, 900),
+    (48, 10, 10, 1050),
+    (48, 11, 10, -1),
+    (48, 17, 10, 1049),
+    (48, 17, 11, -1),
+    (49, 10, 10, 1049),
+    (50, 16, 9, 1049),
+    (50, 10, 10, -1),
+    (50, 11, 10, 898),
+    (50, 17, 10, -1),
+    (51, 11, 10, 1049),
+    (52, 17, 0, 1049),
+    (52, 17, 1, -1),
+    (53, 17, 0, 900),
+    (54, 16, 0, 1050),
+    (54, 17, 0, -1),
+    (54, 8, 6, -1),
+    (54, 9, 7, 493),
+    (54, 16, 8, 1049),
+    (54, 16, 9, -1),
+    (55, 16, 0, 900),
+    (55, 9, 7, 494),
+    (56, 16, 0, -1),
+    (56, 17, 1, 900),
+    (56, 9, 7, -1),
+    (56, 10, 7, 496),
+    (56, 15, 8, 1050),
+    (56, 16, 8, -1),
+    (57, 10, 7, 494),
+    (57, 15, 8, 1049),
+    (58, 10, 7, -1),
+    (58, 11, 8, 493),
+    (58, 15, 8, -1),
+    (58, 16, 9, 900),
+    (58, 10, 10, 1050),
+    (58, 11, 10, -1),
+    (59, 11, 8, 494),
+    (59, 16, 9, 1049),
+    (59, 10, 10, 1049),
+];
+
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn a_weapon_found_and_dropped_on_the_weapon_box_is_that_of_the_original() {
+    const WHIP: u16 = 1;
+    const MACHETE: u16 = 14;
+    let game = load();
+    let input = "15 -
+1 left
+1 -
+4 action+attack
+1 -
+1 left
+2 -
+1 action+attack
+3 -
+mouse move 380 15
+mouse left-down 380 15
+1 -
+mouse left-up 380 15
+9 -
+mouse move 388 260
+mouse left-down 388 260
+1 -
+mouse left-up 388 260
+5 -
+4 action+attack
+10 -";
+    let states = after_change_zone(&game, 321, Some(Position { x: 6, y: 5 }), input);
+    check_hero_and_random(&states, ORIGINAL_WEAPON_TICKS);
+    assert_eq!(object_changes(&states, 7), ORIGINAL_WEAPON_OBJECT_CHANGES);
+    for (state, tick) in states.iter().zip(1..) {
+        let weapon = if tick < 41 { WHIP } else { MACHETE };
+        assert_eq!(state.world.weapon, Some(weapon), "tick {tick}");
+        assert_eq!(
+            state.world.inventory.is_empty(),
+            tick < 26,
+            "inventory, tick {tick}"
+        );
+    }
 }
