@@ -66,9 +66,9 @@ pub fn game() -> GameData {
     GameData {
         palette: Palette([Rgb { r: 0, g: 0, b: 0 }; 256]),
         startup_image: IndexedImage {
-            width: 0,
-            height: 0,
-            pixels: Vec::new(),
+            width: da_formats::image::STARTUP_IMAGE_SIZE,
+            height: da_formats::image::STARTUP_IMAGE_SIZE,
+            pixels: vec![0; da_formats::image::STARTUP_IMAGE_SIZE.pow(2)],
         },
         tiles: vec![
             tile(flags::FLOOR),

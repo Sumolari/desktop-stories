@@ -62,6 +62,12 @@ pub struct Scene {
     pub score: Option<u16>,
     /// The world map, when it shows in the play area instead of the zone.
     pub map: Option<MapScene>,
+    /// The frame of a zone change (see [`GameState::zone_change_frame`]). Until frame 5,
+    /// the zone, the cells, the view and the hero are those of the zone that the hero left.
+    pub zone_change_frame: Option<u8>,
+    /// The play area shows the start-up image of the game (see
+    /// [`GameState::shows_start_up_image`]).
+    pub start_up_image: bool,
 }
 
 /// The world map in the play area (see [`crate::map_view`]).
@@ -100,18 +106,35 @@ impl Scene {
     #[must_use]
     pub fn new(game: &GameData, state: &GameState) -> Self {
         let world = &state.world;
-        let zone = world.current_zone();
+        let left = state.leaving.and_then(|(number, hero)| {
+            let (zone, sprites) = world.zone_with_hero_at(game, number, hero)?;
+            Some((number, zone, hero, sprites, Vec::new()))
+        });
+        let (number, zone, hero, sprites, overlays) = left.unwrap_or_else(|| {
+            (
+                world.zone,
+                world.current_zone(),
+                world.hero.position,
+                // Frames 5 to 10 of a zone change draw the zone without the hero.
+                if matches!(state.zone_change_frame(), Some(5..=10)) {
+                    Vec::new()
+                } else {
+                    world.sprites(game)
+                },
+                world.overlay_sprites(),
+            )
+        });
         Self {
             tick: state.tick,
             palette_step: state.palette_step,
-            zone: world.zone,
+            zone: number,
             width: zone.width,
             height: zone.height,
             cells: zone.cells.clone(),
-            view: view_origin(zone.width, world.hero.position),
-            hero: world.hero.position,
-            sprites: world.sprites(game),
-            overlays: world.overlay_sprites(),
+            view: view_origin(zone.width, hero),
+            hero,
+            sprites,
+            overlays,
             message: state.message.clone(),
             found_item: state.found_item,
             health: world.health.value(),
@@ -140,6 +163,8 @@ impl Scene {
             ended: world.ended,
             score: state.controls.end_screen.and_then(|screen| screen.score),
             map: MapScene::new(game, state),
+            zone_change_frame: state.zone_change_frame(),
+            start_up_image: state.shows_start_up_image(),
         }
     }
 }
@@ -153,7 +178,8 @@ mod tests {
     #[test]
     fn a_scene_has_the_zone_and_the_hero_of_the_state() {
         let game = game();
-        let state = ready(&game, 0, 0);
+        // After frame 10 of the start, the first tick that draws the hero.
+        let state = ready(&game, 0, 0).step(&game, crate::Buttons::NONE).state;
         let scene = Scene::new(&game, &state);
         assert_eq!((scene.zone, scene.width, scene.height), (0, 3, 3));
         assert_eq!(scene.cells, state.world.current_zone().cells);

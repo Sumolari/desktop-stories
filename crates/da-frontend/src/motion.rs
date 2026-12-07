@@ -253,6 +253,8 @@ mod tests {
             ended: None,
             score: None,
             map: None,
+            zone_change_frame: None,
+            start_up_image: false,
         };
         let motion = Motion {
             hero: Shift { x: 0, y: -5 },

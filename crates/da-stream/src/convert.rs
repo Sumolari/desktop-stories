@@ -451,6 +451,8 @@ pub fn state_to_schema(state: &GameState) -> s::GameState {
         palette_step,
         tick_length,
         timer,
+        leaving,
+        zone_change_frame,
         random,
         world,
         previous_input,
@@ -477,6 +479,11 @@ pub fn state_to_schema(state: &GameState) -> s::GameState {
         palette_step,
         timer_due: timer.due,
         timer_free: timer.free,
+        zone_change_frame: zone_change_frame.map(u32::from),
+        leaving: leaving.map(|(zone, position)| s::ZoneAt {
+            zone: u32::from(zone),
+            position: Some(position_to_schema(position)),
+        }),
     }
 }
 
@@ -491,6 +498,21 @@ pub fn state_from_schema(state: s::GameState) -> Result<GameState> {
             due: state.timer_due,
             free: state.timer_free,
         },
+        zone_change_frame: state
+            .zone_change_frame
+            .map(|frame| number(frame, "state.zone_change_frame"))
+            .transpose()?,
+        leaving: state
+            .leaving
+            .map(|left| -> Result<(u16, Position)> {
+                let field = "state.leaving";
+                Ok((
+                    number(left.zone, field)?,
+                    optional_position(left.position.as_ref(), field)?
+                        .ok_or_else(|| missing(field))?,
+                ))
+            })
+            .transpose()?,
         random: random_from_schema(required(state.random, "state.random")?)?,
         world: world_from_schema(required(state.world, "state.world")?)?,
         previous_input: buttons_from_schema(state.previous_input.unwrap_or_default()),

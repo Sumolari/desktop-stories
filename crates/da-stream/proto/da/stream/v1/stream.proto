@@ -158,6 +158,11 @@ message GameState {
   uint64 timer_due = 12;
   // The BIOS tick at which the program is free again after the last tick and its waits.
   uint64 timer_free = 13;
+  // In a zone change with frames, until frame 5: the zone that the screen shows, and the
+  // hero cell in it.
+  ZoneAt leaving = 14;
+  // The frame of a zone change that the last tick drew (0 to 10), if any.
+  optional uint32 zone_change_frame = 15;
 }
 
 // The state of the keys, the mouse and the walk.
@@ -463,6 +468,11 @@ message Text {
 
 message ItemAt {
   uint32 item = 1;
+  Position position = 2;
+}
+
+message ZoneAt {
+  uint32 zone = 1;
   Position position = 2;
 }
 

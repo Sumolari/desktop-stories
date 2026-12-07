@@ -59,6 +59,12 @@ pub struct GameState {
     tick_length: Duration,
     /// The times of the ticks and of the waits (see [`crate::timer`]).
     pub timer: Timer,
+    /// In a zone change with frames, until frame 5: the zone and the hero cell that the
+    /// screen shows (see [`GameState::zone_change_frame`]).
+    pub leaving: Option<(u16, Position)>,
+    /// The frame of a zone change that the last tick drew. Read it with
+    /// [`GameState::zone_change_frame`].
+    zone_change_frame: Option<u8>,
     /// For the random parts of the game. Kept in the state so that a replay gives the same
     /// results. Any generator can replace it, for example to debug a run.
     pub random: Random,
@@ -151,6 +157,8 @@ pub struct GameStateParts {
     pub palette_step: u64,
     pub tick_length: Duration,
     pub timer: Timer,
+    pub leaving: Option<(u16, Position)>,
+    pub zone_change_frame: Option<u8>,
     pub random: Random,
     pub world: World,
     pub previous_input: Buttons,
@@ -207,6 +215,8 @@ impl GameState {
             palette_step: 0,
             tick_length: DEFAULT_TICK_LENGTH,
             timer: Timer::default(),
+            leaving: None,
+            zone_change_frame: None,
             random,
             world,
             previous_input: Buttons::NONE,
@@ -265,6 +275,7 @@ impl GameState {
         if !state.normal_play() {
             state.controls.walking = false;
         }
+        state.zone_change_frame = state.drawn_frame(self.zone_change_frame, &events);
         state.count_item_sounds(&events);
         Outcome {
             command: Command::Tick(input),
@@ -303,6 +314,8 @@ impl GameState {
             self.wait -= 1;
             return;
         }
+        // Frame 5 of a zone change: the original changes its current zone (`+0x1A2`).
+        self.leaving = None;
         let last_frame = self
             .script
             .as_ref()
@@ -900,6 +913,8 @@ impl GameState {
             palette_step,
             tick_length,
             timer,
+            leaving,
+            zone_change_frame,
             random,
             world,
             previous_input,
@@ -914,6 +929,8 @@ impl GameState {
             palette_step,
             tick_length,
             timer,
+            leaving,
+            zone_change_frame,
             random,
             world,
             previous_input,
@@ -934,6 +951,8 @@ impl GameState {
             palette_step,
             tick_length,
             timer,
+            leaving,
+            zone_change_frame,
             random,
             world,
             previous_input,
@@ -948,6 +967,8 @@ impl GameState {
             palette_step,
             tick_length,
             timer,
+            leaving,
+            zone_change_frame,
             random,
             world,
             previous_input,
@@ -1007,6 +1028,7 @@ impl GameState {
     ) -> Option<ScriptRun> {
         items::hotspot_pass(&mut self.world, game, events);
         let from = self.world.zone;
+        let start = self.world.hero.position;
         let ahead = heading
             .from(self.world.hero.position)
             .filter(|&cell| self.world.zone_state().tile(cell, OBJECT_LAYER).is_some());
@@ -1054,6 +1076,7 @@ impl GameState {
                 })
             }
             Step::ChangedZone => {
+                self.leaving = heading.from(start).map(|door| (from, door));
                 events.push(Event::ChangedZone {
                     from,
                     to: self.world.zone,
@@ -1152,14 +1175,67 @@ impl GameState {
         })
     }
 
+    /// The frame (0 to 10) of a zone change that the last tick drew (`seg4:0x0000`).
+    /// Frames 0 to 4 put black on ring 0 to 4 of the play area, from the edge in, over
+    /// the last picture of the old zone; frame 5 changes the zone; frames 6 to 9 show the
+    /// new zone from ring 4 to ring 1, and frame 10 draws nothing more. The next tick
+    /// draws the whole view. `None` also in the tick of the step, which draws the old zone
+    /// with the hero on the door cell, and after a script wait, which draws the whole view
+    /// (`seg3:0x3372`).
+    #[must_use]
+    pub fn zone_change_frame(&self) -> Option<u8> {
+        self.zone_change_frame
+    }
+
+    /// Whether the play area shows the start-up image: at the start of a game, until
+    /// frame 4 covers it, as the original does (mode 11, `seg4:0x291A`).
+    #[must_use]
+    pub fn shows_start_up_image(&self) -> bool {
+        let before_frame_0 = self.script.as_ref().is_some_and(|script| {
+            script.entry == Some(EntryCheck::Arrival)
+                && self.wait >= ZONE_CHANGE_TICKS_BEFORE_CHECKS
+        });
+        self.leaving.is_none()
+            && match self.zone_change_frame {
+                Some(frame) => frame <= 4,
+                None => before_frame_0,
+            }
+    }
+
+    fn drawn_frame(&self, last: Option<u8>, events: &[Event]) -> Option<u8> {
+        if events
+            .iter()
+            .any(|event| matches!(event, Event::Wait { .. }))
+        {
+            return None;
+        }
+        match self.frame_of_checks() {
+            None if last == Some(9) => Some(10),
+            frame => frame,
+        }
+    }
+
+    /// The frame of a zone change from the entry check in progress and its wait.
+    fn frame_of_checks(&self) -> Option<u8> {
+        let wait = u8::try_from(self.wait).unwrap_or(u8::MAX);
+        match self.script.as_ref()?.entry? {
+            EntryCheck::Arrival => 4_u8.checked_sub(wait),
+            EntryCheck::FirstLook => Some(5),
+            EntryCheck::SecondLook => 9_u8.checked_sub(wait.min(4)),
+            EntryCheck::Edge => None,
+        }
+    }
+
     /// The zone change of the "change zone" action: the original sets the target zone (game
     /// `+0x90`) and timer mode 6. The hero keeps its cell, and the frames and the entry
     /// checks follow. Returns false (and nothing changes) if the hero cannot enter `zone`.
     pub fn change_zone(&mut self, game: &GameData, zone: u16, events: &mut Vec<Event>) -> bool {
         let from = self.world.zone;
+        let at = self.world.hero.position;
         if !self.world.enter(game, zone, Some(self.world.hero.position)) {
             return false;
         }
+        self.leaving = Some((from, at));
         events.push(Event::ChangedZone {
             from,
             to: self.world.zone,
@@ -1231,9 +1307,11 @@ impl GameState {
                     let time = self.timer.wait(time);
                     self.world.score.played += time;
                     self.script = Some(script);
+                    let mut shown = self.clone();
+                    shown.zone_change_frame = None;
                     events.push(Event::Wait {
                         time,
-                        state: Box::new(self.clone()),
+                        state: Box::new(shown),
                     });
                 }
                 Pause::Say(message) => {
@@ -1333,9 +1411,11 @@ impl GameState {
             || script.drop_sound.is_some()
             || (script.trigger.bumped.is_some() && script.found_item.is_none());
         let from = self.world.zone;
+        let at = self.world.hero.position;
         if !after_check || !self.world.pass_tunnel(game) {
             return false;
         }
+        self.leaving = Some((from, at));
         events.push(Event::ChangedZone {
             from,
             to: self.world.zone,
@@ -1371,6 +1451,37 @@ pub(crate) fn ready(game: &GameData, zone: u16, seed: u64) -> GameState {
 mod tests {
     use super::*;
     use crate::test_game::game;
+
+    /// As the original door in QEMU (`parity/door2.gdb`): the step tick draws the old zone
+    /// with the hero on the door cell, frames 0 to 4 cover it, frame 5 changes the zone.
+    #[test]
+    fn a_door_shows_the_old_zone_until_frame_5() {
+        let game = game();
+        let start = ready(&game, 0, 0);
+        let door = Heading::UP.from(start.world.hero.position).unwrap();
+        let input = std::iter::once(Buttons::UP).chain(std::iter::repeat_n(Buttons::NONE, 12));
+        let ticks = start.run(&game, input);
+        assert_eq!(ticks[0].state.world.zone, 1);
+        let leaving: Vec<Option<(u16, Position)>> =
+            ticks.iter().map(|tick| tick.state.leaving).collect();
+        assert_eq!(
+            leaving[..6],
+            [Some((0, door)); 6],
+            "the step and frames 0 to 4"
+        );
+        assert!(leaving[6..].iter().all(Option::is_none), "from frame 5");
+        let frames: Vec<Option<u8>> = ticks
+            .iter()
+            .map(|tick| tick.state.zone_change_frame())
+            .collect();
+        let expected: Vec<Option<u8>> = std::iter::once(None)
+            .chain((0..=10).map(Some))
+            .chain(std::iter::once(None))
+            .collect();
+        assert_eq!(frames, expected);
+        let scene = crate::Scene::new(&game, &ticks[0].state);
+        assert_eq!((scene.zone, scene.hero), (0, door));
+    }
 
     #[test]
     fn start_runs_the_frames_of_a_zone_change_before_the_hero_walks() {

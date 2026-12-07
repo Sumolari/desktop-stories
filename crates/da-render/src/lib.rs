@@ -24,6 +24,10 @@ pub use zone::{
 /// The play area of the original: a view of 9 × 9 cells of the zone, at the view origin
 /// of the scene.
 pub const VIEW_SIZE: usize = 9 * TILE_SIZE;
+/// The cells on one side of the play area.
+const VIEW_CELLS: usize = VIEW_SIZE / TILE_SIZE;
+/// Palette index 0 is black in the game palette.
+const BLACK: u8 = 0;
 /// [`frame_with_status`] draws the view this many times larger, so that the status bar
 /// has space for its text.
 pub const STATUS_FRAME_SCALE: usize = 2;
@@ -97,7 +101,35 @@ pub fn frame_shifted(
         sprite_shifts,
         &scene.overlays,
     )?;
-    Ok(view_of(&zone, scene.view))
+    let mut view = if scene.start_up_image {
+        game.startup_image.clone()
+    } else {
+        view_of(&zone, scene.view)
+    };
+    if let Some(frame) = scene.zone_change_frame {
+        hide_rings(&mut view, frame);
+    }
+    Ok(view)
+}
+
+/// Whether frame `frame` of a zone change shows ring `ring` of the play area (see
+/// [`da_engine::GameState::zone_change_frame`]): ring 0 is the edge, ring 4 the center.
+fn shows_ring(frame: u8, ring: usize) -> bool {
+    match frame {
+        0..=4 => ring > usize::from(frame),
+        5 => false,
+        _ => ring >= usize::from(10_u8.saturating_sub(frame.min(9))),
+    }
+}
+
+fn hide_rings(view: &mut IndexedImage, frame: u8) {
+    for (index, pixel) in view.pixels.iter_mut().enumerate() {
+        let (x, y) = (index % VIEW_SIZE / TILE_SIZE, index / VIEW_SIZE / TILE_SIZE);
+        let ring = x.min(y).min(VIEW_CELLS - 1 - x).min(VIEW_CELLS - 1 - y);
+        if !shows_ring(frame, ring) {
+            *pixel = BLACK;
+        }
+    }
 }
 
 /// The world map in the play area, as [`da_engine::map_view`] describes it.
@@ -323,6 +355,24 @@ mod tests {
     use da_engine::Buttons;
 
     use super::*;
+
+    /// The rings that each frame of a door shows in QEMU (`qemu/shots/dd05.png` to
+    /// `dd15.png`): ring 0 is the edge of the play area, ring 4 the center cell.
+    #[test]
+    fn the_frames_of_a_zone_change_show_the_rings_of_the_original() {
+        let shown = |frame| {
+            (0..=4)
+                .filter(|&ring| shows_ring(frame, ring))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shown(0), [1, 2, 3, 4]);
+        assert_eq!(shown(3), [4]);
+        assert_eq!(shown(4), []);
+        assert_eq!(shown(5), []);
+        assert_eq!(shown(6), [4]);
+        assert_eq!(shown(9), [1, 2, 3, 4]);
+        assert_eq!(shown(10), [1, 2, 3, 4]);
+    }
 
     #[test]
     fn debug_lines_are_white_on_a_black_box_and_use_only_characters_of_the_font() {

@@ -1169,6 +1169,26 @@ impl World {
             .collect()
     }
 
+    /// The zone `zone`, if the hero was there, and the hero sprite at `hero` in it: the
+    /// last picture of a zone that the hero left.
+    #[must_use]
+    pub fn zone_with_hero_at(
+        &self,
+        game: &GameData,
+        zone: u16,
+        hero: Position,
+    ) -> Option<(&Zone, Vec<Sprite>)> {
+        let zone = &self.zones.get(&zone)?.zone;
+        let sprite = hero_tile(game, &self.hero)
+            .filter(|_| self.hero.visible)
+            .map(|tile| Sprite {
+                x: hero.x,
+                y: hero.y,
+                tile,
+            });
+        Some((zone, sprite.into_iter().collect()))
+    }
+
     /// The tiles to draw above the objects of the current zone.
     #[must_use]
     pub fn sprites(&self, game: &GameData) -> Vec<Sprite> {
