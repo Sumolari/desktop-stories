@@ -291,6 +291,14 @@ pub struct Controls {
     /// (`seg4:0x7B8`), and then at each change of `map_blink`, it draws the item when the
     /// flag is set and the cell without the item when it is clear (`seg4:0x28B0`).
     pub found_item_shown: bool,
+    /// The window of the game is not active, so the game pauses. When the main window of
+    /// the original loses the activation, also for a modal dialog such as Ctrl+F8, it
+    /// keeps the mode and sets mode 0, whose timer tick does nothing; with an item
+    /// carried (mode 4) it first puts the item back and keeps mode 3. When the window is
+    /// active again, the mode comes back (`seg4:0xB862`). The timer of mode 10 does
+    /// nothing, and the handler does not pause it. Checked in QEMU (2026-12-07): the
+    /// character tick counter stops while the Ctrl+F8 dialog is open.
+    pub inactive: bool,
     /// A teleporter opened the map (`+0x64`): a click on a kind 1 cell can take the hero
     /// there. Every way out of the map clears it.
     pub map_teleport: bool,

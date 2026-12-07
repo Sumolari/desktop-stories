@@ -121,6 +121,12 @@ impl WebGame {
             .release_device(Device::KEYBOARD, duration(time_ms));
     }
 
+    /// Tells the game that the page got (`active`) or lost the focus. The original pauses
+    /// while its window is not active.
+    pub fn set_window_active(&mut self, active: bool, time_ms: f64) {
+        self.play.set_window_active(active, duration(time_ms));
+    }
+
     /// Gives a mouse event: `action` is a name of [`PointerAction::NAMES`], and (`x`,
     /// `y`) is a pixel of the picture. Returns whether the action has that name.
     pub fn pointer(&mut self, action: &str, x: i32, y: i32, time_ms: f64) -> bool {

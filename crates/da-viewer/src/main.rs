@@ -222,15 +222,10 @@ fn run() -> Result<()> {
     let start = Instant::now();
     loop {
         for event in events.poll_iter() {
-            match event {
-                Event::Quit { .. } => return profile_saver.save(&play),
-                Event::Window {
-                    win_event: WindowEvent::FocusLost,
-                    timestamp,
-                    ..
-                } => play.release_device(Device::KEYBOARD, Duration::from_nanos(timestamp)),
-                _ => {}
+            if matches!(event, Event::Quit { .. }) {
+                return profile_saver.save(&play);
             }
+            focus_event(&mut play, &event);
             if let Some(pointer) = pointer_event(&event, &canvas) {
                 play.pointer(pointer);
             } else if let Some((code, character, change, time)) = key_event(&event) {
@@ -271,6 +266,28 @@ fn run() -> Result<()> {
             present(&mut canvas, texture)?;
         }
         std::thread::sleep(MIN_FRAME_TIME.saturating_sub(now.elapsed()));
+    }
+}
+
+/// The window got or lost the keyboard focus: the original pauses while its window is
+/// not active.
+fn focus_event(play: &mut Play, event: &Event) {
+    let Event::Window {
+        win_event,
+        timestamp,
+        ..
+    } = *event
+    else {
+        return;
+    };
+    let time = Duration::from_nanos(timestamp);
+    match win_event {
+        WindowEvent::FocusLost => {
+            play.release_device(Device::KEYBOARD, time);
+            play.set_window_active(false, time);
+        }
+        WindowEvent::FocusGained => play.set_window_active(true, time),
+        _ => {}
     }
 }
 

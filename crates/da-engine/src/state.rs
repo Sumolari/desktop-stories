@@ -252,6 +252,13 @@ impl GameState {
         let mut events = Vec::new();
         state.tick += 1;
         state.world.score.played += state.timer.tick(state.tick_length);
+        if state.controls.inactive {
+            return Outcome {
+                command: Command::Tick(input),
+                events,
+                state,
+            };
+        }
         // The original shows a text of a check in a modal dialog inside the tick, so a
         // text after "win game" or "lose game" closes before the timer ends the game.
         let ending = if state.message.is_none() {
@@ -403,6 +410,13 @@ impl GameState {
                 Vec::new()
             }
             Command::Mouse(event) => state.mouse(game, event),
+            Command::Active(active) => {
+                if !active {
+                    state.controls.carried = None;
+                }
+                state.controls.inactive = !active;
+                Vec::new()
+            }
         };
         state.count_item_sounds(&events);
         Outcome {
@@ -1549,11 +1563,16 @@ impl GameState {
         }
     }
 
-    /// The item blinks at `at`, and the game stops until the attack button takes it.
+    /// The item blinks at `at`, and the game stops until the attack button takes it. Each
+    /// way into timer mode 9 clears the blink counter and the blink flag first
+    /// (`seg4:0x3B67`, `0x443D`, `0x45E8`, `0x72F6`, `0x7642`, `0x7EC5`), so the item shows
+    /// for 4 ticks before its first blink.
     fn show_found_item(&mut self, item: u16, at: Position, events: &mut Vec<Event>) {
         events.push(Event::ItemShown { item, at });
         self.found_item = Some((item, at));
         self.controls.found_item_shown = true;
+        self.controls.map_ticks = 0;
+        self.controls.map_blink = false;
     }
 
     /// A tick while the found item waits (timer mode 9, `seg4:0x2888`).
@@ -1778,6 +1797,36 @@ mod tests {
     }
 
     #[test]
+    fn an_inactive_window_pauses_the_game_and_puts_back_a_carried_item() {
+        let game = game();
+        let mut start = ready(&game, 0, 0);
+        start.controls.carried = Some(Carried { item: 1, index: 0 });
+        let ticks = start.run(
+            &game,
+            [
+                Command::Active(false),
+                Command::Tick(Buttons::LEFT),
+                Command::Tick(Buttons::LEFT),
+                Command::Active(true),
+                Command::Tick(Buttons::LEFT),
+            ],
+        );
+        assert_eq!(ticks[0].state.controls.carried, None);
+        assert!(ticks[1].events.is_empty() && ticks[2].events.is_empty());
+        assert_eq!(
+            ticks[2].state.world.hero.position,
+            start.world.hero.position
+        );
+        assert_eq!(ticks[2].state.tick, start.tick + 2);
+        assert_eq!(
+            ticks[4].events,
+            [Event::Moved {
+                to: Position { x: 0, y: 1 }
+            }]
+        );
+    }
+
+    #[test]
     fn the_release_of_any_key_stops_the_walk_and_a_short_press_does_not_walk() {
         let game = game();
         let start = ready(&game, 0, 0);
@@ -1923,6 +1972,8 @@ mod tests {
             enabled: 1,
             argument: Some(crate::test_game::ITEM),
         });
+        start.controls.map_ticks = 1;
+        start.controls.map_blink = true;
         let bump = start.step(&game, Buttons::LEFT);
         assert_eq!(
             bump.events,
@@ -1937,6 +1988,17 @@ mod tests {
             ]
         );
         assert_eq!(bump.state.world.zone_state().tile(left, OBJECT_LAYER), None);
+        let shown = bump
+            .state
+            .run(&game, [Command::Tick(Buttons::NONE); 8])
+            .iter()
+            .map(|tick| tick.state.controls.found_item_shown)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            shown,
+            [true, true, true, false, false, true, true, false],
+            "the item shows for 4 ticks, then blinks every 2 ticks"
+        );
         let enter = bump.state.step(&game, Buttons::ACTION);
         assert_eq!(
             enter.state.world.inventory,

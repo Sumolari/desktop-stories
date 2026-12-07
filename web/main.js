@@ -151,7 +151,12 @@ canvas.addEventListener("contextmenu", (event) => event.preventDefault());
 // The moves above tell when the pointer is out of the canvas but on the page.
 document.documentElement.addEventListener("pointerleave", (event) => pointer("leave", event));
 
-window.addEventListener("blur", () => game?.release_keyboard(performance.now()));
+// The original pauses while its window is not active.
+window.addEventListener("blur", () => {
+  game?.release_keyboard(performance.now());
+  game?.set_window_active(false, performance.now());
+});
+window.addEventListener("focus", () => game?.set_window_active(true, performance.now()));
 
 // The browser gives the state of a gamepad only when the page asks for it, so each frame
 // gives a poll of each gamepad with the standard mapping.

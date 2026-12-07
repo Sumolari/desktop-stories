@@ -128,6 +128,11 @@ pub struct Play {
     next_world_seed: i32,
     /// A Ctrl key is down.
     ctrl: bool,
+    /// The window of the front end has the focus (the main window of the original is
+    /// active).
+    window_active: bool,
+    /// The lines of the open Ctrl+F8 dialog. It is modal, so the game pauses.
+    information: Option<Vec<String>>,
 }
 
 impl Play {
@@ -164,6 +169,8 @@ impl Play {
             difficulty: DEFAULT_DIFFICULTY,
             next_world_seed: FIRST_WORLD_SEED,
             ctrl: false,
+            window_active: true,
+            information: None,
         }
     }
 
@@ -367,7 +374,31 @@ impl Play {
         self.cells_before = None;
         self.cells_now = Some(Cells::of(&state.world));
         self.session = Some(Session::new(state));
+        self.sync_active();
         self.redraw = true;
+    }
+
+    /// Tells the game that the window of the front end got (`active`) or lost the focus.
+    /// The original pauses while its window is not active (see
+    /// [`da_engine::controls::Controls::inactive`]).
+    pub fn set_window_active(&mut self, active: bool, time: Duration) {
+        self.window_active = active;
+        if let Some(session) = &mut self.session {
+            let outcomes = session.advance_to(&self.game, time);
+            self.report(&outcomes);
+        }
+        self.sync_active();
+    }
+
+    /// Gives the game a [`Command::Active`] when the window or the Ctrl+F8 dialog changed
+    /// whether the main window of the original would be active.
+    fn sync_active(&mut self) {
+        let active = self.window_active && self.information.is_none();
+        if let Some(session) = &mut self.session
+            && active == session.state().controls.inactive
+        {
+            session.queue(Command::Active(active));
+        }
     }
 
     #[must_use]
@@ -396,8 +427,19 @@ impl Play {
         if matches!(code, Some(KeyCode::ControlLeft | KeyCode::ControlRight)) {
             self.ctrl = change == Change::Down;
         }
+        if self.information.is_some() {
+            let closes = matches!(
+                code,
+                Some(KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Escape | KeyCode::Space)
+            );
+            if closes && change == Change::Down {
+                self.close_information(time);
+            }
+            return true;
+        }
         if code == Some(KeyCode::F8) && change == Change::Down && self.ctrl {
-            self.state_information();
+            self.state_information(time);
+            return true;
         }
         let Some(transitions) = self.mixer.key(device, code, character, change, time) else {
             if device == Device::KEYBOARD {
@@ -409,19 +451,47 @@ impl Play {
         true
     }
 
-    /// Ctrl+F8 (`seg4:0x8BDA`): the original shows dialog 191 "Información de Estado" with
-    /// the zone number, the hero cell and the goal puzzle of the world (`+0x10D2`).
-    fn state_information(&mut self) {
+    /// Ctrl+F8 (`seg4:0x8BDA`): the original shows the modal dialog 191 "Información de
+    /// Estado" with the zone number, the hero cell and the goal puzzle of the world
+    /// (`+0x10D2`). The game pauses until the dialog closes.
+    fn state_information(&mut self, time: Duration) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        let outcomes = session.advance_to(&self.game, time);
+        self.report(&outcomes);
         let Some(session) = &self.session else {
             return;
         };
         let world = &session.state().world;
         let goal = world.map.as_ref().map_or(0, |map| map.goal);
-        let line = format!(
+        let lines = vec![
+            "Información de Estado".to_owned(),
+            format!("La Zona Actual es la: {}", world.zone),
+            format!(
+                "X: {}  Y: {}  E: {goal}",
+                world.hero.position.x, world.hero.position.y
+            ),
+            "Aceptar: Enter".to_owned(),
+        ];
+        self.log.push(format!(
             "Información de Estado: La Zona Actual es la: {} · X: {} · Y: {} · E: {goal}",
             world.zone, world.hero.position.x, world.hero.position.y,
-        );
-        self.log.push(line);
+        ));
+        self.information = Some(lines);
+        self.sync_active();
+        self.redraw = true;
+    }
+
+    /// "Aceptar" of the Ctrl+F8 dialog.
+    fn close_information(&mut self, time: Duration) {
+        if let Some(session) = &mut self.session {
+            let outcomes = session.advance_to(&self.game, time);
+            self.report(&outcomes);
+        }
+        self.information = None;
+        self.sync_active();
+        self.redraw = true;
     }
 
     /// Gives the game a keyboard key without a game button, also a key of a front-end action:
@@ -690,6 +760,12 @@ impl Play {
             PointerAction::SecondaryDown => MouseAction::RightDown,
             PointerAction::SecondaryUp | PointerAction::Leave => return,
         };
+        if self.information.is_some() {
+            if event.action == PointerAction::PrimaryUp {
+                self.close_information(event.time);
+            }
+            return;
+        }
         if self.bubble_pointer(action, event.time) {
             return;
         }
@@ -774,6 +850,9 @@ impl Play {
         let mut rgba = image.to_rgba(&palette);
         if self.toggles.is_on(Toggle::FrameStats) && !self.frame_stats_text.is_empty() {
             let lines = std::slice::from_ref(&self.frame_stats_text);
+            da_render::draw_debug_lines(&mut rgba, image.width, lines);
+        }
+        if let Some(lines) = &self.information {
             da_render::draw_debug_lines(&mut rgba, image.width, lines);
         }
         Ok(Picture {
@@ -1097,6 +1176,43 @@ mod tests {
              WorldSize=3\r\nCount=4\r\nPlaySound=1\r\n\r\n[Recent File List]\r\n\
              File1=C:\\DESKTOP.DAW\r\n"
         );
+    }
+
+    #[test]
+    fn the_ctrl_f8_dialog_and_an_inactive_window_pause_the_game() {
+        let mut play = Play::new(test_game::game(), 0);
+        play.start(0).unwrap();
+        let tick = |play: &Play| play.session.as_ref().unwrap().state().tick;
+        let paused = |play: &Play| play.session.as_ref().unwrap().state().controls.inactive;
+        let mut time = Duration::ZERO;
+        let mut wait = |play: &mut Play, ms: u64| {
+            time += Duration::from_millis(ms);
+            play.advance_to(time);
+            time
+        };
+        wait(&mut play, 1000);
+        let at = wait(&mut play, 0);
+        key(&mut play, KeyCode::ControlLeft, Change::Down, at);
+        key(&mut play, KeyCode::F8, Change::Down, at);
+        let at = wait(&mut play, 100);
+        assert!(paused(&play));
+        assert!(
+            key(&mut play, KeyCode::KeyX, Change::Down, at),
+            "the dialog takes the keys"
+        );
+        key(&mut play, KeyCode::Enter, Change::Down, at);
+        assert!(play.information.is_none());
+        let at = wait(&mut play, 1000);
+        assert!(!paused(&play));
+        let before = tick(&play);
+        play.set_window_active(false, at);
+        wait(&mut play, 1000);
+        assert!(paused(&play));
+        let at = wait(&mut play, 0);
+        play.set_window_active(true, at);
+        wait(&mut play, 1000);
+        assert!(!paused(&play));
+        assert!(tick(&play) > before);
     }
 
     #[test]

@@ -86,6 +86,7 @@ pub fn command_to_schema(command: Command) -> s::Command {
             Command::Press(buttons) => Kind::Press(buttons_to_schema(buttons)),
             Command::Release(buttons) => Kind::Release(buttons_to_schema(buttons)),
             Command::OtherKey { down } => Kind::OtherKey(down),
+            Command::Active(active) => Kind::Active(active),
             Command::Mouse(event) => Kind::Mouse(s::MouseEvent {
                 action: mouse_action_to_schema(event.action).into(),
                 at: Some(point_to_schema(event.at)),
@@ -106,6 +107,7 @@ pub fn command_from_schema(command: s::Command) -> Result<Command> {
         Kind::Press(buttons) => Command::Press(buttons_from_schema(buttons)),
         Kind::Release(buttons) => Command::Release(buttons_from_schema(buttons)),
         Kind::OtherKey(down) => Command::OtherKey { down },
+        Kind::Active(active) => Command::Active(active),
         Kind::Mouse(event) => Command::Mouse(MouseEvent {
             action: mouse_action_from_schema(event.action, "command.mouse.action")?,
             at: point_from_schema(required(event.at, "command.mouse.at")?),
@@ -208,6 +210,7 @@ fn controls_to_schema(controls: &Controls) -> s::Controls {
             zone: u32::from(screen.zone),
             hero: Some(position_to_schema(screen.hero)),
         }),
+        inactive: controls.inactive,
     }
 }
 
@@ -258,6 +261,7 @@ fn controls_from_schema(controls: Option<s::Controls>) -> Result<Controls> {
                 })
             })
             .transpose()?,
+        inactive: controls.inactive,
     })
 }
 

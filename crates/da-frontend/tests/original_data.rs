@@ -397,6 +397,8 @@ fn ctrl_f8_tells_the_zone_the_hero_cell_and_the_goal() {
     let log = run.play.take_log();
     run.key(KeyCode::F8, Change::Up);
     run.key(KeyCode::ControlLeft, Change::Up);
+    run.key(KeyCode::Enter, Change::Down);
+    run.key(KeyCode::Enter, Change::Up);
     run.key(KeyCode::F8, Change::Down);
     assert_eq!(run.play.take_log(), Vec::<String>::new(), "F8 without Ctrl");
     let expected = format!(

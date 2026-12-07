@@ -45,6 +45,8 @@ message Command {
     MouseEvent mouse = 5;
     // A key that gives no button goes down (true) or up (false), between two ticks.
     bool other_key = 6;
+    // The window of the game becomes active (true) or inactive (false), between two ticks.
+    bool active = 7;
   }
 }
 
@@ -210,6 +212,8 @@ message Controls {
   EndScreen end_screen = 20;
   // The found item shows at its cell (it blinks).
   bool found_item_shown = 21;
+  // The window of the game is not active, so the game pauses.
+  bool inactive = 22;
 }
 
 message EndScreen {
