@@ -351,3 +351,35 @@ fn a_click_walk_into_a_script_text_ends_with_the_text() {
     run.wait(3000);
     assert_eq!(run.texts.len(), 1, "{:?}", run.texts);
 }
+
+/// The release of any key ends the walk in the original (`seg4:0x8D78`), also of a letter
+/// that the front ends use for their own actions (`i` writes the inventory to the log).
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn a_key_of_a_front_end_action_ends_a_key_walk() {
+    let mut run = Run::new();
+    run.wait(3000);
+    let start = run.hero();
+    for _ in 0..20 {
+        run.key(KeyCode::ArrowLeft, Change::Down);
+        run.wait(33);
+    }
+    let character = |run: &mut Run, change| {
+        let time = run.time;
+        run.play.key(
+            Device::KEYBOARD,
+            Some(KeyCode::KeyI),
+            Some('i'),
+            change,
+            time,
+        );
+    };
+    assert_ne!(run.hero(), start, "the hero walks");
+    character(&mut run, Change::Down);
+    run.wait(50);
+    character(&mut run, Change::Up);
+    run.wait(300);
+    let stopped = run.hero();
+    run.wait(1000);
+    assert_eq!(run.hero(), stopped);
+}

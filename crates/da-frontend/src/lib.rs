@@ -327,7 +327,8 @@ impl Play {
         true
     }
 
-    /// Gives the game a keyboard key without an action: the original also gets every key.
+    /// Gives the game a keyboard key without a game button, also a key of a front-end action:
+    /// the original gets every key, and the release of any key ends the walk (`seg4:0x8D78`).
     fn other_key(&mut self, change: Change, time: Duration) {
         if let Some(session) = &mut self.session {
             let outcomes = session.advance_to(&self.game, time);
@@ -384,8 +385,14 @@ impl Play {
                     }
                     buttons_changed = true;
                 }
-                (action, Change::Down) => self.action(action),
-                (_, Change::Up) => {}
+                (action, change) => {
+                    if transition.device == Device::KEYBOARD {
+                        self.other_key(change, transition.time);
+                    }
+                    if change == Change::Down {
+                        self.action(action);
+                    }
+                }
             }
             if self.session.is_none()
                 && transition.change == Change::Down
