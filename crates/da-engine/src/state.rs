@@ -865,7 +865,19 @@ impl GameState {
     /// `WM_MOUSEMOVE` (`seg4:0x699C`) with the cursor at `at`, and the left button down
     /// when `left`.
     fn mouse_move(&mut self, at: Point, left: bool) {
-        let width = self.zone_width();
+        let origin = controls::view_origin(self.zone_width(), self.world.hero.position);
+        self.mouse_move_in_view(at, left, origin);
+    }
+
+    /// The two mouse moves that Windows sends during a new game when the cursor is over
+    /// the main window, with the cursor at `at`. The view origin (`+0x1076`) is still
+    /// 0 0, so the direction comes from the hero cell at that view (checked in QEMU,
+    /// `parity/hdwatch2.gdb`).
+    pub fn new_game_mouse_moves(&mut self, at: Point) {
+        self.mouse_move_in_view(at, false, Point::default());
+    }
+
+    fn mouse_move_in_view(&mut self, at: Point, left: bool, origin: Point) {
         let hero = self.world.hero.position;
         let controls = &mut self.controls;
         controls.cursor = Some(at);
@@ -878,7 +890,7 @@ impl GameState {
             return;
         }
         controls.mouse_walk = left;
-        self.world.hero.heading = controls::mouse_heading(width, hero, at);
+        self.world.hero.heading = controls::mouse_heading_in_view(origin, hero, at);
     }
 
     /// `WM_SETCURSOR` (`seg4:0x6668`): out of the keyboard mode, the hero shows the frame
@@ -1181,7 +1193,8 @@ impl GameState {
     /// new zone from ring 4 to ring 1, and frame 10 draws nothing more. The next tick
     /// draws the whole view. `None` also in the tick of the step, which draws the old zone
     /// with the hero on the door cell, and after a script wait, which draws the whole view
-    /// (`seg3:0x3372`).
+    /// (`seg3:0x3372`). The original runs entry scripts only at frame 5 and frame 10, so
+    /// a wait comes only there.
     #[must_use]
     pub fn zone_change_frame(&self) -> Option<u8> {
         self.zone_change_frame
@@ -1211,6 +1224,9 @@ impl GameState {
         }
         match self.frame_of_checks() {
             None if last == Some(9) => Some(10),
+            // Frames 6 to 9 only copy the square of their rings to the screen, so the
+            // whole view of a wait at frame 5 stays.
+            Some(6..=9) if last.is_none() => None,
             frame => frame,
         }
     }

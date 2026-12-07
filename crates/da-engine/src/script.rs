@@ -863,6 +863,23 @@ mod tests {
         assert_eq!(tick.state.world.zone_state().counter, 1);
     }
 
+    /// Frames 6 to 9 only copy the square of their rings to the screen (`seg4:0x05C0`), so
+    /// the whole view that a wait at frame 5 draws stays until the end of the zone change.
+    #[test]
+    fn after_a_wait_at_frame_5_the_zone_change_shows_the_whole_view() {
+        let game = game_with(vec![action(
+            vec![command(c::ZONE_SET_UP, &[])],
+            vec![command(i::WAIT, &[3])],
+        )]);
+        let mut state = start(&game);
+        let mut frames = Vec::new();
+        for _ in 0..7 {
+            state = state.step(&game, Buttons::NONE).state;
+            frames.push(state.zone_change_frame());
+        }
+        assert_eq!(frames, [None; 7]);
+    }
+
     #[test]
     fn random_value_selects_one_variant() {
         let game = game_with(vec![
