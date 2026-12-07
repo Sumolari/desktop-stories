@@ -464,6 +464,8 @@ message Text {
   // The cell of the character that speaks; not set for the hero or the game.
   Position speaker = 1;
   string text = 2;
+  // The text dialog of the game shows it, not the script interpreter.
+  bool game_dialog = 3;
 }
 
 message ItemAt {

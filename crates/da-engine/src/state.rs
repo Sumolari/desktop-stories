@@ -293,7 +293,7 @@ impl GameState {
             if !pressed.contains(Buttons::ACTION) {
                 return;
             }
-            self.message = None;
+            self.close_message();
         }
         let clicked = std::mem::take(&mut self.controls.take_item);
         if let Some((item, _)) = self.found_item {
@@ -586,6 +586,22 @@ impl GameState {
         controls.mouse_walk = false;
     }
 
+    /// The action button closes the text. The text dialog of the game (`seg4:0x9F05`) then
+    /// ends the mouse walk (`+0x3A`), the keyboard mode (`+0x42`) and the kept walk key
+    /// (`+0x46`, `+0x40`); it also clears Shift (`+0x94`), which the engine reads from the
+    /// buttons. The script interpreter clears none of them (`seg3:0x32DB`).
+    fn close_message(&mut self) {
+        if self
+            .message
+            .take()
+            .is_some_and(|message| message.game_dialog)
+        {
+            self.controls.mouse_walk = false;
+            self.controls.keyboard = false;
+            self.controls.key = None;
+        }
+    }
+
     /// A tick of the map (`seg4:0x278E`): only the blink of the current cell changes. A
     /// text of the map stops the blink until the action button closes it.
     fn map_tick(&mut self) {
@@ -594,7 +610,7 @@ impl GameState {
             if !pressed.contains(Buttons::ACTION) {
                 return;
             }
-            self.message = None;
+            self.close_message();
         }
         let controls = &mut self.controls;
         controls.map_ticks = controls.map_ticks.saturating_add(1);
@@ -634,6 +650,7 @@ impl GameState {
                 self.message = Some(Message {
                     speaker: None,
                     text,
+                    game_dialog: true,
                 });
             }
             MapClick::Nothing => {}
@@ -1785,6 +1802,7 @@ mod tests {
         state.message = Some(Message {
             speaker: None,
             text: "Hola".into(),
+            game_dialog: false,
         });
         state = state.step(&game, Buttons::NONE).state;
         assert_eq!(state.palette_step, start + 1, "the text stays");
@@ -1812,6 +1830,7 @@ mod tests {
         state.message = Some(Message {
             speaker: None,
             text: "Hola".into(),
+            game_dialog: false,
         });
         state = state.step(&game, Buttons::ACTION.with(Buttons::DOWN)).state;
         assert_eq!(state.message, None);
@@ -1821,6 +1840,31 @@ mod tests {
         );
         state = state.step(&game, Buttons::ACTION.with(Buttons::DOWN)).state;
         assert_ne!(state.world.hero.position, start);
+    }
+
+    /// `seg4:0x9F05` clears the walk words after the text dialog of the game; the script
+    /// interpreter does not (`seg3:0x32DB`).
+    #[test]
+    fn only_a_text_of_the_game_dialog_ends_the_walk_when_it_closes() {
+        let game = game();
+        let after_text = |game_dialog| {
+            let mut state = ready(&game, 0, 0);
+            state.controls.key = Some(crate::controls::Heading::DOWN);
+            state.controls.keyboard = true;
+            state.controls.mouse_walk = true;
+            state.message = Some(Message {
+                speaker: None,
+                text: "Hola".into(),
+                game_dialog,
+            });
+            let controls = state.step(&game, Buttons::ACTION).state.controls;
+            (controls.key, controls.keyboard, controls.mouse_walk)
+        };
+        assert_eq!(after_text(true), (None, false, false));
+        assert_eq!(
+            after_text(false),
+            (Some(crate::controls::Heading::DOWN), true, true)
+        );
     }
 
     #[test]

@@ -108,6 +108,9 @@ pub struct Message {
     /// The cell of the character who speaks, or `None` for the hero.
     pub speaker: Option<Position>,
     pub text: String,
+    /// The text dialog of the game (`seg4:0x9E6A`: item drops, the inventory and the map)
+    /// shows it, not the script interpreter. That dialog ends the walk when it closes.
+    pub game_dialog: bool,
 }
 
 /// A check of the actions of one zone that is in progress.
@@ -374,6 +377,7 @@ impl ScriptRun {
                 return Some(Pause::Say(Message {
                     speaker,
                     text: command.text.clone(),
+                    game_dialog: false,
                 }));
             }
             i::WAIT => return Some(Pause::Wait(delay(a0))),

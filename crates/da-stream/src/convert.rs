@@ -473,6 +473,7 @@ pub fn state_to_schema(state: &GameState) -> s::GameState {
         message: message.map(|message| s::Text {
             speaker: message.speaker.map(position_to_schema),
             text: message.text,
+            game_dialog: message.game_dialog,
         }),
         found_item: found_item.map(|(item, at)| item_at_to_schema(item, at)),
         controls: Some(controls_to_schema(&controls)),
@@ -524,6 +525,7 @@ pub fn state_from_schema(state: s::GameState) -> Result<GameState> {
                 Ok(Message {
                     speaker: optional_position(message.speaker.as_ref(), "state.message.speaker")?,
                     text: message.text,
+                    game_dialog: message.game_dialog,
                 })
             })
             .transpose()?,

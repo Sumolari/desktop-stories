@@ -79,6 +79,7 @@ pub(crate) fn drop_on_hero(
                     Message {
                         speaker: None,
                         text: BANANA_TEXT.into(),
+                        game_dialog: true,
                     }
                 });
         world.heal(healing_amount(item));
@@ -273,6 +274,7 @@ pub(crate) fn drop_near(
                         drop.message = Some(Message {
                             speaker: Some(target),
                             text: puzzle.thanks.clone(),
+                            game_dialog: true,
                         });
                         drop.found = Some((given, target));
                     }
@@ -856,6 +858,7 @@ mod tests {
             Some(Message {
                 speaker: Some(TARGET),
                 text: "Gracias".into(),
+                game_dialog: true,
             })
         );
         let cell = current_cell(&state);
