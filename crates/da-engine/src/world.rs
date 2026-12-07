@@ -30,8 +30,6 @@ pub const OBJECT_LAYER: usize = 1;
 const HOTSPOT_KIND_HERO_CAN_ENTER: u32 = 12;
 /// The zone kind of a room: a step out of it is not possible (`seg3:0x17AA`).
 const ROOM_KIND: u16 = 8;
-/// The zone kinds of the two ends of a tunnel (`Tunnel1A`, `Tunnel1B`, ...).
-const TUNNEL_KINDS: [u16; 2] = [6, 7];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
@@ -779,15 +777,29 @@ impl World {
         if state.tile(target, OBJECT_LAYER).is_some() {
             return Step::Blocked;
         }
-        let hotspot = state
-            .hotspot_at(target)
-            .map(|hotspot| (hotspot.kind, hotspot.argument));
+        let found = state.hotspot_at(target).copied();
+        let tunnel = found.filter(|hotspot| {
+            hotspot.kind == hotspot_kind::TUNNEL_ENTRANCE
+                || hotspot.kind == hotspot_kind::TUNNEL_EXIT
+        });
+        let hotspot = found.map(|hotspot| (hotspot.kind, hotspot.argument));
         self.hero.position = target;
         self.hero.pose = Pose {
             heading,
             step: step_counter,
         };
 
+        // The original passes the tunnel in the step (`seg4:0x7EE2`), and then ends the
+        // step also when it cannot (`seg4:0x7F7C`).
+        if let Some(tunnel) = tunnel {
+            let passage = self.tunnel_exit(game, tunnel);
+            return if passage.is_some_and(|(zone, position)| self.enter(game, zone, Some(position)))
+            {
+                Step::ChangedZone
+            } else {
+                Step::Moved
+            };
+        }
         match hotspot {
             Some((hotspot_kind::DOOR_IN, Some(destination))) => {
                 let (zone, position) = (self.zone, self.hero.position);
@@ -914,18 +926,16 @@ impl World {
         Step::CrossedEdge
     }
 
-    /// In a tunnel zone, takes the hero through each enabled tunnel hotspot on the hero
-    /// cell (`seg4:0x30A8`). Returns true when the hero went into another zone. The
-    /// original calls this after the standing check and after a bump.
+    /// Takes the hero through each enabled tunnel hotspot on the hero cell
+    /// (`seg4:0x30A8`). Returns true when the hero went into another zone. The original
+    /// calls this after the standing check and after a bump. It also tests that the timer
+    /// mode is not 6 or 7, which is always true at these times.
     ///
     /// For each passage (`seg4:0x2BF0`): the target zone in the argument must be on the
     /// world map (`seg5:0x8C0`), and its first hotspot of the opposite tunnel kind, also a
     /// disabled one, is where the hero comes out. The original goes on with the next
     /// hotspots from the same hero cell, so the last passage wins.
     pub(crate) fn pass_tunnel(&mut self, game: &GameData) -> bool {
-        if !TUNNEL_KINDS.contains(&self.current_zone().kind) {
-            return false;
-        }
         let hero = self.hero.position;
         let tunnels: Vec<Hotspot> = self
             .zone_state()

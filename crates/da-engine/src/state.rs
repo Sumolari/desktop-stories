@@ -1490,6 +1490,8 @@ pub(crate) fn ready(game: &GameData, zone: u16, seed: u64) -> GameState {
 mod tests {
     use super::*;
     use crate::test_game::game;
+    use da_formats::zone_extras::hotspot_kind;
+    use std::collections::BTreeMap;
 
     /// As the original door in QEMU (`parity/door2.gdb`): the step tick draws the old zone
     /// with the hero on the door cell, frames 0 to 4 cover it, frame 5 changes the zone.
@@ -1520,6 +1522,83 @@ mod tests {
         assert_eq!(frames, expected);
         let scene = crate::Scene::new(&game, &ticks[0].state);
         assert_eq!((scene.zone, scene.hero), (0, door));
+    }
+
+    /// Zone 0, not a tunnel zone, has the hotspot kind 4 above the hero, into zone 1, which
+    /// has its kind 3 hotspot at (1, 1). With `on_map`, zone 1 is on the world map.
+    fn tunnel(on_map: bool) -> (GameData, GameState) {
+        let mut game = game();
+        let start = ready(&game, 0, 0);
+        let above = Heading::UP.from(start.world.hero.position).unwrap();
+        let hotspot = |kind, at: Position, argument| da_formats::zone_extras::Hotspot {
+            kind,
+            x: u16::try_from(at.x).unwrap(),
+            y: u16::try_from(at.y).unwrap(),
+            enabled: 1,
+            argument,
+        };
+        game.hotspots = BTreeMap::from([
+            (0, vec![hotspot(hotspot_kind::TUNNEL_EXIT, above, Some(1))]),
+            (
+                1,
+                vec![hotspot(
+                    hotspot_kind::TUNNEL_ENTRANCE,
+                    Position { x: 1, y: 1 },
+                    Some(0),
+                )],
+            ),
+        ]);
+        let mut start = ready(&game, 0, 0);
+        let mut map = WorldMap {
+            seed: 0,
+            cells: [generator::Cell::default(); generator::CELLS],
+            current: generator::Point { x: 0, y: 0 },
+            goal: 0,
+            goal_item: None,
+            gate_puzzles: Vec::new(),
+            score_weight: 0,
+        };
+        map.cells[0].zone = on_map.then_some(1);
+        start.world.map = Some(map);
+        (game, start)
+    }
+
+    /// As the original tunnel of zone 17 in QEMU (`parity/tun17d.gdb`, with the world map
+    /// test `seg5:0x8C0` made true): the step and the pass are in one tick, which draws
+    /// the old zone with the hero on the tunnel cell, then frames 0 to 10 come one in each
+    /// tick, and the hero comes out on the kind 3 hotspot.
+    #[test]
+    fn a_tunnel_changes_the_zone_with_the_frames_of_a_door() {
+        let (game, start) = tunnel(true);
+        let cell = Heading::UP.from(start.world.hero.position).unwrap();
+        let input = std::iter::once(Buttons::UP).chain(std::iter::repeat_n(Buttons::NONE, 12));
+        let ticks = start.run(&game, input);
+        assert_eq!(ticks[0].state.world.zone, 1);
+        assert_eq!(ticks[0].state.leaving, Some((0, cell)));
+        let frames: Vec<Option<u8>> = ticks
+            .iter()
+            .map(|tick| tick.state.zone_change_frame())
+            .collect();
+        let expected: Vec<Option<u8>> = std::iter::once(None)
+            .chain((0..=10).map(Some))
+            .chain(std::iter::once(None))
+            .collect();
+        assert_eq!(frames, expected);
+        assert_eq!(ticks[12].state.world.hero.position, Position { x: 1, y: 1 });
+    }
+
+    /// As the original tunnel of zone 17 in QEMU (`parity/tun17c.gdb`): zone 13 was not on
+    /// the world map, so `seg4:0x2BF0` ran each tick with the hero on the cell and did
+    /// nothing.
+    #[test]
+    fn a_tunnel_into_a_zone_that_is_not_on_the_world_map_does_nothing() {
+        let (game, start) = tunnel(false);
+        let ticks = start.run(
+            &game,
+            std::iter::once(Buttons::UP).chain([Buttons::NONE; 3]),
+        );
+        assert!(ticks.iter().all(|tick| tick.state.world.zone == 0));
+        assert!(ticks.iter().all(|tick| tick.state.leaving.is_none()));
     }
 
     #[test]
