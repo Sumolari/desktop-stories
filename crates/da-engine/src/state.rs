@@ -725,6 +725,13 @@ impl GameState {
     /// A mouse message, after the cursor question that Windows asks before it.
     fn mouse(&mut self, game: &GameData, MouseEvent { action, at }: MouseEvent) -> Vec<Event> {
         if self.text_is_modal() {
+            // The main window does not get the message, but the original reads the left
+            // button from each later move message (`MK_LBUTTON`, `seg4:0x6A18`).
+            match action {
+                MouseAction::LeftDown => self.controls.left_button = true,
+                MouseAction::LeftUp => self.controls.left_button = false,
+                MouseAction::Move | MouseAction::RightDown => {}
+            }
             return Vec::new();
         }
         let in_window = window::from_play_area(at);
@@ -2003,7 +2010,11 @@ mod tests {
             at: Point { x: 280, y: 144 },
         });
         let pressed = state.apply(&game, press).state;
-        assert_eq!(pressed.controls, state.controls);
+        let only_the_button = Controls {
+            left_button: true,
+            ..state.controls.clone()
+        };
+        assert_eq!(pressed.controls, only_the_button, "no walk");
         let closed = state.step(&game, Buttons::ACTION).state;
         let pressed = closed.apply(&game, press).state;
         assert_ne!(pressed.controls, closed.controls, "after the text");
