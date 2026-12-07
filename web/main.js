@@ -11,6 +11,10 @@ const canvas = $("screen");
 const context = canvas.getContext("2d");
 
 let game = null;
+// The page keeps DESKADV.INI of the game (options, games won, history of the world
+// generator) in the storage of the browser.
+const PROFILE_KEY = "DESKADV.INI";
+let savedProfileChanges = null;
 
 await init();
 
@@ -49,7 +53,9 @@ async function fetchBytes(path) {
 function begin(daw, exe) {
   game = new WebGame(daw, exe, Number($("zone").value));
   $("zone").max = game.last_zone();
-  game.set_world_size(Number($("world-size").value));
+  game.load_profile(localStorage.getItem(PROFILE_KEY) ?? "");
+  savedProfileChanges = game.profile_changes();
+  $("world-size").value = String(game.world_size());
   showToggles();
   showHelp($("key-help"), "");
   $("load").hidden = true;
@@ -178,8 +184,16 @@ window.addEventListener("gamepaddisconnected", (event) => {
 function frame(time) {
   pollGamepads(time);
   if (game.frame(time)) draw();
+  saveProfile();
   for (const line of game.take_log()) log(line);
   requestAnimationFrame(frame);
+}
+
+function saveProfile() {
+  const changes = game.profile_changes();
+  if (changes === savedProfileChanges) return;
+  localStorage.setItem(PROFILE_KEY, game.profile_text());
+  savedProfileChanges = changes;
 }
 
 function draw() {

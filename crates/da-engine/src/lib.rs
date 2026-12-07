@@ -44,8 +44,8 @@ pub use script::{
     ZONE_CHANGE_TICKS_BETWEEN_CHECKS,
 };
 pub use state::{
-    DEFAULT_TICK_LENGTH, Event, GameState, GameStateParts, MAX_TICK_LENGTH, MIN_TICK_LENGTH,
-    Outcome,
+    DEFAULT_TICK_LENGTH, Event, GameState, GameStateParts, MAX_TICK_LENGTH,
+    MIN_PROFILE_TICK_LENGTH, MIN_TICK_LENGTH, Outcome,
 };
 pub use world::{
     CharacterBump, DEFAULT_DIFFICULTY, Direction, GameEnd, Health, Hero, MAX_DIFFICULTY,

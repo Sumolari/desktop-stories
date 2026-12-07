@@ -11,11 +11,13 @@ pub mod toggles;
 use std::time::Duration;
 
 use da_engine::{
-    Buttons, Command, DEFAULT_TICK_LENGTH, Event, GameEnd, GameState, Heading, Message,
-    MouseAction, MouseEvent, Outcome, Point, generator, map_view,
+    Buttons, Command, DEFAULT_DIFFICULTY, DEFAULT_TICK_LENGTH, Event, GameEnd, GameState, Heading,
+    MAX_TICK_LENGTH, MIN_PROFILE_TICK_LENGTH, MIN_TICK_LENGTH, Message, MouseAction, MouseEvent,
+    Outcome, Point, generator, map_view,
 };
 use da_formats::GameData;
 use da_formats::character::{CharacterKind, ITEM_FRAME};
+use da_formats::profile::Profile;
 use da_input::{
     Bindings, Change, Control, ControlEvent, Device, KeyCode, Mixer, PointerAction, PointerEvent,
     Transition,
@@ -67,6 +69,18 @@ const FIRST_WORLD_SEED: i32 = 1;
 pub const WORLD_SIZES: std::ops::RangeInclusive<u16> = 1..=3;
 const WORLD_SIZE: u16 = 2;
 
+/// Section `OPTIONS` of `DESKADV.INI`. The original reads its keys at its start
+/// (`seg3:0x481D`, with these defaults) and writes them at its end (`seg3:0x4B36`, in this
+/// order). `PlaySound` and `PlayMusic` start at 1 (`seg3:0x47D2`); the front ends play no
+/// sound, so they only keep these two values.
+const OPTIONS: &str = "OPTIONS";
+const PLAY_SOUND: &str = "PlaySound";
+const PLAY_MUSIC: &str = "PlayMusic";
+const DIFFICULTY: &str = "Difficulty";
+const GAME_SPEED: &str = "GameSpeed";
+const WORLD_SIZE_KEY: &str = "WorldSize";
+const COUNT: &str = "Count";
+
 #[derive(Debug)]
 pub struct Play {
     game: GameData,
@@ -104,8 +118,12 @@ pub struct Play {
     /// What the generator keeps from one world to the next, as the original does.
     world_options: generator::Options,
     zone_memory: generator::ZoneMemory,
-    /// Section `GameData` of `DESKADV.INI`: the history of the next world.
-    history_profile: generator::HistoryProfile,
+    /// `DESKADV.INI`: the options and the history of the generator.
+    profile: Profile,
+    /// The count of changes of [`Play::profile_text`].
+    profile_changes: u64,
+    /// The difficulty of each new game (`OPTIONS`, `Difficulty`).
+    difficulty: u16,
     /// The first seed to try for the next world.
     next_world_seed: i32,
     /// A Ctrl key is down.
@@ -141,7 +159,9 @@ impl Play {
                 ..generator::Options::default()
             },
             zone_memory,
-            history_profile: generator::HistoryProfile::default(),
+            profile: Profile::default(),
+            profile_changes: 0,
+            difficulty: DEFAULT_DIFFICULTY,
             next_world_seed: FIRST_WORLD_SEED,
             ctrl: false,
         }
@@ -225,6 +245,57 @@ impl Play {
     /// Sets the size of the next new world, within [`WORLD_SIZES`].
     pub fn set_world_size(&mut self, size: u16) {
         self.world_options.world_size = size.clamp(*WORLD_SIZES.start(), *WORLD_SIZES.end());
+        self.profile_changes += 1;
+    }
+
+    /// Takes the options and the history of the generator from the text of a
+    /// `DESKADV.INI` file, as the original reads them at its start. An empty text gives
+    /// the defaults of the original. The world size stays in [`WORLD_SIZES`], although the
+    /// original takes any number.
+    pub fn load_profile(&mut self, text: &str) {
+        let profile = Profile::parse(text);
+        let default_speed = i32::try_from(DEFAULT_TICK_LENGTH.as_millis()).unwrap_or(0);
+        let speed = profile.int(OPTIONS, GAME_SPEED, default_speed);
+        let fastest = i32::try_from(MIN_PROFILE_TICK_LENGTH.as_millis()).unwrap_or(0);
+        let slowest = i32::try_from(MAX_TICK_LENGTH.as_millis()).unwrap_or(0);
+        let speed = u64::try_from(speed.clamp(fastest, slowest)).unwrap_or(0);
+        self.tick_length = Duration::from_millis(speed);
+        let word = |key, default: u16| {
+            let value = profile.int(OPTIONS, key, i32::from(default));
+            u16::try_from(value.rem_euclid(0x1_0000)).unwrap_or(0)
+        };
+        self.difficulty = word(DIFFICULTY, DEFAULT_DIFFICULTY);
+        self.set_world_size(word(WORLD_SIZE_KEY, WORLD_SIZE));
+        self.world_options.games_won = word(COUNT, 0);
+        self.world_options.history = generator::History::read(&profile);
+        self.profile = profile;
+    }
+
+    /// The text of `DESKADV.INI` with the options and the history of now, as the original
+    /// writes it.
+    #[must_use]
+    pub fn profile_text(&self) -> String {
+        let mut profile = self.profile.clone();
+        let speed = i32::try_from(self.tick_length.as_millis()).unwrap_or(0);
+        let options = [
+            (PLAY_SOUND, profile.int(OPTIONS, PLAY_SOUND, 1)),
+            (PLAY_MUSIC, profile.int(OPTIONS, PLAY_MUSIC, 1)),
+            (DIFFICULTY, i32::from(self.difficulty)),
+            (GAME_SPEED, speed),
+            (WORLD_SIZE_KEY, i32::from(self.world_options.world_size)),
+            (COUNT, i32::from(self.world_options.games_won.cast_signed())),
+        ];
+        for (key, value) in options {
+            profile.set_int(OPTIONS, key, value);
+        }
+        profile.text()
+    }
+
+    /// A number that changes when [`Play::profile_text`] can change, so that a front end
+    /// knows when to save the file.
+    #[must_use]
+    pub fn profile_changes(&self) -> u64 {
+        self.profile_changes
     }
 
     /// Starts a new game in a debug world (see [`generator::debug_world`]): the goal zone
@@ -270,8 +341,9 @@ impl Play {
         .ok_or_else(|| format!("no seed from {first} on gives a world"))?;
         let state = GameState::start_world(&self.game, &world, &self.zone_memory)
             .ok_or_else(|| format!("the world of seed {} has no start zone", world.seed))?;
-        self.history_profile.write(&world);
-        self.world_options.history = self.history_profile.history();
+        generator::History::write(&mut self.profile, &world);
+        self.world_options.history = generator::History::read(&self.profile);
+        self.profile_changes += 1;
         self.next_world_seed = world.seed.wrapping_add(1);
         self.log.push(format!("new world: seed {}", world.seed));
         self.begin(state);
@@ -286,6 +358,7 @@ impl Play {
 
     fn begin(&mut self, mut state: GameState) {
         state.set_tick_length(self.tick_length);
+        state.world.set_difficulty(self.difficulty);
         state.world.hero.heading = self.last_heading();
         if let Some(at) = self.pointer {
             state.new_game_mouse_moves(at);
@@ -769,12 +842,14 @@ impl Play {
             },
             Action::Faster | Action::Slower => {
                 let length = state.tick_length();
-                state.set_tick_length(if key == Action::Faster {
+                let changed = if key == Action::Faster {
                     length.saturating_sub(SPEED_STEP)
                 } else {
                     length + SPEED_STEP
-                });
+                };
+                state.set_tick_length(changed.clamp(MIN_TICK_LENGTH, MAX_TICK_LENGTH));
                 self.tick_length = state.tick_length();
+                self.profile_changes += 1;
                 self.log
                     .push(format!("tick length: {} ms", self.tick_length.as_millis()));
             }
@@ -831,6 +906,7 @@ impl Play {
                 if let Event::GameEnded { end } = *event {
                     let games_won = &mut self.world_options.games_won;
                     *games_won = end.games_won_after(*games_won);
+                    self.profile_changes += 1;
                     if end == GameEnd::Won {
                         self.log.push(format!("game won: {games_won} games won"));
                     }
@@ -1000,6 +1076,41 @@ mod tests {
         play.session.as_mut().unwrap().state_mut().world.inventory = vec![1, map_view::LOCATOR];
         tap(&mut play, Action::GiveMap);
         assert_eq!(play.inventory(), [map_view::LOCATOR, 1]);
+    }
+
+    #[test]
+    fn the_profile_gives_the_options_and_keeps_the_other_lines() {
+        let mut play = Play::new(test_game::game(), 0);
+        play.load_profile(
+            "[OPTIONS]\r\nPlayMusic=0\r\nMIDILoad=-1\r\nDifficulty=80\r\nGameSpeed=20\r\n\
+             WorldSize=3\r\nCount=4\r\n\r\n[Recent File List]\r\nFile1=C:\\DESKTOP.DAW\r\n",
+        );
+        assert_eq!(play.world_size(), 3);
+        assert_eq!(play.games_won(), 4);
+        play.start(0).unwrap();
+        let state = play.session.as_ref().unwrap().state();
+        assert_eq!(state.world.difficulty(), 80);
+        assert_eq!(state.tick_length(), MIN_PROFILE_TICK_LENGTH);
+        assert_eq!(
+            play.profile_text(),
+            "[OPTIONS]\r\nPlayMusic=0\r\nMIDILoad=-1\r\nDifficulty=80\r\nGameSpeed=95\r\n\
+             WorldSize=3\r\nCount=4\r\nPlaySound=1\r\n\r\n[Recent File List]\r\n\
+             File1=C:\\DESKTOP.DAW\r\n"
+        );
+    }
+
+    #[test]
+    fn an_empty_profile_gives_the_defaults_of_the_original() {
+        let mut play = Play::new(test_game::game(), 0);
+        play.load_profile("");
+        assert_eq!(
+            play.profile_text(),
+            "[OPTIONS]\r\nPlaySound=1\r\nPlayMusic=1\r\nDifficulty=50\r\nGameSpeed=140\r\n\
+             WorldSize=2\r\nCount=0\r\n"
+        );
+        let changes = play.profile_changes();
+        play.set_world_size(1);
+        assert!(play.profile_changes() > changes);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::error::Error;
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -26,6 +27,8 @@ const USAGE: &str = "usage: da-viewer <daw-file> <exe-file> [zone-number]
 Without a zone number the window shows the start-up image first, and the arrows start
 zone 0. Texts of the game and results of the keys show in the terminal. Gamepads work
 too; the terminal shows their buttons when they connect.
+The options, the games won and the history of the world generator stay in DESKADV.INI,
+in the folder of the exe file.
 Close the window to quit.
 Keys of the game: ";
 
@@ -174,6 +177,13 @@ fn run() -> Result<()> {
     let read = |path: &str| fs::read(path).map_err(|error| format!("{path}: {error}"));
     let game = GameData::from_bytes(&read(daw)?, &read(exe)?)?;
     let mut play = Play::new(game, first_zone.unwrap_or(0));
+    let profile_path = Path::new(exe).with_file_name(PROFILE_FILE);
+    match fs::read(&profile_path) {
+        Ok(bytes) => play.load_profile(&String::from_utf8_lossy(&bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => play.load_profile(""),
+        Err(error) => return Err(format!("{}: {error}", profile_path.display()).into()),
+    }
+    let mut profile_saver = ProfileSaver::new(profile_path, &play);
     for (info, on) in play.toggles().iter() {
         let value = if on { "on" } else { "off" };
         let key = info.key.to_ascii_uppercase();
@@ -213,7 +223,7 @@ fn run() -> Result<()> {
     loop {
         for event in events.poll_iter() {
             match event {
-                Event::Quit { .. } => return Ok(()),
+                Event::Quit { .. } => return profile_saver.save(&play),
                 Event::Window {
                     win_event: WindowEvent::FocusLost,
                     timestamp,
@@ -246,6 +256,7 @@ fn run() -> Result<()> {
             time,
         );
         let redraw = play.advance_to(time);
+        profile_saver.save_if_changed(&play)?;
         for line in play.take_log() {
             println!("{line}");
         }
@@ -260,6 +271,38 @@ fn run() -> Result<()> {
             present(&mut canvas, texture)?;
         }
         std::thread::sleep(MIN_FRAME_TIME.saturating_sub(now.elapsed()));
+    }
+}
+
+/// The profile file of the original, which keeps the options between sessions.
+const PROFILE_FILE: &str = "DESKADV.INI";
+
+/// Writes the profile file when the game changes it, and at the end.
+struct ProfileSaver {
+    path: PathBuf,
+    saved_changes: u64,
+}
+
+impl ProfileSaver {
+    fn new(path: PathBuf, play: &Play) -> Self {
+        Self {
+            path,
+            saved_changes: play.profile_changes(),
+        }
+    }
+
+    fn save_if_changed(&mut self, play: &Play) -> Result<()> {
+        if play.profile_changes() == self.saved_changes {
+            return Ok(());
+        }
+        self.save(play)
+    }
+
+    fn save(&mut self, play: &Play) -> Result<()> {
+        fs::write(&self.path, play.profile_text())
+            .map_err(|error| format!("{}: {error}", self.path.display()))?;
+        self.saved_changes = play.profile_changes();
+        Ok(())
     }
 }
 

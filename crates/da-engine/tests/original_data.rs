@@ -229,8 +229,9 @@ fn every_reachable_door_leads_in_and_back_out() {
 }
 
 mod generator {
-    use da_engine::generator::{self, GeneratedWorld, HistoryProfile, Options, ZoneMemory};
+    use da_engine::generator::{self, GeneratedWorld, History, Options, ZoneMemory};
     use da_formats::GameData;
+    use da_formats::profile::Profile;
 
     fn options(world_size: u16) -> Options {
         Options {
@@ -548,7 +549,7 @@ mod generator {
     /// The original game made worlds of size 1 and 3 with seed 5 after its start world (gdb
     /// changed the world size word `+0x109E` and the state of `rand`). The writer keeps
     /// the old `Hawaii1` of the start world when a world writes only `Hawaii0`, so the
-    /// next world reads 3 more used zones (mistake of the original, in `HistoryProfile`).
+    /// next world reads 3 more used zones (mistake of the original, in `History::write`).
     #[test]
     #[ignore = "needs the original game files"]
     fn the_world_sizes_1_and_3_are_the_worlds_of_the_original() {
@@ -575,25 +576,49 @@ mod generator {
                 super::SIZE_3_CELLS,
             ),
         ];
-        for (world_size, clock_seed, profile, cells) in original {
-            let mut history = HistoryProfile::from_text(super::ORIGINAL_START_PROFILE);
+        for (world_size, clock_seed, original_keys, cells) in original {
+            let mut profile = Profile::parse(super::ORIGINAL_START_PROFILE);
             let options = Options {
                 world_size,
-                history: history.history(),
+                history: History::read(&profile),
                 ..Options::default()
             };
             let mut world = generator::attempt(&data, &mut ZoneMemory::new(&data), &options, 5)
                 .expect("the world");
             assert_eq!(zones_by_column(&world), cells, "world size {world_size}");
             world.seed = clock_seed;
-            history.write(&world);
-            let text = format!("[GameData]\n{}\n", profile.join("\n"));
+            History::write(&mut profile, &world);
+            let text = format!("[GameData]\n{}\n", original_keys.join("\n"));
             assert_eq!(
-                history.history(),
-                HistoryProfile::from_text(&text).history(),
+                History::read(&profile),
+                History::from_profile(&text),
                 "world size {world_size}"
             );
         }
+    }
+
+    /// The original game in QEMU (2026-12-07) started with a `DESKADV.INI` without
+    /// `[GameData]` and made a world with this clock seed (world size 2, no games won). It
+    /// wrote these keys, and the generator writes the same text.
+    #[test]
+    #[ignore = "needs the original game files"]
+    fn the_history_of_a_world_after_an_empty_history_is_the_text_of_the_original() {
+        let data = super::load();
+        let mut zones = ZoneMemory::new(&data);
+        let world =
+            generator::attempt(&data, &mut zones, &options(2), 1_229_314_317).expect("the world");
+        let mut profile = Profile::parse("[OPTIONS]\r\nPlayMusic=0\r\n");
+        History::write(&mut profile, &world);
+        assert_eq!(
+            profile.text(),
+            "[OPTIONS]\r\n\
+             PlayMusic=0\r\n\
+             \r\n\
+             [GameData]\r\n\
+             Hawaii0=1229314317,32,10,211,212,345,397,382,244,173,381,39,125\r\n\
+             Hawaii1=1229314317,32,4,40,129,354,124\r\n\
+             Wyoming0=1229314317,149,2,283,258\r\n"
+        );
     }
 
     /// The original game wrote 10 zones (size 1, seed 26) and 20 zones (size 2, seed 6)
@@ -625,11 +650,11 @@ mod generator {
                 ],
             ),
         ];
-        for (world_size, seed, clock_seed, profile) in original {
-            let mut history = HistoryProfile::from_text(super::ORIGINAL_START_PROFILE);
+        for (world_size, seed, clock_seed, original_keys) in original {
+            let mut profile = Profile::parse(super::ORIGINAL_START_PROFILE);
             let options = Options {
                 world_size,
-                history: history.history(),
+                history: History::read(&profile),
                 ..Options::default()
             };
             let mut world = generator::attempt(&data, &mut ZoneMemory::new(&data), &options, seed)
@@ -641,19 +666,21 @@ mod generator {
                 .into_iter()
                 .map(|(key, value)| format!("{key}={value}"))
                 .collect();
-            let expected: Vec<&str> = profile
+            let expected: Vec<&str> = original_keys
                 .iter()
                 .copied()
                 .filter(|line| !line.starts_with("Hawaii1=-114236220"))
                 .collect();
             assert_eq!(written, expected, "world size {world_size}");
-            history.write(&world);
-            let text = format!("[GameData]\n{}\n", profile.join("\n"));
-            assert_eq!(
-                history,
-                HistoryProfile::from_text(&text),
-                "world size {world_size}"
-            );
+            History::write(&mut profile, &world);
+            for line in original_keys {
+                let (key, value) = line.split_once('=').expect("a key");
+                assert_eq!(
+                    profile.string("GameData", key),
+                    Some(value),
+                    "world size {world_size}"
+                );
+            }
         }
     }
 

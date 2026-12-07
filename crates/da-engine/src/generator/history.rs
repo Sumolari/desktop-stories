@@ -12,12 +12,14 @@
 //! is not known; no world was seen with less than 6 used zones, and an empty goal list
 //! gets goal 134 before the write.
 //!
-//! Mistake of the original that [`HistoryProfile`] copies: the writer does not remove the
+//! Mistake of the original that [`History::write`] copies: the writer does not remove the
 //! keys that it does not write. When the last world wrote `Hawaii0` and `Hawaii1` and the
 //! new world writes only `Hawaii0`, the old `Hawaii1` stays, and the next world reads its
 //! zones as used zones too (seen in QEMU: a world of size 1 after the start world).
 
 use std::fmt::Write;
+
+use da_formats::profile::Profile;
 
 use super::{GeneratedWorld, History};
 
@@ -30,7 +32,24 @@ impl History {
     /// The history in the text of a `DESKADV.INI` file.
     #[must_use]
     pub fn from_profile(text: &str) -> Self {
-        HistoryProfile::from_text(text).history()
+        Self::read(&Profile::parse(text))
+    }
+
+    /// The history that the next world reads from `profile`.
+    #[must_use]
+    pub fn read(profile: &Profile) -> Self {
+        Self {
+            used_zones: read_list(profile, ZONE_KEY),
+            recent_goals: read_list(profile, GOAL_KEY),
+        }
+    }
+
+    /// Writes the history of `world` to `profile`. A key that the world does not write
+    /// keeps its value.
+    pub fn write(profile: &mut Profile, world: &GeneratedWorld) {
+        for (key, value) in world.history.profile_keys(world.seed, world.history_keys) {
+            profile.set(SECTION, &key, &value);
+        }
     }
 
     /// The keys and values of section `GameData` that the original writes for this
@@ -43,72 +62,12 @@ impl History {
     }
 }
 
-/// Section `GameData` of `DESKADV.INI`, which the original reads at the start of each world
-/// and writes at its end.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct HistoryProfile {
-    entries: Vec<(String, String)>,
-}
-
-impl HistoryProfile {
-    /// The section in the text of a `DESKADV.INI` file.
-    #[must_use]
-    pub fn from_text(text: &str) -> Self {
-        Self {
-            entries: profile_section(text, SECTION),
-        }
-    }
-
-    /// The history that the next world reads.
-    #[must_use]
-    pub fn history(&self) -> History {
-        History {
-            used_zones: read_list(&self.entries, ZONE_KEY),
-            recent_goals: read_list(&self.entries, GOAL_KEY),
-        }
-    }
-
-    /// Writes the history of `world`. A key that the world does not write keeps its value.
-    pub fn write(&mut self, world: &GeneratedWorld) {
-        for (key, value) in world.history.profile_keys(world.seed, world.history_keys) {
-            match self
-                .entries
-                .iter_mut()
-                .find(|(entry, _)| entry.eq_ignore_ascii_case(&key))
-            {
-                Some(entry) => entry.1 = value,
-                None => self.entries.push((key, value)),
-            }
-        }
-    }
-}
-
-/// The keys and values of a section. Windows compares section and key names without
-/// case.
-fn profile_section(text: &str, name: &str) -> Vec<(String, String)> {
-    let mut in_section = false;
-    let mut entries = Vec::new();
-    for line in text.lines().map(str::trim) {
-        if let Some(header) = line
-            .strip_prefix('[')
-            .and_then(|line| line.strip_suffix(']'))
-        {
-            in_section = header.trim().eq_ignore_ascii_case(name);
-        } else if in_section && let Some((key, value)) = line.split_once('=') {
-            entries.push((key.trim().to_owned(), value.trim().to_owned()));
-        }
-    }
-    entries
-}
-
-fn read_list(section: &[(String, String)], name: &str) -> Vec<u16> {
+fn read_list(profile: &Profile, name: &str) -> Vec<u16> {
     let mut numbers = Vec::new();
     for index in 0.. {
-        let key = format!("{name}{index}");
-        let value = section
-            .iter()
-            .find(|(entry, _)| entry.eq_ignore_ascii_case(&key))
-            .map_or("0", |(_, value)| value.as_str());
+        let value = profile
+            .string(SECTION, &format!("{name}{index}"))
+            .unwrap_or("0");
         if value.starts_with('0') {
             break;
         }

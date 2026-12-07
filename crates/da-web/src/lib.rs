@@ -73,6 +73,29 @@ impl WebGame {
         self.play.set_world_size(size);
     }
 
+    /// Takes the options and the history of the world generator from the text of a
+    /// `DESKADV.INI` file. An empty text gives the defaults of the original.
+    pub fn load_profile(&mut self, text: &str) {
+        self.play.load_profile(text);
+    }
+
+    /// The text of `DESKADV.INI` with the options and the history of now.
+    #[must_use]
+    pub fn profile_text(&self) -> String {
+        self.play.profile_text()
+    }
+
+    /// A number that changes when [`WebGame::profile_text`] can change.
+    #[must_use]
+    pub fn profile_changes(&self) -> u64 {
+        self.play.profile_changes()
+    }
+
+    #[must_use]
+    pub fn world_size(&self) -> u16 {
+        self.play.world_size()
+    }
+
     /// Starts a game in a debug world: the goal zone is right of the start zone.
     ///
     /// # Errors

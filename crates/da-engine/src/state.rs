@@ -28,8 +28,12 @@ use crate::world::{CharacterBump, GameEnd, OBJECT_LAYER, Position, Step, World, 
 /// each tick from a Windows timer (see [`crate::timer`]). The player sets its interval
 /// with "Opciones → Velocidad del Juego…", and the game keeps it as `GameSpeed` in its INI file, with this default.
 pub const DEFAULT_TICK_LENGTH: Duration = Duration::from_millis(140);
-/// The shortest timer interval (fastest game) that the original allows.
+/// The shortest timer interval (fastest game) of the speed dialog of the original
+/// (`seg4:0x93E0`).
 pub const MIN_TICK_LENGTH: Duration = Duration::from_millis(96);
+/// The shortest timer interval that the original takes from `GameSpeed` in its INI file
+/// (`seg3:0x48C6`), one less than the speed dialog allows.
+pub const MIN_PROFILE_TICK_LENGTH: Duration = Duration::from_millis(95);
 /// The longest timer interval (slowest game) that the original allows.
 pub const MAX_TICK_LENGTH: Duration = Duration::from_millis(185);
 /// The sound that the original plays when the hero pushes an object (`PUSH.WAV`).
@@ -1087,9 +1091,10 @@ impl GameState {
         self.tick_length
     }
 
-    /// Sets the interval of the game timer, limited to the range of the original game.
+    /// Sets the interval of the game timer, limited to the widest range of the original
+    /// game ([`MIN_PROFILE_TICK_LENGTH`] to [`MAX_TICK_LENGTH`]).
     pub fn set_tick_length(&mut self, length: Duration) {
-        self.tick_length = length.clamp(MIN_TICK_LENGTH, MAX_TICK_LENGTH);
+        self.tick_length = length.clamp(MIN_PROFILE_TICK_LENGTH, MAX_TICK_LENGTH);
     }
 
     /// A tick of the walking mode (`seg4:0x24E0`): counts the step, takes a kept walk key
@@ -1743,7 +1748,7 @@ mod tests {
         let mut state = GameState::new(&game(), 0, 0).unwrap();
         assert_eq!(state.tick_length(), DEFAULT_TICK_LENGTH);
         state.set_tick_length(Duration::from_millis(10));
-        assert_eq!(state.tick_length(), MIN_TICK_LENGTH);
+        assert_eq!(state.tick_length(), MIN_PROFILE_TICK_LENGTH);
         state.set_tick_length(Duration::from_secs(1));
         assert_eq!(state.tick_length(), MAX_TICK_LENGTH);
     }

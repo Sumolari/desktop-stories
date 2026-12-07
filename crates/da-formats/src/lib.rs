@@ -10,6 +10,7 @@ pub mod names;
 pub mod ne;
 pub mod opcode;
 pub mod palette;
+pub mod profile;
 pub mod puzzle;
 pub mod szdd;
 pub mod text;
