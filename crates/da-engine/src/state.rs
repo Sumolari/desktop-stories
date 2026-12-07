@@ -18,6 +18,7 @@ use crate::script::{
     EntryCheck, Message, Pause, ScriptRun, Trigger, ZONE_CHANGE_TICKS_BEFORE_CHECKS,
     ZONE_CHANGE_TICKS_BETWEEN_CHECKS,
 };
+use crate::talk;
 use crate::timer::Timer;
 use crate::window;
 use crate::world::{CharacterBump, GameEnd, OBJECT_LAYER, Position, Step, World, WorldMap};
@@ -1338,6 +1339,7 @@ impl GameState {
     fn run_scripts(&mut self, game: &GameData, events: &mut Vec<Event>) {
         while self.wait == 0
             && self.found_item.is_none()
+            && self.message.is_none()
             && let Some(mut script) = self.script.take()
         {
             match script.resume(game, &mut self.world, &mut self.random, events) {
@@ -1394,11 +1396,14 @@ impl GameState {
             .filter(|_| !script.prevents_push)
             .and_then(|cell| self.world.character_bump(game, cell))
         {
-            if let CharacterBump::Enemy { damage } = bump {
-                events.push(Event::Sound { sound: HURT_SOUND });
-                if let Some(damage) = damage {
-                    self.world.hurt(damage);
+            match bump {
+                CharacterBump::Enemy { damage } => {
+                    events.push(Event::Sound { sound: HURT_SOUND });
+                    if let Some(damage) = damage {
+                        self.world.hurt(damage);
+                    }
                 }
+                CharacterBump::Other => self.talk(game, script.trigger.bumped),
             }
         } else if let Some(direction) = script.push.filter(|_| !script.prevents_push)
             && let Some(push) = self.world.push(game, direction)
@@ -1464,6 +1469,23 @@ impl GameState {
         self.world.find_current_cell();
         self.script = Some(self.door_check());
         true
+    }
+
+    /// The talk of the character at `cell` (see [`talk`]). A found item after the text
+    /// comes from a check that has no action left, as after an item drop.
+    fn talk(&mut self, game: &GameData, cell: Option<Position>) {
+        let Some(talk) = cell.and_then(|cell| talk::talk(&mut self.world, game, cell)) else {
+            return;
+        };
+        self.message = Some(talk.message);
+        if let Some(found) = talk.found {
+            let actions = game.actions.get(&self.world.zone).map_or(0, Vec::len);
+            self.script = Some(ScriptRun {
+                action: actions,
+                found_item: Some(found),
+                ..ScriptRun::new(self.world.zone, Trigger::default())
+            });
+        }
     }
 
     /// The item blinks at `at`, and the game stops until the action button takes it.

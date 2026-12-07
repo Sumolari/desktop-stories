@@ -21,6 +21,7 @@ mod scene;
 mod score;
 mod script;
 mod state;
+mod talk;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_game;
 pub mod timer;
