@@ -627,7 +627,8 @@ mod tests {
 
     use super::*;
 
-    const TICK: Duration = DEFAULT_TICK_LENGTH;
+    /// The usual time between two ticks at the default game speed: 3 BIOS ticks.
+    const TICK: Duration = da_engine::timer::BIOS_TICK.saturating_mul(3);
 
     fn playing() -> Play {
         let mut play = Play::new(test_game::game(), 0);

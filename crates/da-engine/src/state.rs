@@ -18,16 +18,17 @@ use crate::script::{
     EntryCheck, Message, Pause, ScriptRun, Trigger, ZONE_CHANGE_TICKS_BEFORE_CHECKS,
     ZONE_CHANGE_TICKS_BETWEEN_CHECKS,
 };
+use crate::timer::Timer;
 use crate::window;
 use crate::world::{CharacterBump, GameEnd, OBJECT_LAYER, Position, Step, World, WorldMap};
 
-/// The tick length when the player has not set one. The original gets each tick from a
-/// Windows timer. The player sets its interval with "Opciones → Velocidad del Juego…",
-/// and the game keeps it as `GameSpeed` in its INI file, with this default.
+/// The interval of the game timer when the player has not set one. The original gets
+/// each tick from a Windows timer (see [`crate::timer`]). The player sets its interval
+/// with "Opciones → Velocidad del Juego…", and the game keeps it as `GameSpeed` in its INI file, with this default.
 pub const DEFAULT_TICK_LENGTH: Duration = Duration::from_millis(140);
-/// The shortest tick length (fastest game) that the original allows.
+/// The shortest timer interval (fastest game) that the original allows.
 pub const MIN_TICK_LENGTH: Duration = Duration::from_millis(96);
-/// The longest tick length (slowest game) that the original allows.
+/// The longest timer interval (slowest game) that the original allows.
 pub const MAX_TICK_LENGTH: Duration = Duration::from_millis(185);
 /// The sound that the original plays when the hero pushes an object (`PUSH.WAV`).
 const PUSH_SOUND: u16 = 1;
@@ -53,8 +54,11 @@ pub struct GameState {
     /// text on the screen. The original turns the palette in the timer modes 1 to 4, 8
     /// and 9 (`seg4:0x24BC`), not in mode 5, when a script text shows.
     pub palette_step: u64,
-    /// The time of one tick. Change it with [`GameState::set_tick_length`].
+    /// The interval of the game timer (the game speed). Change it with
+    /// [`GameState::set_tick_length`].
     tick_length: Duration,
+    /// The times of the ticks and of the waits (see [`crate::timer`]).
+    pub timer: Timer,
     /// For the random parts of the game. Kept in the state so that a replay gives the same
     /// results. Any generator can replace it, for example to debug a run.
     pub random: Random,
@@ -126,8 +130,8 @@ pub enum Event {
     NotImplemented {
         opcode: u16,
     },
-    /// A script `wait`, or a step of "walk hero", stopped the original program for `time`:
-    /// the timer gives no tick then, and the screen shows `state`. The check goes on in the
+    /// A script `wait`, or a step of "walk hero", stopped the original program for `time` (whole BIOS
+    /// ticks, see [`crate::timer`]): the timer gives no tick then, and the screen shows `state`. The check goes on in the
     /// same tick.
     Wait {
         time: Duration,
@@ -146,6 +150,7 @@ pub struct GameStateParts {
     pub tick: u64,
     pub palette_step: u64,
     pub tick_length: Duration,
+    pub timer: Timer,
     pub random: Random,
     pub world: World,
     pub previous_input: Buttons,
@@ -201,6 +206,7 @@ impl GameState {
             tick: 0,
             palette_step: 0,
             tick_length: DEFAULT_TICK_LENGTH,
+            timer: Timer::default(),
             random,
             world,
             previous_input: Buttons::NONE,
@@ -229,7 +235,7 @@ impl GameState {
         let mut state = self.clone();
         let mut events = Vec::new();
         state.tick += 1;
-        state.world.score.played += state.tick_length;
+        state.world.score.played += state.timer.tick(state.tick_length);
         let ending = state.world.ending.take();
         // Timer modes 6, 7 and 11 do not turn the palette, and neither does the tick that
         // ends the game.
@@ -893,6 +899,7 @@ impl GameState {
             tick,
             palette_step,
             tick_length,
+            timer,
             random,
             world,
             previous_input,
@@ -906,6 +913,7 @@ impl GameState {
             tick,
             palette_step,
             tick_length,
+            timer,
             random,
             world,
             previous_input,
@@ -925,6 +933,7 @@ impl GameState {
             tick,
             palette_step,
             tick_length,
+            timer,
             random,
             world,
             previous_input,
@@ -938,6 +947,7 @@ impl GameState {
             tick,
             palette_step,
             tick_length,
+            timer,
             random,
             world,
             previous_input,
@@ -951,13 +961,13 @@ impl GameState {
         state
     }
 
-    /// The time of one tick.
+    /// The interval of the game timer.
     #[must_use]
     pub fn tick_length(&self) -> Duration {
         self.tick_length
     }
 
-    /// Sets the time of one tick, limited to the range of the original game.
+    /// Sets the interval of the game timer, limited to the range of the original game.
     pub fn set_tick_length(&mut self, length: Duration) {
         self.tick_length = length.clamp(MIN_TICK_LENGTH, MAX_TICK_LENGTH);
     }
@@ -1116,8 +1126,9 @@ impl GameState {
         }
     }
 
-    /// The first side that the move check tries: the parity of `GetTickCount()`. The engine
-    /// uses the time since the start of the run (ticks × tick length) as that clock.
+    /// The first side that the move check tries: the parity of `GetTickCount()`. The real
+    /// count starts when Windows starts, so the engine uses ticks × interval as that clock
+    /// (the checks in QEMU set the count to an even value).
     fn move_side(&self) -> i32 {
         let clock = u128::from(self.tick) * self.tick_length.as_millis();
         if clock.is_multiple_of(2) { 1 } else { -1 }
@@ -1217,6 +1228,8 @@ impl GameState {
             match script.resume(game, &mut self.world, &mut self.random, events) {
                 Pause::Done => self.finish(game, &script, events),
                 Pause::Wait(time) => {
+                    let time = self.timer.wait(time);
+                    self.world.score.played += time;
                     self.script = Some(script);
                     events.push(Event::Wait {
                         time,

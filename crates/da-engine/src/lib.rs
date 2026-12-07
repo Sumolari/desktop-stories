@@ -23,6 +23,7 @@ mod script;
 mod state;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_game;
+pub mod timer;
 pub mod window;
 mod world;
 

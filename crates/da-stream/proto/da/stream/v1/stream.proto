@@ -115,7 +115,8 @@ message Event {
 }
 
 message Wait {
-  uint64 time_us = 1;
+  // The time of the wait, in nanoseconds.
+  uint64 time_ns = 1;
   GameState state = 2;
 }
 
@@ -136,7 +137,7 @@ message ActionStarted {
 
 message GameState {
   uint64 tick = 1;
-  // The time of one tick, in microseconds.
+  // The interval of the game timer, in microseconds.
   uint64 tick_length_us = 2;
   Random random = 3;
   World world = 4;
@@ -153,6 +154,10 @@ message GameState {
   Controls controls = 10;
   // The step of the palette animation: the ticks that started without a text.
   uint64 palette_step = 11;
+  // The BIOS tick at which the game timer was due last.
+  uint64 timer_due = 12;
+  // The BIOS tick at which the program is free again after the last tick and its waits.
+  uint64 timer_free = 13;
 }
 
 // The state of the keys, the mouse and the walk.
@@ -265,8 +270,8 @@ message World {
 }
 
 message ScoreRecord {
-  // The play time since the world start, in microseconds.
-  uint64 played_us = 1;
+  // The play time since the world start, in nanoseconds.
+  uint64 played_ns = 1;
   // The count and the 16-bit sum of the difficulties at the item sounds.
   uint32 difficulty_count = 2;
   uint32 difficulty_sum = 3;

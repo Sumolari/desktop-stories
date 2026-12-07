@@ -10,7 +10,7 @@ use da_engine::{
     Buttons, CRand, Carried, Command, Controls, Direction, EndScreen, EntryCheck, Event, GameEnd,
     GameState, GameStateParts, Heading, Health, Hero, Message, MouseAction, MouseEvent, Outcome,
     PlacedCharacter, Point, Pose, Position, Random, Rng, ScoreRecord, ScriptRun, Sequence, Shot,
-    Swing, Trigger, World, WorldMap, WorldParts, ZoneChanges, ZoneState, generator,
+    Swing, Trigger, World, WorldMap, WorldParts, ZoneChanges, ZoneState, generator, timer::Timer,
 };
 use da_formats::zone::{LAYERS, Zone};
 use da_formats::zone_extras::Hotspot;
@@ -354,7 +354,7 @@ pub fn event_to_schema(event: &Event) -> s::Event {
         Event::NotImplemented { opcode } => Kind::NotImplemented(u32::from(*opcode)),
         Event::GameEnded { end } => Kind::GameEnded(game_end_to_schema(*end).into()),
         Event::Wait { time, state } => Kind::Wait(s::Wait {
-            time_us: wide(time.as_micros()),
+            time_ns: wide(time.as_nanos()),
             state: Some(state_to_schema(state)),
         }),
     };
@@ -410,7 +410,7 @@ pub fn event_from_schema(event: s::Event) -> Result<Event> {
             end: game_end_from_schema(end, "event.game_ended")?,
         },
         Kind::Wait(wait) => Event::Wait {
-            time: Duration::from_micros(wait.time_us),
+            time: Duration::from_nanos(wait.time_ns),
             state: Box::new(state_from_schema(required(
                 wait.state,
                 "event.wait.state",
@@ -450,6 +450,7 @@ pub fn state_to_schema(state: &GameState) -> s::GameState {
         tick,
         palette_step,
         tick_length,
+        timer,
         random,
         world,
         previous_input,
@@ -474,6 +475,8 @@ pub fn state_to_schema(state: &GameState) -> s::GameState {
         found_item: found_item.map(|(item, at)| item_at_to_schema(item, at)),
         controls: Some(controls_to_schema(&controls)),
         palette_step,
+        timer_due: timer.due,
+        timer_free: timer.free,
     }
 }
 
@@ -484,6 +487,10 @@ pub fn state_from_schema(state: s::GameState) -> Result<GameState> {
         tick: state.tick,
         palette_step: state.palette_step,
         tick_length: Duration::from_micros(state.tick_length_us),
+        timer: Timer {
+            due: state.timer_due,
+            free: state.timer_free,
+        },
         random: random_from_schema(required(state.random, "state.random")?)?,
         world: world_from_schema(required(state.world, "state.world")?)?,
         previous_input: buttons_from_schema(state.previous_input.unwrap_or_default()),
@@ -598,7 +605,7 @@ fn world_to_schema(world: &World) -> s::World {
         zone_changes: Some(zone_changes_to_schema(&zone_changes)),
         map: map.as_ref().map(map_to_schema),
         score: Some(s::ScoreRecord {
-            played_us: wide(score.played.as_micros()),
+            played_ns: wide(score.played.as_nanos()),
             difficulty_count: u32::from(score.difficulty_count),
             difficulty_sum: u32::from(score.difficulty_sum),
         }),
@@ -681,7 +688,7 @@ fn world_from_schema(world: s::World) -> Result<World> {
         score: {
             let score = world.score.unwrap_or_default();
             ScoreRecord {
-                played: Duration::from_micros(score.played_us),
+                played: Duration::from_nanos(score.played_ns),
                 difficulty_count: number(score.difficulty_count, "world.score.difficulty_count")?,
                 difficulty_sum: number(score.difficulty_sum, "world.score.difficulty_sum")?,
             }

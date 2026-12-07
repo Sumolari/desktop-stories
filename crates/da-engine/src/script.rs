@@ -855,7 +855,11 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(waits, [(3 * WAIT_UNIT, 0)]);
+        assert_eq!(
+            waits,
+            [(crate::timer::BIOS_TICK * 6, 0)],
+            "300 ms last 6 BIOS ticks"
+        );
         assert_eq!(tick.state.world.zone_state().counter, 1);
     }
 

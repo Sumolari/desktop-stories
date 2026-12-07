@@ -7,36 +7,39 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use da_engine::timer;
 use da_engine::{Buttons, Command, Event, GameState, MouseEvent, Outcome, Scene};
 use da_formats::GameData;
 
-/// When the front end falls this far behind the game (for example after the computer
-/// slept), the session skips the missed ticks instead of running them all at once.
-pub const MAX_LAG: Duration = Duration::from_secs(1);
-
+/// The times of the session are on the time line of the BIOS ticks of the game timer
+/// ([`GameState::timer`]): BIOS tick `n` is at [`timer::time_of`]`(n)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Session {
     state: GameState,
     held: Buttons,
     /// Commands to apply before the next tick, in order.
     queued: Vec<Command>,
-    /// Time that went by and that no tick has used yet.
-    behind: Duration,
+    /// The time now.
+    now: Duration,
+    /// The time of the last tick.
+    last_tick: Duration,
     /// The time of the front-end clock that [`Session::advance_to`] got last.
     time: Option<Duration>,
-    /// The script waits of the last tick that have not ended, in order: the time that is
-    /// left of each, and the state that the screen shows.
+    /// The script waits of the last tick that have not ended, in order: the time at
+    /// which each ends, and the state that the screen shows.
     waits: VecDeque<(Duration, GameState)>,
 }
 
 impl Session {
     #[must_use]
     pub fn new(state: GameState) -> Self {
+        let now = timer::time_of(state.timer.free);
         Self {
             state,
             held: Buttons::NONE,
             queued: Vec::new(),
-            behind: Duration::ZERO,
+            now,
+            last_tick: now,
             time: None,
             waits: VecDeque::new(),
         }
@@ -102,54 +105,46 @@ impl Session {
         self.queued.push(command);
     }
 
-    /// Lets `elapsed` go by: applies the queued commands, then runs each tick that is
-    /// due, with the held buttons. Returns the outcomes in order.
+    /// Lets `elapsed` go by: applies the queued commands, then runs the tick that is due,
+    /// with the held buttons. Returns the outcomes in order.
     ///
-    /// The script waits of a tick ([`Event::Wait`]) stop the original program, and its timer
-    /// gives no tick then. So no tick runs and no command applies until they end. Then the
-    /// tick that the timer had ready runs at once if the waits lasted a tick length or
-    /// more; the timer ticks that fell due during the waits are lost.
+    /// The ticks come at the times of the Windows timer of the original (see
+    /// [`da_engine::timer`]). The script waits of a tick ([`Event::Wait`]) stop the original
+    /// program, so no tick runs and no command applies until they end. Windows keeps one
+    /// timer message at most, so a front end that is late (or waits that are long) gets
+    /// one tick at once, and the next tick comes at the next time of the timer.
     pub fn advance(&mut self, game: &GameData, elapsed: Duration) -> Vec<Outcome> {
         let mut outcomes = Vec::new();
-        let mut left = elapsed;
+        self.now += elapsed;
         loop {
-            left = self.wait_out(left);
-            if !self.waits.is_empty() {
-                return outcomes;
+            while let Some((end, _)) = self.waits.front() {
+                if *end > self.now {
+                    return outcomes;
+                }
+                self.waits.pop_front();
             }
             for command in std::mem::take(&mut self.queued) {
                 outcomes.push(self.apply(game, command));
             }
-            self.behind += std::mem::take(&mut left);
-            if self.behind > MAX_LAG {
-                self.behind = self.state.tick_length();
-            }
-            if self.behind < self.state.tick_length() {
+            let next = self.state.timer.next_tick(self.state.tick_length());
+            if self.now < timer::time_of(next) {
                 return outcomes;
             }
-            self.behind -= self.state.tick_length();
+            let now = timer::tick_at(self.now);
+            if now > next {
+                self.state.timer.busy_until(now);
+            }
             let outcome = self.apply(game, Command::Tick(self.held));
             self.waits = waits(&outcome);
-            outcomes.push(outcome);
             let waited: Duration = self.waits.iter().map(|(time, _)| *time).sum();
-            if !self.waits.is_empty() {
-                left = std::mem::replace(&mut self.behind, waited.min(self.state.tick_length()));
+            self.last_tick = timer::time_of(outcome.state.timer.free).saturating_sub(waited);
+            let mut end = self.last_tick;
+            for (time, _) in &mut self.waits {
+                end += *time;
+                *time = end;
             }
+            outcomes.push(outcome);
         }
-    }
-
-    /// Lets up to `time` go by in the waits of the last tick. Returns the time that is left
-    /// after the waits.
-    fn wait_out(&mut self, mut time: Duration) -> Duration {
-        while let Some((left, _)) = self.waits.front_mut() {
-            if time < *left {
-                *left -= time;
-                return Duration::ZERO;
-            }
-            time -= *left;
-            self.waits.pop_front();
-        }
-        time
     }
 
     /// As [`Session::advance`], up to the time `now` of the front-end clock. A front end
@@ -173,23 +168,35 @@ impl Session {
         outcome
     }
 
+    fn next_tick(&self) -> Duration {
+        timer::time_of(self.state.timer.next_tick(self.state.tick_length()))
+    }
+
     /// The time until the next tick is due, for a front end that sleeps between frames.
     #[must_use]
     pub fn until_next_tick(&self) -> Duration {
-        if let Some((left, _)) = self.waits.front() {
-            return *left;
+        if let Some((end, _)) = self.waits.front() {
+            return end.saturating_sub(self.now);
         }
-        self.state.tick_length().saturating_sub(self.behind)
+        self.next_tick().saturating_sub(self.now)
     }
 
-    /// The part of the tick length that went by since the last tick, from 0 up to (not
-    /// including) 1: for a front end that draws movement between two ticks.
+    /// The part of the time between the last tick and the next one that went by, from 0
+    /// up to (not including) 1: for a front end that draws movement between two ticks.
     #[must_use]
     pub fn tick_progress(&self) -> f64 {
         if !self.waits.is_empty() {
             return 0.0;
         }
-        (self.behind.as_secs_f64() / self.state.tick_length().as_secs_f64()).clamp(0.0, 1.0)
+        let gone = self.now.saturating_sub(self.last_tick).as_secs_f64();
+        let between = self
+            .next_tick()
+            .saturating_sub(self.last_tick)
+            .as_secs_f64();
+        if between == 0.0 {
+            return 0.0;
+        }
+        (gone / between).clamp(0.0, 1.0)
     }
 }
 
@@ -219,26 +226,42 @@ mod tests {
         (game, Session::new(state))
     }
 
-    #[test]
-    fn ticks_run_when_their_time_is_due() {
-        let (game, mut session) = session();
-        let tick = session.state().tick_length();
-        assert_eq!(session.advance(&game, tick / 2), []);
-        assert_eq!(
-            session.until_next_tick(),
-            tick.checked_sub(tick / 2).unwrap()
-        );
-        assert!((session.tick_progress() - 0.5).abs() < 1e-9);
-        assert_eq!(session.advance(&game, tick / 2).len(), 1);
-        assert!(session.tick_progress().abs() < 1e-9);
-        assert_eq!(session.advance(&game, tick * 3).len(), 3);
-        assert_eq!(session.state().tick, 4);
+    /// The usual time between two ticks: 3 BIOS ticks for the 140 ms of the game speed.
+    fn usual_tick(session: &Session) -> Duration {
+        timer::usual_tick_time(session.state().tick_length())
+    }
+
+    /// Lets `ticks` usual tick times go by, one at a time.
+    fn advance_ticks(game: &GameData, session: &mut Session, ticks: u32) -> Vec<Outcome> {
+        let tick = usual_tick(session);
+        (0..ticks)
+            .flat_map(|_| session.advance(game, tick))
+            .collect()
     }
 
     #[test]
-    fn a_long_pause_skips_the_missed_ticks() {
+    fn ticks_run_at_the_times_of_the_timer() {
         let (game, mut session) = session();
-        assert_eq!(session.advance(&game, MAX_LAG * 10).len(), 1);
+        let tick = usual_tick(&session);
+        assert_eq!(tick, timer::BIOS_TICK * 3);
+        let half = tick / 2;
+        assert_eq!(session.advance(&game, half), []);
+        assert_eq!(session.until_next_tick(), tick.saturating_sub(half));
+        assert!((session.tick_progress() - 0.5).abs() < 1e-6);
+        assert_eq!(session.advance(&game, tick.saturating_sub(half)).len(), 1);
+        assert!(session.tick_progress().abs() < 1e-9);
+        assert_eq!(advance_ticks(&game, &mut session, 3).len(), 3);
+        assert_eq!(session.state().tick, 4);
+    }
+
+    /// Windows keeps one timer message at most.
+    #[test]
+    fn a_late_front_end_gets_one_tick_and_the_timer_keeps_its_times() {
+        let (game, mut session) = session();
+        let tick = usual_tick(&session);
+        assert_eq!(session.advance(&game, tick * 3 + tick / 3).len(), 1);
+        assert_eq!(session.until_next_tick(), tick.saturating_sub(tick / 3));
+        assert_eq!(session.advance(&game, Duration::from_secs(3600)).len(), 1);
     }
 
     fn commands(outcomes: &[Outcome]) -> Vec<Command> {
@@ -250,9 +273,8 @@ mod tests {
         let (game, mut session) = session();
         session.press(Buttons::ACTION);
         session.release(Buttons::ACTION);
-        let tick = session.state().tick_length();
         assert_eq!(
-            commands(&session.advance(&game, tick * 2)),
+            commands(&advance_ticks(&game, &mut session, 2)),
             [
                 Command::Press(Buttons::ACTION),
                 Command::Release(Buttons::ACTION),
@@ -267,9 +289,8 @@ mod tests {
         let (game, mut session) = session();
         session.set_held(Buttons::UP);
         session.press(Buttons::UP);
-        let tick = session.state().tick_length();
         assert_eq!(
-            commands(&session.advance(&game, tick * 2)),
+            commands(&advance_ticks(&game, &mut session, 2)),
             [
                 Command::Press(Buttons::UP),
                 Command::Tick(Buttons::UP),
@@ -279,7 +300,7 @@ mod tests {
         );
         session.set_held(Buttons::LEFT);
         assert_eq!(
-            commands(&session.advance(&game, tick)),
+            commands(&advance_ticks(&game, &mut session, 1)),
             [
                 Command::Release(Buttons::UP),
                 Command::Press(Buttons::LEFT),
@@ -291,7 +312,7 @@ mod tests {
     #[test]
     fn events_with_times_reach_the_ticks_in_their_order() {
         let (game, mut session) = session();
-        let tick = session.state().tick_length();
+        let tick = usual_tick(&session);
         let start = Duration::from_secs(5);
         assert_eq!(session.advance_to(&game, start), []);
         // Up is pressed after the first tick time, in the same frame.
@@ -324,8 +345,7 @@ mod tests {
     fn queued_commands_come_before_the_ticks() {
         let (game, mut session) = session();
         session.queue(Command::DropItemOnHero { item: 3 });
-        let tick = session.state().tick_length();
-        let outcomes = session.advance(&game, tick);
+        let outcomes = advance_ticks(&game, &mut session, 1);
         assert_eq!(
             outcomes.iter().map(|o| o.command).collect::<Vec<_>>(),
             [
@@ -343,7 +363,7 @@ mod tests {
         }
     }
 
-    /// The set-up of the zone puts a wall at (1, 1), waits 300 ms and removes it.
+    /// The set-up of the zone puts a wall at (1, 1), waits 200 ms and removes it.
     #[test]
     fn a_wait_shows_its_state_and_stops_the_ticks_until_it_ends() {
         let mut game = test_game::game();
@@ -354,13 +374,13 @@ mod tests {
                 conditions: vec![instruction(c::ZONE_SET_UP, [0; 5])],
                 instructions: vec![
                     instruction(i::PLACE_TILE, [1, 1, 1, wall, 0]),
-                    instruction(i::WAIT, [3, 0, 0, 0, 0]),
+                    instruction(i::WAIT, [2, 0, 0, 0, 0]),
                     instruction(i::REMOVE_TILE, [1, 1, 1, 0, 0]),
                 ],
             }],
         );
         let mut session = Session::new(GameState::new(&game, 0, 0).unwrap());
-        let tick = session.state().tick_length();
+        let tick = usual_tick(&session);
         let wall_shown = |session: &Session| {
             let scene = session.scene(&game);
             scene.cells[scene.width + 1][1] == Some(test_game::WALL)
@@ -376,12 +396,20 @@ mod tests {
             assert!(ticks < 20, "the set-up waits");
         }
         assert!(wall_shown(&session));
-        assert_eq!(session.until_next_tick(), Duration::from_millis(300));
-        assert_eq!(session.advance(&game, Duration::from_millis(299)), []);
+        let wait = timer::BIOS_TICK * 4;
+        assert_eq!(session.until_next_tick(), wait, "200 ms in BIOS ticks");
+        assert_eq!(
+            session.advance(&game, wait.saturating_sub(Duration::from_nanos(1))),
+            []
+        );
         assert!(wall_shown(&session));
-        let after = session.advance(&game, Duration::from_millis(1));
+        let after = session.advance(&game, Duration::from_nanos(1));
         assert_eq!(after.len(), 1, "the tick that fell due during the wait");
         assert!(!wall_shown(&session));
-        assert_eq!(session.until_next_tick(), tick);
+        assert_eq!(
+            session.until_next_tick(),
+            timer::BIOS_TICK * 2,
+            "the next tick comes at the next time of the timer"
+        );
     }
 }

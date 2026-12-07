@@ -360,6 +360,7 @@ fn render_stream(
     if let Some(dir) = png_dir {
         fs::create_dir_all(dir)?;
     }
+    let tick_time = da_engine::timer::usual_tick_time(start.tick_length());
     let mut video: Option<VideoWriter> = None;
     let mut pictures = 0;
     let mut show = |state: &GameState, command: Command, name: String| -> Result<()> {
@@ -370,7 +371,7 @@ fn render_stream(
                     path,
                     image.width,
                     image.height,
-                    start.tick_length(),
+                    tick_time,
                 )?);
             }
             if let Some(video) = &mut video {
@@ -394,8 +395,8 @@ fn render_stream(
         let mut wait_pictures = 0;
         for event in &outcome.events {
             if let da_engine::Event::Wait { time, state } = event {
-                // A wait shows its state for its time, in pictures of one tick length.
-                let tick = start.tick_length().as_nanos();
+                // A wait shows its state for its time, in pictures of one tick time.
+                let tick = tick_time.as_nanos();
                 for _ in 0..(time.as_nanos() + tick / 2) / tick {
                     wait_pictures += 1;
                     let name = format!("tick-{:06}-wait-{wait_pictures:03}.png", state.tick);
