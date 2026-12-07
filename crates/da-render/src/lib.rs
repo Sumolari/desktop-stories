@@ -2,8 +2,9 @@
 //! data. This crate reads no files and opens no windows, so every front end (video, PNG,
 //! desktop window, browser canvas) can use it.
 
+mod bdf_font;
+mod bubble;
 mod font;
-mod item_font;
 mod palette_cycle;
 mod window;
 mod zone;

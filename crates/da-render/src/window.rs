@@ -1,6 +1,7 @@
 //! The client area of the main window, as the original paints it (`seg3:0xE5EE`): the
 //! background, the 3D lines around the parts, the play area, the inventory, the weapon
-//! box, the health meter and the arrows. See [`da_engine::window`] for the places.
+//! box, the health meter and the arrows, and the text bubble over the play area (see
+//! [`crate::bubble`]). See [`da_engine::window`] for the places.
 //!
 //! The window colors are Windows system colors. In the 256 color mode of the original,
 //! Windows keeps 20 static palette entries (0 to 9 and 246 to 255) for them; the game
@@ -22,15 +23,15 @@ use da_formats::image::IndexedImage;
 use da_formats::palette::{Palette, Rgb};
 use da_formats::tile::TILE_SIZE;
 
-use crate::item_font;
 use crate::zone::{MissingTile, Shift, TRANSPARENT_INDEX};
+use crate::{bdf_font, bubble};
 
-const BLACK: u8 = 0;
+pub(crate) const BLACK: u8 = 0;
 const BUTTON_FACE: u8 = 7;
 const BUTTON_SHADOW: u8 = 248;
 const BUTTON_HIGHLIGHT: u8 = 255;
-/// The text color of the score, `0xFFFFFF`.
-const WHITE: u8 = 255;
+/// `0xFFFFFF`: the text of the score, and the text bubbles.
+pub(crate) const WHITE: u8 = 255;
 /// The button face color, as the original asks the game palette for it
 /// (`GetNearestPaletteIndex`, `seg4:0x3592`): the background of the inventory tiles.
 const BUTTON_FACE_RGB: Rgb = Rgb {
@@ -97,7 +98,10 @@ pub fn window_frame(
     image.weapon_box(game, scene)?;
     image.health_meter(scene.meter);
     image.arrows(game, scene.neighbors);
-    let play_area = crate::frame_shifted(game, scene, sprite_shifts)?;
+    let mut play_area = crate::frame_shifted(game, scene, sprite_shifts)?;
+    if let Some(message) = &scene.message {
+        bubble::draw(&mut play_area, message);
+    }
     image.copy(
         &play_area,
         PLAY_AREA.left,
@@ -106,7 +110,7 @@ pub fn window_frame(
     );
     if let Some(score) = scene.score {
         let Point { x, y } = window::SCORE_AT;
-        item_font::draw(&mut image.0, x, y, &score.to_string(), WHITE);
+        bdf_font::ITEM_NAMES.draw(&mut image.0, x, y, &score.to_string(), WHITE);
     }
     if let Some((carried, at)) = scene.carried {
         let tile = tile_image(game, carried.item, TILE_SIZE)?;
@@ -262,7 +266,7 @@ impl Canvas {
             self.fill(name, BUTTON_FACE);
             self.bevel(name, 1, Style::Raised);
             if let Some(text) = item.and_then(|item| game.tile_names.get(&item)) {
-                item_font::draw(&mut self.0, name.left + 4, name.top + 8, text, BLACK);
+                bdf_font::ITEM_NAMES.draw(&mut self.0, name.left + 4, name.top + 8, text, BLACK);
             }
         }
         Ok(())
