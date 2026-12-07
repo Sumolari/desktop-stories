@@ -3,7 +3,8 @@
 //! The timer chip of the PC gives a BIOS tick after 65 536 periods of its 1 193 182 Hz
 //! clock (about 54.9 ms). The other clocks change only at a BIOS tick:
 //!
-//! - Windows counts milliseconds, 55 or 54 at each BIOS tick. The timer of the game
+//! - Windows counts milliseconds: it adds 54.925 ms at each BIOS tick and gives the whole
+//!   milliseconds, so the count goes up by 55 or 54. The timer of the game
 //!   (`SetTimer` with the game speed as the interval) is due at the first BIOS tick at
 //!   which this count has gone up by the interval or more since the timer was due last.
 //!   So the interval 140 ms gives a tick each 3 BIOS ticks (165 ms), and 110 ms gives a
@@ -12,17 +13,19 @@
 //!   is busy (for example in a script wait) give one tick when it is free again, and the
 //!   timer keeps its times.
 //! - The script waits (`seg3:0x332E`, `seg3:0x377C`) read the clock of the C library
-//!   (`seg2:0x5D86`, from the DOS time in hundredths of a second). A wait ends at the
+//!   (`seg2:0x5D86`, from the DOS time). The clock driver of MS-DOS gives the hundredths
+//!   of a second as BIOS ticks × 5 × 65 536 / 59 659, rounded down. A wait ends at the
 //!   first BIOS tick at which that clock has gone up by the wait time or more.
 //!
-//! The engine counts BIOS ticks from 0, and the Windows and DOS counts as the part of
-//! the time since that tick. The counts of a real computer start at other values, so the
+//! The engine counts BIOS ticks from 0 and starts both counts there. On a real computer,
+//! the DOS count starts at midnight and the Windows count when Windows starts, so the
 //! shorter steps come at other BIOS ticks there.
 
 use std::time::Duration;
 
-const CHIP_CLOCK_HZ: u128 = 1_193_182;
-const CHIP_PERIODS_PER_BIOS_TICK: u128 = 65_536;
+const WINDOWS_MICROSECONDS_PER_BIOS_TICK: u128 = 54_925;
+const DOS_TICK_FACTOR: u128 = 5 * 65_536;
+const DOS_TICK_DIVISOR: u128 = 59_659;
 const BIOS_TICK_NANOS: u64 = 54_925_401;
 /// The usual step of the Windows millisecond count.
 const WINDOWS_STEP_MS: u128 = 55;
@@ -50,16 +53,12 @@ pub fn usual_tick_time(interval: Duration) -> Duration {
     time_of(u64::try_from(ticks).unwrap_or(u64::MAX))
 }
 
-fn count(tick: u64, per_second: u128) -> u128 {
-    u128::from(tick) * CHIP_PERIODS_PER_BIOS_TICK * per_second / CHIP_CLOCK_HZ
-}
-
 fn windows_ms(tick: u64) -> u128 {
-    count(tick, 1000)
+    u128::from(tick) * WINDOWS_MICROSECONDS_PER_BIOS_TICK / 1000
 }
 
 fn dos_ms(tick: u64) -> u128 {
-    count(tick, 100) * 10
+    u128::from(tick) * DOS_TICK_FACTOR / DOS_TICK_DIVISOR * 10
 }
 
 /// The first BIOS tick after `from` at which `clock` has gone up by `time` or more.
@@ -181,6 +180,31 @@ mod tests {
         assert_eq!(timer.free, 792_470);
         assert_eq!(timer.next_tick(interval), 792_471);
         assert_eq!(timer.tick(interval), BIOS_TICK);
+    }
+
+    /// The DOS time that the C clock read in QEMU (`parity/tm3.gdb`) at BIOS ticks
+    /// 792462 to 792485, in hundredths of a second since midnight.
+    #[test]
+    fn the_dos_count_is_that_of_the_original() {
+        let read = [
+            4_352_636, 4_352_642, 4_352_647, 4_352_653, 4_352_658, 4_352_664, 4_352_669, 4_352_675,
+            4_352_680, 4_352_686, 4_352_691, 4_352_697, 4_352_702, 4_352_708, 4_352_713, 4_352_719,
+            4_352_724, 4_352_729, 4_352_735, 4_352_740, 4_352_746, 4_352_751, 4_352_757, 4_352_762,
+        ];
+        for (tick, hundredths) in (792_462..).zip(read) {
+            assert_eq!(dos_ms(tick), hundredths * 10, "BIOS tick {tick}");
+        }
+    }
+
+    /// `GetTickCount` in QEMU (`parity/tm4.gdb`): 67 values 6 BIOS ticks apart; the count
+    /// went up by 21750 ms in 396 BIOS ticks, by 329 or 330 ms in each 6.
+    #[test]
+    fn the_windows_count_goes_up_as_that_of_the_original() {
+        assert_eq!(windows_ms(396), 21_750);
+        for start in (0..396).step_by(6) {
+            let step = windows_ms(start + 6) - windows_ms(start);
+            assert!(step == 329 || step == 330, "{step} ms from {start}");
+        }
     }
 
     #[test]
