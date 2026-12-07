@@ -1,7 +1,8 @@
-// Connects the page to the game: file inputs, keys, the mouse, gamepads, the canvas and
-// the frame loop. Input events and frames use the same clock (performance.now), so the
-// game applies each input at the time when it happened. The game decides what each
-// control means and gives the help texts; the page only gives the events.
+// Connects the page to the game: file inputs, keys, the pointer (mouse, touch or pen),
+// gamepads, the canvas and the frame loop. Input events and frames use the same clock
+// (performance.now), so the game applies each input at the time when it happened. The
+// game decides what each control means and gives the help texts; the page only gives the
+// events.
 
 import init, { WebGame } from "./pkg/da_web.js";
 
@@ -107,7 +108,7 @@ window.addEventListener("keyup", (event) => {
   if (game?.key(event.code, event.key, false, event.timeStamp)) event.preventDefault();
 });
 
-/** The game picture pixel under the mouse pointer. */
+/** The game picture pixel under the pointer. */
 function picturePixel(event) {
   const box = canvas.getBoundingClientRect();
   return [
@@ -116,27 +117,33 @@ function picturePixel(event) {
   ];
 }
 
-function mouse(action, event) {
+function pointer(action, event) {
   if (!game) return;
   const [x, y] = picturePixel(event);
   game.pointer(action, x, y, event.timeStamp);
 }
 
-// The window gets the moves and the release of the left button also out of the canvas,
-// so that a walk with the button held goes on and ends.
-window.addEventListener("mousemove", (event) => mouse("move", event));
-canvas.addEventListener("mousedown", (event) => {
-  if (event.button === 0) mouse("primary-down", event);
-  if (event.button === 2) mouse("secondary-down", event);
+// Pointer events give the mouse, a finger and a pen in the same way. A touch has no moves
+// before it goes down, so the game first gets a move to the touched pixel. The canvas
+// captures the pointer, so that a walk with the button or the finger held goes on out of
+// the canvas and ends.
+window.addEventListener("pointermove", (event) => pointer("move", event));
+canvas.addEventListener("pointerdown", (event) => {
+  canvas.setPointerCapture(event.pointerId);
+  if (event.pointerType !== "mouse") pointer("move", event);
+  if (event.button === 0) pointer("primary-down", event);
+  if (event.button === 2) pointer("secondary-down", event);
   event.preventDefault();
 });
-window.addEventListener("mouseup", (event) => {
-  if (event.button === 0) mouse("primary-up", event);
-  if (event.button === 2) mouse("secondary-up", event);
-});
+for (const type of ["pointerup", "pointercancel"]) {
+  window.addEventListener(type, (event) => {
+    if (event.button === 0) pointer("primary-up", event);
+    if (event.button === 2) pointer("secondary-up", event);
+  });
+}
 canvas.addEventListener("contextmenu", (event) => event.preventDefault());
 // The moves above tell when the pointer is out of the canvas but on the page.
-document.documentElement.addEventListener("mouseleave", (event) => mouse("leave", event));
+document.documentElement.addEventListener("pointerleave", (event) => pointer("leave", event));
 
 window.addEventListener("blur", () => game?.release_keyboard(performance.now()));
 
