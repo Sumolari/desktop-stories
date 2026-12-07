@@ -6,7 +6,8 @@ use crate::attack;
 use crate::characters;
 use crate::command::Command;
 use crate::controls::{
-    self, Carried, Controls, EndScreen, Heading, MouseAction, MouseEvent, Point, Pose,
+    self, Carried, Controls, EndScreen, FOUND_ITEM_BLINK_TICKS, Heading, MouseAction, MouseEvent,
+    Point, Pose,
 };
 use crate::generator;
 use crate::input::Buttons;
@@ -302,6 +303,7 @@ impl GameState {
         let clicked = std::mem::take(&mut self.controls.take_item);
         if let Some((item, _)) = self.found_item {
             if !pressed.contains(Buttons::ATTACK) && !clicked {
+                self.blink_found_item();
                 return;
             }
             self.found_item = None;
@@ -1519,10 +1521,22 @@ impl GameState {
         }
     }
 
-    /// The item blinks at `at`, and the game stops until the action button takes it.
+    /// The item blinks at `at`, and the game stops until the attack button takes it.
     fn show_found_item(&mut self, item: u16, at: Position, events: &mut Vec<Event>) {
         events.push(Event::ItemShown { item, at });
         self.found_item = Some((item, at));
+        self.controls.found_item_shown = true;
+    }
+
+    /// A tick while the found item waits (timer mode 9, `seg4:0x2888`).
+    fn blink_found_item(&mut self) {
+        let controls = &mut self.controls;
+        controls.map_ticks = controls.map_ticks.saturating_add(1);
+        if controls.map_ticks >= FOUND_ITEM_BLINK_TICKS {
+            controls.map_ticks = 0;
+            controls.map_blink = !controls.map_blink;
+            controls.found_item_shown = controls.map_blink;
+        }
     }
 }
 

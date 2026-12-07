@@ -235,6 +235,23 @@ mod tests {
         assert_eq!(closed.message, None);
         assert!(cell(&closed).solved && cell(&closed).finished);
         assert_eq!(closed.found_item, Some((FIRST_ITEM, desk)));
+        let shown = |state: &GameState| {
+            crate::Scene::new(&game, state)
+                .overlays
+                .iter()
+                .any(|sprite| sprite.tile == FIRST_ITEM)
+        };
+        let blink: Vec<bool> = std::iter::successors(Some(closed.clone()), |state| {
+            Some(state.step(&game, Buttons::NONE).state)
+        })
+        .take(9)
+        .map(|state| shown(&state))
+        .collect();
+        assert_eq!(
+            blink,
+            [true, true, true, true, false, false, true, true, false],
+            "the flag starts clear and changes every 2 ticks"
+        );
         let taken = closed.step(&game, Buttons::ATTACK).state;
         assert_eq!(taken.found_item, None);
         assert!(taken.world.inventory.contains(&FIRST_ITEM));

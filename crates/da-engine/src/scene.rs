@@ -102,6 +102,19 @@ impl MapScene {
     }
 }
 
+/// The found item while it shows: the original draws it into the zone picture, as a script
+/// draws a tile.
+fn found_item(state: &GameState) -> Option<Sprite> {
+    let (tile, at) = state
+        .found_item
+        .filter(|_| state.controls.found_item_shown)?;
+    Some(Sprite {
+        x: at.x,
+        y: at.y,
+        tile,
+    })
+}
+
 impl Scene {
     #[must_use]
     pub fn new(game: &GameData, state: &GameState) -> Self {
@@ -121,7 +134,11 @@ impl Scene {
                 } else {
                     world.sprites(game)
                 },
-                world.overlay_sprites(),
+                world
+                    .overlay_sprites()
+                    .into_iter()
+                    .chain(found_item(state))
+                    .collect(),
             )
         });
         Self {

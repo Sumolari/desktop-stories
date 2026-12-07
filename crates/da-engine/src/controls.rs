@@ -86,6 +86,9 @@ use crate::world::{Direction, GameEnd, Position};
 
 /// The cell size in pixels.
 pub(crate) const CELL: i32 = 32;
+/// The ticks between two changes of the blink flag while a found item waits (timer mode 9,
+/// `seg4:0x28A6`).
+pub const FOUND_ITEM_BLINK_TICKS: u8 = 2;
 /// The size of the play area, in pixels.
 const PLAY_AREA: i32 = 288;
 /// The cursor points to an edge when it is this near to the edge of the play area.
@@ -276,13 +279,18 @@ pub struct Controls {
     pub take_item: bool,
     /// The world map shows in the play area (`+0x9E`, timer mode 7 with `+0x4C` = 4).
     pub map_open: bool,
-    /// The current cell of the map shows its marker (`+0x4A`). It changes every
-    /// [`crate::map_view::BLINK_TICKS`] ticks of the map, and it stays from one map to
-    /// the next.
+    /// The blink flag (`+0x4A`): the current cell of the map shows its marker, and a found
+    /// item shows. It changes every [`crate::map_view::BLINK_TICKS`] ticks of the map and
+    /// every [`FOUND_ITEM_BLINK_TICKS`] ticks while a found item waits, and it stays from
+    /// one blink to the next.
     pub map_blink: bool,
     /// The ticks since the last change of `map_blink` (`+0x92`). The won screen counts its
     /// ticks here too.
     pub map_ticks: u8,
+    /// The found item shows at its cell. The original draws it when it appears
+    /// (`seg4:0x7B8`), and then at each change of `map_blink`, it draws the item when the
+    /// flag is set and the cell without the item when it is clear (`seg4:0x28B0`).
+    pub found_item_shown: bool,
     /// A teleporter opened the map (`+0x64`): a click on a kind 1 cell can take the hero
     /// there. Every way out of the map clears it.
     pub map_teleport: bool,

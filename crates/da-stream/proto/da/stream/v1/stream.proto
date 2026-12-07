@@ -208,6 +208,8 @@ message Controls {
   optional sint32 scroll_thumb = 19;
   // The screen at the end of the game, if it shows.
   EndScreen end_screen = 20;
+  // The found item shows at its cell (it blinks).
+  bool found_item_shown = 21;
 }
 
 message EndScreen {
