@@ -7,12 +7,13 @@ use std::time::{Duration, Instant};
 
 use da_engine::window::CLIENT;
 use da_formats::GameData;
-use da_frontend::{Picture, Play, gamepad_help, key_help};
+use da_frontend::{AUDIO_RATE, Picture, Play, gamepad_help, key_help};
 use da_input::{
     Axis, Change, Control, ControlEvent, Device, GamepadButton, GamepadStyle, KeyCode,
     PointerAction, PointerEvent, StickReader,
 };
 use sdl3::GamepadSubsystem;
+use sdl3::audio::{AudioFormat, AudioSpec, AudioStreamOwner};
 use sdl3::event::{Event, WindowEvent};
 use sdl3::gamepad::{self, Gamepad};
 use sdl3::keyboard::{KeyboardState, Mod, Scancode};
@@ -29,6 +30,8 @@ zone 0. Texts of the game and results of the keys show in the terminal. Gamepads
 too; the terminal shows their buttons when they connect.
 The options, the games won and the history of the world generator stay in DESKADV.INI,
 in the folder of the exe file.
+The sound and music files (packed as `.wa_` and `.mi_` or not) are read from the folder
+of the daw file.
 Close the window to quit.
 Keys of the game: ";
 
@@ -184,6 +187,7 @@ fn run() -> Result<()> {
         Err(error) => return Err(format!("{}: {error}", profile_path.display()).into()),
     }
     let mut profile_saver = ProfileSaver::new(profile_path, &play);
+    load_sounds(&mut play, Path::new(daw), &read(exe)?);
     for (info, on) in play.toggles().iter() {
         let value = if on { "on" } else { "off" };
         let key = info.key.to_ascii_uppercase();
@@ -217,6 +221,7 @@ fn run() -> Result<()> {
     let gamepads = sdl.gamepad()?;
     let mut open_gamepads: HashMap<u32, OpenGamepad> = HashMap::new();
     let mut events = sdl.event_pump()?;
+    let audio = open_audio(&sdl);
 
     let mut texture = None;
     let start = Instant::now();
@@ -251,6 +256,9 @@ fn run() -> Result<()> {
             time,
         );
         let redraw = play.advance_to(time);
+        if let Some(audio) = &audio {
+            feed_audio(&mut play, audio);
+        }
         profile_saver.save_if_changed(&play)?;
         for line in play.take_log() {
             println!("{line}");
@@ -266,6 +274,92 @@ fn run() -> Result<()> {
             present(&mut canvas, texture)?;
         }
         std::thread::sleep(MIN_FRAME_TIME.saturating_sub(now.elapsed()));
+    }
+}
+
+/// Gives to `play` the sound files that it finds in the folder of `daw`, and the WAVE
+/// resources of the program. A missing file stays silent.
+fn load_sounds(play: &mut Play, daw: &Path, exe: &[u8]) {
+    let folder = daw.parent().unwrap_or(Path::new("."));
+    let found: HashMap<String, PathBuf> = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            (name, entry.path())
+        })
+        .collect();
+    let mut missing = Vec::new();
+    for name in play.sound_files() {
+        let bytes = if name == "deskadv.exe" {
+            Some(exe.to_vec())
+        } else {
+            let mut packed = name.clone();
+            packed.pop();
+            packed.push('_');
+            found
+                .get(&name)
+                .or_else(|| found.get(&packed))
+                .and_then(|path| fs::read(path).ok())
+        };
+        match bytes {
+            Some(bytes) => {
+                if let Err(error) = play.add_sound_file(&name, &bytes) {
+                    eprintln!("da-viewer: {error}");
+                }
+            }
+            None => missing.push(name),
+        }
+    }
+    if !missing.is_empty() {
+        eprintln!(
+            "da-viewer: no sound files {} in {}",
+            missing.join(", "),
+            folder.display()
+        );
+    }
+}
+
+/// The samples that wait in the audio stream: enough for a slow frame, few enough for
+/// a short delay of the sounds.
+const AUDIO_AHEAD: usize = AUDIO_RATE as usize / 15;
+
+/// A stream to the default audio device; `None`, with a message, when there is none.
+fn open_audio(sdl: &sdl3::Sdl) -> Option<AudioStreamOwner> {
+    let open = || -> Result<AudioStreamOwner> {
+        let spec = AudioSpec::new(
+            Some(i32::try_from(AUDIO_RATE)?),
+            Some(1),
+            Some(AudioFormat::f32_sys()),
+        );
+        let stream = sdl
+            .audio()?
+            .open_playback_device(&spec)?
+            .open_device_stream(Some(&spec))?;
+        stream.resume()?;
+        Ok(stream)
+    };
+    open()
+        .inspect_err(|error| eprintln!("da-viewer: no sound: {error}"))
+        .ok()
+}
+
+/// Puts the next samples of `play` into the audio stream.
+fn feed_audio(play: &mut Play, audio: &AudioStreamOwner) {
+    let queued = audio
+        .queued_bytes()
+        .ok()
+        .and_then(|bytes| usize::try_from(bytes).ok())
+        .unwrap_or(0)
+        / size_of::<f32>();
+    let mut samples = vec![0.0; AUDIO_AHEAD.saturating_sub(queued)];
+    if samples.is_empty() {
+        return;
+    }
+    play.mix_audio(&mut samples);
+    if let Err(error) = audio.put_data_f32(&samples) {
+        eprintln!("da-viewer: sound: {error}");
     }
 }
 

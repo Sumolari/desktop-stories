@@ -47,7 +47,9 @@
           # `da-web serve [DAW EXE]` also serves the game files, so that the page loads them
           # and the player does not choose them: the two files given, or else the files in
           # binary/ (desktop.daw or desktop.da_, deskadv.exe or deskadv.ex_). It links them
-          # into web/game/. All devices that can open the page can then download them.
+          # into web/game/, with the sound and music files of the folder of the data file
+          # (*.wav, *.wa_, *.mid, *.mi_), in lowercase. All devices that can open the page
+          # can then download them.
           # The server tells browsers not to keep the files (`Cache-Control: no-store`), so that
           # a reload after a new build always loads the new WebAssembly.
           da-web = pkgs.writeShellScriptBin "da-web" ''
@@ -74,7 +76,13 @@
                 mkdir "$game"
                 ln -s "$(realpath "$daw")" "$game/desktop.daw"
                 ln -s "$(realpath "$exe")" "$game/deskadv.exe"
-                echo "da-web: the page loads $daw and $exe"
+                for sound in "$(dirname "$daw")"/*; do
+                  name="$(basename "$sound" | tr "[:upper:]" "[:lower:]")"
+                  case "$name" in
+                    *.wav|*.wa_|*.mid|*.mi_) ln -s "$(realpath "$sound")" "$game/$name" ;;
+                  esac
+                done
+                echo "da-web: the page loads $exe, $daw and the sound files of its folder"
               else
                 echo "da-web: no game files; the page asks for them"
               fi

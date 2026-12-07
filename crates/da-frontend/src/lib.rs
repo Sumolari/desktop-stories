@@ -3,6 +3,7 @@
 //! with their times; it shows the picture, the status line, the log lines and the help
 //! of [`input`]. The meaning of each control is only in the bindings of [`input`].
 
+mod audio;
 pub mod frame_stats;
 pub mod input;
 mod motion;
@@ -25,8 +26,9 @@ use da_input::{
 use da_render::{BubbleButton, MissingTile, TextView};
 use da_session::Session;
 
+pub use crate::audio::AUDIO_RATE;
 pub use crate::frame_stats::{FrameRates, FrameStats};
-pub use crate::input::{Action, default_bindings, gamepad_help, help_lines, key_help};
+pub use crate::input::{Action, MENU_KEYS, default_bindings, gamepad_help, help_lines, key_help};
 use crate::motion::{Cells, Motion};
 pub use crate::toggles::{TOGGLES, Toggle, ToggleInfo, Toggles};
 
@@ -71,8 +73,7 @@ const WORLD_SIZE: u16 = 2;
 
 /// Section `OPTIONS` of `DESKADV.INI`. The original reads its keys at its start
 /// (`seg3:0x481D`, with these defaults) and writes them at its end (`seg3:0x4B36`, in this
-/// order). `PlaySound` and `PlayMusic` start at 1 (`seg3:0x47D2`); the front ends play no
-/// sound, so they only keep these two values.
+/// order). `PlaySound` and `PlayMusic` start at 1 (`seg3:0x47D2`).
 const OPTIONS: &str = "OPTIONS";
 const PLAY_SOUND: &str = "PlaySound";
 const PLAY_MUSIC: &str = "PlayMusic";
@@ -133,6 +134,7 @@ pub struct Play {
     window_active: bool,
     /// The lines of the open Ctrl+F8 dialog. It is modal, so the game pauses.
     information: Option<Vec<String>>,
+    audio: audio::Audio,
 }
 
 impl Play {
@@ -140,6 +142,7 @@ impl Play {
     #[must_use]
     pub fn new(game: GameData, first_zone: u16) -> Self {
         let zone_memory = generator::ZoneMemory::new(&game);
+        let audio = audio::Audio::new(&game);
         Self {
             game,
             session: None,
@@ -171,6 +174,7 @@ impl Play {
             ctrl: false,
             window_active: true,
             information: None,
+            audio,
         }
     }
 
@@ -274,6 +278,9 @@ impl Play {
         self.difficulty = word(DIFFICULTY, DEFAULT_DIFFICULTY);
         self.set_world_size(word(WORLD_SIZE_KEY, WORLD_SIZE));
         self.world_options.games_won = word(COUNT, 0);
+        self.audio.play_sound = profile.int(OPTIONS, PLAY_SOUND, 1) != 0;
+        self.audio
+            .set_play_music(profile.int(OPTIONS, PLAY_MUSIC, 1) != 0);
         self.world_options.history = generator::History::read(&profile);
         self.profile = profile;
     }
@@ -285,8 +292,8 @@ impl Play {
         let mut profile = self.profile.clone();
         let speed = i32::try_from(self.tick_length.as_millis()).unwrap_or(0);
         let options = [
-            (PLAY_SOUND, profile.int(OPTIONS, PLAY_SOUND, 1)),
-            (PLAY_MUSIC, profile.int(OPTIONS, PLAY_MUSIC, 1)),
+            (PLAY_SOUND, i32::from(self.audio.play_sound)),
+            (PLAY_MUSIC, i32::from(self.audio.play_music)),
             (DIFFICULTY, i32::from(self.difficulty)),
             (GAME_SPEED, speed),
             (WORLD_SIZE_KEY, i32::from(self.world_options.world_size)),
@@ -296,6 +303,28 @@ impl Play {
             profile.set_int(OPTIONS, key, value);
         }
         profile.text()
+    }
+
+    /// The names of the files with the sounds and the music, in lowercase and unpacked.
+    /// A front end gives each file that it finds to [`Play::add_sound_file`], also in
+    /// its packed form (for example `push.wa_` for `push.wav`).
+    #[must_use]
+    pub fn sound_files(&self) -> Vec<String> {
+        self.audio.files()
+    }
+
+    /// Takes the sounds of a file of [`Play::sound_files`].
+    ///
+    /// # Errors
+    /// Returns an error when the file cannot be unpacked or decoded.
+    pub fn add_sound_file(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        self.audio.add_file(name, bytes)
+    }
+
+    /// Writes the next samples of the sounds and the music into `out`: mono, from -1 to 1,
+    /// at [`AUDIO_RATE`]. A front end asks for them as its audio output needs them.
+    pub fn mix_audio(&mut self, out: &mut [f32]) {
+        self.audio.mix(out);
     }
 
     /// A number that changes when [`Play::profile_text`] can change, so that a front end
@@ -374,6 +403,7 @@ impl Play {
         self.cells_before = None;
         self.cells_now = Some(Cells::of(&state.world));
         self.session = Some(Session::new(state));
+        self.audio.game_starts();
         self.sync_active();
         self.redraw = true;
     }
@@ -441,6 +471,21 @@ impl Play {
             self.state_information(time);
             return true;
         }
+        if change == Change::Down && self.ctrl {
+            match code {
+                Some(KeyCode::KeyS) => {
+                    self.audio.play_sound = !self.audio.play_sound;
+                    self.option_changed("sound", self.audio.play_sound);
+                    return true;
+                }
+                Some(KeyCode::KeyM) => {
+                    self.audio.set_play_music(!self.audio.play_music);
+                    self.option_changed("music", self.audio.play_music);
+                    return true;
+                }
+                _ => {}
+            }
+        }
         let Some(transitions) = self.mixer.key(device, code, character, change, time) else {
             if device == Device::KEYBOARD {
                 self.other_key(change, time);
@@ -481,6 +526,14 @@ impl Play {
         self.information = Some(lines);
         self.sync_active();
         self.redraw = true;
+    }
+
+    /// "Sonido Activado" (Ctrl+S, `seg3:0xC0B2`) or "Música Activada" (Ctrl+M,
+    /// `seg3:0xC140`) changed.
+    fn option_changed(&mut self, name: &str, on: bool) {
+        self.profile_changes += 1;
+        self.log
+            .push(format!("{name} {}", if on { "on" } else { "off" }));
     }
 
     /// "Aceptar" of the Ctrl+F8 dialog.
@@ -980,6 +1033,16 @@ impl Play {
                 .any(|event| matches!(event, Event::Said { .. }));
             if let (true, Some(message)) = (said, &outcome.state.message) {
                 self.log.push(format!("{} (press Enter)", message.text));
+            }
+            for event in &outcome.events {
+                match *event {
+                    Event::Sound { sound } => self.audio.sound(sound),
+                    Event::ProgramWave { resource } => self.audio.program_wave(resource),
+                    _ => {}
+                }
+            }
+            if !outcome.state.in_zone_change() {
+                self.audio.start_frames_ended();
             }
             for event in &outcome.events {
                 if let Event::GameEnded { end } = *event {

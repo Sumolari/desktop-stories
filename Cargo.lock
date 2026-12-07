@@ -198,6 +198,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "da-audio"
+version = "0.1.0"
+dependencies = [
+ "da-formats",
+]
+
+[[package]]
 name = "da-cli"
 version = "0.1.0"
 dependencies = [
@@ -239,6 +246,7 @@ version = "0.1.0"
 name = "da-frontend"
 version = "0.1.0"
 dependencies = [
+ "da-audio",
  "da-engine",
  "da-formats",
  "da-input",

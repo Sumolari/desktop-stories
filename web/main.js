@@ -1,5 +1,5 @@
 // Connects the page to the game: file inputs, keys, the pointer (mouse, touch or pen),
-// gamepads, the canvas and the frame loop. Input events and frames use the same clock
+// gamepads, the canvas, the sound and the frame loop. Input events and frames use the same clock
 // (performance.now), so the game applies each input at the time when it happened. The
 // game decides what each control means and gives the help texts; the page only gives the
 // events.
@@ -26,6 +26,7 @@ $("load").addEventListener("submit", async (event) => {
       [$("daw"), $("exe")].map(async (input) => new Uint8Array(await input.files[0].arrayBuffer())),
     );
     begin(daw, exe);
+    for (const file of $("sounds").files) addSound(file.name, new Uint8Array(await file.arrayBuffer()));
   } catch (error) {
     $("load-error").textContent = `Cannot read the files: ${error.message ?? error}`;
   }
@@ -37,7 +38,10 @@ const served = await Promise.all(["game/desktop.daw", "game/deskadv.exe"].map(fe
   () => null,
 );
 try {
-  if (served) begin(...served);
+  if (served) {
+    begin(...served);
+    loadServedSounds();
+  }
 } catch (error) {
   $("load-error").textContent = `Cannot read the files of the server: ${error.message ?? error}`;
 }
@@ -49,9 +53,39 @@ async function fetchBytes(path) {
   return new Uint8Array(await response.arrayBuffer());
 }
 
+/**
+ * Gives the game a sound or music file, when it is one of `game.sound_files()` (packed,
+ * as `push.wa_`, or not, as `push.wav`).
+ */
+function addSound(fileName, bytes) {
+  const name = fileName.toLowerCase();
+  const wanted = game
+    .sound_files()
+    .find((file) => file === name || `${file.slice(0, -1)}_` === name);
+  if (!wanted) return;
+  try {
+    game.add_sound_file(wanted, bytes);
+  } catch (error) {
+    log(`${fileName}: ${error.message ?? error}`);
+  }
+}
+
+/** Loads the sound files that `da-web serve` links into game/. A missing file stays silent. */
+async function loadServedSounds() {
+  for (const name of game.sound_files()) {
+    if (name === "deskadv.exe") continue;
+    const packed = `${name.slice(0, -1)}_`;
+    const bytes = await fetchBytes(`game/${packed}`)
+      .catch(() => fetchBytes(`game/${name}`))
+      .catch(() => null);
+    if (bytes) addSound(name, bytes);
+  }
+}
+
 /** Starts the page with the bytes of the two game files. */
 function begin(daw, exe) {
   game = new WebGame(daw, exe, Number($("zone").value));
+  addSound("deskadv.exe", exe);
   $("zone").max = game.last_zone();
   game.load_profile(localStorage.getItem(PROFILE_KEY) ?? "");
   savedProfileChanges = game.profile_changes();
@@ -107,6 +141,7 @@ function startWith(startGame) {
 
 window.addEventListener("keydown", (event) => {
   if (!game || event.target instanceof HTMLInputElement) return;
+  startAudio();
   if (game.key(event.code, event.key, true, event.timeStamp)) event.preventDefault();
 });
 
@@ -135,6 +170,7 @@ function pointer(action, event) {
 // the canvas and ends.
 window.addEventListener("pointermove", (event) => pointer("move", event));
 canvas.addEventListener("pointerdown", (event) => {
+  startAudio();
   canvas.setPointerCapture(event.pointerId);
   if (event.pointerType !== "mouse") pointer("move", event);
   if (event.button === 0) pointer("primary-down", event);
@@ -189,9 +225,44 @@ window.addEventListener("gamepaddisconnected", (event) => {
 function frame(time) {
   pollGamepads(time);
   if (game.frame(time)) draw();
+  playAudio(time);
   saveProfile();
   for (const line of game.take_log()) log(line);
   requestAnimationFrame(frame);
+}
+
+// The sound plays on the clock of Web Audio. At each frame the page asks the game for the
+// samples until a little after that clock. Browsers start Web Audio only after a key or a
+// click on the page.
+const AUDIO_AHEAD_SECONDS = 0.1;
+let audio = null;
+let audioTime = 0;
+let lastFrameTime = null;
+
+function startAudio() {
+  audio ??= new AudioContext();
+  if (audio.state === "suspended") audio.resume();
+}
+
+function playAudio(time) {
+  const rate = WebGame.audio_rate();
+  const elapsed = lastFrameTime === null ? 0 : (time - lastFrameTime) / 1000;
+  lastFrameTime = time;
+  if (audio?.state !== "running") {
+    // Without Web Audio, the sounds of this time go by unheard.
+    game.mix_audio(Math.min(rate, Math.round(elapsed * rate)));
+    return;
+  }
+  audioTime = Math.max(audioTime, audio.currentTime);
+  const count = Math.round((audio.currentTime + AUDIO_AHEAD_SECONDS - audioTime) * rate);
+  if (count <= 0) return;
+  const buffer = audio.createBuffer(1, count, rate);
+  buffer.copyToChannel(game.mix_audio(count), 0);
+  const source = audio.createBufferSource();
+  source.buffer = buffer;
+  source.connect(audio.destination);
+  source.start(audioTime);
+  audioTime += count / rate;
 }
 
 function saveProfile() {

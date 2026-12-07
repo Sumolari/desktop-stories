@@ -219,6 +219,14 @@ pub fn help_lines(
     lines
 }
 
+/// The shortcut keys of menu commands of the original that [`crate::Play::key`] knows. They
+/// are not bindings: as in the original, they do not change.
+pub const MENU_KEYS: [(&str, &str); 3] = [
+    ("Ctrl+S", "sound on or off"),
+    ("Ctrl+M", "music on or off"),
+    ("Ctrl+F8", "state information"),
+];
+
 /// The help of the keyboard and the mouse, as one text.
 #[must_use]
 pub fn key_help(bindings: &Bindings<Action>) -> String {
@@ -226,6 +234,9 @@ pub fn key_help(bindings: &Bindings<Action>) -> String {
         "left mouse button = walk towards the cursor, right mouse button = attack, with Num \
          Lock off the number pad walks and 0 attacks",
     );
+    for (key, description) in MENU_KEYS {
+        let _ = write!(text, ", {key} = {description}");
+    }
     for (labels, description) in help_lines(bindings, ControlKind::Keyboard, GamepadStyle::Generic)
     {
         let _ = write!(text, ", {} = {description}", labels.join(" or "));

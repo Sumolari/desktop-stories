@@ -1,0 +1,197 @@
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+use crate::Pcm;
+
+/// The channels that the original opens (`WaveMixOpenChannel(session, 8, WMIX_OPENCOUNT)`,
+/// `seg4:0x4D36`).
+pub const WAVE_CHANNELS: usize = 8;
+
+/// Mixes the WAV sounds and the music into mono samples at one rate.
+///
+/// The original plays each WAV sound with `WMIX_USELRUCHANNEL` and without
+/// `WMIX_CLEARQUEUE` (`seg3:0xE5D6`): `WaveMix` takes the channel that it used least
+/// recently and puts the sound at the end of its queue, so a sound waits when all 8
+/// channels are busy. Each music file plays from its start when it plays again, and
+/// other music files go on (each is an MCI device of its own).
+#[derive(Debug, Clone)]
+pub struct Mixer {
+    rate: u32,
+    channels: [Channel; WAVE_CHANNELS],
+    music: Vec<(usize, Playing)>,
+    /// Counts the sounds, for the channel used least recently.
+    plays: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Channel {
+    queue: VecDeque<Playing>,
+    last_use: u64,
+}
+
+#[derive(Debug, Clone)]
+struct Playing {
+    pcm: Arc<Pcm>,
+    /// The position in the samples of `pcm`.
+    position: f64,
+}
+
+impl Playing {
+    fn new(pcm: Arc<Pcm>) -> Self {
+        Self { pcm, position: 0.0 }
+    }
+
+    /// Adds the next sample at `rate`; returns false at the end.
+    fn add_to(&mut self, out: &mut f32, rate: u32) -> bool {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let index = self.position as usize;
+        let samples = &self.pcm.samples;
+        let Some(&first) = samples.get(index) else {
+            return false;
+        };
+        let second = samples.get(index + 1).copied().unwrap_or(first);
+        #[allow(clippy::cast_possible_truncation)]
+        let part = self.position.fract() as f32;
+        *out += first + (second - first) * part;
+        self.position += f64::from(self.pcm.rate) / f64::from(rate);
+        true
+    }
+}
+
+impl Mixer {
+    #[must_use]
+    pub fn new(rate: u32) -> Self {
+        Self {
+            rate,
+            channels: Default::default(),
+            music: Vec::new(),
+            plays: 0,
+        }
+    }
+
+    #[must_use]
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
+
+    /// Plays a WAV sound on the channel used least recently, after the sounds that wait
+    /// there.
+    pub fn play_wave(&mut self, pcm: Arc<Pcm>) {
+        self.plays += 1;
+        if let Some(channel) = self
+            .channels
+            .iter_mut()
+            .min_by_key(|channel| channel.last_use)
+        {
+            channel.last_use = self.plays;
+            channel.queue.push_back(Playing::new(pcm));
+        }
+    }
+
+    /// Plays music file `id` from its start; the other music files go on.
+    pub fn play_music(&mut self, id: usize, pcm: Arc<Pcm>) {
+        self.music.retain(|(playing, _)| *playing != id);
+        self.music.push((id, Playing::new(pcm)));
+    }
+
+    /// Stops all music.
+    pub fn stop_music(&mut self) {
+        self.music.clear();
+    }
+
+    /// Whether a sound or music plays or waits.
+    #[must_use]
+    pub fn is_playing(&self) -> bool {
+        !self.music.is_empty()
+            || self
+                .channels
+                .iter()
+                .any(|channel| !channel.queue.is_empty())
+    }
+
+    /// Writes the next samples into `out`.
+    pub fn mix(&mut self, out: &mut [f32]) {
+        out.fill(0.0);
+        let rate = self.rate;
+        for channel in &mut self.channels {
+            for sample in out.iter_mut() {
+                while let Some(playing) = channel.queue.front_mut() {
+                    if playing.add_to(sample, rate) {
+                        break;
+                    }
+                    channel.queue.pop_front();
+                }
+            }
+        }
+        for (_, playing) in &mut self.music {
+            for sample in out.iter_mut() {
+                if !playing.add_to(sample, rate) {
+                    break;
+                }
+            }
+        }
+        self.music
+            .retain(|(_, playing)| playing.position < playing_len(playing));
+        for sample in out.iter_mut() {
+            *sample = sample.clamp(-1.0, 1.0);
+        }
+    }
+}
+
+fn playing_len(playing: &Playing) -> f64 {
+    #[allow(clippy::cast_precision_loss)]
+    let len = playing.pcm.samples.len() as f64;
+    len
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pcm(samples: &[f32]) -> Arc<Pcm> {
+        Arc::new(Pcm {
+            rate: 100,
+            samples: samples.to_vec(),
+        })
+    }
+
+    #[test]
+    fn sounds_add_up_and_a_ninth_sound_waits_for_the_oldest_channel() {
+        let mut mixer = Mixer::new(100);
+        for _ in 0..WAVE_CHANNELS {
+            mixer.play_wave(pcm(&[0.1, 0.1]));
+        }
+        mixer.play_wave(pcm(&[0.05]));
+        let mut out = [0.0; 4];
+        mixer.mix(&mut out);
+        let expected = [0.8, 0.8, 0.05, 0.0];
+        for (value, wanted) in out.iter().zip(expected) {
+            assert!((value - wanted).abs() < 1e-5, "{out:?}");
+        }
+        assert!(!mixer.is_playing());
+    }
+
+    #[test]
+    fn a_sound_at_a_lower_rate_is_stretched() {
+        let mut mixer = Mixer::new(200);
+        mixer.play_wave(pcm(&[0.0, 0.5]));
+        let mut out = [0.0; 4];
+        mixer.mix(&mut out);
+        assert_eq!(out, [0.0, 0.25, 0.5, 0.5]);
+    }
+
+    #[test]
+    fn music_starts_again_when_it_plays_again_and_stops_on_request() {
+        let mut mixer = Mixer::new(100);
+        mixer.play_music(1, pcm(&[0.1, 0.2, 0.3]));
+        let mut out = [0.0; 1];
+        mixer.mix(&mut out);
+        mixer.play_music(1, pcm(&[0.1, 0.2, 0.3]));
+        mixer.play_music(2, pcm(&[0.5]));
+        mixer.mix(&mut out);
+        assert!((out[0] - 0.6).abs() < 1e-6);
+        mixer.stop_music();
+        mixer.mix(&mut out);
+        assert_eq!(out, [0.0]);
+    }
+}

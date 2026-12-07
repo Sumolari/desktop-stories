@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use da_formats::GameData;
-use da_frontend::{Action, Play, TOGGLES, Toggle, help_lines};
+use da_frontend::{AUDIO_RATE, Action, MENU_KEYS, Play, TOGGLES, Toggle, help_lines};
 use da_input::{
     Change, ControlKind, Device, GamepadPoller, GamepadStyle, KeyCode, PointerAction, PointerEvent,
     Transition,
@@ -175,10 +175,46 @@ impl WebGame {
         } else {
             (ControlKind::Gamepad, GamepadStyle::from_name(gamepad_id))
         };
+        let menu_keys = MENU_KEYS
+            .iter()
+            .filter(|_| kind == ControlKind::Keyboard)
+            .map(|(key, text)| (vec![(*key).to_owned()], (*text).to_owned()));
         help_lines(self.play.bindings(), kind, style)
             .into_iter()
+            .chain(menu_keys)
             .map(|(labels, text)| web_help::HelpEntry { labels, text })
             .collect()
+    }
+
+    /// The names of the sound and music files that the game can use, in lowercase and
+    /// unpacked. The page gives each file that it finds to [`WebGame::add_sound_file`],
+    /// also in its packed form (for example `push.wa_` for `push.wav`).
+    #[must_use]
+    pub fn sound_files(&self) -> Vec<String> {
+        self.play.sound_files()
+    }
+
+    /// Takes the sounds of a file of [`WebGame::sound_files`].
+    ///
+    /// # Errors
+    /// Returns an error when the file cannot be unpacked or decoded.
+    pub fn add_sound_file(&mut self, name: &str, bytes: &[u8]) -> Result<(), JsError> {
+        self.play
+            .add_sound_file(name, bytes)
+            .map_err(|error| JsError::new(&error))
+    }
+
+    /// The rate of the samples of [`WebGame::mix_audio`], in samples a second.
+    #[must_use]
+    pub fn audio_rate() -> u32 {
+        AUDIO_RATE
+    }
+
+    /// The next `count` samples of the sounds and the music: mono, from -1 to 1.
+    pub fn mix_audio(&mut self, count: usize) -> Vec<f32> {
+        let mut samples = vec![0.0; count];
+        self.play.mix_audio(&mut samples);
+        samples
     }
 
     /// Counts a frame at `time_ms` (the `requestAnimationFrame` time), runs the ticks

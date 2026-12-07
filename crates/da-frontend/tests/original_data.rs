@@ -407,3 +407,35 @@ fn ctrl_f8_tells_the_zone_the_hero_cell_and_the_goal() {
     );
     assert_eq!(log, [expected]);
 }
+
+/// All sound and music files decode, and the theme plays at the end of the start of the
+/// first world.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn the_sound_files_load_and_the_theme_plays_after_the_start_of_the_first_world() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+    let mut play = Play::new(load(), 0);
+    for name in play.sound_files() {
+        let packed = if name == "deskadv.exe" {
+            "deskadv.ex_".to_owned()
+        } else {
+            format!("{}_", &name[..name.len() - 1])
+        };
+        let bytes = std::fs::read(root.join(&packed)).expect(&packed);
+        play.add_sound_file(&name, &bytes).expect(&name);
+    }
+    let mut samples = vec![0.0; 2205];
+    play.mix_audio(&mut samples);
+    assert!(samples.iter().all(|sample| *sample == 0.0));
+    play.start_world().unwrap();
+    for tenth in 0..50 {
+        play.advance_to(Duration::from_millis(tenth * 100));
+    }
+    // The theme file starts with 1.8 seconds of rest.
+    let mut samples = vec![0.0; 22050 * 3];
+    play.mix_audio(&mut samples);
+    assert!(
+        samples.iter().any(|sample| *sample != 0.0),
+        "the theme plays"
+    );
+}

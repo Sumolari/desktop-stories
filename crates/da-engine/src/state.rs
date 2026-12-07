@@ -1293,6 +1293,13 @@ impl GameState {
         })
     }
 
+    /// Whether the frames of a zone change or of a game start (timer modes 6 and 11) still
+    /// run: their last check, at frame 10, is still to come.
+    #[must_use]
+    pub fn in_zone_change(&self) -> bool {
+        self.in_zone_change_frames()
+    }
+
     /// The frame (0 to 10) of a zone change that the last tick drew (`seg4:0x0000`).
     /// Frames 0 to 4 put black on ring 0 to 4 of the play area, from the edge in, over
     /// the last picture of the old zone; frame 5 changes the zone; frames 6 to 9 show the
