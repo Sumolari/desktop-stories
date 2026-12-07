@@ -40,13 +40,39 @@ const CORNER: [i32; 6] = [6, 4, 3, 2, 1, 1];
 /// The height of the tail.
 const TAIL: i32 = 16;
 
-/// The buttons of the bubble, in window pixels. The bitmap names are those of the program;
-/// the "DNA" pictures point up, and the "UPA" pictures point down. Each bitmap has the
-/// endings "U" (enabled), "D" (pressed), "F" (focus) and "X" (disabled).
+/// The left of the buttons of the bubble, in window pixels. Each button is a square.
 const BUTTON_LEFT: i32 = 179;
-const SCROLL_UP: (&str, i32) = ("DNA", 34);
-const SCROLL_DOWN: (&str, i32) = ("UPA", 50);
-const CLOSE: &str = "CLOSE";
+const BUTTON_SIZE: i32 = 16;
+
+/// A button of the bubble (a `CBitmapButton` of dialog 134).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BubbleButton {
+    ScrollUp,
+    ScrollDown,
+    /// Closes the text with OK, as the action button.
+    Close,
+}
+
+impl BubbleButton {
+    /// The name of the bitmaps of the program. The "DNA" pictures point up, and the "UPA"
+    /// pictures point down. Each bitmap has the endings "U" (enabled), "D" (pushed), "F"
+    /// (focus) and "X" (disabled).
+    fn bitmap(self) -> &'static str {
+        match self {
+            Self::ScrollUp => "DNA",
+            Self::ScrollDown => "UPA",
+            Self::Close => "CLOSE",
+        }
+    }
+}
+
+/// What the bubble of the open text shows: the first line of the text (at most
+/// [`last_scroll`]), and the button that shows as pushed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TextView {
+    pub scroll: usize,
+    pub pushed: Option<BubbleButton>,
+}
 
 /// The first line that the bubble of `text` can show: the scroll stops when the last line
 /// shows (`seg4:0xC7AE`).
@@ -55,9 +81,9 @@ pub fn last_scroll(text: &str) -> usize {
     wrap(text).len().saturating_sub(MOST_LINES)
 }
 
-/// Draws the bubble of `message` on `play_area`, with the text from line `scroll` (at most
-/// [`last_scroll`]). Pixels out of `play_area` are left out.
-pub fn draw(play_area: &mut IndexedImage, game: &GameData, message: &Message, scroll: usize) {
+/// Draws the bubble of `message` on `play_area` as `view` tells. Pixels out of `play_area`
+/// are left out.
+pub fn draw(play_area: &mut IndexedImage, game: &GameData, message: &Message, view: TextView) {
     let lines = wrap(&message.text);
     let line_count = lines.len().max(1);
     let layout = Layout::new(message.anchor, line_count);
@@ -77,9 +103,14 @@ pub fn draw(play_area: &mut IndexedImage, game: &GameData, message: &Message, sc
         }
     }
     fill_triangle(layout.tail, |x, y| put(x, y, WHITE));
-    let scroll = scroll.min(line_count.saturating_sub(MOST_LINES));
-    for (name, top, enabled) in buttons(line_count, scroll) {
-        let ending = if enabled { 'U' } else { 'X' };
+    let scroll = view.scroll.min(line_count.saturating_sub(MOST_LINES));
+    for (button, top, enabled) in buttons(line_count, scroll) {
+        let ending = match (enabled, view.pushed == Some(button)) {
+            (false, _) => 'X',
+            (true, true) => 'D',
+            (true, false) => 'U',
+        };
+        let name = button.bitmap();
         if let Some(bitmap) = game.bitmaps.get(&format!("{name}{ending}")) {
             draw_bitmap(play_area, bitmap, window.x + BUTTON_LEFT, window.y + top);
         }
@@ -101,10 +132,10 @@ pub fn draw(play_area: &mut IndexedImage, game: &GameData, message: &Message, sc
     }
 }
 
-/// The buttons that show, from the top: their bitmap name, their top in window pixels, and
-/// whether they are enabled. With more lines than show, the close button is disabled until
+/// The buttons that show, from the top: the button, its top in window pixels, and whether
+/// it is enabled. With more lines than show, the close button is disabled until
 /// the last line shows (`seg4:0xCA61`, `seg4:0xC7FA`).
-fn buttons(line_count: usize, scroll: usize) -> Vec<(&'static str, i32, bool)> {
+fn buttons(line_count: usize, scroll: usize) -> Vec<(BubbleButton, i32, bool)> {
     if line_count <= MOST_LINES {
         let top = match line_count {
             0 | 1 => 20,
@@ -113,14 +144,31 @@ fn buttons(line_count: usize, scroll: usize) -> Vec<(&'static str, i32, bool)> {
             4 => 64,
             _ => 66,
         };
-        return vec![(CLOSE, top, true)];
+        return vec![(BubbleButton::Close, top, true)];
     }
     let at_end = scroll + MOST_LINES >= line_count;
     vec![
-        (SCROLL_UP.0, SCROLL_UP.1, scroll > 0),
-        (SCROLL_DOWN.0, SCROLL_DOWN.1, !at_end),
-        (CLOSE, 66, at_end),
+        (BubbleButton::ScrollUp, 34, scroll > 0),
+        (BubbleButton::ScrollDown, 50, !at_end),
+        (BubbleButton::Close, 66, at_end),
     ]
+}
+
+/// The enabled button of the bubble of `message` at the play-area pixel `at`, with the text
+/// from line `scroll`. A disabled button gets no mouse messages.
+#[must_use]
+pub fn button_at(message: &Message, scroll: usize, at: Point) -> Option<BubbleButton> {
+    let line_count = wrap(&message.text).len().max(1);
+    let window = Layout::new(message.anchor, line_count).window;
+    let scroll = scroll.min(line_count.saturating_sub(MOST_LINES));
+    let x = at.x - window.x - BUTTON_LEFT;
+    buttons(line_count, scroll)
+        .into_iter()
+        .find(|&(_, top, enabled)| {
+            let y = at.y - window.y - top;
+            enabled && (0..BUTTON_SIZE).contains(&x) && (0..BUTTON_SIZE).contains(&y)
+        })
+        .map(|(button, _, _)| button)
 }
 
 /// Draws `bitmap` with its top left pixel at `x` `y`, in the static Windows colors.
@@ -320,8 +368,14 @@ mod tests {
             anchor: at(240, 208),
             text: String::new(),
             game_dialog: true,
+            gives: None,
         };
-        draw(&mut image, &da_engine::test_game::game(), &message, 0);
+        draw(
+            &mut image,
+            &da_engine::test_game::game(),
+            &message,
+            TextView::default(),
+        );
         let white_span = |y: usize| {
             let row = &image.pixels[y * 288..(y + 1) * 288];
             let first = row.iter().position(|&pixel| pixel == WHITE);
@@ -344,18 +398,58 @@ mod tests {
     /// down is disabled and close enabled.
     #[test]
     fn the_buttons_follow_the_scroll() {
-        assert_eq!(buttons(3, 0), [("CLOSE", 40, true)]);
+        use BubbleButton::{Close, ScrollDown, ScrollUp};
+        assert_eq!(buttons(3, 0), [(Close, 40, true)]);
         assert_eq!(
             buttons(7, 0),
-            [("DNA", 34, false), ("UPA", 50, true), ("CLOSE", 66, false)]
+            [
+                (ScrollUp, 34, false),
+                (ScrollDown, 50, true),
+                (Close, 66, false)
+            ]
         );
         assert_eq!(
             buttons(7, 1),
-            [("DNA", 34, true), ("UPA", 50, true), ("CLOSE", 66, false)]
+            [
+                (ScrollUp, 34, true),
+                (ScrollDown, 50, true),
+                (Close, 66, false)
+            ]
         );
         assert_eq!(
             buttons(7, 2),
-            [("DNA", 34, true), ("UPA", 50, false), ("CLOSE", 66, true)]
+            [
+                (ScrollUp, 34, true),
+                (ScrollDown, 50, false),
+                (Close, 66, true)
+            ]
+        );
+    }
+
+    /// As the clicks in QEMU on the mission text of Marcus (12 lines, anchor (144, 48)): the
+    /// window is at (43, 66), and the scroll-down button is at window (179, 50).
+    #[test]
+    fn a_point_on_an_enabled_button_finds_it() {
+        let message = Message {
+            anchor: Point { x: 144, y: 48 },
+            text: ["line"; 12].join("\n"),
+            game_dialog: true,
+            gives: None,
+        };
+        let at = |x, y| Point { x, y };
+        assert_eq!(
+            button_at(&message, 0, at(222, 116)),
+            Some(BubbleButton::ScrollDown)
+        );
+        assert_eq!(
+            button_at(&message, 0, at(237, 131)),
+            Some(BubbleButton::ScrollDown)
+        );
+        assert_eq!(button_at(&message, 0, at(238, 116)), None);
+        assert_eq!(button_at(&message, 0, at(230, 100)), None, "up is disabled");
+        assert_eq!(
+            button_at(&message, 7, at(230, 140)),
+            Some(BubbleButton::Close)
         );
     }
 

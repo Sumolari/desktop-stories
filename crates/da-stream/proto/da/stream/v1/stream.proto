@@ -62,6 +62,8 @@ message Buttons {
   bool down_right = 11;
   // Opens and closes the world map (M in the original).
   bool map = 12;
+  // Closes a text with cancel (Esc in the original).
+  bool cancel = 13;
 }
 
 message MouseEvent {
@@ -468,6 +470,8 @@ message Text {
   string text = 2;
   // The text dialog of the game shows it, not the script interpreter.
   bool game_dialog = 3;
+  // The item that Marcus gives when the text closes with OK.
+  ItemAt gives = 5;
 }
 
 message ItemAt {

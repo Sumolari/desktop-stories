@@ -114,6 +114,10 @@ pub struct Message {
     /// The text dialog of the game (`seg4:0x9E6A`: item drops, the inventory and the map)
     /// shows it, not the script interpreter. That dialog ends the walk when it closes.
     pub game_dialog: bool,
+    /// The item that blinks at a cell after the text, when the text closes with the action
+    /// button and not with cancel: the first item of Marcus (`seg4:0x3A91`). That close
+    /// also solves and finishes the current world cell.
+    pub gives: Option<(u16, Position)>,
 }
 
 /// A check of the actions of one zone that is in progress.
@@ -383,6 +387,7 @@ impl ScriptRun {
                     anchor,
                     text: command.text.clone(),
                     game_dialog: false,
+                    gives: None,
                 }));
             }
             i::WAIT => return Some(Pause::Wait(delay(a0))),

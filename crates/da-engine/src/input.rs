@@ -9,7 +9,7 @@ use crate::controls::Heading;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Buttons(u16);
 
-const BUTTON_NAMES: [(Buttons, &str); 12] = [
+const BUTTON_NAMES: [(Buttons, &str); 13] = [
     (Buttons::UP, "up"),
     (Buttons::DOWN, "down"),
     (Buttons::LEFT, "left"),
@@ -22,6 +22,7 @@ const BUTTON_NAMES: [(Buttons, &str); 12] = [
     (Buttons::PUSH, "push"),
     (Buttons::ATTACK, "attack"),
     (Buttons::MAP, "map"),
+    (Buttons::CANCEL, "cancel"),
 ];
 
 /// The walk keys of the original and their directions (`seg4:0x2536`). Two of them held
@@ -58,6 +59,9 @@ impl Buttons {
     /// Opens and closes the world map when the locator is the first item. The original
     /// game uses M.
     pub const MAP: Self = Self(2048);
+    /// Closes a text with `IDCANCEL` instead of `IDOK`: the original game uses Esc. Out of
+    /// a text it is a key without a button.
+    pub const CANCEL: Self = Self(4096);
 
     #[must_use]
     pub fn contains(self, other: Self) -> bool {

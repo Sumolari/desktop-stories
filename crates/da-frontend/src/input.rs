@@ -141,6 +141,7 @@ pub fn default_bindings() -> Bindings<Action> {
         (Control::Key(KeyCode::Insert), Buttons::ATTACK),
         (Control::Key(KeyCode::KeyA), Buttons::ATTACK),
         (Control::Key(KeyCode::KeyM), Buttons::MAP),
+        (Control::Key(KeyCode::Escape), Buttons::CANCEL),
         (Control::Gamepad(GamepadButton::South), Buttons::ATTACK),
         (Control::Gamepad(GamepadButton::East), Buttons::ACTION),
         (Control::Gamepad(GamepadButton::West), Buttons::ATTACK),

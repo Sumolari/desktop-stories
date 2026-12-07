@@ -60,8 +60,9 @@ An input script is a text file. `#` starts a comment. Lines:
   item 696       give the hero item 696 at the start (optional, one line per item)
   random c       random generator: c (default), splitmix, or sequence 5 0 32767
   12 right       hold Right for 12 ticks (also: up, down, left, up-left, up-right,
-                 down-left, down-right, action, push, attack; join them with +; - for
-                 nothing). New buttons count as pressed, missing ones as released
+                 down-left, down-right, action, push, attack, map, cancel; join them
+                 with +; - for nothing). New buttons count as pressed, missing ones as
+                 released
   drop 696       drop item 696 on the hero before the next tick
   press up       press Up before the next tick
   release up     release Up before the next tick

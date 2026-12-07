@@ -268,7 +268,7 @@ impl GameState {
         if let Some(end) = ending {
             state.end_game(game, end, &mut events);
         } else if state.controls.map_open {
-            state.map_tick();
+            state.map_tick(game);
         } else if let Some(screen) = state.controls.end_screen {
             if screen.end == GameEnd::Won {
                 state.controls.map_ticks = (state.controls.map_ticks + 1).min(MOST_WON_TICKS);
@@ -296,11 +296,8 @@ impl GameState {
         // The original shows a text in a dialog inside the tick that started it. The rest of
         // the check runs when the dialog closes, and in that tick nothing else acts.
         let closed_text = self.message.is_some();
-        if closed_text {
-            if !pressed.contains(Buttons::ACTION) {
-                return;
-            }
-            self.close_message();
+        if closed_text && !self.close_message(game, pressed) {
+            return;
         }
         let clicked = std::mem::take(&mut self.controls.take_item);
         if let Some((item, _)) = self.found_item {
@@ -390,7 +387,9 @@ impl GameState {
                 Vec::new()
             }
             Command::OtherKey { down: false } => {
-                state.any_key_up();
+                if !state.text_is_modal() {
+                    state.any_key_up();
+                }
                 Vec::new()
             }
             Command::Mouse(event) => state.mouse(game, event),
@@ -529,10 +528,6 @@ impl GameState {
     fn follow_buttons(&mut self, input: Buttons) {
         let released = self.previous_input.without(input);
         let pressed = input.without(self.previous_input);
-        if self.message.is_some() {
-            self.keys_to_text(input, pressed, released);
-            return;
-        }
         for key in released.each() {
             self.key_up(key);
         }
@@ -546,30 +541,17 @@ impl GameState {
         }
     }
 
-    /// The keys while a text is open. The text dialog is modal (`DoModal`, `seg1:0x4606`):
-    /// the main window is disabled and gets no key messages. The action button closes the
-    /// text. Windows repeats only the last key that went down; when it is still held after
-    /// the text closes, the main window gets its repeats.
-    fn keys_to_text(&mut self, input: Buttons, pressed: Buttons, released: Buttons) {
-        self.previous_input = input;
-        if pressed.contains(Buttons::ACTION) {
-            self.controls.pressed = self.controls.pressed.with(Buttons::ACTION);
-        }
-        if self
-            .controls
-            .repeat
-            .is_some_and(|key| released.contains(key))
-        {
-            self.controls.repeat = None;
-        }
-        if let Some(key) = pressed.each().last() {
-            self.controls.repeat = Some(key);
-        }
-    }
-
-    /// `WM_KEYDOWN` of one button (`seg4:0x877C`).
+    /// `WM_KEYDOWN` of one button (`seg4:0x877C`). While a text is open, only the dialog
+    /// gets it (see [`Self::text_is_modal`]).
     fn key_down(&mut self, key: Buttons, repeat: bool) {
         self.previous_input = self.previous_input.with(key);
+        if self.text_is_modal() {
+            if !repeat && [Buttons::ACTION, Buttons::CANCEL].contains(&key) {
+                self.controls.pressed = self.controls.pressed.with(key);
+            }
+            self.controls.repeat = Some(key);
+            return;
+        }
         if !repeat {
             self.controls.pressed = self.controls.pressed.with(key);
         }
@@ -618,31 +600,48 @@ impl GameState {
         controls.mouse_walk = false;
     }
 
-    /// The action button closes the text. The text dialog of the game (`seg4:0x9F05`) then
+    /// The action button closes the text with OK, and the cancel button with cancel; returns
+    /// whether the text closed. OK gives the item of the text ([`Message::gives`]). The
+    /// text dialog of the game (`seg4:0x9F05`) then
     /// ends the mouse walk (`+0x3A`), the keyboard mode (`+0x42`) and the kept walk key
     /// (`+0x46`, `+0x40`); it also clears Shift (`+0x94`), which the engine reads from the
     /// buttons. The script interpreter clears none of them (`seg3:0x32DB`).
-    fn close_message(&mut self) {
-        if self
-            .message
-            .take()
-            .is_some_and(|message| message.game_dialog)
-        {
+    fn close_message(&mut self, game: &GameData, pressed: Buttons) -> bool {
+        let ok = pressed.contains(Buttons::ACTION);
+        if !ok && !pressed.contains(Buttons::CANCEL) {
+            return false;
+        }
+        let Some(message) = self.message.take() else {
+            return false;
+        };
+        if message.game_dialog {
             self.controls.mouse_walk = false;
             self.controls.keyboard = false;
             self.controls.key = None;
         }
+        if let Some(found) = message.gives.filter(|_| ok) {
+            if let Some(map) = &mut self.world.map {
+                let cell = map.current_cell_mut();
+                cell.solved = true;
+                cell.finished = true;
+            }
+            // A check that has no action left shows the item, as after an item drop.
+            let actions = game.actions.get(&self.world.zone).map_or(0, Vec::len);
+            self.script = Some(ScriptRun {
+                action: actions,
+                found_item: Some(found),
+                ..ScriptRun::new(self.world.zone, Trigger::default())
+            });
+        }
+        true
     }
 
     /// A tick of the map (`seg4:0x278E`): only the blink of the current cell changes. A
     /// text of the map stops the blink until the action button closes it.
-    fn map_tick(&mut self) {
+    fn map_tick(&mut self, game: &GameData) {
         let pressed = std::mem::take(&mut self.controls.pressed);
-        if self.message.is_some() {
-            if !pressed.contains(Buttons::ACTION) {
-                return;
-            }
-            self.close_message();
+        if self.message.is_some() && !self.close_message(game, pressed) {
+            return;
         }
         let controls = &mut self.controls;
         controls.map_ticks = controls.map_ticks.saturating_add(1);
@@ -683,6 +682,7 @@ impl GameState {
                     anchor,
                     text,
                     game_dialog: true,
+                    gives: None,
                 });
             }
             MapClick::Nothing => {}
@@ -696,7 +696,17 @@ impl GameState {
         if self.controls.repeat == Some(key) {
             self.controls.repeat = None;
         }
-        self.any_key_up();
+        if !self.text_is_modal() {
+            self.any_key_up();
+        }
+    }
+
+    /// A text is open. Its dialog is modal (`DoModal`, `seg1:0x4606`): the main window is
+    /// disabled and gets no key and no mouse messages; the dialog gets them. Windows
+    /// repeats only the last key that went down, and when it is still held after the text
+    /// closes, the main window gets its repeats.
+    fn text_is_modal(&self) -> bool {
+        self.message.is_some()
     }
 
     /// `WM_KEYUP` of any key, also of a key that gives no button.
@@ -712,6 +722,9 @@ impl GameState {
 
     /// A mouse message, after the cursor question that Windows asks before it.
     fn mouse(&mut self, game: &GameData, MouseEvent { action, at }: MouseEvent) -> Vec<Event> {
+        if self.text_is_modal() {
+            return Vec::new();
+        }
         let in_window = window::from_play_area(at);
         if self.scroll_bar_mouse(action, in_window) {
             return Vec::new();
@@ -1496,20 +1509,10 @@ impl GameState {
         true
     }
 
-    /// The talk of the character at `cell` (see [`talk`]). A found item after the text
-    /// comes from a check that has no action left, as after an item drop.
+    /// The talk of the character at `cell` (see [`talk`]).
     fn talk(&mut self, game: &GameData, cell: Option<Position>) {
-        let Some(talk) = cell.and_then(|cell| talk::talk(&mut self.world, game, cell)) else {
-            return;
-        };
-        self.message = Some(talk.message);
-        if let Some(found) = talk.found {
-            let actions = game.actions.get(&self.world.zone).map_or(0, Vec::len);
-            self.script = Some(ScriptRun {
-                action: actions,
-                found_item: Some(found),
-                ..ScriptRun::new(self.world.zone, Trigger::default())
-            });
+        if let Some(message) = cell.and_then(|cell| talk::talk(&self.world, game, cell)) {
+            self.message = Some(message);
         }
     }
 
@@ -1935,6 +1938,7 @@ mod tests {
             anchor: Point::default(),
             text: "Hola".into(),
             game_dialog: false,
+            gives: None,
         });
         state = state.step(&game, Buttons::NONE).state;
         assert_eq!(state.palette_step, start + 1, "the text stays");
@@ -1954,6 +1958,7 @@ mod tests {
             anchor: Point::default(),
             text: "Hola".into(),
             game_dialog: false,
+            gives: None,
         });
         state
     }
@@ -1970,6 +1975,21 @@ mod tests {
         }
         assert_eq!(state.message, None);
         assert_eq!(state.world.hero.position, start);
+    }
+
+    #[test]
+    fn the_mouse_while_a_text_is_open_does_not_reach_the_game() {
+        let game = game();
+        let state = with_text(ready(&game, 0, 0));
+        let press = Command::Mouse(MouseEvent {
+            action: MouseAction::LeftDown,
+            at: Point { x: 280, y: 144 },
+        });
+        let pressed = state.apply(&game, press).state;
+        assert_eq!(pressed.controls, state.controls);
+        let closed = state.step(&game, Buttons::ACTION).state;
+        let pressed = closed.apply(&game, press).state;
+        assert_ne!(pressed.controls, closed.controls, "after the text");
     }
 
     /// Windows repeats only the last key that went down, here the key that closed the text.
@@ -2007,6 +2027,7 @@ mod tests {
             anchor: Point::default(),
             text: "Hola".into(),
             game_dialog: false,
+            gives: None,
         });
         state = state.step(&game, Buttons::ACTION.with(Buttons::DOWN)).state;
         assert_eq!(state.message, None);
@@ -2032,6 +2053,7 @@ mod tests {
                 anchor: Point::default(),
                 text: "Hola".into(),
                 game_dialog,
+                gives: None,
             });
             let controls = state.step(&game, Buttons::ACTION).state.controls;
             (controls.key, controls.keyboard, controls.mouse_walk)
@@ -2156,6 +2178,7 @@ mod tests {
             anchor: Point::default(),
             text: "¡Aaaah!".into(),
             game_dialog: false,
+            gives: None,
         });
         let waiting = state.step(&game, Buttons::NONE).state;
         assert_eq!(waiting.world.ended, None);

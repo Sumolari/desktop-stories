@@ -4,19 +4,16 @@
 //! The texts show in the text dialog of the game (`seg4:0x9E6A`). The current world cell
 //! decides:
 //! - The bumped tile is the desk of Marcus and the cell has the start kind: when the cell
-//!   is not solved, Marcus says the mission (the "extra" text of the goal puzzle); then the
-//!   cell is solved and finished, and the item of the first gate puzzle blinks on the desk
-//!   until the hero takes it. When the cell is solved, Marcus says the "offer" text of the
+//!   is not solved, Marcus says the mission (the "extra" text of the goal puzzle). When the
+//!   text closes with OK and not with cancel (`IDCANCEL`, 2), the cell is solved and
+//!   finished, and the item of the first gate puzzle blinks on the desk until the hero
+//!   takes it ([`Message::gives`]). When the cell is solved, Marcus says the "offer" text of the
 //!   goal puzzle, or after a won game a text of the program. While Marcus is in his
 //!   office, the bubble points 16 pixels above the middle of the desk cell; else it
 //!   points at the hero.
 //! - The bumped tile is the character item of a gate cell: when the cell is not solved,
 //!   the character says the "request" text of the cell's puzzle, a space and the "offer"
 //!   text of the next puzzle of the chain; when it is solved, the "thanks" text.
-//!
-//! The original changes the cell and gives the item of Marcus after the dialog, and only
-//! when the dialog does not end with `IDCANCEL` (2). The engine has no cancel, so it
-//! changes the cell at once, and the item always comes after the text.
 
 use da_formats::GameData;
 use da_formats::puzzle::Puzzle;
@@ -40,16 +37,8 @@ const MARCUS_CAN_GO_HOME: u16 = 0xE00C;
 /// (`seg3:0x3B30`).
 const SEPARATOR: &str = " ";
 
-/// The result of [`talk`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Talk {
-    pub message: Message,
-    /// The item that blinks after the text, and its cell.
-    pub found: Option<(u16, Position)>,
-}
-
 /// The talk after a bump into the character tile at `cell`, if there is one.
-pub(crate) fn talk(world: &mut World, game: &GameData, cell: Position) -> Option<Talk> {
+pub(crate) fn talk(world: &World, game: &GameData, cell: Position) -> Option<Message> {
     let tile = world.zone_state().tile(cell, OBJECT_LAYER)?;
     let map = world.map.as_ref()?;
     let current = *map.current_cell();
@@ -86,21 +75,11 @@ pub(crate) fn talk(world: &mut World, game: &GameData, cell: Position) -> Option
             } else {
                 goal.offer.clone()
             };
-            return Some(Talk {
-                message: game_dialog(anchor, text),
-                found: None,
-            });
+            return Some(game_dialog(anchor, text, None));
         }
         let text = goal.extra.clone();
         let item = puzzle(map.gate_puzzles.first()).map(|first| first.item);
-        let map = world.map.as_mut()?;
-        let current = map.current_cell_mut();
-        current.solved = true;
-        current.finished = true;
-        return Some(Talk {
-            message: game_dialog(anchor, text),
-            found: item.map(|item| (item, cell)),
-        });
+        return Some(game_dialog(anchor, text, item.map(|item| (item, cell))));
     }
     let gate_index = current.gate?;
     if current.hotspot_item != Some(tile) {
@@ -113,20 +92,16 @@ pub(crate) fn talk(world: &mut World, game: &GameData, cell: Position) -> Option
         let offer = puzzle(map.gate_puzzles.get(gate_index + 1)).map_or("", |next| &next.offer);
         format!("{}{SEPARATOR}{offer}", this.request)
     };
-    Some(Talk {
-        message: game_dialog(
-            world.cell_anchor(cell_number(cell.x), cell_number(cell.y)),
-            text,
-        ),
-        found: None,
-    })
+    let anchor = world.cell_anchor(cell_number(cell.x), cell_number(cell.y));
+    Some(game_dialog(anchor, text, None))
 }
 
-fn game_dialog(anchor: Point, text: String) -> Message {
+fn game_dialog(anchor: Point, text: String, gives: Option<(u16, Position)>) -> Message {
     Message {
         anchor,
         text,
         game_dialog: true,
+        gives,
     }
 }
 
@@ -226,14 +201,15 @@ mod tests {
         }
     }
 
-    fn text(talk: Option<Talk>) -> Option<(Point, String)> {
-        talk.map(|talk| (talk.message.anchor, talk.message.text))
+    fn text(talk: Option<Message>) -> Option<(Point, String)> {
+        talk.map(|message| (message.anchor, message.text))
     }
 
-    /// As the original in QEMU: the first bump into the desk shows the mission, and then
-    /// the item for the first gate blinks on the desk until the hero takes it.
+    /// As the original in QEMU: the first bump into the desk shows the mission; after
+    /// Return the cell is solved, and the item for the first gate blinks on the desk until
+    /// the hero takes it.
     #[test]
-    fn marcus_says_the_mission_and_then_gives_the_item_of_the_first_gate() {
+    fn marcus_says_the_mission_and_gives_the_item_of_the_first_gate_unless_cancelled() {
         let (game, state, desk) = bump_into(MARCUS_DESK, start_cell(false));
         assert_eq!(Heading::UP.from(state.world.hero.position), Some(desk));
         let bumped = state.step(&game, Buttons::UP).state;
@@ -243,11 +219,17 @@ mod tests {
             (HERO_ANCHOR, "goal extra")
         );
         assert!(message.game_dialog);
-        let cell = *bumped.world.map.as_ref().unwrap().current_cell();
-        assert!(cell.solved && cell.finished);
+        let cell = |state: &GameState| *state.world.map.as_ref().unwrap().current_cell();
+        assert!(!cell(&bumped).solved);
         assert_eq!(bumped.found_item, None);
+        let cancelled = bumped.step(&game, Buttons::CANCEL).state;
+        assert_eq!(cancelled.message, None);
+        let after = cancelled.step(&game, Buttons::NONE).state;
+        assert_eq!(after.found_item, None, "Esc: no item");
+        assert!(!cell(&after).solved && !cell(&after).finished);
         let closed = bumped.step(&game, Buttons::ACTION).state;
         assert_eq!(closed.message, None);
+        assert!(cell(&closed).solved && cell(&closed).finished);
         assert_eq!(closed.found_item, Some((FIRST_ITEM, desk)));
         let taken = closed.step(&game, Buttons::ATTACK).state;
         assert_eq!(taken.found_item, None);
@@ -257,17 +239,17 @@ mod tests {
     #[test]
     fn marcus_repeats_the_offer_of_the_goal_and_after_a_won_game_says_a_text_of_the_program() {
         let (game, mut state, desk) = bump_into(MARCUS_DESK, start_cell(true));
-        let talk = talk(&mut state.world, &game, desk).unwrap();
-        assert_eq!(talk.found, None);
+        let talk = talk(&state.world, &game, desk).unwrap();
+        assert_eq!(talk.gives, None);
         assert_eq!(text(Some(talk)), Some((HERO_ANCHOR, "goal offer".into())));
         state.world.ended = Some(GameEnd::Won);
-        let away = text(super::talk(&mut state.world, &game, desk));
+        let away = text(super::talk(&state.world, &game, desk));
         assert_eq!(away, Some((HERO_ANCHOR, "go home".into())));
         state
             .world
             .zone_state_mut()
             .set_tile(MARCUS_SEAT, OBJECT_LAYER, Some(MARCUS_BRODY));
-        let home = text(super::talk(&mut state.world, &game, desk));
+        let home = text(super::talk(&state.world, &game, desk));
         assert_eq!(home, Some((ABOVE_TARGET, "well done".into())));
     }
 
@@ -277,8 +259,8 @@ mod tests {
             kind: Some(1),
             ..Cell::default()
         };
-        let (game, mut state, desk) = bump_into(MARCUS_DESK, cell);
-        assert_eq!(talk(&mut state.world, &game, desk), None);
+        let (game, state, desk) = bump_into(MARCUS_DESK, cell);
+        assert_eq!(talk(&state.world, &game, desk), None);
     }
 
     #[test]
@@ -289,16 +271,16 @@ mod tests {
             solved,
             ..Cell::default()
         };
-        let (game, mut state, at) = bump_into(GATE_CHARACTER, gate_cell(false));
-        let asks = text(talk(&mut state.world, &game, at));
+        let (game, state, at) = bump_into(GATE_CHARACTER, gate_cell(false));
+        let asks = text(talk(&state.world, &game, at));
         assert_eq!(
             asks,
             Some((TARGET_ANCHOR, "first request goal offer".into()))
         );
-        let (game, mut state, at) = bump_into(GATE_CHARACTER, gate_cell(true));
-        let thanks = text(talk(&mut state.world, &game, at));
+        let (game, state, at) = bump_into(GATE_CHARACTER, gate_cell(true));
+        let thanks = text(talk(&state.world, &game, at));
         assert_eq!(thanks, Some((TARGET_ANCHOR, "first thanks".into())));
-        let (game, mut state, at) = bump_into(GATE_CHARACTER - 1, gate_cell(false));
-        assert_eq!(talk(&mut state.world, &game, at), None, "another character");
+        let (game, state, at) = bump_into(GATE_CHARACTER - 1, gate_cell(false));
+        assert_eq!(talk(&state.world, &game, at), None, "another character");
     }
 }

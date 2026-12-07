@@ -14,7 +14,7 @@ use da_input::{
 use sdl3::GamepadSubsystem;
 use sdl3::event::{Event, WindowEvent};
 use sdl3::gamepad::{self, Gamepad};
-use sdl3::keyboard::{KeyboardState, Keycode, Mod, Scancode};
+use sdl3::keyboard::{KeyboardState, Mod, Scancode};
 use sdl3::mouse::MouseButton;
 use sdl3::pixels::{Color, PixelFormat};
 use sdl3::render::{ScaleMode, Texture, TextureCreator, WindowCanvas};
@@ -26,7 +26,7 @@ const USAGE: &str = "usage: da-viewer <daw-file> <exe-file> [zone-number]
 Without a zone number the window shows the start-up image first, and the arrows start
 zone 0. Texts of the game and results of the keys show in the terminal. Gamepads work
 too; the terminal shows their buttons when they connect.
-Keys of the viewer: Escape = quit.
+Close the window to quit.
 Keys of the game: ";
 
 /// The window shows the client area of the main window of the original at twice its size.
@@ -213,11 +213,7 @@ fn run() -> Result<()> {
     loop {
         for event in events.poll_iter() {
             match event {
-                Event::Quit { .. }
-                | Event::KeyDown {
-                    keycode: Some(Keycode::Escape),
-                    ..
-                } => return Ok(()),
+                Event::Quit { .. } => return Ok(()),
                 Event::Window {
                     win_event: WindowEvent::FocusLost,
                     timestamp,

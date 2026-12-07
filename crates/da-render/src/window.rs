@@ -23,8 +23,9 @@ use da_formats::image::IndexedImage;
 use da_formats::palette::{Palette, Rgb};
 use da_formats::tile::TILE_SIZE;
 
+use crate::bdf_font;
+use crate::bubble::{self, TextView};
 use crate::zone::{MissingTile, Shift, TRANSPARENT_INDEX};
-use crate::{bdf_font, bubble};
 
 pub(crate) const BLACK: u8 = 0;
 const BUTTON_FACE: u8 = 7;
@@ -89,7 +90,7 @@ pub fn window_palette(palette: &Palette) -> Palette {
 
 /// The picture of the client area of the main window for a scene. The play area is
 /// [`crate::frame_shifted`]; the parts out of the zone are black. The text bubble shows
-/// its text from line `text_scroll` (see [`crate::last_scroll`]).
+/// as `text` tells.
 ///
 /// # Errors
 /// Returns an error when the scene refers to a tile that does not exist.
@@ -97,7 +98,7 @@ pub fn window_frame(
     game: &GameData,
     scene: &Scene,
     sprite_shifts: &[Shift],
-    text_scroll: usize,
+    text: TextView,
 ) -> Result<IndexedImage, MissingTile> {
     let mut image = Canvas::new(window::CLIENT, BUTTON_FACE);
     image.bevel(window::CLIENT, 3, Style::Raised);
@@ -111,7 +112,7 @@ pub fn window_frame(
     image.arrows(game, scene.neighbors);
     let mut play_area = crate::frame_shifted(game, scene, sprite_shifts)?;
     if let Some(message) = &scene.message {
-        bubble::draw(&mut play_area, game, message, text_scroll);
+        bubble::draw(&mut play_area, game, message, text);
     }
     image.copy(
         &play_area,
@@ -546,7 +547,7 @@ mod tests {
     #[test]
     fn the_window_has_the_client_size_and_the_play_area_in_its_place() {
         let (game, scene) = scene_with(Vec::new());
-        let window = window_frame(&game, &scene, &[], 0).unwrap();
+        let window = window_frame(&game, &scene, &[], TextView::default()).unwrap();
         assert_eq!((window.width, window.height), (509, 314));
         let play_area = crate::frame(&game, &scene).unwrap();
         for (y, row) in play_area.pixels.chunks(play_area.width).enumerate() {
@@ -561,7 +562,7 @@ mod tests {
     #[test]
     fn an_inventory_row_shows_the_item_tile_and_its_name() {
         let (game, scene) = scene_with(vec![ITEM]);
-        let window = window_frame(&game, &scene, &[], 0).unwrap();
+        let window = window_frame(&game, &scene, &[], TextView::default()).unwrap();
         let first_name = Rect {
             left: 345,
             top: 12,
@@ -598,7 +599,7 @@ mod tests {
             index: 1,
         };
         scene.carried = Some((carried, da_engine::Point { x: 100, y: 120 }));
-        let window = window_frame(&game, &scene, &[], 0).unwrap();
+        let window = window_frame(&game, &scene, &[], TextView::default()).unwrap();
         let icon = |row: i32| Rect {
             left: 312,
             top: 12 + 32 * row,
@@ -626,7 +627,7 @@ mod tests {
         let (game, mut scene) = scene_with(Vec::new());
         let center = Point { x: 459, y: 272 };
         let at = |window: &IndexedImage, x, y| pixel(window, center.x + x, center.y + y);
-        let window = window_frame(&game, &scene, &[], 0).unwrap();
+        let window = window_frame(&game, &scene, &[], TextView::default()).unwrap();
         assert_eq!(at(&window, 10, -5), GREEN, "full health");
         assert_eq!(at(&window, -10, 5), GREEN);
         assert_eq!(at(&window, -17, 0), BUTTON_SHADOW, "the frame");
@@ -637,7 +638,7 @@ mod tests {
             level: 2,
             points: 50,
         };
-        let window = window_frame(&game, &scene, &[], 0).unwrap();
+        let window = window_frame(&game, &scene, &[], TextView::default()).unwrap();
         assert_eq!(at(&window, 10, 0), RED, "damage on the right half");
         assert_eq!(at(&window, -10, 0), YELLOW);
 
@@ -645,7 +646,7 @@ mod tests {
             level: 3,
             points: 100,
         };
-        let window = window_frame(&game, &scene, &[], 0).unwrap();
+        let window = window_frame(&game, &scene, &[], TextView::default()).unwrap();
         assert_eq!(at(&window, -10, 0), BLACK);
     }
 
@@ -670,7 +671,7 @@ mod tests {
         };
         game.icons.insert(UP_ICONS[0], icon(rgb(255, 0, 0)));
         game.icons.insert(UP_ICONS[1], icon(rgb(0, 255, 0)));
-        let window = window_frame(&game, &scene, &[], 0).unwrap();
+        let window = window_frame(&game, &scene, &[], TextView::default()).unwrap();
         let box_inside = Rect {
             left: 385,
             top: 257,
@@ -682,7 +683,7 @@ mod tests {
 
         scene.weapon = Some(ITEM);
         scene.neighbors.up = true;
-        let window = window_frame(&game, &scene, &[], 0).unwrap();
+        let window = window_frame(&game, &scene, &[], TextView::default()).unwrap();
         assert_eq!(colors_in(&window, box_inside), [ITEM_COLOR]);
         assert_eq!(pixel(&window, 384, 256), BUTTON_HIGHLIGHT);
         assert_eq!(pixel(&window, 382, 254), BUTTON_SHADOW);
@@ -698,10 +699,10 @@ mod tests {
             right: window::SCORE_AT.x + 30,
             bottom: window::SCORE_AT.y + 16,
         };
-        let before = window_frame(&game, &scene, &[], 0).unwrap();
+        let before = window_frame(&game, &scene, &[], TextView::default()).unwrap();
         assert!(!colors_in(&before, text).contains(&WHITE));
         scene.score = Some(540);
-        let won = window_frame(&game, &scene, &[], 0).unwrap();
+        let won = window_frame(&game, &scene, &[], TextView::default()).unwrap();
         assert!(colors_in(&won, text).contains(&WHITE));
     }
 }

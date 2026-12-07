@@ -16,7 +16,7 @@ use da_formats::image::IndexedImage;
 use da_formats::palette::Palette;
 use da_formats::tile::TILE_SIZE;
 
-pub use bubble::last_scroll;
+pub use bubble::{BubbleButton, TextView, button_at as bubble_button_at, last_scroll};
 pub use palette_cycle::animated_palette;
 pub use window::{window_frame, window_palette};
 pub use zone::{

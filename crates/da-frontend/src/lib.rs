@@ -20,13 +20,25 @@ use da_input::{
     Bindings, Change, Control, ControlEvent, Device, KeyCode, Mixer, PointerAction, PointerEvent,
     Transition,
 };
-use da_render::MissingTile;
+use da_render::{BubbleButton, MissingTile, TextView};
 use da_session::Session;
 
 pub use crate::frame_stats::{FrameRates, FrameStats};
 pub use crate::input::{Action, default_bindings, gamepad_help, help_lines, key_help};
 use crate::motion::{Cells, Motion};
 pub use crate::toggles::{TOGGLES, Toggle, ToggleInfo, Toggles};
+
+/// The timer of the text dialog (`SetTimer`, `seg4:0xC5DC`). At each tick it scrolls the
+/// text by one line while a scroll button of the bubble shows as pushed (`seg4:0xD380`).
+const TEXT_TIMER: Duration = Duration::from_millis(100);
+
+/// A button of the bubble that the left mouse button holds, and the next tick of
+/// [`TEXT_TIMER`].
+#[derive(Debug, Clone, Copy)]
+struct BubblePress {
+    button: BubbleButton,
+    next_tick: Duration,
+}
 
 /// The debug text of [`Toggle::FrameStats`] changes at most this often, so that it can
 /// be read.
@@ -71,8 +83,8 @@ pub struct Play {
     pointer: Option<Point>,
     /// Lines for the player: texts of the game and results of the keys.
     log: Vec<String>,
-    /// The open text when Up or Down last scrolled it, and the first line that its bubble
-    /// shows. The text dialog of the original scrolls by itself: the game does not know it.
+    bubble_press: Option<BubblePress>,
+    /// The open text when it last scrolled, and the first line that its bubble shows. The text dialog of the original scrolls by itself: the game does not know it.
     text_scroll: Option<(Message, usize)>,
     redraw: bool,
     toggles: Toggles,
@@ -110,6 +122,7 @@ impl Play {
             pointer: None,
             log: Vec::new(),
             text_scroll: None,
+            bubble_press: None,
             redraw: true,
             toggles: Toggles::default(),
             cells_before: None,
@@ -375,6 +388,95 @@ impl Play {
         self.redraw = true;
     }
 
+    /// What the bubble of the open text shows.
+    fn text_view(&self) -> TextView {
+        TextView {
+            scroll: self.text_scroll(),
+            pushed: self.pushed_bubble_button(),
+        }
+    }
+
+    /// The enabled button of the bubble under the pointer.
+    fn bubble_button_under_pointer(&self) -> Option<BubbleButton> {
+        da_render::bubble_button_at(self.open_text()?, self.text_scroll(), self.pointer?)
+    }
+
+    /// The held button of the bubble, while the pointer is on it: as a Windows push button,
+    /// it then shows as pushed.
+    fn pushed_bubble_button(&self) -> Option<BubbleButton> {
+        let press = self.bubble_press?;
+        (self.bubble_button_under_pointer() == Some(press.button)).then_some(press.button)
+    }
+
+    /// The left mouse button on the buttons of the bubble. The text dialog gets these
+    /// messages, and the game does not. A button acts when the left button goes up on it
+    /// (`BN_CLICKED`): a scroll button scrolls by one line (`seg4:0xC6EE`, `seg4:0xC77A`),
+    /// and the close button closes the text with OK (`seg4:0xC6C4`). Returns whether the
+    /// bubble used the message.
+    fn bubble_pointer(&mut self, action: MouseAction, time: Duration) -> bool {
+        match action {
+            MouseAction::LeftDown => {
+                let Some(button) = self.bubble_button_under_pointer() else {
+                    return false;
+                };
+                self.bubble_press = Some(BubblePress {
+                    button,
+                    next_tick: time + TEXT_TIMER,
+                });
+                self.redraw = true;
+                true
+            }
+            MouseAction::LeftUp => {
+                let Some(press) = self.bubble_press.take() else {
+                    return false;
+                };
+                self.redraw = true;
+                if self.open_text().is_none() {
+                    return false;
+                }
+                if self.bubble_button_under_pointer() == Some(press.button) {
+                    self.click_bubble_button(press.button, time);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn click_bubble_button(&mut self, button: BubbleButton, time: Duration) {
+        match button {
+            BubbleButton::ScrollUp => self.scroll_text(false),
+            BubbleButton::ScrollDown => self.scroll_text(true),
+            BubbleButton::Close => {
+                if let Some(session) = &mut self.session {
+                    let outcomes = session.advance_to(&self.game, time);
+                    session.queue(Command::Press(Buttons::ACTION));
+                    session.queue(Command::Release(Buttons::ACTION));
+                    self.report(&outcomes);
+                }
+            }
+        }
+    }
+
+    /// The ticks of [`TEXT_TIMER`] until `time`, while a button of the bubble is held. The
+    /// phase of the original timer starts when the dialog opens; here it starts at the
+    /// press.
+    fn bubble_timer(&mut self, time: Duration) {
+        while let Some(press) = self.bubble_press
+            && press.next_tick <= time
+        {
+            self.bubble_press = Some(BubblePress {
+                next_tick: press.next_tick + TEXT_TIMER,
+                ..press
+            });
+            match self.pushed_bubble_button() {
+                Some(BubbleButton::ScrollUp) => self.scroll_text(false),
+                Some(BubbleButton::ScrollDown) => self.scroll_text(true),
+                Some(BubbleButton::Close) | None => {}
+            }
+        }
+    }
+
     /// Gives the buttons of the active actions to the game.
     fn give_held_buttons(&mut self, time: Duration) {
         let held =
@@ -397,6 +499,7 @@ impl Play {
     /// Runs the ticks that are due at `time` of the front-end clock. Returns whether the
     /// picture changed since the last call.
     pub fn advance_to(&mut self, time: Duration) -> bool {
+        self.bubble_timer(time);
         if let Some(session) = &mut self.session {
             let outcomes = session.advance_to(&self.game, time);
             self.report(&outcomes);
@@ -434,6 +537,9 @@ impl Play {
         self.pointer = (event.action != PointerAction::Leave
             && da_engine::window::CLIENT.contains(in_window))
         .then_some(at);
+        if self.bubble_press.is_some() {
+            self.redraw = true;
+        }
         let action = match event.action {
             PointerAction::Move => MouseAction::Move,
             PointerAction::PrimaryDown => MouseAction::LeftDown,
@@ -441,6 +547,9 @@ impl Play {
             PointerAction::SecondaryDown => MouseAction::RightDown,
             PointerAction::SecondaryUp | PointerAction::Leave => return,
         };
+        if self.bubble_pointer(action, event.time) {
+            return;
+        }
         let Some(session) = &mut self.session else {
             return;
         };
@@ -514,7 +623,7 @@ impl Play {
                 let mut scene = session.scene(&self.game);
                 let shifts = self.motion.apply(&mut scene);
                 (
-                    da_render::window_frame(&self.game, &scene, &shifts, self.text_scroll())?,
+                    da_render::window_frame(&self.game, &scene, &shifts, self.text_view())?,
                     da_render::window_palette(&da_render::scene_palette(&self.game, &scene)),
                 )
             }
@@ -731,6 +840,7 @@ mod tests {
                 anchor: Point::default(),
                 text: text.into(),
                 game_dialog: true,
+                gives: None,
             });
         };
         let long = ["a"; 7].join("\n");
@@ -745,6 +855,55 @@ mod tests {
         assert_eq!(play.text_scroll(), 1);
         open(&mut play, &format!("{long}\nb"));
         assert_eq!(play.text_scroll(), 0);
+    }
+
+    /// As the original in QEMU: a held scroll button scrolls at each tick of the timer of
+    /// the dialog, the close button closes with OK when the left button goes up on it, and
+    /// Esc closes with cancel. The game gets none of these mouse messages.
+    #[test]
+    fn the_bubble_buttons_scroll_and_close_the_text() {
+        let mut play = Play::new(test_game::game(), 0);
+        play.start(0).unwrap();
+        let open = |play: &mut Play| {
+            play.session.as_mut().unwrap().state_mut().message = Some(Message {
+                anchor: Point { x: 144, y: 48 },
+                text: ["a"; 7].join("\n"),
+                game_dialog: true,
+                gives: None,
+            });
+        };
+        let pointer = |play: &mut Play, action, y, time| {
+            play.pointer(PointerEvent {
+                device: Device::MOUSE,
+                action,
+                x: 240,
+                y,
+                time,
+            });
+        };
+        let (scroll_down, close) = (134, 150);
+        let ms = Duration::from_millis;
+        open(&mut play);
+        pointer(&mut play, PointerAction::PrimaryDown, scroll_down, ms(0));
+        assert_eq!(play.text_view().pushed, Some(BubbleButton::ScrollDown));
+        play.advance_to(ms(150));
+        assert_eq!(play.text_scroll(), 1);
+        pointer(&mut play, PointerAction::PrimaryUp, scroll_down, ms(160));
+        assert_eq!(
+            play.text_view(),
+            TextView {
+                scroll: 2,
+                pushed: None
+            }
+        );
+        pointer(&mut play, PointerAction::PrimaryDown, close, ms(200));
+        pointer(&mut play, PointerAction::PrimaryUp, close, ms(210));
+        play.advance_to(ms(210) + TICK * 2);
+        assert_eq!(play.open_text(), None);
+        open(&mut play);
+        key(&mut play, KeyCode::Escape, Change::Down, ms(1000));
+        play.advance_to(ms(1000) + TICK * 2);
+        assert_eq!(play.open_text(), None);
     }
 
     #[test]

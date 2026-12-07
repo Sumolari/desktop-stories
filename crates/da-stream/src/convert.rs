@@ -259,7 +259,7 @@ fn controls_from_schema(controls: Option<s::Controls>) -> Result<Controls> {
     })
 }
 
-const BUTTONS: [Buttons; 12] = [
+const BUTTONS: [Buttons; 13] = [
     Buttons::UP,
     Buttons::DOWN,
     Buttons::LEFT,
@@ -272,6 +272,7 @@ const BUTTONS: [Buttons; 12] = [
     Buttons::DOWN_LEFT,
     Buttons::DOWN_RIGHT,
     Buttons::MAP,
+    Buttons::CANCEL,
 ];
 
 fn buttons_to_schema(buttons: Buttons) -> s::Buttons {
@@ -288,6 +289,7 @@ fn buttons_to_schema(buttons: Buttons) -> s::Buttons {
         down_left,
         down_right,
         map,
+        cancel,
     ] = BUTTONS.map(|button| buttons.contains(button));
     s::Buttons {
         up,
@@ -302,6 +304,7 @@ fn buttons_to_schema(buttons: Buttons) -> s::Buttons {
         down_left,
         down_right,
         map,
+        cancel,
     }
 }
 
@@ -319,6 +322,7 @@ fn buttons_from_schema(buttons: s::Buttons) -> Buttons {
         buttons.down_left,
         buttons.down_right,
         buttons.map,
+        buttons.cancel,
     ];
     BUTTONS
         .iter()
@@ -474,6 +478,7 @@ pub fn state_to_schema(state: &GameState) -> s::GameState {
             anchor: Some(point_to_schema(message.anchor)),
             text: message.text,
             game_dialog: message.game_dialog,
+            gives: message.gives.map(|(item, at)| item_at_to_schema(item, at)),
         }),
         found_item: found_item.map(|(item, at)| item_at_to_schema(item, at)),
         controls: Some(controls_to_schema(&controls)),
@@ -526,6 +531,11 @@ pub fn state_from_schema(state: s::GameState) -> Result<GameState> {
                     anchor: point_from_schema(required(message.anchor, "state.message.anchor")?),
                     text: message.text,
                     game_dialog: message.game_dialog,
+                    gives: message
+                        .gives
+                        .as_ref()
+                        .map(|gives| item_at_from_schema(gives, "state.message.gives"))
+                        .transpose()?,
                 })
             })
             .transpose()?,

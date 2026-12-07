@@ -87,6 +87,7 @@ pub(crate) fn drop_on_hero(
                         anchor: bananas_anchor(world.hero.position),
                         text: BANANA_TEXT.into(),
                         game_dialog: true,
+                        gives: None,
                     }
                 });
         world.heal(healing_amount(item));
@@ -282,6 +283,7 @@ pub(crate) fn drop_near(
                             anchor: world.cell_anchor(cell_number(target.x), cell_number(target.y)),
                             text: puzzle.thanks.clone(),
                             game_dialog: true,
+                            gives: None,
                         });
                         drop.found = Some((given, target));
                     }
@@ -869,6 +871,7 @@ mod tests {
                 },
                 text: "Gracias".into(),
                 game_dialog: true,
+                gives: None,
             })
         );
         let cell = current_cell(&state);
