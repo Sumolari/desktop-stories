@@ -327,6 +327,12 @@ const DIALOG_MARGIN: usize = 8;
 /// Draws a modal dialog of the front ends: `lines` in black, in the font of the text
 /// bubbles, on a white box with a black border in the middle of RGBA pixels in rows of
 /// `width` pixels.
+/// The width of `text` in pixels in a dialog of [`draw_dialog`].
+#[must_use]
+pub fn dialog_text_width(text: &str) -> usize {
+    usize::try_from(bdf_font::BUBBLE.width(text)).unwrap_or(0)
+}
+
 pub fn draw_dialog(rgba: &mut [u8], width: usize, lines: &[String]) {
     const PAPER: u8 = 0;
     const INK: u8 = 1;

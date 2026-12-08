@@ -8,7 +8,9 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use da_formats::GameData;
-use da_frontend::{AUDIO_RATE, Action, MENU_KEYS, Play, TOGGLES, Toggle, help_lines};
+use da_frontend::{
+    AUDIO_RATE, Action, HELP_FILE, MENU_KEYS, Play, Request, TOGGLES, Toggle, help_lines,
+};
 use da_input::{
     Change, ControlKind, Device, GamepadPoller, GamepadStyle, KeyCode, PointerAction, PointerEvent,
     Transition,
@@ -23,6 +25,10 @@ pub struct WebGame {
     play: Play,
     /// The gamepads by their W3C `Gamepad.index`.
     gamepads: HashMap<u32, GamepadPoller>,
+    /// The file of the last "Guardar Mundo", for the page to download.
+    world_file: Option<Vec<u8>>,
+    /// "Abrir Mundo" asks the page for a file.
+    open_world: bool,
 }
 
 #[wasm_bindgen]
@@ -39,6 +45,8 @@ impl WebGame {
         Ok(Self {
             play: Play::new(game, first_zone),
             gamepads: HashMap::new(),
+            world_file: None,
+            open_world: false,
         })
     }
 
@@ -111,8 +119,45 @@ impl WebGame {
     pub fn key(&mut self, code: &str, key: &str, down: bool, time_ms: f64) -> bool {
         let (code, character) = key_input(code, key);
         let change = if down { Change::Down } else { Change::Up };
-        self.play
-            .key(Device::KEYBOARD, code, character, change, duration(time_ms))
+        let used = self
+            .play
+            .key(Device::KEYBOARD, code, character, change, duration(time_ms));
+        self.take_requests();
+        used
+    }
+
+    /// The file of "Guardar Mundo" (Ctrl+G) once, if one came since the last call.
+    pub fn take_world_file(&mut self) -> Option<Vec<u8>> {
+        self.world_file.take()
+    }
+
+    /// The name that the save box of the original shows first.
+    #[must_use]
+    pub fn world_file_name() -> String {
+        da_engine::world_file::DEFAULT_NAME.to_owned()
+    }
+
+    /// Whether "Abrir Mundo" (Ctrl+A) asked for a file since the last call. Give the bytes
+    /// of the file to [`WebGame::open_world`].
+    pub fn take_open_world(&mut self) -> bool {
+        std::mem::take(&mut self.open_world)
+    }
+
+    /// "Abrir Mundo" with the bytes of the file that the player chose.
+    pub fn open_world(&mut self, bytes: &[u8], time_ms: f64) {
+        self.play.open_world(bytes, duration(time_ms));
+    }
+
+    /// Keeps the requests that a page can serve. A page cannot minimize the window of the
+    /// browser ("Escóndeme") or close itself ("Salir").
+    fn take_requests(&mut self) {
+        for request in self.play.take_requests() {
+            match request {
+                Request::SaveWorld { bytes, .. } => self.world_file = Some(bytes),
+                Request::OpenWorld => self.open_world = true,
+                Request::Minimize | Request::Quit => {}
+            }
+        }
     }
 
     /// Ends all keys, for example when the page loses the focus.
@@ -204,6 +249,23 @@ impl WebGame {
             .map_err(|error| JsError::new(&error))
     }
 
+    /// The name of the help file of "Cómo Jugar" (F1), unpacked. Give the file, also in
+    /// its packed form (`deskadv.hl_`), to [`WebGame::add_help_file`].
+    #[must_use]
+    pub fn help_file_name() -> String {
+        HELP_FILE.to_owned()
+    }
+
+    /// Takes the help file of "Cómo Jugar" (F1).
+    ///
+    /// # Errors
+    /// Returns an error when the file cannot be unpacked or read.
+    pub fn add_help_file(&mut self, bytes: &[u8]) -> Result<(), JsError> {
+        self.play
+            .add_help_file(bytes)
+            .map_err(|error| JsError::new(&error))
+    }
+
     /// The rate of the samples of [`WebGame::mix_audio`], in samples a second.
     #[must_use]
     pub fn audio_rate() -> u32 {
@@ -221,9 +283,7 @@ impl WebGame {
     /// that are due, and returns whether the picture changed.
     pub fn frame(&mut self, time_ms: f64) -> bool {
         self.play.count_frame(duration(time_ms));
-        // A page cannot minimize the window of the browser ("Escóndeme") or close itself
-        // ("Salir").
-        self.play.take_requests();
+        self.take_requests();
         self.play.advance_to(duration(time_ms))
     }
 
@@ -355,6 +415,8 @@ mod tests {
         WebGame {
             play: Play::new(game, 0),
             gamepads: HashMap::new(),
+            world_file: None,
+            open_world: false,
         }
     }
 

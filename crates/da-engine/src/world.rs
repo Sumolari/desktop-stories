@@ -403,7 +403,7 @@ pub struct ZoneState {
 }
 
 impl ZoneState {
-    fn new(game: &GameData, number: u16, changes: &ZoneChanges) -> Option<Self> {
+    pub(crate) fn new(game: &GameData, number: u16, changes: &ZoneChanges) -> Option<Self> {
         let mut zone = game.zones.get(usize::from(number))?.clone();
         for (&(_, x, y), &tile) in changes
             .object_tiles

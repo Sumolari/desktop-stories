@@ -46,6 +46,8 @@ pub struct GameData {
     pub actions: BTreeMap<u16, Vec<Action>>,
     /// The string table of the executable, by string number.
     pub strings: BTreeMap<u16, String>,
+    /// The dialog templates of the executable, by dialog number.
+    pub dialogs: BTreeMap<u16, ne::Dialog>,
     /// The icons of the executable, by group icon number.
     pub icons: BTreeMap<u16, Icon>,
     /// The named bitmaps of the executable, by name.
@@ -151,6 +153,7 @@ impl GameData {
             puzzle_names: names::parse_puzzle_names(container.section(Tag::PUZZLE_NAMES)?.data)?,
             action_names: names::parse_action_names(container.section(Tag::ACTION_NAMES)?.data)?,
             strings: ne::strings(&resources)?,
+            dialogs: ne::dialogs(&resources)?,
             icons: icon::icons(&resources)?,
             bitmaps: bitmap::bitmaps(&resources)?,
         })

@@ -64,6 +64,22 @@ const OBJECT_LAYER: usize = 1;
 /// Hotspot kinds whose argument the end of the generator draws on the object layer.
 const DRAWN_KINDS: [u32; 7] = [0, 1, 2, 5, 6, 7, 8];
 const KIND_11: u32 = 11;
+
+/// The tile that `seg5:0x7AE` puts on an empty object layer at `hotspot`, if any. A kind
+/// 11 hotspot also gets that tile as its argument.
+pub(crate) fn hotspot_item(hotspot: &mut Hotspot) -> Option<u16> {
+    if hotspot.enabled != 1 {
+        return None;
+    }
+    if hotspot.kind == KIND_11 {
+        hotspot.argument = Some(KIND_11_TILE);
+        return Some(KIND_11_TILE);
+    }
+    hotspot
+        .argument
+        .filter(|&item| DRAWN_KINDS.contains(&hotspot.kind) && i16::try_from(item).is_ok())
+}
+
 /// The hero cell after a new world: the generator sets the hero position (game `+0x10A2`,
 /// `+0x10A4`, in pixels) to 352, 160.
 pub const HERO_START: Point = Point { x: 11, y: 5 };
@@ -697,34 +713,16 @@ impl<'a> Run<'a> {
     /// `seg5:0x7AE`: puts the item of each enabled item hotspot on the object layer, when
     /// that cell is empty.
     fn draw_items(&mut self, zone: u16) {
-        let Some(hotspots) = self.zones.hotspots.get(&zone).cloned() else {
+        let Some(hotspots) = self.zones.hotspots.get_mut(&zone) else {
             return;
         };
-        for (index, hotspot) in hotspots.iter().enumerate() {
-            if hotspot.enabled != 1 {
-                continue;
-            }
-            let tile = if hotspot.kind == KIND_11 {
-                if let Some(changed) = self
-                    .zones
-                    .hotspots
-                    .get_mut(&zone)
-                    .and_then(|hotspots| hotspots.get_mut(index))
-                {
-                    changed.argument = Some(KIND_11_TILE);
-                }
-                KIND_11_TILE
-            } else if DRAWN_KINDS.contains(&hotspot.kind)
-                && let Some(item) = hotspot.argument.filter(|&item| i16::try_from(item).is_ok())
-            {
-                item
-            } else {
-                continue;
-            };
-            if self.object_layer_empty(zone, hotspot.x, hotspot.y) {
-                self.zones
-                    .object_tiles
-                    .insert((zone, hotspot.x, hotspot.y), tile);
+        let drawn: Vec<(u16, u16, u16)> = hotspots
+            .iter_mut()
+            .filter_map(|hotspot| Some((hotspot.x, hotspot.y, hotspot_item(hotspot)?)))
+            .collect();
+        for (x, y, tile) in drawn {
+            if self.object_layer_empty(zone, x, y) {
+                self.zones.object_tiles.insert((zone, x, y), tile);
             }
         }
     }

@@ -266,6 +266,22 @@ pub fn strings(resources: &[Resource<'_>]) -> Result<BTreeMap<u16, String>, Erro
     Ok(strings)
 }
 
+/// The dialog templates of the executable that have a number, by that number.
+///
+/// # Errors
+/// Returns an error when a template ends too early.
+pub fn dialogs(resources: &[Resource<'_>]) -> Result<BTreeMap<u16, Dialog>, Error> {
+    resources
+        .iter()
+        .filter_map(|resource| match (&resource.kind, &resource.id) {
+            (Id::Number(DIALOG), Id::Number(id)) => {
+                Some(dialog(resource.data).map(|dialog| (*id, dialog)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dialog {
     pub caption: String,

@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use da_formats::ne::{self, Id};
-use da_formats::szdd;
+use da_formats::{help, szdd};
 
 fn program() -> Vec<u8> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary/deskadv.ex_");
@@ -98,4 +98,72 @@ fn the_arrow_icons() {
         let lit = icon.pixels.contains(&IconPixel::Color(green));
         assert_eq!(lit, id % 2 == 1, "icon {id}");
     }
+}
+
+/// Dialog 100, the box of "Acerca de" (Ctrl+C).
+#[test]
+#[ignore = "needs the original game files"]
+fn the_about_dialog() {
+    let program = program();
+    let dialogs = ne::dialogs(&ne::resources(&program).unwrap()).unwrap();
+    let dialog = &dialogs[&100];
+    assert_eq!(dialog.caption, "Sobre las Aventuras de Despacho");
+    let texts: Vec<_> = dialog
+        .controls
+        .iter()
+        .filter_map(|control| match &control.text {
+            Id::Name(text) if !text.is_empty() => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "Indiana Jones y sus Aventuras de Despacho",
+            "© 1996 LucasArts Entertainment Company",
+            "Aceptar",
+            "El Equipo de las Aventuras de Despacho\n\n Hal Barwood    Wayne Cline  \nMark Crowley   Reed Derleth\nPaul LeFevre   Tom Payne   ",
+            "Versión 1.00",
+        ]
+    );
+    assert_eq!(dialog.controls[0].text, Id::Number(101), "the icon");
+}
+
+/// The help of "Cómo Jugar" (F1): the first topic is the contents, and each of its links
+/// goes to a topic.
+#[test]
+#[ignore = "needs the original game files"]
+fn the_help_file() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary/deskadv.hl_");
+    let packed = std::fs::read(path).expect("original help file");
+    let help = help::read(&szdd::expand_if_packed(&packed).unwrap()).unwrap();
+    assert_eq!(help.title, "Guia de Indy's Desktop Adventures");
+    assert_eq!(help.topics.len(), 34);
+    assert_eq!(help.topics[0].title, "Help Contents");
+    let links: Vec<_> = help.topics[0]
+        .paragraphs
+        .iter()
+        .flatten()
+        .filter_map(|span| match span {
+            help::Span::Link {
+                text,
+                topic,
+                popup: false,
+            } => Some((text.as_str(), topic.unwrap())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(links.len(), 10);
+    for (text, topic) in links {
+        assert_eq!(
+            help.topics[topic].title, text,
+            "a link goes to the topic of its text"
+        );
+    }
+    assert_eq!(
+        help.topics[20].paragraphs[1],
+        [help::Span::Text(
+            "Cómo Jugar - activa esta guía.".to_owned()
+        )]
+    );
 }

@@ -225,17 +225,20 @@ pub fn help_lines(
 
 /// The shortcut keys of menu commands of the original that [`crate::Play::key`] knows. They
 /// are not bindings: as in the original, they do not change.
-pub const MENU_KEYS: [(&str, &str); 10] = [
+pub const MENU_KEYS: [(&str, &str); 13] = [
     ("Ctrl+S", "sound on or off"),
     ("Ctrl+M", "music on or off"),
     ("Ctrl+N", "new world, after a question"),
     ("Ctrl+R", "replay the story: a new world with the same goal"),
+    ("Ctrl+A", "open a world file, after a question"),
+    ("Ctrl+G", "save the world to a file"),
     ("Ctrl+E", "hide: minimize the window"),
     ("Ctrl+D", "difficulty of the fights"),
     ("Ctrl+V", "game speed"),
     ("Ctrl+O", "size of the next world"),
     ("Ctrl+L", "quit, after a question"),
     ("Ctrl+F8", "state information"),
+    ("Ctrl+C", "about the game"),
 ];
 
 /// The help of the keyboard and the mouse, as one text.

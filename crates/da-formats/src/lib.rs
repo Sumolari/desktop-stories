@@ -4,6 +4,7 @@ mod bytes;
 pub mod character;
 pub mod daw;
 pub mod game;
+pub mod help;
 pub mod icon;
 pub mod image;
 pub mod names;

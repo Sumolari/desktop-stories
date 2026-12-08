@@ -27,6 +27,7 @@ pub mod test_game;
 pub mod timer;
 pub mod window;
 mod world;
+pub mod world_file;
 
 pub use attack::{DEATH_SOUND, Swing};
 pub use command::{Command, OTHER_KEY};

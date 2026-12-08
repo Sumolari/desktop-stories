@@ -5,20 +5,22 @@
 
 mod audio;
 pub mod frame_stats;
+mod help;
 pub mod input;
 mod motion;
 pub mod toggles;
 
 use std::time::Duration;
 
+use da_engine::world_file;
 use da_engine::{
-    Buttons, Command, DEFAULT_DIFFICULTY, DEFAULT_TICK_LENGTH, Event, GameEnd, GameState, Heading,
-    MAX_TICK_LENGTH, MIN_PROFILE_TICK_LENGTH, MIN_TICK_LENGTH, Message, MouseAction, MouseEvent,
-    Outcome, Point, generator, map_view,
+    Buttons, CRand, Command, DEFAULT_DIFFICULTY, DEFAULT_TICK_LENGTH, Event, GameEnd, GameState,
+    Heading, MAX_TICK_LENGTH, MIN_PROFILE_TICK_LENGTH, MIN_TICK_LENGTH, Message, MouseAction,
+    MouseEvent, Outcome, Point, Random, generator, map_view,
 };
-use da_formats::GameData;
 use da_formats::character::{CharacterKind, ITEM_FRAME};
 use da_formats::profile::Profile;
+use da_formats::{GameData, ne};
 use da_input::{
     Bindings, Change, Control, ControlEvent, Device, KeyCode, Mixer, PointerAction, PointerEvent,
     Transition,
@@ -28,9 +30,12 @@ use da_session::Session;
 
 pub use crate::audio::AUDIO_RATE;
 pub use crate::frame_stats::{FrameRates, FrameStats};
+pub use crate::help::HELP_FILE;
+use crate::help::{HelpKey, HelpView};
 pub use crate::input::{Action, MENU_KEYS, default_bindings, gamepad_help, help_lines, key_help};
 use crate::motion::{Cells, Motion};
 pub use crate::toggles::{TOGGLES, Toggle, ToggleInfo, Toggles};
+use da_formats::help::Help as HelpFile;
 
 /// The timer of the text dialog (`SetTimer`, `seg4:0xC5DC`). At each tick it scrolls the
 /// text by one line while a scroll button of the bubble shows as pushed (`seg4:0xD380`).
@@ -71,6 +76,9 @@ const NEW_WORLD_QUESTION: u16 = 0xE001;
 const REPLAY_QUESTION: u16 = 0xE009;
 const NO_STORY: u16 = 0xE01C;
 const QUIT_QUESTION: u16 = 0xE01B;
+const OPEN_WORLD_QUESTION: u16 = 3;
+/// The dialog of "Acerca de".
+const ABOUT_DIALOG: u16 = 100;
 /// The longest line of a dialog, in characters of the debug font.
 const DIALOG_LINE_LENGTH: usize = 44;
 /// The world sizes of the original: "Más pequeño" (1) to "Más grande" (3). The middle size
@@ -134,19 +142,23 @@ pub struct Play {
     difficulty: u16,
     /// The first seed to try for the next world.
     next_world_seed: i32,
-    /// A Ctrl key is down.
-    ctrl: bool,
+    /// The Ctrl and Shift keys that are down.
+    modifiers: Modifiers,
     /// The window of the front end has the focus (the main window of the original is
     /// active).
     window_active: bool,
     /// The open modal dialog: the game pauses.
     dialog: Option<Dialog>,
+    /// The help file of "Cómo Jugar", from [`Play::add_help_file`].
+    help: Option<HelpFile>,
+    /// The help viewer while it shows.
+    help_view: Option<HelpView>,
     requests: Vec<Request>,
     audio: audio::Audio,
 }
 
 /// Something that only the front end can do, for a command of the original.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     /// "Escóndeme" (Ctrl+E, command 0x8001, `seg4:0xADCC`): the original posts
     /// `WM_SYSCOMMAND` `SC_MINIMIZE` to its main window. The window is then not active,
@@ -156,6 +168,20 @@ pub enum Request {
     /// back a carried item first (the dialog does the same here: the window is not
     /// active), and on "Sí" it ends.
     Quit,
+    /// "Guardar Mundo" (Ctrl+G, `seg3:0xC458`): the original shows a save box with the
+    /// name `name` and the filter `*.wld`, and writes `bytes` to the file chosen. The game
+    /// pauses while the box is open, because its window is not active.
+    SaveWorld { name: &'static str, bytes: Vec<u8> },
+    /// "Abrir Mundo" (Ctrl+A, `seg3:0xCC20`) after its question: the original shows an open
+    /// box with the filter `*.wld`. Give the bytes of the file chosen to
+    /// [`Play::open_world`].
+    OpenWorld,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Modifiers {
+    ctrl: bool,
+    shift: bool,
 }
 
 /// A modal dialog of the original.
@@ -173,6 +199,8 @@ enum DialogKind {
     Question(Question),
     /// A dialog with a scroll bar, "Aceptar" and "Cancelar".
     Slider(Slider),
+    /// The help viewer of "Cómo Jugar" ([`HelpView`]).
+    Help,
 }
 
 /// The scroll bar dialogs of the menu "Opciones". Each one keeps the value on "Aceptar"
@@ -264,6 +292,7 @@ impl Slider {
 enum Question {
     NewWorld,
     ReplayStory,
+    OpenWorld,
     Quit,
 }
 
@@ -316,9 +345,11 @@ impl Play {
             profile_changes: 0,
             difficulty: DEFAULT_DIFFICULTY,
             next_world_seed: FIRST_WORLD_SEED,
-            ctrl: false,
+            modifiers: Modifiers::default(),
             window_active: true,
             dialog: None,
+            help: None,
+            help_view: None,
             requests: Vec::new(),
             audio,
         }
@@ -606,7 +637,10 @@ impl Play {
         time: Duration,
     ) -> bool {
         if matches!(code, Some(KeyCode::ControlLeft | KeyCode::ControlRight)) {
-            self.ctrl = change == Change::Down;
+            self.modifiers.ctrl = change == Change::Down;
+        }
+        if matches!(code, Some(KeyCode::ShiftLeft | KeyCode::ShiftRight)) {
+            self.modifiers.shift = change == Change::Down;
         }
         if self.dialog.is_some() {
             if change == Change::Down
@@ -616,11 +650,15 @@ impl Play {
             }
             return true;
         }
-        if code == Some(KeyCode::F8) && change == Change::Down && self.ctrl {
+        if code == Some(KeyCode::F1) && change == Change::Down && !self.modifiers.ctrl {
+            self.open_help(time);
+            return true;
+        }
+        if code == Some(KeyCode::F8) && change == Change::Down && self.modifiers.ctrl {
             self.state_information(time);
             return true;
         }
-        if change == Change::Down && self.ctrl {
+        if change == Change::Down && self.modifiers.ctrl {
             match code {
                 Some(KeyCode::KeyS) => {
                     self.audio.play_sound = !self.audio.play_sound;
@@ -658,6 +696,28 @@ impl Play {
                 }
                 Some(KeyCode::KeyR) => {
                     self.menu_command(Question::ReplayStory, true, time);
+                    return true;
+                }
+                Some(KeyCode::KeyA) => {
+                    self.menu_command(Question::OpenWorld, true, time);
+                    return true;
+                }
+                Some(KeyCode::KeyG) => {
+                    self.save_world(time);
+                    return true;
+                }
+                Some(KeyCode::KeyC) => {
+                    self.about(time);
+                    return true;
+                }
+                Some(KeyCode::KeyU) => {
+                    self.catch_up(time);
+                    self.log.push("Uso de la Ayuda".to_owned());
+                    let lines = help::USING_HELP
+                        .iter()
+                        .map(|line| (*line).to_owned())
+                        .collect();
+                    self.open_dialog(lines, DialogKind::Information);
                     return true;
                 }
                 _ => {}
@@ -703,6 +763,101 @@ impl Play {
         self.open_dialog(lines, DialogKind::Information);
     }
 
+    /// The help file of "Cómo Jugar" (F1), [`HELP_FILE`] or its packed form.
+    ///
+    /// # Errors
+    /// Returns an error when the file cannot be unpacked or read.
+    pub fn add_help_file(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let bytes = da_formats::szdd::expand_if_packed(bytes).map_err(|error| error.to_string())?;
+        let help = da_formats::help::read(&bytes).map_err(|error| error.to_string())?;
+        self.help = Some(help);
+        Ok(())
+    }
+
+    /// "Cómo Jugar" (F1): the contents topic of the help file.
+    fn open_help(&mut self, time: Duration) {
+        self.catch_up(time);
+        let Some(help) = &self.help else {
+            self.log
+                .push(format!("Cómo Jugar: no help file {HELP_FILE}"));
+            let lines = vec![
+                "Cómo Jugar".to_owned(),
+                format!(
+                    "No se encuentra el fichero de ayuda {}.",
+                    HELP_FILE.to_uppercase()
+                ),
+                "Aceptar: Enter".to_owned(),
+            ];
+            self.open_dialog(lines, DialogKind::Information);
+            return;
+        };
+        let view = HelpView::default();
+        let lines = view.lines(help);
+        self.log.push(format!("Cómo Jugar: {}", help.title));
+        self.help_view = Some(view);
+        self.open_dialog(lines, DialogKind::Help);
+    }
+
+    fn help_key(&mut self, code: KeyCode, time: Duration) {
+        let (Some(help), Some(view), Some(dialog)) =
+            (&self.help, &mut self.help_view, &mut self.dialog)
+        else {
+            return;
+        };
+        let topic = view.topic;
+        match view.key(help, code, self.modifiers.shift) {
+            HelpKey::Changed => {
+                dialog.lines = view.lines(help);
+                if view.topic != topic
+                    && let Some(shown) = help.topics.get(view.topic)
+                {
+                    self.log.push(format!("Cómo Jugar: {}", shown.title));
+                }
+                self.redraw = true;
+            }
+            HelpKey::Close => {
+                self.help_view = None;
+                self.close_dialog(time);
+            }
+            HelpKey::Nothing => {}
+        }
+    }
+
+    /// "Acerca de" (Ctrl+C): the texts of dialog 100 of the program, without its icon.
+    fn about(&mut self, time: Duration) {
+        self.catch_up(time);
+        let Some(dialog) = self.game.dialogs.get(&ABOUT_DIALOG) else {
+            return;
+        };
+        let mut controls: Vec<_> = dialog
+            .controls
+            .iter()
+            .filter_map(|control| match &control.text {
+                ne::Id::Name(text) if !text.is_empty() => Some((control, text.as_str())),
+                _ => None,
+            })
+            .collect();
+        controls.sort_by_key(|(control, _)| {
+            (control.class == "button", control.rect[1], control.rect[0])
+        });
+        let mut lines = vec![dialog.caption.clone()];
+        for (control, text) in controls {
+            if control.class == "button" {
+                lines.push(format!("{text}: Enter"));
+                continue;
+            }
+            for line in text.split('\n').map(str::trim_end) {
+                if line.chars().count() <= DIALOG_LINE_LENGTH {
+                    lines.push(line.to_owned());
+                } else {
+                    lines.extend(wrap(line, DIALOG_LINE_LENGTH));
+                }
+            }
+        }
+        self.log.push(format!("Acerca de: {}", dialog.caption));
+        self.open_dialog(lines, DialogKind::Information);
+    }
+
     fn open_dialog(&mut self, lines: Vec<String>, kind: DialogKind) {
         self.dialog = Some(Dialog { lines, kind });
         self.sync_active();
@@ -729,6 +884,7 @@ impl Play {
                     self.close_dialog(time);
                 }
             }
+            DialogKind::Help => self.help_key(code, time),
             DialogKind::Slider(slider) => {
                 if let Some(value) = slider.moved(code) {
                     let slider = Slider { value, ..slider };
@@ -811,18 +967,21 @@ impl Play {
         self.profile_changes += 1;
     }
 
-    /// "Nuevo Mundo" (Ctrl+N, `seg3:0xC308`), "Repetir Historia" (Ctrl+R, `seg5:0x0DC8`) or
-    /// "Salir" (Ctrl+L). While a game runs and has not ended (`+0x50` = 0), the original
-    /// first asks (for "Salir" always) with a Yes/No box, string `0xE001`, `0xE009` or
-    /// `0xE01B`. `MB_YESNO`: Enter, Space, S of a Spanish Windows or Y of an English one
-    /// is "Sí", N is "No", Escape does nothing (QEMU).
+    /// "Nuevo Mundo" (Ctrl+N, `seg3:0xC308`), "Repetir Historia" (Ctrl+R, `seg5:0x0DC8`),
+    /// "Abrir Mundo" (Ctrl+A, `seg3:0xCC20`) or "Salir" (Ctrl+L). While a game runs and has
+    /// not ended (`+0x50` = 0), the original first asks (for "Salir" always) with a Yes/No
+    /// box, string `0xE001`, `0xE009`, 3 or `0xE01B`. `MB_YESNO`: Enter, Space, S of a
+    /// Spanish Windows or Y of an English one is "Sí", N is "No", Escape does nothing
+    /// (QEMU).
     fn menu_command(&mut self, command: Question, ask: bool, time: Duration) {
         self.catch_up(time);
         let allowed = self.session.as_ref().is_none_or(|session| {
             let state = session.state();
             match command {
                 Question::Quit => !state.in_zone_change(),
-                Question::NewWorld | Question::ReplayStory => state.world_commands_allowed(),
+                Question::NewWorld | Question::ReplayStory | Question::OpenWorld => {
+                    state.world_commands_allowed()
+                }
             }
         });
         if !allowed {
@@ -836,6 +995,7 @@ impl Play {
             let string = match command {
                 Question::NewWorld => NEW_WORLD_QUESTION,
                 Question::ReplayStory => REPLAY_QUESTION,
+                Question::OpenWorld => OPEN_WORLD_QUESTION,
                 Question::Quit => QUIT_QUESTION,
             };
             let mut lines = wrap(self.string(string), DIALOG_LINE_LENGTH);
@@ -846,6 +1006,10 @@ impl Play {
         let started = match command {
             Question::NewWorld => self.start_world(),
             Question::ReplayStory => self.replay_story(),
+            Question::OpenWorld => {
+                self.requests.push(Request::OpenWorld);
+                Ok(())
+            }
             Question::Quit => {
                 self.requests.push(Request::Quit);
                 Ok(())
@@ -885,6 +1049,58 @@ impl Play {
         let started = self.start_world();
         self.world_options.fixed_goal = None;
         started
+    }
+
+    /// "Guardar Mundo" (Ctrl+G): asks the front end to save the world file of the game
+    /// (see [`world_file::can_save`]).
+    fn save_world(&mut self, time: Duration) {
+        self.catch_up(time);
+        let Some(session) = &self.session else {
+            return;
+        };
+        let state = session.state();
+        if !world_file::can_save(state) {
+            return;
+        }
+        if let Some(bytes) = world_file::save(state, &self.game) {
+            self.log.push(format!(
+                "Guardar Mundo: zone {}, {} bytes",
+                state.world.zone,
+                bytes.len()
+            ));
+            self.requests.push(Request::SaveWorld {
+                name: world_file::DEFAULT_NAME,
+                bytes,
+            });
+        }
+    }
+
+    /// "Abrir Mundo" with the file that the front end read: a new game in the world of
+    /// the file, which also takes its difficulty. For a file that is not a world, the
+    /// original shows string `0xE008` and the game goes on.
+    pub fn open_world(&mut self, bytes: &[u8], time: Duration) {
+        self.catch_up(time);
+        let random = self.session.as_ref().map_or_else(
+            || Random::from(CRand::new(1)),
+            |session| session.state().random.clone(),
+        );
+        match world_file::load(bytes, &self.game, random) {
+            Ok(state) => {
+                self.difficulty = state.world.difficulty();
+                self.profile_changes += 1;
+                self.log.push(format!(
+                    "Abrir Mundo: zone {}, difficulty {}",
+                    state.world.zone, self.difficulty
+                ));
+                self.begin(state);
+            }
+            Err(error) => {
+                self.log.push(format!("Abrir Mundo: {error}"));
+                let mut lines = wrap(self.string(world_file::NOT_A_WORLD), DIALOG_LINE_LENGTH);
+                lines.push("Aceptar: Enter".to_owned());
+                self.open_dialog(lines, DialogKind::Information);
+            }
+        }
     }
 
     /// A string of the string table of the program.

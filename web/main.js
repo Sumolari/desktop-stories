@@ -26,7 +26,7 @@ $("load").addEventListener("submit", async (event) => {
       [$("daw"), $("exe")].map(async (input) => new Uint8Array(await input.files[0].arrayBuffer())),
     );
     begin(daw, exe);
-    for (const file of $("sounds").files) addSound(file.name, new Uint8Array(await file.arrayBuffer()));
+    for (const file of $("sounds").files) addFile(file.name, new Uint8Array(await file.arrayBuffer()));
   } catch (error) {
     $("load-error").textContent = `Cannot read the files: ${error.message ?? error}`;
   }
@@ -40,7 +40,7 @@ const served = await Promise.all(["game/desktop.daw", "game/deskadv.exe"].map(fe
 try {
   if (served) {
     begin(...served);
-    loadServedSounds();
+    loadServedFiles();
   }
 } catch (error) {
   $("load-error").textContent = `Cannot read the files of the server: ${error.message ?? error}`;
@@ -53,39 +53,45 @@ async function fetchBytes(path) {
   return new Uint8Array(await response.arrayBuffer());
 }
 
+/** Whether `fileName` is `name` (lowercase), packed (as `push.wa_`) or not (as `push.wav`). */
+function isFile(fileName, name) {
+  const lower = fileName.toLowerCase();
+  return lower === name || lower === `${name.slice(0, -1)}_`;
+}
+
 /**
- * Gives the game a sound or music file, when it is one of `game.sound_files()` (packed,
- * as `push.wa_`, or not, as `push.wav`).
+ * Gives the game a sound or music file of `game.sound_files()`, or the help file of
+ * `WebGame.help_file_name()`. The game ignores other files.
  */
-function addSound(fileName, bytes) {
-  const name = fileName.toLowerCase();
-  const wanted = game
-    .sound_files()
-    .find((file) => file === name || `${file.slice(0, -1)}_` === name);
-  if (!wanted) return;
+function addFile(fileName, bytes) {
+  const sound = game.sound_files().find((name) => isFile(fileName, name));
   try {
-    game.add_sound_file(wanted, bytes);
+    if (sound) game.add_sound_file(sound, bytes);
+    else if (isFile(fileName, WebGame.help_file_name())) game.add_help_file(bytes);
   } catch (error) {
     log(`${fileName}: ${error.message ?? error}`);
   }
 }
 
-/** Loads the sound files that `da-web serve` links into game/. A missing file stays silent. */
-async function loadServedSounds() {
-  for (const name of game.sound_files()) {
+/**
+ * Loads the sound and help files that `da-web serve` links into game/. Without a file, the
+ * game has no sound or no help.
+ */
+async function loadServedFiles() {
+  for (const name of [...game.sound_files(), WebGame.help_file_name()]) {
     if (name === "deskadv.exe") continue;
     const packed = `${name.slice(0, -1)}_`;
     const bytes = await fetchBytes(`game/${packed}`)
       .catch(() => fetchBytes(`game/${name}`))
       .catch(() => null);
-    if (bytes) addSound(name, bytes);
+    if (bytes) addFile(name, bytes);
   }
 }
 
 /** Starts the page with the bytes of the two game files. */
 function begin(daw, exe) {
   game = new WebGame(daw, exe, Number($("zone").value));
-  addSound("deskadv.exe", exe);
+  addFile("deskadv.exe", exe);
   $("zone").max = game.last_zone();
   game.load_profile(localStorage.getItem(PROFILE_KEY) ?? "");
   savedProfileChanges = game.profile_changes();
@@ -143,10 +149,34 @@ window.addEventListener("keydown", (event) => {
   if (!game || event.target instanceof HTMLInputElement) return;
   startAudio();
   if (game.key(event.code, event.key, true, event.timeStamp)) event.preventDefault();
+  serveWorldFiles();
 });
 
 window.addEventListener("keyup", (event) => {
   if (game?.key(event.code, event.key, false, event.timeStamp)) event.preventDefault();
+});
+
+/**
+ * "Guardar Mundo" (Ctrl+G) downloads the world file. "Abrir Mundo" (Ctrl+A) asks for a
+ * file. A browser shows the file box only just after a key or a click, so the page asks
+ * for the file in the key event.
+ */
+function serveWorldFiles() {
+  const bytes = game.take_world_file();
+  if (bytes) {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
+    link.download = WebGame.world_file_name();
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+  if (game.take_open_world()) $("world-file").click();
+}
+
+$("world-file").addEventListener("change", async (event) => {
+  const [file] = event.target.files;
+  event.target.value = "";
+  if (file) game.open_world(new Uint8Array(await file.arrayBuffer()), performance.now());
 });
 
 /** The game picture pixel under the pointer. */
@@ -225,6 +255,7 @@ window.addEventListener("gamepaddisconnected", (event) => {
 function frame(time) {
   pollGamepads(time);
   if (game.frame(time)) draw();
+  serveWorldFiles();
   playAudio(time);
   saveProfile();
   for (const line of game.take_log()) log(line);

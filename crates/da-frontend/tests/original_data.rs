@@ -472,3 +472,113 @@ fn ctrl_n_and_ctrl_r_ask_before_they_change_the_world() {
     run.tap_key(KeyCode::Enter);
     assert_eq!(run.play.take_requests(), [da_frontend::Request::Quit]);
 }
+
+/// Ctrl+G asks the front end to save the world file. Ctrl+A asks first, then asks for a
+/// file: a world file gives the game back, another file shows string `0xE008`.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn ctrl_g_saves_the_world_and_ctrl_a_opens_it() {
+    let mut run = Run::new();
+    run.wait(3000);
+    let ctrl = |run: &mut Run, code: KeyCode| {
+        run.key(KeyCode::ControlLeft, Change::Down);
+        run.tap_key(code);
+        run.key(KeyCode::ControlLeft, Change::Up);
+    };
+    let hero = run.hero();
+    ctrl(&mut run, KeyCode::KeyG);
+    let requests = run.play.take_requests();
+    let [da_frontend::Request::SaveWorld { name, bytes }] = requests.as_slice() else {
+        panic!("one save request: {requests:?}");
+    };
+    assert_eq!(*name, "SAVEGAME.WLD");
+    assert!(bytes.starts_with(b"INDYSAV44"));
+    run.play.take_log();
+
+    run.tap_key(KeyCode::ArrowRight);
+    run.wait(1000);
+    ctrl(&mut run, KeyCode::KeyA);
+    run.tap_key(KeyCode::KeyN);
+    assert_eq!(run.play.take_requests(), [], "N keeps the game");
+    ctrl(&mut run, KeyCode::KeyA);
+    run.tap_key(KeyCode::KeyS);
+    assert_eq!(run.play.take_requests(), [da_frontend::Request::OpenWorld]);
+
+    run.play.open_world(b"not a world", run.time);
+    let log = run.play.take_log();
+    assert_eq!(log, ["Abrir Mundo: the file is not a world file"]);
+    run.tap_key(KeyCode::Enter);
+
+    run.play.open_world(bytes, run.time);
+    let log = run.play.take_log();
+    assert!(log[0].starts_with("Abrir Mundo: zone "), "{log:?}");
+    run.wait(3000);
+    assert_eq!(run.hero(), hero, "the hero is back where the file has it");
+}
+
+/// Ctrl+C opens the box of dialog 100; while it is open, the keys go to the box, and Enter
+/// closes it.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn ctrl_c_shows_the_about_box() {
+    let mut run = Run::new();
+    run.wait(3000);
+    let ctrl = |run: &mut Run, code: KeyCode| {
+        run.key(KeyCode::ControlLeft, Change::Down);
+        run.key(code, Change::Down);
+        let log = run.play.take_log();
+        run.key(code, Change::Up);
+        run.key(KeyCode::ControlLeft, Change::Up);
+        log
+    };
+    let about = ["Acerca de: Sobre las Aventuras de Despacho"];
+    assert_eq!(ctrl(&mut run, KeyCode::KeyC), about);
+    assert_eq!(
+        ctrl(&mut run, KeyCode::KeyC),
+        Vec::<String>::new(),
+        "the box is open"
+    );
+    run.tap_key(KeyCode::Enter);
+    assert_eq!(ctrl(&mut run, KeyCode::KeyC), about);
+}
+
+/// F1 shows the contents topic of the help file; Tab and Enter follow a link, Backspace
+/// goes back, Escape closes the help. Ctrl+U shows the keys of the help.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn f1_shows_the_help_and_its_links_work() {
+    let mut run = Run::new();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+    run.play
+        .add_help_file(&std::fs::read(root.join("deskadv.hl_")).unwrap())
+        .unwrap();
+    run.wait(3000);
+    let press = |run: &mut Run, code: KeyCode| {
+        run.key(code, Change::Down);
+        let log = run.play.take_log();
+        run.key(code, Change::Up);
+        log
+    };
+    assert_eq!(
+        press(&mut run, KeyCode::F1),
+        ["Cómo Jugar: Guia de Indy's Desktop Adventures"]
+    );
+    assert_eq!(press(&mut run, KeyCode::Tab), Vec::<String>::new());
+    assert_eq!(press(&mut run, KeyCode::Enter), ["Cómo Jugar: LA HISTORIA"]);
+    assert_eq!(
+        press(&mut run, KeyCode::ArrowRight),
+        ["Cómo Jugar: CÓMO JUGAR"]
+    );
+    assert_eq!(
+        press(&mut run, KeyCode::Backspace),
+        ["Cómo Jugar: LA HISTORIA"]
+    );
+    assert_eq!(
+        press(&mut run, KeyCode::Backspace),
+        ["Cómo Jugar: Help Contents"]
+    );
+    press(&mut run, KeyCode::Escape);
+    run.key(KeyCode::ControlLeft, Change::Down);
+    assert_eq!(press(&mut run, KeyCode::KeyU), ["Uso de la Ayuda"]);
+    run.key(KeyCode::ControlLeft, Change::Up);
+}

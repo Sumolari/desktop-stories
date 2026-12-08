@@ -888,3 +888,57 @@ fn the_debug_world_has_the_goal_zone_right_of_the_start() {
     }
     assert_eq!(Some(zone_now), goal.zone, "from zone {start_zone}");
 }
+
+/// A world file of a game in play loads as the same game, and gives the same file again.
+/// (The world file that the original wrote at its start, `SAVEGAME.WLD` of the QEMU
+/// snapshot `game-start`, also gives the same file again, except the play time: see
+/// `docs/gaps.md`.)
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn a_saved_world_loads_as_the_same_game() {
+    use da_engine::world_file;
+    let data = load();
+    let (world, zones) = original_world(&data);
+    let mut state = GameState::start_world(&data, &world, &zones).expect("the start");
+    let walk = [Buttons::RIGHT, Buttons::DOWN, Buttons::LEFT, Buttons::UP];
+    for tick in 0..600 {
+        state = state.step(&data, walk[(tick / 40) % walk.len()]).state;
+        if state.message.is_some() {
+            state = state.step(&data, Buttons::ACTION).state;
+        }
+    }
+    for _ in 0..100 {
+        if world_file::can_save(&state) {
+            break;
+        }
+        state = state.step(&data, Buttons::NONE).state;
+    }
+    let saved = world_file::save(&state, &data).expect("a world file");
+    let loaded = world_file::load(&saved, &data, state.random.clone()).expect("the game");
+    assert_eq!(world_file::save(&loaded, &data).as_ref(), Some(&saved));
+
+    let (before, after) = (state.world.to_parts(), loaded.world.to_parts());
+    assert_eq!(after.zone, before.zone);
+    assert_eq!(after.hero.position, before.hero.position);
+    assert_eq!(after.inventory, before.inventory);
+    assert_eq!(after.health, before.health);
+    assert_eq!(after.weapon, before.weapon);
+    assert_eq!(after.came_from, before.came_from);
+    assert_eq!(after.zones[&after.zone], before.zones[&before.zone]);
+    let cells = |parts: &da_engine::WorldParts| {
+        parts.map.as_ref().expect("a map").cells.map(|cell| {
+            (
+                cell.zone,
+                cell.kind,
+                cell.needed_item,
+                cell.given_item,
+                cell.visited,
+                cell.finished,
+            )
+        })
+    };
+    assert_eq!(cells(&after), cells(&before));
+    let visited = cells(&before).iter().filter(|cell| cell.4).count();
+    println!("zone {}, {visited} cells visited", before.zone);
+    assert!(visited > 1, "the walk leaves the start cell");
+}

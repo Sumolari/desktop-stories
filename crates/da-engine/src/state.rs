@@ -215,7 +215,7 @@ impl GameState {
         Some(Self::from_world(start, Random::from(world.random)))
     }
 
-    fn from_world(world: World, random: Random) -> Self {
+    pub(crate) fn from_world(world: World, random: Random) -> Self {
         let mut state = Self {
             tick: 0,
             palette_step: 0,

@@ -3,17 +3,19 @@ use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use da_engine::window::CLIENT;
 use da_formats::GameData;
-use da_frontend::{AUDIO_RATE, Picture, Play, Request, gamepad_help, key_help};
+use da_frontend::{AUDIO_RATE, HELP_FILE, Picture, Play, Request, gamepad_help, key_help};
 use da_input::{
     Axis, Change, Control, ControlEvent, Device, GamepadButton, GamepadStyle, KeyCode,
     PointerAction, PointerEvent, StickReader,
 };
 use sdl3::GamepadSubsystem;
 use sdl3::audio::{AudioFormat, AudioSpec, AudioStreamOwner};
+use sdl3::dialog::{self, DialogFileFilter};
 use sdl3::event::{Event, WindowEvent};
 use sdl3::gamepad::{self, Gamepad};
 use sdl3::keyboard::{KeyboardState, Mod, Scancode};
@@ -30,8 +32,8 @@ zone 0. Texts of the game and results of the keys show in the terminal. Gamepads
 too; the terminal shows their buttons when they connect.
 The options, the games won and the history of the world generator stay in DESKADV.INI,
 in the folder of the exe file.
-The sound and music files (packed as `.wa_` and `.mi_` or not) are read from the folder
-of the daw file.
+The sound and music files (packed as `.wa_` and `.mi_` or not) and the help file
+(`deskadv.hl_` or `deskadv.hlp`) are read from the folder of the daw file.
 Close the window to quit.
 Keys of the game: ";
 
@@ -187,7 +189,7 @@ fn run() -> Result<()> {
         Err(error) => return Err(format!("{}: {error}", profile_path.display()).into()),
     }
     let mut profile_saver = ProfileSaver::new(profile_path, &play);
-    load_sounds(&mut play, Path::new(daw), &read(exe)?);
+    load_sounds_and_help(&mut play, Path::new(daw), &read(exe)?);
     for (info, on) in play.toggles().iter() {
         let value = if on { "on" } else { "off" };
         let key = info.key.to_ascii_uppercase();
@@ -221,7 +223,7 @@ fn run() -> Result<()> {
     let gamepads = sdl.gamepad()?;
     let mut open_gamepads: HashMap<u32, OpenGamepad> = HashMap::new();
     let mut events = sdl.event_pump()?;
-    let audio = open_audio(&sdl);
+    let (audio, files) = (open_audio(&sdl), FileBoxes::new());
 
     let mut texture = None;
     let start = Instant::now();
@@ -256,7 +258,7 @@ fn run() -> Result<()> {
             time,
         );
         let redraw = play.advance_to(time);
-        if serve_requests(&mut play, &mut canvas, audio.as_ref()) {
+        if serve_requests(&mut play, &mut canvas, audio.as_ref(), &files, time) {
             return profile_saver.save(&play);
         }
         profile_saver.save_if_changed(&play)?;
@@ -283,6 +285,8 @@ fn serve_requests(
     play: &mut Play,
     canvas: &mut WindowCanvas,
     audio: Option<&AudioStreamOwner>,
+    files: &FileBoxes,
+    time: Duration,
 ) -> bool {
     if let Some(audio) = audio {
         feed_audio(play, audio);
@@ -293,14 +297,101 @@ fn serve_requests(
                 canvas.window_mut().minimize();
             }
             Request::Quit => return true,
+            Request::SaveWorld { name, bytes } => files.save(canvas, name, bytes),
+            Request::OpenWorld => files.open(canvas),
         }
     }
+    files.serve(play, time);
     false
+}
+
+/// The file boxes of "Guardar Mundo" and "Abrir Mundo". SDL gives the choice later, and
+/// maybe on another thread, so it comes back through a channel.
+struct FileBoxes {
+    sender: mpsc::Sender<FileChoice>,
+    receiver: mpsc::Receiver<FileChoice>,
+}
+
+enum FileChoice {
+    Save(PathBuf, Vec<u8>),
+    Open(PathBuf),
+}
+
+/// The filters of the file boxes of the original (strings `0xE006` and `0xE007`).
+const WORLD_FILTERS: [DialogFileFilter<'static>; 2] = [
+    DialogFileFilter {
+        name: "Archivos de Mundo (*.wld)",
+        pattern: "wld",
+    },
+    DialogFileFilter {
+        name: "Todos los archivos (*.*)",
+        pattern: "*",
+    },
+];
+
+impl FileBoxes {
+    fn new() -> Self {
+        let (sender, receiver) = mpsc::channel();
+        Self { sender, receiver }
+    }
+
+    fn save(&self, canvas: &WindowCanvas, name: &str, bytes: Vec<u8>) {
+        let sender = self.sender.clone();
+        let start = std::env::current_dir().map(|folder| folder.join(name)).ok();
+        let shown = dialog::show_save_file_dialog(
+            &WORLD_FILTERS,
+            start,
+            canvas.window(),
+            Box::new(move |result, _| {
+                if let Ok(Some(path)) = result.map(|paths| paths.into_iter().next()) {
+                    sender.send(FileChoice::Save(path, bytes)).ok();
+                }
+            }),
+        );
+        if let Err(error) = shown {
+            eprintln!("da-viewer: no save box: {error}");
+        }
+    }
+
+    fn open(&self, canvas: &WindowCanvas) {
+        let sender = self.sender.clone();
+        let shown = dialog::show_open_file_dialog(
+            &WORLD_FILTERS,
+            std::env::current_dir().ok(),
+            false,
+            canvas.window(),
+            Box::new(move |result, _| {
+                if let Ok(Some(path)) = result.map(|paths| paths.into_iter().next()) {
+                    sender.send(FileChoice::Open(path)).ok();
+                }
+            }),
+        );
+        if let Err(error) = shown {
+            eprintln!("da-viewer: no open box: {error}");
+        }
+    }
+
+    /// Writes or reads the files chosen since the last call.
+    fn serve(&self, play: &mut Play, time: Duration) {
+        while let Ok(choice) = self.receiver.try_recv() {
+            match choice {
+                FileChoice::Save(path, bytes) => match fs::write(&path, bytes) {
+                    Ok(()) => println!("world saved to {}", path.display()),
+                    Err(error) => eprintln!("da-viewer: {}: {error}", path.display()),
+                },
+                FileChoice::Open(path) => match fs::read(&path) {
+                    Ok(bytes) => play.open_world(&bytes, time),
+                    Err(error) => eprintln!("da-viewer: {}: {error}", path.display()),
+                },
+            }
+        }
+    }
 }
 
 /// Gives to `play` the sound files that it finds in the folder of `daw`, and the WAVE
 /// resources of the program. A missing file stays silent.
-fn load_sounds(play: &mut Play, daw: &Path, exe: &[u8]) {
+/// Gives the sound, music and help files of the folder of the data file to the game.
+fn load_sounds_and_help(play: &mut Play, daw: &Path, exe: &[u8]) {
     let folder = daw.parent().unwrap_or(Path::new("."));
     let found: HashMap<String, PathBuf> = fs::read_dir(folder)
         .into_iter()
@@ -316,13 +407,7 @@ fn load_sounds(play: &mut Play, daw: &Path, exe: &[u8]) {
         let bytes = if name == "deskadv.exe" {
             Some(exe.to_vec())
         } else {
-            let mut packed = name.clone();
-            packed.pop();
-            packed.push('_');
-            found
-                .get(&name)
-                .or_else(|| found.get(&packed))
-                .and_then(|path| fs::read(path).ok())
+            read_found(&found, &name)
         };
         match bytes {
             Some(bytes) => {
@@ -340,6 +425,25 @@ fn load_sounds(play: &mut Play, daw: &Path, exe: &[u8]) {
             folder.display()
         );
     }
+    match read_found(&found, HELP_FILE).map(|bytes| play.add_help_file(&bytes)) {
+        Some(Ok(())) => {}
+        Some(Err(error)) => eprintln!("da-viewer: {HELP_FILE}: {error}"),
+        None => eprintln!(
+            "da-viewer: no help file {HELP_FILE} in {}",
+            folder.display()
+        ),
+    }
+}
+
+/// The bytes of the file `name` (lowercase), or of its packed form (last letter `_`).
+fn read_found(found: &HashMap<String, PathBuf>, name: &str) -> Option<Vec<u8>> {
+    let mut packed = name.to_owned();
+    packed.pop();
+    packed.push('_');
+    found
+        .get(name)
+        .or_else(|| found.get(&packed))
+        .and_then(|path| fs::read(path).ok())
 }
 
 /// The samples that wait in the audio stream: enough for a slow frame, few enough for
