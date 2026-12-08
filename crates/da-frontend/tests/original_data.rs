@@ -439,3 +439,36 @@ fn the_sound_files_load_and_the_theme_plays_after_the_start_of_the_first_world()
         "the theme plays"
     );
 }
+
+/// Ctrl+N, Ctrl+R and Ctrl+L ask first while a game runs: N keeps the world, S makes the
+/// new one.
+/// A replay keeps the goal of the world (105 in the first world).
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn ctrl_n_and_ctrl_r_ask_before_they_change_the_world() {
+    let mut run = Run::new();
+    run.wait(3000);
+    let ctrl = |run: &mut Run, code: KeyCode| {
+        run.key(KeyCode::ControlLeft, Change::Down);
+        run.tap_key(code);
+        run.key(KeyCode::ControlLeft, Change::Up);
+    };
+    ctrl(&mut run, KeyCode::KeyN);
+    run.tap_key(KeyCode::Escape);
+    run.key(KeyCode::KeyN, Change::Down);
+    assert_eq!(run.play.take_log(), Vec::<String>::new(), "no new world");
+    run.key(KeyCode::KeyN, Change::Up);
+    ctrl(&mut run, KeyCode::KeyR);
+    run.key(KeyCode::KeyS, Change::Down);
+    let log = run.play.take_log();
+    assert_eq!(log[0], "replay: goal puzzle 105");
+    assert!(log[1].starts_with("new world: seed 2"), "{log:?}");
+    run.key(KeyCode::KeyS, Change::Up);
+    run.wait(3000);
+    ctrl(&mut run, KeyCode::KeyL);
+    run.tap_key(KeyCode::KeyN);
+    assert_eq!(run.play.take_requests(), []);
+    ctrl(&mut run, KeyCode::KeyL);
+    run.tap_key(KeyCode::Enter);
+    assert_eq!(run.play.take_requests(), [da_frontend::Request::Quit]);
+}

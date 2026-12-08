@@ -66,6 +66,13 @@ const TEST_ITEMS: [u16; 4] = [696, 1085, 1133, 1038];
 /// The seed of the first new world. The original takes the seeds from the clock; fixed
 /// seeds make two sessions with the same keys play the same, as [`SEED`] does.
 const FIRST_WORLD_SEED: i32 = 1;
+/// The strings of the program for the questions of the menu commands.
+const NEW_WORLD_QUESTION: u16 = 0xE001;
+const REPLAY_QUESTION: u16 = 0xE009;
+const NO_STORY: u16 = 0xE01C;
+const QUIT_QUESTION: u16 = 0xE01B;
+/// The longest line of a dialog, in characters of the debug font.
+const DIALOG_LINE_LENGTH: usize = 44;
 /// The world sizes of the original: "Más pequeño" (1) to "Más grande" (3). The middle size
 /// is the first.
 pub const WORLD_SIZES: std::ops::RangeInclusive<u16> = 1..=3;
@@ -132,9 +139,147 @@ pub struct Play {
     /// The window of the front end has the focus (the main window of the original is
     /// active).
     window_active: bool,
-    /// The lines of the open Ctrl+F8 dialog. It is modal, so the game pauses.
-    information: Option<Vec<String>>,
+    /// The open modal dialog: the game pauses.
+    dialog: Option<Dialog>,
+    requests: Vec<Request>,
     audio: audio::Audio,
+}
+
+/// Something that only the front end can do, for a command of the original.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Request {
+    /// "Escóndeme" (Ctrl+E, command 0x8001, `seg4:0xADCC`): the original posts
+    /// `WM_SYSCOMMAND` `SC_MINIMIZE` to its main window. The window is then not active,
+    /// so the game pauses.
+    Minimize,
+    /// "Salir" (Ctrl+L, `seg4:0x918E`) after its question `0xE01B`: the original puts
+    /// back a carried item first (the dialog does the same here: the window is not
+    /// active), and on "Sí" it ends.
+    Quit,
+}
+
+/// A modal dialog of the original.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Dialog {
+    lines: Vec<String>,
+    kind: DialogKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DialogKind {
+    /// "Aceptar" only: Enter, Space, Escape or a click closes it.
+    Information,
+    /// A Yes/No box: the command runs on "Sí".
+    Question(Question),
+    /// A dialog with a scroll bar, "Aceptar" and "Cancelar".
+    Slider(Slider),
+}
+
+/// The scroll bar dialogs of the menu "Opciones". Each one keeps the value on "Aceptar"
+/// only. The keys of the scroll bar: Left and Up one less, Right and Down one more, Page
+/// Up and Page Down a tenth of the range (`(max - min + 1) / 10`, so 0 for the world
+/// size), Home the least, End the most (`seg4:0xD73E`, `seg4:0xD948`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Setting {
+    /// "Dificultad de los Combates" (Ctrl+D, `seg4:0x924E`, dialog 111): `+0x109A`,
+    /// 1 to 100.
+    Difficulty,
+    /// "Velocidad del Juego" (Ctrl+V, `seg4:0x937C`, dialog 215): 1 to 90 for a timer
+    /// interval of 186 - value milliseconds, kept in 96 to 185.
+    Speed,
+    /// "Control del Mundo" (Ctrl+O, `seg4:0x949A`, dialog 218): the size of the next
+    /// world (`+0x109E`), 1 to 3.
+    WorldSize,
+}
+
+/// The timer interval of the speed dialog is this number less the value.
+const SPEED_SCALE: i32 = 186;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Slider {
+    setting: Setting,
+    value: i32,
+}
+
+impl Setting {
+    fn range(self) -> (i32, i32) {
+        match self {
+            Self::Difficulty => (1, 100),
+            Self::Speed => (1, 90),
+            Self::WorldSize => (1, 3),
+        }
+    }
+
+    /// The title, the text above the scroll bar, and the labels at its two ends.
+    fn texts(self) -> [&'static str; 4] {
+        match self {
+            Self::Difficulty => ["Dificultad de los Combates", "", "Fáciles", "Difíciles"],
+            Self::Speed => ["Velocidad del Juego", "", "Lento", "Rápido"],
+            Self::WorldSize => [
+                "Control del Mundo",
+                "Crear el SIGUIENTE Mundo...",
+                "Más pequeño",
+                "Más grande",
+            ],
+        }
+    }
+}
+
+impl Slider {
+    /// The new value for a key of the scroll bar, or `None` for another key.
+    fn moved(self, code: KeyCode) -> Option<i32> {
+        let (min, max) = self.setting.range();
+        let page = (max - min + 1) / 10;
+        let value = match code {
+            KeyCode::ArrowLeft | KeyCode::ArrowUp => self.value - 1,
+            KeyCode::ArrowRight | KeyCode::ArrowDown => self.value + 1,
+            KeyCode::PageUp => self.value - page,
+            KeyCode::PageDown => self.value + page,
+            KeyCode::Home => min,
+            KeyCode::End => max,
+            _ => return None,
+        };
+        Some(value.clamp(min, max))
+    }
+
+    fn lines(self) -> Vec<String> {
+        const BAR: i32 = 20;
+        let [title, text, low, high] = self.setting.texts();
+        let (min, max) = self.setting.range();
+        let filled = (self.value - min) * BAR / (max - min).max(1);
+        let bar: String = (0..=BAR)
+            .map(|place| if place == filled { '#' } else { '-' })
+            .collect();
+        let mut lines = vec![title.to_owned()];
+        if !text.is_empty() {
+            lines.push(text.to_owned());
+        }
+        lines.push(format!("{low} {bar} {high}"));
+        lines.push("Flechas: mover   Aceptar: Enter   Cancelar: Esc".to_owned());
+        lines
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Question {
+    NewWorld,
+    ReplayStory,
+    Quit,
+}
+
+/// `text` in lines of at most `length` characters, broken between words.
+fn wrap(text: &str, length: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(line) if line.chars().count() + 1 + word.chars().count() <= length => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_owned()),
+        }
+    }
+    lines
 }
 
 impl Play {
@@ -173,7 +318,8 @@ impl Play {
             next_world_seed: FIRST_WORLD_SEED,
             ctrl: false,
             window_active: true,
-            information: None,
+            dialog: None,
+            requests: Vec::new(),
             audio,
         }
     }
@@ -305,6 +451,11 @@ impl Play {
         profile.text()
     }
 
+    /// The requests since the last call, in order.
+    pub fn take_requests(&mut self) -> Vec<Request> {
+        std::mem::take(&mut self.requests)
+    }
+
     /// The names of the files with the sounds and the music, in lowercase and unpacked.
     /// A front end gives each file that it finds to [`Play::add_sound_file`], also in
     /// its packed form (for example `push.wa_` for `push.wav`).
@@ -423,7 +574,7 @@ impl Play {
     /// Gives the game a [`Command::Active`] when the window or the Ctrl+F8 dialog changed
     /// whether the main window of the original would be active.
     fn sync_active(&mut self) {
-        let active = self.window_active && self.information.is_none();
+        let active = self.window_active && self.dialog.is_none();
         if let Some(session) = &mut self.session
             && active == session.state().controls.inactive
         {
@@ -457,13 +608,11 @@ impl Play {
         if matches!(code, Some(KeyCode::ControlLeft | KeyCode::ControlRight)) {
             self.ctrl = change == Change::Down;
         }
-        if self.information.is_some() {
-            let closes = matches!(
-                code,
-                Some(KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Escape | KeyCode::Space)
-            );
-            if closes && change == Change::Down {
-                self.close_information(time);
+        if self.dialog.is_some() {
+            if change == Change::Down
+                && let Some(code) = code
+            {
+                self.dialog_key(code, time);
             }
             return true;
         }
@@ -481,6 +630,34 @@ impl Play {
                 Some(KeyCode::KeyM) => {
                     self.audio.set_play_music(!self.audio.play_music);
                     self.option_changed("music", self.audio.play_music);
+                    return true;
+                }
+                Some(KeyCode::KeyN) => {
+                    self.menu_command(Question::NewWorld, true, time);
+                    return true;
+                }
+                Some(KeyCode::KeyL) => {
+                    self.menu_command(Question::Quit, true, time);
+                    return true;
+                }
+                Some(KeyCode::KeyD) => {
+                    self.open_slider(Setting::Difficulty, time);
+                    return true;
+                }
+                Some(KeyCode::KeyV) => {
+                    self.open_slider(Setting::Speed, time);
+                    return true;
+                }
+                Some(KeyCode::KeyO) => {
+                    self.open_slider(Setting::WorldSize, time);
+                    return true;
+                }
+                Some(KeyCode::KeyE) => {
+                    self.minimize(time);
+                    return true;
+                }
+                Some(KeyCode::KeyR) => {
+                    self.menu_command(Question::ReplayStory, true, time);
                     return true;
                 }
                 _ => {}
@@ -523,9 +700,196 @@ impl Play {
             "Información de Estado: La Zona Actual es la: {} · X: {} · Y: {} · E: {goal}",
             world.zone, world.hero.position.x, world.hero.position.y,
         ));
-        self.information = Some(lines);
+        self.open_dialog(lines, DialogKind::Information);
+    }
+
+    fn open_dialog(&mut self, lines: Vec<String>, kind: DialogKind) {
+        self.dialog = Some(Dialog { lines, kind });
         self.sync_active();
         self.redraw = true;
+    }
+
+    /// A key that goes down while a dialog is open.
+    fn dialog_key(&mut self, code: KeyCode, time: Duration) {
+        let Some(dialog) = &mut self.dialog else {
+            return;
+        };
+        let accept = matches!(code, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space);
+        match dialog.kind {
+            DialogKind::Information => {
+                if accept || code == KeyCode::Escape {
+                    self.close_dialog(time);
+                }
+            }
+            DialogKind::Question(question) => {
+                if accept || matches!(code, KeyCode::KeyS | KeyCode::KeyY) {
+                    self.close_dialog(time);
+                    self.menu_command(question, false, time);
+                } else if code == KeyCode::KeyN {
+                    self.close_dialog(time);
+                }
+            }
+            DialogKind::Slider(slider) => {
+                if let Some(value) = slider.moved(code) {
+                    let slider = Slider { value, ..slider };
+                    dialog.kind = DialogKind::Slider(slider);
+                    dialog.lines = slider.lines();
+                    self.redraw = true;
+                } else if accept {
+                    self.close_dialog(time);
+                    self.set_setting(slider);
+                } else if code == KeyCode::Escape {
+                    self.close_dialog(time);
+                }
+            }
+        }
+    }
+
+    /// "Escóndeme": its menu item is off in the modes 1 and 6 (`seg5:0x0C52`).
+    fn minimize(&mut self, time: Duration) {
+        self.catch_up(time);
+        let allowed = self
+            .session
+            .as_ref()
+            .is_none_or(|session| !session.state().in_zone_change());
+        if allowed {
+            self.requests.push(Request::Minimize);
+        }
+    }
+
+    /// Runs the ticks of the game until `time`.
+    fn catch_up(&mut self, time: Duration) {
+        if let Some(session) = &mut self.session {
+            let outcomes = session.advance_to(&self.game, time);
+            self.report(&outcomes);
+        }
+    }
+
+    /// Opens the dialog of an option with its value of now.
+    fn open_slider(&mut self, setting: Setting, time: Duration) {
+        self.catch_up(time);
+        let tick = i32::try_from(self.tick_length.as_millis()).unwrap_or(0);
+        let value = match setting {
+            Setting::Difficulty => i32::from(self.difficulty),
+            Setting::Speed => SPEED_SCALE - tick,
+            Setting::WorldSize => i32::from(self.world_options.world_size),
+        };
+        let (min, max) = setting.range();
+        let slider = Slider {
+            setting,
+            value: value.clamp(min, max),
+        };
+        self.open_dialog(slider.lines(), DialogKind::Slider(slider));
+    }
+
+    /// "Aceptar" of an option dialog.
+    fn set_setting(&mut self, Slider { setting, value }: Slider) {
+        let value = u16::try_from(value).unwrap_or(0);
+        match setting {
+            Setting::Difficulty => {
+                self.difficulty = value;
+                if let Some(session) = &mut self.session {
+                    session.state_mut().world.set_difficulty(value);
+                }
+                self.log.push(format!("difficulty: {value}"));
+            }
+            Setting::Speed => {
+                let millis = SPEED_SCALE - i32::from(value);
+                let length = Duration::from_millis(u64::try_from(millis).unwrap_or(0));
+                self.tick_length = length.clamp(MIN_TICK_LENGTH, MAX_TICK_LENGTH);
+                if let Some(session) = &mut self.session {
+                    session.state_mut().set_tick_length(self.tick_length);
+                }
+                self.log
+                    .push(format!("tick length: {} ms", self.tick_length.as_millis()));
+            }
+            Setting::WorldSize => {
+                self.set_world_size(value);
+                self.log.push(format!("world size: {value}"));
+            }
+        }
+        self.profile_changes += 1;
+    }
+
+    /// "Nuevo Mundo" (Ctrl+N, `seg3:0xC308`), "Repetir Historia" (Ctrl+R, `seg5:0x0DC8`) or
+    /// "Salir" (Ctrl+L). While a game runs and has not ended (`+0x50` = 0), the original
+    /// first asks (for "Salir" always) with a Yes/No box, string `0xE001`, `0xE009` or
+    /// `0xE01B`. `MB_YESNO`: Enter, Space, S of a Spanish Windows or Y of an English one
+    /// is "Sí", N is "No", Escape does nothing (QEMU).
+    fn menu_command(&mut self, command: Question, ask: bool, time: Duration) {
+        self.catch_up(time);
+        let allowed = self.session.as_ref().is_none_or(|session| {
+            let state = session.state();
+            match command {
+                Question::Quit => !state.in_zone_change(),
+                Question::NewWorld | Question::ReplayStory => state.world_commands_allowed(),
+            }
+        });
+        if !allowed {
+            return;
+        }
+        let in_game = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.state().world.ended.is_none());
+        if ask && (in_game || command == Question::Quit) {
+            let string = match command {
+                Question::NewWorld => NEW_WORLD_QUESTION,
+                Question::ReplayStory => REPLAY_QUESTION,
+                Question::Quit => QUIT_QUESTION,
+            };
+            let mut lines = wrap(self.string(string), DIALOG_LINE_LENGTH);
+            lines.push("Sí: Enter, S o Y   No: N".to_owned());
+            self.open_dialog(lines, DialogKind::Question(command));
+            return;
+        }
+        let started = match command {
+            Question::NewWorld => self.start_world(),
+            Question::ReplayStory => self.replay_story(),
+            Question::Quit => {
+                self.requests.push(Request::Quit);
+                Ok(())
+            }
+        };
+        if let Err(error) = started {
+            self.log.push(error);
+        }
+    }
+
+    /// "Repetir Historia" after its question (`seg5:0x0DC8`): a new world with the goal
+    /// of the current world (`+0x10D2`) or, with none, the last goal of the history. With
+    /// no goal either, it shows string `0xE01C` and does nothing.
+    ///
+    /// # Errors
+    /// Returns an error when no seed gives a world.
+    pub fn replay_story(&mut self) -> Result<(), String> {
+        let current = self
+            .session
+            .as_ref()
+            .and_then(|session| session.state().world.map.as_ref())
+            .map_or(0, |map| map.goal);
+        let goal = if current > 0 {
+            Some(current)
+        } else {
+            self.world_options.history.recent_goals.last().copied()
+        };
+        let Some(goal) = goal else {
+            let mut lines = wrap(self.string(NO_STORY), DIALOG_LINE_LENGTH);
+            lines.push("Aceptar: Enter".to_owned());
+            self.log.push(lines[..lines.len() - 1].join(" "));
+            self.open_dialog(lines, DialogKind::Information);
+            return Ok(());
+        };
+        self.log.push(format!("replay: goal puzzle {goal}"));
+        self.world_options.fixed_goal = Some(goal);
+        let started = self.start_world();
+        self.world_options.fixed_goal = None;
+        started
+    }
+
+    /// A string of the string table of the program.
+    fn string(&self, id: u16) -> &str {
+        self.game.strings.get(&id).map_or("", String::as_str)
     }
 
     /// "Sonido Activado" (Ctrl+S, `seg3:0xC0B2`) or "Música Activada" (Ctrl+M,
@@ -536,13 +900,10 @@ impl Play {
             .push(format!("{name} {}", if on { "on" } else { "off" }));
     }
 
-    /// "Aceptar" of the Ctrl+F8 dialog.
-    fn close_information(&mut self, time: Duration) {
-        if let Some(session) = &mut self.session {
-            let outcomes = session.advance_to(&self.game, time);
-            self.report(&outcomes);
-        }
-        self.information = None;
+    /// "Aceptar" of the Ctrl+F8 dialog, or an answer to a question.
+    fn close_dialog(&mut self, time: Duration) {
+        self.catch_up(time);
+        self.dialog = None;
         self.sync_active();
         self.redraw = true;
     }
@@ -813,9 +1174,9 @@ impl Play {
             PointerAction::SecondaryDown => MouseAction::RightDown,
             PointerAction::SecondaryUp | PointerAction::Leave => return,
         };
-        if self.information.is_some() {
-            if event.action == PointerAction::PrimaryUp {
-                self.close_information(event.time);
+        if let Some(dialog) = &self.dialog {
+            if dialog.kind == DialogKind::Information && event.action == PointerAction::PrimaryUp {
+                self.close_dialog(event.time);
             }
             return;
         }
@@ -905,8 +1266,8 @@ impl Play {
             let lines = std::slice::from_ref(&self.frame_stats_text);
             da_render::draw_debug_lines(&mut rgba, image.width, lines);
         }
-        if let Some(lines) = &self.information {
-            da_render::draw_debug_lines(&mut rgba, image.width, lines);
+        if let Some(dialog) = &self.dialog {
+            da_render::draw_dialog(&mut rgba, image.width, &dialog.lines);
         }
         Ok(Picture {
             width: image.width,
@@ -968,6 +1329,7 @@ impl Play {
                 self.log_inventory();
             }
             Action::Inventory => self.log_inventory(),
+            Action::Pause => session.queue(Command::Pause),
             Action::DropItem(index) => match state.world.inventory.get(index) {
                 Some(&item) => session.queue(Command::DropItemOnHero { item }),
                 None => self.log.push(format!("no item {}", index + 1)),
@@ -1017,6 +1379,16 @@ impl Play {
             if let Command::Tick(_) = outcome.command {
                 self.cells_before = self.cells_now.take();
                 self.cells_now = Some(Cells::of(&outcome.state.world));
+            }
+            if outcome.command == Command::Pause {
+                self.log.push(
+                    if outcome.state.controls.paused {
+                        "paused (press P to go on)"
+                    } else {
+                        "not paused"
+                    }
+                    .to_owned(),
+                );
             }
             if let Command::DropItemOnHero { item } = outcome.command {
                 let name = self.item_name(item);
@@ -1242,6 +1614,59 @@ mod tests {
     }
 
     #[test]
+    fn the_option_dialogs_keep_a_value_on_aceptar_only() {
+        let mut play = Play::new(test_game::game(), 0);
+        play.load_profile("");
+        play.start(0).unwrap();
+        let at = Duration::ZERO;
+        let dialog = |play: &mut Play, letter: KeyCode, keys: &[KeyCode]| {
+            key(play, KeyCode::ControlLeft, Change::Down, at);
+            key(play, letter, Change::Down, at);
+            key(play, letter, Change::Up, at);
+            key(play, KeyCode::ControlLeft, Change::Up, at);
+            for &code in keys {
+                key(play, code, Change::Down, at);
+                key(play, code, Change::Up, at);
+            }
+            assert!(play.dialog.is_none());
+        };
+        dialog(
+            &mut play,
+            KeyCode::KeyV,
+            &[KeyCode::ArrowRight, KeyCode::Enter],
+        );
+        assert_eq!(play.tick_length, Duration::from_millis(139));
+        dialog(&mut play, KeyCode::KeyV, &[KeyCode::End, KeyCode::Enter]);
+        assert_eq!(play.tick_length, MIN_TICK_LENGTH);
+        dialog(
+            &mut play,
+            KeyCode::KeyD,
+            &[KeyCode::PageDown, KeyCode::Escape],
+        );
+        assert_eq!(play.difficulty, 50);
+        dialog(
+            &mut play,
+            KeyCode::KeyD,
+            &[KeyCode::PageDown, KeyCode::Enter],
+        );
+        assert_eq!(play.difficulty, 60);
+        let state = play.session.as_ref().unwrap().state();
+        assert_eq!(state.world.difficulty(), 60);
+        dialog(
+            &mut play,
+            KeyCode::KeyO,
+            &[KeyCode::PageDown, KeyCode::Enter],
+        );
+        assert_eq!(play.world_size(), 2, "the page of the world size is 0");
+        dialog(&mut play, KeyCode::KeyO, &[KeyCode::Home, KeyCode::Enter]);
+        assert_eq!(play.world_size(), 1);
+        assert!(
+            play.profile_text()
+                .contains("Difficulty=60\r\nGameSpeed=96\r\nWorldSize=1")
+        );
+    }
+
+    #[test]
     fn the_ctrl_f8_dialog_and_an_inactive_window_pause_the_game() {
         let mut play = Play::new(test_game::game(), 0);
         play.start(0).unwrap();
@@ -1264,7 +1689,7 @@ mod tests {
             "the dialog takes the keys"
         );
         key(&mut play, KeyCode::Enter, Change::Down, at);
-        assert!(play.information.is_none());
+        assert!(play.dialog.is_none());
         let at = wait(&mut play, 1000);
         assert!(!paused(&play));
         let before = tick(&play);

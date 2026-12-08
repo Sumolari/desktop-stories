@@ -221,6 +221,9 @@ impl WebGame {
     /// that are due, and returns whether the picture changed.
     pub fn frame(&mut self, time_ms: f64) -> bool {
         self.play.count_frame(duration(time_ms));
+        // A page cannot minimize the window of the browser ("Escóndeme") or close itself
+        // ("Salir").
+        self.play.take_requests();
         self.play.advance_to(duration(time_ms))
     }
 

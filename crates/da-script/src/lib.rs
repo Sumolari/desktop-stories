@@ -47,6 +47,8 @@
 //! deactivate     the window of the game becomes inactive before the next tick: the game
 //!                pauses, and a carried item goes back to the inventory
 //! activate       the window becomes active again, and the game goes on
+//! pause          "Pausa" before the next tick: the game pauses, or goes on when it is
+//!                paused
 //! ```
 //!
 //! A hold line presses the buttons that are new since the last line, and releases the
@@ -80,6 +82,8 @@ pub enum Segment {
     OtherKey { down: bool },
     /// The window of the game becomes active or inactive before the next tick.
     Active(bool),
+    /// "Pausa" before the next tick.
+    Pause,
     /// A mouse message before the next tick.
     Mouse(MouseEvent),
 }
@@ -215,6 +219,7 @@ impl InputScript {
                 ["release", OTHER_KEY] => script.segments.push(Segment::OtherKey { down: false }),
                 ["activate"] => script.segments.push(Segment::Active(true)),
                 ["deactivate"] => script.segments.push(Segment::Active(false)),
+                ["pause"] => script.segments.push(Segment::Pause),
                 ["press", buttons] => script.segments.push(Segment::Press {
                     buttons: buttons.parse().map_err(error)?,
                 }),
@@ -290,6 +295,7 @@ impl InputScript {
             Segment::Release { buttons } => std::iter::repeat_n(Command::Release(buttons), 1),
             Segment::OtherKey { down } => std::iter::repeat_n(Command::OtherKey { down }, 1),
             Segment::Active(active) => std::iter::repeat_n(Command::Active(active), 1),
+            Segment::Pause => std::iter::repeat_n(Command::Pause, 1),
             Segment::Mouse(event) => std::iter::repeat_n(Command::Mouse(event), 1),
         })
     }
@@ -398,6 +404,7 @@ impl fmt::Display for InputScript {
                 }
                 Segment::Mouse(event) => writeln!(f, "{}", Command::Mouse(*event))?,
                 Segment::Active(active) => writeln!(f, "{}", Command::Active(*active))?,
+                Segment::Pause => writeln!(f, "{}", Command::Pause)?,
             }
         }
         Ok(())

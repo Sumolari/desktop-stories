@@ -29,6 +29,9 @@ pub enum Command {
     /// The window of the game becomes active (true) or inactive (false), between two
     /// ticks. An inactive window pauses the game (see [`crate::controls::Controls::inactive`]).
     Active(bool),
+    /// "Pausa" (P): the game pauses, or goes on when it is paused, between two ticks
+    /// (see [`crate::controls::Controls::paused`]).
+    Pause,
 }
 
 impl From<Buttons> for Command {
@@ -57,8 +60,8 @@ impl MouseAction {
 
 /// The form of the input script: the buttons (`up+left`, `-`), `drop 696`, `press up`,
 /// `release up`, `press other`, `release other` (a key without a button), or
-/// `mouse move 140 96` (the action and a pixel of the play area), `activate` or
-/// `deactivate`.
+/// `mouse move 140 96` (the action and a pixel of the play area), `activate`,
+/// `deactivate` or `pause`.
 impl fmt::Display for Command {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -73,6 +76,7 @@ impl fmt::Display for Command {
             }
             Self::Active(true) => write!(f, "activate"),
             Self::Active(false) => write!(f, "deactivate"),
+            Self::Pause => write!(f, "pause"),
         }
     }
 }

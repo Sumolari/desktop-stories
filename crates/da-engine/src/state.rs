@@ -252,7 +252,7 @@ impl GameState {
         let mut events = Vec::new();
         state.tick += 1;
         state.world.score.played += state.timer.tick(state.tick_length);
-        if state.controls.inactive {
+        if state.controls.inactive || state.controls.paused {
             return Outcome {
                 command: Command::Tick(input),
                 events,
@@ -415,6 +415,14 @@ impl GameState {
                     state.controls.carried = None;
                 }
                 state.controls.inactive = !active;
+                Vec::new()
+            }
+            Command::Pause => {
+                if state.controls.paused {
+                    state.controls.paused = false;
+                } else if state.can_pause() {
+                    state.controls.paused = true;
+                }
                 Vec::new()
             }
         };
@@ -756,7 +764,7 @@ impl GameState {
 
     /// A mouse message, after the cursor question that Windows asks before it.
     fn mouse(&mut self, game: &GameData, MouseEvent { action, at }: MouseEvent) -> Vec<Event> {
-        if self.text_is_modal() {
+        if self.text_is_modal() || self.controls.paused {
             // The main window does not get the message (QEMU: `+0x3A` stays 1 after a release
             // during a text). The engine keeps the cursor and the left button for the move
             // after the text, which reads them (`MK_LBUTTON`, `seg4:0x6A18`).
@@ -1280,6 +1288,26 @@ impl GameState {
     fn move_characters(&mut self, game: &GameData, events: &mut Vec<Event>) {
         let side = self.move_side();
         characters::tick(&mut self.world, game, &mut self.random, side, events);
+    }
+
+    /// Whether "Pausa" can pause the game: its menu item is on (`seg4:0x931C`): not in the
+    /// modes 1, 4 to 7 and 9. The engine also keeps it off in the frames of a game start
+    /// (mode 11), where the original has it on.
+    fn can_pause(&self) -> bool {
+        self.world_commands_allowed() && self.controls.end_screen.is_none()
+    }
+
+    /// Whether the menu items "Nuevo Mundo", "Abrir Mundo" and "Repetir Historia" are on
+    /// (`seg5:0x0C8A`, `seg5:0x0CF4`, `seg5:0x0D5E`): not in the modes 1, 4, 5, 6, 9 and
+    /// 11, and not in mode 7 with the map (`+0x4C` = 4 or 1). A key of an item that is
+    /// off does nothing.
+    #[must_use]
+    pub fn world_commands_allowed(&self) -> bool {
+        self.controls.carried.is_none()
+            && self.message.is_none()
+            && !self.in_zone_change_frames()
+            && !self.controls.map_open
+            && self.found_item.is_none()
     }
 
     /// The tick draws a frame of a zone change (timer modes 6 and 11): the check of frame 5
@@ -1831,6 +1859,42 @@ mod tests {
                 to: Position { x: 0, y: 1 }
             }]
         );
+    }
+
+    #[test]
+    fn pausa_pauses_the_game_until_the_next_pausa_but_not_with_a_carried_item() {
+        let game = game();
+        let start = ready(&game, 0, 0);
+        let ticks = start.run(
+            &game,
+            [
+                Command::Pause,
+                Command::Tick(Buttons::LEFT),
+                Command::Mouse(MouseEvent {
+                    action: MouseAction::RightDown,
+                    at: Point { x: 10, y: 10 },
+                }),
+                Command::Pause,
+                Command::Tick(Buttons::LEFT),
+            ],
+        );
+        assert!(ticks[0].state.controls.paused);
+        assert!(ticks[1].events.is_empty() && ticks[2].events.is_empty());
+        assert_eq!(
+            ticks[2].state.world.hero.position,
+            start.world.hero.position
+        );
+        assert!(!ticks[3].state.controls.paused);
+        assert_eq!(
+            ticks[4].events,
+            [Event::Moved {
+                to: Position { x: 0, y: 1 }
+            }]
+        );
+        let mut carrying = start.clone();
+        carrying.controls.carried = Some(Carried { item: 1, index: 0 });
+        let paused = carrying.apply(&game, Command::Pause);
+        assert!(!paused.state.controls.paused);
     }
 
     #[test]

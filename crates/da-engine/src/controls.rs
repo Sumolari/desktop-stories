@@ -299,6 +299,12 @@ pub struct Controls {
     /// nothing, and the handler does not pause it. Checked in QEMU (2026-12-07): the
     /// character tick counter stops while the Ctrl+F8 dialog is open.
     pub inactive: bool,
+    /// "Pausa" (P, command 0x8002, `seg4:0x92CC`) paused the game: as for an inactive
+    /// window, the original keeps the mode (view `+0x36`) and sets mode 0, and the next
+    /// "Pausa" gives the mode back. The menu item is off in the modes 1, 4 to 7 and 9
+    /// (`seg4:0x931C`): a carried item, a text, a zone change, the map or another mode 7
+    /// screen, a found item. The mouse handlers do nothing in mode 0.
+    pub paused: bool,
     /// A teleporter opened the map (`+0x64`): a click on a kind 1 cell can take the hero
     /// there. Every way out of the map clears it.
     pub map_teleport: bool,

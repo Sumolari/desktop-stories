@@ -47,6 +47,9 @@ message Command {
     bool other_key = 6;
     // The window of the game becomes active (true) or inactive (false), between two ticks.
     bool active = 7;
+    // "Pausa": the game pauses, or goes on when it is paused, between two ticks. The value
+    // is always true.
+    bool pause = 8;
   }
 }
 
@@ -214,6 +217,8 @@ message Controls {
   bool found_item_shown = 21;
   // The window of the game is not active, so the game pauses.
   bool inactive = 22;
+  // "Pausa" paused the game.
+  bool paused = 23;
 }
 
 message EndScreen {

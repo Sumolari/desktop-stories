@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use da_engine::window::CLIENT;
 use da_formats::GameData;
-use da_frontend::{AUDIO_RATE, Picture, Play, gamepad_help, key_help};
+use da_frontend::{AUDIO_RATE, Picture, Play, Request, gamepad_help, key_help};
 use da_input::{
     Axis, Change, Control, ControlEvent, Device, GamepadButton, GamepadStyle, KeyCode,
     PointerAction, PointerEvent, StickReader,
@@ -256,8 +256,8 @@ fn run() -> Result<()> {
             time,
         );
         let redraw = play.advance_to(time);
-        if let Some(audio) = &audio {
-            feed_audio(&mut play, audio);
+        if serve_requests(&mut play, &mut canvas, audio.as_ref()) {
+            return profile_saver.save(&play);
         }
         profile_saver.save_if_changed(&play)?;
         for line in play.take_log() {
@@ -275,6 +275,27 @@ fn run() -> Result<()> {
         }
         std::thread::sleep(MIN_FRAME_TIME.saturating_sub(now.elapsed()));
     }
+}
+
+/// Gives the next samples to the audio stream, and does what the game asks of the front
+/// end. Returns true when the game asks to quit.
+fn serve_requests(
+    play: &mut Play,
+    canvas: &mut WindowCanvas,
+    audio: Option<&AudioStreamOwner>,
+) -> bool {
+    if let Some(audio) = audio {
+        feed_audio(play, audio);
+    }
+    for request in play.take_requests() {
+        match request {
+            Request::Minimize => {
+                canvas.window_mut().minimize();
+            }
+            Request::Quit => return true,
+        }
+    }
+    false
 }
 
 /// Gives to `play` the sound files that it finds in the folder of `daw`, and the WAVE

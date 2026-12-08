@@ -141,7 +141,7 @@ pub struct Push {
 /// section `OPTIONS`).
 pub const DEFAULT_DIFFICULTY: u16 = 50;
 /// The damage formula divides by 100 / difficulty, so the engine keeps the difficulty in
-/// 1..=100. The range of the difficulty dialog of the original is not known.
+/// 1..=100, the range of the scroll bar of the difficulty dialog (`seg4:0xD719`).
 pub const MIN_DIFFICULTY: u16 = 1;
 pub const MAX_DIFFICULTY: u16 = 100;
 

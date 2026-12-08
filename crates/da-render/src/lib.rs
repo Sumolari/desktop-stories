@@ -319,6 +319,56 @@ fn draw_scaled_text(
     }
 }
 
+/// The pixels from one line of a front-end dialog to the next: the height of the bubble
+/// font.
+const DIALOG_LINE_HEIGHT: usize = 13;
+const DIALOG_MARGIN: usize = 8;
+
+/// Draws a modal dialog of the front ends: `lines` in black, in the font of the text
+/// bubbles, on a white box with a black border in the middle of RGBA pixels in rows of
+/// `width` pixels.
+pub fn draw_dialog(rgba: &mut [u8], width: usize, lines: &[String]) {
+    const PAPER: u8 = 0;
+    const INK: u8 = 1;
+    let font = &*bdf_font::BUBBLE;
+    let height = rgba.len() / (width * 4).max(1);
+    let text_width = lines
+        .iter()
+        .map(|line| usize::try_from(font.width(line)).unwrap_or(0))
+        .max()
+        .unwrap_or(0);
+    let box_width = (text_width + 2 * DIALOG_MARGIN).min(width);
+    let box_height = (lines.len() * DIALOG_LINE_HEIGHT + 2 * DIALOG_MARGIN).min(height);
+    let mut image = IndexedImage {
+        width: box_width,
+        height: box_height,
+        pixels: vec![PAPER; box_width * box_height],
+    };
+    for y in 0..box_height {
+        for x in 0..box_width {
+            if x == 0 || y == 0 || x + 1 == box_width || y + 1 == box_height {
+                image.pixels[y * box_width + x] = INK;
+            }
+        }
+    }
+    for (index, line) in lines.iter().enumerate() {
+        let top = DIALOG_MARGIN + index * DIALOG_LINE_HEIGHT;
+        let (Ok(x), Ok(y)) = (i32::try_from(DIALOG_MARGIN), i32::try_from(top)) else {
+            continue;
+        };
+        font.draw(&mut image, x, y, line, INK);
+    }
+    let left = (width - box_width) / 2;
+    let top = (height - box_height) / 2;
+    for (row, pixels) in image.pixels.chunks_exact(box_width.max(1)).enumerate() {
+        for (column, &pixel) in pixels.iter().enumerate() {
+            let start = ((top + row) * width + left + column) * 4;
+            let value = if pixel == INK { 0 } else { u8::MAX };
+            rgba[start..start + 4].copy_from_slice(&[value, value, value, u8::MAX]);
+        }
+    }
+}
+
 /// Draws debug lines in white on a black box at the top left of RGBA pixels in rows of
 /// `width` pixels.
 pub fn draw_debug_lines(rgba: &mut [u8], width: usize, lines: &[String]) {

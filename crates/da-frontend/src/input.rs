@@ -33,6 +33,8 @@ pub enum Action {
     /// Makes the game faster or slower.
     Faster,
     Slower,
+    /// "Pausa" (P in the original): the game pauses, or goes on.
+    Pause,
     /// Starts a new game in the next or previous zone.
     NextZone,
     PreviousZone,
@@ -81,6 +83,7 @@ impl Action {
             Self::Slower => "slower game (tick length up to 185 ms)".to_owned(),
             Self::NextZone => "next zone".to_owned(),
             Self::PreviousZone => "previous zone".to_owned(),
+            Self::Pause => "pause, or go on (\"Pausa\")".to_owned(),
             Self::NewWorld => "new world".to_owned(),
             Self::DebugWorld => "debug world: the goal zone right of the start".to_owned(),
             Self::StartupImage => "start-up image".to_owned(),
@@ -175,7 +178,8 @@ pub fn default_bindings() -> Bindings<Action> {
         (Control::Key(KeyCode::NumpadAdd), Action::Faster),
         (Control::Char('-'), Action::Slower),
         (Control::Key(KeyCode::NumpadSubtract), Action::Slower),
-        (Control::Char('p'), Action::PreviousZone),
+        (Control::Char('p'), Action::Pause),
+        (Control::Char('o'), Action::PreviousZone),
         (Control::Char('n'), Action::NextZone),
         (Control::Char('b'), Action::NewWorld),
         (Control::Char('v'), Action::DebugWorld),
@@ -221,9 +225,16 @@ pub fn help_lines(
 
 /// The shortcut keys of menu commands of the original that [`crate::Play::key`] knows. They
 /// are not bindings: as in the original, they do not change.
-pub const MENU_KEYS: [(&str, &str); 3] = [
+pub const MENU_KEYS: [(&str, &str); 10] = [
     ("Ctrl+S", "sound on or off"),
     ("Ctrl+M", "music on or off"),
+    ("Ctrl+N", "new world, after a question"),
+    ("Ctrl+R", "replay the story: a new world with the same goal"),
+    ("Ctrl+E", "hide: minimize the window"),
+    ("Ctrl+D", "difficulty of the fights"),
+    ("Ctrl+V", "game speed"),
+    ("Ctrl+O", "size of the next world"),
+    ("Ctrl+L", "quit, after a question"),
     ("Ctrl+F8", "state information"),
 ];
 
