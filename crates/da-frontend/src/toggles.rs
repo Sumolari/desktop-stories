@@ -9,6 +9,7 @@ use std::str::FromStr;
 pub enum Toggle {
     SmoothMovement,
     FrameStats,
+    Windows95Music,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,7 +24,7 @@ pub struct ToggleInfo {
 }
 
 /// All toggles, in the order of the [`Toggle`] values.
-pub const TOGGLES: [ToggleInfo; 2] = [
+pub const TOGGLES: [ToggleInfo; 3] = [
     ToggleInfo {
         toggle: Toggle::SmoothMovement,
         name: "smooth-movement",
@@ -41,6 +42,17 @@ pub const TOGGLES: [ToggleInfo; 2] = [
                       seconds.",
         default: false,
         key: 'f',
+    },
+    ToggleInfo {
+        toggle: Toggle::Windows95Music,
+        name: "windows-95-music",
+        description: "Play the music as the original does on Windows 95, not on Windows \
+                      3.x: the theme is theme.mid, not themw3.mid, and it plays at the \
+                      program start, not at the start of the first game. The start also \
+                      does not turn the music off after a run that stopped early. The \
+                      theme changes at once; the start changes at the next start.",
+        default: false,
+        key: 'k',
     },
 ];
 

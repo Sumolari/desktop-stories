@@ -7,10 +7,14 @@
 //! - Sounds 14 to 18 are MIDI files, which play with MCI (`play ALIAS from 1`) when
 //!   `PlayMusic` is set (`+0x1094`) and the file opened: the aliases `FLOURISH`, `THEME`,
 //!   `DIED`, `WIN` (the MIDI files of the sound list) and `EERIE` (`EERIE.MID`).
-//! - On Windows 3.x (app `+0xB6` = 30) the theme is `THEMW3.MID`, not the `THEME.MID` of
-//!   the sound list (`seg3:0xE30F`). The front ends play as on Windows 3.x, as in QEMU.
-//!   The start of the first game in a run of the program plays the theme once
-//!   (`seg4:0x2AD0`, `play THEME from 0`).
+//! - The program start reads the Windows version (`seg3:0xDA3C`): app `+0xB6` (copied to
+//!   `+0x56`) is 30 on Windows 3.x and 40 on Windows 95. The front ends play as on
+//!   Windows 3.x, as in QEMU, or as on Windows 95 with [`Audio::windows_95`].
+//! - On Windows 3.x the theme is `THEMW3.MID`, not the `THEME.MID` of the sound list
+//!   (`seg3:0xE30F`). The start of the first game in a run of the program plays the
+//!   theme once (`seg4:0x2AD0`, `play THEME from 0`).
+//! - On Windows 95 the theme is `THEME.MID`, and the sound set-up at the program start
+//!   plays it (`seg3:0xE3BD`, `seg4:0x6DD0`). The start of a game does not play it.
 //! - The `WAVE` resource of the program for the bananas plays without a test of
 //!   `PlaySound` (`seg4:0x3FFA`).
 //! - "Música Activada" off stops all music (`seg3:0xC140`, `seg4:0x6E34`); on, it starts
@@ -30,10 +34,12 @@ const FIRST_MUSIC: u16 = 14;
 const THEME: u16 = 15;
 const EERIE: u16 = 18;
 const EXTRA_WAVE: u16 = 19;
+/// The theme of Windows 3.x, which takes the place of the theme of the sound list.
+const THEME_WINDOWS_3: &str = "themw3.mid";
 /// The files that the original opens by name, not from the sound list.
 const EXTRA_FILES: [(&str, u16); 3] = [
     ("eep.wav", EXTRA_WAVE),
-    ("themw3.mid", THEME),
+    (THEME_WINDOWS_3, THEME),
     ("eerie.mid", EERIE),
 ];
 /// The name of the program file, which has the `WAVE` resources.
@@ -45,10 +51,13 @@ pub struct Audio {
     files: Vec<(String, u16)>,
     waves: HashMap<u16, Arc<Pcm>>,
     music: HashMap<u16, Arc<Pcm>>,
+    theme_windows_3: Option<Arc<Pcm>>,
     program_waves: HashMap<u16, Arc<Pcm>>,
     mixer: Mixer,
     pub play_sound: bool,
     pub play_music: bool,
+    /// Play as the original on Windows 95, not on Windows 3.x.
+    pub windows_95: bool,
     theme: Theme,
 }
 
@@ -67,20 +76,19 @@ impl Audio {
             .sounds
             .iter()
             .enumerate()
-            .filter_map(|(number, path)| {
-                let number = u16::try_from(number).ok()?;
-                (number != THEME).then(|| (file_name(path), number))
-            })
+            .filter_map(|(number, path)| Some((file_name(path), u16::try_from(number).ok()?)))
             .collect();
         files.extend(EXTRA_FILES.map(|(name, number)| (name.to_owned(), number)));
         Self {
             files,
             waves: HashMap::new(),
             music: HashMap::new(),
+            theme_windows_3: None,
             program_waves: HashMap::new(),
             mixer: Mixer::new(AUDIO_RATE),
             play_sound: true,
             play_music: true,
+            windows_95: false,
             theme: Theme::NoGame,
         }
     }
@@ -122,9 +130,15 @@ impl Audio {
             .collect();
         for number in numbers {
             if is_music(number) {
-                let pcm = da_audio::midi::render(&bytes, AUDIO_RATE)
-                    .map_err(|error| format!("{name}: {error}"))?;
-                self.music.insert(number, Arc::new(pcm));
+                let pcm = Arc::new(
+                    da_audio::midi::render(&bytes, AUDIO_RATE)
+                        .map_err(|error| format!("{name}: {error}"))?,
+                );
+                if name == THEME_WINDOWS_3 {
+                    self.theme_windows_3 = Some(pcm);
+                } else {
+                    self.music.insert(number, pcm);
+                }
             } else {
                 let pcm =
                     da_audio::wave::decode(&bytes).map_err(|error| format!("{name}: {error}"))?;
@@ -137,8 +151,13 @@ impl Audio {
     /// Plays sound `number`, as the play function of the original does.
     pub fn sound(&mut self, number: u16) {
         if is_music(number) {
+            let pcm = if number == THEME {
+                self.theme_file()
+            } else {
+                self.music.get(&number)
+            };
             if self.play_music
-                && let Some(pcm) = self.music.get(&number)
+                && let Some(pcm) = pcm
             {
                 self.mixer.play_music(usize::from(number), Arc::clone(pcm));
             }
@@ -164,16 +183,31 @@ impl Audio {
     }
 
     /// A tick ended outside the frames of a game start or a zone change: at the end of
-    /// the start of the first game in a run of the program, the theme plays.
+    /// the start of the first game in a run of the program, the theme plays on Windows
+    /// 3.x.
     pub fn start_frames_ended(&mut self) {
         if self.theme != Theme::GameStarts {
             return;
         }
         self.theme = Theme::Played;
-        if self.play_music
-            && let Some(pcm) = self.music.get(&THEME)
-        {
-            self.mixer.play_music(usize::from(THEME), Arc::clone(pcm));
+        if !self.windows_95 {
+            self.sound(THEME);
+        }
+    }
+
+    /// The sound set-up at the program start: on Windows 95 the theme plays. Call it
+    /// once, after [`Audio::add_file`] got the files.
+    pub fn set_up(&mut self) {
+        if self.windows_95 {
+            self.sound(THEME);
+        }
+    }
+
+    fn theme_file(&self) -> Option<&Arc<Pcm>> {
+        if self.windows_95 {
+            self.music.get(&THEME)
+        } else {
+            self.theme_windows_3.as_ref()
         }
     }
 
@@ -245,27 +279,58 @@ mod tests {
         Audio::new(&game)
     }
 
+    fn music(level: f32) -> Arc<Pcm> {
+        Arc::new(Pcm {
+            rate: AUDIO_RATE,
+            samples: vec![level; 4],
+        })
+    }
+
     #[test]
-    fn the_files_are_those_of_the_sound_list_with_the_theme_of_windows_3() {
+    fn the_files_are_those_of_the_sound_list_with_the_themes_of_both_systems() {
         let files = audio().files();
         assert!(files.contains(&"s1.wav".to_owned()));
         assert!(files.contains(&"s14.mid".to_owned()));
-        assert!(!files.contains(&"s15.mid".to_owned()), "{files:?}");
+        assert!(files.contains(&"s15.mid".to_owned()), "{files:?}");
         for name in ["themw3.mid", "eep.wav", "eerie.mid", "deskadv.exe"] {
             assert!(files.contains(&name.to_owned()), "{name}");
         }
     }
 
     #[test]
+    fn on_windows_95_the_set_up_plays_the_theme_of_the_sound_list() {
+        let mut audio = audio();
+        audio.music.insert(THEME, music(0.25));
+        audio.theme_windows_3 = Some(music(0.5));
+        let mut out = [0.0; 1];
+        audio.set_up();
+        audio.mix(&mut out);
+        assert_eq!(out, [0.0], "Windows 3.x");
+
+        audio.windows_95 = true;
+        audio.set_up();
+        audio.mix(&mut out);
+        assert_eq!(out, [0.25]);
+        audio.set_play_music(false);
+        audio.set_play_music(true);
+        audio.game_starts();
+        audio.start_frames_ended();
+        audio.mix(&mut out);
+        assert_eq!(out, [0.0], "no play at the start of a game");
+        audio.sound(THEME);
+        audio.mix(&mut out);
+        assert_eq!(out, [0.25]);
+        audio.windows_95 = false;
+        audio.sound(THEME);
+        audio.mix(&mut out);
+        assert_eq!(out, [0.5]);
+    }
+
+    #[test]
     fn the_theme_plays_once_after_the_start_of_the_first_game() {
         let mut audio = audio();
-        audio.music.insert(
-            THEME,
-            Arc::new(Pcm {
-                rate: AUDIO_RATE,
-                samples: vec![0.5; 4],
-            }),
-        );
+        audio.music.insert(THEME, music(0.25));
+        audio.theme_windows_3 = Some(music(0.5));
         let mut out = [0.0; 1];
         audio.start_frames_ended();
         audio.mix(&mut out);

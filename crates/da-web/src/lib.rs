@@ -260,6 +260,11 @@ impl WebGame {
             .map_err(|error| JsError::new(&error))
     }
 
+    /// The sound set-up of the program start. Call it once, after the sound files.
+    pub fn set_up_sound(&mut self) {
+        self.play.set_up_sound();
+    }
+
     /// The name of the help file of "Cómo Jugar" (F1), unpacked. Give the file, also in
     /// its packed form (`deskadv.hl_`), to [`WebGame::add_help_file`].
     #[must_use]

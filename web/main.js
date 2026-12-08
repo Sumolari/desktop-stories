@@ -27,6 +27,7 @@ $("load").addEventListener("submit", async (event) => {
     );
     begin(daw, exe);
     for (const file of $("sounds").files) addFile(file.name, new Uint8Array(await file.arrayBuffer()));
+    game.set_up_sound();
   } catch (error) {
     $("load-error").textContent = `Cannot read the files: ${error.message ?? error}`;
   }
@@ -40,7 +41,7 @@ const served = await Promise.all(["game/desktop.daw", "game/deskadv.exe"].map(fe
 try {
   if (served) {
     begin(...served);
-    loadServedFiles();
+    loadServedFiles().then(() => game.set_up_sound());
   }
 } catch (error) {
   $("load-error").textContent = `Cannot read the files of the server: ${error.message ?? error}`;

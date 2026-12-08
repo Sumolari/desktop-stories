@@ -101,8 +101,12 @@ const COUNT: &str = "Count";
 /// writes -1 (`seg3:0xDA40`), the first edge slide of the run (`seg4:0x47E3`) and the end
 /// with the music on (`seg4:0x9215`) write 1. When the start reads `PlayMusic=1` and
 /// `MIDILoad=-1`, the last run stopped before both: it shows string 4 and turns the
-/// music off. Only on Windows 3.x, as the front ends play.
+/// music off. The start does this only on Windows 3.x (`seg3:0xDA3C`), so not with
+/// [`Toggle::Windows95Music`]; the two writes of 1 have no version test.
 const MIDI_LOAD: &str = "MIDILoad";
+/// A section of `DESKADV.INI` that the original does not have: the value of each toggle
+/// (key: its name, value: 1 or 0), written when it changes.
+const TOGGLES_SECTION: &str = "Toggles";
 
 #[derive(Debug)]
 pub struct Play {
@@ -423,9 +427,26 @@ impl Play {
         self.toggles
     }
 
+    /// Changes a toggle, and writes it in the profile (section `Toggles`).
     pub fn set_toggle(&mut self, toggle: Toggle, on: bool) {
+        self.apply_toggle(toggle, on);
+        self.profile
+            .set_int(TOGGLES_SECTION, toggle.info().name, i32::from(on));
+        self.profile_changes += 1;
+    }
+
+    fn apply_toggle(&mut self, toggle: Toggle, on: bool) {
         self.toggles.set(toggle, on);
+        if toggle == Toggle::Windows95Music {
+            self.audio.windows_95 = on;
+        }
         self.redraw = true;
+    }
+
+    /// The sound set-up of the original at the program start (module `audio`). A front end
+    /// calls it once, after it gave the sound files to [`Play::add_sound_file`].
+    pub fn set_up_sound(&mut self) {
+        self.audio.set_up();
     }
 
     #[must_use]
@@ -490,7 +511,14 @@ impl Play {
         self.audio
             .set_play_music(profile.int(OPTIONS, PLAY_MUSIC, 1) != 0);
         self.world_options.history = generator::History::read(&profile);
+        for info in &TOGGLES {
+            let on = profile.int(TOGGLES_SECTION, info.name, i32::from(info.default)) != 0;
+            self.apply_toggle(info.toggle, on);
+        }
         self.profile = profile;
+        if self.toggles.is_on(Toggle::Windows95Music) {
+            return;
+        }
         let midi_load = self.profile.int(OPTIONS, MIDI_LOAD, -1);
         if self.profile.int(OPTIONS, PLAY_MUSIC, -1) == 1 && midi_load == -1 {
             self.profile.set_int(OPTIONS, PLAY_MUSIC, 0);
@@ -1671,7 +1699,7 @@ impl Play {
             }
             Action::FlipToggle(toggle) => {
                 let on = !self.toggles.is_on(toggle);
-                self.toggles.set(toggle, on);
+                self.set_toggle(toggle, on);
                 self.log
                     .push(format!("{toggle}: {}", if on { "on" } else { "off" }));
             }
@@ -2123,6 +2151,27 @@ mod tests {
             stopped.profile_text().contains("MIDILoad=-1\r\n"),
             "the music is off"
         );
+    }
+
+    #[test]
+    fn the_windows_95_music_is_kept_in_the_profile_and_has_no_midi_load_guard() {
+        let mut play = Play::new(test_game::game(), 0);
+        play.load_profile("[OPTIONS]\r\nPlayMusic=1\r\nMIDILoad=-1\r\n");
+        play.dialog = None;
+        tap(&mut play, Action::FlipToggle(Toggle::Windows95Music));
+        assert!(play.audio.windows_95);
+        let text = play.profile_text();
+        assert!(text.ends_with("\r\n[Toggles]\r\nwindows-95-music=1\r\n"), "{text}");
+
+        let mut next = Play::new(test_game::game(), 0);
+        next.load_profile(&text.replace("PlayMusic=0", "PlayMusic=1"));
+        assert!(next.toggles().is_on(Toggle::Windows95Music));
+        assert!(next.audio.windows_95);
+        assert!(next.dialog.is_none(), "no string 4");
+        assert!(next.audio.play_music);
+        assert!(next.profile_text().contains("PlayMusic=1\r\n"));
+        next.exit();
+        assert!(next.profile_text().contains("MIDILoad=1\r\n"));
     }
 
     #[test]

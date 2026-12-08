@@ -425,6 +425,7 @@ fn load_sounds_and_help(play: &mut Play, daw: &Path, exe: &[u8]) {
             folder.display()
         );
     }
+    play.set_up_sound();
     match read_found(&found, HELP_FILE).map(|bytes| play.add_help_file(&bytes)) {
         Some(Ok(())) => {}
         Some(Err(error)) => eprintln!("da-viewer: {HELP_FILE}: {error}"),
