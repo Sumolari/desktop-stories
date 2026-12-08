@@ -50,6 +50,28 @@ const WON_SCREEN_TICKS: u8 = 50;
 /// Zone `Ending15H`: a game won in this zone stays on the won screen (`seg4:0x50F4`).
 const NO_RETURN_ZONE: u16 = 338;
 
+/// The steps of the slide of the play area after a walk over the edge of the zone.
+pub const EDGE_SLIDE_STEPS: u8 = 18;
+/// The pixels that the play area moves in one step of the slide.
+pub const EDGE_SLIDE_STEP_PIXELS: usize = 16;
+/// The wait after each step of the slide, on the clock of the script waits.
+const EDGE_SLIDE_STEP_TIME: Duration = Duration::from_millis(50);
+
+/// The slide of the play area after a walk over the edge of the zone into the next world
+/// cell (`seg4:0x47B8`). The original first runs the arrival check with the hero hidden
+/// (`+0xC38`), and then moves the old picture out and the new zone in, all inside one timer
+/// message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EdgeSlide {
+    /// The zone that the hero left, and the hero cell in it.
+    pub from: u16,
+    pub at: Position,
+    /// The heading of the walk: the new zone comes in from that side.
+    pub heading: Heading,
+    /// The steps done, 0 to [`EDGE_SLIDE_STEPS`].
+    pub step: u8,
+}
+
 /// Everything that decides what happens next. Two equal states that get the same
 /// buttons always give equal next states.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,6 +111,13 @@ pub struct GameState {
     pub found_item: Option<(u16, Position)>,
     /// The state of the keys, the mouse and the walk (see [`crate::controls`]).
     pub controls: Controls,
+    /// The replay flag of the original (game `+0x10C6`): "Repetir Historia" and "Abrir
+    /// Mundo" set it, and the end of the start frames clears it (`seg4:0x2AC2`). While
+    /// it is set, the start frames run no entry checks and do not place the characters
+    /// (`seg4:0x03E9`, `0x042D`, `0x04BC`, `0x0535`).
+    pub replay: bool,
+    /// The slide after a walk over the edge of the zone, while it is in progress.
+    pub edge_slide: Option<EdgeSlide>,
 }
 
 /// What happened during one tick, for tests and traces.
@@ -173,6 +202,8 @@ pub struct GameStateParts {
     pub message: Option<Message>,
     pub found_item: Option<(u16, Position)>,
     pub controls: Controls,
+    pub replay: bool,
+    pub edge_slide: Option<EdgeSlide>,
 }
 
 /// The result of one command: the command, what happened, and the new state.
@@ -231,6 +262,8 @@ impl GameState {
             message: None,
             found_item: None,
             controls: Controls::default(),
+            replay: false,
+            edge_slide: None,
         };
         state.script = Some(state.door_check());
         state
@@ -1048,6 +1081,8 @@ impl GameState {
             message,
             found_item,
             controls,
+            replay,
+            edge_slide,
         } = self.clone();
         GameStateParts {
             tick,
@@ -1064,6 +1099,8 @@ impl GameState {
             message,
             found_item,
             controls,
+            replay,
+            edge_slide,
         }
     }
 
@@ -1086,6 +1123,8 @@ impl GameState {
             message,
             found_item,
             controls,
+            replay,
+            edge_slide,
         } = parts;
         let mut state = Self {
             tick,
@@ -1102,6 +1141,8 @@ impl GameState {
             message,
             found_item,
             controls,
+            replay,
+            edge_slide,
         };
         state.set_tick_length(tick_length);
         state
@@ -1214,6 +1255,12 @@ impl GameState {
                 events.push(Event::ChangedZone {
                     from,
                     to: self.world.zone,
+                });
+                self.edge_slide = Some(EdgeSlide {
+                    from,
+                    at: start,
+                    heading,
+                    step: 0,
                 });
                 // The slide into the new zone ends in the standing mode (`seg4:0x4C48`).
                 self.controls.walking = false;
@@ -1428,6 +1475,24 @@ impl GameState {
         }
     }
 
+    /// The steps of the edge slide, each one a wait of the original program.
+    fn slide(&mut self, events: &mut Vec<Event>) {
+        let Some(mut slide) = self.edge_slide else {
+            return;
+        };
+        for step in 1..=EDGE_SLIDE_STEPS {
+            slide.step = step;
+            self.edge_slide = Some(slide);
+            let time = self.timer.wait(EDGE_SLIDE_STEP_TIME);
+            self.world.score.played += time;
+            events.push(Event::Wait {
+                time,
+                state: Box::new(self.clone()),
+            });
+        }
+        self.edge_slide = None;
+    }
+
     /// After the checks of a zone entry, the original marks the current world cell as
     /// visited (`seg4:0x04EF` after a door, `seg4:0x4C0B` after an edge).
     fn mark_visited(&mut self) {
@@ -1459,7 +1524,12 @@ impl GameState {
             && self.message.is_none()
             && let Some(mut script) = self.script.take()
         {
-            match script.resume(game, &mut self.world, &mut self.random, events) {
+            let pause = if self.replay && script.entry.is_some() {
+                Pause::Done
+            } else {
+                script.resume(game, &mut self.world, &mut self.random, events)
+            };
+            match pause {
                 Pause::Done => self.finish(game, &script, events),
                 Pause::Wait(time) => {
                     let time = self.timer.wait(time);
@@ -1484,6 +1554,9 @@ impl GameState {
 
 impl GameState {
     fn finish(&mut self, game: &GameData, script: &ScriptRun, events: &mut Vec<Event>) {
+        if script.entry == Some(EntryCheck::SecondLook) {
+            self.replay = false;
+        }
         // The same instructions stop the walk (`seg4:0x74F8`): mode 2 becomes mode 3.
         if script.trigger.bumped.is_some() && script.prevents_push {
             self.controls.walking = false;
@@ -1497,7 +1570,9 @@ impl GameState {
         } else if script.entry == Some(EntryCheck::Arrival) {
             self.script = Some(self.look_check(EntryCheck::FirstLook));
         } else if script.entry == Some(EntryCheck::FirstLook) {
-            self.world.zone_state_mut().place_characters(game);
+            if !self.replay {
+                self.world.zone_state_mut().place_characters(game);
+            }
             self.mark_visited();
             self.wait = ZONE_CHANGE_TICKS_BETWEEN_CHECKS;
             self.script = Some(self.look_check(EntryCheck::SecondLook));
@@ -1507,6 +1582,7 @@ impl GameState {
                 self.world.zone_state_mut().place_characters(game);
             }
             self.mark_visited();
+            self.slide(events);
         } else if let Some(bump) = script
             .trigger
             .bumped

@@ -47,7 +47,6 @@
 //!   of the current cell.
 //! - Placement words `+0x0E` and `+0x1A` are 0: the engine uses no movement that reads
 //!   them.
-//! - The random value of a zone that no script changed is 0; the original has -1.
 //! - The original reads past the end of a short file, and its door trees have no limit.
 //!   The engine refuses such files.
 
@@ -189,7 +188,10 @@ pub fn load(bytes: &[u8], game: &GameData, random: Random) -> Result<GameState, 
         zones: BTreeMap::new(),
     };
     let world = reader.world()?;
-    Ok(GameState::from_world(world, random))
+    let mut state = GameState::from_world(world, random);
+    // `seg3:0xD67D`.
+    state.replay = true;
+    Ok(state)
 }
 
 fn cell_words(cell: &generator::Cell) -> [u16; 9] {

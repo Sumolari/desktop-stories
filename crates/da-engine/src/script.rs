@@ -317,6 +317,7 @@ impl ScriptRun {
                 .map
                 .as_ref()
                 .is_some_and(|map| word(map.goal_item) == a0),
+            c::RANDOM_ROLLED => state.random >= 0,
             c::RANDOM_ABOVE => state.random > a0,
             c::RANDOM_IS => state.random == a0,
             c::RANDOM_BELOW => state.random < a0,
@@ -333,8 +334,8 @@ impl ScriptRun {
                 .is_some_and(|(cell, layer)| state.tile(cell, layer) == item_tile(a0)),
             ALWAYS_TRUE_CONDITION => true,
             opcode if opcode > LAST_KNOWN_CONDITION => true,
-            // Conditions 0 (a click on a cell, `seg3:0x2A64`) and 11 (zone field `+0x7FC`,
-            // `seg3:0x2D24`) are not in the engine yet.
+            // The engine has no click on the play area as a script trigger, so "clicked on"
+            // is false. No script of the game uses it.
             _ => false,
         }
     }

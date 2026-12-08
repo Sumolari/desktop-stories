@@ -87,6 +87,17 @@ impl WebGame {
         self.play.load_profile(text);
     }
 
+    /// The page is hidden (as a minimized window of the original) or shown again.
+    pub fn set_minimized(&mut self, minimized: bool) {
+        self.play.set_minimized(minimized);
+    }
+
+    /// The end of the program: the page calls it when it goes away, and then saves the
+    /// profile.
+    pub fn exit(&mut self) {
+        self.play.exit();
+    }
+
     /// The text of `DESKADV.INI` with the options and the history of now.
     #[must_use]
     pub fn profile_text(&self) -> String {

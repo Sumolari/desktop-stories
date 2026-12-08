@@ -223,6 +223,14 @@ window.addEventListener("blur", () => {
   game?.set_window_active(false, performance.now());
 });
 window.addEventListener("focus", () => game?.set_window_active(true, performance.now()));
+// A hidden page is as a minimized window of the original: the sounds wait.
+document.addEventListener("visibilitychange", () => game?.set_minimized(document.hidden));
+// Closing the page is the end of the program (the MIDILoad guard of DESKADV.INI).
+window.addEventListener("pagehide", () => {
+  if (!game) return;
+  game.exit();
+  saveProfile();
+});
 
 // The browser gives the state of a gamepad only when the page asks for it, so each frame
 // gives a poll of each gamepad with the standard mapping.

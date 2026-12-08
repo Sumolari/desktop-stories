@@ -230,7 +230,7 @@ fn run() -> Result<()> {
     loop {
         for event in events.poll_iter() {
             if matches!(event, Event::Quit { .. }) {
-                return profile_saver.save(&play);
+                return profile_saver.exit(&mut play);
             }
             focus_event(&mut play, &event);
             if let Some(pointer) = pointer_event(&event, &canvas) {
@@ -506,6 +506,8 @@ fn focus_event(play: &mut Play, event: &Event) {
             play.set_window_active(false, time);
         }
         WindowEvent::FocusGained => play.set_window_active(true, time),
+        WindowEvent::Minimized => play.set_minimized(true),
+        WindowEvent::Restored => play.set_minimized(false),
         _ => {}
     }
 }
@@ -531,6 +533,12 @@ impl ProfileSaver {
         if play.profile_changes() == self.saved_changes {
             return Ok(());
         }
+        self.save(play)
+    }
+
+    /// The end of the program: [`Play::exit`], then the last save.
+    fn exit(&mut self, play: &mut Play) -> Result<()> {
+        play.exit();
         self.save(play)
     }
 

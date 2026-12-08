@@ -140,6 +140,15 @@ fn the_help_file() {
     assert_eq!(help.title, "Guia de Indy's Desktop Adventures");
     assert_eq!(help.topics.len(), 34);
     assert_eq!(help.topics[0].title, "Help Contents");
+    assert_eq!(
+        help.pictures.keys().copied().collect::<Vec<_>>(),
+        (0..16).collect::<Vec<_>>()
+    );
+    assert!(
+        help.pictures
+            .values()
+            .all(|picture| picture.pixels.len() == picture.width * picture.height)
+    );
     let links: Vec<_> = help.topics[0]
         .paragraphs
         .iter()

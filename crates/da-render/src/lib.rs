@@ -9,9 +9,12 @@ mod palette_cycle;
 mod window;
 mod zone;
 
+use std::ops::Range;
+
 use da_engine::generator::SIDE;
-use da_engine::{Command, MapScene, Point, Scene, map_view};
+use da_engine::{Command, MapScene, Point, Scene, SlideScene, map_view};
 use da_formats::GameData;
+use da_formats::help::Picture;
 use da_formats::image::IndexedImage;
 use da_formats::palette::Palette;
 use da_formats::tile::TILE_SIZE;
@@ -108,8 +111,47 @@ pub fn frame_shifted(
     } else {
         view_of(&zone, scene.view)
     };
+    if let Some(slide) = &scene.slide {
+        view = slide_view(game, slide, &view)?;
+    }
     if let Some(frame) = scene.zone_change_frame {
         hide_rings(&mut view, frame);
+    }
+    Ok(view)
+}
+
+/// The play area in a step of the edge slide: the old picture moves out to the side
+/// opposite the walk, and the new view comes in after it.
+fn slide_view(
+    game: &GameData,
+    slide: &SlideScene,
+    new: &IndexedImage,
+) -> Result<IndexedImage, MissingTile> {
+    let old_zone = render_cells(
+        slide.width,
+        &slide.cells,
+        &game.tiles,
+        &slide.sprites,
+        &[],
+        &[],
+    )?;
+    let old = view_of(&old_zone, slide.view);
+    let size = isize::try_from(VIEW_SIZE).unwrap_or(isize::MAX);
+    let shift = isize::try_from(slide.shift.min(VIEW_SIZE)).unwrap_or(size);
+    let mut view = new.clone();
+    for (index, pixel) in view.pixels.iter_mut().enumerate() {
+        let x =
+            isize::try_from(index % VIEW_SIZE).unwrap_or(0) + shift * isize::from(slide.heading.dx);
+        let y =
+            isize::try_from(index / VIEW_SIZE).unwrap_or(0) + shift * isize::from(slide.heading.dy);
+        let source = if (0..size).contains(&x) && (0..size).contains(&y) {
+            &old
+        } else {
+            new
+        };
+        let at =
+            y.rem_euclid(size).cast_unsigned() * VIEW_SIZE + x.rem_euclid(size).cast_unsigned();
+        *pixel = source.pixels[at];
     }
     Ok(view)
 }
@@ -321,19 +363,33 @@ fn draw_scaled_text(
 
 /// The pixels from one line of a front-end dialog to the next: the height of the bubble
 /// font.
-const DIALOG_LINE_HEIGHT: usize = 13;
+pub const DIALOG_LINE_HEIGHT: usize = 13;
 const DIALOG_MARGIN: usize = 8;
 
-/// Draws a modal dialog of the front ends: `lines` in black, in the font of the text
-/// bubbles, on a white box with a black border in the middle of RGBA pixels in rows of
-/// `width` pixels.
 /// The width of `text` in pixels in a dialog of [`draw_dialog`].
 #[must_use]
 pub fn dialog_text_width(text: &str) -> usize {
     usize::try_from(bdf_font::BUBBLE.width(text)).unwrap_or(0)
 }
 
-pub fn draw_dialog(rgba: &mut [u8], width: usize, lines: &[String]) {
+/// A picture in a dialog of [`draw_dialog`]: its top is at the top of dialog line `line`
+/// (less than 0 when it starts above the first line), and it shows only in the dialog
+/// lines `lines`.
+pub struct DialogPicture<'a> {
+    pub line: isize,
+    pub lines: Range<usize>,
+    pub picture: &'a Picture,
+}
+
+/// Draws a modal dialog of the front ends: `lines` in black, in the font of the text
+/// bubbles, on a white box with a black border in the middle of RGBA pixels in rows of
+/// `width` pixels, and the `pictures` in their lines.
+pub fn draw_dialog(
+    rgba: &mut [u8],
+    width: usize,
+    lines: &[String],
+    pictures: &[DialogPicture<'_>],
+) {
     const PAPER: u8 = 0;
     const INK: u8 = 1;
     let font = &*bdf_font::BUBBLE;
@@ -371,6 +427,41 @@ pub fn draw_dialog(rgba: &mut [u8], width: usize, lines: &[String]) {
             let start = ((top + row) * width + left + column) * 4;
             let value = if pixel == INK { 0 } else { u8::MAX };
             rgba[start..start + 4].copy_from_slice(&[value, value, value, u8::MAX]);
+        }
+    }
+    for picture in pictures {
+        draw_dialog_picture(rgba, width, (left, top), (box_width, box_height), picture);
+    }
+}
+
+fn draw_dialog_picture(
+    rgba: &mut [u8],
+    width: usize,
+    (left, top): (usize, usize),
+    (box_width, box_height): (usize, usize),
+    shown: &DialogPicture<'_>,
+) {
+    let picture = shown.picture;
+    let first = shown.lines.start * DIALOG_LINE_HEIGHT;
+    let end = shown.lines.end * DIALOG_LINE_HEIGHT;
+    let line_top = shown.line * isize::try_from(DIALOG_LINE_HEIGHT).unwrap_or(0);
+    for (row, pixels) in picture
+        .pixels
+        .chunks_exact(picture.width.max(1))
+        .enumerate()
+    {
+        let Ok(y) = usize::try_from(line_top + isize::try_from(row).unwrap_or(isize::MAX)) else {
+            continue;
+        };
+        if y < first || y >= end || DIALOG_MARGIN + y + 1 >= box_height {
+            continue;
+        }
+        for (column, &[red, green, blue]) in pixels.iter().enumerate() {
+            if DIALOG_MARGIN + column + 1 >= box_width {
+                break;
+            }
+            let start = ((top + DIALOG_MARGIN + y) * width + left + DIALOG_MARGIN + column) * 4;
+            rgba[start..start + 4].copy_from_slice(&[red, green, blue, u8::MAX]);
         }
     }
 }
@@ -430,6 +521,31 @@ mod tests {
         assert_eq!(shown(6), [4]);
         assert_eq!(shown(9), [1, 2, 3, 4]);
         assert_eq!(shown(10), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn the_slide_moves_the_old_picture_out_and_the_new_view_in_from_the_side_of_the_walk() {
+        let game = da_engine::test_game::game();
+        let new = IndexedImage {
+            width: VIEW_SIZE,
+            height: VIEW_SIZE,
+            pixels: vec![200; VIEW_SIZE * VIEW_SIZE],
+        };
+        let slide = |dx, dy| SlideScene {
+            width: VIEW_CELLS,
+            cells: vec![[Some(da_engine::test_game::FLOOR), None, None]; VIEW_CELLS * VIEW_CELLS],
+            view: Point::default(),
+            sprites: Vec::new(),
+            heading: da_engine::Heading { dx, dy },
+            shift: 32,
+        };
+        let at = |dx, dy, x, y| {
+            slide_view(&game, &slide(dx, dy), &new).unwrap().pixels[y * VIEW_SIZE + x]
+        };
+        assert_eq!((at(1, 0, 255, 0), at(1, 0, 256, 0)), (0, 200));
+        assert_eq!((at(-1, 0, 31, 0), at(-1, 0, 32, 0)), (200, 0));
+        assert_eq!((at(0, 1, 0, 255), at(0, 1, 0, 256)), (0, 200));
+        assert_eq!((at(0, -1, 0, 31), at(0, -1, 0, 32)), (200, 0));
     }
 
     #[test]

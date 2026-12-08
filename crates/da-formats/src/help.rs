@@ -1,5 +1,5 @@
 //! `WinHelp` 3.1 help files (`.HLP`), as far as the help of the game needs them: the topics
-//! with their text, the jumps between topics and the places of the pictures. The layout
+//! with their text, the jumps between topics, and the pictures. The layout
 //! is the one of "The Windows Help file format" by Manfred Winterhoff (the base of the
 //! `helpdeco` program); the parts that the help of the game uses were checked against its
 //! bytes.
@@ -16,6 +16,9 @@
 //!   each command.
 //! - A topic offset (the target of a jump, through `|CONTEXT`) is `block × 0x8000` plus
 //!   the lengths of the texts of the records that start in that block before the topic.
+//! - A picture command names the internal file `|bm<number>` (see `picture_file`). The
+//!   help of the game has 16 of them, each with one DIB of 24 bits, packed with runs or
+//!   not packed; the sizes of all 16 agree with the layout.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -42,6 +45,16 @@ const TEXT: u8 = 0x20;
 pub struct Help {
     pub title: String,
     pub topics: Vec<Topic>,
+    /// The pictures of the internal files `|bm<number>`, by number.
+    pub pictures: BTreeMap<u16, Picture>,
+}
+
+/// A picture of the help, in rows from the top.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picture {
+    pub width: usize,
+    pub height: usize,
+    pub pixels: Vec<[u8; 3]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,7 +160,11 @@ pub fn read(data: &[u8]) -> Result<Help, Error> {
             kind => return Err(Error::Unsupported(format!("topic record type {kind:#x}"))),
         }
     }
-    Ok(Help { title, topics })
+    Ok(Help {
+        title,
+        topics,
+        pictures: pictures(&files)?,
+    })
 }
 
 /// The internal files of a help file, by name, without their file headers.
@@ -542,6 +559,115 @@ fn push_text(paragraph: &mut Paragraph, text: &str) {
     } else {
         paragraph.push(Span::Text(text.to_owned()));
     }
+}
+
+const PICTURE_FILE_MAGIC: u16 = 0x706C;
+const PICTURE_FILE_PREFIX: &str = "|bm";
+const DIB: u8 = 6;
+const NOT_PACKED: u8 = 0;
+const RUN_LENGTH: u8 = 1;
+const TRUE_COLOR_BITS: u16 = 24;
+const RUN_COPIES: u8 = 0x80;
+
+/// The pictures of the internal files `|bm<number>`, by number.
+fn pictures(files: &BTreeMap<String, &[u8]>) -> Result<BTreeMap<u16, Picture>, Error> {
+    let mut pictures = BTreeMap::new();
+    for (name, data) in files {
+        if let Some(number) = name
+            .strip_prefix(PICTURE_FILE_PREFIX)
+            .and_then(|number| number.parse().ok())
+        {
+            pictures.insert(number, picture_file(data)?);
+        }
+    }
+    Ok(pictures)
+}
+
+/// The first picture of a picture file: the magic, the picture count, the offset of each
+/// picture; at the picture its kind, its packing, the resolution, the planes, the bits
+/// of a pixel, the width, the height, the colors used and important, the packed size, the
+/// hotspot size, the offset of the packed data from the picture start and the offset of
+/// the hotspots. Only pictures of kind 6 (a DIB) with 24 bits are read.
+fn picture_file(data: &[u8]) -> Result<Picture, Error> {
+    if read_u16_le(data, 0) != Some(PICTURE_FILE_MAGIC) {
+        return Err(Error::Unsupported(
+            "a picture file without the magic".to_owned(),
+        ));
+    }
+    let start = long(data, 4, "picture file")?;
+    let mut format = Format {
+        data,
+        offset: start,
+    };
+    let (kind, packing) = (format.byte()?, format.byte()?);
+    let _resolution = (format.compressed_long()?, format.compressed_long()?);
+    let _planes = format.compressed_word()?;
+    let bits = format.compressed_word()?;
+    if kind != DIB || bits != TRUE_COLOR_BITS {
+        return Err(Error::Unsupported(format!(
+            "a picture of kind {kind} with {bits} bits"
+        )));
+    }
+    let width = format.compressed_long()? as usize;
+    let height = format.compressed_long()? as usize;
+    let _colors = (format.compressed_long()?, format.compressed_long()?);
+    let packed_size = format.compressed_long()? as usize;
+    let _hotspot_size = format.compressed_long()?;
+    let data_start = start + format.long()? as usize;
+    let packed = data
+        .get(data_start..data_start + packed_size)
+        .ok_or(Error::Truncated {
+            what: "picture",
+            offset: data_start,
+        })?;
+    let bytes = match packing {
+        NOT_PACKED => packed.to_vec(),
+        RUN_LENGTH => unpack_runs(packed),
+        _ => return Err(Error::Unsupported(format!("picture packing {packing}"))),
+    };
+    let row_len = (width * 3).next_multiple_of(4);
+    if bytes.len() != row_len * height {
+        return Err(Error::Unsupported(format!(
+            "a picture of {} bytes for {width} × {height} pixels",
+            bytes.len()
+        )));
+    }
+    let pixels = bytes
+        .chunks_exact(row_len)
+        .take(height)
+        .rev()
+        .flat_map(|row| {
+            row.as_chunks::<3>().0[..width]
+                .iter()
+                .map(|&[blue, green, red]| [red, green, blue])
+        })
+        .collect();
+    Ok(Picture {
+        width,
+        height,
+        pixels,
+    })
+}
+
+/// Run-length packing: a byte `n` with bit 7 set is followed by `n & 0x7F` bytes to copy,
+/// else by one byte to repeat `n` times.
+fn unpack_runs(packed: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut rest = packed;
+    while let Some((&count, after)) = rest.split_first() {
+        if count & RUN_COPIES == 0 {
+            let Some((&byte, after)) = after.split_first() else {
+                break;
+            };
+            bytes.extend(std::iter::repeat_n(byte, usize::from(count)));
+            rest = after;
+        } else {
+            let length = usize::from(count & !RUN_COPIES).min(after.len());
+            bytes.extend_from_slice(&after[..length]);
+            rest = &after[length..];
+        }
+    }
+    bytes
 }
 
 fn long(data: &[u8], offset: usize, what: &'static str) -> Result<usize, Error> {

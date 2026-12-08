@@ -10,6 +10,7 @@
 
 /// Condition opcodes by name. [`condition`] gives the meaning and the evidence.
 pub mod conditions {
+    pub const CLICKED_ON: u16 = 0;
     pub const STANDING_ON: u16 = 1;
     pub const BUMP_INTO: u16 = 2;
     pub const USE_ITEM_ON: u16 = 3;
@@ -19,6 +20,7 @@ pub mod conditions {
     pub const GAME_LOST: u16 = 8;
     pub const GAME_WON: u16 = 9;
     pub const HAS_ITEM: u16 = 10;
+    pub const RANDOM_ROLLED: u16 = 11;
     pub const RANDOM_ABOVE: u16 = 12;
     pub const RANDOM_IS: u16 = 13;
     pub const RANDOM_BELOW: u16 = 14;
@@ -113,7 +115,14 @@ const XY: &[&str] = &["x", "y"];
 const XYL: &[&str] = &["x", "y", "layer"];
 
 const CONDITIONS: [Option<OpcodeInfo>; 23] = [
-    None,
+    op(
+        "clicked on",
+        &["x × 32", "y × 32", "layer", "tile"],
+        Confirmed,
+        "EXE seg3:0x2A64: a click in the play area (view +0x3A), the clicked cell × 32 \
+         (game +0x10AA, +0x10AC) is x, y, and the cell of the check has the tile in the \
+         layer; false in the checks of a bump, a use or a set-up; no script uses it",
+    ),
     op(
         "standing on",
         &["x", "y", "floor tile"],
@@ -172,7 +181,13 @@ const CONDITIONS: [Option<OpcodeInfo>; 23] = [
         Confirmed,
         "argument is always a named item; action names HasPickaxe, HasKey",
     ),
-    None,
+    op(
+        "random rolled",
+        &[],
+        Confirmed,
+        "EXE seg3:0x2D24: the random value of the zone (+0x7FC, -1 until the first \
+         'roll random') is 0 or more; no script uses it",
+    ),
     op(
         "random above",
         &["value"],
@@ -478,6 +493,7 @@ mod tests {
     fn every_named_opcode_has_a_table_entry() {
         use super::{conditions as c, instructions as i};
         let named_conditions = [
+            c::CLICKED_ON,
             c::STANDING_ON,
             c::BUMP_INTO,
             c::USE_ITEM_ON,
@@ -487,6 +503,7 @@ mod tests {
             c::GAME_LOST,
             c::GAME_WON,
             c::HAS_ITEM,
+            c::RANDOM_ROLLED,
             c::RANDOM_ABOVE,
             c::RANDOM_IS,
             c::RANDOM_BELOW,
@@ -546,7 +563,7 @@ mod tests {
     fn looks_up_by_opcode() {
         assert_eq!(instruction(0).unwrap().name, "place tile");
         assert_eq!(condition(2).unwrap().arguments, ["x", "y", "object tile"]);
-        assert_eq!(condition(0), None);
+        assert_eq!(condition(7), None);
         assert_eq!(instruction(999), None);
     }
 }

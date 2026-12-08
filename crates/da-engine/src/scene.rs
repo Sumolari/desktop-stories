@@ -2,10 +2,10 @@ use da_formats::GameData;
 use da_formats::character::ITEM_FRAME;
 use da_formats::zone::LAYERS;
 
-use crate::controls::{Carried, Point, view_origin};
+use crate::controls::{Carried, Heading, Point, view_origin};
 use crate::map_view;
 use crate::script::Message;
-use crate::state::GameState;
+use crate::state::{EDGE_SLIDE_STEP_PIXELS, GameState};
 use crate::window;
 use crate::world::{GameEnd, Health, Neighbors, Position};
 
@@ -68,6 +68,37 @@ pub struct Scene {
     /// The play area shows the start-up image of the game (see
     /// [`GameState::shows_start_up_image`]).
     pub start_up_image: bool,
+    /// The slide after a walk over the edge of the zone (see [`crate::EdgeSlide`]).
+    pub slide: Option<SlideScene>,
+}
+
+/// The picture that slides out of the play area: the zone that the hero left, with the
+/// hero, from its view origin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlideScene {
+    pub width: usize,
+    pub cells: Vec<[Option<u16>; LAYERS]>,
+    pub view: Point,
+    pub sprites: Vec<Sprite>,
+    /// The heading of the walk: the new zone comes in from that side.
+    pub heading: Heading,
+    /// The pixels that the new zone has come in.
+    pub shift: usize,
+}
+
+impl SlideScene {
+    fn new(game: &GameData, state: &GameState) -> Option<Self> {
+        let slide = state.edge_slide?;
+        let (zone, sprites) = state.world.zone_with_hero_at(game, slide.from, slide.at)?;
+        Some(Self {
+            width: zone.width,
+            cells: zone.cells.clone(),
+            view: view_origin(zone.width, slide.at),
+            sprites,
+            heading: slide.heading,
+            shift: usize::from(slide.step) * EDGE_SLIDE_STEP_PIXELS,
+        })
+    }
 }
 
 /// The world map in the play area (see [`crate::map_view`]).
@@ -128,8 +159,9 @@ impl Scene {
                 world.zone,
                 world.current_zone(),
                 world.hero.position,
-                // Frames 5 to 10 of a zone change draw the zone without the hero.
-                if matches!(state.zone_change_frame(), Some(5..=10)) {
+                // Frames 5 to 10 of a zone change draw the zone without the hero, and so
+                // does the edge slide (`+0xC38`).
+                if matches!(state.zone_change_frame(), Some(5..=10)) || state.edge_slide.is_some() {
                     Vec::new()
                 } else {
                     world.sprites(game)
@@ -182,6 +214,7 @@ impl Scene {
             map: MapScene::new(game, state),
             zone_change_frame: state.zone_change_frame(),
             start_up_image: state.shows_start_up_image(),
+            slide: SlideScene::new(game, state),
         }
     }
 }

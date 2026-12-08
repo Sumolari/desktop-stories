@@ -7,10 +7,11 @@ use std::fmt;
 use std::time::Duration;
 
 use da_engine::{
-    Buttons, CRand, Carried, Command, Controls, Direction, EndScreen, EntryCheck, Event, GameEnd,
-    GameState, GameStateParts, Heading, Health, Hero, Message, MouseAction, MouseEvent, Outcome,
-    PlacedCharacter, Point, Pose, Position, Random, Rng, ScoreRecord, ScriptRun, Sequence, Shot,
-    Swing, Trigger, World, WorldMap, WorldParts, ZoneChanges, ZoneState, generator, timer::Timer,
+    Buttons, CRand, Carried, Command, Controls, Direction, EdgeSlide, EndScreen, EntryCheck, Event,
+    GameEnd, GameState, GameStateParts, Heading, Health, Hero, Message, MouseAction, MouseEvent,
+    Outcome, PlacedCharacter, Point, Pose, Position, Random, Rng, ScoreRecord, ScriptRun, Sequence,
+    Shot, Swing, Trigger, World, WorldMap, WorldParts, ZoneChanges, ZoneState, generator,
+    timer::Timer,
 };
 use da_formats::zone::{LAYERS, Zone};
 use da_formats::zone_extras::Hotspot;
@@ -475,6 +476,8 @@ pub fn state_to_schema(state: &GameState) -> s::GameState {
         message,
         found_item,
         controls,
+        replay,
+        edge_slide,
     } = state.to_parts();
     s::GameState {
         tick,
@@ -492,6 +495,13 @@ pub fn state_to_schema(state: &GameState) -> s::GameState {
         }),
         found_item: found_item.map(|(item, at)| item_at_to_schema(item, at)),
         controls: Some(controls_to_schema(&controls)),
+        replay,
+        edge_slide: edge_slide.map(|slide| s::EdgeSlide {
+            from: u32::from(slide.from),
+            at: Some(position_to_schema(slide.at)),
+            heading: Some(heading_to_schema(slide.heading)),
+            step: u32::from(slide.step),
+        }),
         palette_step,
         timer_due: timer.due,
         timer_free: timer.free,
@@ -554,6 +564,20 @@ pub fn state_from_schema(state: s::GameState) -> Result<GameState> {
             .map(|found| item_at_from_schema(&found, "state.found_item"))
             .transpose()?,
         controls: controls_from_schema(state.controls)?,
+        replay: state.replay,
+        edge_slide: state
+            .edge_slide
+            .map(|slide| -> Result<EdgeSlide> {
+                let field = "state.edge_slide";
+                Ok(EdgeSlide {
+                    from: number(slide.from, field)?,
+                    at: optional_position(slide.at.as_ref(), field)?
+                        .ok_or_else(|| missing(field))?,
+                    heading: heading_from_schema(slide.heading, field)?,
+                    step: number(slide.step, field)?,
+                })
+            })
+            .transpose()?,
     }))
 }
 

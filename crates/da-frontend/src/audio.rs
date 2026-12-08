@@ -177,6 +177,19 @@ impl Audio {
         }
     }
 
+    /// The end of the world start effect (`seg5:0x0ED0`): the music stops
+    /// (`seg4:0x6E34`) and sound 14 plays.
+    pub fn world_starts(&mut self) {
+        self.mixer.stop_music();
+        self.sound(FIRST_MUSIC);
+    }
+
+    /// The `WM_ACTIVATE` handler of the frame (`seg4:0xB94E`) calls `WaveMixActivate(FALSE)`
+    /// when the window is minimized and `WaveMixActivate(TRUE)` at its restore.
+    pub fn set_minimized(&mut self, minimized: bool) {
+        self.mixer.activate_waves(!minimized);
+    }
+
     /// "Música Activada": off also stops the music.
     pub fn set_play_music(&mut self, on: bool) {
         self.play_music = on;

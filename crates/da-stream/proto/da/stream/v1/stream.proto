@@ -170,6 +170,21 @@ message GameState {
   ZoneAt leaving = 14;
   // The frame of a zone change that the last tick drew (0 to 10), if any.
   optional uint32 zone_change_frame = 15;
+  // The replay flag of the original (game `+0x10C6`).
+  bool replay = 16;
+  // The slide after a walk over the edge of the zone, while it is in progress.
+  EdgeSlide edge_slide = 17;
+}
+
+// The slide of the play area after a walk over the edge of the zone.
+message EdgeSlide {
+  // The zone that the hero left, and the hero cell in it.
+  uint32 from = 1;
+  Position at = 2;
+  // The heading of the walk.
+  Heading heading = 3;
+  // The steps done, 0 to 18.
+  uint32 step = 4;
 }
 
 // The state of the keys, the mouse and the walk.

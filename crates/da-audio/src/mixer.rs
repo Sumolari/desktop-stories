@@ -21,6 +21,8 @@ pub struct Mixer {
     music: Vec<(usize, Playing)>,
     /// Counts the sounds, for the channel used least recently.
     plays: u64,
+    /// False after `WaveMixActivate(FALSE)` (see [`Mixer::activate_waves`]).
+    waves_active: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -66,6 +68,7 @@ impl Mixer {
             channels: Default::default(),
             music: Vec::new(),
             plays: 0,
+            waves_active: true,
         }
     }
 
@@ -77,6 +80,9 @@ impl Mixer {
     /// Plays a WAV sound on the channel used least recently, after the sounds that wait
     /// there.
     pub fn play_wave(&mut self, pcm: Arc<Pcm>) {
+        if !self.waves_active {
+            return;
+        }
         self.plays += 1;
         if let Some(channel) = self
             .channels
@@ -86,6 +92,12 @@ impl Mixer {
             channel.last_use = self.plays;
             channel.queue.push_back(Playing::new(pcm));
         }
+    }
+
+    /// `WaveMixActivate`: while the waves are not active, the sounds in the channels wait
+    /// and go on from the same place later, and a new sound is lost. The music goes on.
+    pub fn activate_waves(&mut self, active: bool) {
+        self.waves_active = active;
     }
 
     /// Plays music file `id` from its start; the other music files go on.
@@ -113,7 +125,7 @@ impl Mixer {
     pub fn mix(&mut self, out: &mut [f32]) {
         out.fill(0.0);
         let rate = self.rate;
-        for channel in &mut self.channels {
+        for channel in self.channels.iter_mut().filter(|_| self.waves_active) {
             for sample in out.iter_mut() {
                 while let Some(playing) = channel.queue.front_mut() {
                     if playing.add_to(sample, rate) {
@@ -169,6 +181,23 @@ mod tests {
             assert!((value - wanted).abs() < 1e-5, "{out:?}");
         }
         assert!(!mixer.is_playing());
+    }
+
+    #[test]
+    fn inactive_waves_wait_and_new_sounds_are_lost_but_the_music_goes_on() {
+        let mut mixer = Mixer::new(100);
+        mixer.play_wave(pcm(&[0.1, 0.2]));
+        let mut out = [0.0; 1];
+        mixer.mix(&mut out);
+        mixer.activate_waves(false);
+        mixer.play_wave(pcm(&[0.4]));
+        mixer.play_music(1, pcm(&[0.5]));
+        mixer.mix(&mut out);
+        assert_eq!(out, [0.5]);
+        mixer.activate_waves(true);
+        let mut later = [0.0; 2];
+        mixer.mix(&mut later);
+        assert_eq!(later, [0.2, 0.0]);
     }
 
     #[test]

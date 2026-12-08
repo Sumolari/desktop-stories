@@ -941,4 +941,78 @@ fn a_saved_world_loads_as_the_same_game() {
     let visited = cells(&before).iter().filter(|cell| cell.4).count();
     println!("zone {}, {visited} cells visited", before.zone);
     assert!(visited > 1, "the walk leaves the start cell");
+
+    // The start frames of a loaded game run no entry checks (replay flag `+0x10C6`).
+    assert!(loaded.replay);
+    let mut started = loaded.clone();
+    for _ in 0..20 {
+        if !started.replay {
+            break;
+        }
+        started = started.step(&data, Buttons::NONE).state;
+    }
+    assert!(
+        !started.replay,
+        "the end of the start frames clears the flag"
+    );
+    assert_eq!(started.world.hero.position, loaded.world.hero.position);
+}
+
+/// A walk over the edge of the zone slides the play area in 18 steps of 50 ms inside
+/// one tick (`seg4:0x47B8`): 16 pixels a step, the hero hidden in the new zone.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn a_walk_over_the_edge_slides_the_play_area() {
+    let data = load();
+    let (world, zones) = original_world(&data);
+    let mut state = GameState::start_world(&data, &world, &zones).expect("the start");
+    let walk = [Buttons::RIGHT, Buttons::DOWN, Buttons::LEFT, Buttons::UP];
+    for tick in 0..600 {
+        let outcome = state.step(&data, walk[(tick / 40) % walk.len()]);
+        let slides: Vec<_> = outcome
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Wait { time, state } => state.edge_slide.map(|slide| (*time, slide)),
+                _ => None,
+            })
+            .collect();
+        if let Some(&(_, first)) = slides.first() {
+            assert_eq!(
+                slides
+                    .iter()
+                    .map(|(_, slide)| slide.step)
+                    .collect::<Vec<_>>(),
+                (1..=da_engine::EDGE_SLIDE_STEPS).collect::<Vec<_>>()
+            );
+            assert!(
+                slides
+                    .iter()
+                    .all(|(time, _)| *time >= std::time::Duration::from_millis(50))
+            );
+            assert_ne!(first.from, outcome.state.world.zone);
+            assert!(outcome.state.edge_slide.is_none());
+            let Some(Event::Wait { state: shown, .. }) = outcome
+                .events
+                .iter()
+                .find(|event| matches!(event, Event::Wait { state, .. } if state.edge_slide.is_some_and(|slide| slide.step == 9)))
+            else {
+                unreachable!()
+            };
+            let scene = da_engine::Scene::new(&data, shown);
+            assert!(
+                scene.sprites.is_empty(),
+                "the hero is hidden in the new zone"
+            );
+            let slide = scene.slide.expect("the old picture");
+            assert_eq!(slide.shift, 144);
+            assert!(!slide.sprites.is_empty(), "the old picture has the hero");
+            return;
+        }
+        state = outcome.state;
+        if state.message.is_some() {
+            state = state.step(&data, Buttons::ACTION).state;
+        }
+    }
+    panic!("the walk crosses no edge");
 }

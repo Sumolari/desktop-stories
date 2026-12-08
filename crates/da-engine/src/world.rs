@@ -450,7 +450,7 @@ impl ZoneState {
                         .collect()
                 }),
             counter: 0,
-            random: 0,
+            random: -1,
             set_up: false,
         })
     }

@@ -66,8 +66,9 @@
 //!   object when a cell to its side is empty (see `GameState::step_aside`).
 //! - A target cell out of the zone: the hero goes into the zone of the next world cell, or
 //!   the original plays `NOGO.WAV` (see `World::cross_edge` for the rules). The change
-//!   has no frames: the original slides the view in 18 steps of 50 ms inside one timer
-//!   message (`seg4:0x47B8`), runs only the arrival check, and ends in the standing mode.
+//!   has no frames: the original runs only the arrival check, then slides the view in 18
+//!   steps of 50 ms inside one timer message (see `EdgeSlide`), and ends in the standing
+//!   mode.
 //! - Else the hero goes into the cell: no other layer of the cell is checked, also not in
 //!   a diagonal step. A hotspot of the cell takes effect. On a cell without a hotspot,
 //!   with Shift held, the hero pulls a pushable object from the cell behind into the cell

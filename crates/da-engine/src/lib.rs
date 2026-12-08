@@ -38,15 +38,15 @@ pub use input::Buttons;
 pub use items::{BANANA_TEXT, BANANA_WAVE};
 pub use random::{CRand, RAND_MAX, Random, RandomGenerator, RandomKind, Sequence};
 pub use rng::Rng;
-pub use scene::{MapScene, Scene, Sprite};
+pub use scene::{MapScene, Scene, SlideScene, Sprite};
 pub use score::ScoreRecord;
 pub use script::{
     EntryCheck, Message, ScriptRun, Trigger, WAIT_UNIT, ZONE_CHANGE_TICKS_BEFORE_CHECKS,
     ZONE_CHANGE_TICKS_BETWEEN_CHECKS,
 };
 pub use state::{
-    DEFAULT_TICK_LENGTH, Event, GameState, GameStateParts, MAX_TICK_LENGTH,
-    MIN_PROFILE_TICK_LENGTH, MIN_TICK_LENGTH, Outcome,
+    DEFAULT_TICK_LENGTH, EDGE_SLIDE_STEP_PIXELS, EDGE_SLIDE_STEPS, EdgeSlide, Event, GameState,
+    GameStateParts, MAX_TICK_LENGTH, MIN_PROFILE_TICK_LENGTH, MIN_TICK_LENGTH, Outcome,
 };
 pub use world::{
     CharacterBump, DEFAULT_DIFFICULTY, Direction, GameEnd, Health, Hero, MAX_DIFFICULTY,

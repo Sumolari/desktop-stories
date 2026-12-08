@@ -1,7 +1,7 @@
 //! The help viewer of "Cómo Jugar" (F1). The original calls `WinHelp` with
 //! `HELP_INDEX` (MFC `ID_HELP_INDEX`, `0xE142`), and Windows shows the contents topic of
 //! `DESKADV.HLP` in its own window. This viewer shows the text of the topics in a dialog,
-//! without the pictures and the fonts: Tab selects a link, Enter follows it, Backspace
+//! without the fonts, and each picture at the start of lines of its own: Tab selects a link, Enter follows it, Backspace
 //! goes back ("Atrás"), Left and Right go to the previous and next topic ("<<" and ">>").
 
 use da_formats::help::{Help, Span};
@@ -13,7 +13,7 @@ pub const HELP_FILE: &str = "deskadv.hlp";
 const TEXT_WIDTH: usize = 470;
 /// The text lines of the dialog, without its first line (the topic title) and its last
 /// line (the keys).
-const TEXT_LINES: usize = 20;
+pub(crate) const TEXT_LINES: usize = 20;
 const TAB: &str = "    ";
 const KEYS: &str = "Tab: vínculo · Enter: ir · Retroceso: atrás · Izq./Der.: tema · Esc: cerrar";
 
@@ -56,6 +56,8 @@ pub enum HelpKey {
 struct Layout {
     lines: Vec<String>,
     link_lines: Vec<usize>,
+    /// The first line and the number of each picture.
+    pictures: Vec<(usize, u16)>,
 }
 
 impl HelpView {
@@ -77,6 +79,23 @@ impl HelpView {
         lines.resize(TEXT_LINES + 1, String::new());
         lines.push(KEYS.to_owned());
         lines
+    }
+
+    /// The pictures that show: the dialog line of the top of each one (less than 1 when it
+    /// starts above the text lines) and its number.
+    pub fn pictures(&self, help: &Help) -> Vec<(isize, u16)> {
+        let signed = |value: usize| isize::try_from(value).unwrap_or(isize::MAX);
+        self.layout(help)
+            .pictures
+            .into_iter()
+            .filter(|&(line, number)| {
+                let height = help.pictures.get(&number).map_or(0, |picture| {
+                    picture.height.div_ceil(da_render::DIALOG_LINE_HEIGHT)
+                });
+                line + height > self.top && line < self.top + TEXT_LINES
+            })
+            .map(|(line, number)| (1 + signed(line) - signed(self.top), number))
+            .collect()
     }
 
     pub fn key(&mut self, help: &Help, code: KeyCode, shift: bool) -> HelpKey {
@@ -146,6 +165,7 @@ impl HelpView {
         let mut layout = Layout {
             lines: Vec::new(),
             link_lines: Vec::new(),
+            pictures: Vec::new(),
         };
         let Some(topic) = help.topics.get(self.topic) else {
             return layout;
@@ -166,7 +186,11 @@ impl HelpView {
                     }
                     Span::Tab => lines.word(TAB),
                     Span::LineBreak => lines.end_line(),
-                    Span::Picture(_) => {}
+                    Span::Picture(number) => {
+                        if let Some(picture) = help.pictures.get(number) {
+                            lines.picture(*number, picture.height);
+                        }
+                    }
                 }
             }
             lines.end_line();
@@ -179,6 +203,12 @@ impl HelpView {
             layout
                 .link_lines
                 .extend(paragraph_links.into_iter().map(|line| first + line));
+            layout.pictures.extend(
+                lines
+                    .pictures
+                    .iter()
+                    .map(|&(line, number)| (first + line, number)),
+            );
             layout.lines.extend(lines.done);
         }
         layout
@@ -205,6 +235,7 @@ fn link_target(help: &Help, topic: usize, link: usize) -> Option<usize> {
 struct Lines {
     done: Vec<String>,
     line: String,
+    pictures: Vec<(usize, u16)>,
 }
 
 impl Lines {
@@ -226,6 +257,14 @@ impl Lines {
             self.end_line();
             word.clone_into(&mut self.line);
         }
+    }
+
+    /// A picture starts a line and takes the lines of its height.
+    fn picture(&mut self, number: u16, height: usize) {
+        self.end_line();
+        self.pictures.push((self.done.len(), number));
+        let count = height.div_ceil(da_render::DIALOG_LINE_HEIGHT);
+        self.done.extend(std::iter::repeat_n(String::new(), count));
     }
 
     fn end_line(&mut self) {
@@ -250,6 +289,7 @@ mod tests {
         let long = "palabra ".repeat(400);
         Help {
             title: "Ayuda".to_owned(),
+            pictures: std::collections::BTreeMap::new(),
             topics: vec![
                 Topic {
                     title: "Contenidos".to_owned(),
@@ -307,6 +347,36 @@ mod tests {
         view.key(&help, KeyCode::Backspace, false);
         assert_eq!(view.topic, 0);
         assert_eq!(view.key(&help, KeyCode::Escape, false), HelpKey::Close);
+    }
+
+    #[test]
+    fn a_picture_starts_a_line_and_takes_the_lines_of_its_height() {
+        let mut help = help();
+        help.pictures.insert(
+            7,
+            da_formats::help::Picture {
+                width: 2,
+                height: 28,
+                pixels: vec![[0; 3]; 56],
+            },
+        );
+        help.topics[2].paragraphs = vec![vec![
+            Span::Text("antes".to_owned()),
+            Span::Picture(7),
+            Span::Text("después".to_owned()),
+        ]];
+        let mut view = HelpView::default();
+        view.show(2);
+        assert_eq!(view.lines(&help)[1..6], ["antes", "", "", "", "después"]);
+        assert_eq!(view.pictures(&help), [(2, 7)]);
+        view.top = 2;
+        assert_eq!(
+            view.pictures(&help),
+            [(0, 7)],
+            "the picture starts above the text"
+        );
+        view.top = 4;
+        assert_eq!(view.pictures(&help), []);
     }
 
     #[test]

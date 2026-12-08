@@ -582,3 +582,40 @@ fn f1_shows_the_help_and_its_links_work() {
     assert_eq!(press(&mut run, KeyCode::KeyU), ["Uso de la Ayuda"]);
     run.key(KeyCode::ControlLeft, Change::Up);
 }
+
+/// A new world over a game: the rings close the play area in 5 passes of 100 ms, the game
+/// waits, then the new world starts.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn a_new_world_closes_the_view_first() {
+    let mut run = Run::new();
+    run.wait(3000);
+    run.key(KeyCode::ControlLeft, Change::Down);
+    run.tap_key(KeyCode::KeyN);
+    run.key(KeyCode::ControlLeft, Change::Up);
+    run.key(KeyCode::KeyS, Change::Down);
+    let start = run.time;
+    run.play.advance_to(start);
+    assert_eq!(run.play.status(), "world start");
+    let center = |run: &Run| {
+        let picture = run.play.picture().unwrap();
+        let at = ((12 + 144) * picture.width + 12 + 144) * 4;
+        picture.rgba[at..at + 3].to_vec()
+    };
+    let corner = |run: &Run| {
+        let picture = run.play.picture().unwrap();
+        let at = (14 * picture.width + 14) * 4;
+        picture.rgba[at..at + 3].to_vec()
+    };
+    assert_eq!(corner(&run), [0, 0, 0], "pass 0 covers the edge ring");
+    assert_ne!(center(&run), [0, 0, 0], "pass 0 leaves the center");
+    run.play.advance_to(start + Duration::from_millis(450));
+    assert_eq!(run.play.status(), "world start");
+    assert_eq!(center(&run), [0, 0, 0], "pass 4 covers the center");
+    run.play.advance_to(start + Duration::from_millis(500));
+    assert!(
+        run.play.status().starts_with("zone "),
+        "{}",
+        run.play.status()
+    );
+}

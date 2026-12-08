@@ -16,7 +16,7 @@ use da_engine::world_file;
 use da_engine::{
     Buttons, CRand, Command, DEFAULT_DIFFICULTY, DEFAULT_TICK_LENGTH, Event, GameEnd, GameState,
     Heading, MAX_TICK_LENGTH, MIN_PROFILE_TICK_LENGTH, MIN_TICK_LENGTH, Message, MouseAction,
-    MouseEvent, Outcome, Point, Random, generator, map_view,
+    MouseEvent, Outcome, Point, Random, Scene, generator, map_view,
 };
 use da_formats::character::{CharacterKind, ITEM_FRAME};
 use da_formats::profile::Profile;
@@ -77,6 +77,7 @@ const REPLAY_QUESTION: u16 = 0xE009;
 const NO_STORY: u16 = 0xE01C;
 const QUIT_QUESTION: u16 = 0xE01B;
 const OPEN_WORLD_QUESTION: u16 = 3;
+const MUSIC_OFF_MESSAGE: u16 = 4;
 /// The dialog of "Acerca de".
 const ABOUT_DIALOG: u16 = 100;
 /// The longest line of a dialog, in characters of the debug font.
@@ -96,6 +97,12 @@ const DIFFICULTY: &str = "Difficulty";
 const GAME_SPEED: &str = "GameSpeed";
 const WORLD_SIZE_KEY: &str = "WorldSize";
 const COUNT: &str = "Count";
+/// The guard of the original against a MIDI driver that stops the program: the start
+/// writes -1 (`seg3:0xDA40`), the first edge slide of the run (`seg4:0x47E3`) and the end
+/// with the music on (`seg4:0x9215`) write 1. When the start reads `PlayMusic=1` and
+/// `MIDILoad=-1`, the last run stopped before both: it shows string 4 and turns the
+/// music off. Only on Windows 3.x, as the front ends play.
+const MIDI_LOAD: &str = "MIDILoad";
 
 #[derive(Debug)]
 pub struct Play {
@@ -138,6 +145,8 @@ pub struct Play {
     profile: Profile,
     /// The count of changes of [`Play::profile_text`].
     profile_changes: u64,
+    /// An edge slide happened in this run (view `+0x34`).
+    edge_slid: bool,
     /// The difficulty of each new game (`OPTIONS`, `Difficulty`).
     difficulty: u16,
     /// The first seed to try for the next world.
@@ -153,6 +162,10 @@ pub struct Play {
     help: Option<HelpFile>,
     /// The help viewer while it shows.
     help_view: Option<HelpView>,
+    /// A new world that waits for the end of the world start effect.
+    world_start: Option<WorldStart>,
+    /// The pass of the world start effect that the picture shows.
+    shown_world_start_pass: Option<u32>,
     requests: Vec<Request>,
     audio: audio::Audio,
 }
@@ -183,6 +196,21 @@ struct Modifiers {
     ctrl: bool,
     shift: bool,
 }
+
+/// The world start of the original (`seg5:0x0ED0`), before it sets up the new world: 5
+/// passes of the zone change frames 0 to 4 over the old view (`seg4:0x0000`), each one
+/// followed by a wait of 100 ms on the clock (`seg2:0x5D86`). The game does not run in
+/// that time. Then the music stops (`seg4:0x6E34`) and sound 14 plays.
+#[derive(Debug, Clone)]
+struct WorldStart {
+    state: GameState,
+    /// The old view that the rings cover.
+    scene: Scene,
+    since: Option<Duration>,
+}
+
+const WORLD_START_PASSES: u32 = 5;
+const WORLD_START_PASS: Duration = Duration::from_millis(100);
 
 /// A modal dialog of the original.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -343,6 +371,7 @@ impl Play {
             zone_memory,
             profile: Profile::default(),
             profile_changes: 0,
+            edge_slid: false,
             difficulty: DEFAULT_DIFFICULTY,
             next_world_seed: FIRST_WORLD_SEED,
             modifiers: Modifiers::default(),
@@ -350,6 +379,8 @@ impl Play {
             dialog: None,
             help: None,
             help_view: None,
+            world_start: None,
+            shown_world_start_pass: None,
             requests: Vec::new(),
             audio,
         }
@@ -460,6 +491,27 @@ impl Play {
             .set_play_music(profile.int(OPTIONS, PLAY_MUSIC, 1) != 0);
         self.world_options.history = generator::History::read(&profile);
         self.profile = profile;
+        let midi_load = self.profile.int(OPTIONS, MIDI_LOAD, -1);
+        if self.profile.int(OPTIONS, PLAY_MUSIC, -1) == 1 && midi_load == -1 {
+            self.profile.set_int(OPTIONS, PLAY_MUSIC, 0);
+            self.audio.set_play_music(false);
+            self.profile_changes += 1;
+            let mut lines = wrap(self.string(MUSIC_OFF_MESSAGE), DIALOG_LINE_LENGTH);
+            lines.push("Aceptar: Enter".to_owned());
+            self.open_dialog(lines, DialogKind::Information);
+        } else if midi_load == 1 {
+            self.profile.set_int(OPTIONS, MIDI_LOAD, -1);
+            self.profile_changes += 1;
+        }
+    }
+
+    /// The end of the program (see [`MIDI_LOAD`]). A front end calls it before it saves
+    /// the profile for the last time.
+    pub fn exit(&mut self) {
+        if self.audio.play_music {
+            self.profile.set_int(OPTIONS, MIDI_LOAD, 1);
+            self.profile_changes += 1;
+        }
     }
 
     /// The text of `DESKADV.INI` with the options and the history of now, as the original
@@ -549,6 +601,11 @@ impl Play {
     /// # Errors
     /// Returns an error when no seed gives a world.
     pub fn start_world(&mut self) -> Result<(), String> {
+        self.start_generated_world(false)
+    }
+
+    /// [`Play::start_world`]; a replay sets the replay flag of the new game.
+    fn start_generated_world(&mut self, replay: bool) -> Result<(), String> {
         let first = self.next_world_seed;
         let world = generator::generate(
             &self.game,
@@ -557,14 +614,15 @@ impl Play {
             first..,
         )
         .ok_or_else(|| format!("no seed from {first} on gives a world"))?;
-        let state = GameState::start_world(&self.game, &world, &self.zone_memory)
+        let mut state = GameState::start_world(&self.game, &world, &self.zone_memory)
             .ok_or_else(|| format!("the world of seed {} has no start zone", world.seed))?;
+        state.replay = replay;
         generator::History::write(&mut self.profile, &world);
         self.world_options.history = generator::History::read(&self.profile);
         self.profile_changes += 1;
         self.next_world_seed = world.seed.wrapping_add(1);
         self.log.push(format!("new world: seed {}", world.seed));
-        self.begin(state);
+        self.begin_world(state);
         Ok(())
     }
 
@@ -574,7 +632,46 @@ impl Play {
             .map_or(self.heading, |session| session.state().world.hero.heading)
     }
 
-    fn begin(&mut self, mut state: GameState) {
+    /// Starts `state` at once: the starts of the front ends that the original does not
+    /// have (a zone, a debug world).
+    fn begin(&mut self, state: GameState) {
+        self.world_start = None;
+        self.install(state);
+    }
+
+    /// Starts the world of `state` as the original does (`seg5:0x0ED0`): without a game
+    /// at once, else after the world start effect.
+    fn begin_world(&mut self, state: GameState) {
+        self.world_start = None;
+        let Some(session) = self.session.take() else {
+            self.audio.world_starts();
+            self.install(state);
+            return;
+        };
+        self.heading = session.state().world.hero.heading;
+        self.world_start = Some(WorldStart {
+            scene: session.scene(&self.game),
+            state,
+            since: None,
+        });
+        self.redraw = true;
+    }
+
+    /// The pass of the world start effect at `time`, or the end of the effect.
+    fn world_start_pass(&mut self, time: Duration) -> Option<u32> {
+        let start = self.world_start.as_mut()?;
+        let since = *start.since.get_or_insert(time);
+        let pass = time.saturating_sub(since).as_millis() / WORLD_START_PASS.as_millis();
+        if pass < u128::from(WORLD_START_PASSES) {
+            return u32::try_from(pass).ok();
+        }
+        let start = self.world_start.take()?;
+        self.audio.world_starts();
+        self.install(start.state);
+        None
+    }
+
+    fn install(&mut self, mut state: GameState) {
         state.set_tick_length(self.tick_length);
         state.world.set_difficulty(self.difficulty);
         state.world.hero.heading = self.last_heading();
@@ -600,6 +697,12 @@ impl Play {
             self.report(&outcomes);
         }
         self.sync_active();
+    }
+
+    /// The front end minimized or restored the window: the sounds wait while it is
+    /// minimized (see `Audio::set_minimized`).
+    pub fn set_minimized(&mut self, minimized: bool) {
+        self.audio.set_minimized(minimized);
     }
 
     /// Gives the game a [`Command::Active`] when the window or the Ctrl+F8 dialog changed
@@ -1011,6 +1114,7 @@ impl Play {
                 Ok(())
             }
             Question::Quit => {
+                self.exit();
                 self.requests.push(Request::Quit);
                 Ok(())
             }
@@ -1046,7 +1150,7 @@ impl Play {
         };
         self.log.push(format!("replay: goal puzzle {goal}"));
         self.world_options.fixed_goal = Some(goal);
-        let started = self.start_world();
+        let started = self.start_generated_world(true);
         self.world_options.fixed_goal = None;
         started
     }
@@ -1092,7 +1196,7 @@ impl Play {
                     "Abrir Mundo: zone {}, difficulty {}",
                     state.world.zone, self.difficulty
                 ));
-                self.begin(state);
+                self.begin_world(state);
             }
             Err(error) => {
                 self.log.push(format!("Abrir Mundo: {error}"));
@@ -1192,6 +1296,7 @@ impl Play {
                 }
             }
             if self.session.is_none()
+                && self.world_start.is_none()
                 && transition.change == Change::Down
                 && transition.action.walks()
             {
@@ -1342,6 +1447,17 @@ impl Play {
     /// Runs the ticks that are due at `time` of the front-end clock. Returns whether the
     /// picture changed since the last call.
     pub fn advance_to(&mut self, time: Duration) -> bool {
+        if self.world_start.is_some() {
+            let pass = self.world_start_pass(time);
+            if pass.is_some() {
+                if pass != self.shown_world_start_pass {
+                    self.shown_world_start_pass = pass;
+                    self.redraw = true;
+                }
+                return std::mem::take(&mut self.redraw);
+            }
+            self.shown_world_start_pass = None;
+        }
         self.bubble_timer(time);
         if let Some(session) = &mut self.session {
             let outcomes = session.advance_to(&self.game, time);
@@ -1431,7 +1547,11 @@ impl Play {
     #[must_use]
     pub fn status(&self) -> String {
         let Some(session) = &self.session else {
-            return "start-up image".to_owned();
+            return if self.world_start.is_some() {
+                "world start".to_owned()
+            } else {
+                "start-up image".to_owned()
+            };
         };
         let state = session.state();
         let world = &state.world;
@@ -1466,9 +1586,18 @@ impl Play {
     /// # Errors
     /// Returns an error when the game data does not have a tile of the zone.
     pub fn picture(&self) -> Result<Picture, MissingTile> {
-        let (image, palette) = match &self.session {
-            None => (self.game.startup_image.clone(), self.game.palette.clone()),
-            Some(session) => {
+        let (image, palette) = match (&self.session, &self.world_start) {
+            (None, Some(start)) => {
+                let mut scene = start.scene.clone();
+                let pass = self.shown_world_start_pass.unwrap_or(0);
+                scene.zone_change_frame = u8::try_from(pass).ok();
+                (
+                    da_render::window_frame(&self.game, &scene, &[], TextView::default())?,
+                    da_render::window_palette(&da_render::scene_palette(&self.game, &scene)),
+                )
+            }
+            (None, None) => (self.game.startup_image.clone(), self.game.palette.clone()),
+            (Some(session), _) => {
                 let mut scene = session.scene(&self.game);
                 let shifts = self.motion.apply(&mut scene);
                 (
@@ -1483,7 +1612,8 @@ impl Play {
             da_render::draw_debug_lines(&mut rgba, image.width, lines);
         }
         if let Some(dialog) = &self.dialog {
-            da_render::draw_dialog(&mut rgba, image.width, &dialog.lines);
+            let pictures = self.dialog_pictures();
+            da_render::draw_dialog(&mut rgba, image.width, &dialog.lines, &pictures);
         }
         Ok(Picture {
             width: image.width,
@@ -1492,12 +1622,38 @@ impl Play {
         })
     }
 
+    /// The pictures of the help topic that shows.
+    fn dialog_pictures(&self) -> Vec<da_render::DialogPicture<'_>> {
+        let (
+            Some(help),
+            Some(view),
+            Some(Dialog {
+                kind: DialogKind::Help,
+                ..
+            }),
+        ) = (&self.help, &self.help_view, &self.dialog)
+        else {
+            return Vec::new();
+        };
+        view.pictures(help)
+            .into_iter()
+            .filter_map(|(line, number)| {
+                Some(da_render::DialogPicture {
+                    line,
+                    lines: 1..1 + help::TEXT_LINES,
+                    picture: help.pictures.get(&number)?,
+                })
+            })
+            .collect()
+    }
+
     fn action(&mut self, key: Action) {
         self.redraw = true;
         match key {
             Action::StartupImage => {
                 self.heading = self.last_heading();
                 self.session = None;
+                self.world_start = None;
             }
             Action::NextZone => {
                 self.start_or_log(self.zone.saturating_add(1).min(self.last_zone()));
@@ -1621,6 +1777,17 @@ impl Play {
                 .any(|event| matches!(event, Event::Said { .. }));
             if let (true, Some(message)) = (said, &outcome.state.message) {
                 self.log.push(format!("{} (press Enter)", message.text));
+            }
+            if !self.edge_slid
+                && outcome.events.iter().any(
+                    |event| matches!(event, Event::Wait { state, .. } if state.edge_slide.is_some()),
+                )
+            {
+                self.edge_slid = true;
+                if self.profile.int(OPTIONS, MIDI_LOAD, -1) == -1 {
+                    self.profile.set_int(OPTIONS, MIDI_LOAD, 1);
+                    self.profile_changes += 1;
+                }
             }
             for event in &outcome.events {
                 match *event {
@@ -1931,6 +2098,31 @@ mod tests {
         let changes = play.profile_changes();
         play.set_world_size(1);
         assert!(play.profile_changes() > changes);
+    }
+
+    #[test]
+    fn the_midi_load_guard_turns_the_music_off_after_a_run_that_stopped_early() {
+        let mut play = Play::new(test_game::game(), 0);
+        play.load_profile("[OPTIONS]\r\nPlayMusic=1\r\nMIDILoad=1\r\n");
+        assert!(play.dialog.is_none());
+        assert!(play.profile_text().contains("MIDILoad=-1\r\n"));
+        play.exit();
+        assert!(play.profile_text().contains("MIDILoad=1\r\n"));
+
+        let mut stopped = Play::new(test_game::game(), 0);
+        stopped.load_profile("[OPTIONS]\r\nPlayMusic=1\r\nMIDILoad=-1\r\n");
+        assert!(stopped.dialog.is_some(), "string 4");
+        assert!(!stopped.audio.play_music);
+        assert!(
+            stopped
+                .profile_text()
+                .contains("PlayMusic=0\r\nMIDILoad=-1\r\n")
+        );
+        stopped.exit();
+        assert!(
+            stopped.profile_text().contains("MIDILoad=-1\r\n"),
+            "the music is off"
+        );
     }
 
     #[test]
