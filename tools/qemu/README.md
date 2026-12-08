@@ -68,6 +68,50 @@ the game files in `binary/`, and the vbesvga.drv release
    `WIN C:\INDYDESK\DESKADV.EXE`, wait for the start zone, and save a snapshot:
    `da-qemu hmp "savevm game-start"`.
 
+## Windows 95
+
+A second machine runs the game in Windows 95. On Windows 95, the game does not use
+the same sounds as on Windows 3.x. Its files are in `qemu/win95`. Give
+`QEMU_DIR="$PWD/qemu/win95"` to all the `da-qemu` commands, and start the machine with
+these options:
+
+```sh
+QEMU_DIR="$PWD/qemu/win95" da-qemu start -icount shift=3 -vga cirrus \
+  -audiodev none,id=snd -device sb16,audiodev=snd -device adlib,audiodev=snd
+```
+
+Use the same options when you load the snapshot `game-start`. Without
+`-icount shift=3`, Windows 95 stops at the start with "While initializing device IOS:
+Windows protection error": the CPU is too fast for Windows 95.
+
+### Set up the Windows 95 machine
+
+You need `iso/Windows 95 OSR2.iso` and the game files in `binary/`.
+
+1. Make the disk: `qemu-img create -f qcow2 qemu/win95/dos.qcow2 1G`.
+2. Start QEMU from the image, with
+   `-drive "file=$PWD/iso/Windows 95 OSR2.iso,media=cdrom,if=ide,index=2"` and `-boot d`.
+   Setup starts from the image. Let Setup make the partition (no large disk support),
+   and do a Typical install. At "Analyzing Your Computer", set the network and sound
+   boxes to off. Do not make a startup disk.
+3. When Setup restarts the machine, stop QEMU. Start it again with `-icount shift=3`
+   and the image, but without `-boot d`. Close the time zone box and cancel the
+   printer wizard.
+4. Copy the files of `binary/` to `qemu/win95/share/GAME`. Start with `SHARE=1`, the
+   image and the options of the Windows 95 machine (above). The image is drive E:.
+5. In Display Properties, change the adapter to "Cirrus Logic 5446 PCI" (show all
+   devices). Windows asks for the files: type `E:\WIN95`. Set 256 colors and
+   800 by 600 pixels, and restart.
+6. Use Add New Hardware to find the Sound Blaster 16. Give `E:\WIN95` for the files.
+7. Type `D:\GAME\SETUP.EXE` in Start > Run and accept `C:\INDYDESK`.
+8. Add the value `"MouseSpeed"="0"` to `HKEY_CURRENT_USER\Control Panel\Mouse` with
+   `regedit`. Without this value, Windows makes the large mouse moves longer.
+   QEMU reads `qemu/win95/share` only at the start, so make the `.reg` file on drive C:.
+9. Close Windows. Start the machine again without `SHARE=1` and without the image.
+   Move the mouse one time: the first move after the start is not exact. Type
+   `C:\INDYDESK\DESKADV.EXE` in Start > Run, wait for the start zone, and save a
+   snapshot: `da-qemu hmp "savevm game-start"`.
+
 ## Worlds
 
 The original takes the seed of a new world from the clock, to the millisecond. A world
