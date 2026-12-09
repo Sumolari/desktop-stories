@@ -109,10 +109,7 @@ pub fn window_frame(
     image.weapon_box(game, scene)?;
     image.health_meter(scene.meter);
     image.arrows(game, scene.neighbors);
-    let mut play_area = crate::frame_shifted(game, scene, sprite_shifts)?;
-    if let Some(message) = &scene.message {
-        bubble::draw(&mut play_area, game, message, text);
-    }
+    let play_area = play_area_frame(game, scene, sprite_shifts, Some(text))?;
     image.copy(
         &play_area,
         PLAY_AREA.left,
@@ -128,6 +125,45 @@ pub fn window_frame(
         image.copy(&tile, at.x, at.y, Transparent::Skip);
     }
     Ok(image.0)
+}
+
+/// The picture of the play area of [`window_frame`], without the rest of the window. The
+/// text bubble shows as `text` tells, or not at all without `text`: then a shell can show
+/// the text with its own controls.
+///
+/// # Errors
+/// Returns an error when the scene refers to a tile that does not exist.
+pub fn play_area_frame(
+    game: &GameData,
+    scene: &Scene,
+    sprite_shifts: &[Shift],
+    text: Option<TextView>,
+) -> Result<IndexedImage, MissingTile> {
+    let mut play_area = crate::frame_shifted(game, scene, sprite_shifts)?;
+    if let (Some(message), Some(text)) = (&scene.message, text) {
+        bubble::draw(&mut play_area, game, message, text);
+    }
+    Ok(play_area)
+}
+
+/// The pixels of tile `tile` with 4 bytes (red, green, blue, alpha) each, row by row. The
+/// pixels of [`TRANSPARENT_INDEX`] are transparent black.
+///
+/// # Errors
+/// Returns an error when the tile does not exist.
+pub fn tile_rgba(game: &GameData, tile: u16, palette: &Palette) -> Result<Vec<u8>, MissingTile> {
+    Ok(tile_image(game, tile, TILE_SIZE)?
+        .pixels
+        .iter()
+        .flat_map(|&index| {
+            if index == TRANSPARENT_INDEX {
+                [0; 4]
+            } else {
+                let color = palette.color(index);
+                [color.r, color.g, color.b, u8::MAX]
+            }
+        })
+        .collect())
 }
 
 #[derive(Clone, Copy)]

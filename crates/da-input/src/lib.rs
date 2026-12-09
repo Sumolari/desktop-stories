@@ -26,6 +26,7 @@ mod gamepad;
 mod mixer;
 mod pointer;
 mod stick;
+mod w3c_key;
 
 pub use binding::{Binding, Bindings, HelpLine};
 pub use control::{Control, ControlKind, Direction8, GamepadButton, GamepadStyle, KeyCode, Stick};
@@ -34,3 +35,4 @@ pub use gamepad::{GamepadPoller, STANDARD_AXES, STANDARD_BUTTONS};
 pub use mixer::{Change, ControlEvent, Mixer, Transition};
 pub use pointer::{PointerAction, PointerEvent};
 pub use stick::{Axis, DEFAULT_DEAD_ZONE, StickReader};
+pub use w3c_key::w3c_key;

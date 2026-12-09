@@ -12,8 +12,8 @@ use da_frontend::{
     AUDIO_RATE, Action, HELP_FILE, MENU_KEYS, Play, Request, TOGGLES, Toggle, help_lines,
 };
 use da_input::{
-    Change, ControlKind, Device, GamepadPoller, GamepadStyle, KeyCode, PointerAction, PointerEvent,
-    Transition,
+    Change, ControlKind, Device, GamepadPoller, GamepadStyle, PointerAction, PointerEvent,
+    Transition, w3c_key,
 };
 use wasm_bindgen::prelude::*;
 
@@ -128,7 +128,7 @@ impl WebGame {
     /// Gives a key event: its `code` and `key`, and whether it went down (also for a
     /// repeat) or up. Returns whether the key means something to the game.
     pub fn key(&mut self, code: &str, key: &str, down: bool, time_ms: f64) -> bool {
-        let (code, character) = key_input(code, key);
+        let (code, character) = w3c_key(code, key);
         let change = if down { Change::Down } else { Change::Up };
         let used = self
             .play
@@ -404,24 +404,6 @@ mod web_help {
     }
 }
 
-/// The game buttons use the place of the key on the keyboard (`code`), as the original
-/// game; the other keys use the character on the key (`key`), so that `+` works on every
-/// keyboard layout. With Num Lock off, the number pad keys give the arrows, Home, Page
-/// Up, End, Page Down and Insert as `key`, and act as these keys, as for the original
-/// game.
-fn key_input(code: &str, key: &str) -> (Option<KeyCode>, Option<char>) {
-    let num_pad_navigation = (code.starts_with("Numpad") && code != "NumpadEnter")
-        .then(|| KeyCode::from_code(key))
-        .flatten();
-    let place = num_pad_navigation.or_else(|| KeyCode::from_code(code));
-    let mut characters = key.chars();
-    let character = match (characters.next(), characters.next()) {
-        (Some(character), None) => Some(character),
-        _ => None,
-    };
-    (place, character)
-}
-
 /// A time of the page clock. A time that is not a number or is before zero is zero.
 fn duration(time_ms: f64) -> Duration {
     Duration::try_from_secs_f64(time_ms / 1000.0).unwrap_or_default()
@@ -439,23 +421,6 @@ mod tests {
             world_file: None,
             open_world: false,
         }
-    }
-
-    #[test]
-    fn keys_use_their_place_or_their_character() {
-        assert_eq!(key_input("KeyA", "q"), (Some(KeyCode::KeyA), Some('q')));
-        assert_eq!(key_input("Numpad7", "Home"), (Some(KeyCode::Home), None));
-        assert_eq!(
-            key_input("Numpad0", "Insert"),
-            (Some(KeyCode::Insert), None)
-        );
-        assert_eq!(
-            key_input("Numpad8", "8"),
-            (Some(KeyCode::Numpad8), Some('8')),
-            "Num Lock on"
-        );
-        assert_eq!(key_input("Space", " "), (Some(KeyCode::Space), Some(' ')));
-        assert_eq!(key_input("Fn", "Unidentified"), (None, None));
     }
 
     #[test]

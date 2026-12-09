@@ -6,6 +6,7 @@
 mod audio;
 pub mod frame_stats;
 mod help;
+mod hud;
 pub mod input;
 mod motion;
 pub mod toggles;
@@ -20,6 +21,7 @@ use da_engine::{
 };
 use da_formats::character::{CharacterKind, ITEM_FRAME};
 use da_formats::profile::Profile;
+use da_formats::tile::TILE_SIZE;
 use da_formats::{GameData, ne};
 use da_input::{
     Bindings, Change, Control, ControlEvent, Device, KeyCode, Mixer, PointerAction, PointerEvent,
@@ -32,6 +34,7 @@ pub use crate::audio::AUDIO_RATE;
 pub use crate::frame_stats::{FrameRates, FrameStats};
 pub use crate::help::HELP_FILE;
 use crate::help::{HelpKey, HelpView};
+pub use crate::hud::{CarriedItem, Hud, TextBubble};
 pub use crate::input::{Action, MENU_KEYS, default_bindings, gamepad_help, help_lines, key_help};
 use crate::motion::{Cells, Motion};
 pub use crate::toggles::{TOGGLES, Toggle, ToggleInfo, Toggles};
@@ -1098,7 +1101,14 @@ impl Play {
     }
 
     /// "Aceptar" of an option dialog.
-    fn set_setting(&mut self, Slider { setting, value, moved }: Slider) {
+    fn set_setting(
+        &mut self,
+        Slider {
+            setting,
+            value,
+            moved,
+        }: Slider,
+    ) {
         if !moved && setting != Setting::Speed {
             return;
         }
@@ -1703,43 +1713,46 @@ impl Play {
         std::mem::take(&mut self.log)
     }
 
+    /// The scene that the window shows, with the shifts of its sprites and the view of its
+    /// text; none when only the start-up image shows.
+    fn shown_scene(&self) -> Option<(Scene, Vec<da_render::Shift>, TextView)> {
+        match (&self.session, &self.world_start) {
+            (None, Some(start)) => {
+                let mut scene = start.scene.clone();
+                let pass = self.shown_world_start_pass.unwrap_or(0);
+                scene.zone_change_frame = u8::try_from(pass).ok();
+                Some((scene, Vec::new(), TextView::default()))
+            }
+            // The original shows the start-up image in the play area of its window, with
+            // an empty inventory and gray arrows, from the program start until the game
+            // starts: a game state before its first frame shows the same.
+            (None, None) => GameState::new(&self.game, self.zone, 0).map(|state| {
+                (
+                    Scene::new(&self.game, &state),
+                    Vec::new(),
+                    TextView::default(),
+                )
+            }),
+            (Some(session), _) => {
+                let mut scene = session.scene(&self.game);
+                let shifts = self.motion.apply(&mut scene);
+                Some((scene, shifts, self.text_view()))
+            }
+        }
+    }
+
     /// The picture of the current page: the start-up image, or the client area of the main
     /// window of the original, with the play area as in the videos of `da-cli render`.
     ///
     /// # Errors
     /// Returns an error when the game data does not have a tile of the zone.
     pub fn picture(&self) -> Result<Picture, MissingTile> {
-        let (image, palette) = match (&self.session, &self.world_start) {
-            (None, Some(start)) => {
-                let mut scene = start.scene.clone();
-                let pass = self.shown_world_start_pass.unwrap_or(0);
-                scene.zone_change_frame = u8::try_from(pass).ok();
-                (
-                    da_render::window_frame(&self.game, &scene, &[], TextView::default())?,
-                    da_render::window_palette(&da_render::scene_palette(&self.game, &scene)),
-                )
-            }
-            // The original shows the start-up image in the play area of its window, with
-            // an empty inventory and gray arrows, from the program start until the game
-            // starts: a game state before its first frame shows the same.
-            (None, None) => match GameState::new(&self.game, self.zone, 0) {
-                Some(state) => {
-                    let scene = Scene::new(&self.game, &state);
-                    (
-                        da_render::window_frame(&self.game, &scene, &[], TextView::default())?,
-                        da_render::window_palette(&da_render::scene_palette(&self.game, &scene)),
-                    )
-                }
-                None => (self.game.startup_image.clone(), self.game.palette.clone()),
-            },
-            (Some(session), _) => {
-                let mut scene = session.scene(&self.game);
-                let shifts = self.motion.apply(&mut scene);
-                (
-                    da_render::window_frame(&self.game, &scene, &shifts, self.text_view())?,
-                    da_render::window_palette(&da_render::scene_palette(&self.game, &scene)),
-                )
-            }
+        let (image, palette) = match self.shown_scene() {
+            Some((scene, shifts, text)) => (
+                da_render::window_frame(&self.game, &scene, &shifts, text)?,
+                da_render::window_palette(&da_render::scene_palette(&self.game, &scene)),
+            ),
+            None => (self.game.startup_image.clone(), self.game.palette.clone()),
         };
         let mut rgba = image.to_rgba(&palette);
         if self.toggles.is_on(Toggle::FrameStats) && !self.frame_stats_text.is_empty() {
@@ -1754,6 +1767,52 @@ impl Play {
             width: image.width,
             height: image.height,
             rgba,
+        })
+    }
+
+    /// The play area of [`Play::picture`] alone: the zone, the world map or the start-up
+    /// image. With `with_text` the text bubble of the original shows in it; without, a
+    /// shell shows [`Hud::text`] with its own controls. The dialogs of the front end do
+    /// not show: they are in [`Hud::dialog`].
+    ///
+    /// # Errors
+    /// Returns an error when the game data does not have a tile of the zone.
+    pub fn play_area(&self, with_text: bool) -> Result<Picture, MissingTile> {
+        let (image, palette) = match self.shown_scene() {
+            Some((scene, shifts, text)) => (
+                da_render::play_area_frame(&self.game, &scene, &shifts, with_text.then_some(text))?,
+                da_render::window_palette(&da_render::scene_palette(&self.game, &scene)),
+            ),
+            None => (self.game.startup_image.clone(), self.game.palette.clone()),
+        };
+        Ok(Picture {
+            width: image.width,
+            height: image.height,
+            rgba: image.to_rgba(&palette),
+        })
+    }
+
+    /// The window parts other than the play area, for a shell that draws its own controls.
+    #[must_use]
+    pub fn hud(&self) -> Hud {
+        let mut hud = self
+            .shown_scene()
+            .map_or_default(|(scene, _, _)| Hud::new(&scene, self.text_scroll()));
+        hud.dialog = self.dialog.as_ref().map(|dialog| dialog.lines.clone());
+        hud
+    }
+
+    /// The tile of `item` (32 × 32 pixels), with transparent pixels where the game draws
+    /// nothing: for the inventory, the weapon and the carried item of a shell.
+    ///
+    /// # Errors
+    /// Returns an error when the tile does not exist.
+    pub fn item_picture(&self, item: u16) -> Result<Picture, MissingTile> {
+        let palette = da_render::window_palette(&self.game.palette);
+        Ok(Picture {
+            width: TILE_SIZE,
+            height: TILE_SIZE,
+            rgba: da_render::tile_rgba(&self.game, item, &palette)?,
         })
     }
 
@@ -2017,6 +2076,51 @@ mod tests {
 
     fn key(play: &mut Play, code: KeyCode, change: Change, time: Duration) -> bool {
         play.key(Device::KEYBOARD, Some(code), None, change, time)
+    }
+
+    #[test]
+    fn the_play_area_and_the_hud_give_the_parts_of_the_window() {
+        let mut game = test_game::game();
+        game.tiles.resize_with(2000, || da_formats::tile::Tile {
+            flags: 0,
+            pixels: Box::new([5; da_formats::tile::TILE_PIXELS]),
+        });
+        let mut play = Play::new(game, 0);
+        play.start(0).unwrap();
+        let window = play.picture().unwrap();
+        let area = play.play_area(false).unwrap();
+        assert_eq!((area.width, area.height), (288, 288));
+        let left = usize::try_from(da_engine::window::PLAY_AREA.left).unwrap();
+        let top = usize::try_from(da_engine::window::PLAY_AREA.top).unwrap();
+        for y in 0..area.height {
+            let start = ((top + y) * window.width + left) * 4;
+            assert_eq!(
+                window.rgba[start..start + area.width * 4],
+                area.rgba[y * area.width * 4..(y + 1) * area.width * 4],
+                "row {y} of the play area"
+            );
+        }
+        play.session.as_mut().unwrap().state_mut().message = Some(Message {
+            anchor: Point { x: 100, y: 120 },
+            text: "Hola".into(),
+            game_dialog: false,
+            gives: None,
+        });
+        assert_eq!(
+            play.play_area(false).unwrap(),
+            area,
+            "no bubble without the text"
+        );
+        assert_ne!(play.play_area(true).unwrap(), area);
+        let hud = play.hud();
+        let text = hud.text.unwrap();
+        assert_eq!(
+            (text.text.as_str(), text.anchor_x, text.anchor_y),
+            ("Hola", 100, 120)
+        );
+        assert_eq!(hud.dialog, None);
+        let item = play.item_picture(0).unwrap();
+        assert_eq!(item.rgba.len(), TILE_SIZE * TILE_SIZE * 4);
     }
 
     /// As the original in QEMU: Down and Up scroll a long text by one line, until its last
