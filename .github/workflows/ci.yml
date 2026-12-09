@@ -1,0 +1,109 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Format, lints and tests, in the development shell of the flake.
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - run: nix develop --command cargo fmt --all --check
+      - run: nix develop --command cargo clippy --workspace --all-targets -- --deny warnings
+      - run: nix develop --command cargo test --workspace
+
+  # The SDL3 program for each desktop system, with SDL3 built from its source and put in
+  # the program (feature static-sdl), so that it runs without an SDL3 library.
+  viewer:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-latest
+            program: da-viewer
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+            program: da-viewer
+          - name: windows-x86_64
+            os: windows-latest
+            program: da-viewer.exe
+          - name: macos-universal
+            os: macos-latest
+            program: da-viewer
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      # The packages of SDL docs/README-linux.md, for all the SDL3 features.
+      - name: Install the SDL3 build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential pkg-config cmake ninja-build \
+            libasound2-dev libpulse-dev libaudio-dev libfribidi-dev libjack-dev \
+            libsndio-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
+            libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libdrm-dev libgbm-dev \
+            libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev libdbus-1-dev \
+            libibus-1.0-dev libudev-dev libthai-dev libusb-1.0-0-dev \
+            libpipewire-0.3-dev libwayland-dev libdecor-0-dev liburing-dev
+      # rustup reads rust-toolchain.toml.
+      - name: Build
+        if: runner.os != 'macOS'
+        run: cargo build --release --package da-viewer --features static-sdl
+      - name: Build (Apple silicon and Intel)
+        if: runner.os == 'macOS'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "12.0"
+        run: |
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --package da-viewer --features static-sdl --target "$target"
+          done
+          mkdir -p target/release
+          lipo -create target/aarch64-apple-darwin/release/da-viewer \
+            target/x86_64-apple-darwin/release/da-viewer -output target/release/da-viewer
+      - uses: actions/upload-artifact@v4
+        with:
+          name: da-viewer-${{ matrix.name }}
+          path: target/release/${{ matrix.program }}
+
+  # The Windows program made on Linux with MinGW, as on a developer computer.
+  viewer-windows-cross:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - run: nix develop .#windows --command cargo build --release --package da-viewer
+      - run: |
+          mkdir -p out
+          cp target/x86_64-pc-windows-gnu/release/da-viewer.exe out/
+          nix develop .#windows --command bash -c 'cp "$SDL3_DLL_DIR"/*.dll out/'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: da-viewer-windows-x86_64-mingw
+          path: out/
+
+  # The Apple app for iOS, tvOS and macOS, without signing.
+  apple:
+    runs-on: macos-latest
+    env:
+      PROJECT_ROOT: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - run: tools/apple/da-apple.sh core
+      - run: tools/apple/da-apple.sh project
+      - run: tools/apple/da-apple.sh build ios
+      - run: tools/apple/da-apple.sh build tvos
+      - run: tools/apple/da-apple.sh build macos
