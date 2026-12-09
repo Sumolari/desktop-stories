@@ -1,0 +1,2 @@
+# Names that the doc_markdown lint must not take for code. ".." keeps the default list.
+doc-valid-idents = ["SoundFont", "FluidR3Mono", ".."]

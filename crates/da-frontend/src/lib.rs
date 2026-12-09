@@ -99,13 +99,18 @@ const OPEN_WORLD_QUESTION: u16 = 3;
 const MUSIC_OFF_MESSAGE: u16 = 4;
 
 /// The notices of the data of other projects in the program: the instrument bank of the
-/// Windows 3.11 synthesizer comes from the Freedoom project.
+/// FM synthesizers comes from the Freedoom project, and the SoundFont of the modern
+/// synthesizer is FluidR3Mono GM.
 #[must_use]
 pub fn notices() -> String {
     format!(
-        "The Windows 3.11 music synthesizer uses the instrument bank (GENMIDI) of the \
-         Freedoom project, version 0.13.0.\n\n{}",
-        da_audio::fm::freedoom_license()
+        "The Windows 3.11 and Windows 95 music synthesizers use the instrument bank \
+         (GENMIDI) of the Freedoom project, version 0.13.0, when no driver file is given.\n\n\
+         {}\n\n\
+         The modern music synthesizer uses the SoundFont FluidR3Mono GM, version 2.315, \
+         resampled to 22050 Hz.\n\n{}",
+        da_audio::fm::freedoom_license(),
+        da_audio::soundfont::fluid_license()
     )
 }
 
@@ -2449,6 +2454,15 @@ mod tests {
             fm > 0.01 && simple > 0.01 && (fm - simple).abs() > 1e-3,
             "{fm} {simple}"
         );
+        play.set_synthesizer(Synthesizer::Windows95);
+        play.audio.world_starts();
+        let windows_95 = loudest_of(&mut play.audio.clone(), 2205);
+        assert!(windows_95 > fm, "both notes sound: {windows_95} {fm}");
+        play.set_synthesizer(Synthesizer::Modern);
+        play.audio.world_starts();
+        let modern = loudest_of(&mut play.audio.clone(), 2205);
+        assert!(modern > 0.01, "the SoundFont: {modern}");
+        play.set_synthesizer(Synthesizer::Simple);
         assert!(play.profile_text().contains("Synthesizer=Simple"));
         let mut again = Play::new(game, 0);
         again.load_profile(&play.profile_text());

@@ -71,13 +71,16 @@ pub enum Synthesizer {
     /// Blaster 16 driver when the player gives [`SB16_DRIVER_FILE`], else with the
     /// Freedoom bank.
     Windows95,
+    /// A modern SoundFont synthesizer (`rustysynth`) with the FluidR3Mono GM SoundFont, with
+    /// the General MIDI arrangement (channels 1 to 10).
+    Modern,
     /// A small additive synthesizer of this project, with the General MIDI arrangement
     /// (channels 1 to 10).
     Simple,
 }
 
 impl Synthesizer {
-    pub const ALL: [Self; 3] = [Self::Windows3, Self::Windows95, Self::Simple];
+    pub const ALL: [Self; 4] = [Self::Windows3, Self::Windows95, Self::Modern, Self::Simple];
 
     /// The name of the synthesizer, also its value in the profile.
     #[must_use]
@@ -85,6 +88,7 @@ impl Synthesizer {
         match self {
             Self::Windows3 => "Windows 3.11",
             Self::Windows95 => "Windows 95",
+            Self::Modern => "Modern",
             Self::Simple => "Simple",
         }
     }
@@ -95,6 +99,16 @@ impl Synthesizer {
         Self::ALL
             .into_iter()
             .find(|synthesizer| synthesizer.name() == name)
+    }
+}
+
+/// A read SoundFont; `rustysynth` gives it no `Debug`.
+#[derive(Clone)]
+struct LoadedSoundFont(Arc<da_audio::soundfont::SoundFont>);
+
+impl std::fmt::Debug for LoadedSoundFont {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("SoundFont")
     }
 }
 
@@ -159,6 +173,8 @@ pub struct Audio {
     adlib_bank: Arc<Bank>,
     /// The instrument bank of [`Synthesizer::Windows95`].
     sb16_bank: Arc<Bank>,
+    /// The SoundFont of [`Synthesizer::Modern`], read when that synthesizer is first used.
+    sound_font: Option<LoadedSoundFont>,
     program_waves: HashMap<u16, Arc<Pcm>>,
     mixer: Mixer,
     pub play_sound: bool,
@@ -199,6 +215,7 @@ impl Audio {
             synthesizer: Synthesizer::Windows3,
             adlib_bank: Arc::new(Bank::freedoom()),
             sb16_bank: Arc::new(Bank::freedoom()),
+            sound_font: None,
             program_waves: HashMap::new(),
             mixer: Mixer::new(AUDIO_RATE),
             play_sound: true,
@@ -275,6 +292,12 @@ impl Audio {
             Synthesizer::Windows95 => {
                 da_audio::fm::render(midi, AUDIO_RATE, &self.sb16_bank, Arrangement::All)
             }
+            Synthesizer::Modern => match &self.sound_font {
+                Some(LoadedSoundFont(sound_font)) => {
+                    da_audio::soundfont::render(midi, AUDIO_RATE, sound_font)
+                }
+                None => Err(da_audio::Error::Unsupported("no SoundFont".to_owned())),
+            },
             Synthesizer::Simple => da_audio::midi::render(midi, AUDIO_RATE, Arrangement::Extended),
         }
     }
@@ -312,6 +335,12 @@ impl Audio {
     /// Selects the synthesizer of the MIDI files. The music that plays now goes on with the
     /// last synthesizer.
     pub fn set_synthesizer(&mut self, synthesizer: Synthesizer) {
+        if synthesizer == Synthesizer::Modern && self.sound_font.is_none() {
+            match da_audio::soundfont::load(da_audio::soundfont::FLUID_SF2) {
+                Ok(sound_font) => self.sound_font = Some(LoadedSoundFont(sound_font)),
+                Err(_) => return,
+            }
+        }
         if synthesizer != self.synthesizer {
             self.synthesizer = synthesizer;
             self.render_all();

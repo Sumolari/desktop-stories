@@ -5,12 +5,14 @@
 //! files with the MCI sequencer of Windows, which plays them with the synthesizer of the
 //! sound card. This crate decodes the WAV files ([`wave`]), makes samples from the MIDI
 //! files ([`midi`]: a small additive synthesizer; [`fm`]: an FM driver on an OPL2 chip
-//! emulator, [`opl`], as the Ad Lib driver of Windows 3.1), and mixes both ([`Mixer`]).
+//! emulator, [`opl`], as the Windows 3.1 and Windows 95 drivers; [`soundfont`]: a SoundFont
+//! synthesizer), and mixes both ([`Mixer`]).
 
 pub mod fm;
 pub mod midi;
 mod mixer;
 pub mod opl;
+pub mod soundfont;
 pub mod wave;
 
 use std::fmt;

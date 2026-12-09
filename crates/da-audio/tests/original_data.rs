@@ -38,9 +38,10 @@ fn all_midi_files_give_music() {
     use da_audio::midi::{self, Arrangement};
 
     let bank = Bank::freedoom();
+    let sound_font = da_audio::soundfont::load(da_audio::soundfont::FLUID_SF2).expect("SoundFont");
     for name in ["defeat", "eerie", "flourish", "theme", "themw3", "victory"] {
         let bytes = read(&format!("{name}.mi_"));
-        let renders: [Render; 3] = [
+        let renders: [Render; 4] = [
             (
                 "simple, extended",
                 Box::new(|| midi::render(&bytes, 22050, Arrangement::Extended).expect(name)),
@@ -52,6 +53,10 @@ fn all_midi_files_give_music() {
             (
                 "OPL2 Freedoom, base",
                 Box::new(|| fm::render(&bytes, 22050, &bank, Arrangement::Base).expect(name)),
+            ),
+            (
+                "SoundFont FluidR3Mono",
+                Box::new(|| da_audio::soundfont::render(&bytes, 22050, &sound_font).expect(name)),
             ),
         ];
         for (synthesizer, render) in renders {
@@ -167,4 +172,27 @@ fn write_wav(path: &Path, pcm: &da_audio::Pcm) {
     }
     std::fs::write(path, wav).expect("WAV file");
     println!("{}", path.display());
+}
+
+/// Writes the theme made with the bundled SoundFont and, when `DA_FULL_SF2` gives the
+/// path of the SoundFont before [`da_audio::soundfont::resample_sf2`], with that one too,
+/// as WAV files in `DA_RENDER_DIR`, to hear and compare them.
+#[test]
+#[ignore = "needs the original game files"]
+fn the_bundled_soundfont_renders_the_theme() {
+    use da_audio::soundfont;
+
+    let Ok(folder) = std::env::var("DA_RENDER_DIR") else {
+        println!("DA_RENDER_DIR is not set");
+        return;
+    };
+    let theme = read("theme.mi_");
+    let bundled = soundfont::load(soundfont::FLUID_SF2).expect("bundled SoundFont");
+    let pcm = soundfont::render(&theme, 22050, &bundled).expect("theme");
+    write_wav(&Path::new(&folder).join("theme-sf-22050.wav"), &pcm);
+    if let Ok(full) = std::env::var("DA_FULL_SF2") {
+        let full = soundfont::load(&std::fs::read(full).expect("SoundFont")).expect("SoundFont");
+        let pcm = soundfont::render(&theme, 22050, &full).expect("theme");
+        write_wav(&Path::new(&folder).join("theme-sf-full.wav"), &pcm);
+    }
 }
