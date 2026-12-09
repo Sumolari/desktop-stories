@@ -11,7 +11,8 @@
 //! seed from the clock and tries again; [`generate`] takes the seeds from its caller.
 //!
 //! The original changes the hotspots and the object layer of the zones, and it keeps
-//! these changes from one attempt and one world to the next. [`ZoneMemory`] holds them.
+//! these changes from one attempt to the next. Each world start reads the zones from the
+//! data file again ([`ZoneMemory::reload`]). [`ZoneMemory`] holds the changes.
 //!
 //! Mistakes of the original that this generator copies:
 //!
@@ -143,7 +144,8 @@ pub struct Options {
     pub history: History,
 }
 
-/// The zone data that the original changes and keeps from one world to the next.
+/// The zone data that the generator changes. The changes stay from one attempt to the next
+/// in one world start; each world start reads the zones again (see [`ZoneMemory::reload`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ZoneMemory {
     /// The hotspots of each zone, with the items that the generator put on them.
@@ -164,6 +166,16 @@ impl ZoneMemory {
             object_tiles: BTreeMap::new(),
             bare_walkthru: false,
         }
+    }
+
+    /// The zones as the data file gives them, as each world start reads them again
+    /// (`seg5:0x10FB` calls `seg3:0xA524` before the generator; a new world, a replay and a
+    /// load). Only [`ZoneMemory::bare_walkthru`] stays: it is a game field, not zone data.
+    pub fn reload(&mut self, data: &GameData) {
+        *self = Self {
+            bare_walkthru: self.bare_walkthru,
+            ..Self::new(data)
+        };
     }
 
     /// The changes against the game data, to start a game in the world (see
@@ -741,5 +753,27 @@ impl<'a> Run<'a> {
     /// The `rand() % 255 + 1` of a history writer.
     fn history_key(&mut self) -> u16 {
         self.dice.roll() % 255 + 1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reload_gives_the_zones_of_the_data_file_and_keeps_the_bare_walkthru_field() {
+        let data = crate::test_game::game();
+        let mut zones = ZoneMemory::new(&data);
+        zones.hotspots.insert(u16::MAX, Vec::new());
+        zones.object_tiles.insert((0, 1, 1), 1);
+        zones.bare_walkthru = true;
+        zones.reload(&data);
+        assert_eq!(
+            zones,
+            ZoneMemory {
+                bare_walkthru: true,
+                ..ZoneMemory::new(&data)
+            }
+        );
     }
 }

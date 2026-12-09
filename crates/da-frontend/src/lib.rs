@@ -165,7 +165,7 @@ pub struct Play {
     frame_stats_time: Option<Duration>,
     /// The held controls of all devices.
     mixer: Mixer<Action>,
-    /// What the generator keeps from one world to the next, as the original does.
+    /// The zone changes of the generator in the current world.
     world_options: generator::Options,
     zone_memory: generator::ZoneMemory,
     /// `DESKADV.INI`: the options and the history of the generator.
@@ -657,6 +657,7 @@ impl Play {
     /// Returns an error when no seed gives a debug world.
     pub fn start_debug_world(&mut self) -> Result<(), String> {
         let first = self.next_world_seed;
+        self.zone_memory.reload(&self.game);
         let world = generator::debug_world(
             &self.game,
             &mut self.zone_memory,
@@ -677,7 +678,7 @@ impl Play {
 
     /// Starts a new game in a new world of the generator, in its center zone, with the
     /// tick length of the last game. Each world takes the next seed after the last world,
-    /// and the generator keeps its history and zone changes from one world to the next.
+    /// and the generator keeps its history from one world to the next.
     ///
     /// The original builds a world and starts a game in it at its start, without a key
     /// (QEMU, 2026-12-09): a front end calls this after [`Play::set_up_sound`].
@@ -691,6 +692,7 @@ impl Play {
     /// [`Play::start_world`]; a replay sets the replay flag of the new game.
     fn start_generated_world(&mut self, replay: bool) -> Result<(), String> {
         let first = self.next_world_seed;
+        self.zone_memory.reload(&self.game);
         let world = generator::generate(
             &self.game,
             &mut self.zone_memory,
