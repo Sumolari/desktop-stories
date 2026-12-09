@@ -15,6 +15,10 @@ pub static ITEM_NAMES: LazyLock<Font> =
 /// pixels high.
 pub static BUBBLE: LazyLock<Font> =
     LazyLock::new(|| Font::parse(include_str!("../fonts/helvB12.bdf"), 11));
+/// The font of the score: the Windows "System" font of Windows 3.11 (`VGASYS.FON`) is
+/// bold, 16 pixels high, with an ascent of 13 pixels.
+pub static SCORE: LazyLock<Font> =
+    LazyLock::new(|| Font::parse(include_str!("../fonts/helvB14.bdf"), 13));
 
 pub struct Font {
     /// The pixels from the top of the character cell to the baseline.

@@ -112,7 +112,7 @@ pub fn frame_shifted(
         view_of(&zone, scene.view)
     };
     if let Some(slide) = &scene.slide {
-        view = slide_view(game, slide, &view)?;
+        view = slide_view(game, slide, &zone, scene.view)?;
     }
     if let Some(frame) = scene.zone_change_frame {
         hide_rings(&mut view, frame);
@@ -121,11 +121,16 @@ pub fn frame_shifted(
 }
 
 /// The play area in a step of the edge slide: the old picture moves out to the side
-/// opposite the walk, and the new view comes in after it.
+/// opposite the walk, and the new zone comes in after it.
+///
+/// The copies of the original (`seg4:0x47B8`) put the new zone 1 pixel too far: they use
+/// 287 and 559 where 288 and 560 are correct. In a walk to the right or down, the last
+/// column or row of the play area keeps the old picture until the slide ends.
 fn slide_view(
     game: &GameData,
     slide: &SlideScene,
-    new: &IndexedImage,
+    new_zone: &IndexedImage,
+    new_origin: Point,
 ) -> Result<IndexedImage, MissingTile> {
     let old_zone = render_cells(
         slide.width,
@@ -137,21 +142,37 @@ fn slide_view(
     )?;
     let old = view_of(&old_zone, slide.view);
     let size = isize::try_from(VIEW_SIZE).unwrap_or(isize::MAX);
+    let last = size - 1;
     let shift = isize::try_from(slide.shift.min(VIEW_SIZE)).unwrap_or(size);
-    let mut view = new.clone();
+    let gap = last - shift;
+    let vertical = slide.heading.dx == 0;
+    let forward = slide.heading.dx > 0 || slide.heading.dy > 0;
+    let mut view = old.clone();
     for (index, pixel) in view.pixels.iter_mut().enumerate() {
-        let x =
-            isize::try_from(index % VIEW_SIZE).unwrap_or(0) + shift * isize::from(slide.heading.dx);
-        let y =
-            isize::try_from(index / VIEW_SIZE).unwrap_or(0) + shift * isize::from(slide.heading.dy);
-        let source = if (0..size).contains(&x) && (0..size).contains(&y) {
-            &old
-        } else {
-            new
+        let (x, y) = (index % VIEW_SIZE, index / VIEW_SIZE);
+        let at = isize::try_from(if vertical { y } else { x }).unwrap_or(0);
+        let old_at = |at: isize| {
+            let at = at.cast_unsigned();
+            if vertical {
+                old.pixels[at * VIEW_SIZE + x]
+            } else {
+                old.pixels[y * VIEW_SIZE + at]
+            }
         };
-        let at =
-            y.rem_euclid(size).cast_unsigned() * VIEW_SIZE + x.rem_euclid(size).cast_unsigned();
-        *pixel = source.pixels[at];
+        let new_at = |offset: isize| {
+            let (dx, dy) = if vertical { (0, offset) } else { (offset, 0) };
+            let zone_x = zone_pixel(new_origin.x, x, dx)?;
+            let zone_y = zone_pixel(new_origin.y, y, dy)?;
+            (zone_x < new_zone.width && zone_y < new_zone.height)
+                .then(|| new_zone.pixels[zone_y * new_zone.width + zone_x])
+        };
+        *pixel = match (forward, at) {
+            (true, at) if at < gap => old_at(at + shift),
+            (true, at) if at < last => new_at(-gap).unwrap_or(TRANSPARENT_INDEX),
+            (true, _) => old_at(last),
+            (false, at) if at >= shift => old_at(at - shift),
+            (false, _) => new_at(gap).unwrap_or(TRANSPARENT_INDEX),
+        };
     }
     Ok(view)
 }
@@ -229,11 +250,11 @@ fn view_of(zone: &IndexedImage, origin: Point) -> IndexedImage {
         .iter_mut()
         .enumerate()
     {
-        let Some(zone_y) = zone_pixel(origin.y, view_y).filter(|&y| y < zone.height) else {
+        let Some(zone_y) = zone_pixel(origin.y, view_y, 0).filter(|&y| y < zone.height) else {
             continue;
         };
         for (view_x, pixel) in view_row.iter_mut().enumerate() {
-            if let Some(zone_x) = zone_pixel(origin.x, view_x).filter(|&x| x < zone.width) {
+            if let Some(zone_x) = zone_pixel(origin.x, view_x, 0).filter(|&x| x < zone.width) {
                 *pixel = zone.pixels[zone_y * zone.width + zone_x];
             }
         }
@@ -241,10 +262,11 @@ fn view_of(zone: &IndexedImage, origin: Point) -> IndexedImage {
     view
 }
 
-/// The zone pixel at `view` pixels from the view origin `origin`, if it is not before the
-/// zone.
-fn zone_pixel(origin: i32, view: usize) -> Option<usize> {
-    usize::try_from(i64::from(origin) + i64::try_from(view).ok()?).ok()
+/// The zone pixel at `view + offset` pixels from the view origin `origin`, if it is not
+/// before the zone.
+fn zone_pixel(origin: i32, view: usize, offset: isize) -> Option<usize> {
+    usize::try_from(i64::from(origin) + i64::try_from(view).ok()? + i64::try_from(offset).ok()?)
+        .ok()
 }
 
 /// The colors of a scene: the palette of the game, animated for the palette step of the
@@ -524,28 +546,52 @@ mod tests {
     }
 
     #[test]
-    fn the_slide_moves_the_old_picture_out_and_the_new_view_in_from_the_side_of_the_walk() {
+    fn the_slide_moves_the_old_picture_out_and_the_new_zone_in_1_pixel_off_as_the_original() {
         let game = da_engine::test_game::game();
+        let width = 2 * VIEW_SIZE;
         let new = IndexedImage {
-            width: VIEW_SIZE,
-            height: VIEW_SIZE,
-            pixels: vec![200; VIEW_SIZE * VIEW_SIZE],
+            width,
+            height: width,
+            pixels: (0..width * width)
+                .map(|i| u8::try_from(100 + (i % width + i / width) % 150).unwrap())
+                .collect(),
         };
-        let slide = |dx, dy| SlideScene {
+        let slide = |dx, dy, shift| SlideScene {
             width: VIEW_CELLS,
             cells: vec![[Some(da_engine::test_game::FLOOR), None, None]; VIEW_CELLS * VIEW_CELLS],
             view: Point::default(),
             sprites: Vec::new(),
             heading: da_engine::Heading { dx, dy },
-            shift: 32,
+            shift,
         };
-        let at = |dx, dy, x, y| {
-            slide_view(&game, &slide(dx, dy), &new).unwrap().pixels[y * VIEW_SIZE + x]
+        let at = |(dx, dy), shift, origin: (i32, i32), x, y| {
+            let origin = Point {
+                x: origin.0,
+                y: origin.1,
+            };
+            slide_view(&game, &slide(dx, dy, shift), &new, origin)
+                .unwrap()
+                .pixels[y * VIEW_SIZE + x]
         };
-        assert_eq!((at(1, 0, 255, 0), at(1, 0, 256, 0)), (0, 200));
-        assert_eq!((at(-1, 0, 31, 0), at(-1, 0, 32, 0)), (200, 0));
-        assert_eq!((at(0, 1, 0, 255), at(0, 1, 0, 256)), (0, 200));
-        assert_eq!((at(0, -1, 0, 31), at(0, -1, 0, 32)), (200, 0));
+        let old = 0;
+        let (right, left, down, up) = ((1, 0), (-1, 0), (0, 1), (0, -1));
+        let row = |heading, origin, xs: [usize; 4]| xs.map(|x| at(heading, 32, origin, x, 0));
+        let column = |heading, origin, ys: [usize; 4]| ys.map(|y| at(heading, 32, origin, 0, y));
+        assert_eq!(
+            row(right, (0, 0), [254, 255, 286, 287]),
+            [old, 100, 131, old]
+        );
+        assert_eq!(row(left, (288, 0), [0, 31, 32, 287]), [193, 224, old, old]);
+        assert_eq!(
+            column(down, (0, 0), [254, 255, 286, 287]),
+            [old, 100, 131, old]
+        );
+        assert_eq!(column(up, (0, 288), [0, 31, 32, 287]), [193, 224, old, old]);
+        assert_eq!(
+            at(left, 288, (288, 0), 0, 0),
+            237,
+            "the column left of the view"
+        );
     }
 
     #[test]

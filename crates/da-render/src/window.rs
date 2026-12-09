@@ -11,8 +11,7 @@
 //! gray, shadow dark gray, highlight white, text black.
 //!
 //! The won screen writes the score with the font of the window (`seg4:0x22F7`), which is
-//! the Windows "System" font. That font is not free, so the score uses the font of the
-//! inventory names.
+//! the Windows "System" font (see [`bdf_font::SCORE`]).
 
 use da_engine::inventory;
 use da_engine::window::{self, INVENTORY, INVENTORY_ROWS, PLAY_AREA, ROW_HEIGHT, Rect};
@@ -122,7 +121,7 @@ pub fn window_frame(
     );
     if let Some(score) = scene.score {
         let Point { x, y } = window::SCORE_AT;
-        bdf_font::ITEM_NAMES.draw(&mut image.0, x, y, &score.to_string(), WHITE);
+        bdf_font::SCORE.draw(&mut image.0, x, y, &score.to_string(), WHITE);
     }
     if let Some((carried, at)) = scene.carried {
         let tile = tile_image(game, carried.item, TILE_SIZE)?;
