@@ -38,6 +38,7 @@ pub use crate::hud::{CarriedItem, Hud, TextBubble};
 pub use crate::input::{Action, MENU_KEYS, default_bindings, gamepad_help, help_lines, key_help};
 use crate::motion::{Cells, Motion};
 pub use crate::toggles::{TOGGLES, Toggle, ToggleInfo, Toggles};
+pub use da_audio::soundfont::FLUID_FILE_NAME as SOUND_FONT_FILE;
 use da_formats::help::Help as HelpFile;
 
 /// The timer of the text dialog (`SetTimer`, `seg4:0xC5DC`). At each tick it scrolls the
@@ -519,6 +520,22 @@ impl Play {
         self.profile
             .set(VOLUME_SECTION, SYNTHESIZER_KEY, synthesizer.name());
         self.profile_changes += 1;
+    }
+
+    /// Whether the modern synthesizer waits for its SoundFont, the file
+    /// [`SOUND_FONT_FILE`]: a front end without the feature
+    /// `bundled-soundfont` then gives it to [`Play::add_sound_font`].
+    #[must_use]
+    pub fn sound_font_wanted(&self) -> bool {
+        self.audio.sound_font_wanted()
+    }
+
+    /// Takes the SoundFont of the modern synthesizer, packed or not.
+    ///
+    /// # Errors
+    /// Returns an error when the data is not a SoundFont 2 file.
+    pub fn add_sound_font(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.audio.add_sound_font(bytes)
     }
 
     /// Takes a driver file of [`DRIVER_FILES`], for the instruments of an FM

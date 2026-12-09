@@ -11,6 +11,10 @@ const canvas = $("screen");
 const context = canvas.getContext("2d");
 
 let game = null;
+// The SoundFont of the modern synthesizer is not in the WebAssembly file (about 45 MB):
+// the page fetches it from pkg/ (`da-web` puts it there) when the game first wants it.
+let soundFont = "none";
+let soundFontNote = null;
 // The page keeps DESKADV.INI of the game (options, games won, history of the world
 // generator) in the storage of the browser.
 const PROFILE_KEY = "DESKADV.INI";
@@ -280,6 +284,7 @@ function frame(time) {
   pollGamepads(time);
   if (game.frame(time)) draw();
   canvas.style.cursor = game.hides_cursor() ? "none" : "";
+  loadSoundFont();
   serveWorldFiles();
   playAudio(time);
   saveProfile();
@@ -348,11 +353,13 @@ function showVolumes() {
   for (const name of WebGame.synthesizer_names()) list.add(new Option(name, name));
   list.value = game.synthesizer();
   list.addEventListener("change", () => {
+    if (soundFont === "failed") soundFont = "none";
     game.set_synthesizer(list.value);
     list.blur();
   });
   const synthesizer = document.createElement("label");
-  synthesizer.append("Synthesizer ", list);
+  soundFontNote = document.createElement("span");
+  synthesizer.append("Synthesizer ", list, " ", soundFontNote);
   $("volumes").append(synthesizer);
   for (const name of WebGame.volume_names()) {
     const slider = document.createElement("input");
@@ -409,4 +416,24 @@ function log(line) {
   const view = $("log");
   view.textContent += `${line}\n`;
   view.scrollTop = view.scrollHeight;
+}
+
+
+function loadSoundFont() {
+  if (soundFont !== "none" || !game.sound_font_wanted()) return;
+  soundFont = "loading";
+  const note = (text) => {
+    if (soundFontNote) soundFontNote.textContent = text;
+  };
+  note("Loading the SoundFont…");
+  fetchBytes(`pkg/${WebGame.sound_font_file_name()}`)
+    .then((bytes) => {
+      game.add_sound_font(bytes);
+      soundFont = "done";
+      note("");
+    })
+    .catch((error) => {
+      soundFont = "failed";
+      note(`Cannot load the SoundFont: ${error.message ?? error}`);
+    });
 }

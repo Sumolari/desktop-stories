@@ -12,6 +12,7 @@ pub mod fm;
 pub mod midi;
 mod mixer;
 pub mod opl;
+pub mod sf2_pack;
 pub mod soundfont;
 pub mod wave;
 

@@ -10,22 +10,31 @@ use rustysynth::{Synthesizer, SynthesizerSettings};
 use crate::midi::{self, Arrangement, Kind};
 use crate::{Error, Pcm};
 
-/// The SoundFont of the project: FluidR3Mono GM 2.315 (MIT license), resampled to
-/// 22050 Hz by [`resample_sf2`]. See `banks/README.md`.
-pub const FLUID_SF2: &[u8] = include_bytes!("../banks/fluidr3mono-gm-22050.sf2");
+/// The file name of the SoundFont of the project, in `banks/`: FluidR3Mono GM 2.315 (MIT
+/// license), resampled to 22050 Hz by [`resample_sf2`] and packed by [`crate::sf2_pack`].
+/// See `banks/README.md`.
+pub const FLUID_FILE_NAME: &str = "fluidr3mono-gm-22050.sf2pack";
 
-/// The license and the copyright notices of [`FLUID_SF2`]. Programs that contain the
+/// The packed SoundFont of the project ([`FLUID_FILE_NAME`]), in the program with the
+/// feature `bundled-soundfont`.
+#[cfg(feature = "bundled-soundfont")]
+pub const FLUID_PACKED: &[u8] = include_bytes!("../banks/fluidr3mono-gm-22050.sf2pack");
+
+/// The license and the copyright notices of the SoundFont of the project. Programs that contain the
 /// SoundFont must show them.
 #[must_use]
 pub fn fluid_license() -> &'static str {
     include_str!("../banks/FLUIDR3MONO-LICENSE.md")
 }
 
-/// Reads a SoundFont 2 file, for example [`FLUID_SF2`].
+/// Reads a SoundFont 2 file, packed by [`crate::sf2_pack`] or not.
 ///
 /// # Errors
 /// Returns an error when the data is not a SoundFont 2 file that `rustysynth` reads.
 pub fn load(bytes: &[u8]) -> Result<Arc<SoundFont>, Error> {
+    if crate::sf2_pack::is_packed(bytes) {
+        return load(&crate::sf2_pack::unpack(bytes)?);
+    }
     let mut reader = bytes;
     SoundFont::new(&mut reader)
         .map(Arc::new)
@@ -324,6 +333,17 @@ struct Chunk<'a> {
     data: &'a [u8],
 }
 
+/// Where the sample data of the `smpl` chunk is in a SoundFont 2 file.
+pub(crate) fn sample_data_range(bytes: &[u8]) -> Result<std::ops::Range<usize>, Error> {
+    let chunks = riff_lists(bytes)?;
+    let smpl = chunks
+        .iter()
+        .find(|chunk| chunk.list == "sdta" && &chunk.id == b"smpl")
+        .ok_or(Error::NotThisKind("SoundFont 2"))?;
+    let start = smpl.data.as_ptr().addr() - bytes.as_ptr().addr();
+    Ok(start..start + smpl.data.len())
+}
+
 /// The chunks inside the `LIST` chunks of a `RIFF sfbk` file, in order.
 fn riff_lists(bytes: &[u8]) -> Result<Vec<Chunk<'_>>, Error> {
     if bytes.get(0..4) != Some(b"RIFF") || bytes.get(8..12) != Some(b"sfbk") {
@@ -431,6 +451,7 @@ mod tests {
     }
 
     /// A MIDI file with one note from its start.
+    #[cfg(feature = "bundled-soundfont")]
     fn one_note(channel: u8) -> Vec<u8> {
         let track = [
             0x00,
@@ -454,8 +475,9 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "bundled-soundfont")]
     fn the_bundled_soundfont_plays_the_general_midi_channels_only() {
-        let sound_font = load(FLUID_SF2).unwrap();
+        let sound_font = load(FLUID_PACKED).unwrap();
         let peak = |channel: u8| {
             let pcm = render(&one_note(channel), 22_050, &sound_font).unwrap();
             pcm.samples

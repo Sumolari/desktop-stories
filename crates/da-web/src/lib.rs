@@ -286,6 +286,30 @@ impl WebGame {
             .map_err(|error| JsError::new(&error))
     }
 
+    /// The name of the SoundFont file of the modern synthesizer. The program does not
+    /// contain it: when [`WebGame::sound_font_wanted`] is true, the page fetches it (`da-web`
+    /// puts it in `pkg/`) and gives it to [`WebGame::add_sound_font`].
+    #[must_use]
+    pub fn sound_font_file_name() -> String {
+        da_frontend::SOUND_FONT_FILE.to_owned()
+    }
+
+    /// Whether the modern synthesizer waits for its SoundFont.
+    #[must_use]
+    pub fn sound_font_wanted(&self) -> bool {
+        self.play.sound_font_wanted()
+    }
+
+    /// Takes the SoundFont of the modern synthesizer, packed or not.
+    ///
+    /// # Errors
+    /// Returns an error when the data is not a SoundFont 2 file.
+    pub fn add_sound_font(&mut self, bytes: &[u8]) -> Result<(), JsError> {
+        self.play
+            .add_sound_font(bytes)
+            .map_err(|error| JsError::new(&error))
+    }
+
     /// The licenses of the data of other projects in the program.
     #[must_use]
     pub fn notices() -> String {

@@ -38,7 +38,8 @@ fn all_midi_files_give_music() {
     use da_audio::midi::{self, Arrangement};
 
     let bank = Bank::freedoom();
-    let sound_font = da_audio::soundfont::load(da_audio::soundfont::FLUID_SF2).expect("SoundFont");
+    let sound_font =
+        da_audio::soundfont::load(da_audio::soundfont::FLUID_PACKED).expect("SoundFont");
     for name in ["defeat", "eerie", "flourish", "theme", "themw3", "victory"] {
         let bytes = read(&format!("{name}.mi_"));
         let renders: [Render; 4] = [
@@ -187,7 +188,7 @@ fn the_bundled_soundfont_renders_the_theme() {
         return;
     };
     let theme = read("theme.mi_");
-    let bundled = soundfont::load(soundfont::FLUID_SF2).expect("bundled SoundFont");
+    let bundled = soundfont::load(soundfont::FLUID_PACKED).expect("bundled SoundFont");
     let pcm = soundfont::render(&theme, 22050, &bundled).expect("theme");
     write_wav(&Path::new(&folder).join("theme-sf-22050.wav"), &pcm);
     if let Ok(full) = std::env::var("DA_FULL_SF2") {

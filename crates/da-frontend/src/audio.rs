@@ -175,6 +175,9 @@ pub struct Audio {
     sb16_bank: Arc<Bank>,
     /// The SoundFont of [`Synthesizer::Modern`], read when that synthesizer is first used.
     sound_font: Option<LoadedSoundFont>,
+    /// [`Synthesizer::Modern`] was selected before its SoundFont came
+    /// ([`Audio::add_sound_font`]).
+    modern_waits: bool,
     program_waves: HashMap<u16, Arc<Pcm>>,
     mixer: Mixer,
     pub play_sound: bool,
@@ -216,6 +219,7 @@ impl Audio {
             adlib_bank: Arc::new(Bank::freedoom()),
             sb16_bank: Arc::new(Bank::freedoom()),
             sound_font: None,
+            modern_waits: false,
             program_waves: HashMap::new(),
             mixer: Mixer::new(AUDIO_RATE),
             play_sound: true,
@@ -334,17 +338,42 @@ impl Audio {
 
     /// Selects the synthesizer of the MIDI files. The music that plays now goes on with the
     /// last synthesizer.
+    /// Without a SoundFont (see [`Audio::add_sound_font`]), [`Synthesizer::Modern`] waits for
+    /// it, and the last synthesizer plays.
     pub fn set_synthesizer(&mut self, synthesizer: Synthesizer) {
+        self.modern_waits = false;
         if synthesizer == Synthesizer::Modern && self.sound_font.is_none() {
-            match da_audio::soundfont::load(da_audio::soundfont::FLUID_SF2) {
-                Ok(sound_font) => self.sound_font = Some(LoadedSoundFont(sound_font)),
-                Err(_) => return,
+            self.sound_font = bundled_sound_font();
+            if self.sound_font.is_none() {
+                self.modern_waits = true;
+                return;
             }
         }
         if synthesizer != self.synthesizer {
             self.synthesizer = synthesizer;
             self.render_all();
         }
+    }
+
+    /// Whether [`Synthesizer::Modern`] waits for its SoundFont: then the front end gives the
+    /// file [`da_audio::soundfont::FLUID_FILE_NAME`] to [`Audio::add_sound_font`].
+    #[must_use]
+    pub fn sound_font_wanted(&self) -> bool {
+        self.modern_waits
+    }
+
+    /// Takes the SoundFont of [`Synthesizer::Modern`], packed by [`da_audio::sf2_pack`] or
+    /// not.
+    ///
+    /// # Errors
+    /// Returns an error when the data is not a SoundFont 2 file.
+    pub fn add_sound_font(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let sound_font = da_audio::soundfont::load(bytes).map_err(|error| error.to_string())?;
+        self.sound_font = Some(LoadedSoundFont(sound_font));
+        if self.modern_waits {
+            self.set_synthesizer(Synthesizer::Modern);
+        }
+        Ok(())
     }
 
     /// Takes the instrument bank of a driver file of [`DRIVER_FILES`], packed or not:
@@ -488,6 +517,18 @@ impl Audio {
 
 /// The bank of the Windows 3.1 Ad Lib driver: its resources 256 (the bank) and 257 (the
 /// drum map).
+/// The SoundFont in the program, with the feature `bundled-soundfont`.
+fn bundled_sound_font() -> Option<LoadedSoundFont> {
+    #[cfg(feature = "bundled-soundfont")]
+    {
+        da_audio::soundfont::load(da_audio::soundfont::FLUID_PACKED)
+            .ok()
+            .map(LoadedSoundFont)
+    }
+    #[cfg(not(feature = "bundled-soundfont"))]
+    None
+}
+
 fn adlib_bank(driver: &[u8]) -> Result<Bank, String> {
     let resources = ne::resources(driver).map_err(|error| error.to_string())?;
     let resource = |kind: u16| {
@@ -546,6 +587,26 @@ mod tests {
             rate: AUDIO_RATE,
             samples: vec![level; 4],
         })
+    }
+
+    /// Without the bundled SoundFont (the web build), the modern synthesizer waits for the
+    /// SoundFont file, and the last synthesizer plays until it comes.
+    #[test]
+    #[cfg(not(feature = "bundled-soundfont"))]
+    fn the_modern_synthesizer_waits_for_its_sound_font() {
+        let mut audio = audio();
+        audio.set_synthesizer(Synthesizer::Modern);
+        assert!(audio.sound_font_wanted());
+        assert_eq!(audio.synthesizer(), Synthesizer::Windows3);
+        assert!(audio.add_sound_font(b"RIFF").is_err());
+        assert!(audio.sound_font_wanted());
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../da-audio/banks/fluidr3mono-gm-22050.sf2pack"
+        );
+        audio.add_sound_font(&std::fs::read(path).unwrap()).unwrap();
+        assert!(!audio.sound_font_wanted());
+        assert_eq!(audio.synthesizer(), Synthesizer::Modern);
     }
 
     #[test]

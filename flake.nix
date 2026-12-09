@@ -60,6 +60,7 @@
               --package da-web --target wasm32-unknown-unknown
             wasm-bindgen --target web --no-typescript --out-dir "$PROJECT_ROOT/web/pkg" \
               "$PROJECT_ROOT/target/wasm32-unknown-unknown/release/da_web.wasm"
+            ln -sf "$PROJECT_ROOT/crates/da-audio/banks/fluidr3mono-gm-22050.sf2pack" "$PROJECT_ROOT/web/pkg/"
             if [ "''${1:-}" = serve ]; then
               first_file() {
                 for name in "$@"; do
