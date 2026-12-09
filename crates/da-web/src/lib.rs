@@ -328,6 +328,11 @@ impl WebGame {
         self.play.status()
     }
 
+    #[must_use]
+    pub fn hides_cursor(&self) -> bool {
+        self.play.hides_cursor()
+    }
+
     pub fn take_log(&mut self) -> Vec<String> {
         self.play.take_log()
     }

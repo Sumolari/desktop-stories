@@ -19,7 +19,7 @@ use sdl3::dialog::{self, DialogFileFilter};
 use sdl3::event::{Event, WindowEvent};
 use sdl3::gamepad::{self, Gamepad};
 use sdl3::keyboard::{KeyboardState, Mod, Scancode};
-use sdl3::mouse::MouseButton;
+use sdl3::mouse::{MouseButton, MouseUtil};
 use sdl3::pixels::{Color, PixelFormat};
 use sdl3::render::{ScaleMode, Texture, TextureCreator, WindowCanvas};
 use sdl3::sys::render::SDL_LOGICAL_PRESENTATION_LETTERBOX;
@@ -190,14 +190,7 @@ fn run() -> Result<()> {
     }
     let mut profile_saver = ProfileSaver::new(profile_path, &play);
     load_sounds_and_help(&mut play, Path::new(daw), &read(exe)?);
-    for (info, on) in play.toggles().iter() {
-        let value = if on { "on" } else { "off" };
-        let key = info.key.to_ascii_uppercase();
-        println!(
-            "toggle {} = {value} (key {key}): {}",
-            info.name, info.description
-        );
-    }
+    print_toggles(&play);
     if let Some(zone) = first_zone {
         play.start(zone)?;
     }
@@ -223,6 +216,7 @@ fn run() -> Result<()> {
     let gamepads = sdl.gamepad()?;
     let mut open_gamepads: HashMap<u32, OpenGamepad> = HashMap::new();
     let mut events = sdl.event_pump()?;
+    let mouse = sdl.mouse();
     let (audio, files) = (open_audio(&sdl), FileBoxes::new());
 
     let mut texture = None;
@@ -258,6 +252,7 @@ fn run() -> Result<()> {
             time,
         );
         let redraw = play.advance_to(time);
+        show_cursor(&mouse, &play);
         if serve_requests(&mut play, &mut canvas, audio.as_ref(), &files, time) {
             return profile_saver.save(&play);
         }
@@ -710,6 +705,26 @@ fn gamepad_button(button: gamepad::Button) -> Option<GamepadButton> {
         Button::DPadRight => GamepadButton::DPadRight,
         _ => return None,
     })
+}
+
+/// Prints the toggles of the game, their values and their keys.
+fn print_toggles(play: &Play) {
+    for (info, on) in play.toggles().iter() {
+        let value = if on { "on" } else { "off" };
+        let key = info.key.to_ascii_uppercase();
+        println!(
+            "toggle {} = {value} (key {key}): {}",
+            info.name, info.description
+        );
+    }
+}
+
+/// Hides the cursor of the system while the game hides it (see [`Play::hides_cursor`]).
+fn show_cursor(mouse: &MouseUtil, play: &Play) {
+    let hide = play.hides_cursor();
+    if mouse.is_cursor_showing() == hide {
+        mouse.show_cursor(!hide);
+    }
 }
 
 /// A pointer event of the mouse, with the cursor in the pixels of the picture and the

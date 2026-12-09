@@ -49,6 +49,22 @@ struct BubblePress {
     next_tick: Duration,
 }
 
+/// The scroll bar of the inventory is a Windows scroll bar control. While the left button
+/// holds an arrow or a page part, Windows sends the scroll message again: after a first
+/// timer of 200 ms, then at each timer of 50 ms, while the pointer is still on the same
+/// part. The timers come at the 55 ms ticks of the clock, so in QEMU (Windows for
+/// Workgroups 3.11) the second line came about 220 ms after the press and then one line
+/// each 55 ms.
+const SCROLL_FIRST_REPEAT_BIOS_TICKS: u64 = 4;
+
+/// A part of the scroll bar that the left mouse button holds, and the time of the next
+/// repeat.
+#[derive(Debug, Clone, Copy)]
+struct ScrollPress {
+    part: da_engine::inventory::ScrollPart,
+    next_repeat: Duration,
+}
+
 /// The debug text of [`Toggle::FrameStats`] changes at most this often, so that it can
 /// be read.
 const FRAME_STATS_UPDATE: Duration = Duration::from_millis(250);
@@ -127,6 +143,7 @@ pub struct Play {
     /// Lines for the player: texts of the game and results of the keys.
     log: Vec<String>,
     bubble_press: Option<BubblePress>,
+    scroll_press: Option<ScrollPress>,
     /// The open text when it last scrolled, and the first line that its bubble shows. The text dialog of the original scrolls by itself: the game does not know it.
     text_scroll: Option<(Message, usize)>,
     redraw: bool,
@@ -359,6 +376,7 @@ impl Play {
             log: Vec::new(),
             text_scroll: None,
             bubble_press: None,
+            scroll_press: None,
             redraw: true,
             toggles: Toggles::default(),
             cells_before: None,
@@ -490,8 +508,9 @@ impl Play {
 
     /// Takes the options and the history of the generator from the text of a
     /// `DESKADV.INI` file, as the original reads them at its start. An empty text gives
-    /// the defaults of the original. The world size stays in [`WORLD_SIZES`], although the
-    /// original takes any number.
+    /// the defaults of the original. The world size can be outside [`WORLD_SIZES`], as in the
+    /// original: the generator makes a world of size 2 for all sizes but 1 and 3
+    /// (`seg3:0x8844`).
     pub fn load_profile(&mut self, text: &str) {
         let profile = Profile::parse(text);
         let default_speed = i32::try_from(DEFAULT_TICK_LENGTH.as_millis()).unwrap_or(0);
@@ -505,7 +524,7 @@ impl Play {
             u16::try_from(value.rem_euclid(0x1_0000)).unwrap_or(0)
         };
         self.difficulty = word(DIFFICULTY, DEFAULT_DIFFICULTY);
-        self.set_world_size(word(WORLD_SIZE_KEY, WORLD_SIZE));
+        self.world_options.world_size = word(WORLD_SIZE_KEY, WORLD_SIZE);
         self.world_options.games_won = word(COUNT, 0);
         self.audio.play_sound = profile.int(OPTIONS, PLAY_SOUND, 1) != 0;
         self.audio
@@ -1453,6 +1472,43 @@ impl Play {
         }
     }
 
+    /// The part of the scroll bar under the pointer, with the scroll position of the game.
+    fn scroll_part_under_pointer(&self) -> Option<da_engine::inventory::ScrollPart> {
+        let state = self.session.as_ref()?.state();
+        da_engine::inventory::part_at(
+            da_engine::window::from_play_area(self.pointer?),
+            state.controls.inventory_scroll,
+            state.world.inventory.len(),
+        )
+    }
+
+    /// The repeats of a held part of the scroll bar until `time` (see
+    /// [`SCROLL_FIRST_REPEAT_BIOS_TICKS`]). Each repeat is a press on the part again, as
+    /// the game gets the same scroll message.
+    fn scroll_timer(&mut self, time: Duration) {
+        while let Some(press) = self.scroll_press
+            && press.next_repeat <= time
+        {
+            self.scroll_press = Some(ScrollPress {
+                next_repeat: press.next_repeat + da_engine::timer::BIOS_TICK,
+                ..press
+            });
+            let Some(session) = &mut self.session else {
+                return;
+            };
+            let outcomes = session.advance_to(&self.game, press.next_repeat);
+            self.report(&outcomes);
+            if self.scroll_part_under_pointer() == Some(press.part)
+                && let (Some(session), Some(at)) = (&mut self.session, self.pointer)
+            {
+                session.mouse(MouseEvent {
+                    action: MouseAction::LeftDown,
+                    at,
+                });
+            }
+        }
+    }
+
     /// Gives the buttons of the active actions to the game.
     fn give_held_buttons(&mut self, time: Duration) {
         let held =
@@ -1487,6 +1543,7 @@ impl Play {
             self.shown_world_start_pass = None;
         }
         self.bubble_timer(time);
+        self.scroll_timer(time);
         if let Some(session) = &mut self.session {
             let outcomes = session.advance_to(&self.game, time);
             self.report(&outcomes);
@@ -1515,6 +1572,7 @@ impl Play {
     /// Gives a pointer event, with the pointer at a pixel of [`Play::picture`]. The game
     /// gets it as a mouse message. Nothing happens on the start-up image.
     pub fn pointer(&mut self, event: PointerEvent) {
+        self.scroll_timer(event.time);
         let in_window = Point {
             x: event.x,
             y: event.y,
@@ -1550,6 +1608,21 @@ impl Play {
         let outcomes = session.advance_to(&self.game, event.time);
         session.mouse(MouseEvent { action, at });
         self.report(&outcomes);
+        match action {
+            MouseAction::LeftDown => {
+                self.scroll_press = self
+                    .scroll_part_under_pointer()
+                    .filter(|&part| part != da_engine::inventory::ScrollPart::Thumb)
+                    .map(|part| ScrollPress {
+                        part,
+                        next_repeat: da_engine::timer::time_of(
+                            da_engine::timer::tick_at(event.time) + SCROLL_FIRST_REPEAT_BIOS_TICKS,
+                        ),
+                    });
+            }
+            MouseAction::LeftUp => self.scroll_press = None,
+            MouseAction::Move | MouseAction::RightDown => {}
+        }
     }
 
     /// Drops `item` on the hero before the next tick.
@@ -1557,6 +1630,16 @@ impl Play {
         if let Some(session) = &mut self.session {
             session.queue(Command::DropItemOnHero { item });
         }
+    }
+
+    /// Whether the mouse cursor is hidden: the original calls `SetCursor(NULL)` when an
+    /// item of the inventory is carried (`seg4:0x5B97`), and shows the cursor again when
+    /// the item is put down (`seg4:0x6752`).
+    #[must_use]
+    pub fn hides_cursor(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| session.state().controls.carried.is_some())
     }
 
     #[must_use]
@@ -1624,7 +1707,19 @@ impl Play {
                     da_render::window_palette(&da_render::scene_palette(&self.game, &scene)),
                 )
             }
-            (None, None) => (self.game.startup_image.clone(), self.game.palette.clone()),
+            // The original shows the start-up image in the play area of its window, with
+            // an empty inventory and gray arrows, from the program start until the game
+            // starts: a game state before its first frame shows the same.
+            (None, None) => match GameState::new(&self.game, self.zone, 0) {
+                Some(state) => {
+                    let scene = Scene::new(&self.game, &state);
+                    (
+                        da_render::window_frame(&self.game, &scene, &[], TextView::default())?,
+                        da_render::window_palette(&da_render::scene_palette(&self.game, &scene)),
+                    )
+                }
+                None => (self.game.startup_image.clone(), self.game.palette.clone()),
+            },
             (Some(session), _) => {
                 let mut scene = session.scene(&self.game);
                 let shifts = self.motion.apply(&mut scene);
@@ -1940,6 +2035,74 @@ mod tests {
         assert_eq!(play.text_scroll(), 0);
     }
 
+    #[test]
+    fn the_cursor_hides_while_an_item_is_carried() {
+        let mut play = Play::new(test_game::game(), 0);
+        play.start(0).unwrap();
+        let ms = Duration::from_millis;
+        for time in (0..5000).step_by(20) {
+            play.advance_to(ms(time));
+        }
+        play.session.as_mut().unwrap().state_mut().world.inventory = vec![1];
+        let pointer = |play: &mut Play, action, time| {
+            play.pointer(PointerEvent {
+                device: Device::MOUSE,
+                action,
+                x: 320,
+                y: 20,
+                time,
+            });
+            play.advance_to(time + TICK);
+        };
+        pointer(&mut play, PointerAction::PrimaryDown, ms(5010));
+        assert!(!play.hides_cursor());
+        pointer(&mut play, PointerAction::PrimaryUp, ms(5400));
+        assert!(play.hides_cursor());
+        pointer(&mut play, PointerAction::PrimaryDown, ms(5800));
+        pointer(&mut play, PointerAction::PrimaryUp, ms(6200));
+        assert!(!play.hides_cursor());
+    }
+
+    /// The press at 5000 ms scrolls 1 line. The BIOS tick of the press is 91, so the first
+    /// repeat comes at BIOS tick 95 (5217.9 ms) and the next at 96 (5272.8 ms).
+    #[test]
+    fn a_held_arrow_of_the_scroll_bar_repeats_as_a_windows_scroll_bar() {
+        let mut play = Play::new(test_game::game(), 0);
+        play.start(0).unwrap();
+        let ms = Duration::from_millis;
+        for time in (0..5000).step_by(20) {
+            play.advance_to(ms(time));
+        }
+        play.session.as_mut().unwrap().state_mut().world.inventory = vec![1; 30];
+        let scroll = |play: &Play| {
+            play.session
+                .as_ref()
+                .unwrap()
+                .state()
+                .controls
+                .inventory_scroll
+        };
+        let pointer = |play: &mut Play, action, time| {
+            play.pointer(PointerEvent {
+                device: Device::MOUSE,
+                action,
+                x: 488,
+                y: 230,
+                time,
+            });
+        };
+        pointer(&mut play, PointerAction::PrimaryDown, ms(5000));
+        play.advance_to(ms(5210));
+        assert_eq!(scroll(&play), 1);
+        play.advance_to(ms(5260));
+        assert_eq!(scroll(&play), 2);
+        pointer(&mut play, PointerAction::PrimaryUp, ms(5300));
+        for time in (5300..6000).step_by(20) {
+            play.advance_to(ms(time));
+        }
+        assert_eq!(scroll(&play), 3);
+    }
+
     /// As the original in QEMU: a held scroll button scrolls at each tick of the timer of
     /// the dialog, the close button closes with OK when the left button goes up on it, and
     /// Esc closes with cancel. The game gets none of these mouse messages.
@@ -2001,6 +2164,19 @@ mod tests {
         play.session.as_mut().unwrap().state_mut().world.inventory = vec![1, map_view::LOCATOR];
         tap(&mut play, Action::GiveMap);
         assert_eq!(play.inventory(), [map_view::LOCATOR, 1]);
+    }
+
+    #[test]
+    fn the_profile_keeps_a_world_size_outside_the_sizes_of_the_dialog_as_the_original() {
+        let mut play = Play::new(test_game::game(), 0);
+        play.load_profile("[OPTIONS]\r\nWorldSize=7\r\n");
+        assert_eq!(play.world_size(), 7);
+        assert!(play.profile_text().contains("WorldSize=7\r\n"));
+        play.open_slider(Setting::WorldSize, Duration::ZERO);
+        assert!(matches!(
+            play.dialog.as_ref().map(|dialog| &dialog.kind),
+            Some(DialogKind::Slider(Slider { value: 3, .. }))
+        ));
     }
 
     #[test]
@@ -2161,7 +2337,10 @@ mod tests {
         tap(&mut play, Action::FlipToggle(Toggle::Windows95Music));
         assert!(play.audio.windows_95);
         let text = play.profile_text();
-        assert!(text.ends_with("\r\n[Toggles]\r\nwindows-95-music=1\r\n"), "{text}");
+        assert!(
+            text.ends_with("\r\n[Toggles]\r\nwindows-95-music=1\r\n"),
+            "{text}"
+        );
 
         let mut next = Play::new(test_game::game(), 0);
         next.load_profile(&text.replace("PlayMusic=0", "PlayMusic=1"));

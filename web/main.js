@@ -264,6 +264,7 @@ window.addEventListener("gamepaddisconnected", (event) => {
 function frame(time) {
   pollGamepads(time);
   if (game.frame(time)) draw();
+  canvas.style.cursor = game.hides_cursor() ? "none" : "";
   serveWorldFiles();
   playAudio(time);
   saveProfile();
