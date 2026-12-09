@@ -16,6 +16,7 @@ extension VolumeControl: CaseIterable, Identifiable {
 /// The volume controls of the game (overall, music and effects) and the music synthesizer.
 struct VolumeView: View {
     @ObservedObject var model: GameModel
+    @State private var showingNotices = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -32,6 +33,15 @@ struct VolumeView: View {
                 ForEach(model.synthesizerNames, id: \.self) { name in
                     Text(name).tag(name)
                 }
+            }
+            Button(showingNotices ? "Ocultar las licencias" : "Licencias…") {
+                showingNotices.toggle()
+            }
+            if showingNotices {
+                ScrollView {
+                    Text(model.notices).font(.footnote)
+                }
+                .frame(maxHeight: 240)
             }
         }
         .padding(24)

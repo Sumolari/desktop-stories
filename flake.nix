@@ -48,9 +48,9 @@
           # and the player does not choose them: the two files given, or else the files in
           # binary/ (desktop.daw or desktop.da_, deskadv.exe or deskadv.ex_). It links them
           # into web/game/, with the sound, music and help files of the folder of the data
-          # file (*.wav, *.wa_, *.mid, *.mi_, *.hlp, *.hl_, and msadlib.drv or msadlib.dr_ when
-          # it is there), in lowercase. All devices that can open the page can then download
-          # them.
+          # file (*.wav, *.wa_, *.mid, *.mi_, *.hlp, *.hl_, and the driver files msadlib.drv and
+          # sb16.vxd, also packed, when they are there), in lowercase. All devices that can
+          # open the page can then download them.
           # The server tells browsers not to keep the files (`Cache-Control: no-store`), so that
           # a reload after a new build always loads the new WebAssembly.
           da-web = pkgs.writeShellScriptBin "da-web" ''
@@ -80,7 +80,7 @@
                 for sound in "$(dirname "$daw")"/*; do
                   name="$(basename "$sound" | tr "[:upper:]" "[:lower:]")"
                   case "$name" in
-                    *.wav|*.wa_|*.mid|*.mi_|*.hlp|*.hl_|msadlib.drv|msadlib.dr_) ln -s "$(realpath "$sound")" "$game/$name" ;;
+                    *.wav|*.wa_|*.mid|*.mi_|*.hlp|*.hl_|msadlib.drv|msadlib.dr_|sb16.vxd|sb16.vx_) ln -s "$(realpath "$sound")" "$game/$name" ;;
                   esac
                 done
                 echo "da-web: the page loads $exe, $daw and the sound and help files of its folder"

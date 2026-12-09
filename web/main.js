@@ -67,15 +67,16 @@ function isFile(fileName, name) {
 }
 
 /**
- * Gives the game a sound or music file of `game.sound_files()`, the Windows 3.1 Ad Lib
- * driver of `WebGame.adlib_driver_file_name()`, or the help file of
+ * Gives the game a sound or music file of `game.sound_files()`, a driver file of
+ * `WebGame.driver_file_names()`, or the help file of
  * `WebGame.help_file_name()`. The game ignores other files.
  */
 function addFile(fileName, bytes) {
   const sound = game.sound_files().find((name) => isFile(fileName, name));
+  const driver = WebGame.driver_file_names().find((name) => isFile(fileName, name));
   try {
     if (sound) game.add_sound_file(sound, bytes);
-    else if (isFile(fileName, WebGame.adlib_driver_file_name())) game.add_adlib_driver(bytes);
+    else if (driver) game.add_driver_file(driver, bytes);
     else if (isFile(fileName, WebGame.help_file_name())) game.add_help_file(bytes);
   } catch (error) {
     log(`${fileName}: ${error.message ?? error}`);
@@ -88,7 +89,7 @@ function addFile(fileName, bytes) {
  */
 async function loadServedFiles() {
   for (const name of [
-    WebGame.adlib_driver_file_name(),
+    ...WebGame.driver_file_names(),
     ...game.sound_files(),
     WebGame.help_file_name(),
   ]) {
@@ -112,6 +113,7 @@ function begin(daw, exe) {
   showToggles();
   showVolumes();
   showHelp($("key-help"), "");
+  $("notices").textContent = WebGame.notices();
   $("load").hidden = true;
   $("game").hidden = false;
   $("side").hidden = false;

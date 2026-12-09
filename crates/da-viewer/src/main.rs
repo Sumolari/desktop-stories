@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use da_engine::window::CLIENT;
 use da_formats::GameData;
 use da_frontend::{
-    ADLIB_DRIVER_FILE, AUDIO_RATE, HELP_FILE, Picture, Play, Request, gamepad_help, key_help,
+    AUDIO_RATE, DRIVER_FILES, HELP_FILE, Picture, Play, Request, gamepad_help, key_help,
 };
 use da_input::{
     Axis, Change, Control, ControlEvent, Device, GamepadButton, GamepadStyle, KeyCode,
@@ -28,6 +28,7 @@ use sdl3::sys::render::SDL_LOGICAL_PRESENTATION_LETTERBOX;
 use sdl3::video::WindowContext;
 
 const USAGE: &str = "usage: da-viewer <daw-file> <exe-file> [zone-number]
+       da-viewer --notices
 
 Without a zone number the window shows the start-up image first, and the arrows start
 zone 0. Texts of the game and results of the keys show in the terminal. Gamepads work
@@ -35,8 +36,11 @@ too; the terminal shows their buttons when they connect.
 The options, the games won and the history of the world generator stay in DESKADV.INI,
 in the folder of the exe file.
 The sound and music files (packed as `.wa_` and `.mi_` or not) and the help file
-(`deskadv.hl_` or `deskadv.hlp`) are read from the folder of the daw file.
+(`deskadv.hl_` or `deskadv.hlp`) are read from the folder of the daw file. Put there also
+`msadlib.drv` (Windows 3.1) or `sb16.vxd` (Windows 95) for the instruments of those music
+synthesizers (key Y selects the synthesizer).
 Close the window to quit.
+`--notices` shows the licenses of the data of other projects in the program.
 Keys of the game: ";
 
 /// The window shows the client area of the main window of the original at twice its size.
@@ -173,6 +177,10 @@ fn main() -> ExitCode {
 
 fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == ["--notices"] {
+        println!("{}", da_frontend::notices());
+        return Ok(());
+    }
     let (daw, exe, first_zone) = match args.as_slice() {
         [daw, exe] => (daw, exe, None),
         [daw, exe, zone] => (daw, exe, Some(zone.parse::<u16>()?)),
@@ -387,8 +395,9 @@ impl FileBoxes {
 }
 
 /// Gives the sound, music and help files of the folder of `daw` to the game, and the WAVE
-/// resources of the program. A missing file stays silent. The Windows 3.1 Ad Lib driver
-/// (`msadlib.drv`) is optional: it gives the instruments of the Windows 3.11 synthesizer.
+/// resources of the program. A missing file stays silent. The driver files
+/// (`msadlib.drv` of Windows 3.1, `sb16.vxd` of Windows 95) are optional: they give the
+/// instruments of the Windows 3.11 and Windows 95 synthesizers.
 fn load_sounds_and_help(play: &mut Play, daw: &Path, exe: &[u8]) {
     let folder = daw.parent().unwrap_or(Path::new("."));
     let found: HashMap<String, PathBuf> = fs::read_dir(folder)
@@ -400,10 +409,12 @@ fn load_sounds_and_help(play: &mut Play, daw: &Path, exe: &[u8]) {
             (name, entry.path())
         })
         .collect();
-    if let Some(bytes) = read_found(&found, ADLIB_DRIVER_FILE)
-        && let Err(error) = play.add_adlib_driver(&bytes)
-    {
-        eprintln!("da-viewer: {error}");
+    for name in DRIVER_FILES {
+        if let Some(bytes) = read_found(&found, name)
+            && let Err(error) = play.add_driver_file(name, &bytes)
+        {
+            eprintln!("da-viewer: {error}");
+        }
     }
     let mut missing = Vec::new();
     for name in play.sound_files() {

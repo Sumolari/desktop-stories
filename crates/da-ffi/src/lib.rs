@@ -16,8 +16,8 @@ use std::time::Duration;
 use da_engine::window::{CLIENT, PLAY_AREA};
 use da_formats::GameData;
 use da_frontend::{
-    ADLIB_DRIVER_FILE, AUDIO_RATE, Action, HELP_FILE, MAX_VOLUME, MENU_KEYS, Play, Request,
-    Synthesizer, TOGGLES, Toggle, Volume, help_lines,
+    AUDIO_RATE, Action, DRIVER_FILES, HELP_FILE, MAX_VOLUME, MENU_KEYS, Play, Request, Synthesizer,
+    TOGGLES, Toggle, Volume, help_lines,
 };
 use da_input::{
     Change, ControlKind, Device, GamepadPoller, GamepadStyle, PointerAction, PointerEvent,
@@ -375,23 +375,30 @@ impl Game {
             .map_err(GameError::Failed)
     }
 
-    /// The name of the Windows 3.1 Ad Lib driver, unpacked. Give the file, also in its
-    /// packed form (`msadlib.dr_`), to [`Game::add_adlib_driver`]. It is optional.
+    /// The names of the optional driver files, unpacked: `msadlib.drv` (Windows 3.1) and
+    /// `sb16.vxd` (Windows 95). Give each file, also in its packed form (for example
+    /// `msadlib.dr_`), to [`Game::add_driver_file`].
     #[must_use]
-    pub fn adlib_driver_file_name(&self) -> String {
-        ADLIB_DRIVER_FILE.to_owned()
+    pub fn driver_file_names(&self) -> Vec<String> {
+        DRIVER_FILES.map(str::to_owned).to_vec()
     }
 
-    /// Takes the Windows 3.1 Ad Lib driver: the instruments of the Windows 3.11
-    /// synthesizer.
+    /// Takes a driver file of [`Game::driver_file_names`]: the instruments of the Windows
+    /// 3.11 or Windows 95 synthesizer.
     ///
     /// # Errors
     /// Returns an error when the file is not that driver.
-    pub fn add_adlib_driver(&self, bytes: &[u8]) -> Result<(), GameError> {
+    pub fn add_driver_file(&self, name: &str, bytes: &[u8]) -> Result<(), GameError> {
         self.lock()
             .play
-            .add_adlib_driver(bytes)
+            .add_driver_file(name, bytes)
             .map_err(GameError::Failed)
+    }
+
+    /// The licenses of the data of other projects in the program.
+    #[must_use]
+    pub fn notices(&self) -> String {
+        da_frontend::notices()
     }
 
     /// The names of the music synthesizers.

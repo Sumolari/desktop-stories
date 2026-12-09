@@ -7,8 +7,9 @@ use std::f32::consts::TAU;
 
 use crate::{Error, Pcm};
 
-/// The two arrangements of a MIDI file of the Microsoft dual format (the authoring rules
-/// of the Windows MIDI Mapper). A file has both; a player plays one.
+/// The channels that a player plays from a MIDI file of the Microsoft dual format (the
+/// authoring rules of the Windows MIDI Mapper). A file has two arrangements; a player
+/// plays one of them, or all channels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Arrangement {
     /// Channels 13 to 15, drums on 16: for FM chips. Windows 3.11 with the "Ad Lib" setup
@@ -16,6 +17,10 @@ pub enum Arrangement {
     Base,
     /// Channels 1 to 9, drums on 10: General MIDI.
     Extended,
+    /// All 16 channels, drums only on 10. Windows 95 with its MIDI output "Internal
+    /// OPL2/OPL3 FM Synthesis" as a single instrument plays both arrangements at once,
+    /// and channel 16 plays its drum keys as melodic notes (measured in QEMU).
+    All,
 }
 
 /// What a channel plays in an [`Arrangement`].
@@ -30,8 +35,8 @@ impl Arrangement {
     #[must_use]
     pub fn role(self, channel: u8) -> Option<Role> {
         match (self, channel) {
-            (Self::Base, 12..=14) | (Self::Extended, 0..=8) => Some(Role::Melodic),
-            (Self::Base, 15) | (Self::Extended, 9) => Some(Role::Drums),
+            (Self::Base, 15) | (Self::Extended | Self::All, 9) => Some(Role::Drums),
+            (Self::Base, 12..=14) | (Self::Extended, 0..=8) | (Self::All, _) => Some(Role::Melodic),
             _ => None,
         }
     }

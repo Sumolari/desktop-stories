@@ -30,7 +30,7 @@ use da_input::{
 use da_render::{BubbleButton, MissingTile, TextView};
 use da_session::Session;
 
-pub use crate::audio::{ADLIB_DRIVER_FILE, AUDIO_RATE, MAX_VOLUME, Synthesizer, Volume};
+pub use crate::audio::{AUDIO_RATE, DRIVER_FILES, MAX_VOLUME, Synthesizer, Volume};
 pub use crate::frame_stats::{FrameRates, FrameStats};
 pub use crate::help::HELP_FILE;
 use crate::help::{HelpKey, HelpView};
@@ -97,6 +97,18 @@ const NO_STORY: u16 = 0xE01C;
 const QUIT_QUESTION: u16 = 0xE01B;
 const OPEN_WORLD_QUESTION: u16 = 3;
 const MUSIC_OFF_MESSAGE: u16 = 4;
+
+/// The notices of the data of other projects in the program: the instrument bank of the
+/// Windows 3.11 synthesizer comes from the Freedoom project.
+#[must_use]
+pub fn notices() -> String {
+    format!(
+        "The Windows 3.11 music synthesizer uses the instrument bank (GENMIDI) of the \
+         Freedoom project, version 0.13.0.\n\n{}",
+        da_audio::fm::freedoom_license()
+    )
+}
+
 /// The dialog of "Acerca de".
 const ABOUT_DIALOG: u16 = 100;
 /// The longest line of a dialog, in characters of the debug font.
@@ -504,13 +516,13 @@ impl Play {
         self.profile_changes += 1;
     }
 
-    /// Takes the Windows 3.1 Ad Lib driver ([`ADLIB_DRIVER_FILE`]), for the instruments of
-    /// [`Synthesizer::Windows3`]. Without it, that synthesizer uses the Freedoom bank.
+    /// Takes a driver file of [`DRIVER_FILES`], for the instruments of an FM
+    /// [`Synthesizer`]. Without it, that synthesizer uses the Freedoom bank.
     ///
     /// # Errors
     /// Returns an error when the file is not that driver.
-    pub fn add_adlib_driver(&mut self, bytes: &[u8]) -> Result<(), String> {
-        self.audio.add_adlib_driver(bytes)
+    pub fn add_driver_file(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        self.audio.add_driver_file(name, bytes)
     }
 
     #[must_use]
@@ -2441,7 +2453,9 @@ mod tests {
         let mut again = Play::new(game, 0);
         again.load_profile(&play.profile_text());
         assert_eq!(again.synthesizer(), Synthesizer::Simple);
-        assert!(play.add_adlib_driver(b"MZ").is_err());
+        assert!(play.add_driver_file("msadlib.drv", b"MZ").is_err());
+        assert!(play.add_driver_file("sb16.vxd", b"MZ").is_err());
+        assert!(play.add_driver_file("other.drv", b"MZ").is_err());
     }
 
     #[test]

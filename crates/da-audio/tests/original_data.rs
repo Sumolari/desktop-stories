@@ -108,26 +108,63 @@ fn the_ad_lib_driver_bank_renders_the_theme() {
                 Arrangement::Base,
             )
             .expect(name);
-            let mut wav = b"RIFF".to_vec();
-            let data_len = u32::try_from(pcm.samples.len() * 2).unwrap();
-            wav.extend((36 + data_len).to_le_bytes());
-            wav.extend(b"WAVEfmt ");
-            wav.extend(16_u32.to_le_bytes());
-            wav.extend(1_u16.to_le_bytes());
-            wav.extend(1_u16.to_le_bytes());
-            wav.extend(44100_u32.to_le_bytes());
-            wav.extend((44100_u32 * 2).to_le_bytes());
-            wav.extend(2_u16.to_le_bytes());
-            wav.extend(16_u16.to_le_bytes());
-            wav.extend(b"data");
-            wav.extend(data_len.to_le_bytes());
-            for sample in &pcm.samples {
-                #[allow(clippy::cast_possible_truncation)]
-                wav.extend(((sample * 32767.0) as i16).to_le_bytes());
-            }
-            let path = Path::new(&folder).join(format!("{name}-{label}.wav"));
-            std::fs::write(&path, wav).expect("WAV file");
-            println!("{}", path.display());
+            write_wav(
+                &Path::new(&folder).join(format!("{name}-{label}.wav")),
+                &pcm,
+            );
         }
     }
+}
+
+/// Writes the theme made as on Windows 95 (all channels), and with each arrangement
+/// alone, with the bank of the Sound
+/// Blaster 16 driver of Windows 95, to compare it with a recording of the original. The
+/// driver is Creative data and is not in the repository: give the path of `SB16.VXD` in
+/// `DA_SB16_VXD`, and a folder for the WAV file in `DA_RENDER_DIR`.
+#[test]
+#[ignore = "needs the original game files and SB16.VXD"]
+fn the_sound_blaster_16_bank_renders_the_theme() {
+    use da_audio::fm::{self, Bank};
+    use da_audio::midi::Arrangement;
+
+    let (Ok(driver), Ok(folder)) = (std::env::var("DA_SB16_VXD"), std::env::var("DA_RENDER_DIR"))
+    else {
+        println!("DA_SB16_VXD or DA_RENDER_DIR is not set");
+        return;
+    };
+    let bank = Bank::from_sb16_vxd(&std::fs::read(driver).expect("SB16.VXD")).expect("bank");
+    for (label, arrangement) in [
+        ("all", Arrangement::All),
+        ("base", Arrangement::Base),
+        ("extended", Arrangement::Extended),
+    ] {
+        let pcm = fm::render(&read("theme.mi_"), 44100, &bank, arrangement).expect("theme");
+        write_wav(
+            &Path::new(&folder).join(format!("theme-sb16-{label}.wav")),
+            &pcm,
+        );
+    }
+}
+
+/// Writes mono 16-bit samples as a WAV file.
+fn write_wav(path: &Path, pcm: &da_audio::Pcm) {
+    let data_len = u32::try_from(pcm.samples.len() * 2).unwrap();
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((36 + data_len).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16_u32.to_le_bytes());
+    wav.extend(1_u16.to_le_bytes());
+    wav.extend(1_u16.to_le_bytes());
+    wav.extend(pcm.rate.to_le_bytes());
+    wav.extend((pcm.rate * 2).to_le_bytes());
+    wav.extend(2_u16.to_le_bytes());
+    wav.extend(16_u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend(data_len.to_le_bytes());
+    for sample in &pcm.samples {
+        #[allow(clippy::cast_possible_truncation)]
+        wav.extend(((sample * 32767.0) as i16).to_le_bytes());
+    }
+    std::fs::write(path, wav).expect("WAV file");
+    println!("{}", path.display());
 }

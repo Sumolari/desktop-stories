@@ -103,10 +103,11 @@ final class GameModel: ObservableObject {
             let profile = (try? String(contentsOf: GameFiles.profileURL, encoding: .utf8)) ?? ""
             game.loadProfile(text: profile)
             savedProfileChanges = game.profileChanges()
-            // Optional: the instruments of the Windows 3.11 synthesizer.
-            if let url = files.file(named: game.adlibDriverFileName()),
-               let bytes = try? Data(contentsOf: url) {
-                try? game.addAdlibDriver(bytes: bytes)
+            // Optional: the instruments of the Windows 3.11 and Windows 95 synthesizers.
+            for name in game.driverFileNames() {
+                if let url = files.file(named: name), let bytes = try? Data(contentsOf: url) {
+                    try? game.addDriverFile(name: name, bytes: bytes)
+                }
             }
             for name in game.soundFiles() {
                 if let url = files.file(named: name), let bytes = try? Data(contentsOf: url) {
@@ -310,6 +311,9 @@ final class GameModel: ObservableObject {
         objectWillChange.send()
         game.setVolume(control: control, percent: UInt8(clamping: max(0, percent)))
     }
+
+    /// The licenses of the data of other projects in the program.
+    var notices: String { game?.notices() ?? "" }
 
     var synthesizerNames: [String] { game?.synthesizerNames() ?? [] }
 

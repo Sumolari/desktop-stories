@@ -50,8 +50,14 @@ const EXTRA_FILES: [(&str, u16); 3] = [
 ];
 /// The name of the program file, which has the `WAVE` resources.
 const PROGRAM_FILE: &str = "deskadv.exe";
-/// The Ad Lib driver of Windows 3.1, with the instrument bank of the FM synthesizer.
-pub const ADLIB_DRIVER_FILE: &str = "msadlib.drv";
+/// The Ad Lib driver of Windows 3.1, with the instrument bank of [`Synthesizer::Windows3`].
+const ADLIB_DRIVER_FILE: &str = "msadlib.drv";
+/// The Sound Blaster 16 driver of Windows 95, with the instrument bank of
+/// [`Synthesizer::Windows95`].
+const SB16_DRIVER_FILE: &str = "sb16.vxd";
+/// The optional driver files that give the instrument banks of the FM synthesizers, in
+/// lowercase and unpacked. Without them, the synthesizers use the Freedoom bank.
+pub const DRIVER_FILES: [&str; 2] = [ADLIB_DRIVER_FILE, SB16_DRIVER_FILE];
 
 /// How the front ends make the samples of the MIDI files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -60,19 +66,25 @@ pub enum Synthesizer {
     /// on an OPL2 chip, with the instruments of the Windows Ad Lib driver when the player
     /// gives [`ADLIB_DRIVER_FILE`], else with the Freedoom bank.
     Windows3,
+    /// As Windows 95 with a Sound Blaster 16 in QEMU: all 16 channels (both arrangements at
+    /// once, drums only on channel 10) on an OPL2 chip, with the instruments of the Sound
+    /// Blaster 16 driver when the player gives [`SB16_DRIVER_FILE`], else with the
+    /// Freedoom bank.
+    Windows95,
     /// A small additive synthesizer of this project, with the General MIDI arrangement
     /// (channels 1 to 10).
     Simple,
 }
 
 impl Synthesizer {
-    pub const ALL: [Self; 2] = [Self::Windows3, Self::Simple];
+    pub const ALL: [Self; 3] = [Self::Windows3, Self::Windows95, Self::Simple];
 
     /// The name of the synthesizer, also its value in the profile.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
             Self::Windows3 => "Windows 3.11",
+            Self::Windows95 => "Windows 95",
             Self::Simple => "Simple",
         }
     }
@@ -143,7 +155,10 @@ pub struct Audio {
     /// The bytes of the MIDI files, to make their samples again with another synthesizer.
     midi_files: HashMap<MusicSlot, Arc<[u8]>>,
     synthesizer: Synthesizer,
-    fm_bank: Arc<Bank>,
+    /// The instrument bank of [`Synthesizer::Windows3`].
+    adlib_bank: Arc<Bank>,
+    /// The instrument bank of [`Synthesizer::Windows95`].
+    sb16_bank: Arc<Bank>,
     program_waves: HashMap<u16, Arc<Pcm>>,
     mixer: Mixer,
     pub play_sound: bool,
@@ -182,7 +197,8 @@ impl Audio {
             theme_windows_3: None,
             midi_files: HashMap::new(),
             synthesizer: Synthesizer::Windows3,
-            fm_bank: Arc::new(Bank::freedoom()),
+            adlib_bank: Arc::new(Bank::freedoom()),
+            sb16_bank: Arc::new(Bank::freedoom()),
             program_waves: HashMap::new(),
             mixer: Mixer::new(AUDIO_RATE),
             play_sound: true,
@@ -254,7 +270,10 @@ impl Audio {
     fn render(&self, midi: &[u8]) -> Result<Pcm, da_audio::Error> {
         match self.synthesizer {
             Synthesizer::Windows3 => {
-                da_audio::fm::render(midi, AUDIO_RATE, &self.fm_bank, Arrangement::Base)
+                da_audio::fm::render(midi, AUDIO_RATE, &self.adlib_bank, Arrangement::Base)
+            }
+            Synthesizer::Windows95 => {
+                da_audio::fm::render(midi, AUDIO_RATE, &self.sb16_bank, Arrangement::All)
             }
             Synthesizer::Simple => da_audio::midi::render(midi, AUDIO_RATE, Arrangement::Extended),
         }
@@ -299,25 +318,27 @@ impl Audio {
         }
     }
 
-    /// Takes the instrument bank of the Windows 3.1 Ad Lib driver ([`ADLIB_DRIVER_FILE`],
-    /// packed or not): its resources 256 (the bank) and 257 (the drum map).
+    /// Takes the instrument bank of a driver file of [`DRIVER_FILES`], packed or not:
+    /// - [`ADLIB_DRIVER_FILE`]: its resources 256 (the bank) and 257 (the drum map);
+    /// - [`SB16_DRIVER_FILE`]: see [`Bank::from_sb16_vxd`].
     ///
     /// # Errors
-    /// Returns an error when the file is not that driver.
-    pub fn add_adlib_driver(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let error = |error: &dyn std::fmt::Display| format!("{ADLIB_DRIVER_FILE}: {error}");
+    /// Returns an error when the file is not that driver, or not one of [`DRIVER_FILES`].
+    pub fn add_driver_file(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        let name = name.to_ascii_lowercase();
+        let error = |error: &dyn std::fmt::Display| format!("{name}: {error}");
         let bytes = da_formats::szdd::expand_if_packed(bytes).map_err(|e| error(&e))?;
-        let resources = ne::resources(&bytes).map_err(|e| error(&e))?;
-        let resource = |kind: u16| {
-            resources
-                .iter()
-                .find(|resource| resource.kind == Id::Number(kind) && resource.id == Id::Number(1))
-                .map(|resource| resource.data)
-                .ok_or_else(|| error(&format!("no resource {kind}")))
+        let (bank, synthesizer) = match name.as_str() {
+            ADLIB_DRIVER_FILE => (&mut self.adlib_bank, Synthesizer::Windows3),
+            SB16_DRIVER_FILE => (&mut self.sb16_bank, Synthesizer::Windows95),
+            _ => return Err(error(&"not a driver file")),
         };
-        let bank = Bank::from_adlib(resource(256)?, resource(257)?).map_err(|e| error(&e))?;
-        self.fm_bank = Arc::new(bank);
-        if self.synthesizer == Synthesizer::Windows3 {
+        *bank = Arc::new(if synthesizer == Synthesizer::Windows3 {
+            adlib_bank(&bytes).map_err(|e| error(&e))?
+        } else {
+            Bank::from_sb16_vxd(&bytes).map_err(|e| error(&e))?
+        });
+        if self.synthesizer == synthesizer {
             self.render_all();
         }
         Ok(())
@@ -434,6 +455,20 @@ impl Audio {
     pub fn mix(&mut self, out: &mut [f32]) {
         self.mixer.mix(out);
     }
+}
+
+/// The bank of the Windows 3.1 Ad Lib driver: its resources 256 (the bank) and 257 (the
+/// drum map).
+fn adlib_bank(driver: &[u8]) -> Result<Bank, String> {
+    let resources = ne::resources(driver).map_err(|error| error.to_string())?;
+    let resource = |kind: u16| {
+        resources
+            .iter()
+            .find(|resource| resource.kind == Id::Number(kind) && resource.id == Id::Number(1))
+            .map(|resource| resource.data)
+            .ok_or_else(|| format!("no resource {kind}"))
+    };
+    Bank::from_adlib(resource(256)?, resource(257)?).map_err(|error| error.to_string())
 }
 
 fn is_music(number: u16) -> bool {

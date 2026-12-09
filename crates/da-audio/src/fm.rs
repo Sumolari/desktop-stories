@@ -24,6 +24,12 @@ use crate::{Error, Pcm};
 /// The Freedoom bank in the DMX format.
 pub const FREEDOOM_GENMIDI: &[u8] = include_bytes!("../banks/freedoom-genmidi.op2");
 
+/// The license of the Freedoom bank. Programs that contain the bank must show it.
+#[must_use]
+pub fn freedoom_license() -> &'static str {
+    include_str!("../banks/FREEDOOM-COPYING.txt").trim_start_matches('\u{feff}')
+}
+
 const GENMIDI_HEADER: &[u8] = b"#OPL_II#";
 const GENMIDI_INSTRUMENTS: usize = 175;
 const GENMIDI_RECORD: usize = 36;
@@ -249,11 +255,103 @@ impl Bank {
         })
     }
 
+    /// Reads the bank of the Windows 95 Sound Blaster 16 driver `SB16.VXD` (Creative,
+    /// version 4.0, "Internal OPL2/OPL3 FM Synthesis"). The driver holds:
+    /// - patch records of 28 bytes: four operators of 5 bytes (registers 0x20, 0x40,
+    ///   0x60, 0x80 and 0xE0), then `A0[2]`, `B0[2]`, `C0[2]`, the operator mode (2: one
+    ///   voice of two operators) and a pad byte. Records 0 to 127 are the programs; drum
+    ///   patches follow from record 128.
+    /// - the operator offsets of the 18 OPL3 channels, as 16-bit values, then the drum
+    ///   map: for keys 35 to 87, the drum patch (from record 128) and the note to play.
+    ///
+    /// # Errors
+    /// Returns an error when the data has no such bank.
+    pub fn from_sb16_vxd(bytes: &[u8]) -> Result<Self, Error> {
+        let start = sb16_records_start(bytes).ok_or(Error::NotThisKind("SB16.VXD bank"))?;
+        let record = |index: usize| {
+            let at = start + index * SB16_RECORD;
+            bytes
+                .get(at..at + SB16_RECORD)
+                .filter(|record| sb16_record_shape(record))
+                .map(sb16_instrument)
+        };
+        let melodic = (0..128)
+            .map(|index| record(index).ok_or(Error::Truncated("SB16.VXD bank")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let map_start = bytes
+            .windows(SB16_SECOND_BANK_OFFSETS.len())
+            .position(|window| window == SB16_SECOND_BANK_OFFSETS)
+            .ok_or(Error::NotThisKind("SB16.VXD drum map"))?
+            + SB16_SECOND_BANK_OFFSETS.len();
+        let map = bytes
+            .get(map_start..map_start + 2 * SB16_DRUM_KEYS)
+            .ok_or(Error::Truncated("SB16.VXD drum map"))?;
+        let mut drums = BTreeMap::new();
+        for (key, &[patch, note]) in (FIRST_DRUM_KEY..).zip(map.as_chunks::<2>().0) {
+            if let Some(mut instrument) = record(128 + usize::from(patch)) {
+                instrument.fixed_note = Some(note);
+                drums.insert(key, instrument);
+            }
+        }
+        Ok(Self { melodic, drums })
+    }
+
     fn uses_rhythm(&self) -> bool {
         self.drums
             .values()
             .chain(&self.melodic)
             .any(|instrument| instrument.drum.is_some())
+    }
+}
+
+const SB16_RECORD: usize = 28;
+/// The drum keys 35 to 87 of the drum map of `SB16.VXD`.
+const SB16_DRUM_KEYS: usize = 53;
+/// The modulator and carrier offsets of OPL3 channels 9 to 17 (register bank 0x100), as
+/// 16-bit values: the end of the channel table of `SB16.VXD`, just before its drum map.
+const SB16_SECOND_BANK_OFFSETS: [u8; 36] = [
+    0x00, 0x01, 0x03, 0x01, 0x01, 0x01, 0x04, 0x01, 0x02, 0x01, 0x05, 0x01, 0x08, 0x01, 0x0B, 0x01,
+    0x09, 0x01, 0x0C, 0x01, 0x0A, 0x01, 0x0D, 0x01, 0x10, 0x01, 0x13, 0x01, 0x11, 0x01, 0x14, 0x01,
+    0x12, 0x01, 0x15, 0x01,
+];
+
+/// Whether 28 bytes have the shape of a patch record of two operators: `C0[1]` is 0, the
+/// operator mode is 2, and the pad byte is 0.
+fn sb16_record_shape(record: &[u8]) -> bool {
+    record[25] == 0 && record[26] == 2 && record[27] == 0
+}
+
+/// The start of the first run of 128 patch records.
+fn sb16_records_start(bytes: &[u8]) -> Option<usize> {
+    let span = 128 * SB16_RECORD;
+    (0..bytes.len().checked_sub(span)?).find(|&start| {
+        bytes[start..start + span]
+            .as_chunks::<SB16_RECORD>()
+            .0
+            .iter()
+            .all(|record| sb16_record_shape(record))
+    })
+}
+
+fn sb16_instrument(record: &[u8]) -> Instrument {
+    let operator = |bytes: &[u8]| OperatorRegisters {
+        character: bytes[0],
+        level: bytes[1],
+        attack_decay: bytes[2],
+        sustain_release: bytes[3],
+        waveform: bytes[4],
+    };
+    Instrument {
+        voices: vec![Voice {
+            modulator: operator(&record[0..5]),
+            carrier: operator(&record[5..10]),
+            // The high bits select the OPL3 outputs; an OPL2 has one output.
+            feedback_connection: record[24] & 0x0F,
+            note_offset: 0,
+            detune: 0,
+        }],
+        fixed_note: None,
+        drum: None,
     }
 }
 
@@ -666,6 +764,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_freedoom_license_is_the_bsd_text_without_a_byte_order_mark() {
+        let license = freedoom_license();
+        assert!(license.starts_with("Copyright"), "{license}");
+        assert!(license.contains("Redistributions in binary form must reproduce"));
+    }
+
+    #[test]
     fn the_freedoom_bank_has_all_programs_and_drum_keys() {
         let bank = Bank::freedoom();
         assert_eq!(bank.melodic.len(), 128);
@@ -738,6 +843,76 @@ mod tests {
         assert_eq!(peak(&render(&extended, Arrangement::Base)), 0.0);
         let drums = render(&one_note(15, 38), Arrangement::Base);
         assert!(peak(&drums) > 0.05, "the snare on channel 16");
+    }
+
+    #[test]
+    fn all_channels_sound_on_windows_95_with_drums_only_on_channel_10() {
+        let bank = Bank::freedoom();
+        let render = |bytes: &[u8]| render(bytes, 11_025, &bank, Arrangement::All).unwrap();
+        for channel in [0, 12, 15] {
+            assert!(
+                peak(&render(&one_note(channel, 60))) > 0.05,
+                "channel {channel}"
+            );
+        }
+        assert_eq!(Arrangement::All.role(9), Some(Role::Drums));
+        assert_eq!(Arrangement::All.role(15), Some(Role::Melodic));
+    }
+
+    /// A made-up driver image: other bytes, 130 patch records (the last two are drum
+    /// patches), the second half of the OPL3 channel table, and the drum map.
+    fn sb16_image() -> Vec<u8> {
+        let mut bytes = vec![0x55; 37];
+        for index in 0..130_u8 {
+            let mut record = [0_u8; SB16_RECORD];
+            record[..10].copy_from_slice(&[
+                0x01,
+                index & 0x3F,
+                0xF2,
+                0xF4,
+                0,
+                0x01,
+                0,
+                0xF2,
+                0xF7,
+                0,
+            ]);
+            record[22] = 0x10;
+            record[24] = 0x30 | 0x08;
+            record[26] = 2;
+            bytes.extend(record);
+        }
+        bytes.extend([0xAA; 11]);
+        bytes.extend(SB16_SECOND_BANK_OFFSETS);
+        for key in 35..88_u8 {
+            bytes.extend([u8::from(key == 38), key + 10]);
+        }
+        bytes
+    }
+
+    #[test]
+    fn a_sound_blaster_16_driver_gives_its_programs_and_drum_map() {
+        let bank = Bank::from_sb16_vxd(&sb16_image()).unwrap();
+        assert_eq!(bank.melodic.len(), 128);
+        let voice = bank.melodic[5].voices[0];
+        assert_eq!(
+            (voice.modulator.level, voice.carrier.sustain_release),
+            (5, 0xF7)
+        );
+        assert_eq!(
+            voice.feedback_connection, 0x08,
+            "without the OPL3 output bits"
+        );
+        let snare = &bank.drums[&38];
+        assert_eq!(
+            snare.voices[0].modulator.level, 1,
+            "record 129: level 129 and 0x3F"
+        );
+        assert_eq!(snare.fixed_note, Some(48));
+        assert_eq!(bank.drums[&35].fixed_note, Some(45));
+        assert_eq!(bank.drums.len(), 53, "keys 35 to 87");
+        assert!(!bank.uses_rhythm());
+        assert!(Bank::from_sb16_vxd(&[0; 4000]).is_err());
     }
 
     #[test]
