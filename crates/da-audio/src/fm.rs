@@ -9,11 +9,10 @@
 //!   driver `MSADLIB.DRV` ([`Bank::from_adlib`]). Its drums use the rhythm mode of the
 //!   chip, so 6 channels stay for the melodic notes.
 //!
-//! The driver gives each note a free chip channel (the one free for the longest time), or
-//! takes the channel of the oldest note. The velocity, the volume (controller 7) and the
-//! expression (controller 11) lower the level of the carrier (and of the modulator of an
-//! additive voice) with the General MIDI curve of 40 log10. Pan and modulation have no
-//! effect: the chip has one output.
+//! A [`Driver`] gives the rules of the Windows driver: how a note gets a chip channel, and
+//! how the velocity (and the channel volume) lower the level of the carrier (and of the
+//! modulator of an additive voice). Pan and modulation have no effect: the chip has one
+//! output.
 
 use std::collections::BTreeMap;
 
@@ -60,18 +59,67 @@ struct OperatorRegisters {
 }
 
 impl OperatorRegisters {
-    fn write(self, chip: &mut Opl2, offset: u8, attenuation: u8) {
+    fn write(self, chip: &mut Opl2, offset: u8, gain: Gain) {
         chip.write(0x20 + offset, self.character);
-        chip.write(0x40 + offset, lowered(self.level, attenuation));
+        chip.write(0x40 + offset, gain.apply(self.level));
         chip.write(0x60 + offset, self.attack_decay);
         chip.write(0x80 + offset, self.sustain_release);
         chip.write(0xE0 + offset, self.waveform);
     }
 }
 
-/// `level` (register 0x40) lowered by `attenuation` steps of 0.75 dB.
-fn lowered(level: u8, attenuation: u8) -> u8 {
-    (level & 0xC0) | (level & 0x3F).saturating_add(attenuation).min(0x3F)
+/// How the velocity and the channel controllers change the level of an operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gain {
+    /// Steps of 0.75 dB added to the attenuation.
+    Steps(u8),
+    /// The rule of `MSADLIB.DRV` (`seg1:0x13B`) for a velocity of [`adlib_velocity`]: the
+    /// loudness 63 - level times velocity / 127, rounded.
+    AdLib(u8),
+}
+
+impl Gain {
+    /// `level` (register 0x40) with the gain.
+    fn apply(self, level: u8) -> u8 {
+        let scale = level & 0xC0;
+        let attenuation = level & 0x3F;
+        match self {
+            Self::Steps(steps) => scale | attenuation.saturating_add(steps).min(0x3F),
+            Self::AdLib(velocity) => {
+                let loudness = u16::from(0x3F - attenuation) * u16::from(velocity.min(127));
+                let loudness = (loudness * 2 + 127) / 254;
+                #[allow(clippy::cast_possible_truncation)]
+                let loudness = loudness as u8;
+                scale | (0x3F - loudness.min(0x3F))
+            }
+        }
+    }
+}
+
+/// The velocity that `MSADLIB.DRV` gives a MIDI velocity (its table at data offset
+/// 0x9E): 0 for 0 and 1, else 64 + velocity / 2. So the softest notes are about half as
+/// loud as the loudest.
+#[must_use]
+pub fn adlib_velocity(velocity: u8) -> u8 {
+    if velocity < 2 {
+        0
+    } else {
+        64 + velocity.min(127) / 2
+    }
+}
+
+/// The rules of the Windows driver that plays the bank.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Driver {
+    /// `MSADLIB.DRV`, the Ad Lib driver of Windows 3.1 (its code read, and checked with
+    /// test notes in Windows 3.11): [`adlib_velocity`] and its level rule, no volume or
+    /// expression controllers, the transpose table of the bank
+    /// ([`Bank::with_adlib_transpose`]), the lowest free channel (else the channel of the
+    /// note that started first), and a program change ends the notes of its channel.
+    AdLib,
+    /// The General MIDI level curve (40 log10) of velocity, volume and expression, and the
+    /// voice that is free for the longest time. For drivers whose code was not read.
+    Generic,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -157,6 +205,8 @@ struct Instrument {
 pub struct Bank {
     melodic: Vec<Instrument>,
     drums: BTreeMap<u8, Instrument>,
+    /// Semitones added to the keys of each program by [`Driver::AdLib`].
+    transpose: [i8; 128],
 }
 
 impl Bank {
@@ -190,6 +240,7 @@ impl Bank {
         Ok(Self {
             melodic: melodic.to_vec(),
             drums: (FIRST_DRUM_KEY..).zip(drums.iter().cloned()).collect(),
+            transpose: [0; 128],
         })
     }
 
@@ -252,6 +303,7 @@ impl Bank {
                 .map(|instrument| instrument.unwrap_or_else(|| silent.clone()))
                 .collect(),
             drums,
+            transpose: [0; 128],
         })
     }
 
@@ -293,7 +345,32 @@ impl Bank {
                 drums.insert(key, instrument);
             }
         }
-        Ok(Self { melodic, drums })
+        Ok(Self {
+            melodic,
+            drums,
+            transpose: [0; 128],
+        })
+    }
+
+    /// The bank with the transpose table of the Windows 3.1 driver `MSADLIB.DRV` (the whole
+    /// file): 128 signed semitones, one for each program, just after the velocity table of
+    /// [`adlib_velocity`] in the data segment of the driver (offsets 0x9E and 0x11E).
+    ///
+    /// # Errors
+    /// Returns an error when the file has no velocity table.
+    pub fn with_adlib_transpose(mut self, driver: &[u8]) -> Result<Self, Error> {
+        let velocities: Vec<u8> = (0..=127).map(adlib_velocity).collect();
+        let start = driver
+            .windows(velocities.len())
+            .position(|window| window == velocities)
+            .ok_or(Error::NotThisKind("MSADLIB.DRV velocity table"))?;
+        let table = driver
+            .get(start + 128..start + 256)
+            .ok_or(Error::Truncated("MSADLIB.DRV transpose table"))?;
+        for (place, &value) in self.transpose.iter_mut().zip(table) {
+            *place = value.cast_signed();
+        }
+        Ok(self)
     }
 
     fn uses_rhythm(&self) -> bool {
@@ -475,6 +552,8 @@ struct ChipChannel {
     owner: Option<(u8, u8)>,
     /// When the note started or ended: the smallest is the oldest.
     order: u64,
+    /// When the last note started.
+    started: u64,
     voice: Voice,
     velocity: u8,
     frequency: (u16, u8),
@@ -483,6 +562,7 @@ struct ChipChannel {
 struct Player {
     chip: Opl2,
     arrangement: Arrangement,
+    driver: Driver,
     channels: [ChannelState; 16],
     chip_channels: Vec<ChipChannel>,
     rhythm: bool,
@@ -491,7 +571,7 @@ struct Player {
 }
 
 impl Player {
-    fn new(bank: &Bank, arrangement: Arrangement) -> Self {
+    fn new(bank: &Bank, arrangement: Arrangement, driver: Driver) -> Self {
         let mut chip = Opl2::new();
         chip.write(0x01, 0x20);
         let rhythm = bank.uses_rhythm();
@@ -501,6 +581,7 @@ impl Player {
         Self {
             chip,
             arrangement,
+            driver,
             channels: [ChannelState::default(); 16],
             chip_channels: vec![ChipChannel::default(); if rhythm { 6 } else { 9 }],
             rhythm,
@@ -524,58 +605,81 @@ impl Player {
                 Some(Role::Melodic) => {
                     let program = usize::from(self.channels[usize::from(channel)].program);
                     if let Some(instrument) = bank.melodic.get(program) {
-                        self.note_on(channel, key, velocity, instrument);
+                        let note = match self.driver {
+                            Driver::AdLib => adlib_note(key, bank.transpose[program]),
+                            Driver::Generic => key,
+                        };
+                        self.note_on(channel, key, note, velocity, instrument);
                     }
                 }
                 Some(Role::Drums) => {
                     if let Some(instrument) = bank.drums.get(&key) {
-                        self.note_on(channel, key, velocity, instrument);
+                        self.note_on(channel, key, key, velocity, instrument);
                     }
                 }
                 None => {}
             },
             Kind::NoteOff { channel, key } => self.note_off(|owner| owner == (channel, key)),
             Kind::Program { channel, program } => {
+                if self.driver == Driver::AdLib
+                    && self.arrangement.role(channel) == Some(Role::Melodic)
+                {
+                    self.note_off(|(owner, _)| owner == channel);
+                }
                 self.channels[usize::from(channel)].program = program;
             }
             Kind::Controller {
                 channel,
                 number,
                 value,
-            } => {
-                let state = &mut self.channels[usize::from(channel)];
-                match number {
-                    7 => state.volume = value,
-                    11 => state.expression = value,
-                    121 => {
-                        *state = ChannelState {
-                            program: state.program,
-                            ..ChannelState::default()
-                        }
+            } => match self.driver {
+                Driver::AdLib => {
+                    if number >= 123 {
+                        self.note_off(|_| true);
                     }
-                    120 | 123 => self.note_off(|(owner, _)| owner == channel),
-                    _ => return,
                 }
-                self.update_levels(channel);
-            }
+                Driver::Generic => {
+                    let state = &mut self.channels[usize::from(channel)];
+                    match number {
+                        7 => state.volume = value,
+                        11 => state.expression = value,
+                        121 => {
+                            *state = ChannelState {
+                                program: state.program,
+                                ..ChannelState::default()
+                            }
+                        }
+                        120 | 123 => self.note_off(|(owner, _)| owner == channel),
+                        _ => return,
+                    }
+                    self.update_levels(channel);
+                }
+            },
             Kind::Tempo(_) => {}
         }
     }
 
-    fn channel_attenuation(&self, channel: u8, velocity: u8) -> u8 {
-        let state = self.channels[usize::from(channel)];
-        attenuation(&[velocity, state.volume, state.expression])
+    fn gain(&self, channel: u8, velocity: u8) -> Gain {
+        match self.driver {
+            Driver::AdLib => Gain::AdLib(adlib_velocity(velocity)),
+            Driver::Generic => {
+                let state = self.channels[usize::from(channel)];
+                Gain::Steps(attenuation(&[velocity, state.volume, state.expression]))
+            }
+        }
     }
 
-    fn note_on(&mut self, channel: u8, key: u8, velocity: u8, instrument: &Instrument) {
-        let note = instrument.fixed_note.unwrap_or(key);
-        let attenuation = self.channel_attenuation(channel, velocity);
+    /// Plays `key` of `channel` as `note` (both are the same but for the transpose of
+    /// [`Driver::AdLib`]).
+    fn note_on(&mut self, channel: u8, key: u8, note: u8, velocity: u8, instrument: &Instrument) {
+        let note = instrument.fixed_note.unwrap_or(note);
+        let gain = self.gain(channel, velocity);
         if let (Some(drum), true) = (instrument.drum, self.rhythm) {
-            self.drum_on(drum, note, attenuation, instrument.voices[0]);
+            self.drum_on(drum, note, gain, instrument.voices[0]);
             return;
         }
         for &voice in &instrument.voices {
-            let index = self.free_channel();
+            let index = self.free_channel((channel, key));
             let note = if instrument.fixed_note.is_some() {
                 f64::from(note)
             } else {
@@ -586,48 +690,63 @@ impl Player {
             self.chip_channels[index] = ChipChannel {
                 owner: Some((channel, key)),
                 order,
+                started: order,
                 voice,
                 velocity,
                 frequency,
             };
             #[allow(clippy::cast_possible_truncation)]
             let chip_channel = index as u8;
-            self.load(chip_channel, voice, attenuation);
+            self.load(chip_channel, voice, gain);
             self.key(chip_channel, frequency, true);
         }
     }
 
-    /// The chip channel that is free for the longest time, or else the oldest note.
-    fn free_channel(&mut self) -> usize {
-        let free = self
-            .chip_channels
-            .iter()
-            .enumerate()
-            .filter(|(_, state)| state.owner.is_none())
-            .min_by_key(|(_, state)| state.order)
-            .map(|(index, _)| index);
-        if let Some(index) = free {
-            return index;
+    /// The chip channel for a new note of `owner`, after the key-off of the note that it
+    /// had:
+    /// - [`Driver::AdLib`] (`seg1:0x931`, `seg1:0x9C4`): the channel that plays the same
+    ///   key of the same MIDI channel, else the free channel with the lowest number, else
+    ///   the channel of the note that started first;
+    /// - [`Driver::Generic`]: the channel that is free for the longest time, else the
+    ///   oldest note.
+    fn free_channel(&mut self, owner: (u8, u8)) -> usize {
+        let channels = self.chip_channels.iter().enumerate();
+        let chosen = match self.driver {
+            Driver::AdLib => {
+                let same = channels
+                    .clone()
+                    .find(|(_, state)| state.owner == Some(owner));
+                let free = channels.clone().find(|(_, state)| state.owner.is_none());
+                same.or(free)
+                    .or_else(|| channels.min_by_key(|(_, state)| state.started))
+                    .map_or(0, |(index, _)| index)
+            }
+            Driver::Generic => channels
+                .clone()
+                .filter(|(_, state)| state.owner.is_none())
+                .min_by_key(|(_, state)| state.order)
+                .or_else(|| channels.min_by_key(|(_, state)| state.order))
+                .map_or(0, |(index, _)| index),
+        };
+        let state = self.chip_channels[chosen];
+        if state.owner.is_some() {
+            #[allow(clippy::cast_possible_truncation)]
+            self.key(chosen as u8, state.frequency, false);
         }
-        let oldest = self
-            .chip_channels
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, state)| state.order)
-            .map_or(0, |(index, _)| index);
-        let frequency = self.chip_channels[oldest].frequency;
-        #[allow(clippy::cast_possible_truncation)]
-        self.key(oldest as u8, frequency, false);
-        oldest
+        chosen
     }
 
-    fn load(&mut self, channel: u8, voice: Voice, attenuation: u8) {
+    fn load(&mut self, channel: u8, voice: Voice, gain: Gain) {
         let offset = MODULATOR_OFFSET[usize::from(channel)];
-        let modulator_attenuation = if voice.additive() { attenuation } else { 0 };
+        let modulator_gain = if voice.additive() {
+            gain
+        } else {
+            Gain::Steps(0)
+        };
         voice
             .modulator
-            .write(&mut self.chip, offset, modulator_attenuation);
-        voice.carrier.write(&mut self.chip, offset + 3, attenuation);
+            .write(&mut self.chip, offset, modulator_gain);
+        voice.carrier.write(&mut self.chip, offset + 3, gain);
         self.chip.write(0xC0 + channel, voice.feedback_connection);
     }
 
@@ -640,14 +759,12 @@ impl Player {
             .write(0xB0 + channel, u8::from(on) << 5 | block << 2 | high);
     }
 
-    fn drum_on(&mut self, drum: Drum, note: u8, attenuation: u8, voice: Voice) {
+    fn drum_on(&mut self, drum: Drum, note: u8, gain: Gain, voice: Voice) {
         let channel = drum.channel();
         if drum == Drum::Bass {
-            self.load(channel, voice, attenuation);
+            self.load(channel, voice, gain);
         } else {
-            voice
-                .modulator
-                .write(&mut self.chip, drum.offset(), attenuation);
+            voice.modulator.write(&mut self.chip, drum.offset(), gain);
         }
         self.key(channel, frequency(f64::from(note)), false);
         self.rhythm_keys &= !drum.bit();
@@ -673,25 +790,33 @@ impl Player {
         for index in 0..self.chip_channels.len() {
             let state = self.chip_channels[index];
             if state.owner.is_some_and(|(owner, _)| owner == channel) {
-                let attenuation = self.channel_attenuation(channel, state.velocity);
+                let gain = self.gain(channel, state.velocity);
                 let offset = MODULATOR_OFFSET[index];
                 if state.voice.additive() {
-                    self.chip.write(
-                        0x40 + offset,
-                        lowered(state.voice.modulator.level, attenuation),
-                    );
+                    self.chip
+                        .write(0x40 + offset, gain.apply(state.voice.modulator.level));
                 }
-                self.chip.write(
-                    0x43 + offset,
-                    lowered(state.voice.carrier.level, attenuation),
-                );
+                self.chip
+                    .write(0x43 + offset, gain.apply(state.voice.carrier.level));
             }
         }
     }
 }
 
+/// The note that `MSADLIB.DRV` plays for a melodic `key`: the transpose of the program
+/// when the result is a MIDI key (`seg1:0x6A3`), then the range of its F-number table,
+/// keys 12 to 107 (`seg1:0x2B3`, `seg1:0x73`).
+fn adlib_note(key: u8, transpose: i8) -> u8 {
+    let moved = i16::from(key) + i16::from(transpose);
+    let key = u8::try_from(moved)
+        .ok()
+        .filter(|&moved| moved <= 127)
+        .unwrap_or(key);
+    key.clamp(12, 107)
+}
+
 /// The samples of a MIDI file at `rate` samples a second, through the OPL2 chip with
-/// `bank`, for the channels of `arrangement`.
+/// `bank`, for the channels of `arrangement`, with the rules of `driver`.
 ///
 /// # Errors
 /// Returns an error when the data is not a MIDI file with ticks per quarter note.
@@ -700,9 +825,10 @@ pub fn render(
     rate: u32,
     bank: &Bank,
     arrangement: Arrangement,
+    driver: Driver,
 ) -> Result<Pcm, Error> {
     let events = midi::timed(bytes)?;
-    let mut player = Player::new(bank, arrangement);
+    let mut player = Player::new(bank, arrangement, driver);
     let chip_rate = f64::from(opl::RATE);
     let mut chip_samples: Vec<i32> = Vec::new();
     for event in &events {
@@ -836,7 +962,9 @@ mod tests {
         let bank = Bank::freedoom();
         let base = one_note(12, 60);
         let extended = one_note(0, 60);
-        let render = |bytes: &[u8], arrangement| render(bytes, 11_025, &bank, arrangement).unwrap();
+        let render = |bytes: &[u8], arrangement| {
+            render(bytes, 11_025, &bank, arrangement, Driver::Generic).unwrap()
+        };
         assert!(peak(&render(&base, Arrangement::Base)) > 0.05);
         assert_eq!(peak(&render(&base, Arrangement::Extended)), 0.0);
         assert!(peak(&render(&extended, Arrangement::Extended)) > 0.05);
@@ -848,7 +976,8 @@ mod tests {
     #[test]
     fn all_channels_sound_on_windows_95_with_drums_only_on_channel_10() {
         let bank = Bank::freedoom();
-        let render = |bytes: &[u8]| render(bytes, 11_025, &bank, Arrangement::All).unwrap();
+        let render =
+            |bytes: &[u8]| render(bytes, 11_025, &bank, Arrangement::All, Driver::Generic).unwrap();
         for channel in [0, 12, 15] {
             assert!(
                 peak(&render(&one_note(channel, 60))) > 0.05,
@@ -918,7 +1047,14 @@ mod tests {
     #[test]
     fn a_note_lasts_its_time_and_then_its_release() {
         let bank = Bank::freedoom();
-        let pcm = render(&one_note(12, 60), 11_025, &bank, Arrangement::Base).unwrap();
+        let pcm = render(
+            &one_note(12, 60),
+            11_025,
+            &bank,
+            Arrangement::Base,
+            Driver::AdLib,
+        )
+        .unwrap();
         #[allow(clippy::cast_precision_loss)]
         let seconds = pcm.samples.len() as f64 / 11_025.0;
         assert!((1.0..1.0 + TAIL_SECONDS).contains(&seconds), "{seconds} s");
@@ -960,7 +1096,118 @@ mod tests {
             (Some(Drum::Snare), Some(60))
         );
         assert!(parsed.uses_rhythm());
-        let pcm = render(&one_note(15, 38), 11_025, &parsed, Arrangement::Base).unwrap();
+        let pcm = render(
+            &one_note(15, 38),
+            11_025,
+            &parsed,
+            Arrangement::Base,
+            Driver::AdLib,
+        )
+        .unwrap();
         assert!(peak(&pcm) > 0.05, "the snare of the rhythm mode");
+    }
+
+    #[test]
+    fn the_ad_lib_velocity_and_level_rule_are_those_of_msadlib() {
+        assert_eq!(
+            [0, 1, 2, 3, 64, 126, 127].map(adlib_velocity),
+            [0, 0, 65, 65, 96, 127, 127]
+        );
+        assert_eq!(Gain::AdLib(127).apply(0x40), 0x40);
+        assert_eq!(Gain::AdLib(96).apply(0x80), 0x80 | 15);
+        assert_eq!(Gain::AdLib(0).apply(10), 63);
+        assert_eq!(Gain::AdLib(127).apply(63), 63);
+        assert_eq!(Gain::Steps(10).apply(0xC0 | 0x3C), 0xFF);
+    }
+
+    #[test]
+    fn the_ad_lib_transpose_comes_after_the_velocity_table_and_keeps_keys_in_range() {
+        let mut driver = vec![7; 300];
+        driver.extend((0..=127).map(adlib_velocity));
+        driver.extend((0..128).map(|program| if program == 1 { 0xF4 } else { 12 }));
+        let bank = Bank::freedoom().with_adlib_transpose(&driver).unwrap();
+        assert_eq!(bank.transpose[..3], [12, -12, 12]);
+        assert!(Bank::freedoom().with_adlib_transpose(&[1, 2, 3]).is_err());
+        assert_eq!(adlib_note(60, -12), 48);
+        assert_eq!(adlib_note(5, -12), 12);
+        assert_eq!(adlib_note(120, 12), 107);
+        assert_eq!(adlib_note(4, -24), 12);
+    }
+
+    fn notes_of(player: &Player) -> Vec<Option<(u8, u8)>> {
+        player
+            .chip_channels
+            .iter()
+            .map(|state| state.owner)
+            .collect()
+    }
+
+    #[test]
+    fn the_ad_lib_driver_takes_the_lowest_free_channel_and_a_program_ends_the_notes() {
+        let bank = Bank::freedoom();
+        let note = |key| Kind::NoteOn {
+            channel: 12,
+            key,
+            velocity: 100,
+        };
+        for driver in [Driver::AdLib, Driver::Generic] {
+            let mut player = Player::new(&bank, Arrangement::Base, driver);
+            player.apply(&bank, note(60));
+            player.apply(&bank, note(62));
+            player.apply(
+                &bank,
+                Kind::NoteOff {
+                    channel: 12,
+                    key: 60,
+                },
+            );
+            player.apply(&bank, note(64));
+            let lowest = notes_of(&player)
+                .iter()
+                .position(|owner| *owner == Some((12, 64)));
+            assert_eq!(
+                lowest == Some(0),
+                driver == Driver::AdLib,
+                "{driver:?} {lowest:?}"
+            );
+            player.apply(
+                &bank,
+                Kind::Program {
+                    channel: 12,
+                    program: 3,
+                },
+            );
+            let sounding = notes_of(&player).iter().flatten().count();
+            assert_eq!(
+                sounding == 0,
+                driver == Driver::AdLib,
+                "{driver:?} {sounding}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_ad_lib_driver_ignores_the_channel_volume() {
+        let bank = Bank::freedoom();
+        let quiet = |driver| {
+            let mut bytes = one_note(12, 60);
+            let track = bytes.len() - 16;
+            bytes.splice(track..track, [0x00, 0xBC, 7, 10]);
+            let length = u32::try_from(bytes.len() - 22).unwrap();
+            bytes[18..22].copy_from_slice(&length.to_be_bytes());
+            peak(&render(&bytes, 11_025, &bank, Arrangement::Base, driver).unwrap())
+        };
+        let full = peak(
+            &render(
+                &one_note(12, 60),
+                11_025,
+                &bank,
+                Arrangement::Base,
+                Driver::AdLib,
+            )
+            .unwrap(),
+        );
+        assert!((quiet(Driver::AdLib) - full).abs() < 1e-6);
+        assert!(quiet(Driver::Generic) < full / 4.0);
     }
 }

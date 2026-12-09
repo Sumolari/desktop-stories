@@ -53,7 +53,10 @@ fn all_midi_files_give_music() {
             ),
             (
                 "OPL2 Freedoom, base",
-                Box::new(|| fm::render(&bytes, 22050, &bank, Arrangement::Base).expect(name)),
+                Box::new(|| {
+                    fm::render(&bytes, 22050, &bank, Arrangement::Base, fm::Driver::AdLib)
+                        .expect(name)
+                }),
             ),
             (
                 "SoundFont FluidR3Mono",
@@ -104,14 +107,23 @@ fn the_ad_lib_driver_bank_renders_the_theme() {
             .expect("bank resource")
             .data
     };
-    let bank = Bank::from_adlib(resource(256), resource(257)).expect("bank");
+    let bank = Bank::from_adlib(resource(256), resource(257))
+        .and_then(|bank| bank.with_adlib_transpose(&driver))
+        .expect("bank");
+    let freedoom = Bank::freedoom();
     for name in ["flourish", "themw3"] {
-        for (label, bank) in [("adlib", &bank), ("freedoom", &Bank::freedoom())] {
+        for (label, bank, driver) in [
+            ("adlib", &bank, fm::Driver::AdLib),
+            ("adlib-generic", &bank, fm::Driver::Generic),
+            ("freedoom", &freedoom, fm::Driver::AdLib),
+            ("freedoom-generic", &freedoom, fm::Driver::Generic),
+        ] {
             let pcm = fm::render(
                 &read(&format!("{name}.mi_")),
                 44100,
                 bank,
                 Arrangement::Base,
+                driver,
             )
             .expect(name);
             write_wav(
@@ -144,7 +156,14 @@ fn the_sound_blaster_16_bank_renders_the_theme() {
         ("base", Arrangement::Base),
         ("extended", Arrangement::Extended),
     ] {
-        let pcm = fm::render(&read("theme.mi_"), 44100, &bank, arrangement).expect("theme");
+        let pcm = fm::render(
+            &read("theme.mi_"),
+            44100,
+            &bank,
+            arrangement,
+            fm::Driver::Generic,
+        )
+        .expect("theme");
         write_wav(
             &Path::new(&folder).join(format!("theme-sb16-{label}.wav")),
             &pcm,

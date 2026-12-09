@@ -27,7 +27,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use da_audio::fm::Bank;
+use da_audio::fm::{Bank, Driver};
 use da_audio::midi::Arrangement;
 use da_audio::{Gains, Mixer, Pcm};
 use da_formats::GameData;
@@ -290,12 +290,20 @@ impl Audio {
 
     fn render(&self, midi: &[u8]) -> Result<Pcm, da_audio::Error> {
         match self.synthesizer {
-            Synthesizer::Windows3 => {
-                da_audio::fm::render(midi, AUDIO_RATE, &self.adlib_bank, Arrangement::Base)
-            }
-            Synthesizer::Windows95 => {
-                da_audio::fm::render(midi, AUDIO_RATE, &self.sb16_bank, Arrangement::All)
-            }
+            Synthesizer::Windows3 => da_audio::fm::render(
+                midi,
+                AUDIO_RATE,
+                &self.adlib_bank,
+                Arrangement::Base,
+                Driver::AdLib,
+            ),
+            Synthesizer::Windows95 => da_audio::fm::render(
+                midi,
+                AUDIO_RATE,
+                &self.sb16_bank,
+                Arrangement::All,
+                Driver::Generic,
+            ),
             Synthesizer::Modern => match &self.sound_font {
                 Some(LoadedSoundFont(sound_font)) => {
                     da_audio::soundfont::render(midi, AUDIO_RATE, sound_font)
@@ -538,7 +546,9 @@ fn adlib_bank(driver: &[u8]) -> Result<Bank, String> {
             .map(|resource| resource.data)
             .ok_or_else(|| format!("no resource {kind}"))
     };
-    Bank::from_adlib(resource(256)?, resource(257)?).map_err(|error| error.to_string())
+    Bank::from_adlib(resource(256)?, resource(257)?)
+        .and_then(|bank| bank.with_adlib_transpose(driver))
+        .map_err(|error| error.to_string())
 }
 
 fn is_music(number: u16) -> bool {
