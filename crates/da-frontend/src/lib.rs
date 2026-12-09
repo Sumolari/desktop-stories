@@ -253,7 +253,10 @@ enum DialogKind {
 }
 
 /// The scroll bar dialogs of the menu "Opciones". Each one keeps the value on "Aceptar"
-/// only. The keys of the scroll bar: Left and Up one less, Right and Down one more, Page
+/// only. The dialog field starts with the option value, not limited to the range, and each
+/// scroll action puts the thumb position in it (`seg4:0xDB4F`). So "Aceptar" without a
+/// move keeps a difficulty or a world size of the profile that is outside the range. The
+/// speed dialog limits the value before it opens (`seg4:0x93A0`). The keys of the scroll bar: Left and Up one less, Right and Down one more, Page
 /// Up and Page Down a tenth of the range (`(max - min + 1) / 10`, so 0 for the world
 /// size), Home the least, End the most (`seg4:0xD73E`, `seg4:0xD948`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -276,6 +279,7 @@ const SPEED_SCALE: i32 = 186;
 struct Slider {
     setting: Setting,
     value: i32,
+    moved: bool,
 }
 
 impl Setting {
@@ -1037,7 +1041,11 @@ impl Play {
             DialogKind::Help => self.help_key(code, time),
             DialogKind::Slider(slider) => {
                 if let Some(value) = slider.moved(code) {
-                    let slider = Slider { value, ..slider };
+                    let slider = Slider {
+                        value,
+                        moved: true,
+                        ..slider
+                    };
                     dialog.kind = DialogKind::Slider(slider);
                     dialog.lines = slider.lines();
                     self.redraw = true;
@@ -1084,12 +1092,16 @@ impl Play {
         let slider = Slider {
             setting,
             value: value.clamp(min, max),
+            moved: false,
         };
         self.open_dialog(slider.lines(), DialogKind::Slider(slider));
     }
 
     /// "Aceptar" of an option dialog.
-    fn set_setting(&mut self, Slider { setting, value }: Slider) {
+    fn set_setting(&mut self, Slider { setting, value, moved }: Slider) {
+        if !moved && setting != Setting::Speed {
+            return;
+        }
         let value = u16::try_from(value).unwrap_or(0);
         match setting {
             Setting::Difficulty => {
@@ -2177,6 +2189,13 @@ mod tests {
             play.dialog.as_ref().map(|dialog| &dialog.kind),
             Some(DialogKind::Slider(Slider { value: 3, .. }))
         ));
+        // QEMU 2026-12-09: "Aceptar" without a move writes WorldSize=7 again.
+        key(&mut play, KeyCode::Enter, Change::Down, Duration::ZERO);
+        assert_eq!(play.world_size(), 7);
+        play.open_slider(Setting::WorldSize, Duration::ZERO);
+        key(&mut play, KeyCode::ArrowRight, Change::Down, Duration::ZERO);
+        key(&mut play, KeyCode::Enter, Change::Down, Duration::ZERO);
+        assert_eq!(play.world_size(), 3);
     }
 
     #[test]
