@@ -1,5 +1,18 @@
 [toolchain]
 channel = "stable"
 components = ["rustfmt", "clippy", "rust-src", "rust-analyzer"]
-# The web front end (`crates/da-web`).
-targets = ["wasm32-unknown-unknown"]
+targets = [
+    # The web front end (`crates/da-web`).
+    "wasm32-unknown-unknown",
+    # The Apple app (`apple/`, `crates/da-ffi`). The standard library has no x86_64 tvOS
+    # simulator target, so the tvOS simulator needs an Apple silicon Mac.
+    "aarch64-apple-ios",
+    "aarch64-apple-ios-sim",
+    "x86_64-apple-ios",
+    "aarch64-apple-tvos",
+    "aarch64-apple-tvos-sim",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    # The Windows build of `da-viewer`, made on macOS or Linux (`nix develop .#windows`).
+    "x86_64-pc-windows-gnu",
+]

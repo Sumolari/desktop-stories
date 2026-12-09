@@ -10,3 +10,8 @@ binary
 /iso/
 /dosbox/
 /qemu/
+
+# Apple app: the Rust core, the bindings and the Xcode project are made by da-apple
+/apple/build/
+/apple/Generated/
+/apple/DeskAdv.xcodeproj/
