@@ -228,6 +228,60 @@ fn every_reachable_door_leads_in_and_back_out() {
     assert_eq!(checked, 66, "doors checked");
 }
 
+/// A door in puts the item of each enabled item hotspot of the room on its empty object
+/// layer before the first entry (`seg5:0x7AE`), for example item 1009 of `Ending1B`.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn a_door_in_puts_the_items_of_the_room_before_its_first_entry() {
+    const OBJECT_LAYER: usize = 1;
+    const ITEM_KINDS: [u32; 7] = [0, 1, 2, 5, 6, 7, 8];
+    let game = load();
+    let mut checked = 0;
+    for (&zone, hotspots) in &game.hotspots {
+        for door in hotspots.iter().filter(|h| h.kind == hotspot_kind::DOOR_IN) {
+            let room = door.argument.unwrap();
+            let items: Vec<(Position, u16)> = game
+                .hotspots
+                .get(&room)
+                .into_iter()
+                .flatten()
+                .filter(|h| h.enabled == 1 && ITEM_KINDS.contains(&h.kind))
+                .filter_map(|h| {
+                    let at = Position {
+                        x: usize::from(h.x),
+                        y: usize::from(h.y),
+                    };
+                    let empty =
+                        game.zones[usize::from(room)].cell(at.x, at.y)?[OBJECT_LAYER].is_none();
+                    empty.then_some((at, h.argument?))
+                })
+                .collect();
+            let position = Position {
+                x: usize::from(door.x),
+                y: usize::from(door.y),
+            };
+            if items.is_empty() {
+                continue;
+            }
+            let Some((mut world, direction)) = in_front_of(&game, zone, position) else {
+                continue;
+            };
+            world.walk(&game, direction.into(), 1, false);
+            assert_eq!(world.zone, room);
+            for (at, item) in items {
+                assert_eq!(
+                    world.zone_state().tile(at, OBJECT_LAYER),
+                    Some(item),
+                    "zone {room} at {at:?}"
+                );
+            }
+            checked += 1;
+        }
+    }
+    println!("checked {checked} doors");
+    assert!(checked > 0);
+}
+
 mod generator {
     use da_engine::generator::{self, GeneratedWorld, History, Options, ZoneMemory};
     use da_formats::GameData;

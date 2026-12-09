@@ -477,6 +477,24 @@ impl ZoneState {
         }
     }
 
+    /// `seg5:0x7AE`: puts the item of each enabled item hotspot on the object layer, when
+    /// that cell is empty (see [`generator::hotspot_item`]).
+    pub(crate) fn draw_hotspot_items(&mut self) {
+        let mut hotspots = std::mem::take(&mut self.hotspots);
+        for hotspot in &mut hotspots {
+            if let Some(tile) = generator::hotspot_item(hotspot) {
+                let at = Position {
+                    x: usize::from(hotspot.x),
+                    y: usize::from(hotspot.y),
+                };
+                if self.tile(at, OBJECT_LAYER).is_none() {
+                    self.set_tile(at, OBJECT_LAYER, Some(tile));
+                }
+            }
+        }
+        self.hotspots = hotspots;
+    }
+
     /// Puts the tile of each living, enabled character on the object layer of its cell, as
     /// the original does in each zone entry, after the first checks. The tile is frame 1,
     /// the frame that faces down.
@@ -771,6 +789,22 @@ impl World {
     /// Makes `zone` the current zone and puts the hero at `position`, or at the arrival cell
     /// of the zone. Returns false (and the hero stays) if the zone does not exist or has
     /// no free cell.
+    /// A door in (`seg4:0x2F65`) and a tunnel entrance (`seg4:0x2CE8`) call `seg5:0x7AE`
+    /// on the target zone when it is not set up. The end of the generator does it only for
+    /// the zones of the world cells, so this is the first time for a zone behind a door.
+    fn draw_items_before_set_up(&mut self, game: &GameData, zone: u16) {
+        let state = match self.zones.entry(zone) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => match ZoneState::new(game, zone, &self.zone_changes) {
+                Some(state) => entry.insert(state),
+                None => return,
+            },
+        };
+        if !state.set_up {
+            state.draw_hotspot_items();
+        }
+    }
+
     pub fn enter(&mut self, game: &GameData, zone: u16, position: Option<Position>) -> bool {
         let state = match self.zones.entry(zone) {
             Entry::Occupied(entry) => entry.into_mut(),
@@ -830,6 +864,11 @@ impl World {
         // step also when it cannot (`seg4:0x7F7C`).
         if let Some(tunnel) = tunnel {
             let passage = self.tunnel_exit(game, tunnel);
+            if let Some((zone, _)) = passage
+                && tunnel.kind == hotspot_kind::TUNNEL_ENTRANCE
+            {
+                self.draw_items_before_set_up(game, zone);
+            }
             return if passage.is_some_and(|(zone, position)| self.enter(game, zone, Some(position)))
             {
                 Step::ChangedZone
@@ -840,6 +879,7 @@ impl World {
         match hotspot {
             Some((hotspot_kind::DOOR_IN, Some(destination))) => {
                 let (zone, position) = (self.zone, self.hero.position);
+                self.draw_items_before_set_up(game, destination);
                 if self.enter(game, destination, None) {
                     self.came_from.push((zone, position));
                     return Step::ChangedZone;

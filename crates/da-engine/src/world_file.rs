@@ -64,8 +64,8 @@ use crate::random::Random;
 use crate::score::ScoreRecord;
 use crate::state::GameState;
 use crate::world::{
-    Health, Hero, OBJECT_LAYER, PlacedCharacter, Position, Shot, World, WorldMap, WorldParts,
-    ZoneChanges, ZoneState,
+    Health, Hero, PlacedCharacter, Position, Shot, World, WorldMap, WorldParts, ZoneChanges,
+    ZoneState,
 };
 
 /// The first 9 bytes of a world file. "Abrir Mundo" shows string [`NOT_A_WORLD`] for a
@@ -601,20 +601,7 @@ impl Loader<'_> {
 
     /// `seg5:0x7AE` on the zone of a cell that is not visited.
     fn draw_items(&mut self, zone: u16) -> Result<(), WorldFileError> {
-        let state = &mut self.zone(zone)?.state;
-        let mut hotspots = std::mem::take(&mut state.hotspots);
-        for hotspot in &mut hotspots {
-            if let Some(tile) = generator::hotspot_item(hotspot) {
-                let at = Position {
-                    x: usize::from(hotspot.x),
-                    y: usize::from(hotspot.y),
-                };
-                if state.tile(at, OBJECT_LAYER).is_none() {
-                    state.set_tile(at, OBJECT_LAYER, Some(tile));
-                }
-            }
-        }
-        state.hotspots = hotspots;
+        self.zone(zone)?.state.draw_hotspot_items();
         Ok(())
     }
 

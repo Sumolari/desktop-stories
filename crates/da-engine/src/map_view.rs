@@ -425,9 +425,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_map_stops_the_game_and_blinks_every_third_tick() {
-        let pressed = apply(&with_map(&[]), Command::Press(Buttons::MAP));
+    fn blinks_of_open_map(before: &GameState) -> (GameState, GameState, Vec<bool>) {
+        let pressed = apply(before, Command::Press(Buttons::MAP));
         let open = apply(&pressed, Command::Release(Buttons::MAP));
         let mut state = open.clone();
         let mut blinks = Vec::new();
@@ -435,10 +434,26 @@ mod tests {
             state = state.step(&game(), Buttons::NONE).state;
             blinks.push(state.controls.map_blink);
         }
+        (open, state, blinks)
+    }
+
+    #[test]
+    fn the_map_stops_the_game_and_blinks_every_third_tick() {
+        let mut cleared = with_map(&[]);
+        cleared.controls.map_ticks = 0;
+        let (open, mut state, blinks) = blinks_of_open_map(&cleared);
         assert_eq!(blinks, [false, false, true, true, true, false]);
         assert_eq!(state.palette_step, open.palette_step);
         state.world.score = open.world.score;
         assert_eq!(state.world, open.world);
+    }
+
+    /// The zone change frames leave the shared counter `+0x92` at 11, so a map that opens
+    /// before anything clears it blinks at its first tick.
+    #[test]
+    fn the_map_blinks_at_once_after_a_zone_change() {
+        let (_, _, blinks) = blinks_of_open_map(&with_map(&[]));
+        assert_eq!(blinks, [true, true, true, false, false, false]);
     }
 
     #[test]

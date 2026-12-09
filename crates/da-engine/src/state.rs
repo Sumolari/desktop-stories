@@ -49,6 +49,10 @@ const MOST_WON_TICKS: u8 = 51;
 const WON_SCREEN_TICKS: u8 = 50;
 /// Zone `Ending15H`: a game won in this zone stays on the won screen (`seg4:0x50F4`).
 const NO_RETURN_ZONE: u16 = 338;
+/// The frame counter of a zone change (`+0x92`) after its last frame: frame 10 adds 1 to
+/// it (`seg4:0x272E`, `seg4:0x2A8C`). The map and the found item blink count with the same
+/// word, and opening the map does not clear it.
+const TICKS_AFTER_ZONE_CHANGE: u8 = 11;
 
 /// The steps of the slide of the play area after a walk over the edge of the zone.
 pub const EDGE_SLIDE_STEPS: u8 = 18;
@@ -332,6 +336,9 @@ impl GameState {
             state.controls.walking = false;
         }
         state.zone_change_frame = state.drawn_frame(self.zone_change_frame, &events);
+        if self.in_zone_change_frames() && !state.in_zone_change_frames() {
+            state.controls.map_ticks = TICKS_AFTER_ZONE_CHANGE;
+        }
         state.count_item_sounds(&events);
         Outcome {
             command: Command::Tick(input),
