@@ -1,0 +1,49 @@
+import SwiftUI
+
+extension VolumeControl: CaseIterable, Identifiable {
+    public static var allCases: [VolumeControl] { [.overall, .music, .effects] }
+    public var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .overall: return "Volumen general"
+        case .music: return "Música"
+        case .effects: return "Efectos"
+        }
+    }
+}
+
+/// The volume controls of the game: overall, music and effects.
+struct VolumeView: View {
+    @ObservedObject var model: GameModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            ForEach(VolumeControl.allCases) { control in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(control.title): \(model.volume(control)) %")
+                    adjuster(control)
+                }
+            }
+        }
+        .padding(24)
+        .frame(minWidth: 280)
+    }
+
+    @ViewBuilder
+    private func adjuster(_ control: VolumeControl) -> some View {
+        #if os(tvOS)
+        // tvOS has no slider.
+        HStack {
+            Button("−") { model.setVolume(control, Int(model.volume(control)) - 10) }
+            Button("+") { model.setVolume(control, Int(model.volume(control)) + 10) }
+        }
+        #else
+        Slider(
+            value: Binding(
+                get: { Double(model.volume(control)) },
+                set: { model.setVolume(control, Int($0.rounded())) }),
+            in: 0...Double(model.maxVolume), step: 5)
+        #endif
+    }
+}

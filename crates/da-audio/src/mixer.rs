@@ -23,6 +23,24 @@ pub struct Mixer {
     plays: u64,
     /// False after `WaveMixActivate(FALSE)` (see [`Mixer::activate_waves`]).
     waves_active: bool,
+    gains: Gains,
+}
+
+/// The factors of the music and of the WAV sounds in the mix. At 1 the sounds are as
+/// loud as in the original.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gains {
+    pub music: f32,
+    pub waves: f32,
+}
+
+impl Default for Gains {
+    fn default() -> Self {
+        Self {
+            music: 1.0,
+            waves: 1.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -43,8 +61,8 @@ impl Playing {
         Self { pcm, position: 0.0 }
     }
 
-    /// Adds the next sample at `rate`; returns false at the end.
-    fn add_to(&mut self, out: &mut f32, rate: u32) -> bool {
+    /// Adds the next sample at `rate`, times `gain`; returns false at the end.
+    fn add_to(&mut self, out: &mut f32, rate: u32, gain: f32) -> bool {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let index = self.position as usize;
         let samples = &self.pcm.samples;
@@ -54,7 +72,7 @@ impl Playing {
         let second = samples.get(index + 1).copied().unwrap_or(first);
         #[allow(clippy::cast_possible_truncation)]
         let part = self.position.fract() as f32;
-        *out += first + (second - first) * part;
+        *out += (first + (second - first) * part) * gain;
         self.position += f64::from(self.pcm.rate) / f64::from(rate);
         true
     }
@@ -69,7 +87,12 @@ impl Mixer {
             music: Vec::new(),
             plays: 0,
             waves_active: true,
+            gains: Gains::default(),
         }
+    }
+
+    pub fn set_gains(&mut self, gains: Gains) {
+        self.gains = gains;
     }
 
     #[must_use]
@@ -125,10 +148,11 @@ impl Mixer {
     pub fn mix(&mut self, out: &mut [f32]) {
         out.fill(0.0);
         let rate = self.rate;
+        let Gains { music, waves } = self.gains;
         for channel in self.channels.iter_mut().filter(|_| self.waves_active) {
             for sample in out.iter_mut() {
                 while let Some(playing) = channel.queue.front_mut() {
-                    if playing.add_to(sample, rate) {
+                    if playing.add_to(sample, rate, waves) {
                         break;
                     }
                     channel.queue.pop_front();
@@ -137,7 +161,7 @@ impl Mixer {
         }
         for (_, playing) in &mut self.music {
             for sample in out.iter_mut() {
-                if !playing.add_to(sample, rate) {
+                if !playing.add_to(sample, rate, music) {
                     break;
                 }
             }
@@ -198,6 +222,20 @@ mod tests {
         let mut later = [0.0; 2];
         mixer.mix(&mut later);
         assert_eq!(later, [0.2, 0.0]);
+    }
+
+    #[test]
+    fn the_gains_scale_the_music_and_the_sounds_apart() {
+        let mut mixer = Mixer::new(100);
+        mixer.set_gains(Gains {
+            music: 0.5,
+            waves: 0.25,
+        });
+        mixer.play_wave(pcm(&[0.4]));
+        mixer.play_music(1, pcm(&[0.4]));
+        let mut out = [0.0; 1];
+        mixer.mix(&mut out);
+        assert!((out[0] - 0.3).abs() < 1e-6, "{out:?}");
     }
 
     #[test]

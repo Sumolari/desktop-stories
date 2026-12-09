@@ -27,5 +27,10 @@ struct DeskAdvApp: App {
             }
         }
         #endif
+        #if os(macOS)
+        Settings {
+            VolumeView(model: model)
+        }
+        #endif
     }
 }

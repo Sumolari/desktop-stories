@@ -250,8 +250,8 @@ final class SurfaceView: PlatformView {
     init() {
         super.init(frame: .zero)
         setUpLayer(layer)
-        isMultipleTouchEnabled = false
         #if os(iOS)
+        isMultipleTouchEnabled = false
         addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover)))
         #endif
     }

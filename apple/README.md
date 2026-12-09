@@ -61,6 +61,12 @@ The picture keeps its shape in a window of any size, with black bars. When there
 each game pixel is a whole number of screen pixels. All windows can change size,
 including the iPad windows of multitasking.
 
+## Volume
+
+The game has three volume controls: overall, music and effects. On macOS they are in the
+settings window (Cmd+,). On iOS, use "Volumen…" in the menu at the top right; on tvOS,
+use the speaker button. The profile (`DESKADV.INI`, section `[Volume]`) keeps them.
+
 ## Input
 
 - Pointer: mouse, trackpad and touch. A touch is a left click. On iPad, a secondary click

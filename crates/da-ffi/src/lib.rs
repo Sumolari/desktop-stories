@@ -16,7 +16,8 @@ use std::time::Duration;
 use da_engine::window::{CLIENT, PLAY_AREA};
 use da_formats::GameData;
 use da_frontend::{
-    AUDIO_RATE, Action, HELP_FILE, MENU_KEYS, Play, Request, TOGGLES, Toggle, help_lines,
+    AUDIO_RATE, Action, HELP_FILE, MAX_VOLUME, MENU_KEYS, Play, Request, TOGGLES, Toggle, Volume,
+    help_lines,
 };
 use da_input::{
     Change, ControlKind, Device, GamepadPoller, GamepadStyle, PointerAction, PointerEvent,
@@ -188,6 +189,26 @@ pub enum ShellRequest {
 }
 
 /// The pointer actions of [`Game::pointer`].
+/// A volume control (see [`da_frontend::Volume`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum VolumeControl {
+    /// All sounds and music.
+    Overall,
+    Music,
+    /// The sounds of the game, not the music.
+    Effects,
+}
+
+impl From<VolumeControl> for Volume {
+    fn from(control: VolumeControl) -> Self {
+        match control {
+            VolumeControl::Overall => Self::Overall,
+            VolumeControl::Music => Self::Music,
+            VolumeControl::Effects => Self::Effects,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum PointerKind {
     Move,
@@ -268,8 +289,9 @@ impl Game {
 #[uniffi::export]
 impl Game {
     /// Reads the game from the bytes of `desktop.daw` (or `.da_`) and `deskadv.exe` (or
-    /// `.ex_`), and shows the start-up image. The arrows then start a game in
-    /// `first_zone`.
+    /// `.ex_`), and shows the start-up image. Start the first game with
+    /// [`Game::start_world`] after [`Game::set_up_sound`], as the original. Without a game,
+    /// a walk starts one in `first_zone`.
     ///
     /// # Errors
     /// Returns an error when a file cannot be unpacked or decoded.
@@ -304,7 +326,8 @@ impl Game {
         self.lock().play.start(zone).map_err(GameError::Failed)
     }
 
-    /// Starts a game in a new generated world, in its center zone.
+    /// Starts a game in a new generated world, in its center zone (see
+    /// [`Play::start_world`]).
     ///
     /// # Errors
     /// Returns an error when no seed gives a world.
@@ -582,6 +605,21 @@ impl Game {
         let toggle: Toggle = name.parse().map_err(failed)?;
         self.lock().play.set_toggle(toggle, on);
         Ok(())
+    }
+
+    /// The percent of a volume control, from 0 to [`Game::max_volume`].
+    pub fn volume(&self, control: VolumeControl) -> u8 {
+        self.lock().play.volume(control.into())
+    }
+
+    /// Sets a volume control; the profile keeps it.
+    pub fn set_volume(&self, control: VolumeControl, percent: u8) {
+        self.lock().play.set_volume(control.into(), percent);
+    }
+
+    /// The highest percent of a volume control: the sounds are as loud as in the original.
+    pub fn max_volume(&self) -> u8 {
+        MAX_VOLUME
     }
 
     /// Gives the map of the world (a debug action).

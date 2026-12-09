@@ -20,7 +20,9 @@ enum Presentation: String, CaseIterable, Identifiable {
     }
 }
 
-/// A world file of "Guardar Mundo", for the save box of the system.
+#if !os(tvOS)
+/// A world file of "Guardar Mundo", for the save box of the system. tvOS has no file
+/// boxes, so it has no world files.
 struct WorldDocument: FileDocument {
     static var readableContentTypes: [UTType] { [.data] }
     var data: Data
@@ -37,6 +39,7 @@ struct WorldDocument: FileDocument {
         FileWrapper(regularFileWithContents: data)
     }
 }
+#endif
 
 /// The game of the app: it reads the game files, runs the frames, and gives the pictures
 /// to a [`PictureSurface`].
@@ -53,8 +56,10 @@ final class GameModel: ObservableObject {
     /// The window parts for the native controls; it changes only when they change.
     @Published private(set) var hud: Hud?
     @Published private(set) var status = ""
+    #if !os(tvOS)
     /// "Guardar Mundo" asked for a save box with this file.
     @Published var worldToSave: WorldDocument?
+    #endif
     @Published var worldFileName = "SAVEGAME.WLD"
     /// "Abrir Mundo" asked for an open box.
     @Published var openingWorld = false
@@ -108,6 +113,8 @@ final class GameModel: ObservableObject {
                 try? game.addHelpFile(bytes: bytes)
             }
             game.setUpSound()
+            // The original starts a game in a new world at its start, without a key.
+            try? game.startWorld()
             self.game = game
             layout = game.layout()
             audio = AudioOutput(game: game)
@@ -192,8 +199,12 @@ final class GameModel: ObservableObject {
             case .quit:
                 quit()
             case .saveWorld(let name, let bytes):
+                #if os(tvOS)
+                _ = (name, bytes)
+                #else
                 worldFileName = name
                 worldToSave = WorldDocument(data: bytes)
+                #endif
             case .openWorld:
                 openingWorld = true
             }
@@ -279,6 +290,21 @@ final class GameModel: ObservableObject {
         }
         itemImages[item] = image
         return image
+    }
+
+    // MARK: Volume
+
+    var maxVolume: UInt8 { game?.maxVolume() ?? 100 }
+
+    func volume(_ control: VolumeControl) -> UInt8 {
+        game?.volume(control: control) ?? 0
+    }
+
+    /// Sets a volume control; the step loop saves the profile, which keeps it.
+    func setVolume(_ control: VolumeControl, _ percent: Int) {
+        guard let game else { return }
+        objectWillChange.send()
+        game.setVolume(control: control, percent: UInt8(clamping: max(0, percent)))
     }
 
     func itemName(_ item: UInt16) -> String {

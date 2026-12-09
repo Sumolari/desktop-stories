@@ -30,7 +30,7 @@ use da_input::{
 use da_render::{BubbleButton, MissingTile, TextView};
 use da_session::Session;
 
-pub use crate::audio::AUDIO_RATE;
+pub use crate::audio::{AUDIO_RATE, MAX_VOLUME, Volume};
 pub use crate::frame_stats::{FrameRates, FrameStats};
 pub use crate::help::HELP_FILE;
 use crate::help::{HelpKey, HelpView};
@@ -126,6 +126,9 @@ const MIDI_LOAD: &str = "MIDILoad";
 /// A section of `DESKADV.INI` that the original does not have: the value of each toggle
 /// (key: its name, value: 1 or 0), written when it changes.
 const TOGGLES_SECTION: &str = "Toggles";
+/// A section of `DESKADV.INI` that the original does not have: the percent of each
+/// [`Volume`] (key: its name), written when it changes.
+const VOLUME_SECTION: &str = "Volume";
 
 #[derive(Debug)]
 pub struct Play {
@@ -368,7 +371,8 @@ fn wrap(text: &str, length: usize) -> Vec<String> {
 }
 
 impl Play {
-    /// Shows the start-up image. The arrows then start a game in `first_zone`.
+    /// Shows the start-up image. A front end then starts the first game with
+    /// [`Play::start_world`]; without a game, a walk starts one in `first_zone`.
     #[must_use]
     pub fn new(game: GameData, first_zone: u16) -> Self {
         let zone_memory = generator::ZoneMemory::new(&game);
@@ -468,6 +472,23 @@ impl Play {
         self.redraw = true;
     }
 
+    /// The percent of a volume control (see [`Volume`]).
+    #[must_use]
+    pub fn volume(&self, control: Volume) -> u8 {
+        self.audio.volume(control)
+    }
+
+    /// Sets a volume control, up to [`MAX_VOLUME`]; the profile keeps it.
+    pub fn set_volume(&mut self, control: Volume, percent: u8) {
+        self.audio.set_volume(control, percent);
+        self.profile.set_int(
+            VOLUME_SECTION,
+            control.name(),
+            i32::from(self.audio.volume(control)),
+        );
+        self.profile_changes += 1;
+    }
+
     /// The sound set-up of the original at the program start (module `audio`). A front end
     /// calls it once, after it gave the sound files to [`Play::add_sound_file`].
     pub fn set_up_sound(&mut self) {
@@ -540,6 +561,12 @@ impl Play {
         for info in &TOGGLES {
             let on = profile.int(TOGGLES_SECTION, info.name, i32::from(info.default)) != 0;
             self.apply_toggle(info.toggle, on);
+        }
+        for control in Volume::CONTROLS {
+            let percent = profile.int(VOLUME_SECTION, control.name(), i32::from(MAX_VOLUME));
+            let percent = percent.clamp(0, i32::from(MAX_VOLUME));
+            self.audio
+                .set_volume(control, u8::try_from(percent).unwrap_or(MAX_VOLUME));
         }
         self.profile = profile;
         if self.toggles.is_on(Toggle::Windows95Music) {
@@ -651,6 +678,9 @@ impl Play {
     /// Starts a new game in a new world of the generator, in its center zone, with the
     /// tick length of the last game. Each world takes the next seed after the last world,
     /// and the generator keeps its history and zone changes from one world to the next.
+    ///
+    /// The original builds a world and starts a game in it at its start, without a key
+    /// (QEMU, 2026-12-09): a front end calls this after [`Play::set_up_sound`].
     ///
     /// # Errors
     /// Returns an error when no seed gives a world.
@@ -1369,7 +1399,7 @@ impl Play {
                 && transition.change == Change::Down
                 && transition.action.walks()
             {
-                self.start_or_log(self.zone);
+                self.start_from_start_up_image();
             }
         }
         if buttons_changed {
@@ -1567,7 +1597,10 @@ impl Play {
         self.bubble_timer(time);
         self.scroll_timer(time);
         if let Some(session) = &mut self.session {
+            let waits = session.waits_left();
             let outcomes = session.advance_to(&self.game, time);
+            // The end of a wait (a step of the edge slide) shows the next picture.
+            self.redraw |= session.waits_left() != waits;
             self.report(&outcomes);
         }
         let motion = self.current_motion();
@@ -1920,6 +1953,16 @@ impl Play {
             | Action::NewWorld
             | Action::DebugWorld
             | Action::FlipToggle(_) => {}
+        }
+    }
+
+    /// The original builds the first world at its start, and without a game the world
+    /// start plays only its sound (see [`Play::begin_world`]). The front ends start that
+    /// game when a walk leaves the start-up image, so the sound plays then.
+    fn start_from_start_up_image(&mut self) {
+        self.start_or_log(self.zone);
+        if self.session.is_some() {
+            self.audio.world_starts();
         }
     }
 
@@ -2280,6 +2323,110 @@ mod tests {
         play.session.as_mut().unwrap().state_mut().world.inventory = vec![1, map_view::LOCATOR];
         tap(&mut play, Action::GiveMap);
         assert_eq!(play.inventory(), [map_view::LOCATOR, 1]);
+    }
+
+    /// The steps of the edge slide are script waits of one tick: each end of a wait shows
+    /// a new picture, also when no tick runs after it.
+    #[test]
+    fn the_end_of_each_wait_changes_the_picture() {
+        use da_formats::action::Action as ScriptAction;
+        use da_formats::opcode::{conditions as c, instructions as i};
+
+        let mut game = test_game::game();
+        let wall = i16::try_from(test_game::WALL).unwrap();
+        let instruction = |opcode, arguments: [i16; 5]| da_formats::action::Command {
+            opcode,
+            arguments,
+            text: String::new(),
+        };
+        game.actions.insert(
+            0,
+            vec![ScriptAction {
+                conditions: vec![instruction(c::ZONE_SET_UP, [0; 5])],
+                instructions: vec![
+                    instruction(i::PLACE_TILE, [1, 1, 1, wall, 0]),
+                    instruction(i::WAIT, [2, 0, 0, 0, 0]),
+                    instruction(i::REMOVE_TILE, [1, 1, 1, 0, 0]),
+                    instruction(i::WAIT, [2, 0, 0, 0, 0]),
+                ],
+            }],
+        );
+        let mut play = Play::new(game, 0);
+        play.start(0).unwrap();
+        let wall_shown = |play: &Play| {
+            let scene = play.session.as_ref().unwrap().scene(&play.game);
+            scene.cells[scene.width + 1][1] == Some(test_game::WALL)
+        };
+        let mut shown = wall_shown(&play);
+        let mut wall_changes = 0;
+        for step in 0..300 {
+            let changed = play.advance_to(Duration::from_millis(step * 10));
+            let now = wall_shown(&play);
+            if now != shown {
+                assert!(changed, "the picture changed at {} ms", step * 10);
+                wall_changes += 1;
+            }
+            shown = now;
+        }
+        assert_eq!(
+            wall_changes, 2,
+            "the wall comes, then goes at the end of the first wait"
+        );
+    }
+
+    /// A MIDI file with one note from its start.
+    fn short_midi() -> Vec<u8> {
+        let mut bytes = b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk".to_vec();
+        let track = [0, 0x90, 0x3C, 0x64, 0x60, 0x80, 0x3C, 0, 0, 0xFF, 0x2F, 0];
+        bytes.extend(u32::try_from(track.len()).unwrap().to_be_bytes());
+        bytes.extend(track);
+        bytes
+    }
+
+    fn loudest(play: &mut Play, count: usize) -> f32 {
+        loudest_of(&mut play.audio, count)
+    }
+
+    fn loudest_of(audio: &mut audio::Audio, count: usize) -> f32 {
+        let mut out = vec![0.0; count];
+        audio.mix(&mut out);
+        out.iter()
+            .fold(0.0, |loudest, sample| loudest.max(sample.abs()))
+    }
+
+    #[test]
+    fn the_game_from_the_start_up_image_plays_the_sound_of_the_first_world() {
+        let mut game = test_game::game();
+        game.sounds = (0..15).map(|number| format!("S{number}.MID")).collect();
+        let mut play = Play::new(game, 0);
+        play.add_sound_file("s14.mid", &short_midi()).unwrap();
+        play.set_up_sound();
+        key(&mut play, KeyCode::ArrowUp, Change::Down, Duration::ZERO);
+        assert!(play.status().starts_with("zone 0 "), "{}", play.status());
+        assert!(loudest(&mut play, 2205) > 0.01);
+    }
+
+    #[test]
+    fn the_volumes_scale_the_sound_and_the_profile_keeps_them() {
+        let mut game = test_game::game();
+        game.sounds = (0..15).map(|number| format!("S{number}.MID")).collect();
+        let mut play = Play::new(game.clone(), 0);
+        play.add_sound_file("s14.mid", &short_midi()).unwrap();
+        play.audio.world_starts();
+        let full = loudest_of(&mut play.audio.clone(), 2205);
+        play.set_volume(Volume::Music, 50);
+        let half = loudest_of(&mut play.audio.clone(), 2205);
+        assert!((half - full / 2.0).abs() < 1e-4, "{full} {half}");
+        play.set_volume(Volume::Overall, 0);
+        assert_eq!(loudest_of(&mut play.audio.clone(), 2205), 0.0);
+        play.set_volume(Volume::Effects, 250);
+        assert_eq!(play.volume(Volume::Effects), MAX_VOLUME);
+
+        let mut again = Play::new(game, 0);
+        again.load_profile(&play.profile_text());
+        assert_eq!(again.volume(Volume::Overall), 0);
+        assert_eq!(again.volume(Volume::Music), 50);
+        assert_eq!(again.volume(Volume::Effects), MAX_VOLUME);
     }
 
     #[test]

@@ -63,6 +63,13 @@ impl Session {
         Scene::new(game, state)
     }
 
+    /// The script waits of the last tick that did not end yet. Each wait shows its own
+    /// picture (see [`Session::scene`]), so the picture changes when this number changes.
+    #[must_use]
+    pub fn waits_left(&self) -> usize {
+        self.waits.len()
+    }
+
     /// The buttons that the player holds now.
     #[must_use]
     pub fn held(&self) -> Buttons {

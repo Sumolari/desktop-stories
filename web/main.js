@@ -27,7 +27,7 @@ $("load").addEventListener("submit", async (event) => {
     );
     begin(daw, exe);
     for (const file of $("sounds").files) addFile(file.name, new Uint8Array(await file.arrayBuffer()));
-    game.set_up_sound();
+    startProgram();
   } catch (error) {
     $("load-error").textContent = `Cannot read the files: ${error.message ?? error}`;
   }
@@ -41,12 +41,19 @@ const served = await Promise.all(["game/desktop.daw", "game/deskadv.exe"].map(fe
 try {
   if (served) {
     begin(...served);
-    loadServedFiles().then(() => game.set_up_sound());
+    loadServedFiles().then(startProgram);
   }
 } catch (error) {
   $("load-error").textContent = `Cannot read the files of the server: ${error.message ?? error}`;
 }
 if (!game) $("load").hidden = false;
+
+/** The start of the original: the sound set-up, then a game in a new world, without a key.
+ * The browser plays the sounds only after the first click or key on the page. */
+function startProgram() {
+  game.set_up_sound();
+  startWith(() => game.start_world());
+}
 
 async function fetchBytes(path) {
   const response = await fetch(path);
@@ -98,6 +105,7 @@ function begin(daw, exe) {
   savedProfileChanges = game.profile_changes();
   $("world-size").value = String(game.world_size());
   showToggles();
+  showVolumes();
   showHelp($("key-help"), "");
   $("load").hidden = true;
   $("game").hidden = false;
@@ -325,6 +333,23 @@ function draw() {
   $("status").textContent = game.status();
   if (document.activeElement !== $("zone")) $("zone").value = game.zone();
   for (const box of $("toggles").querySelectorAll("input")) box.checked = game.toggle_on(box.name);
+}
+
+/** One slider for each volume control of `da-frontend`. */
+function showVolumes() {
+  for (const name of WebGame.volume_names()) {
+    const slider = document.createElement("input");
+    slider.type = "range";
+    slider.min = "0";
+    slider.max = String(WebGame.max_volume());
+    slider.step = "5";
+    slider.value = String(game.volume(name));
+    slider.addEventListener("input", () => game.set_volume(name, Number(slider.value)));
+    slider.addEventListener("change", () => slider.blur());
+    const label = document.createElement("label");
+    label.append(`${name} `, slider);
+    $("volumes").append(label);
+  }
 }
 
 /** One checkbox for each toggle of the central list in `da-frontend`. */

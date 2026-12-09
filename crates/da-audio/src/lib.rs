@@ -13,7 +13,7 @@ pub mod wave;
 
 use std::fmt;
 
-pub use mixer::{Mixer, WAVE_CHANNELS};
+pub use mixer::{Gains, Mixer, WAVE_CHANNELS};
 
 /// Mono samples from -1 to 1 at `rate` samples a second.
 #[derive(Debug, Clone, PartialEq)]

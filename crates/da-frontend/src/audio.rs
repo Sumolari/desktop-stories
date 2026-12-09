@@ -23,7 +23,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use da_audio::{Mixer, Pcm};
+use da_audio::{Gains, Mixer, Pcm};
 use da_formats::GameData;
 use da_formats::ne::{self, Id};
 
@@ -45,6 +45,42 @@ const EXTRA_FILES: [(&str, u16); 3] = [
 /// The name of the program file, which has the `WAVE` resources.
 const PROGRAM_FILE: &str = "deskadv.exe";
 
+/// A volume control of the front ends; the original has none (Windows sets the volume).
+/// Each is a percent: at 100 the sounds are as loud as in the original.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Volume {
+    /// All sounds and music.
+    Overall,
+    Music,
+    /// The WAV sounds, also the `WAVE` resources of the program.
+    Effects,
+}
+
+impl Volume {
+    pub const CONTROLS: [Self; 3] = [Self::Overall, Self::Music, Self::Effects];
+
+    /// The name of the control, also its key in the profile.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Overall => "Overall",
+            Self::Music => "Music",
+            Self::Effects => "Effects",
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Self::Overall => 0,
+            Self::Music => 1,
+            Self::Effects => 2,
+        }
+    }
+}
+
+/// The highest percent of a [`Volume`].
+pub const MAX_VOLUME: u8 = 100;
+
 #[derive(Debug, Clone)]
 pub struct Audio {
     /// The file of each sound number, in lowercase without its folder.
@@ -59,6 +95,8 @@ pub struct Audio {
     /// Play as the original on Windows 95, not on Windows 3.x.
     pub windows_95: bool,
     theme: Theme,
+    /// The percents of [`Volume::CONTROLS`].
+    volumes: [u8; 3],
 }
 
 /// The theme plays once, after the start frames of the first game.
@@ -90,6 +128,7 @@ impl Audio {
             play_music: true,
             windows_95: false,
             theme: Theme::NoGame,
+            volumes: [MAX_VOLUME; 3],
         }
     }
 
@@ -230,6 +269,22 @@ impl Audio {
         if !on {
             self.mixer.stop_music();
         }
+    }
+
+    #[must_use]
+    pub fn volume(&self, control: Volume) -> u8 {
+        self.volumes[control.index()]
+    }
+
+    /// Sets a volume, up to [`MAX_VOLUME`]; the sounds that play change at once.
+    pub fn set_volume(&mut self, control: Volume, percent: u8) {
+        self.volumes[control.index()] = percent.min(MAX_VOLUME);
+        let factor = |control: Volume| f32::from(self.volume(control)) / f32::from(MAX_VOLUME);
+        let overall = factor(Volume::Overall);
+        self.mixer.set_gains(Gains {
+            music: overall * factor(Volume::Music),
+            waves: overall * factor(Volume::Effects),
+        });
     }
 
     /// Writes the next samples, at [`AUDIO_RATE`], into `out`.

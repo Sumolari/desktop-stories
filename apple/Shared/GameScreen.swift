@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct GameScreen: View {
     @ObservedObject var model: GameModel
     @State private var choosingFiles = false
+    @State private var showingVolume = false
 
     var body: some View {
         Group {
@@ -16,6 +17,14 @@ struct GameScreen: View {
             }
         }
         .background(Color.black)
+        #if !os(macOS)
+        .sheet(isPresented: $showingVolume) {
+            VStack {
+                VolumeView(model: model)
+                Button("Cerrar") { showingVolume = false }
+            }
+        }
+        #endif
         #if os(macOS)
         .frame(minWidth: 509, minHeight: 314)
         .navigationTitle(model.status.isEmpty ? "Aventuras de Despacho" : model.status)
@@ -59,7 +68,8 @@ struct GameScreen: View {
         }
     }
 
-    /// The choice of presentation; macOS has it in the menu "Vista".
+    /// The choice of presentation and the volume; macOS has them in the menu "Vista" and in
+    /// the settings window.
     @ViewBuilder
     private var presentationMenu: some View {
         #if os(iOS)
@@ -69,16 +79,24 @@ struct GameScreen: View {
                     Text(presentation.title).tag(presentation)
                 }
             }
+            Button("Volumen…") { showingVolume = true }
         } label: {
             Image(systemName: "rectangle.3.group")
                 .padding(8)
                 .foregroundColor(.white.opacity(0.6))
         }
         #elseif os(tvOS)
-        Button {
-            model.presentation = model.presentation == .classic ? .native : .classic
-        } label: {
-            Image(systemName: "rectangle.3.group")
+        HStack {
+            Button {
+                model.presentation = model.presentation == .classic ? .native : .classic
+            } label: {
+                Image(systemName: "rectangle.3.group")
+            }
+            Button {
+                showingVolume = true
+            } label: {
+                Image(systemName: "speaker.wave.2")
+            }
         }
         #endif
     }

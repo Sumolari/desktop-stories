@@ -191,8 +191,9 @@ fn run() -> Result<()> {
     let mut profile_saver = ProfileSaver::new(profile_path, &play);
     load_sounds_and_help(&mut play, Path::new(daw), &read(exe)?);
     print_toggles(&play);
-    if let Some(zone) = first_zone {
-        play.start(zone)?;
+    match first_zone {
+        Some(zone) => play.start(zone)?,
+        None => play.start_world()?,
     }
 
     let sdl = sdl3::init()?;

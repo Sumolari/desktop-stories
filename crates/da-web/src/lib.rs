@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use da_formats::GameData;
 use da_frontend::{
-    AUDIO_RATE, Action, HELP_FILE, MENU_KEYS, Play, Request, TOGGLES, Toggle, help_lines,
+    AUDIO_RATE, Action, HELP_FILE, MAX_VOLUME, MENU_KEYS, Play, Request, TOGGLES, Toggle, Volume,
+    help_lines,
 };
 use da_input::{
     Change, ControlKind, Device, GamepadPoller, GamepadStyle, PointerAction, PointerEvent,
@@ -337,6 +338,38 @@ impl WebGame {
         self.play.take_log()
     }
 
+    /// The names of the volume controls: `Overall`, `Music` and `Effects`.
+    #[must_use]
+    pub fn volume_names() -> Vec<String> {
+        Volume::CONTROLS
+            .iter()
+            .map(|control| control.name().to_owned())
+            .collect()
+    }
+
+    /// The highest percent of a volume control: the sounds are as loud as in the original.
+    #[must_use]
+    pub fn max_volume() -> u8 {
+        MAX_VOLUME
+    }
+
+    /// The percent of the volume control `name`.
+    ///
+    /// # Errors
+    /// Returns an error when no volume control has the name.
+    pub fn volume(&self, name: &str) -> Result<u8, JsError> {
+        Ok(self.play.volume(volume_control(name)?))
+    }
+
+    /// Sets the volume control `name`; the profile keeps it.
+    ///
+    /// # Errors
+    /// Returns an error when no volume control has the name.
+    pub fn set_volume(&mut self, name: &str, percent: u8) -> Result<(), JsError> {
+        self.play.set_volume(volume_control(name)?, percent);
+        Ok(())
+    }
+
     /// The names of all toggles, in the order of the central list.
     #[must_use]
     pub fn toggle_names() -> Vec<String> {
@@ -402,6 +435,13 @@ mod web_help {
         pub labels: Vec<String>,
         pub text: String,
     }
+}
+
+fn volume_control(name: &str) -> Result<Volume, JsError> {
+    Volume::CONTROLS
+        .into_iter()
+        .find(|control| control.name() == name)
+        .ok_or_else(|| JsError::new(&format!("no volume control {name}")))
 }
 
 /// A time of the page clock. A time that is not a number or is before zero is zero.
