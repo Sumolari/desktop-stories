@@ -112,9 +112,51 @@ You need `iso/Windows 95 OSR2.iso` and the game files in `binary/`.
    `C:\INDYDESK\DESKADV.EXE` in Start > Run, wait for the start zone, and save a
    snapshot: `da-qemu hmp "savevm game-start"`.
 
+## Windows 3.11 with sound
+
+The machine of `qemu/` has no sound driver, so WaveMix does not start and the game
+writes `PlaySound=0`. A copy of it in `qemu/win31-sound` has a Sound Blaster. Give
+`QEMU_DIR="$PWD/qemu/win31-sound"` to all the `da-qemu` commands, and start the machine
+with these options:
+
+```sh
+QEMU_DIR="$PWD/qemu/win31-sound" da-qemu start \
+  -audiodev wav,id=snd,path=FILE.wav -device sb16,audiodev=snd -device adlib,audiodev=snd
+```
+
+Add `-loadvm game-start` to start from the snapshot. To record a part only, use
+`-audiodev none,id=snd` and `da-qemu hmp "wavcapture FILE.wav snd"`, then
+`da-qemu hmp "stopcapture 0"`. The music plays through the Ad Lib (OPL2), and the
+waves through the Sound Blaster.
+
+### Set up the Windows 3.11 sound machine
+
+1. Copy the disk: `qemu/dos.qcow2` to `qemu/win31-sound/dos.qcow2`. Copy the folders
+   `WFW` and `GAME` of `qemu/share` to `qemu/win31-sound/share`. Delete the snapshot
+   of the copy: `qemu-img snapshot -d game-start qemu/win31-sound/dos.qcow2`. That
+   snapshot has no Sound Blaster, so it does not load with the options above.
+2. Start the copy with `SHARE=1` and the options above. Type `WIN`.
+3. In Control Panel > Drivers > Add, select "Creative Labs Sound Blaster 1.5". Give
+   `D:\WFW` for the files. Set port 220 and interrupt 5 (the QEMU defaults), and
+   restart Windows.
+4. Start the game. If it shows the music message, turn on "Sonido Activado" and
+   "Música Activada" in the menu Opciones, and quit with Archivo > Salir. Start the
+   game again. At the first music, Windows shows "This file may not play correctly
+   with the default MIDI setup": select "Don't display this warning in future".
+5. Quit the game with Archivo > Salir, so that it writes `MIDILoad=1`. Close Windows,
+   type `smartdrv /c`, and stop the machine.
+6. Start the machine without `SHARE=1`. Type `WIN C:\INDYDESK\DESKADV.EXE`, wait for
+   the start zone, and save a snapshot: `da-qemu hmp "savevm game-start"`.
+
 ## Worlds
 
 The original takes the seed of a new world from the clock, to the millisecond. A world
 repeats only when the same keys come at the same times after a snapshot load. After
 each new world, the game writes the seed to `C:\WINDOWS\DESKADV.INI`: it is the first
 number of the `Hawaii0` value. Give that seed to the engine to compare one world.
+
+To start the original at a given place, write a world file with the engine
+(`da_engine::world_file::save`), for example after `World::enter` into the zone. Put
+the file in `share`, start with `SHARE=1`, and open it in the game with Archivo >
+Abrir Mundo (Ctrl+A) and the name `d:\FILE.WLD`. The original reads the files of the
+engine.
