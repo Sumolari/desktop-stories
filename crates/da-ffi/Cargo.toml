@@ -1,0 +1,39 @@
+[package]
+name = "da-ffi"
+description = "Desktop Adventures for native app shells: the game as a library with UniFFI bindings (Swift)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "da_ffi"
+# `staticlib` for the apps; `lib` for the tests and the bindings generator.
+crate-type = ["lib", "staticlib"]
+
+[[bin]]
+name = "uniffi-bindgen-swift"
+path = "src/bin/uniffi-bindgen-swift.rs"
+required-features = ["bindgen"]
+
+[features]
+# The bindings generator: only on the build machine, not in the apps.
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+da-engine = { path = "../da-engine" }
+da-formats = { path = "../da-formats" }
+da-frontend = { path = "../da-frontend" }
+da-input = { path = "../da-input" }
+uniffi = "0.33"
+
+[dev-dependencies]
+da-engine = { path = "../da-engine", features = ["test-support"] }
+
+# Not the workspace lints: the UniFFI scaffolding is unsafe code, which the workspace
+# forbids. The code of this crate itself has no unsafe block.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
