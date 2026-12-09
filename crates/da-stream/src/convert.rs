@@ -188,6 +188,8 @@ fn controls_to_schema(controls: &Controls) -> s::Controls {
         keyboard: controls.keyboard,
         key: controls.key.map(heading_to_schema),
         repeat: controls.repeat.map(buttons_to_schema),
+        repeat_held_us: u64::try_from(controls.repeat_held.as_micros()).unwrap_or(u64::MAX),
+        repeat_delay_us: u64::try_from(controls.repeat_delay.as_micros()).unwrap_or(u64::MAX),
         pressed: Some(buttons_to_schema(controls.pressed)),
         cursor: controls.cursor.map(point_to_schema),
         left_button: controls.left_button,
@@ -228,6 +230,8 @@ fn controls_from_schema(controls: Option<s::Controls>) -> Result<Controls> {
             .map(|key| heading_from_schema(Some(key), "state.controls.key"))
             .transpose()?,
         repeat: controls.repeat.map(buttons_from_schema),
+        repeat_held: Duration::from_micros(controls.repeat_held_us),
+        repeat_delay: Duration::from_micros(controls.repeat_delay_us),
         pressed: buttons_from_schema(controls.pressed.unwrap_or_default()),
         cursor: controls.cursor.map(point_from_schema),
         left_button: controls.left_button,

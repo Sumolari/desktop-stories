@@ -234,6 +234,10 @@ message Controls {
   bool inactive = 22;
   // "Pausa" paused the game.
   bool paused = 23;
+  // How long the repeat key is held, in microseconds; the system repeats it after a delay.
+  uint64 repeat_held_us = 24;
+  // The time before the system repeats a held key, in microseconds.
+  uint64 repeat_delay_us = 25;
 }
 
 message EndScreen {

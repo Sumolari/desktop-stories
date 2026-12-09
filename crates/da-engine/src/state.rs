@@ -6,8 +6,8 @@ use crate::attack;
 use crate::characters;
 use crate::command::Command;
 use crate::controls::{
-    self, Carried, Controls, EndScreen, FOUND_ITEM_BLINK_TICKS, Heading, MouseAction, MouseEvent,
-    Point, Pose,
+    self, Carried, Controls, EndScreen, FOUND_ITEM_BLINK_TICKS, Heading, KEY_REPEAT_DELAY,
+    MouseAction, MouseEvent, Point, Pose,
 };
 use crate::generator;
 use crate::input::Buttons;
@@ -265,7 +265,10 @@ impl GameState {
             wait: 0,
             message: None,
             found_item: None,
-            controls: Controls::default(),
+            controls: Controls {
+                repeat_delay: KEY_REPEAT_DELAY,
+                ..Controls::default()
+            },
             replay: false,
             edge_slide: None,
         };
@@ -609,7 +612,10 @@ impl GameState {
         if pressed.is_empty()
             && let Some(key) = self.controls.repeat.filter(|&key| input.contains(key))
         {
-            self.key_down(key, true);
+            self.controls.repeat_held += self.tick_length;
+            if self.controls.repeat_held >= self.controls.repeat_delay {
+                self.key_down(key, true);
+            }
         }
     }
 
@@ -621,11 +627,15 @@ impl GameState {
             if !repeat && [Buttons::ACTION, Buttons::CANCEL].contains(&key) {
                 self.controls.pressed = self.controls.pressed.with(key);
             }
+            if !repeat {
+                self.controls.repeat_held = Duration::ZERO;
+            }
             self.controls.repeat = Some(key);
             return;
         }
         if !repeat {
             self.controls.pressed = self.controls.pressed.with(key);
+            self.controls.repeat_held = Duration::ZERO;
         }
         self.controls.repeat = Some(key);
         if let Some(heading) = key.walk_heading() {

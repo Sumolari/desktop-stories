@@ -654,9 +654,11 @@ mod tests {
     use da_formats::action::Action;
 
     use super::*;
-    use crate::controls::{MouseAction, MouseEvent, Point};
+    use std::time::Duration;
+
+    use crate::controls::{KEY_REPEAT_DELAY, MouseAction, MouseEvent, Point};
     use crate::input::Buttons;
-    use crate::state::GameState;
+    use crate::state::{DEFAULT_TICK_LENGTH, GameState};
     use crate::test_game::{WALL, game};
     use crate::world::Health;
 
@@ -792,7 +794,13 @@ mod tests {
         let last = &ticks.last().unwrap().state;
         assert_eq!(last.world.zone_state().counter, 2);
         assert_eq!(last.world.swing, None);
-        let walked = last.step(&game, Buttons::DOWN).state;
+        // The walk key held since the swing walks when the system repeats it.
+        let mut walked = last.clone();
+        let mut held = Duration::ZERO;
+        while walked.world.hero.position == hero && held < KEY_REPEAT_DELAY * 2 {
+            walked = walked.step(&game, Buttons::DOWN).state;
+            held += DEFAULT_TICK_LENGTH;
+        }
         assert_ne!(walked.world.hero.position, hero);
     }
 

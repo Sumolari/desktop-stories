@@ -272,6 +272,9 @@ impl InputScript {
         if let Some(length) = self.tick_length {
             state.set_tick_length(length);
         }
+        // The scripts hold a key as the QEMU tests sent it: the key down again after each
+        // tick, because the QEMU keyboard sends no repeats.
+        state.controls.repeat_delay = std::time::Duration::ZERO;
         if let Some(difficulty) = self.difficulty {
             state.world.set_difficulty(difficulty);
         }

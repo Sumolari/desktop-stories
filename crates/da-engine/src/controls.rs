@@ -251,6 +251,13 @@ pub struct MouseEvent {
     pub at: Point,
 }
 
+/// The time that a key is held before the system repeats it. The original gets the repeats
+/// of the keyboard driver of Windows: `KeyboardDelay=2` in `WIN.INI` of the QEMU Windows
+/// 3.11 (`SystemParametersInfo` documents 0 to 3 as about 250 ms to 1 s), and
+/// `KeyboardSpeed=31`, about 30 repeats a second, so after the delay one repeat comes in
+/// each tick. Not measured: the QEMU keyboard sends no repeats.
+pub const KEY_REPEAT_DELAY: std::time::Duration = std::time::Duration::from_millis(750);
+
 /// The fields of the game view that the keys and the mouse change.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[allow(
@@ -266,6 +273,12 @@ pub struct Controls {
     pub key: Option<Heading>,
     /// The key that the system sends again while it is held: the last key pressed.
     pub repeat: Option<Buttons>,
+    /// How long [`Controls::repeat`] is held, counted in ticks; the system repeats it from
+    /// [`Controls::repeat_delay`] on.
+    pub repeat_held: std::time::Duration,
+    /// The time before the system repeats a held key: [`KEY_REPEAT_DELAY`] in a new game.
+    /// At zero the key repeats in each tick, as the key sends of the QEMU test scripts.
+    pub repeat_delay: std::time::Duration,
     /// Buttons pressed since the last tick, so that a short press is not lost.
     pub pressed: Buttons,
     /// The last cursor position of a mouse move (`+0x4C`).

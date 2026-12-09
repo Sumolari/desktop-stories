@@ -425,6 +425,24 @@ mod tests {
         );
     }
 
+    /// A held M closes the map again only when the system repeats it, after
+    /// [`crate::controls::KEY_REPEAT_DELAY`]; then each repeat changes it.
+    #[test]
+    fn a_held_m_closes_the_map_only_after_the_key_repeat_delay() {
+        let mut state = apply(&with_map(&[]), Command::Press(Buttons::MAP));
+        let mut held = std::time::Duration::ZERO;
+        while held + state.tick_length() < crate::controls::KEY_REPEAT_DELAY {
+            state = apply(&state, Command::Tick(Buttons::MAP));
+            held += state.tick_length();
+            assert!(state.controls.map_open, "closed after {held:?}");
+        }
+        state = apply(&state, Command::Tick(Buttons::MAP));
+        assert!(!state.controls.map_open);
+        // Each later repeat, one in each tick, opens or closes the map again.
+        state = apply(&state, Command::Tick(Buttons::MAP));
+        assert!(state.controls.map_open);
+    }
+
     fn blinks_of_open_map(before: &GameState) -> (GameState, GameState, Vec<bool>) {
         let pressed = apply(before, Command::Press(Buttons::MAP));
         let open = apply(&pressed, Command::Release(Buttons::MAP));
