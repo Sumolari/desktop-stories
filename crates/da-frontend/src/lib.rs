@@ -874,11 +874,7 @@ impl Play {
             self.modifiers.shift = change == Change::Down;
         }
         if self.dialog.is_some() {
-            if change == Change::Down
-                && let Some(code) = code
-            {
-                self.dialog_key(code, time);
-            }
+            self.key_in_dialog(device, code, character, change, time);
             return true;
         }
         if code == Some(KeyCode::F1) && change == Change::Down && !self.modifiers.ctrl {
@@ -1095,6 +1091,32 @@ impl Play {
         self.redraw = true;
     }
 
+    /// A key while a dialog is open: the dialog takes it.
+    fn key_in_dialog(
+        &mut self,
+        device: Device,
+        code: Option<KeyCode>,
+        character: Option<char>,
+        change: Change,
+        time: Duration,
+    ) {
+        if change == Change::Down
+            && let Some(code) = code
+        {
+            self.dialog_key(code, time);
+        } else if change == Change::Up
+            && let Some(transitions) = self.mixer.key(device, code, character, change, time)
+        {
+            // The key that opened the dialog goes up in the dialog: without this, the
+            // mixer keeps it held and its next press does nothing.
+            let releases: Vec<_> = transitions
+                .into_iter()
+                .filter(|transition| matches!(transition.action, Action::Button(_)))
+                .collect();
+            self.run(&releases);
+        }
+    }
+
     /// A key that goes down while a dialog is open.
     fn dialog_key(&mut self, code: KeyCode, time: Duration) {
         let Some(dialog) = &mut self.dialog else {
@@ -1219,6 +1241,12 @@ impl Play {
     /// box, string `0xE001`, `0xE009`, 3 or `0xE01B`. `MB_YESNO`: Enter, Space, S of a
     /// Spanish Windows or Y of an English one is "Sí", N is "No", Escape does nothing
     /// (QEMU).
+    /// "Nuevo Mundo" as the menu gives it (Ctrl+N): during a game, the Yes/No question
+    /// first. For the buttons and keys of the front ends that start a new world.
+    pub fn new_world_command(&mut self, time: Duration) {
+        self.menu_command(Question::NewWorld, true, time);
+    }
+
     fn menu_command(&mut self, command: Question, ask: bool, time: Duration) {
         self.catch_up(time);
         let allowed = self.session.as_ref().is_none_or(|session| {
@@ -1434,7 +1462,7 @@ impl Play {
                         self.other_key(change, transition.time);
                     }
                     if change == Change::Down {
-                        self.action(action);
+                        self.action(action, transition.time);
                     }
                 }
             }
@@ -1918,7 +1946,7 @@ impl Play {
             .collect()
     }
 
-    fn action(&mut self, key: Action) {
+    fn action(&mut self, key: Action, time: Duration) {
         self.redraw = true;
         match key {
             Action::StartupImage => {
@@ -1930,11 +1958,7 @@ impl Play {
                 self.start_or_log(self.zone.saturating_add(1).min(self.last_zone()));
             }
             Action::PreviousZone => self.start_or_log(self.zone.saturating_sub(1)),
-            Action::NewWorld => {
-                if let Err(error) = self.start_world() {
-                    self.log.push(error);
-                }
-            }
+            Action::NewWorld => self.new_world_command(time),
             Action::DebugWorld => {
                 if let Err(error) = self.start_debug_world() {
                     self.log.push(error);

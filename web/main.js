@@ -131,8 +131,8 @@ $("world-size").addEventListener("change", () => {
   document.activeElement.blur();
 });
 
-$("new-world").addEventListener("click", () => {
-  startWith(() => game.start_world());
+$("new-world").addEventListener("click", (event) => {
+  game.new_world_command(event.timeStamp);
   document.activeElement.blur();
 });
 

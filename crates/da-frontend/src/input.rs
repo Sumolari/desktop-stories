@@ -86,7 +86,9 @@ impl Action {
             Self::NextZone => "next zone".to_owned(),
             Self::PreviousZone => "previous zone".to_owned(),
             Self::Pause => "pause, or go on (\"Pausa\")".to_owned(),
-            Self::NewWorld => "new world".to_owned(),
+            Self::NewWorld => {
+                "new world (\"Nuevo Mundo\": during a game, it asks first)".to_owned()
+            }
             Self::DebugWorld => "debug world: the goal zone right of the start".to_owned(),
             Self::StartupImage => "start-up image".to_owned(),
             Self::NextSynthesizer => "next music synthesizer".to_owned(),

@@ -77,6 +77,12 @@ impl WebGame {
             .map_err(|error| JsError::new(&error))
     }
 
+    /// "Nuevo Mundo" as the menu gives it (Ctrl+N), at `time_ms` (the page clock): during a
+    /// game, the Yes/No question first.
+    pub fn new_world_command(&mut self, time_ms: f64) {
+        self.play.new_world_command(duration(time_ms));
+    }
+
     /// Sets the size of the next new world: 1 is the smallest, 3 the largest.
     pub fn set_world_size(&mut self, size: u16) {
         self.play.set_world_size(size);

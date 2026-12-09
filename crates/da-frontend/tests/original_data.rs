@@ -473,6 +473,34 @@ fn ctrl_n_and_ctrl_r_ask_before_they_change_the_world() {
     assert_eq!(run.play.take_requests(), [da_frontend::Request::Quit]);
 }
 
+/// The key B and the "New world" button of the web page ask first during a game, as
+/// Ctrl+N ("Nuevo Mundo"): N keeps the world, S makes the new one.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn the_new_world_key_asks_first_as_ctrl_n() {
+    let mut run = Run::new();
+    run.wait(3000);
+    let b = |run: &mut Run, change: Change| {
+        run.play.key(
+            Device::KEYBOARD,
+            Some(KeyCode::KeyB),
+            Some('b'),
+            change,
+            run.time,
+        );
+    };
+    b(&mut run, Change::Down);
+    b(&mut run, Change::Up);
+    run.key(KeyCode::KeyN, Change::Down);
+    assert_eq!(run.play.take_log(), Vec::<String>::new(), "no new world");
+    run.key(KeyCode::KeyN, Change::Up);
+    b(&mut run, Change::Down);
+    b(&mut run, Change::Up);
+    run.key(KeyCode::KeyS, Change::Down);
+    let log = run.play.take_log();
+    assert!(log[0].starts_with("new world: seed"), "{log:?}");
+}
+
 /// Ctrl+G asks the front end to save the world file. Ctrl+A asks first, then asks for a
 /// file: a world file gives the game back, another file shows string `0xE008`.
 #[test]
