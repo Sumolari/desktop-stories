@@ -100,6 +100,11 @@
             fi
             exec "$PROJECT_ROOT/tools/qemu/ctl.sh" "$@"
           '';
+          # Builds the Apple app (tools/apple/da-apple.sh, apple/README.md).
+          da-apple = pkgs.writeShellScriptBin "da-apple" ''
+            : "''${PROJECT_ROOT:?enter the development shell from the project root}"
+            exec "$PROJECT_ROOT/tools/apple/da-apple.sh" "$@"
+          '';
         in
         {
           default = pkgs.mkShell {
@@ -124,12 +129,38 @@
               da-cli
               da-web
               da-qemu
+            ]
+            # Makes the Xcode project of the Apple app.
+            ++ pkgs.lib.optionals (pkgs.lib.meta.availableOn pkgs.stdenv.hostPlatform pkgs.xcodegen) [
+              pkgs.xcodegen
+              da-apple
             ];
             shellHook = ''
               export PROJECT_ROOT="$PWD"
               lefthook install
             '';
           };
+
+          # Builds `da-viewer` for 64-bit Windows with MinGW:
+          # `nix develop .#windows --command cargo build --package da-viewer --release`.
+          # Put `SDL3.dll` (in `$SDL3_DLL_DIR`) next to the program.
+          windows =
+            let
+              mingw = pkgs.pkgsCross.mingw-msvcrt-x86_64;
+            in
+            pkgs.mkShell {
+              packages = [
+                (pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml)
+                pkgs.pkg-config
+              ];
+              depsBuildBuild = [ mingw.stdenv.cc ];
+              CARGO_BUILD_TARGET = "x86_64-pc-windows-gnu";
+              CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = "${mingw.stdenv.cc.targetPrefix}cc";
+              CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS = "-L native=${mingw.windows.pthreads}/lib";
+              PKG_CONFIG_ALLOW_CROSS = "1";
+              PKG_CONFIG_PATH = "${mingw.sdl3.dev}/lib/pkgconfig";
+              SDL3_DLL_DIR = "${mingw.sdl3.out}/bin";
+            };
         }
       );
 

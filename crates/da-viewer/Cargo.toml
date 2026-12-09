@@ -13,5 +13,10 @@ da-frontend = { path = "../da-frontend" }
 da-input = { path = "../da-input" }
 sdl3 = { version = "0.23.0", features = ["use-pkg-config"] }
 
+[features]
+# Builds SDL3 from its source with CMake and puts it in the program, for a program that
+# runs without an SDL3 library on the computer (the release builds of the CI).
+static-sdl = ["sdl3/build-from-source-static"]
+
 [lints]
 workspace = true
