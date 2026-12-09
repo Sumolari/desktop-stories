@@ -30,7 +30,7 @@ use da_input::{
 use da_render::{BubbleButton, MissingTile, TextView};
 use da_session::Session;
 
-pub use crate::audio::{AUDIO_RATE, MAX_VOLUME, Volume};
+pub use crate::audio::{ADLIB_DRIVER_FILE, AUDIO_RATE, MAX_VOLUME, Synthesizer, Volume};
 pub use crate::frame_stats::{FrameRates, FrameStats};
 pub use crate::help::HELP_FILE;
 use crate::help::{HelpKey, HelpView};
@@ -127,8 +127,10 @@ const MIDI_LOAD: &str = "MIDILoad";
 /// (key: its name, value: 1 or 0), written when it changes.
 const TOGGLES_SECTION: &str = "Toggles";
 /// A section of `DESKADV.INI` that the original does not have: the percent of each
-/// [`Volume`] (key: its name), written when it changes.
+/// [`Volume`] (key: its name) and the [`Synthesizer`], written when they change.
 const VOLUME_SECTION: &str = "Volume";
+/// The key of the [`Synthesizer`] (its name) in [`VOLUME_SECTION`].
+const SYNTHESIZER_KEY: &str = "Synthesizer";
 
 #[derive(Debug)]
 pub struct Play {
@@ -489,10 +491,26 @@ impl Play {
         self.profile_changes += 1;
     }
 
-    /// The sound set-up of the original at the program start (module `audio`). A front end
-    /// calls it once, after it gave the sound files to [`Play::add_sound_file`].
-    pub fn set_up_sound(&mut self) {
-        self.audio.set_up();
+    #[must_use]
+    pub fn synthesizer(&self) -> Synthesizer {
+        self.audio.synthesizer()
+    }
+
+    /// Selects the synthesizer of the music; the profile keeps it.
+    pub fn set_synthesizer(&mut self, synthesizer: Synthesizer) {
+        self.audio.set_synthesizer(synthesizer);
+        self.profile
+            .set(VOLUME_SECTION, SYNTHESIZER_KEY, synthesizer.name());
+        self.profile_changes += 1;
+    }
+
+    /// Takes the Windows 3.1 Ad Lib driver ([`ADLIB_DRIVER_FILE`]), for the instruments of
+    /// [`Synthesizer::Windows3`]. Without it, that synthesizer uses the Freedoom bank.
+    ///
+    /// # Errors
+    /// Returns an error when the file is not that driver.
+    pub fn add_adlib_driver(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.audio.add_adlib_driver(bytes)
     }
 
     #[must_use]
@@ -567,6 +585,12 @@ impl Play {
             let percent = percent.clamp(0, i32::from(MAX_VOLUME));
             self.audio
                 .set_volume(control, u8::try_from(percent).unwrap_or(MAX_VOLUME));
+        }
+        if let Some(synthesizer) = profile
+            .string(VOLUME_SECTION, SYNTHESIZER_KEY)
+            .and_then(Synthesizer::named)
+        {
+            self.audio.set_synthesizer(synthesizer);
         }
         self.profile = profile;
         if self.toggles.is_on(Toggle::Windows95Music) {
@@ -681,7 +705,8 @@ impl Play {
     /// and the generator keeps its history from one world to the next.
     ///
     /// The original builds a world and starts a game in it at its start, without a key
-    /// (QEMU, 2026-12-09): a front end calls this after [`Play::set_up_sound`].
+    /// (QEMU, 2026-12-09): a front end calls this after it gave the sound files to
+    /// [`Play::add_sound_file`].
     ///
     /// # Errors
     /// Returns an error when no seed gives a world.
@@ -1401,7 +1426,7 @@ impl Play {
                 && transition.change == Change::Down
                 && transition.action.walks()
             {
-                self.start_from_start_up_image();
+                self.start_or_log(self.zone);
             }
         }
         if buttons_changed {
@@ -1904,6 +1929,13 @@ impl Play {
                 self.log
                     .push(format!("{toggle}: {}", if on { "on" } else { "off" }));
             }
+            Action::NextSynthesizer => {
+                let all = Synthesizer::ALL;
+                let index = all.iter().position(|&now| now == self.synthesizer());
+                let next = all[index.map_or(0, |index| (index + 1) % all.len())];
+                self.set_synthesizer(next);
+                self.log.push(format!("synthesizer: {}", next.name()));
+            }
             _ => self.game_action(key),
         }
     }
@@ -1954,20 +1986,12 @@ impl Play {
             | Action::PreviousZone
             | Action::NewWorld
             | Action::DebugWorld
+            | Action::NextSynthesizer
             | Action::FlipToggle(_) => {}
         }
     }
 
-    /// The original builds the first world at its start, and without a game the world
-    /// start plays only its sound (see [`Play::begin_world`]). The front ends start that
-    /// game when a walk leaves the start-up image, so the sound plays then.
-    fn start_from_start_up_image(&mut self) {
-        self.start_or_log(self.zone);
-        if self.session.is_some() {
-            self.audio.world_starts();
-        }
-    }
-
+    /// Starts a game in `zone`, or writes the error to the log.
     fn start_or_log(&mut self, zone: u16) {
         if let Err(error) = self.start(zone) {
             self.log.push(error);
@@ -2376,17 +2400,17 @@ mod tests {
         );
     }
 
-    /// A MIDI file with one note from its start.
+    /// A MIDI file with one note from its start, on channel 13 and on channel 1 (the two
+    /// arrangements of the Microsoft dual format).
     fn short_midi() -> Vec<u8> {
         let mut bytes = b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk".to_vec();
-        let track = [0, 0x90, 0x3C, 0x64, 0x60, 0x80, 0x3C, 0, 0, 0xFF, 0x2F, 0];
+        let track = [
+            0, 0x9C, 0x3C, 0x64, 0, 0x90, 0x3C, 0x64, 0x60, 0x8C, 0x3C, 0, 0, 0x80, 0x3C, 0, 0,
+            0xFF, 0x2F, 0,
+        ];
         bytes.extend(u32::try_from(track.len()).unwrap().to_be_bytes());
         bytes.extend(track);
         bytes
-    }
-
-    fn loudest(play: &mut Play, count: usize) -> f32 {
-        loudest_of(&mut play.audio, count)
     }
 
     fn loudest_of(audio: &mut audio::Audio, count: usize) -> f32 {
@@ -2397,15 +2421,27 @@ mod tests {
     }
 
     #[test]
-    fn the_game_from_the_start_up_image_plays_the_sound_of_the_first_world() {
+    fn the_synthesizer_makes_the_music_again_and_the_profile_keeps_it() {
         let mut game = test_game::game();
         game.sounds = (0..15).map(|number| format!("S{number}.MID")).collect();
-        let mut play = Play::new(game, 0);
+        let mut play = Play::new(game.clone(), 0);
         play.add_sound_file("s14.mid", &short_midi()).unwrap();
-        play.set_up_sound();
-        key(&mut play, KeyCode::ArrowUp, Change::Down, Duration::ZERO);
-        assert!(play.status().starts_with("zone 0 "), "{}", play.status());
-        assert!(loudest(&mut play, 2205) > 0.01);
+        play.audio.game_starts();
+        assert_eq!(play.synthesizer(), Synthesizer::Windows3);
+        play.audio.world_starts();
+        let fm = loudest_of(&mut play.audio.clone(), 2205);
+        play.set_synthesizer(Synthesizer::Simple);
+        play.audio.world_starts();
+        let simple = loudest_of(&mut play.audio.clone(), 2205);
+        assert!(
+            fm > 0.01 && simple > 0.01 && (fm - simple).abs() > 1e-3,
+            "{fm} {simple}"
+        );
+        assert!(play.profile_text().contains("Synthesizer=Simple"));
+        let mut again = Play::new(game, 0);
+        again.load_profile(&play.profile_text());
+        assert_eq!(again.synthesizer(), Synthesizer::Simple);
+        assert!(play.add_adlib_driver(b"MZ").is_err());
     }
 
     #[test]
@@ -2414,8 +2450,10 @@ mod tests {
         game.sounds = (0..15).map(|number| format!("S{number}.MID")).collect();
         let mut play = Play::new(game.clone(), 0);
         play.add_sound_file("s14.mid", &short_midi()).unwrap();
+        play.audio.game_starts();
         play.audio.world_starts();
         let full = loudest_of(&mut play.audio.clone(), 2205);
+        assert!(full > 0.01, "the music sounds: {full}");
         play.set_volume(Volume::Music, 50);
         let half = loudest_of(&mut play.audio.clone(), 2205);
         assert!((half - full / 2.0).abs() < 1e-4, "{full} {half}");

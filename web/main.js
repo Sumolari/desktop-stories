@@ -48,10 +48,9 @@ try {
 }
 if (!game) $("load").hidden = false;
 
-/** The start of the original: the sound set-up, then a game in a new world, without a key.
- * The browser plays the sounds only after the first click or key on the page. */
+/** The start of the original: a game in a new world, without a key. The browser plays the
+ * sounds only after the first click or key on the page. */
 function startProgram() {
-  game.set_up_sound();
   startWith(() => game.start_world());
 }
 
@@ -68,13 +67,15 @@ function isFile(fileName, name) {
 }
 
 /**
- * Gives the game a sound or music file of `game.sound_files()`, or the help file of
+ * Gives the game a sound or music file of `game.sound_files()`, the Windows 3.1 Ad Lib
+ * driver of `WebGame.adlib_driver_file_name()`, or the help file of
  * `WebGame.help_file_name()`. The game ignores other files.
  */
 function addFile(fileName, bytes) {
   const sound = game.sound_files().find((name) => isFile(fileName, name));
   try {
     if (sound) game.add_sound_file(sound, bytes);
+    else if (isFile(fileName, WebGame.adlib_driver_file_name())) game.add_adlib_driver(bytes);
     else if (isFile(fileName, WebGame.help_file_name())) game.add_help_file(bytes);
   } catch (error) {
     log(`${fileName}: ${error.message ?? error}`);
@@ -86,7 +87,11 @@ function addFile(fileName, bytes) {
  * game has no sound or no help.
  */
 async function loadServedFiles() {
-  for (const name of [...game.sound_files(), WebGame.help_file_name()]) {
+  for (const name of [
+    WebGame.adlib_driver_file_name(),
+    ...game.sound_files(),
+    WebGame.help_file_name(),
+  ]) {
     if (name === "deskadv.exe") continue;
     const packed = `${name.slice(0, -1)}_`;
     const bytes = await fetchBytes(`game/${packed}`)
@@ -337,6 +342,16 @@ function draw() {
 
 /** One slider for each volume control of `da-frontend`. */
 function showVolumes() {
+  const list = document.createElement("select");
+  for (const name of WebGame.synthesizer_names()) list.add(new Option(name, name));
+  list.value = game.synthesizer();
+  list.addEventListener("change", () => {
+    game.set_synthesizer(list.value);
+    list.blur();
+  });
+  const synthesizer = document.createElement("label");
+  synthesizer.append("Synthesizer ", list);
+  $("volumes").append(synthesizer);
   for (const name of WebGame.volume_names()) {
     const slider = document.createElement("input");
     slider.type = "range";

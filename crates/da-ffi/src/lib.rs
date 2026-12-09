@@ -16,8 +16,8 @@ use std::time::Duration;
 use da_engine::window::{CLIENT, PLAY_AREA};
 use da_formats::GameData;
 use da_frontend::{
-    AUDIO_RATE, Action, HELP_FILE, MAX_VOLUME, MENU_KEYS, Play, Request, TOGGLES, Toggle, Volume,
-    help_lines,
+    ADLIB_DRIVER_FILE, AUDIO_RATE, Action, HELP_FILE, MAX_VOLUME, MENU_KEYS, Play, Request,
+    Synthesizer, TOGGLES, Toggle, Volume, help_lines,
 };
 use da_input::{
     Change, ControlKind, Device, GamepadPoller, GamepadStyle, PointerAction, PointerEvent,
@@ -188,7 +188,6 @@ pub enum ShellRequest {
     OpenWorld,
 }
 
-/// The pointer actions of [`Game::pointer`].
 /// A volume control (see [`da_frontend::Volume`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum VolumeControl {
@@ -209,6 +208,7 @@ impl From<VolumeControl> for Volume {
     }
 }
 
+/// The pointer actions of [`Game::pointer`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum PointerKind {
     Move,
@@ -290,8 +290,8 @@ impl Game {
 impl Game {
     /// Reads the game from the bytes of `desktop.daw` (or `.da_`) and `deskadv.exe` (or
     /// `.ex_`), and shows the start-up image. Start the first game with
-    /// [`Game::start_world`] after [`Game::set_up_sound`], as the original. Without a game,
-    /// a walk starts one in `first_zone`.
+    /// [`Game::start_world`] after the sound files, as the original. Without a game, a walk
+    /// starts one in `first_zone`.
     ///
     /// # Errors
     /// Returns an error when a file cannot be unpacked or decoded.
@@ -375,9 +375,49 @@ impl Game {
             .map_err(GameError::Failed)
     }
 
-    /// The sound set-up of the program start. Call it once, after the sound files.
-    pub fn set_up_sound(&self) {
-        self.lock().play.set_up_sound();
+    /// The name of the Windows 3.1 Ad Lib driver, unpacked. Give the file, also in its
+    /// packed form (`msadlib.dr_`), to [`Game::add_adlib_driver`]. It is optional.
+    #[must_use]
+    pub fn adlib_driver_file_name(&self) -> String {
+        ADLIB_DRIVER_FILE.to_owned()
+    }
+
+    /// Takes the Windows 3.1 Ad Lib driver: the instruments of the Windows 3.11
+    /// synthesizer.
+    ///
+    /// # Errors
+    /// Returns an error when the file is not that driver.
+    pub fn add_adlib_driver(&self, bytes: &[u8]) -> Result<(), GameError> {
+        self.lock()
+            .play
+            .add_adlib_driver(bytes)
+            .map_err(GameError::Failed)
+    }
+
+    /// The names of the music synthesizers.
+    #[must_use]
+    pub fn synthesizer_names(&self) -> Vec<String> {
+        Synthesizer::ALL
+            .iter()
+            .map(|synthesizer| synthesizer.name().to_owned())
+            .collect()
+    }
+
+    /// The name of the music synthesizer.
+    #[must_use]
+    pub fn synthesizer(&self) -> String {
+        self.lock().play.synthesizer().name().to_owned()
+    }
+
+    /// Selects the music synthesizer by its name; the profile keeps it.
+    ///
+    /// # Errors
+    /// Returns an error when no synthesizer has that name.
+    pub fn set_synthesizer(&self, name: &str) -> Result<(), GameError> {
+        let synthesizer = Synthesizer::named(name)
+            .ok_or_else(|| GameError::Failed(format!("no synthesizer {name}")))?;
+        self.lock().play.set_synthesizer(synthesizer);
+        Ok(())
     }
 
     /// The name of the help file of "Cómo Jugar" (F1), unpacked. Give the file, also in

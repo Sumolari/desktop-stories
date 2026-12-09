@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use da_formats::GameData;
 use da_frontend::{
-    AUDIO_RATE, Action, HELP_FILE, MAX_VOLUME, MENU_KEYS, Play, Request, TOGGLES, Toggle, Volume,
-    help_lines,
+    ADLIB_DRIVER_FILE, AUDIO_RATE, Action, HELP_FILE, MAX_VOLUME, MENU_KEYS, Play, Request,
+    Synthesizer, TOGGLES, Toggle, Volume, help_lines,
 };
 use da_input::{
     Change, ControlKind, Device, GamepadPoller, GamepadStyle, PointerAction, PointerEvent,
@@ -261,9 +261,48 @@ impl WebGame {
             .map_err(|error| JsError::new(&error))
     }
 
-    /// The sound set-up of the program start. Call it once, after the sound files.
-    pub fn set_up_sound(&mut self) {
-        self.play.set_up_sound();
+    /// The name of the Windows 3.1 Ad Lib driver, unpacked. Give the file, also in its
+    /// packed form (`msadlib.dr_`), to [`WebGame::add_adlib_driver`]. It is optional.
+    #[must_use]
+    pub fn adlib_driver_file_name() -> String {
+        ADLIB_DRIVER_FILE.to_owned()
+    }
+
+    /// Takes the Windows 3.1 Ad Lib driver: the instruments of the Windows 3.11
+    /// synthesizer.
+    ///
+    /// # Errors
+    /// Returns an error when the file is not that driver.
+    pub fn add_adlib_driver(&mut self, bytes: &[u8]) -> Result<(), JsError> {
+        self.play
+            .add_adlib_driver(bytes)
+            .map_err(|error| JsError::new(&error))
+    }
+
+    /// The names of the music synthesizers.
+    #[must_use]
+    pub fn synthesizer_names() -> Vec<String> {
+        Synthesizer::ALL
+            .iter()
+            .map(|synthesizer| synthesizer.name().to_owned())
+            .collect()
+    }
+
+    /// The name of the music synthesizer.
+    #[must_use]
+    pub fn synthesizer(&self) -> String {
+        self.play.synthesizer().name().to_owned()
+    }
+
+    /// Selects the music synthesizer by its name; the profile keeps it.
+    ///
+    /// # Errors
+    /// Returns an error when no synthesizer has that name.
+    pub fn set_synthesizer(&mut self, name: &str) -> Result<(), JsError> {
+        let synthesizer = Synthesizer::named(name)
+            .ok_or_else(|| JsError::new(&format!("no synthesizer {name}")))?;
+        self.play.set_synthesizer(synthesizer);
+        Ok(())
     }
 
     /// The name of the help file of "Cómo Jugar" (F1), unpacked. Give the file, also in

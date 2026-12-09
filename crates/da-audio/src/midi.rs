@@ -7,8 +7,40 @@ use std::f32::consts::TAU;
 
 use crate::{Error, Pcm};
 
+/// The two arrangements of a MIDI file of the Microsoft dual format (the authoring rules
+/// of the Windows MIDI Mapper). A file has both; a player plays one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Arrangement {
+    /// Channels 13 to 15, drums on 16: for FM chips. Windows 3.11 with the "Ad Lib" setup
+    /// of the MIDI Mapper plays only these (measured in QEMU).
+    Base,
+    /// Channels 1 to 9, drums on 10: General MIDI.
+    Extended,
+}
+
+/// What a channel plays in an [`Arrangement`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Melodic,
+    Drums,
+}
+
+impl Arrangement {
+    /// The role of the 0-based `channel`, or `None` when the arrangement leaves it out.
+    #[must_use]
+    pub fn role(self, channel: u8) -> Option<Role> {
+        match (self, channel) {
+            (Self::Base, 12..=14) | (Self::Extended, 0..=8) => Some(Role::Melodic),
+            (Self::Base, 15) | (Self::Extended, 9) => Some(Role::Drums),
+            _ => None,
+        }
+    }
+}
+
 /// The tempo when the file gives none: 120 quarter notes a minute.
 const DEFAULT_TEMPO: u32 = 500_000;
+/// The channel of the drums in [`Arrangement::Extended`]; [`render`] moves the drums of
+/// the other arrangement to it.
 const DRUM_CHANNEL: u8 = 9;
 /// The loudness of one note at full velocity and volume; many notes add up.
 const NOTE_GAIN: f32 = 0.08;
@@ -30,6 +62,21 @@ pub struct Note {
 /// # Errors
 /// Returns an error when the data is not a MIDI file with ticks per quarter note.
 pub fn notes(bytes: &[u8]) -> Result<Vec<Note>, Error> {
+    Ok(play(&timed(bytes)?))
+}
+
+/// An event of a MIDI file at its time in seconds.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Timed {
+    pub time: f64,
+    pub kind: Kind,
+}
+
+/// The events of a MIDI file in order, with their times in seconds from the tempo changes.
+///
+/// # Errors
+/// Returns an error when the data is not a MIDI file with ticks per quarter note.
+pub(crate) fn timed(bytes: &[u8]) -> Result<Vec<Timed>, Error> {
     let mut reader = Reader { bytes, at: 0 };
     if reader.take(4)? != b"MThd" {
         return Err(Error::NotThisKind("MIDI"));
@@ -55,15 +102,43 @@ pub fn notes(bytes: &[u8]) -> Result<Vec<Note>, Error> {
         }
     }
     events.sort_by_key(|event| (event.tick, event.track, event.order));
-    Ok(play(&events, f64::from(division.max(1))))
+    let division = f64::from(division.max(1));
+    let mut tempo = DEFAULT_TEMPO;
+    let mut time = 0.0;
+    let mut tick = 0;
+    let mut timed = Vec::with_capacity(events.len());
+    for event in events {
+        #[allow(clippy::cast_precision_loss)]
+        let ticks = (event.tick - tick) as f64;
+        time += ticks * f64::from(tempo) / 1_000_000.0 / division;
+        tick = event.tick;
+        if let Kind::Tempo(value) = event.kind {
+            tempo = value.max(1);
+        }
+        timed.push(Timed {
+            time,
+            kind: event.kind,
+        });
+    }
+    Ok(timed)
 }
 
-/// The samples of a MIDI file at `rate` samples a second.
+/// The samples of a MIDI file at `rate` samples a second, for the channels of
+/// `arrangement`.
 ///
 /// # Errors
 /// Returns an error when the data is not a MIDI file with ticks per quarter note.
-pub fn render(bytes: &[u8], rate: u32) -> Result<Pcm, Error> {
-    let notes = notes(bytes)?;
+pub fn render(bytes: &[u8], rate: u32, arrangement: Arrangement) -> Result<Pcm, Error> {
+    let notes: Vec<Note> = notes(bytes)?
+        .into_iter()
+        .filter_map(|note| match arrangement.role(note.channel)? {
+            Role::Melodic => Some(note),
+            Role::Drums => Some(Note {
+                channel: DRUM_CHANNEL,
+                ..note
+            }),
+        })
+        .collect();
     let rate_f = f64::from(rate);
     let end = notes
         .iter()
@@ -87,8 +162,8 @@ struct Event {
     kind: Kind,
 }
 
-#[derive(Debug, Clone, Copy)]
-enum Kind {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
     NoteOn { channel: u8, key: u8, velocity: u8 },
     NoteOff { channel: u8, key: u8 },
     Controller { channel: u8, number: u8, value: u8 },
@@ -195,24 +270,19 @@ struct Channel {
     expression: u8,
 }
 
-fn play(events: &[Event], division: f64) -> Vec<Note> {
+fn play(events: &[Timed]) -> Vec<Note> {
     let mut channels = [Channel {
         program: 0,
         volume: 100,
         expression: 127,
     }; 16];
-    let mut tempo = DEFAULT_TEMPO;
     let mut time = 0.0;
-    let mut tick = 0;
     let mut sounding: Vec<Note> = Vec::new();
     let mut notes = Vec::new();
     for event in events {
-        #[allow(clippy::cast_precision_loss)]
-        let ticks = (event.tick - tick) as f64;
-        time += ticks * f64::from(tempo) / 1_000_000.0 / division;
-        tick = event.tick;
+        time = event.time;
         match event.kind {
-            Kind::Tempo(value) => tempo = value.max(1),
+            Kind::Tempo(_) => {}
             Kind::Program { channel, program } => channels[usize::from(channel)].program = program,
             Kind::Controller {
                 channel,
@@ -552,7 +622,7 @@ mod tests {
 
     #[test]
     fn the_samples_last_until_the_end_of_the_last_sound_and_stay_in_range() {
-        let pcm = render(&file(), 8000).unwrap();
+        let pcm = render(&file(), 8000, Arrangement::Extended).unwrap();
         assert_eq!(pcm.rate, 8000);
         assert_eq!(pcm.samples.len(), 8000 * 3 + 2000 + 1);
         assert!(pcm.samples.iter().all(|sample| sample.abs() <= 1.0));

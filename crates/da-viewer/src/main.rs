@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 
 use da_engine::window::CLIENT;
 use da_formats::GameData;
-use da_frontend::{AUDIO_RATE, HELP_FILE, Picture, Play, Request, gamepad_help, key_help};
+use da_frontend::{
+    ADLIB_DRIVER_FILE, AUDIO_RATE, HELP_FILE, Picture, Play, Request, gamepad_help, key_help,
+};
 use da_input::{
     Axis, Change, Control, ControlEvent, Device, GamepadButton, GamepadStyle, KeyCode,
     PointerAction, PointerEvent, StickReader,
@@ -384,9 +386,9 @@ impl FileBoxes {
     }
 }
 
-/// Gives to `play` the sound files that it finds in the folder of `daw`, and the WAVE
-/// resources of the program. A missing file stays silent.
-/// Gives the sound, music and help files of the folder of the data file to the game.
+/// Gives the sound, music and help files of the folder of `daw` to the game, and the WAVE
+/// resources of the program. A missing file stays silent. The Windows 3.1 Ad Lib driver
+/// (`msadlib.drv`) is optional: it gives the instruments of the Windows 3.11 synthesizer.
 fn load_sounds_and_help(play: &mut Play, daw: &Path, exe: &[u8]) {
     let folder = daw.parent().unwrap_or(Path::new("."));
     let found: HashMap<String, PathBuf> = fs::read_dir(folder)
@@ -398,6 +400,11 @@ fn load_sounds_and_help(play: &mut Play, daw: &Path, exe: &[u8]) {
             (name, entry.path())
         })
         .collect();
+    if let Some(bytes) = read_found(&found, ADLIB_DRIVER_FILE)
+        && let Err(error) = play.add_adlib_driver(&bytes)
+    {
+        eprintln!("da-viewer: {error}");
+    }
     let mut missing = Vec::new();
     for name in play.sound_files() {
         let bytes = if name == "deskadv.exe" {
@@ -421,7 +428,6 @@ fn load_sounds_and_help(play: &mut Play, daw: &Path, exe: &[u8]) {
             folder.display()
         );
     }
-    play.set_up_sound();
     match read_found(&found, HELP_FILE).map(|bytes| play.add_help_file(&bytes)) {
         Some(Ok(())) => {}
         Some(Err(error)) => eprintln!("da-viewer: {HELP_FILE}: {error}"),

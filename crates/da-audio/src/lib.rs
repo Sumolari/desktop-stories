@@ -4,11 +4,13 @@
 //! The original plays its WAV files with `WaveMix` (`WAVEMIX.DLL`, 8 channels) and its MIDI
 //! files with the MCI sequencer of Windows, which plays them with the synthesizer of the
 //! sound card. This crate decodes the WAV files ([`wave`]), makes samples from the MIDI
-//! files with a small synthesizer of its own ([`midi`]), and mixes both ([`Mixer`]). The
-//! synthesizer does not sound like a sound card of 1996.
+//! files ([`midi`]: a small additive synthesizer; [`fm`]: an FM driver on an OPL2 chip
+//! emulator, [`opl`], as the Ad Lib driver of Windows 3.1), and mixes both ([`Mixer`]).
 
+pub mod fm;
 pub mod midi;
 mod mixer;
+pub mod opl;
 pub mod wave;
 
 use std::fmt;

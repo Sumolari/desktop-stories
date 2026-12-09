@@ -13,7 +13,7 @@ extension VolumeControl: CaseIterable, Identifiable {
     }
 }
 
-/// The volume controls of the game: overall, music and effects.
+/// The volume controls of the game (overall, music and effects) and the music synthesizer.
 struct VolumeView: View {
     @ObservedObject var model: GameModel
 
@@ -23,6 +23,14 @@ struct VolumeView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("\(control.title): \(model.volume(control)) %")
                     adjuster(control)
+                }
+            }
+            Picker(
+                "Sintetizador",
+                selection: Binding(get: { model.synthesizer }, set: { model.setSynthesizer($0) })
+            ) {
+                ForEach(model.synthesizerNames, id: \.self) { name in
+                    Text(name).tag(name)
                 }
             }
         }

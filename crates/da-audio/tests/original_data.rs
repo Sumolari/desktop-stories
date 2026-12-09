@@ -5,6 +5,9 @@
 use std::path::Path;
 use std::time::Instant;
 
+/// A synthesizer name and a function that renders the file with it.
+type Render<'a> = (&'a str, Box<dyn Fn() -> da_audio::Pcm + 'a>);
+
 fn read(name: &str) -> Vec<u8> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../binary")
@@ -31,20 +34,100 @@ fn all_wave_files_are_mono_8_bit_at_11025_hertz() {
 #[test]
 #[ignore = "needs the original game files"]
 fn all_midi_files_give_music() {
+    use da_audio::fm::{self, Bank};
+    use da_audio::midi::{self, Arrangement};
+
+    let bank = Bank::freedoom();
     for name in ["defeat", "eerie", "flourish", "theme", "themw3", "victory"] {
-        let start = Instant::now();
-        let pcm = da_audio::midi::render(&read(&format!("{name}.mi_")), 22050).expect(name);
-        #[allow(clippy::cast_precision_loss)]
-        let seconds = pcm.samples.len() as f64 / 22050.0;
-        let peak = pcm
-            .samples
+        let bytes = read(&format!("{name}.mi_"));
+        let renders: [Render; 3] = [
+            (
+                "simple, extended",
+                Box::new(|| midi::render(&bytes, 22050, Arrangement::Extended).expect(name)),
+            ),
+            (
+                "simple, base",
+                Box::new(|| midi::render(&bytes, 22050, Arrangement::Base).expect(name)),
+            ),
+            (
+                "OPL2 Freedoom, base",
+                Box::new(|| fm::render(&bytes, 22050, &bank, Arrangement::Base).expect(name)),
+            ),
+        ];
+        for (synthesizer, render) in renders {
+            let start = Instant::now();
+            let pcm = render();
+            #[allow(clippy::cast_precision_loss)]
+            let seconds = pcm.samples.len() as f64 / 22050.0;
+            let peak = pcm
+                .samples
+                .iter()
+                .fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
+            println!(
+                "{name} ({synthesizer}): {seconds:.1} s, peak {peak:.2}, made in {} ms",
+                start.elapsed().as_millis()
+            );
+            assert!(seconds > 1.0, "{name}");
+            assert!(peak > 0.05, "{name}");
+        }
+    }
+}
+
+/// Writes the theme and the world start sound, made with the bank of the Windows 3.1 Ad
+/// Lib driver, as WAV files, to compare them with a recording of the original. The driver
+/// is Microsoft data and is not in the repository: give its path in `DA_MSADLIB`, and a
+/// folder for the WAV files in `DA_RENDER_DIR`.
+#[test]
+#[ignore = "needs the original game files and MSADLIB.DRV"]
+fn the_ad_lib_driver_bank_renders_the_theme() {
+    use da_audio::fm::{self, Bank};
+    use da_audio::midi::Arrangement;
+    use da_formats::ne::{self, Id};
+
+    let (Ok(driver), Ok(folder)) = (std::env::var("DA_MSADLIB"), std::env::var("DA_RENDER_DIR"))
+    else {
+        println!("DA_MSADLIB or DA_RENDER_DIR is not set");
+        return;
+    };
+    let driver = std::fs::read(driver).expect("MSADLIB.DRV");
+    let resources = ne::resources(&driver).expect("NE resources");
+    let resource = |kind: u16| {
+        resources
             .iter()
-            .fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
-        println!(
-            "{name}: {seconds:.1} s, peak {peak:.2}, made in {} ms",
-            start.elapsed().as_millis()
-        );
-        assert!(seconds > 1.0, "{name}");
-        assert!(peak > 0.05, "{name}");
+            .find(|resource| resource.kind == Id::Number(kind) && resource.id == Id::Number(1))
+            .expect("bank resource")
+            .data
+    };
+    let bank = Bank::from_adlib(resource(256), resource(257)).expect("bank");
+    for name in ["flourish", "themw3"] {
+        for (label, bank) in [("adlib", &bank), ("freedoom", &Bank::freedoom())] {
+            let pcm = fm::render(
+                &read(&format!("{name}.mi_")),
+                44100,
+                bank,
+                Arrangement::Base,
+            )
+            .expect(name);
+            let mut wav = b"RIFF".to_vec();
+            let data_len = u32::try_from(pcm.samples.len() * 2).unwrap();
+            wav.extend((36 + data_len).to_le_bytes());
+            wav.extend(b"WAVEfmt ");
+            wav.extend(16_u32.to_le_bytes());
+            wav.extend(1_u16.to_le_bytes());
+            wav.extend(1_u16.to_le_bytes());
+            wav.extend(44100_u32.to_le_bytes());
+            wav.extend((44100_u32 * 2).to_le_bytes());
+            wav.extend(2_u16.to_le_bytes());
+            wav.extend(16_u16.to_le_bytes());
+            wav.extend(b"data");
+            wav.extend(data_len.to_le_bytes());
+            for sample in &pcm.samples {
+                #[allow(clippy::cast_possible_truncation)]
+                wav.extend(((sample * 32767.0) as i16).to_le_bytes());
+            }
+            let path = Path::new(&folder).join(format!("{name}-{label}.wav"));
+            std::fs::write(&path, wav).expect("WAV file");
+            println!("{}", path.display());
+        }
     }
 }

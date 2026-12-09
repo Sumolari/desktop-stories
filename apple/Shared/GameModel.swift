@@ -103,6 +103,11 @@ final class GameModel: ObservableObject {
             let profile = (try? String(contentsOf: GameFiles.profileURL, encoding: .utf8)) ?? ""
             game.loadProfile(text: profile)
             savedProfileChanges = game.profileChanges()
+            // Optional: the instruments of the Windows 3.11 synthesizer.
+            if let url = files.file(named: game.adlibDriverFileName()),
+               let bytes = try? Data(contentsOf: url) {
+                try? game.addAdlibDriver(bytes: bytes)
+            }
             for name in game.soundFiles() {
                 if let url = files.file(named: name), let bytes = try? Data(contentsOf: url) {
                     try? game.addSoundFile(name: name, bytes: bytes)
@@ -112,7 +117,6 @@ final class GameModel: ObservableObject {
                let bytes = try? Data(contentsOf: url) {
                 try? game.addHelpFile(bytes: bytes)
             }
-            game.setUpSound()
             // The original starts a game in a new world at its start, without a key.
             try? game.startWorld()
             self.game = game
@@ -305,6 +309,17 @@ final class GameModel: ObservableObject {
         guard let game else { return }
         objectWillChange.send()
         game.setVolume(control: control, percent: UInt8(clamping: max(0, percent)))
+    }
+
+    var synthesizerNames: [String] { game?.synthesizerNames() ?? [] }
+
+    var synthesizer: String { game?.synthesizer() ?? "" }
+
+    /// Selects the music synthesizer; the step loop saves the profile, which keeps it.
+    func setSynthesizer(_ name: String) {
+        guard let game else { return }
+        objectWillChange.send()
+        try? game.setSynthesizer(name: name)
     }
 
     func itemName(_ item: UInt16) -> String {

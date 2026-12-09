@@ -13,8 +13,12 @@
 //! - On Windows 3.x the theme is `THEMW3.MID`, not the `THEME.MID` of the sound list
 //!   (`seg3:0xE30F`). The start of the first game in a run of the program plays the
 //!   theme once (`seg4:0x2AD0`, `play THEME from 0`).
-//! - On Windows 95 the theme is `THEME.MID`, and the sound set-up at the program start
-//!   plays it (`seg3:0xE3BD`, `seg4:0x6DD0`). The start of a game does not play it.
+//! - The sound set-up (`seg4:0x4C54`) runs at frame 0 of the start frames of the first
+//!   game, after the world start. It opens the MCI aliases of the music, so the world
+//!   start sound of the first world does not play (QEMU recording, 2026-12-09: on Windows
+//!   3.11 the first sound of a run is the theme).
+//! - On Windows 95 the theme is `THEME.MID`, and the sound set-up plays it (`seg3:0xE3BD`,
+//!   `seg4:0x6DD0`). The start of a game does not play it.
 //! - The `WAVE` resource of the program for the bananas plays without a test of
 //!   `PlaySound` (`seg4:0x3FFA`).
 //! - "Música Activada" off stops all music (`seg3:0xC140`, `seg4:0x6E34`); on, it starts
@@ -23,6 +27,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use da_audio::fm::Bank;
+use da_audio::midi::Arrangement;
 use da_audio::{Gains, Mixer, Pcm};
 use da_formats::GameData;
 use da_formats::ne::{self, Id};
@@ -44,6 +50,48 @@ const EXTRA_FILES: [(&str, u16); 3] = [
 ];
 /// The name of the program file, which has the `WAVE` resources.
 const PROGRAM_FILE: &str = "deskadv.exe";
+/// The Ad Lib driver of Windows 3.1, with the instrument bank of the FM synthesizer.
+pub const ADLIB_DRIVER_FILE: &str = "msadlib.drv";
+
+/// How the front ends make the samples of the MIDI files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Synthesizer {
+    /// As Windows 3.11 with a Sound Blaster in QEMU: the FM arrangement (channels 13 to 16)
+    /// on an OPL2 chip, with the instruments of the Windows Ad Lib driver when the player
+    /// gives [`ADLIB_DRIVER_FILE`], else with the Freedoom bank.
+    Windows3,
+    /// A small additive synthesizer of this project, with the General MIDI arrangement
+    /// (channels 1 to 10).
+    Simple,
+}
+
+impl Synthesizer {
+    pub const ALL: [Self; 2] = [Self::Windows3, Self::Simple];
+
+    /// The name of the synthesizer, also its value in the profile.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Windows3 => "Windows 3.11",
+            Self::Simple => "Simple",
+        }
+    }
+
+    /// The synthesizer with `name` (see [`Synthesizer::name`]).
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|synthesizer| synthesizer.name() == name)
+    }
+}
+
+/// Where a MIDI file plays: a sound number, or the theme of Windows 3.x.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum MusicSlot {
+    Number(u16),
+    ThemeWindows3,
+}
 
 /// A volume control of the front ends; the original has none (Windows sets the volume).
 /// Each is a percent: at 100 the sounds are as loud as in the original.
@@ -81,6 +129,10 @@ impl Volume {
 /// The highest percent of a [`Volume`].
 pub const MAX_VOLUME: u8 = 100;
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the two sound options of the profile, the Windows version and the set-up"
+)]
 #[derive(Debug, Clone)]
 pub struct Audio {
     /// The file of each sound number, in lowercase without its folder.
@@ -88,6 +140,10 @@ pub struct Audio {
     waves: HashMap<u16, Arc<Pcm>>,
     music: HashMap<u16, Arc<Pcm>>,
     theme_windows_3: Option<Arc<Pcm>>,
+    /// The bytes of the MIDI files, to make their samples again with another synthesizer.
+    midi_files: HashMap<MusicSlot, Arc<[u8]>>,
+    synthesizer: Synthesizer,
+    fm_bank: Arc<Bank>,
     program_waves: HashMap<u16, Arc<Pcm>>,
     mixer: Mixer,
     pub play_sound: bool,
@@ -95,6 +151,8 @@ pub struct Audio {
     /// Play as the original on Windows 95, not on Windows 3.x.
     pub windows_95: bool,
     theme: Theme,
+    /// The sound set-up ran, so the MCI aliases of the music are open.
+    set_up_done: bool,
     /// The percents of [`Volume::CONTROLS`].
     volumes: [u8; 3],
 }
@@ -122,12 +180,16 @@ impl Audio {
             waves: HashMap::new(),
             music: HashMap::new(),
             theme_windows_3: None,
+            midi_files: HashMap::new(),
+            synthesizer: Synthesizer::Windows3,
+            fm_bank: Arc::new(Bank::freedoom()),
             program_waves: HashMap::new(),
             mixer: Mixer::new(AUDIO_RATE),
             play_sound: true,
             play_music: true,
             windows_95: false,
             theme: Theme::NoGame,
+            set_up_done: false,
             volumes: [MAX_VOLUME; 3],
         }
     }
@@ -169,20 +231,94 @@ impl Audio {
             .collect();
         for number in numbers {
             if is_music(number) {
-                let pcm = Arc::new(
-                    da_audio::midi::render(&bytes, AUDIO_RATE)
-                        .map_err(|error| format!("{name}: {error}"))?,
-                );
-                if name == THEME_WINDOWS_3 {
-                    self.theme_windows_3 = Some(pcm);
+                let slot = if name == THEME_WINDOWS_3 {
+                    MusicSlot::ThemeWindows3
                 } else {
-                    self.music.insert(number, pcm);
-                }
+                    MusicSlot::Number(number)
+                };
+                let bytes: Arc<[u8]> = Arc::from(&*bytes);
+                let pcm = self
+                    .render(&bytes)
+                    .map_err(|error| format!("{name}: {error}"))?;
+                self.midi_files.insert(slot, bytes);
+                self.store_music(slot, pcm);
             } else {
                 let pcm =
                     da_audio::wave::decode(&bytes).map_err(|error| format!("{name}: {error}"))?;
                 self.waves.insert(number, Arc::new(pcm));
             }
+        }
+        Ok(())
+    }
+
+    fn render(&self, midi: &[u8]) -> Result<Pcm, da_audio::Error> {
+        match self.synthesizer {
+            Synthesizer::Windows3 => {
+                da_audio::fm::render(midi, AUDIO_RATE, &self.fm_bank, Arrangement::Base)
+            }
+            Synthesizer::Simple => da_audio::midi::render(midi, AUDIO_RATE, Arrangement::Extended),
+        }
+    }
+
+    fn store_music(&mut self, slot: MusicSlot, pcm: Pcm) {
+        let pcm = Arc::new(pcm);
+        match slot {
+            MusicSlot::ThemeWindows3 => self.theme_windows_3 = Some(pcm),
+            MusicSlot::Number(number) => {
+                self.music.insert(number, pcm);
+            }
+        }
+    }
+
+    /// Makes the samples of all MIDI files again, after a change of the synthesizer or of
+    /// its bank. A file that fails keeps its last samples.
+    fn render_all(&mut self) {
+        let files: Vec<(MusicSlot, Arc<[u8]>)> = self
+            .midi_files
+            .iter()
+            .map(|(slot, bytes)| (*slot, Arc::clone(bytes)))
+            .collect();
+        for (slot, bytes) in files {
+            if let Ok(pcm) = self.render(&bytes) {
+                self.store_music(slot, pcm);
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn synthesizer(&self) -> Synthesizer {
+        self.synthesizer
+    }
+
+    /// Selects the synthesizer of the MIDI files. The music that plays now goes on with the
+    /// last synthesizer.
+    pub fn set_synthesizer(&mut self, synthesizer: Synthesizer) {
+        if synthesizer != self.synthesizer {
+            self.synthesizer = synthesizer;
+            self.render_all();
+        }
+    }
+
+    /// Takes the instrument bank of the Windows 3.1 Ad Lib driver ([`ADLIB_DRIVER_FILE`],
+    /// packed or not): its resources 256 (the bank) and 257 (the drum map).
+    ///
+    /// # Errors
+    /// Returns an error when the file is not that driver.
+    pub fn add_adlib_driver(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let error = |error: &dyn std::fmt::Display| format!("{ADLIB_DRIVER_FILE}: {error}");
+        let bytes = da_formats::szdd::expand_if_packed(bytes).map_err(|e| error(&e))?;
+        let resources = ne::resources(&bytes).map_err(|e| error(&e))?;
+        let resource = |kind: u16| {
+            resources
+                .iter()
+                .find(|resource| resource.kind == Id::Number(kind) && resource.id == Id::Number(1))
+                .map(|resource| resource.data)
+                .ok_or_else(|| error(&format!("no resource {kind}")))
+        };
+        let bank = Bank::from_adlib(resource(256)?, resource(257)?).map_err(|e| error(&e))?;
+        self.fm_bank = Arc::new(bank);
+        if self.synthesizer == Synthesizer::Windows3 {
+            self.render_all();
         }
         Ok(())
     }
@@ -196,6 +332,7 @@ impl Audio {
                 self.music.get(&number)
             };
             if self.play_music
+                && self.set_up_done
                 && let Some(pcm) = pcm
             {
                 self.mixer.play_music(usize::from(number), Arc::clone(pcm));
@@ -214,8 +351,9 @@ impl Audio {
         }
     }
 
-    /// A game starts: its start frames (timer mode 11) run.
+    /// A game starts: its start frames (timer mode 11) run. Frame 0 runs the sound set-up.
     pub fn game_starts(&mut self) {
+        self.set_up();
         if self.theme == Theme::NoGame {
             self.theme = Theme::GameStarts;
         }
@@ -234,9 +372,14 @@ impl Audio {
         }
     }
 
-    /// The sound set-up at the program start: on Windows 95 the theme plays. Call it
-    /// once, after [`Audio::add_file`] got the files.
-    pub fn set_up(&mut self) {
+    /// The sound set-up (`seg4:0x4C54`, from frame 0 of the start frames): it opens the MCI
+    /// aliases of the music, and on Windows 95 the theme plays. It returns at once when it
+    /// ran before.
+    fn set_up(&mut self) {
+        if self.set_up_done {
+            return;
+        }
+        self.set_up_done = true;
         if self.windows_95 {
             self.sound(THEME);
         }
@@ -358,12 +501,8 @@ mod tests {
         audio.music.insert(THEME, music(0.25));
         audio.theme_windows_3 = Some(music(0.5));
         let mut out = [0.0; 1];
-        audio.set_up();
-        audio.mix(&mut out);
-        assert_eq!(out, [0.0], "Windows 3.x");
-
         audio.windows_95 = true;
-        audio.set_up();
+        audio.game_starts();
         audio.mix(&mut out);
         assert_eq!(out, [0.25]);
         audio.set_play_music(false);
@@ -371,7 +510,11 @@ mod tests {
         audio.game_starts();
         audio.start_frames_ended();
         audio.mix(&mut out);
-        assert_eq!(out, [0.0], "no play at the start of a game");
+        assert_eq!(
+            out,
+            [0.0],
+            "the set-up runs once; no play at the start of a game"
+        );
         audio.sound(THEME);
         audio.mix(&mut out);
         assert_eq!(out, [0.25]);
@@ -379,6 +522,26 @@ mod tests {
         audio.sound(THEME);
         audio.mix(&mut out);
         assert_eq!(out, [0.5]);
+    }
+
+    #[test]
+    fn the_music_waits_for_the_set_up_of_the_first_start_frames() {
+        let mut audio = audio();
+        audio.music.insert(FIRST_MUSIC, music(0.25));
+        let mut out = [0.0; 1];
+        audio.world_starts();
+        audio.mix(&mut out);
+        assert_eq!(
+            out,
+            [0.0],
+            "the first world start: the aliases are not open"
+        );
+        audio.game_starts();
+        audio.mix(&mut out);
+        assert_eq!(out, [0.0], "no music at the set-up on Windows 3.x");
+        audio.world_starts();
+        audio.mix(&mut out);
+        assert_eq!(out, [0.25]);
     }
 
     #[test]

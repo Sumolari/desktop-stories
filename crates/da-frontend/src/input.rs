@@ -46,6 +46,8 @@ pub enum Action {
     StartupImage,
     /// Turns a toggle on or off.
     FlipToggle(Toggle),
+    /// Selects the next synthesizer of the music.
+    NextSynthesizer,
 }
 
 /// The walk buttons, in the order of [`Direction8::ALL`].
@@ -87,6 +89,7 @@ impl Action {
             Self::NewWorld => "new world".to_owned(),
             Self::DebugWorld => "debug world: the goal zone right of the start".to_owned(),
             Self::StartupImage => "start-up image".to_owned(),
+            Self::NextSynthesizer => "next music synthesizer".to_owned(),
             Self::FlipToggle(toggle) => {
                 let info = toggle.info();
                 let default = if info.default { "on" } else { "off" };
@@ -184,6 +187,7 @@ pub fn default_bindings() -> Bindings<Action> {
         (Control::Char('b'), Action::NewWorld),
         (Control::Char('v'), Action::DebugWorld),
         (Control::Char('h'), Action::StartupImage),
+        (Control::Char('y'), Action::NextSynthesizer),
     ];
     for (control, action) in others {
         bindings.bind(control, action);
