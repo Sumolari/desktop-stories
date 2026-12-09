@@ -7,7 +7,7 @@
 //! - [`MAGIC`], then the start of the sample data in the SoundFont file, the sample count
 //!   and the length of the SoundFont file (each `u32`);
 //! - the bytes of the SoundFont file before the samples, then the bytes after them;
-//! - the blocks of [`BLOCK`] samples (the last can be shorter), as one bit stream with the
+//! - the blocks of 1024 samples (the last can be shorter), as one bit stream with the
 //!   high bit first: the order (2 bits), the Rice parameter k (5 bits), then each error
 //!   in zigzag form (0, -1, 1, -2, … as 0, 1, 2, 3, …): the value >> k as that many 0 bits
 //!   and a 1 bit, then the low k bits.

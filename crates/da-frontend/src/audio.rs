@@ -63,13 +63,14 @@ pub const DRIVER_FILES: [&str; 2] = [ADLIB_DRIVER_FILE, SB16_DRIVER_FILE];
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Synthesizer {
     /// As Windows 3.11 with a Sound Blaster in QEMU: the FM arrangement (channels 13 to 16)
-    /// on an OPL2 chip, with the instruments of the Windows Ad Lib driver when the player
-    /// gives [`ADLIB_DRIVER_FILE`], else with the Freedoom bank.
+    /// on an OPL2 chip with the rules of the Windows Ad Lib driver, and its instruments when
+    /// the player gives [`ADLIB_DRIVER_FILE`], else the Freedoom bank.
     Windows3,
-    /// As Windows 95 with a Sound Blaster 16 in QEMU: all 16 channels (both arrangements at
-    /// once, drums only on channel 10) on an OPL2 chip, with the instruments of the Sound
-    /// Blaster 16 driver when the player gives [`SB16_DRIVER_FILE`], else with the
-    /// Freedoom bank.
+    /// As Windows 95 with a Sound Blaster 16: all 16 channels (both arrangements at once,
+    /// drums only on channel 10) on the 18 channels of an OPL3 chip with the rules of the
+    /// Sound Blaster 16 driver, and its instruments when the player gives
+    /// [`SB16_DRIVER_FILE`], else the Freedoom bank. (QEMU has only an OPL2, and there the
+    /// channels 9 to 17 of the driver play on the channels 0 to 8.)
     Windows95,
     /// A modern SoundFont synthesizer (`rustysynth`) with the FluidR3Mono GM SoundFont, with
     /// the General MIDI arrangement (channels 1 to 10).
@@ -302,7 +303,7 @@ impl Audio {
                 AUDIO_RATE,
                 &self.sb16_bank,
                 Arrangement::All,
-                Driver::Generic,
+                Driver::Sb16,
             ),
             Synthesizer::Modern => match &self.sound_font {
                 Some(LoadedSoundFont(sound_font)) => {

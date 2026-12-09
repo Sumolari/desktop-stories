@@ -1,13 +1,15 @@
 //! MIDI files on the OPL2 chip ([`crate::opl`]), as an FM driver of Windows plays them.
 //!
-//! A [`Bank`] gives the register values of each General MIDI program and  key. Two
+//! A [`Bank`] gives the register values of each General MIDI program and drum key. Three
 //! formats load:
 //! - The DMX `GENMIDI` format. [`Bank::freedoom`] is the bank of the Freedoom project
 //!   (BSD license, see `banks/README.md`): 2-operator voices, one or two for each note,
-//!   and the s as melodic voices with a fixed note.
+//!   and the drums as melodic voices with a fixed note.
 //! - The Ad Lib `BNK` format with a drum map: the resources 256 and 257 of the Windows 3.1
 //!   driver `MSADLIB.DRV` ([`Bank::from_adlib`]). Its drums use the rhythm mode of the
 //!   chip, so 6 channels stay for the melodic notes.
+//! - The patches and drum map of the Windows 95 driver `SB16.VXD`
+//!   ([`Bank::from_sb16_vxd`]).
 //!
 //! A [`Driver`] gives the rules of the Windows driver: how a note gets a chip channel, and
 //! how the velocity (and the channel volume) lower the level of the carrier (and of the
@@ -41,6 +43,9 @@ const MODULATOR_OFFSET: [u8; 9] = [0x00, 0x01, 0x02, 0x08, 0x09, 0x0A, 0x10, 0x1
 
 /// The chip level of one full voice in [`Pcm`] samples.
 const OUTPUT_SCALE: f32 = 1.0 / 16_000.0;
+/// The scale of the two chips of [`Driver::Sb16`], for a loudness near that of one chip: the
+/// theme does not clip, and the other drivers play it about as loud.
+const TWO_CHIP_SCALE: f32 = OUTPUT_SCALE * 0.6;
 /// The longest time that the notes ring after the last event of a file.
 const TAIL_SECONDS: f64 = 3.0;
 
@@ -117,6 +122,12 @@ pub enum Driver {
     /// ([`Bank::with_adlib_transpose`]), the lowest free channel (else the channel of the
     /// note that started first), and a program change ends the notes of its channel.
     AdLib,
+    /// `SB16.VXD`, the FM synthesizer of the Windows 95 Sound Blaster 16 driver (its code
+    /// read): the level steps of the bank ([`Bank::from_sb16_vxd`]) for the velocity and
+    /// the volume (controller 7, for the next notes only), the octave of the patch, the
+    /// F-numbers of the driver, and its voice choice on the 18 channels of an OPL3. No
+    /// expression controller, and a program change does not end notes.
+    Sb16,
     /// The General MIDI level curve (40 log10) of velocity, volume and expression, and the
     /// voice that is free for the longest time. For drivers whose code was not read.
     Generic,
@@ -195,6 +206,8 @@ impl Drum {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Instrument {
+    /// The number of the record in the bank. Drum keys can share a record.
+    patch: u16,
     voices: Vec<Voice>,
     fixed_note: Option<u8>,
     drum: Option<Drum>,
@@ -207,6 +220,20 @@ pub struct Bank {
     drums: BTreeMap<u8, Instrument>,
     /// Semitones added to the keys of each program by [`Driver::AdLib`].
     transpose: [i8; 128],
+    /// Steps of 0.75 dB for a velocity or volume / 4, for [`Driver::Sb16`].
+    sb16_steps: [u8; 32],
+}
+
+/// A 21 log10 curve that is at most 2 steps from the table of `SB16.VXD`, for banks
+/// without that table.
+fn default_sb16_steps() -> [u8; 32] {
+    std::array::from_fn(|index| {
+        let value = f64::from(u8::try_from(index).unwrap_or(0)) * 4.0 + 2.0;
+        let steps = (-21.0 * (value / 120.0).log10() / 0.75).round();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let steps = steps.clamp(0.0, 40.0) as u8;
+        steps
+    })
 }
 
 impl Bank {
@@ -234,13 +261,15 @@ impl Bank {
             .as_chunks::<GENMIDI_RECORD>()
             .0
             .iter()
-            .map(|record| genmidi_instrument(record))
+            .zip(0..)
+            .map(|(record, patch)| genmidi_instrument(patch, record))
             .collect();
         let (melodic, drums) = instruments.split_at(128);
         Ok(Self {
             melodic: melodic.to_vec(),
             drums: (FIRST_DRUM_KEY..).zip(drums.iter().cloned()).collect(),
             transpose: [0; 128],
+            sb16_steps: default_sb16_steps(),
         })
     }
 
@@ -261,7 +290,8 @@ impl Bank {
         let data = u32_at(header, 6);
         let record = |index: usize| {
             let start = data.checked_add(index.checked_mul(BNK_RECORD)?)?;
-            bank.get(start..start + BNK_RECORD).map(bnk_instrument)
+            bank.get(start..start + BNK_RECORD)
+                .map(|record| bnk_instrument(u16::try_from(index).unwrap_or(u16::MAX), record))
         };
         let mut melodic = vec![None; 128];
         for entry in 0..count {
@@ -293,6 +323,7 @@ impl Bank {
             }
         }
         let silent = Instrument {
+            patch: u16::MAX,
             voices: vec![Voice::default()],
             fixed_note: None,
             drum: None,
@@ -304,6 +335,7 @@ impl Bank {
                 .collect(),
             drums,
             transpose: [0; 128],
+            sb16_steps: default_sb16_steps(),
         })
     }
 
@@ -315,6 +347,11 @@ impl Bank {
     ///   patches follow from record 128.
     /// - the operator offsets of the 18 OPL3 channels, as 16-bit values, then the drum
     ///   map: for keys 35 to 87, the drum patch (from record 128) and the note to play.
+    /// - after the drum map, the F-numbers of the 12 notes and the 32 level steps
+    ///   of [`Driver::Sb16`].
+    ///
+    /// The block of `B0[0]` moves the note by octaves from block 4: the driver plays the
+    /// drum patches 42 to 52 (keys 77 to 87) 4 octaves down.
     ///
     /// # Errors
     /// Returns an error when the data has no such bank.
@@ -325,7 +362,7 @@ impl Bank {
             bytes
                 .get(at..at + SB16_RECORD)
                 .filter(|record| sb16_record_shape(record))
-                .map(sb16_instrument)
+                .map(|record| sb16_instrument(u16::try_from(index).unwrap_or(u16::MAX), record))
         };
         let melodic = (0..128)
             .map(|index| record(index).ok_or(Error::Truncated("SB16.VXD bank")))
@@ -341,7 +378,8 @@ impl Bank {
         let mut drums = BTreeMap::new();
         for (key, &[patch, note]) in (FIRST_DRUM_KEY..).zip(map.as_chunks::<2>().0) {
             if let Some(mut instrument) = record(128 + usize::from(patch)) {
-                instrument.fixed_note = Some(note);
+                let shift = instrument.voices[0].note_offset;
+                instrument.fixed_note = Some(u8::try_from(i16::from(note) + shift).unwrap_or(0));
                 drums.insert(key, instrument);
             }
         }
@@ -349,6 +387,8 @@ impl Bank {
             melodic,
             drums,
             transpose: [0; 128],
+            sb16_steps: sb16_steps(&bytes[map_start + map.len()..])
+                .ok_or(Error::NotThisKind("SB16.VXD level steps"))?,
         })
     }
 
@@ -381,6 +421,19 @@ impl Bank {
     }
 }
 
+/// The first 32 bytes, in the next 256, that fall from 32 or more to 0: the level steps of
+/// `SB16.VXD` for a velocity or volume / 4 (`0x106A5B` and the controller 7 code, as
+/// loaded with the objects at 0x100000 times their number).
+fn sb16_steps(bytes: &[u8]) -> Option<[u8; 32]> {
+    bytes
+        .get(..bytes.len().min(256))?
+        .windows(32)
+        .find(|window| {
+            window[0] >= 32 && window[31] == 0 && window.windows(2).all(|pair| pair[0] >= pair[1])
+        })
+        .and_then(|window| window.try_into().ok())
+}
+
 const SB16_RECORD: usize = 28;
 /// The drum keys 35 to 87 of the drum map of `SB16.VXD`.
 const SB16_DRUM_KEYS: usize = 53;
@@ -410,7 +463,7 @@ fn sb16_records_start(bytes: &[u8]) -> Option<usize> {
     })
 }
 
-fn sb16_instrument(record: &[u8]) -> Instrument {
+fn sb16_instrument(patch: u16, record: &[u8]) -> Instrument {
     let operator = |bytes: &[u8]| OperatorRegisters {
         character: bytes[0],
         level: bytes[1],
@@ -419,12 +472,13 @@ fn sb16_instrument(record: &[u8]) -> Instrument {
         waveform: bytes[4],
     };
     Instrument {
+        patch,
         voices: vec![Voice {
             modulator: operator(&record[0..5]),
             carrier: operator(&record[5..10]),
             // The high bits select the OPL3 outputs; an OPL2 has one output.
             feedback_connection: record[24] & 0x0F,
-            note_offset: 0,
+            note_offset: (i16::from(record[22] >> 2 & 7) - 4) * 12,
             detune: 0,
         }],
         fixed_note: None,
@@ -437,7 +491,7 @@ fn u32_at(bytes: &[u8], at: usize) -> usize {
     usize::try_from(value).unwrap_or(usize::MAX)
 }
 
-fn genmidi_instrument(record: &[u8]) -> Instrument {
+fn genmidi_instrument(patch: u16, record: &[u8]) -> Instrument {
     let flags = u16::from_le_bytes([record[0], record[1]]);
     let fine_tuning = i16::from(record[2]);
     let operator = |bytes: &[u8]| OperatorRegisters {
@@ -459,6 +513,7 @@ fn genmidi_instrument(record: &[u8]) -> Instrument {
         voices.push(voice(&record[20..36], fine_tuning / 2 - 64));
     }
     Instrument {
+        patch,
         voices,
         fixed_note: (flags & 1 != 0).then_some(record[3]),
         drum: None,
@@ -468,7 +523,7 @@ fn genmidi_instrument(record: &[u8]) -> Instrument {
 /// An Ad Lib instrument record: mode, voice, two operators of 13 values (key scale level,
 /// multiple, feedback, attack, sustain level, sustain, decay, release, total level,
 /// tremolo, vibrato, key scale rate, FM connection) and two waveforms.
-fn bnk_instrument(record: &[u8]) -> Instrument {
+fn bnk_instrument(patch: u16, record: &[u8]) -> Instrument {
     let operator = |values: &[u8], waveform: u8| OperatorRegisters {
         character: (values[9] & 1) << 7
             | (values[10] & 1) << 6
@@ -489,6 +544,7 @@ fn bnk_instrument(record: &[u8]) -> Instrument {
         detune: 0,
     };
     Instrument {
+        patch,
         voices: vec![voice],
         fixed_note: None,
         drum: if record[0] == 0 {
@@ -534,6 +590,8 @@ struct ChannelState {
     program: u8,
     volume: u8,
     expression: u8,
+    /// The steps that [`Driver::Sb16`] adds for the volume.
+    sb16_volume: u8,
 }
 
 impl Default for ChannelState {
@@ -542,6 +600,7 @@ impl Default for ChannelState {
             program: 0,
             volume: 100,
             expression: 127,
+            sb16_volume: 4,
         }
     }
 }
@@ -554,6 +613,11 @@ struct ChipChannel {
     order: u64,
     /// When the last note started.
     started: u64,
+    /// The count of note-ons at the last note-on or note-off; 0 if never used
+    /// ([`Driver::Sb16`]).
+    stamp: u64,
+    /// The bank record of the last note.
+    patch: u16,
     voice: Voice,
     velocity: u8,
     frequency: (u16, u8),
@@ -561,6 +625,9 @@ struct ChipChannel {
 
 struct Player {
     chip: Opl2,
+    /// The second register bank of the OPL3 of [`Driver::Sb16`], in its mode of two
+    /// operators: as a second OPL2 (no patch of the driver uses the waveforms 4 to 7).
+    second: Option<Opl2>,
     arrangement: Arrangement,
     driver: Driver,
     channels: [ChannelState; 16],
@@ -568,25 +635,42 @@ struct Player {
     rhythm: bool,
     rhythm_keys: u8,
     order: u64,
+    /// The count of note-ons, from 1.
+    note_ons: u64,
+    sb16_steps: [u8; 32],
 }
 
 impl Player {
     fn new(bank: &Bank, arrangement: Arrangement, driver: Driver) -> Self {
-        let mut chip = Opl2::new();
-        chip.write(0x01, 0x20);
+        let new_chip = || {
+            let mut chip = Opl2::new();
+            chip.write(0x01, 0x20);
+            chip
+        };
+        let mut chip = new_chip();
+        // `SB16.VXD` always takes an OPL3 and its 18 channels (`0x10645F`).
+        let second = (driver == Driver::Sb16).then(new_chip);
         let rhythm = bank.uses_rhythm();
         if rhythm {
             chip.write(0xBD, 0x20);
         }
+        let count = match (rhythm, &second) {
+            (true, _) => 6,
+            (false, Some(_)) => 18,
+            (false, None) => 9,
+        };
         Self {
             chip,
+            second,
             arrangement,
             driver,
             channels: [ChannelState::default(); 16],
-            chip_channels: vec![ChipChannel::default(); if rhythm { 6 } else { 9 }],
+            chip_channels: vec![ChipChannel::default(); count],
             rhythm,
             rhythm_keys: 0,
             order: 0,
+            note_ons: 1,
+            sb16_steps: bank.sb16_steps,
         }
     }
 
@@ -607,19 +691,30 @@ impl Player {
                     if let Some(instrument) = bank.melodic.get(program) {
                         let note = match self.driver {
                             Driver::AdLib => adlib_note(key, bank.transpose[program]),
-                            Driver::Generic => key,
+                            Driver::Sb16 | Driver::Generic => key,
                         };
                         self.note_on(channel, key, note, velocity, instrument);
                     }
                 }
                 Some(Role::Drums) => {
                     if let Some(instrument) = bank.drums.get(&key) {
-                        self.note_on(channel, key, key, velocity, instrument);
+                        let owner_key = self.drum_owner_key(bank, key);
+                        self.note_on(channel, owner_key, key, velocity, instrument);
                     }
                 }
                 None => {}
             },
-            Kind::NoteOff { channel, key } => self.note_off(|owner| owner == (channel, key)),
+            Kind::NoteOff { channel, key } => {
+                if self.driver == Driver::Sb16 {
+                    let key = match self.arrangement.role(channel) {
+                        Some(Role::Drums) => self.drum_owner_key(bank, key),
+                        _ => key,
+                    };
+                    self.note_off_first((channel, key));
+                } else {
+                    self.note_off(|owner| owner == (channel, key));
+                }
+            }
             Kind::Program { channel, program } => {
                 if self.driver == Driver::AdLib
                     && self.arrangement.role(channel) == Some(Role::Melodic)
@@ -638,6 +733,14 @@ impl Player {
                         self.note_off(|_| true);
                     }
                 }
+                Driver::Sb16 => match number {
+                    7 => {
+                        self.channels[usize::from(channel)].sb16_volume =
+                            self.sb16_steps[usize::from(value.min(127) >> 2)];
+                    }
+                    120 | 123..=127 => self.note_off(|(owner, _)| owner == channel),
+                    _ => {}
+                },
                 Driver::Generic => {
                     let state = &mut self.channels[usize::from(channel)];
                     match number {
@@ -659,9 +762,22 @@ impl Player {
         }
     }
 
+    /// The key that a drum note of [`Driver::Sb16`] keeps: the note of the drum map (the
+    /// driver ends a note by its played note, `0x1074E0`).
+    fn drum_owner_key(&self, bank: &Bank, key: u8) -> u8 {
+        match (self.driver, bank.drums.get(&key)) {
+            (Driver::Sb16, Some(instrument)) => instrument.fixed_note.unwrap_or(key),
+            _ => key,
+        }
+    }
+
     fn gain(&self, channel: u8, velocity: u8) -> Gain {
         match self.driver {
             Driver::AdLib => Gain::AdLib(adlib_velocity(velocity)),
+            Driver::Sb16 => Gain::Steps(
+                self.sb16_steps[usize::from(velocity.min(127) >> 2)]
+                    + self.channels[usize::from(channel)].sb16_volume,
+            ),
             Driver::Generic => {
                 let state = self.channels[usize::from(channel)];
                 Gain::Steps(attenuation(&[velocity, state.volume, state.expression]))
@@ -679,18 +795,29 @@ impl Player {
             return;
         }
         for &voice in &instrument.voices {
-            let index = self.free_channel((channel, key));
-            let note = if instrument.fixed_note.is_some() {
-                f64::from(note)
+            let index = self.free_channel((channel, key), instrument.patch);
+            let semitones = if instrument.fixed_note.is_some() {
+                i16::from(note)
             } else {
-                f64::from(note) + f64::from(voice.note_offset)
-            } + f64::from(voice.detune) / 32.0;
-            let frequency = frequency(note);
+                i16::from(note) + voice.note_offset
+            };
+            let frequency = if self.driver == Driver::Sb16 {
+                sb16_frequency(
+                    u8::try_from(semitones.clamp(0, 127)).unwrap_or(0),
+                    voice.detune,
+                )
+            } else {
+                frequency(f64::from(semitones) + f64::from(voice.detune) / 32.0)
+            };
             let order = self.next_order();
+            let stamp = self.note_ons;
+            self.note_ons += 1;
             self.chip_channels[index] = ChipChannel {
                 owner: Some((channel, key)),
                 order,
                 started: order,
+                stamp,
+                patch: instrument.patch,
                 voice,
                 velocity,
                 frequency,
@@ -707,9 +834,12 @@ impl Player {
     /// - [`Driver::AdLib`] (`seg1:0x931`, `seg1:0x9C4`): the channel that plays the same
     ///   key of the same MIDI channel, else the free channel with the lowest number, else
     ///   the channel of the note that started first;
+    /// - [`Driver::Sb16`] (`0x106D16`): the free channel with the oldest stamp (one never
+    ///   used first), else the channel with the same patch and the oldest stamp, else the
+    ///   channel with the oldest stamp;
     /// - [`Driver::Generic`]: the channel that is free for the longest time, else the
     ///   oldest note.
-    fn free_channel(&mut self, owner: (u8, u8)) -> usize {
+    fn free_channel(&mut self, owner: (u8, u8), patch: u16) -> usize {
         let channels = self.chip_channels.iter().enumerate();
         let chosen = match self.driver {
             Driver::AdLib => {
@@ -721,6 +851,18 @@ impl Player {
                     .or_else(|| channels.min_by_key(|(_, state)| state.started))
                     .map_or(0, |(index, _)| index)
             }
+            Driver::Sb16 => channels
+                .clone()
+                .filter(|(_, state)| state.owner.is_none())
+                .min_by_key(|(_, state)| state.stamp)
+                .or_else(|| {
+                    channels
+                        .clone()
+                        .filter(|(_, state)| state.patch == patch)
+                        .min_by_key(|(_, state)| state.stamp)
+                })
+                .or_else(|| channels.min_by_key(|(_, state)| state.stamp))
+                .map_or(0, |(index, _)| index),
             Driver::Generic => channels
                 .clone()
                 .filter(|(_, state)| state.owner.is_none())
@@ -736,27 +878,34 @@ impl Player {
         chosen
     }
 
+    /// The chip of a chip channel, and the channel on that chip.
+    fn chip_of(&mut self, channel: u8) -> (&mut Opl2, u8) {
+        match (channel.checked_sub(9), self.second.as_mut()) {
+            (Some(high), Some(second)) => (second, high),
+            _ => (&mut self.chip, channel),
+        }
+    }
+
     fn load(&mut self, channel: u8, voice: Voice, gain: Gain) {
+        let (chip, channel) = self.chip_of(channel);
         let offset = MODULATOR_OFFSET[usize::from(channel)];
         let modulator_gain = if voice.additive() {
             gain
         } else {
             Gain::Steps(0)
         };
-        voice
-            .modulator
-            .write(&mut self.chip, offset, modulator_gain);
-        voice.carrier.write(&mut self.chip, offset + 3, gain);
-        self.chip.write(0xC0 + channel, voice.feedback_connection);
+        voice.modulator.write(chip, offset, modulator_gain);
+        voice.carrier.write(chip, offset + 3, gain);
+        chip.write(0xC0 + channel, voice.feedback_connection);
     }
 
     fn key(&mut self, channel: u8, (number, block): (u16, u8), on: bool) {
+        let (chip, channel) = self.chip_of(channel);
         #[allow(clippy::cast_possible_truncation)]
-        self.chip.write(0xA0 + channel, number as u8);
+        chip.write(0xA0 + channel, number as u8);
         #[allow(clippy::cast_possible_truncation)]
         let high = (number >> 8) as u8 & 3;
-        self.chip
-            .write(0xB0 + channel, u8::from(on) << 5 | block << 2 | high);
+        chip.write(0xB0 + channel, u8::from(on) << 5 | block << 2 | high);
     }
 
     fn drum_on(&mut self, drum: Drum, note: u8, gain: Gain, voice: Voice) {
@@ -773,17 +922,33 @@ impl Player {
         self.chip.write(0xBD, 0x20 | self.rhythm_keys);
     }
 
-    fn note_off(&mut self, ends: impl Fn((u8, u8)) -> bool) {
+    fn note_off(&mut self, mut ends: impl FnMut((u8, u8)) -> bool) {
         for index in 0..self.chip_channels.len() {
             let state = self.chip_channels[index];
-            if state.owner.is_some_and(&ends) {
+            if state.owner.is_some_and(&mut ends) {
                 let order = self.next_order();
                 self.chip_channels[index].owner = None;
                 self.chip_channels[index].order = order;
+                self.chip_channels[index].stamp = self.note_ons;
                 #[allow(clippy::cast_possible_truncation)]
                 self.key(index as u8, state.frequency, false);
             }
         }
+    }
+
+    /// Ends the note of `owner` on the chip channel with the lowest number, as
+    /// [`Driver::Sb16`] does (`0x1074E0`): a second note of the same key sounds on.
+    fn note_off_first(&mut self, owner: (u8, u8)) {
+        let mut done = false;
+        self.note_off(|playing| {
+            let first = !done && playing == owner;
+            done |= first;
+            first
+        });
+    }
+
+    fn sample(&mut self) -> i32 {
+        self.chip.sample() + self.second.as_mut().map_or(0, Opl2::sample)
     }
 
     fn update_levels(&mut self, channel: u8) {
@@ -791,13 +956,13 @@ impl Player {
             let state = self.chip_channels[index];
             if state.owner.is_some_and(|(owner, _)| owner == channel) {
                 let gain = self.gain(channel, state.velocity);
-                let offset = MODULATOR_OFFSET[index];
+                #[allow(clippy::cast_possible_truncation)]
+                let (chip, local) = self.chip_of(index as u8);
+                let offset = MODULATOR_OFFSET[usize::from(local)];
                 if state.voice.additive() {
-                    self.chip
-                        .write(0x40 + offset, gain.apply(state.voice.modulator.level));
+                    chip.write(0x40 + offset, gain.apply(state.voice.modulator.level));
                 }
-                self.chip
-                    .write(0x43 + offset, gain.apply(state.voice.carrier.level));
+                chip.write(0x43 + offset, gain.apply(state.voice.carrier.level));
             }
         }
     }
@@ -815,8 +980,34 @@ fn adlib_note(key: u8, transpose: i8) -> u8 {
     key.clamp(12, 107)
 }
 
-/// The samples of a MIDI file at `rate` samples a second, through the OPL2 chip with
-/// `bank`, for the channels of `arrangement`, with the rules of `driver`.
+/// The F-number and block that `SB16.VXD` plays for `note` (`0x1071ED`, `0x10699A`): the
+/// F-number of its pitch class times 8 for octave 5, moved by octaves, then halved until
+/// it is less than 1024, from block 1. Block 7 is the highest, so the notes from key 115
+/// (G8) up fall by octaves. The driver table of C is 2743, and the other notes are at most 1 from
+/// 2743 times 2 ^ (semitone / 12): its notes are about 10 cents low.
+fn sb16_frequency(note: u8, detune: i16) -> (u16, u8) {
+    let class = f64::from(note % 12) + f64::from(detune) / 32.0;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let mut number = (2743.0 * (class / 12.0).exp2()).round() as u32;
+    let octave = note / 12;
+    number = if octave > 5 {
+        number << (octave - 5)
+    } else {
+        number >> (5 - octave)
+    };
+    let mut block = 1;
+    while number >= 0x400 {
+        number >>= 1;
+        block += 1;
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let number = number as u16;
+    (number, block.min(7))
+}
+
+/// The samples of a MIDI file at `rate` samples a second, through the OPL2 chip (two for
+/// [`Driver::Sb16`]) with `bank`, for the channels of `arrangement`, with the rules of
+/// `driver`.
 ///
 /// # Errors
 /// Returns an error when the data is not a MIDI file with ticks per quarter note.
@@ -835,7 +1026,7 @@ pub fn render(
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let due = (event.time * chip_rate).round() as usize;
         while chip_samples.len() < due {
-            chip_samples.push(player.chip.sample());
+            chip_samples.push(player.sample());
         }
         player.apply(bank, event.kind);
     }
@@ -849,7 +1040,7 @@ pub fn render(
     let quiet_run = opl::RATE as usize / 20;
     let mut quiet = 0;
     for _ in 0..tail {
-        let sample = player.chip.sample();
+        let sample = player.sample();
         chip_samples.push(sample);
         quiet = if sample == 0 { quiet + 1 } else { 0 };
         if quiet >= quiet_run {
@@ -858,12 +1049,20 @@ pub fn render(
     }
     Ok(Pcm {
         rate,
-        samples: resample(&chip_samples, rate),
+        samples: resample(
+            &chip_samples,
+            rate,
+            if player.second.is_some() {
+                TWO_CHIP_SCALE
+            } else {
+                OUTPUT_SCALE
+            },
+        ),
     })
 }
 
-/// Linear interpolation from the chip rate to `rate`, scaled to [`Pcm`] samples.
-fn resample(chip_samples: &[i32], rate: u32) -> Vec<f32> {
+/// Linear interpolation from the chip rate to `rate`, times `scale`, as [`Pcm`] samples.
+fn resample(chip_samples: &[i32], rate: u32, scale: f32) -> Vec<f32> {
     let step = f64::from(opl::RATE) / f64::from(rate);
     #[allow(clippy::cast_precision_loss)]
     let count = (chip_samples.len() as f64 / step).floor();
@@ -880,7 +1079,7 @@ fn resample(chip_samples: &[i32], rate: u32) -> Vec<f32> {
             #[allow(clippy::cast_precision_loss)]
             let value = |at: usize| chip_samples.get(at).copied().unwrap_or(0) as f32;
             let sample = value(first) * (1.0 - part) + value(first + 1) * part;
-            (sample * OUTPUT_SCALE).clamp(-1.0, 1.0)
+            (sample * scale).clamp(-1.0, 1.0)
         })
         .collect()
 }
@@ -989,7 +1188,8 @@ mod tests {
     }
 
     /// A made-up driver image: other bytes, 130 patch records (the last two are drum
-    /// patches), the second half of the OPL3 channel table, and the drum map.
+    /// patches; the last is one octave down), the second half of the OPL3 channel table,
+    /// the drum map, F-numbers and level steps.
     fn sb16_image() -> Vec<u8> {
         let mut bytes = vec![0x55; 37];
         for index in 0..130_u8 {
@@ -1006,7 +1206,7 @@ mod tests {
                 0xF7,
                 0,
             ]);
-            record[22] = 0x10;
+            record[22] = if index == 129 { 0x0C } else { 0x10 };
             record[24] = 0x30 | 0x08;
             record[26] = 2;
             bytes.extend(record);
@@ -1016,6 +1216,11 @@ mod tests {
         for key in 35..88_u8 {
             bytes.extend([u8::from(key == 38), key + 10]);
         }
+        bytes.extend([0; 6]);
+        for number in 0..12_u32 {
+            bytes.extend((2743 + number * 220).to_le_bytes());
+        }
+        bytes.extend((0..32).map(|index| 62 - 2 * index));
         bytes
     }
 
@@ -1037,7 +1242,8 @@ mod tests {
             snare.voices[0].modulator.level, 1,
             "record 129: level 129 and 0x3F"
         );
-        assert_eq!(snare.fixed_note, Some(48));
+        assert_eq!(snare.fixed_note, Some(36), "map note 48, block 3");
+        assert_eq!(bank.sb16_steps[..3], [62, 60, 58]);
         assert_eq!(bank.drums[&35].fixed_note, Some(45));
         assert_eq!(bank.drums.len(), 53, "keys 35 to 87");
         assert!(!bank.uses_rhythm());
@@ -1150,7 +1356,7 @@ mod tests {
             key,
             velocity: 100,
         };
-        for driver in [Driver::AdLib, Driver::Generic] {
+        for driver in [Driver::AdLib, Driver::Sb16, Driver::Generic] {
             let mut player = Player::new(&bank, Arrangement::Base, driver);
             player.apply(&bank, note(60));
             player.apply(&bank, note(62));
@@ -1209,5 +1415,119 @@ mod tests {
         );
         assert!((quiet(Driver::AdLib) - full).abs() < 1e-6);
         assert!(quiet(Driver::Generic) < full / 4.0);
+    }
+
+    #[test]
+    fn the_sound_blaster_16_pitch_and_default_steps_are_those_of_the_driver() {
+        assert_eq!(sb16_frequency(60, 0), (685, 3));
+        assert_eq!(sb16_frequency(69, 0), (576, 4), "A at about 437 Hz");
+        assert_eq!(sb16_frequency(114, 0), (969, 7));
+        assert_eq!(sb16_frequency(115, 0), (513, 7), "one octave low");
+        assert_eq!(sb16_frequency(12, 0), (171, 1));
+        let steps = default_sb16_steps();
+        assert_eq!((steps[0], steps[31]), (40, 0));
+        assert!(steps.windows(2).all(|pair| pair[0] >= pair[1]));
+    }
+
+    #[test]
+    fn the_sound_blaster_16_driver_takes_the_oldest_free_voice_then_the_same_patch() {
+        let bank = Bank::from_sb16_vxd(&sb16_image()).unwrap();
+        let mut player = Player::new(&bank, Arrangement::All, Driver::Sb16);
+        assert_eq!(player.chip_channels.len(), 18);
+        let on = |player: &mut Player, channel, key| {
+            player.apply(
+                &bank,
+                Kind::NoteOn {
+                    channel,
+                    key,
+                    velocity: 100,
+                },
+            );
+        };
+        let off = |player: &mut Player, key| player.apply(&bank, Kind::NoteOff { channel: 0, key });
+        let owner = |player: &Player, index: usize| player.chip_channels[index].owner;
+        player.apply(
+            &bank,
+            Kind::Program {
+                channel: 3,
+                program: 30,
+            },
+        );
+        on(&mut player, 3, 40);
+        for key in 41..58 {
+            on(&mut player, 0, key);
+        }
+        off(&mut player, 47);
+        off(&mut player, 48);
+        on(&mut player, 1, 70);
+        assert_eq!(
+            owner(&player, 7),
+            Some((1, 70)),
+            "the same stamp: the lowest"
+        );
+        off(&mut player, 42);
+        on(&mut player, 1, 71);
+        assert_eq!(owner(&player, 8), Some((1, 71)), "the oldest stamp");
+        on(&mut player, 1, 72);
+        assert_eq!(owner(&player, 2), Some((1, 72)));
+        on(&mut player, 1, 73);
+        assert_eq!(
+            owner(&player, 1),
+            Some((1, 73)),
+            "all held: program 0, oldest"
+        );
+        player.apply(
+            &bank,
+            Kind::Program {
+                channel: 4,
+                program: 50,
+            },
+        );
+        on(&mut player, 4, 74);
+        assert_eq!(
+            owner(&player, 0),
+            Some((4, 74)),
+            "no voice of program 50: oldest"
+        );
+    }
+
+    #[test]
+    fn the_sound_blaster_16_volume_is_for_next_notes_and_a_note_off_ends_one_voice() {
+        let bank = Bank::from_sb16_vxd(&sb16_image()).unwrap();
+        let mut player = Player::new(&bank, Arrangement::All, Driver::Sb16);
+        let note = Kind::NoteOn {
+            channel: 0,
+            key: 60,
+            velocity: 127,
+        };
+        assert_eq!(
+            player.gain(0, 127),
+            Gain::Steps(4),
+            "volume steps 4 at the start"
+        );
+        assert_eq!(player.gain(0, 1), Gain::Steps(66));
+        player.apply(&bank, note);
+        player.apply(&bank, note);
+        let control = |number, value| Kind::Controller {
+            channel: 0,
+            number,
+            value,
+        };
+        player.apply(&bank, control(7, 127));
+        player.apply(&bank, control(11, 0));
+        assert_eq!(player.gain(0, 127), Gain::Steps(0), "no expression");
+        player.apply(
+            &bank,
+            Kind::NoteOff {
+                channel: 0,
+                key: 60,
+            },
+        );
+        let playing = player
+            .chip_channels
+            .iter()
+            .filter(|state| state.owner == Some((0, 60)))
+            .count();
+        assert_eq!(playing, 1);
     }
 }

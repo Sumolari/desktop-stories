@@ -134,11 +134,11 @@ fn the_ad_lib_driver_bank_renders_the_theme() {
     }
 }
 
-/// Writes the theme made as on Windows 95 (all channels), and with each arrangement
-/// alone, with the bank of the Sound
-/// Blaster 16 driver of Windows 95, to compare it with a recording of the original. The
-/// driver is Creative data and is not in the repository: give the path of `SB16.VXD` in
-/// `DA_SB16_VXD`, and a folder for the WAV file in `DA_RENDER_DIR`.
+/// Writes the theme made as on Windows 95 (all channels, with the bank and rules of the
+/// Sound Blaster 16 driver), and with the generic rules, each arrangement alone and the
+/// Freedoom bank, to compare them with a recording of the original. The driver is Creative
+/// data and is not in the repository: give the path of `SB16.VXD` in `DA_SB16_VXD`, and a
+/// folder for the WAV files in `DA_RENDER_DIR`.
 #[test]
 #[ignore = "needs the original game files and SB16.VXD"]
 fn the_sound_blaster_16_bank_renders_the_theme() {
@@ -151,19 +151,15 @@ fn the_sound_blaster_16_bank_renders_the_theme() {
         return;
     };
     let bank = Bank::from_sb16_vxd(&std::fs::read(driver).expect("SB16.VXD")).expect("bank");
-    for (label, arrangement) in [
-        ("all", Arrangement::All),
-        ("base", Arrangement::Base),
-        ("extended", Arrangement::Extended),
+    let freedoom = Bank::freedoom();
+    for (label, bank, arrangement, driver) in [
+        ("all", &bank, Arrangement::All, fm::Driver::Sb16),
+        ("all-generic", &bank, Arrangement::All, fm::Driver::Generic),
+        ("base", &bank, Arrangement::Base, fm::Driver::Sb16),
+        ("extended", &bank, Arrangement::Extended, fm::Driver::Sb16),
+        ("freedoom", &freedoom, Arrangement::All, fm::Driver::Sb16),
     ] {
-        let pcm = fm::render(
-            &read("theme.mi_"),
-            44100,
-            &bank,
-            arrangement,
-            fm::Driver::Generic,
-        )
-        .expect("theme");
+        let pcm = fm::render(&read("theme.mi_"), 44100, bank, arrangement, driver).expect("theme");
         write_wav(
             &Path::new(&folder).join(format!("theme-sb16-{label}.wav")),
             &pcm,
