@@ -1142,19 +1142,25 @@ impl Play {
             .then_some(Buttons::CANCEL)
     }
 
-    /// The start of an action of [`UiMode::Modern`] without a game button.
+    /// The start of an action of [`UiMode::Modern`] without a game button. While the
+    /// options or the map show, the actions on the inventory have no effect, and the
+    /// options key goes to the front end, also with a selected item.
     pub(crate) fn ui_action(&mut self, action: UiAction) {
         let context = self.ui_context();
         if !action.contexts().contains(&context) {
             return;
         }
+        let overlay_open = self.ui_input.overlay_open;
         match action {
             UiAction::CloseDialog if context == UiContext::Text => {}
             UiAction::ScrollUp | UiAction::ScrollDown if context == UiContext::Text => {
                 self.scroll_text(action == UiAction::ScrollDown);
             }
-            UiAction::Options if self.selected_item().is_some() => self.deselect_item(),
+            UiAction::Options if !overlay_open && self.selected_item().is_some() => {
+                self.deselect_item();
+            }
             UiAction::Map if !self.has_map() => {}
+            UiAction::PreviousItem | UiAction::NextItem if overlay_open => {}
             UiAction::PreviousItem => self.select_next_item(false),
             UiAction::NextItem => self.select_next_item(true),
             _ => self.ui_input.actions.push(action),
@@ -1826,9 +1832,31 @@ mod tests {
         );
         tap(&mut play, KeyCode::KeyF, Some('f'));
         assert!(play.selected_item().is_some(), "no use of the item");
+        let selected = play.selected_item().map(|selected| selected.index);
+        play.take_ui_actions();
+        tap(&mut play, KeyCode::KeyZ, Some('z'));
+        tap(&mut play, KeyCode::KeyX, Some('x'));
+        assert_eq!(
+            play.selected_item().map(|selected| selected.index),
+            selected,
+            "no change of the item behind the screen"
+        );
+        tap(&mut play, KeyCode::Escape, None);
+        assert_eq!(play.take_ui_actions(), [UiAction::Options], "Esc closes");
+        assert_eq!(
+            play.selected_item().map(|selected| selected.index),
+            selected,
+            "Esc does not deselect behind the screen"
+        );
         press(&mut play, KeyCode::KeyW, Some('w'), Change::Down);
         assert_eq!(held(&play), Buttons::NONE);
         play.set_overlay_open(false, start);
+        tap(&mut play, KeyCode::KeyX, Some('x'));
+        assert_ne!(
+            play.selected_item().map(|selected| selected.index),
+            selected,
+            "X changes the item again"
+        );
         assert_eq!(held(&play), Buttons::UP);
         press(&mut play, KeyCode::KeyW, Some('w'), Change::Up);
         assert_eq!(held(&play), Buttons::NONE);
