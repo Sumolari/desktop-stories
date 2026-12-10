@@ -630,6 +630,39 @@ impl Play {
         self.profile_changes += 1;
     }
 
+    /// The combat difficulty ([`Setting::Difficulty`]).
+    #[must_use]
+    pub fn difficulty(&self) -> u16 {
+        self.difficulty
+    }
+
+    /// Sets the combat difficulty, within [`da_engine::MIN_DIFFICULTY`] to
+    /// [`da_engine::MAX_DIFFICULTY`], for this game and the next ones; the profile keeps it.
+    pub fn set_difficulty(&mut self, difficulty: u16) {
+        self.difficulty = difficulty.clamp(da_engine::MIN_DIFFICULTY, da_engine::MAX_DIFFICULTY);
+        if let Some(session) = &mut self.session {
+            session.state_mut().world.set_difficulty(self.difficulty);
+        }
+        self.profile_changes += 1;
+    }
+
+    /// The interval of the game timer ([`Setting::Speed`]).
+    #[must_use]
+    pub fn tick_length(&self) -> Duration {
+        self.tick_length
+    }
+
+    /// Sets the interval of the game timer, within [`MIN_TICK_LENGTH`] to
+    /// [`MAX_TICK_LENGTH`] as the + and − keys, for this game and the next ones; the
+    /// profile keeps it.
+    pub fn set_tick_length(&mut self, length: Duration) {
+        self.tick_length = length.clamp(MIN_TICK_LENGTH, MAX_TICK_LENGTH);
+        if let Some(session) = &mut self.session {
+            session.state_mut().set_tick_length(self.tick_length);
+        }
+        self.profile_changes += 1;
+    }
+
     /// Takes the options and the history of the generator from the text of a
     /// `DESKADV.INI` file, as the original reads them at its start. An empty text gives
     /// the defaults of the original. The world size can be outside [`WORLD_SIZES`], as in the
@@ -1074,6 +1107,13 @@ impl Play {
         Ok(())
     }
 
+    /// The help file of [`Play::add_help_file`], for a front end that shows the topics
+    /// itself.
+    #[must_use]
+    pub fn help_file(&self) -> Option<&HelpFile> {
+        self.help.as_ref()
+    }
+
     /// "Cómo Jugar" (F1): the contents topic of the help file.
     fn open_help(&mut self, time: Duration) {
         self.catch_up(time);
@@ -1318,6 +1358,42 @@ impl Play {
     /// first. For the buttons and keys of the front ends that start a new world.
     pub fn new_world_command(&mut self, time: Duration) {
         self.menu_command(Question::NewWorld, true, time);
+    }
+
+    /// "Repetir Historia" as the menu gives it (Ctrl+R): during a game, the Yes/No
+    /// question first.
+    pub fn replay_story_command(&mut self, time: Duration) {
+        self.menu_command(Question::ReplayStory, true, time);
+    }
+
+    /// "Guardar Mundo" as the menu gives it (Ctrl+G): see [`Play::can_save_world`].
+    pub fn save_world_command(&mut self, time: Duration) {
+        self.save_world(time);
+    }
+
+    /// Whether "Guardar Mundo" writes a file now ([`world_file::can_save`]).
+    #[must_use]
+    pub fn can_save_world(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| world_file::can_save(session.state()))
+    }
+
+    /// Closes the open dialog of the front end as its "OK" button (`ok`) or its "Cancel"
+    /// button does: the command of a question runs only on OK ("Sí"), and a setting
+    /// changes only on OK.
+    pub fn answer_dialog(&mut self, ok: bool, time: Duration) {
+        let Some(dialog) = &self.dialog else {
+            return;
+        };
+        let kind = dialog.kind;
+        self.help_view = None;
+        self.close_dialog(time);
+        match kind {
+            DialogKind::Question(question) if ok => self.menu_command(question, false, time),
+            DialogKind::Slider(slider) if ok => self.set_setting(slider),
+            _ => {}
+        }
     }
 
     fn menu_command(&mut self, command: Question, ask: bool, time: Duration) {
@@ -2684,6 +2760,24 @@ mod tests {
     }
 
     #[test]
+    fn a_front_end_answers_a_dialog_with_ok_or_cancel() {
+        let mut play = Play::new(test_game::game(), 0);
+        play.load_profile("");
+        play.start(0).unwrap();
+        play.open_slider(Setting::WorldSize, Duration::ZERO);
+        key(&mut play, KeyCode::ArrowLeft, Change::Down, Duration::ZERO);
+        play.answer_dialog(false, Duration::ZERO);
+        assert!(play.dialog.is_none());
+        assert_eq!(play.world_size(), WORLD_SIZE);
+        play.open_slider(Setting::WorldSize, Duration::ZERO);
+        key(&mut play, KeyCode::ArrowLeft, Change::Down, Duration::ZERO);
+        play.answer_dialog(true, Duration::ZERO);
+        assert_eq!(play.world_size(), 1);
+        play.answer_dialog(true, Duration::ZERO);
+        assert!(play.dialog.is_none());
+    }
+
+    #[test]
     fn the_profile_gives_the_options_and_keeps_the_other_lines() {
         let mut play = Play::new(test_game::game(), 0);
         play.load_profile(
@@ -2754,6 +2848,31 @@ mod tests {
         assert!(
             play.profile_text()
                 .contains("Difficulty=60\r\nGameSpeed=96\r\nWorldSize=1")
+        );
+    }
+
+    #[test]
+    fn the_settings_screen_sets_difficulty_and_speed_within_their_ranges() {
+        let mut play = Play::new(test_game::game(), 0);
+        play.load_profile("");
+        play.start(0).unwrap();
+        play.set_difficulty(0);
+        assert_eq!(play.difficulty(), da_engine::MIN_DIFFICULTY);
+        play.set_difficulty(70);
+        assert_eq!(
+            play.session.as_ref().unwrap().state().world.difficulty(),
+            70
+        );
+        play.set_tick_length(Duration::from_millis(500));
+        assert_eq!(play.tick_length(), MAX_TICK_LENGTH);
+        play.set_tick_length(Duration::from_millis(120));
+        assert_eq!(
+            play.session.as_ref().unwrap().state().tick_length(),
+            Duration::from_millis(120)
+        );
+        assert!(
+            play.profile_text()
+                .contains("Difficulty=70\r\nGameSpeed=120\r\n")
         );
     }
 

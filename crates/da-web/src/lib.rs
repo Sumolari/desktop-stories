@@ -18,6 +18,7 @@ use da_input::{
 };
 use wasm_bindgen::prelude::*;
 
+mod dialogs;
 mod modern;
 
 /// The device of the buttons of the page, for example "Give test items".
@@ -125,6 +126,30 @@ impl WebGame {
     #[must_use]
     pub fn world_size(&self) -> u16 {
         self.play.world_size()
+    }
+
+    /// The combat difficulty, 1 (easy) to 100 (hard).
+    #[must_use]
+    pub fn difficulty(&self) -> u16 {
+        self.play.difficulty()
+    }
+
+    /// Sets the combat difficulty, kept in 1 to 100; the profile keeps it.
+    pub fn set_difficulty(&mut self, difficulty: u16) {
+        self.play.set_difficulty(difficulty);
+    }
+
+    /// The interval of the game timer in milliseconds: a smaller interval is a faster game.
+    #[must_use]
+    pub fn tick_length_ms(&self) -> u32 {
+        u32::try_from(self.play.tick_length().as_millis()).unwrap_or(u32::MAX)
+    }
+
+    /// Sets the interval of the game timer in milliseconds, kept in the range of the + and
+    /// − keys (96 to 185); the profile keeps it.
+    pub fn set_tick_length_ms(&mut self, millis: u32) {
+        self.play
+            .set_tick_length(Duration::from_millis(u64::from(millis)));
     }
 
     /// Starts a game in a debug world: the goal zone is right of the start zone.

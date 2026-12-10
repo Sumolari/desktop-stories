@@ -67,3 +67,12 @@ export function serveWorldFiles(game, fileInput) {
   }
   if (game.take_open_world()) fileInput.click();
 }
+
+/** Downloads `bytes` as a file with the name `name` (the Save dialog of the new UI). */
+export function downloadFile(bytes, name) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}

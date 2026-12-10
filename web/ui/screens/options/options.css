@@ -1,0 +1,432 @@
+/* The Options screen (options.js). Sizes and colors come from the boards DialogsUpper and
+   DialogsDebug (docs/ui-rework/mockups/canvas/project/). */
+
+.options-overlay {
+  pointer-events: auto;
+  z-index: 20;
+  font-family: var(--font-ui);
+  color: var(--text);
+}
+
+.options-backdrop {
+  position: absolute;
+  inset: 0;
+  background: var(--backdrop);
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: max(48px, calc(var(--options-safe-top, 0px) + 16px)) 16px 16px;
+  box-sizing: border-box;
+}
+
+.options-popup {
+  width: min(520px, 100%);
+  max-height: 100%;
+  box-sizing: border-box;
+  padding: 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  border-color: var(--line-strong);
+  border-radius: 20px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+}
+
+/* Small viewports: a bottom sheet (layout.optionsPopup "sheet"). */
+.options-overlay[data-popup="sheet"] .options-backdrop {
+  align-items: flex-end;
+  padding: calc(var(--options-safe-top, 0px) + 8px) 0 0;
+}
+
+.options-overlay[data-popup="sheet"] .options-popup {
+  width: min(640px, 100%);
+  border-radius: 20px 20px 0 0;
+  border-bottom: 0;
+  padding: 20px 16px calc(16px + var(--options-safe-bottom, 0px));
+  gap: 14px;
+}
+
+.options-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.options-title {
+  margin: 0;
+  font-size: 23px;
+  font-weight: 800;
+}
+
+.options-close {
+  font-size: 18px;
+}
+
+.options-tabs {
+  display: flex;
+  gap: 4px;
+  background: var(--panel-0);
+  border-radius: 12px;
+  padding: 4px;
+}
+
+.options-tab {
+  flex: 1;
+  min-height: 40px;
+  border-radius: 9px;
+  border: 0;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: var(--button-tracking);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.options-tab[aria-selected="true"] {
+  background: var(--line);
+  color: var(--text);
+}
+
+.options-tab:focus-visible,
+.options-choice:focus-visible,
+.options-bind:focus-visible,
+.options-switch:focus-visible,
+.options-reset:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+.options-body {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+  flex: 1 1 auto;
+  margin: 0 -8px;
+  padding: 0 8px;
+}
+
+.options-list {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.options-group {
+  font-size: 13px;
+  margin-bottom: -8px;
+}
+
+.options-slider {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 15px;
+}
+
+.options-slider input[type="range"] {
+  accent-color: var(--gold);
+  width: 100%;
+  margin: 0;
+}
+
+.options-slider-head,
+.options-ends,
+.options-row-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.options-ends {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+/* The marked steps of the speed slider: one mark for each step, under the thumb centers. */
+.options-marks {
+  display: flex;
+  justify-content: space-between;
+  padding: 0 7px;
+  margin-top: -2px;
+}
+
+.options-marks i {
+  width: 2px;
+  height: 8px;
+  border-radius: 1px;
+  background: var(--line-dashed);
+}
+
+.options-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--text);
+  font: inherit;
+  font-size: 15px;
+  text-align: left;
+  text-transform: uppercase;
+  letter-spacing: var(--button-tracking);
+  cursor: pointer;
+}
+
+.options-switch-track {
+  position: relative;
+  flex-shrink: 0;
+  width: 51px;
+  height: 31px;
+  border-radius: 16px;
+  background: var(--line-strong);
+  transition: background-color 0.2s;
+}
+
+.options-switch-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 27px;
+  height: 27px;
+  border-radius: 14px;
+  background: #FFFFFF;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.4);
+  transition: left 0.2s;
+}
+
+.options-switch[aria-checked="true"] .options-switch-track {
+  background: var(--gold);
+}
+
+.options-switch[aria-checked="true"] .options-switch-knob {
+  left: 22px;
+}
+
+.options-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.options-choices.options-two {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.options-choice {
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: var(--panel-1);
+  border: 1px solid var(--line);
+  color: var(--text);
+  font: inherit;
+  font-size: 15px;
+  text-transform: uppercase;
+  letter-spacing: var(--button-tracking);
+  cursor: pointer;
+}
+
+.options-families .options-choice {
+  min-height: 36px;
+  font-size: 13px;
+}
+
+.options-choice[aria-pressed="true"] {
+  background: var(--line);
+  border-color: var(--gold);
+}
+
+.options-choice:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.options-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 15px;
+}
+
+.options-symbols {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.options-symbols .options-group {
+  margin-bottom: 0;
+}
+
+.options-grid {
+  display: flex;
+  flex-direction: column;
+}
+
+.options-grid-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 150px 96px 28px;
+  gap: 8px;
+  align-items: center;
+  min-height: 40px;
+  padding: 2px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.options-grid-head {
+  min-height: 0;
+  padding-bottom: 4px;
+  border-bottom: 0;
+}
+
+.options-grid-head span:nth-child(2),
+.options-grid-head span:nth-child(3) {
+  text-align: center;
+}
+
+.options-action {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 14px;
+  line-height: 1.25;
+}
+
+.options-conflict {
+  font-size: 12px;
+  color: var(--no-entry);
+}
+
+.options-bind {
+  min-height: 36px;
+  border-radius: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 3px 6px;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  background: var(--panel-1);
+  border: 1px solid var(--line-strong);
+  cursor: pointer;
+}
+
+.options-bind:hover {
+  border-color: var(--gold);
+}
+
+.options-bind.is-waiting {
+  background: var(--line);
+  border-color: var(--gold);
+}
+
+.options-bind.has-conflict {
+  border-color: var(--no-entry);
+}
+
+.options-wait {
+  color: var(--gold-light);
+}
+
+.options-or,
+.options-none {
+  color: var(--text-muted);
+  padding: 0 2px;
+}
+
+.options-reset {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 14px;
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.options-foot {
+  align-items: center;
+  padding-top: 4px;
+}
+
+.options-reset-all {
+  font-size: 14px;
+  padding: 8px 12px;
+  flex-shrink: 0;
+}
+
+.options-debug-note {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px dashed var(--line-dashed);
+  border-radius: 10px;
+  font-size: 14px;
+  line-height: 1.45;
+  color: #D8CBB2;
+}
+
+.options-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.options-tool {
+  font-size: 12px;
+  padding: 6px 8px;
+  text-transform: none;
+}
+
+.options-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.options-link {
+  flex: 1 1 auto;
+  font-size: 13px;
+  padding: 8px 10px;
+}
+
+/* Narrow sheets: smaller chord columns. */
+.options-overlay[data-popup="sheet"] .options-grid-row {
+  grid-template-columns: minmax(0, 1fr) 120px 76px 28px;
+  gap: 6px;
+}
+
+.options-body > .options-links {
+  margin-top: 22px;
+}
+
+/* Short sheets (phone landscape): a smaller head, so that the tab shows more rows. */
+@media (max-height: 480px) {
+  .options-overlay[data-popup="sheet"] .options-title {
+    font-size: 19px;
+  }
+
+  .options-overlay[data-popup="sheet"] .options-close {
+    width: 36px;
+    height: 36px;
+  }
+
+  .options-overlay[data-popup="sheet"] .options-tab {
+    min-height: 34px;
+  }
+}

@@ -33,7 +33,7 @@ export const REGIONS = Object.freeze([
   "journalButton",
 ]);
 
-export function createShell(root, { core, audio, keyStyle, debug }) {
+export function createShell(root, { core, audio, keyStyle, debug, screens }) {
   const stage = root.querySelector(".shell-stage");
   const probe = root.querySelector(".safe-probe");
   const events = new EventTarget();
@@ -42,6 +42,7 @@ export function createShell(root, { core, audio, keyStyle, debug }) {
     audio,
     keyStyle,
     debug,
+    screens,
     emit: (name, detail) => events.dispatchEvent(new CustomEvent(name, { detail })),
     on: (name, listener) => events.addEventListener(name, (event) => listener(event.detail)),
   };
