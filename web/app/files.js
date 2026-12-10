@@ -1,7 +1,7 @@
 // The files of the game: the bytes from the server or from the file inputs, the sound,
 // driver and help files, and the world files that the game saves and opens.
 
-import { WebGame } from "../pkg/da_web.js";
+import { WebGame } from "./wasm.js";
 
 export async function fetchBytes(path) {
   const response = await fetch(path);

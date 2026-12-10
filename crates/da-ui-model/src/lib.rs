@@ -5,11 +5,28 @@
 //! no drawing dependency. Layout needs the width of text, so it asks a [`TextMeasure`]
 //! that the renderer gives.
 //!
-//! Phase 0 of `docs/ui-rework/rust-ui-plan.md`: only the skeleton of the scene and of the
-//! text measure. The layout, screens, input and accessibility modules come in phase 1.
+//! Coordinates are in device pixels, with `y` down. Angles are in degrees; 0° points to
+//! `+x` (three o'clock) and the angle grows clockwise on the screen.
+//!
+//! Redraw only on change (answer 59): the scene is a list of [`Part`]s, each with its
+//! bounds. [`Scene::damage_since`] compares two scenes and gives the changed areas as a
+//! [`Damage`].
+
+pub mod a11y;
+pub mod dialogs;
+pub mod hit;
+pub mod hud_geometry;
+pub mod input;
+pub mod journal;
+pub mod layout;
+pub mod map;
+pub mod options;
+pub mod screens;
+
+use std::collections::{HashMap, HashSet};
 
 /// A color with straight (not premultiplied) alpha, 8 bits for each channel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Rgba {
     pub r: u8,
     pub g: u8,
@@ -17,13 +34,196 @@ pub struct Rgba {
     pub a: u8,
 }
 
-/// A rectangle in device pixels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+impl Rgba {
+    /// An opaque color.
+    #[must_use]
+    pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
+        Self { r, g, b, a: 255 }
+    }
+}
+
+/// A rectangle in whole device pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct IntRect {
     pub x: i32,
     pub y: i32,
     pub width: u32,
     pub height: u32,
+}
+
+impl IntRect {
+    #[must_use]
+    pub const fn new(x: i32, y: i32, width: u32, height: u32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// The edges as `(left, top, right, bottom)`; right and bottom are outside the rect.
+    #[must_use]
+    pub fn edges(&self) -> (i64, i64, i64, i64) {
+        let left = i64::from(self.x);
+        let top = i64::from(self.y);
+        (
+            left,
+            top,
+            left + i64::from(self.width),
+            top + i64::from(self.height),
+        )
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.width == 0 || self.height == 0
+    }
+
+    /// True if the two rects share at least one pixel.
+    #[must_use]
+    pub fn intersects(&self, other: &Self) -> bool {
+        self.intersection(other).is_some()
+    }
+
+    /// The pixels in both rects, or `None` if no pixel is in both.
+    #[must_use]
+    pub fn intersection(&self, other: &Self) -> Option<Self> {
+        let (l0, t0, r0, b0) = self.edges();
+        let (l1, t1, r1, b1) = other.edges();
+        Self::from_edges(l0.max(l1), t0.max(t1), r0.min(r1), b0.min(b1))
+    }
+
+    /// The smallest rect that holds the two rects. An empty rect adds nothing.
+    #[must_use]
+    pub fn union(&self, other: &Self) -> Self {
+        if self.is_empty() {
+            return *other;
+        }
+        if other.is_empty() {
+            return *self;
+        }
+        let (l0, t0, r0, b0) = self.edges();
+        let (l1, t1, r1, b1) = other.edges();
+        Self::from_edges(l0.min(l1), t0.min(t1), r0.max(r1), b0.max(b1)).unwrap_or(*self)
+    }
+
+    /// True if the point is inside; the right and bottom edges are outside.
+    #[must_use]
+    pub fn contains(&self, point: PointF) -> bool {
+        let (left, top, right, bottom) = self.edges();
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "the edges come from i32 and u32 values, which f64 holds exactly"
+        )]
+        let (left, top, right, bottom) = (left as f64, top as f64, right as f64, bottom as f64);
+        let (x, y) = (f64::from(point.x), f64::from(point.y));
+        x >= left && x < right && y >= top && y < bottom
+    }
+
+    /// The center point.
+    #[must_use]
+    pub fn center(&self) -> PointF {
+        RectF::from(*self).center()
+    }
+
+    /// A rect from its edges; `None` if it has no pixel. Edges out of the `i32` range are
+    /// clamped.
+    fn from_edges(left: i64, top: i64, right: i64, bottom: i64) -> Option<Self> {
+        if right <= left || bottom <= top {
+            return None;
+        }
+        let clamp = |value: i64| {
+            i32::try_from(value).unwrap_or(if value < 0 { i32::MIN } else { i32::MAX })
+        };
+        let size = |from: i64, to: i64| u32::try_from(to - from).unwrap_or(u32::MAX);
+        Some(Self::new(
+            clamp(left),
+            clamp(top),
+            size(left, right),
+            size(top, bottom),
+        ))
+    }
+}
+
+/// A point in device pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PointF {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl PointF {
+    #[must_use]
+    pub const fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
+    }
+}
+
+/// A rectangle in device pixels, not snapped to whole pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RectF {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl RectF {
+    #[must_use]
+    pub const fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[must_use]
+    pub fn center(&self) -> PointF {
+        PointF::new(self.x + self.width / 2.0, self.y + self.height / 2.0)
+    }
+
+    /// The smallest whole-pixel rect that holds this rect.
+    #[must_use]
+    pub fn round_out(&self) -> IntRect {
+        let left = f64::from(self.x).floor();
+        let top = f64::from(self.y).floor();
+        let right = f64::from(self.x + self.width).ceil();
+        let bottom = f64::from(self.y + self.height).ceil();
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "`as` saturates; scene coordinates are far inside the i64 range"
+        )]
+        let edges = (left as i64, top as i64, right as i64, bottom as i64);
+        IntRect::from_edges(edges.0, edges.1, edges.2, edges.3).unwrap_or(IntRect::new(0, 0, 0, 0))
+    }
+}
+
+impl From<IntRect> for RectF {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "UI rects are far below 2^24 device pixels"
+    )]
+    fn from(rect: IntRect) -> Self {
+        Self::new(
+            rect.x as f32,
+            rect.y as f32,
+            rect.width as f32,
+            rect.height as f32,
+        )
+    }
+}
+
+/// The id of one UI element. Hit regions ([`hit`]) and accessibility nodes ([`a11y`]) use
+/// the same id for the same element, so an action from either one names the same element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct WidgetId(pub u64);
+
+impl WidgetId {
+    /// The id of the window: the root of the accessibility tree.
+    pub const ROOT: Self = Self(0);
 }
 
 /// The three font families of the UI (`docs/ui-rework/decisions/style.md`).
@@ -56,33 +256,502 @@ pub trait TextMeasure {
     fn width(&self, text: &str, style: &TextStyle) -> f32;
 }
 
+/// The radius of each corner of a rounded rect, in device pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Radii {
+    pub top_left: f32,
+    pub top_right: f32,
+    pub bottom_right: f32,
+    pub bottom_left: f32,
+}
+
+impl Radii {
+    /// The same radius on the four corners.
+    #[must_use]
+    pub const fn all(radius: f32) -> Self {
+        Self {
+            top_left: radius,
+            top_right: radius,
+            bottom_right: radius,
+            bottom_left: radius,
+        }
+    }
+}
+
+/// One step of a free path.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PathCmd {
+    MoveTo(PointF),
+    LineTo(PointF),
+    QuadTo {
+        control: PointF,
+        to: PointF,
+    },
+    CubicTo {
+        control1: PointF,
+        control2: PointF,
+        to: PointF,
+    },
+    Close,
+}
+
+/// A shape to fill, stroke, clip with or blur for a shadow.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shape {
+    Rect(RectF),
+    RoundRect {
+        rect: RectF,
+        radii: Radii,
+    },
+    /// The ellipse inside the rect (a circle if the rect is a square).
+    Ellipse(RectF),
+    /// A part of a ring between two radii, from `start_deg` clockwise through `sweep_deg`.
+    /// A sweep of 360° or more is a full ring.
+    RingArc {
+        center: PointF,
+        inner_radius: f32,
+        outer_radius: f32,
+        start_deg: f32,
+        sweep_deg: f32,
+    },
+    /// A closed polygon (for example torn paper).
+    Polygon(Vec<PointF>),
+    /// A free path (for example an icon).
+    Path(Vec<PathCmd>),
+}
+
+/// One color stop of a gradient; `offset` goes from 0 to 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GradientStop {
+    pub offset: f32,
+    pub color: Rgba,
+}
+
+/// Parallel lines that repeat: stripes at 45°, paper lines, hatching.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LinePattern {
+    /// The direction of the lines.
+    pub angle_deg: f32,
+    /// The distance from one line to the next, across the lines.
+    pub period_px: f32,
+    /// The thickness of each line.
+    pub line_px: f32,
+    pub color: Rgba,
+    /// The color between the lines; `None` leaves it clear.
+    pub background: Option<Rgba>,
+}
+
+/// The noise textures (port of the SVG `feTurbulence` filters, answer 51). The back end
+/// makes each texture once for each size and keeps it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NoiseKind {
+    Leather,
+    Paper,
+}
+
+/// The paint of a fill or stroke.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Paint {
+    Solid(Rgba),
+    Linear {
+        start: PointF,
+        end: PointF,
+        stops: Vec<GradientStop>,
+    },
+    Radial {
+        center: PointF,
+        radius: f32,
+        stops: Vec<GradientStop>,
+    },
+    Lines(LinePattern),
+    /// A cached noise texture, repeated, with an opacity from 0 to 255.
+    Noise {
+        kind: NoiseKind,
+        opacity: u8,
+    },
+}
+
+/// A dash pattern: `on` px drawn, `off` px clear, starting `offset` px into the pattern.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dash {
+    pub on: f32,
+    pub off: f32,
+    pub offset: f32,
+}
+
+/// The line along the edge of a shape.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stroke {
+    pub width: f32,
+    pub paint: Paint,
+    pub dash: Option<Dash>,
+}
+
+/// A name for a picture that a back end makes once and keeps (a blur mask, a static
+/// layer). Equal keys must mean equal pictures; the model chooses the keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CacheKey(pub u64);
+
+/// A texture that images come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TextureId {
+    /// The game picture. `frame` changes when the picture changes, so the scene changes too.
+    GameView { frame: u64 },
+    /// The tiles of the game data (items, miniatures).
+    Tiles,
+    /// The art of the UI (Mapa, the journal sprite).
+    Art,
+    /// Another picture of the model (for example the world map). `version` changes when the
+    /// picture changes.
+    Picture { id: u32, version: u64 },
+}
+
+/// A part of a texture, drawn into `dest` with nearest scaling, on whole device pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Image {
+    pub texture: TextureId,
+    pub source: IntRect,
+    pub dest: IntRect,
+    /// A rotation around the center of `dest` after the scale (the corner art is at −3°).
+    /// The back end scales with nearest first and then rotates with bilinear filtering.
+    pub rotation_deg: f32,
+    /// 0 to 255.
+    pub opacity: u8,
+}
+
+impl Image {
+    /// The scale from `source` to `dest` if it is the same whole number on both axes.
+    #[must_use]
+    pub fn integer_scale(&self) -> Option<u32> {
+        let (sw, sh) = (self.source.width, self.source.height);
+        if sw == 0
+            || sh == 0
+            || !self.dest.width.is_multiple_of(sw)
+            || !self.dest.height.is_multiple_of(sh)
+        {
+            return None;
+        }
+        let scale = self.dest.width / sw;
+        (scale == self.dest.height / sh).then_some(scale)
+    }
+}
+
+/// A band behind the glyphs of a span: the gold band under words in capitals. It covers the
+/// x range of the span glyphs; `top_em` and `bottom_em` are below the top of the line box,
+/// in em of the span size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextBand {
+    pub color: Rgba,
+    pub top_em: f32,
+    pub bottom_em: f32,
+}
+
+/// A part of a line with one style.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextSpan {
+    pub text: String,
+    pub style: TextStyle,
+    pub color: Rgba,
+    pub band: Option<TextBand>,
+}
+
+/// One line of text (a glyph run for each span). The layout breaks paragraphs into lines.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextLine {
+    /// The top left corner of the line box.
+    pub origin: PointF,
+    /// The spans, from left to right.
+    pub spans: Vec<TextSpan>,
+    /// With a width, a line that is too wide ends in "…".
+    pub max_width: Option<f32>,
+}
+
+/// The blurred shadow or glow of a shape (CSS `box-shadow` and `drop-shadow`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shadow {
+    /// The blurred mask, made once. Equal keys must mean equal shape size, spread and blur;
+    /// the position of the shape can change.
+    pub cache: CacheKey,
+    pub shape: Shape,
+    pub offset: PointF,
+    pub blur_px: f32,
+    pub spread_px: f32,
+    pub color: Rgba,
+    /// An inner shadow, inside the shape.
+    pub inset: bool,
+}
+
+/// A color effect on a layer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Filter {
+    /// The CSS `sepia()` color matrix, `amount` from 0 to 1 (the fog content).
+    Sepia { amount: f32 },
+}
+
+/// A group of items that the back end draws into its own surface and then blends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Layer {
+    /// 0 to 255.
+    pub opacity: u8,
+    pub filter: Option<Filter>,
+    /// With a key, the back end can keep the drawn layer and draw it again with no work
+    /// (static backgrounds; section 3.4 of the plan).
+    pub cache: Option<CacheKey>,
+}
+
 /// One thing to draw.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DrawItem {
     /// Fill a rectangle with one color.
-    FillRect { rect: IntRect, color: Rgba },
-    /// One line of text; `x` is the left side and `y` the top of the line box.
-    Text {
-        text: String,
-        style: TextStyle,
-        x: f32,
-        y: f32,
+    FillRect {
+        rect: IntRect,
         color: Rgba,
     },
+    Fill {
+        shape: Shape,
+        paint: Paint,
+    },
+    Stroke {
+        shape: Shape,
+        stroke: Stroke,
+    },
+    Image(Image),
+    Text(TextLine),
+    Shadow(Shadow),
+    /// The items up to the next [`DrawItem::PopClip`] draw only inside the shape.
+    PushClip(Shape),
+    PopClip,
+    /// The items up to the next [`DrawItem::PopLayer`] go into the layer.
+    PushLayer(Layer),
+    PopLayer,
 }
 
-/// What the UI draws in one frame, from back to front. The scene is data, so tests can
-/// compare scenes with no pixels.
+/// The id of a [`Part`], stable from frame to frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PartId(pub u32);
+
+/// One part of the UI (a HUD part, a screen, the play area) with its own items.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    pub id: PartId,
+    /// All the pixels that the items of the part can change, shadows included. A back end
+    /// may clip the part to it.
+    pub bounds: IntRect,
+    pub items: Vec<DrawItem>,
+}
+
+/// What the UI draws in one frame: the parts from back to front. The scene is data, so tests
+/// can compare scenes with no pixels.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Scene {
     pub width: u32,
     pub height: u32,
-    pub items: Vec<DrawItem>,
+    pub parts: Vec<Part>,
+}
+
+/// A scene that a back end cannot draw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SceneError {
+    /// Two parts have the same id.
+    DuplicatePart(PartId),
+    /// A part has a pop with no push, a pop of the wrong kind, or a push with no pop.
+    Unbalanced(PartId),
+}
+
+impl Scene {
+    #[must_use]
+    pub const fn new(width: u32, height: u32) -> Self {
+        Self {
+            width,
+            height,
+            parts: Vec::new(),
+        }
+    }
+
+    /// The full scene as one rect.
+    #[must_use]
+    pub const fn rect(&self) -> IntRect {
+        IntRect::new(0, 0, self.width, self.height)
+    }
+
+    /// All items from back to front.
+    pub fn items(&self) -> impl Iterator<Item = &DrawItem> {
+        self.parts.iter().flat_map(|part| part.items.iter())
+    }
+
+    /// Checks that part ids are unique and that each part closes each clip and layer that it
+    /// opens, in order.
+    ///
+    /// # Errors
+    ///
+    /// The first part that breaks a rule.
+    pub fn check(&self) -> Result<(), SceneError> {
+        let mut ids = HashSet::new();
+        for part in &self.parts {
+            if !ids.insert(part.id) {
+                return Err(SceneError::DuplicatePart(part.id));
+            }
+            let mut open = Vec::new();
+            for item in &part.items {
+                let balanced = match item {
+                    DrawItem::PushClip(_) => {
+                        open.push(false);
+                        true
+                    }
+                    DrawItem::PushLayer(_) => {
+                        open.push(true);
+                        true
+                    }
+                    DrawItem::PopClip => open.pop() == Some(false),
+                    DrawItem::PopLayer => open.pop() == Some(true),
+                    _ => true,
+                };
+                if !balanced {
+                    return Err(SceneError::Unbalanced(part.id));
+                }
+            }
+            if !open.is_empty() {
+                return Err(SceneError::Unbalanced(part.id));
+            }
+        }
+        Ok(())
+    }
+
+    /// The areas that changed from `previous` to this scene. A part that is new, gone, or has
+    /// other items or bounds damages its old and new bounds. A part that moved in the drawing
+    /// order damages its bounds too. A new scene size damages all of it.
+    #[must_use]
+    pub fn damage_since(&self, previous: &Self) -> Damage {
+        if (self.width, self.height) != (previous.width, previous.height) {
+            return Damage::full(self.width, self.height);
+        }
+        let mut damage = Damage::default();
+        let old: HashMap<PartId, &Part> =
+            previous.parts.iter().map(|part| (part.id, part)).collect();
+        let new_ids: HashSet<PartId> = self.parts.iter().map(|part| part.id).collect();
+        let old_order: Vec<PartId> = previous
+            .parts
+            .iter()
+            .map(|part| part.id)
+            .filter(|id| new_ids.contains(id))
+            .collect();
+        let mut kept = 0;
+        for part in &self.parts {
+            let Some(before) = old.get(&part.id) else {
+                damage.add(part.bounds);
+                continue;
+            };
+            let same_place = old_order.get(kept) == Some(&part.id);
+            kept += 1;
+            if !same_place || before.bounds != part.bounds || before.items != part.items {
+                damage.add(before.bounds);
+                damage.add(part.bounds);
+            }
+        }
+        for part in &previous.parts {
+            if !new_ids.contains(&part.id) {
+                damage.add(part.bounds);
+            }
+        }
+        damage.clip(self.rect());
+        damage
+    }
+}
+
+/// The changed areas of a frame, as few rects that do not touch each other. More than
+/// [`Damage::MAX_RECTS`] rects become one rect that holds them all.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Damage {
+    rects: Vec<IntRect>,
+}
+
+impl Damage {
+    pub const MAX_RECTS: usize = 8;
+
+    /// The full scene.
+    #[must_use]
+    pub fn full(width: u32, height: u32) -> Self {
+        let mut damage = Self::default();
+        damage.add(IntRect::new(0, 0, width, height));
+        damage
+    }
+
+    /// Marks `rect` as changed. Rects that overlap or touch become one rect.
+    pub fn add(&mut self, rect: IntRect) {
+        if rect.is_empty() {
+            return;
+        }
+        let mut merged = rect;
+        loop {
+            let before = self.rects.len();
+            self.rects.retain(|other| {
+                if touches(&merged, other) {
+                    merged = merged.union(other);
+                    false
+                } else {
+                    true
+                }
+            });
+            if self.rects.len() == before {
+                break;
+            }
+        }
+        self.rects.push(merged);
+        if self.rects.len() > Self::MAX_RECTS {
+            let all = self
+                .rects
+                .iter()
+                .fold(IntRect::new(0, 0, 0, 0), |all, rect| all.union(rect));
+            self.rects = vec![all];
+        }
+    }
+
+    /// Adds all rects of `other`.
+    pub fn merge(&mut self, other: &Self) {
+        for rect in &other.rects {
+            self.add(*rect);
+        }
+    }
+
+    /// Keeps only the parts inside `bounds`.
+    pub fn clip(&mut self, bounds: IntRect) {
+        let rects = std::mem::take(&mut self.rects);
+        for rect in rects {
+            if let Some(inside) = rect.intersection(&bounds) {
+                self.add(inside);
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.rects.is_empty()
+    }
+
+    #[must_use]
+    pub fn rects(&self) -> &[IntRect] {
+        &self.rects
+    }
+
+    #[must_use]
+    pub fn into_rects(self) -> Vec<IntRect> {
+        self.rects
+    }
+}
+
+/// True if the rects overlap or share an edge.
+fn touches(a: &IntRect, b: &IntRect) -> bool {
+    let (l0, t0, r0, b0) = a.edges();
+    let (l1, t1, r1, b1) = b.edges();
+    l0 <= r1 && l1 <= r0 && t0 <= b1 && t1 <= b0
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{FontFamily, TextMeasure, TextStyle};
+    use super::{
+        Damage, DrawItem, FontFamily, Image, IntRect, Layer, Part, PartId, PointF, RectF, Rgba,
+        Scene, SceneError, Shape, TextMeasure, TextStyle, TextureId,
+    };
 
     struct FixedWidth;
 
@@ -107,5 +776,178 @@ mod tests {
         };
         let measure: &dyn TextMeasure = &FixedWidth;
         assert!((measure.width("Ñandú", &style) - 30.0).abs() < 1e-4);
+    }
+
+    fn part(id: u32, bounds: IntRect, color: u8) -> Part {
+        Part {
+            id: PartId(id),
+            bounds,
+            items: vec![DrawItem::FillRect {
+                rect: bounds,
+                color: Rgba::rgb(color, 0, 0),
+            }],
+        }
+    }
+
+    fn scene(parts: Vec<Part>) -> Scene {
+        Scene {
+            parts,
+            ..Scene::new(100, 100)
+        }
+    }
+
+    #[test]
+    fn rect_math_uses_open_right_and_bottom_edges() {
+        let a = IntRect::new(0, 0, 10, 10);
+        let b = IntRect::new(10, 0, 5, 5);
+        assert!(!a.intersects(&b));
+        assert_eq!(a.union(&b), IntRect::new(0, 0, 15, 10));
+        assert!(a.contains(PointF::new(9.9, 0.0)));
+        assert!(!a.contains(PointF::new(10.0, 0.0)));
+        assert_eq!(
+            a.intersection(&IntRect::new(-5, 5, 10, 10)),
+            Some(IntRect::new(0, 5, 5, 5))
+        );
+        assert_eq!(
+            RectF::new(0.5, 1.5, 2.0, 2.0).round_out(),
+            IntRect::new(0, 1, 3, 3)
+        );
+    }
+
+    #[test]
+    fn an_equal_scene_has_no_damage() {
+        let a = scene(vec![part(1, IntRect::new(0, 0, 10, 10), 1)]);
+        assert!(a.damage_since(&a.clone()).is_empty());
+    }
+
+    #[test]
+    fn a_changed_part_damages_its_old_and_new_bounds() {
+        let before = scene(vec![
+            part(1, IntRect::new(0, 0, 10, 10), 1),
+            part(2, IntRect::new(50, 50, 10, 10), 1),
+        ]);
+        let after = scene(vec![
+            part(1, IntRect::new(0, 0, 10, 10), 1),
+            part(2, IntRect::new(70, 50, 10, 10), 1),
+        ]);
+        assert_eq!(
+            after.damage_since(&before).rects(),
+            [IntRect::new(50, 50, 10, 10), IntRect::new(70, 50, 10, 10)]
+        );
+    }
+
+    #[test]
+    fn new_gone_and_reordered_parts_are_damaged() {
+        let a = IntRect::new(0, 0, 10, 10);
+        let b = IntRect::new(40, 0, 10, 10);
+        let c = IntRect::new(80, 0, 10, 10);
+        let before = scene(vec![part(1, a, 1), part(2, b, 1)]);
+        let gone_and_new = scene(vec![part(1, a, 1), part(3, c, 1)]);
+        assert_eq!(gone_and_new.damage_since(&before).rects(), [c, b]);
+        let reordered = scene(vec![part(2, b, 1), part(1, a, 1)]);
+        let damage = reordered.damage_since(&before);
+        assert_eq!(damage.rects().len(), 2);
+        assert!(damage.rects().contains(&a) && damage.rects().contains(&b));
+    }
+
+    #[test]
+    fn a_new_game_frame_damages_only_the_view() {
+        let view = IntRect::new(10, 10, 32, 32);
+        let frame = |frame| Part {
+            id: PartId(1),
+            bounds: view,
+            items: vec![DrawItem::Image(Image {
+                texture: TextureId::GameView { frame },
+                source: IntRect::new(0, 0, 16, 16),
+                dest: view,
+                rotation_deg: 0.0,
+                opacity: 255,
+            })],
+        };
+        let hud = part(2, IntRect::new(60, 0, 40, 100), 3);
+        let before = scene(vec![frame(1), hud.clone()]);
+        let after = scene(vec![frame(2), hud]);
+        assert_eq!(after.damage_since(&before).rects(), [view]);
+    }
+
+    #[test]
+    fn a_new_size_damages_all_and_damage_is_clipped() {
+        let a = scene(vec![part(1, IntRect::new(90, 90, 20, 20), 1)]);
+        let bigger = Scene {
+            width: 200,
+            ..a.clone()
+        };
+        assert_eq!(
+            bigger.damage_since(&a).rects(),
+            [IntRect::new(0, 0, 200, 100)]
+        );
+        assert_eq!(
+            a.damage_since(&scene(Vec::new())).rects(),
+            [IntRect::new(90, 90, 10, 10)]
+        );
+    }
+
+    #[test]
+    fn damage_merges_touching_rects_and_caps_the_count() {
+        let mut damage = Damage::default();
+        damage.add(IntRect::new(0, 0, 10, 10));
+        damage.add(IntRect::new(10, 0, 10, 10));
+        assert_eq!(damage.rects(), [IntRect::new(0, 0, 20, 10)]);
+        damage.add(IntRect::new(0, 0, 0, 5));
+        assert_eq!(damage.rects().len(), 1);
+        let mut many = Damage::default();
+        for i in 0..=Damage::MAX_RECTS {
+            let x = i32::try_from(i).expect("small") * 20;
+            many.add(IntRect::new(x, 0, 5, 5));
+        }
+        assert_eq!(many.rects(), [IntRect::new(0, 0, 165, 5)]);
+    }
+
+    #[test]
+    fn check_finds_unbalanced_pushes_and_duplicate_ids() {
+        let rect = IntRect::new(0, 0, 10, 10);
+        let with = |items| Part {
+            id: PartId(1),
+            bounds: rect,
+            items,
+        };
+        let layer = Layer {
+            opacity: 128,
+            filter: None,
+            cache: None,
+        };
+        let clip = Shape::Rect(RectF::from(rect));
+        let good = scene(vec![with(vec![
+            DrawItem::PushLayer(layer),
+            DrawItem::PushClip(clip.clone()),
+            DrawItem::PopClip,
+            DrawItem::PopLayer,
+        ])]);
+        assert_eq!(good.check(), Ok(()));
+        let crossed = scene(vec![with(vec![
+            DrawItem::PushLayer(layer),
+            DrawItem::PushClip(clip),
+            DrawItem::PopLayer,
+            DrawItem::PopClip,
+        ])]);
+        assert_eq!(crossed.check(), Err(SceneError::Unbalanced(PartId(1))));
+        let open = scene(vec![with(vec![DrawItem::PushLayer(layer)])]);
+        assert_eq!(open.check(), Err(SceneError::Unbalanced(PartId(1))));
+        let twice = scene(vec![part(1, rect, 1), part(1, rect, 2)]);
+        assert_eq!(twice.check(), Err(SceneError::DuplicatePart(PartId(1))));
+    }
+
+    #[test]
+    fn integer_scale_needs_the_same_whole_scale_on_both_axes() {
+        let image = |width, height| Image {
+            texture: TextureId::Tiles,
+            source: IntRect::new(0, 0, 32, 32),
+            dest: IntRect::new(0, 0, width, height),
+            rotation_deg: 0.0,
+            opacity: 255,
+        };
+        assert_eq!(image(96, 96).integer_scale(), Some(3));
+        assert_eq!(image(96, 64).integer_scale(), None);
+        assert_eq!(image(48, 48).integer_scale(), None);
     }
 }

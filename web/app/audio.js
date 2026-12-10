@@ -5,7 +5,7 @@
 // The SoundFont of the modern synthesizer is not in the WebAssembly file (about 45 MB):
 // the page fetches it from pkg/ (`da-web` puts it there) when the game first wants it.
 
-import { WebGame } from "../pkg/da_web.js";
+import { WebGame } from "./wasm.js";
 import { fetchBytes } from "./files.js";
 
 const AUDIO_AHEAD_SECONDS = 0.1;

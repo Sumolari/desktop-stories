@@ -6,7 +6,7 @@
 // The page has one view: the classic view (classic.js) with the picture of the Windows 3.1
 // window.
 
-import init, { WebGame } from "./pkg/da_web.js";
+import { WebGame } from "./app/wasm.js";
 import { addFile, fetchBytes, loadServedFiles, serveWorldFiles } from "./app/files.js";
 import * as audio from "./app/audio.js";
 import { createClassic, firstZone, log, startWith } from "./classic.js";
@@ -19,8 +19,6 @@ let classic = null;
 // generator) in the storage of the browser.
 const PROFILE_KEY = "DESKADV.INI";
 let savedProfileChanges = null;
-
-await init();
 
 $("load").addEventListener("submit", async (event) => {
   event.preventDefault();

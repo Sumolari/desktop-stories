@@ -7,6 +7,11 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+accesskit = "0.25"
+da-engine = { path = "../da-engine" }
+da-formats = { path = "../da-formats" }
+da-frontend = { path = "../da-frontend", default-features = false }
+da-input = { path = "../da-input" }
 
 [lints]
 workspace = true

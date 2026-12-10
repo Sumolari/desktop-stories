@@ -1,0 +1,1522 @@
+//! The dialogs and pages of the new UI: New game, Save this game, Open a game file, the
+//! no-journal note (answer 39), Story complete, Game over, the dialogs of the core
+//! (`Hud::dialog`), Help (answer 19) and About (answer 23). Each one is a screen of the
+//! [`ScreenStack`], so the game pauses while it shows.
+//!
+//! Continue (E, Enter, gamepad A) is OK; Close (Q, Esc, gamepad B) is cancel (answers 8,
+//! 9). The dialogs take the gamepad themselves (rule R1): see
+//! [`dialog_answer_for_chord`].
+//!
+//! Port of `web/ui/screens/dialogs/model.js` and of the state parts of `dialogs.js` and
+//! `pages.js` (commit `43f7f98`).
+
+use std::time::Duration;
+
+use da_engine::GameEnd;
+use da_engine::world_file;
+use da_formats::help::{Help as HelpFile, Span, Topic};
+use da_frontend::{BindingTable, Chord, Play, UiAction};
+use da_input::KeyCode;
+
+use crate::layout::OptionsPopup;
+use crate::screens::{ScreenCore, ScreenId, ScreenKey, ScreenStack};
+
+/// The dialogs and pages. Options links to the first five.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DialogId {
+    NewGame,
+    SaveGame,
+    OpenGame,
+    Help,
+    About,
+    StoryComplete,
+    GameOver,
+    NoJournal,
+    /// A dialog of the core (`Hud::dialog`).
+    GameMessage,
+}
+
+impl DialogId {
+    /// The name for the accessibility tree (the `aria-label` of the JS UI).
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::NewGame => "New game",
+            Self::SaveGame => "Save this game",
+            Self::OpenGame => "Open a game file",
+            Self::Help => "Help",
+            Self::About => "About",
+            Self::StoryComplete => "Story complete",
+            Self::GameOver => "Game over",
+            Self::NoJournal => "No journal in this file",
+            Self::GameMessage => "Message of the game",
+        }
+    }
+
+    const fn screen(self) -> ScreenId {
+        ScreenId::Dialog(self)
+    }
+}
+
+/// The texts of the dialogs, as the JS UI had them.
+pub mod text {
+    pub const NEW_GAME_TITLE: &str = "Start a new game?";
+    pub const NEW_GAME_BODY: &str =
+        "The game you play now ends. Save it first if you want to play it again later.";
+    pub const WORLD_SIZE: &str = "World size";
+    pub const START_NEW_GAME: &str = "Start new game";
+    pub const CANCEL: &str = "Cancel";
+    pub const SAVE_LINK: &str = "Save this game…";
+    pub const OPEN_LINK: &str = "Open a game file…";
+    pub const SAVE_TITLE: &str = "Save this game";
+    pub const SAVE_BODY: &str = "The game goes into the file {file} in the downloads of your browser. The original game can open it too.";
+    pub const SAVE: &str = "Save";
+    pub const CANNOT_SAVE: &str = "You cannot save now. The game saves only while the hero is alive and plays: not during a text, a zone change or the end of the game. Close this dialog and try again later.";
+    pub const OPEN_TITLE: &str = "Open a game file";
+    pub const OPEN_BODY: &str = "The game you play now ends. Choose a game file (.wld) that this game or the original game saved.";
+    pub const CHOOSE_FILE: &str = "Choose a file…";
+    pub const NO_JOURNAL_TITLE: &str = "No journal in this file";
+    pub const NO_JOURNAL_BODY: &str = "The game opened. The file has no journal, because the original game or an older version of this game saved it. The journal starts empty now.";
+    pub const CONTINUE: &str = "Continue";
+    pub const STORY_COMPLETE_KICKER: &str = "Story complete";
+    pub const STORY_COMPLETE_TITLE: &str = "You did it!";
+    pub const SCORE_NOTE: &str = "Score of this game";
+    pub const NEW_GAME: &str = "New game";
+    pub const REPLAY_STORY: &str = "Replay story";
+    pub const GAME_OVER_TITLE: &str = "The hero is dead";
+    pub const GAME_OVER_BODY: &str =
+        "Start a new game, or replay this story: a new world with the same goal.";
+    pub const NO_HELP_TITLE: &str = "No help file";
+    pub const NO_HELP_BODY: &str = "The page did not get the help file of the game (DESKADV.HLP). Give it with the other game files to read the help here.";
+    pub const ABOUT_SUMMARY: &str = "Desktop Adventures is a new program for the 1996 LucasArts game Indiana Jones and His Desktop Adventures. It plays the files of the original game, which you give to it. It includes no file of the original game, and your files stay on your device.";
+    pub const LICENSE_NAME: &str = "GNU General Public License, version 3 or later";
+    pub const LICENSE_URL: &str = "https://www.gnu.org/licenses/gpl-3.0.html";
+    pub const NOTICES_TITLE: &str = "Notices";
+    pub const NOTICES_NOTE: &str =
+        "This program uses the data and fonts of these other projects, under their licenses.";
+}
+
+/// One world size of the New game dialog; the core takes 1 (smallest) to 3 (largest).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorldSize {
+    pub size: u16,
+    pub name: &'static str,
+    pub note: &'static str,
+}
+
+pub const WORLD_SIZES: [WorldSize; 3] = [
+    WorldSize {
+        size: 1,
+        name: "Small",
+        note: "Smallest world",
+    },
+    WorldSize {
+        size: 2,
+        name: "Middle",
+        note: "The default",
+    },
+    WorldSize {
+        size: 3,
+        name: "Large",
+        note: "Largest world",
+    },
+];
+
+/// The world size to show as chosen: the profile can hold a size out of 1 to 3, and 0
+/// shows the default.
+#[must_use]
+pub fn shown_world_size(size: u16) -> u16 {
+    if size == 0 { 2 } else { size.min(3) }
+}
+
+/// The last line of a dialog of the core gives the keys of the classic window, for
+/// example "Aceptar: Enter" or "Sí: Enter, S o Y   No: N". The new UI shows its own
+/// prompts.
+const KEY_LINE_WORDS: [&str; 4] = ["Aceptar", "Sí", "Flechas", "Tab"];
+
+fn is_key_line(line: &str) -> bool {
+    KEY_LINE_WORDS.iter().any(|word| {
+        line.strip_prefix(word)
+            .is_some_and(|rest| rest.starts_with(": "))
+    })
+}
+
+/// The lines of a dialog of the core without its line of keys.
+#[must_use]
+pub fn message_lines(lines: &[String]) -> Vec<String> {
+    let mut list = lines.to_vec();
+    if list.last().is_some_and(|line| is_key_line(line)) {
+        list.pop();
+    }
+    list
+}
+
+/// The longest line of a dialog of the core (`DIALOG_LINE_LENGTH` in `da-frontend`).
+const CORE_LINE_LENGTH: usize = 44;
+
+/// The paragraphs of a dialog of the core: the lines that the core wrapped at
+/// [`CORE_LINE_LENGTH`] join again, so that the text wraps to the width of the dialog. A
+/// line that the core did not wrap (the next word fits on it) ends its paragraph.
+#[must_use]
+pub fn message_paragraphs(lines: &[String]) -> Vec<String> {
+    let mut paragraphs: Vec<String> = Vec::new();
+    let mut previous = String::new();
+    for line in message_lines(lines) {
+        let first_word = line.split_whitespace().next().unwrap_or("");
+        let wrapped = !previous.trim().is_empty()
+            && !first_word.is_empty()
+            && previous.chars().count() + 1 + first_word.chars().count() > CORE_LINE_LENGTH;
+        match paragraphs.last_mut() {
+            Some(last) if wrapped => {
+                last.push(' ');
+                last.push_str(line.trim());
+            }
+            _ => paragraphs.push(line.clone()),
+        }
+        previous = line;
+    }
+    paragraphs
+}
+
+/// The end screen for the end of a game.
+#[must_use]
+pub const fn end_screen(ended: Option<GameEnd>) -> Option<DialogId> {
+    match ended {
+        Some(GameEnd::Won) => Some(DialogId::StoryComplete),
+        Some(GameEnd::Lost) => Some(DialogId::GameOver),
+        None => None,
+    }
+}
+
+/// The parts of the state of the game that the dialogs follow.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GameView {
+    /// The lines of the open dialog of the core (`Hud::dialog`); empty when none is open.
+    pub dialog: Vec<String>,
+    /// A text of the game shows (`Hud::text`).
+    pub text_open: bool,
+    pub ended: Option<GameEnd>,
+    pub score: Option<u16>,
+}
+
+/// Tells once for each end of a game which end screen to open.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EndWatch {
+    told: bool,
+    score: Option<u16>,
+}
+
+impl EndWatch {
+    /// The end screen on the first update where the game ended and no text or dialog of
+    /// the game shows; else `None`. A new game (no end) makes it ready for the next end.
+    pub fn update(&mut self, view: &GameView) -> Option<DialogId> {
+        let Some(screen) = end_screen(view.ended) else {
+            self.told = false;
+            self.score = None;
+            return None;
+        };
+        if view.score.is_some() {
+            self.score = view.score;
+        }
+        if self.told || view.text_open || !view.dialog.is_empty() {
+            return None;
+        }
+        self.told = true;
+        Some(screen)
+    }
+
+    /// The last score that the game showed after its end.
+    #[must_use]
+    pub const fn score(&self) -> Option<u16> {
+        self.score
+    }
+}
+
+/// A part of a help paragraph, ready to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HelpPart {
+    Text(String),
+    /// A jump to a topic, or with `popup`, a note over the page. `topic` is `None` when
+    /// the help file has no topic for it: it shows as plain text.
+    Link {
+        text: String,
+        topic: Option<usize>,
+        popup: bool,
+    },
+    Picture(u16),
+    LineBreak,
+}
+
+impl HelpPart {
+    fn is_blank(&self) -> bool {
+        match self {
+            Self::Text(text) => text.trim().is_empty(),
+            Self::LineBreak => true,
+            Self::Link { .. } | Self::Picture(_) => false,
+        }
+    }
+}
+
+/// The paragraphs of a help topic: tabs become a space, the text parts next to each other
+/// join, empty paragraphs go away, and a first paragraph that only repeats the title goes
+/// away (the page shows the title already).
+#[must_use]
+pub fn help_paragraphs(topic: Option<&Topic>) -> Vec<Vec<HelpPart>> {
+    let Some(topic) = topic else {
+        return Vec::new();
+    };
+    let mut result: Vec<Vec<HelpPart>> = Vec::new();
+    for spans in &topic.paragraphs {
+        let mut parts: Vec<HelpPart> = Vec::new();
+        for span in spans {
+            let text = match span {
+                Span::Text(text) => text.as_str(),
+                Span::Tab => " ",
+                Span::Link { text, topic, popup } => {
+                    parts.push(HelpPart::Link {
+                        text: text.clone(),
+                        topic: *topic,
+                        popup: *popup,
+                    });
+                    continue;
+                }
+                Span::Picture(number) => {
+                    parts.push(HelpPart::Picture(*number));
+                    continue;
+                }
+                Span::LineBreak => {
+                    parts.push(HelpPart::LineBreak);
+                    continue;
+                }
+            };
+            match parts.last_mut() {
+                Some(HelpPart::Text(last)) => last.push_str(text),
+                _ => parts.push(HelpPart::Text(text.to_owned())),
+            }
+        }
+        if !parts.iter().all(HelpPart::is_blank) {
+            result.push(parts);
+        }
+    }
+    let title = topic.title.trim();
+    let repeats_title = matches!(
+        result.first().map(Vec::as_slice),
+        Some([HelpPart::Text(text)]) if !title.is_empty() && text.trim() == title
+    );
+    if repeats_title {
+        result.remove(0);
+    }
+    result
+}
+
+/// The moves in the help: a link goes to a topic (Back comes back), and the previous and
+/// next topics of the file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HelpNavigation {
+    topic: usize,
+    history: Vec<usize>,
+    count: usize,
+}
+
+impl HelpNavigation {
+    /// The navigation in a file with `count` topics; it shows topic 0, the contents.
+    #[must_use]
+    pub const fn new(count: usize) -> Self {
+        Self {
+            topic: 0,
+            history: Vec::new(),
+            count,
+        }
+    }
+
+    /// The topic that shows.
+    #[must_use]
+    pub const fn topic(&self) -> usize {
+        self.topic
+    }
+
+    #[must_use]
+    pub const fn count(&self) -> usize {
+        self.count
+    }
+
+    #[must_use]
+    pub fn can_back(&self) -> bool {
+        !self.history.is_empty()
+    }
+
+    /// Goes to the topic `index`. False, and no move, for the topic that shows or a topic
+    /// that is not in the file.
+    pub fn go(&mut self, index: usize) -> bool {
+        if index >= self.count || index == self.topic {
+            return false;
+        }
+        self.history.push(self.topic);
+        self.topic = index;
+        true
+    }
+
+    pub fn back(&mut self) -> bool {
+        let Some(topic) = self.history.pop() else {
+            return false;
+        };
+        self.topic = topic;
+        true
+    }
+
+    /// Goes to the previous (`-1`) or the next (`1`) topic of the file.
+    pub fn step(&mut self, delta: isize) -> bool {
+        self.topic
+            .checked_add_signed(delta)
+            .is_some_and(|index| self.go(index))
+    }
+
+    pub fn reset(&mut self) {
+        self.topic = 0;
+        self.history.clear();
+    }
+}
+
+/// What a Continue or Close press does in a dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DialogAnswer {
+    /// Continue: OK.
+    Ok,
+    /// Close: cancel.
+    Close,
+}
+
+/// An input that a dialog can take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DialogInput {
+    /// A key down, by its code.
+    Key(KeyCode),
+    /// An action of a control, for example from a gamepad.
+    Action(UiAction),
+}
+
+/// What an input does in a dialog: Continue is [`UiAction::Interact`] or E, Enter and
+/// Num Enter; Close is [`UiAction::CloseDialog`] or Esc and Q.
+#[must_use]
+pub const fn dialog_key(input: DialogInput) -> Option<DialogAnswer> {
+    match input {
+        DialogInput::Action(UiAction::Interact)
+        | DialogInput::Key(KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::KeyE) => {
+            Some(DialogAnswer::Ok)
+        }
+        DialogInput::Action(UiAction::CloseDialog)
+        | DialogInput::Key(KeyCode::Escape | KeyCode::KeyQ) => Some(DialogAnswer::Close),
+        DialogInput::Key(_) | DialogInput::Action(_) => None,
+    }
+}
+
+/// What a press of a gamepad control (or of any chord) does in a dialog, through the
+/// actions that the player gave to it (rule R1): gamepad A is Continue and gamepad B is
+/// Close with the default bindings. Continue wins when the chord has both actions.
+#[must_use]
+pub fn dialog_answer_for_chord(table: &BindingTable, chord: Chord) -> Option<DialogAnswer> {
+    let answers: Vec<DialogAnswer> = table
+        .actions(chord)
+        .filter_map(|action| dialog_key(DialogInput::Action(action)))
+        .collect();
+    if answers.contains(&DialogAnswer::Ok) {
+        Some(DialogAnswer::Ok)
+    } else {
+        answers.first().copied()
+    }
+}
+
+/// The notices with the line ends of the license files removed inside a paragraph, so
+/// that the text wraps to the width of the page. A line that starts with a space, a list
+/// mark or a number with a point stays on its own line.
+#[must_use]
+pub fn reflow_notices(text: &str) -> String {
+    let own_line = |line: &str| {
+        let numbered = line
+            .find(|letter: char| !letter.is_ascii_digit())
+            .filter(|&end| end > 0)
+            .is_some_and(|end| {
+                let mut rest = line[end..].chars();
+                rest.next() == Some('.') && rest.next().is_some_and(char::is_whitespace)
+            });
+        let mut letters = line.chars();
+        let first = letters.next();
+        let marked = matches!(first, Some('*' | '•' | '-'))
+            && letters.next().is_some_and(char::is_whitespace);
+        line.trim().is_empty() || first.is_some_and(char::is_whitespace) || marked || numbered
+    };
+    let mut result: Vec<String> = Vec::new();
+    for line in text.split('\n') {
+        match result.last_mut() {
+            Some(last) if !last.trim().is_empty() && !own_line(line) => {
+                let joined = format!("{} {}", last.trim_end(), line.trim());
+                *last = joined;
+            }
+            _ => result.push(line.to_owned()),
+        }
+    }
+    result.join("\n")
+}
+
+/// The About text of the notices: [`da_frontend::notices`] holds the font notices too, so
+/// About shows only these notices, each one time.
+#[must_use]
+pub fn about_notices() -> String {
+    reflow_notices(&da_frontend::notices())
+}
+
+/// Where a dialog shows: from the bottom (a sheet) or near the top (a popup), as the
+/// Options popup of the layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DialogPlacement {
+    Sheet,
+    Popup,
+}
+
+/// The placement of the dialogs for the layout now (`None` before the first layout).
+#[must_use]
+pub fn dialog_placement(options_popup: Option<OptionsPopup>) -> DialogPlacement {
+    match options_popup {
+        Some(OptionsPopup::Sheet) => DialogPlacement::Sheet,
+        Some(OptionsPopup::Centered) | None => DialogPlacement::Popup,
+    }
+}
+
+/// The calls of the dialogs to the core.
+pub trait DialogCore: ScreenCore {
+    fn game_view(&self) -> GameView;
+    fn answer_dialog(&mut self, ok: bool, time: Duration);
+    fn new_world_command(&mut self, time: Duration);
+    fn replay_story_command(&mut self, time: Duration);
+    fn world_size(&self) -> u16;
+    fn set_world_size(&mut self, size: u16);
+    fn can_save_world(&self) -> bool;
+    /// The file comes to the host as `da_frontend::Request::SaveWorld`.
+    fn save_world_command(&mut self, time: Duration);
+    fn open_world(&mut self, bytes: &[u8], time: Duration);
+    fn opened_without_journal(&self) -> bool;
+    fn help_file(&self) -> Option<&HelpFile>;
+}
+
+impl DialogCore for Play {
+    fn game_view(&self) -> GameView {
+        let hud = self.hud();
+        GameView {
+            dialog: hud.dialog.unwrap_or_default(),
+            text_open: hud.text.is_some(),
+            ended: hud.ended,
+            score: hud.score,
+        }
+    }
+
+    fn answer_dialog(&mut self, ok: bool, time: Duration) {
+        Self::answer_dialog(self, ok, time);
+    }
+
+    fn new_world_command(&mut self, time: Duration) {
+        Self::new_world_command(self, time);
+    }
+
+    fn replay_story_command(&mut self, time: Duration) {
+        Self::replay_story_command(self, time);
+    }
+
+    fn world_size(&self) -> u16 {
+        Self::world_size(self)
+    }
+
+    fn set_world_size(&mut self, size: u16) {
+        Self::set_world_size(self, size);
+    }
+
+    fn can_save_world(&self) -> bool {
+        Self::can_save_world(self)
+    }
+
+    fn save_world_command(&mut self, time: Duration) {
+        Self::save_world_command(self, time);
+    }
+
+    fn open_world(&mut self, bytes: &[u8], time: Duration) {
+        Self::open_world(self, bytes, time);
+    }
+
+    fn opened_without_journal(&self) -> bool {
+        Self::opened_without_journal(self)
+    }
+
+    fn help_file(&self) -> Option<&HelpFile> {
+        Self::help_file(self)
+    }
+}
+
+/// A button of a dialog or a page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DialogButton {
+    /// The primary button of the top dialog, as Continue.
+    Continue,
+    /// Cancel or ✕ of the top dialog, as Close.
+    Close,
+    /// New game: one of [`WORLD_SIZES`].
+    WorldSize(u16),
+    /// New game: the link to Save. Story complete and Game over: "New game".
+    NewGame,
+    ReplayStory,
+    SaveLink,
+    OpenLink,
+    HelpBack,
+    HelpContents,
+    HelpPrevious,
+    HelpNext,
+    /// A link of the help text (`HelpPart::Link`).
+    HelpLink {
+        topic: usize,
+        popup: bool,
+    },
+    /// ✕ of the note of a popup link.
+    CloseHelpNote,
+}
+
+/// A scroll of the page that shows (Help).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageScroll {
+    LineUp,
+    LineDown,
+    PageUp,
+    PageDown,
+}
+
+/// What the host or the drawing must do after an input of a dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DialogEffect {
+    /// Show the file box of the host for a world file (`*.wld`); give its bytes to
+    /// [`Dialogs::world_file_chosen`].
+    ChooseWorldFile,
+    Scroll(PageScroll),
+}
+
+/// The result of a key in a dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DialogKeyResult {
+    /// The dialog used the key: the game does not get it.
+    pub used: bool,
+    pub effect: Option<DialogEffect>,
+}
+
+impl DialogKeyResult {
+    const UNUSED: Self = Self {
+        used: false,
+        effect: None,
+    };
+}
+
+/// The state of the dialogs and pages.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Dialogs {
+    /// The size that New game shows as chosen.
+    world_size: u16,
+    /// Save this game: the game cannot save now.
+    cannot_save: bool,
+    end_watch: EndWatch,
+    /// The lines of the dialog of the core that shows.
+    message: Vec<String>,
+    help: HelpNavigation,
+    /// Help: the topic of the open popup note.
+    help_note: Option<usize>,
+    /// About: the notices, made one time.
+    notices: Option<String>,
+}
+
+impl Dialogs {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The world size that New game shows as chosen.
+    #[must_use]
+    pub const fn world_size(&self) -> u16 {
+        self.world_size
+    }
+
+    /// Save this game shows the note "You cannot save now" and its Save button is off.
+    #[must_use]
+    pub const fn cannot_save(&self) -> bool {
+        self.cannot_save
+    }
+
+    /// The name of the world file that Save gives.
+    #[must_use]
+    pub const fn world_file_name() -> &'static str {
+        world_file::DEFAULT_NAME
+    }
+
+    /// The score of Story complete.
+    #[must_use]
+    pub const fn score(&self) -> Option<u16> {
+        self.end_watch.score()
+    }
+
+    /// The paragraphs of the dialog of the core that shows.
+    #[must_use]
+    pub fn message_paragraphs(&self) -> Vec<String> {
+        message_paragraphs(&self.message)
+    }
+
+    #[must_use]
+    pub const fn help(&self) -> &HelpNavigation {
+        &self.help
+    }
+
+    /// The topic of the popup note of the help, if one shows.
+    #[must_use]
+    pub const fn help_note(&self) -> Option<usize> {
+        self.help_note
+    }
+
+    /// The notices of About. Empty before About opened the first time.
+    #[must_use]
+    pub fn notices(&self) -> &str {
+        self.notices.as_deref().unwrap_or_default()
+    }
+
+    /// Opens a dialog on top of the stack with the state of the game now. Options uses it
+    /// for its links.
+    pub fn open<C: DialogCore + ?Sized>(
+        &mut self,
+        core: &mut C,
+        stack: &mut ScreenStack,
+        dialog: DialogId,
+        time: Duration,
+    ) {
+        match dialog {
+            DialogId::NewGame => self.world_size = shown_world_size(core.world_size()),
+            DialogId::SaveGame => self.cannot_save = !core.can_save_world(),
+            DialogId::Help => {
+                let count = core.help_file().map_or(0, |help| help.topics.len());
+                self.help = HelpNavigation::new(count);
+                self.help_note = None;
+            }
+            DialogId::About => {
+                self.notices.get_or_insert_with(about_notices);
+            }
+            DialogId::OpenGame
+            | DialogId::StoryComplete
+            | DialogId::GameOver
+            | DialogId::NoJournal
+            | DialogId::GameMessage => {}
+        }
+        stack.open(core, dialog.screen(), time);
+    }
+
+    /// Opens and closes the screens that follow the state of the game: the dialog of the
+    /// core and the end screens. Call it at each frame.
+    pub fn follow_game<C: DialogCore + ?Sized>(
+        &mut self,
+        core: &mut C,
+        stack: &mut ScreenStack,
+        time: Duration,
+    ) {
+        let view = core.game_view();
+        let message = DialogId::GameMessage.screen();
+        if view.dialog.is_empty() {
+            self.message.clear();
+            stack.close(core, message, time);
+        } else {
+            self.message.clone_from(&view.dialog);
+            if !stack.is_open(message) {
+                self.open(core, stack, DialogId::GameMessage, time);
+            }
+        }
+        if let Some(end) = self.end_watch.update(&view)
+            && !stack.is_open(end.screen())
+        {
+            self.open(core, stack, end, time);
+        }
+        if view.ended.is_none() {
+            for end in [DialogId::StoryComplete, DialogId::GameOver] {
+                stack.close(core, end.screen(), time);
+            }
+        }
+        if stack.is_open(DialogId::SaveGame.screen()) {
+            self.cannot_save = !core.can_save_world();
+        }
+    }
+
+    /// A key down while the dialog `dialog` is on top.
+    pub fn key<C: DialogCore + ?Sized>(
+        &mut self,
+        core: &mut C,
+        stack: &mut ScreenStack,
+        dialog: DialogId,
+        key: &ScreenKey,
+        time: Duration,
+    ) -> DialogKeyResult {
+        let Some(key_code) = key.code.filter(|_| key.down) else {
+            return DialogKeyResult::UNUSED;
+        };
+        if dialog == DialogId::Help
+            && let Some(result) = self.help_key(key_code)
+        {
+            return result;
+        }
+        match dialog_key(DialogInput::Key(key_code)) {
+            Some(answer) => self.answer(core, stack, dialog, answer, time),
+            None => DialogKeyResult::UNUSED,
+        }
+    }
+
+    fn help_key(&mut self, code: KeyCode) -> Option<DialogKeyResult> {
+        let scroll = |scroll| DialogKeyResult {
+            used: true,
+            effect: Some(DialogEffect::Scroll(scroll)),
+        };
+        let moved = |_| DialogKeyResult {
+            used: true,
+            effect: None,
+        };
+        Some(match code {
+            KeyCode::ArrowLeft => moved(self.help_move(|help| help.step(-1))),
+            KeyCode::ArrowRight => moved(self.help_move(|help| help.step(1))),
+            KeyCode::Backspace => moved(self.help_move(HelpNavigation::back)),
+            KeyCode::Home => moved(self.help_move(|help| help.go(0))),
+            KeyCode::ArrowUp => scroll(PageScroll::LineUp),
+            KeyCode::ArrowDown => scroll(PageScroll::LineDown),
+            KeyCode::PageUp => scroll(PageScroll::PageUp),
+            KeyCode::PageDown => scroll(PageScroll::PageDown),
+            _ => return None,
+        })
+    }
+
+    /// A move in the help: the note closes when the topic changes.
+    fn help_move(&mut self, step: impl FnOnce(&mut HelpNavigation) -> bool) -> bool {
+        let moved = step(&mut self.help);
+        if moved {
+            self.help_note = None;
+        }
+        moved
+    }
+
+    /// Continue (OK) or Close (cancel) in the dialog `dialog`.
+    pub fn answer<C: DialogCore + ?Sized>(
+        &mut self,
+        core: &mut C,
+        stack: &mut ScreenStack,
+        dialog: DialogId,
+        answer: DialogAnswer,
+        time: Duration,
+    ) -> DialogKeyResult {
+        let used = |effect| DialogKeyResult { used: true, effect };
+        match answer {
+            DialogAnswer::Ok => match dialog {
+                DialogId::NewGame => {
+                    core.set_world_size(self.world_size);
+                    Self::start_new_game(core, stack, time);
+                }
+                DialogId::SaveGame => self.save(core, stack, time),
+                DialogId::OpenGame => return used(Some(DialogEffect::ChooseWorldFile)),
+                DialogId::NoJournal => {
+                    stack.close(core, dialog.screen(), time);
+                }
+                DialogId::StoryComplete => Self::start_new_game(core, stack, time),
+                DialogId::GameOver => Self::replay_story(core, stack, time),
+                DialogId::GameMessage => {
+                    core.answer_dialog(true, time);
+                    stack.close(core, dialog.screen(), time);
+                }
+                DialogId::Help | DialogId::About => return DialogKeyResult::UNUSED,
+            },
+            DialogAnswer::Close => match dialog {
+                DialogId::GameMessage => {
+                    core.answer_dialog(false, time);
+                    stack.close(core, dialog.screen(), time);
+                }
+                DialogId::Help if self.help_note.take().is_some() => {}
+                _ => {
+                    stack.close(core, dialog.screen(), time);
+                }
+            },
+        }
+        used(None)
+    }
+
+    /// A press of a button of the top dialog.
+    pub fn press<C: DialogCore + ?Sized>(
+        &mut self,
+        core: &mut C,
+        stack: &mut ScreenStack,
+        button: DialogButton,
+        time: Duration,
+    ) -> Option<DialogEffect> {
+        let Some(ScreenId::Dialog(dialog)) = stack.top() else {
+            return None;
+        };
+        match button {
+            DialogButton::Continue => {
+                return self
+                    .answer(core, stack, dialog, DialogAnswer::Ok, time)
+                    .effect;
+            }
+            DialogButton::Close => {
+                return self
+                    .answer(core, stack, dialog, DialogAnswer::Close, time)
+                    .effect;
+            }
+            DialogButton::WorldSize(size) => self.world_size = shown_world_size(size),
+            DialogButton::NewGame => Self::start_new_game(core, stack, time),
+            DialogButton::ReplayStory => Self::replay_story(core, stack, time),
+            DialogButton::SaveLink => self.open(core, stack, DialogId::SaveGame, time),
+            DialogButton::OpenLink => self.open(core, stack, DialogId::OpenGame, time),
+            DialogButton::HelpBack => {
+                self.help_move(HelpNavigation::back);
+            }
+            DialogButton::HelpContents => {
+                self.help_move(|help| help.go(0));
+            }
+            DialogButton::HelpPrevious => {
+                self.help_move(|help| help.step(-1));
+            }
+            DialogButton::HelpNext => {
+                self.help_move(|help| help.step(1));
+            }
+            DialogButton::HelpLink { topic, popup: true } => {
+                if topic < self.help.count() {
+                    self.help_note = Some(topic);
+                }
+            }
+            DialogButton::HelpLink {
+                topic,
+                popup: false,
+            } => {
+                self.help_move(|help| help.go(topic));
+            }
+            DialogButton::CloseHelpNote => self.help_note = None,
+        }
+        None
+    }
+
+    /// Answers the question of the core that a menu command can ask during a game: the
+    /// dialog of the new UI asked already.
+    fn confirm_core_question<C: DialogCore + ?Sized>(core: &mut C, time: Duration) {
+        if !core.game_view().dialog.is_empty() {
+            core.answer_dialog(true, time);
+        }
+    }
+
+    fn start_new_game<C: DialogCore + ?Sized>(
+        core: &mut C,
+        stack: &mut ScreenStack,
+        time: Duration,
+    ) {
+        stack.close_all(core, time);
+        core.new_world_command(time);
+        Self::confirm_core_question(core, time);
+    }
+
+    fn replay_story<C: DialogCore + ?Sized>(core: &mut C, stack: &mut ScreenStack, time: Duration) {
+        stack.close_all(core, time);
+        core.replay_story_command(time);
+        Self::confirm_core_question(core, time);
+    }
+
+    fn save<C: DialogCore + ?Sized>(
+        &mut self,
+        core: &mut C,
+        stack: &mut ScreenStack,
+        time: Duration,
+    ) {
+        self.cannot_save = !core.can_save_world();
+        if self.cannot_save {
+            return;
+        }
+        core.save_world_command(time);
+        stack.close(core, DialogId::SaveGame.screen(), time);
+    }
+
+    /// The host read the world file that the player chose after
+    /// [`DialogEffect::ChooseWorldFile`].
+    pub fn world_file_chosen<C: DialogCore + ?Sized>(
+        &mut self,
+        core: &mut C,
+        stack: &mut ScreenStack,
+        bytes: &[u8],
+        time: Duration,
+    ) {
+        stack.close_all(core, time);
+        core.open_world(bytes, time);
+        self.world_opened(core, stack, time);
+    }
+
+    /// After the core opened a world file (also through the key of "Abrir Mundo"): the
+    /// note when the file has no journal. A file that is not a world gives a dialog of the
+    /// core in place of the note.
+    pub fn world_opened<C: DialogCore + ?Sized>(
+        &mut self,
+        core: &mut C,
+        stack: &mut ScreenStack,
+        time: Duration,
+    ) {
+        if core.game_view().dialog.is_empty() && core.opened_without_journal() {
+            self.open(core, stack, DialogId::NoJournal, time);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use da_engine::GameEnd;
+    use da_formats::help::{Help as HelpFile, Span, Topic};
+    use da_frontend::{BindingTable, Chord, UiAction};
+    use da_input::{Control, GamepadButton, KeyCode};
+
+    use super::{
+        DialogAnswer, DialogButton, DialogCore, DialogEffect, DialogId, DialogInput,
+        DialogPlacement, Dialogs, EndWatch, GameView, HelpNavigation, HelpPart, PageScroll,
+        about_notices, dialog_answer_for_chord, dialog_key, dialog_placement, end_screen,
+        help_paragraphs, message_lines, message_paragraphs, reflow_notices, shown_world_size,
+    };
+    use crate::layout::OptionsPopup;
+    use crate::screens::{ScreenCore, ScreenId, ScreenKey, ScreenStack};
+
+    fn lines(list: &[&str]) -> Vec<String> {
+        list.iter().map(|&line| line.to_owned()).collect()
+    }
+
+    #[test]
+    fn a_dialog_of_the_core_loses_its_line_of_keys_only() {
+        assert_eq!(
+            message_lines(&lines(&["No es un mundo.", "Aceptar: Enter"])),
+            ["No es un mundo."]
+        );
+        assert_eq!(
+            message_lines(&lines(&["¿Seguro?", "Sí: Enter, S o Y   No: N"])),
+            ["¿Seguro?"]
+        );
+        assert_eq!(
+            message_lines(&lines(&["Aceptar es un botón."])),
+            ["Aceptar es un botón."]
+        );
+        assert_eq!(message_lines(&[]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_lines_that_the_core_wrapped_join_into_one_paragraph() {
+        let question = lines(&[
+            "Con este comando perderás el mundo en curso.",
+            "¿Quieres que lo construya?",
+            "Sí: Enter, S o Y   No: N",
+        ]);
+        assert_eq!(
+            message_paragraphs(&question),
+            ["Con este comando perderás el mundo en curso. ¿Quieres que lo construya?"]
+        );
+        let list = lines(&[
+            "Uso de la Ayuda",
+            "F1 abre la ayuda.",
+            "Esc cierra la ayuda.",
+            "Aceptar: Enter",
+        ]);
+        assert_eq!(
+            message_paragraphs(&list),
+            [
+                "Uso de la Ayuda",
+                "F1 abre la ayuda.",
+                "Esc cierra la ayuda."
+            ]
+        );
+    }
+
+    fn view(
+        ended: Option<GameEnd>,
+        text_open: bool,
+        dialog: &[&str],
+        score: Option<u16>,
+    ) -> GameView {
+        GameView {
+            dialog: lines(dialog),
+            text_open,
+            ended,
+            score,
+        }
+    }
+
+    #[test]
+    fn the_end_screen_opens_once_for_each_end_after_the_last_text_of_the_game() {
+        let won = Some(GameEnd::Won);
+        let lost = Some(GameEnd::Lost);
+        assert_eq!(end_screen(won), Some(DialogId::StoryComplete));
+        assert_eq!(end_screen(lost), Some(DialogId::GameOver));
+        assert_eq!(end_screen(None), None);
+        let mut watch = EndWatch::default();
+        assert_eq!(watch.update(&view(None, false, &[], None)), None);
+        assert_eq!(watch.update(&view(won, true, &[], Some(183))), None);
+        assert_eq!(watch.score(), Some(183));
+        assert_eq!(
+            watch.update(&view(won, false, &[], None)),
+            Some(DialogId::StoryComplete)
+        );
+        assert_eq!(watch.update(&view(won, false, &[], None)), None);
+        assert_eq!(watch.score(), Some(183));
+        assert_eq!(watch.update(&view(None, false, &[], None)), None);
+        assert_eq!(watch.score(), None);
+        assert_eq!(watch.update(&view(lost, false, &["?"], None)), None);
+        assert_eq!(
+            watch.update(&view(lost, false, &[], None)),
+            Some(DialogId::GameOver)
+        );
+    }
+
+    fn text(value: &str) -> Span {
+        Span::Text(value.to_owned())
+    }
+
+    #[test]
+    fn help_paragraphs_join_text_turn_tabs_into_spaces_and_drop_empty_paragraphs() {
+        let weapons = Span::Link {
+            text: "Weapons".to_owned(),
+            topic: Some(3),
+            popup: false,
+        };
+        let topic = Topic {
+            title: "Contents".to_owned(),
+            paragraphs: vec![
+                vec![text("Go"), Span::Tab, text("on "), weapons],
+                vec![text("  "), Span::LineBreak],
+                vec![Span::Picture(2)],
+            ],
+        };
+        assert_eq!(
+            help_paragraphs(Some(&topic)),
+            [
+                vec![
+                    HelpPart::Text("Go on ".to_owned()),
+                    HelpPart::Link {
+                        text: "Weapons".to_owned(),
+                        topic: Some(3),
+                        popup: false
+                    }
+                ],
+                vec![HelpPart::Picture(2)],
+            ]
+        );
+        assert_eq!(help_paragraphs(None), Vec::<Vec<HelpPart>>::new());
+        let repeated = Topic {
+            title: "El mapa".to_owned(),
+            paragraphs: vec![vec![text("El mapa ")], vec![text("Text")]],
+        };
+        assert_eq!(
+            help_paragraphs(Some(&repeated)),
+            [vec![HelpPart::Text("Text".to_owned())]]
+        );
+    }
+
+    #[test]
+    fn help_navigation_follows_links_back_previous_and_next_inside_the_file() {
+        let mut nav = HelpNavigation::new(3);
+        assert_eq!(nav.topic(), 0);
+        assert!(!nav.can_back());
+        assert!(!nav.step(-1));
+        assert!(nav.go(2));
+        assert!(!nav.step(1));
+        assert!(nav.step(-1));
+        assert_eq!(nav.topic(), 1);
+        assert!(nav.back());
+        assert_eq!(nav.topic(), 2);
+        assert!(nav.back());
+        assert_eq!(nav.topic(), 0);
+        assert!(!nav.back());
+        assert!(!nav.go(7));
+        nav.go(1);
+        nav.reset();
+        assert_eq!(nav.topic(), 0);
+        assert!(!nav.can_back());
+    }
+
+    #[test]
+    fn dialog_keys_continue_is_ok_and_close_is_cancel() {
+        let key = |code| dialog_key(DialogInput::Key(code));
+        assert_eq!(key(KeyCode::Enter), Some(DialogAnswer::Ok));
+        assert_eq!(key(KeyCode::KeyE), Some(DialogAnswer::Ok));
+        assert_eq!(key(KeyCode::Escape), Some(DialogAnswer::Close));
+        assert_eq!(key(KeyCode::KeyQ), Some(DialogAnswer::Close));
+        assert_eq!(
+            dialog_key(DialogInput::Action(UiAction::Interact)),
+            Some(DialogAnswer::Ok)
+        );
+        assert_eq!(
+            dialog_key(DialogInput::Action(UiAction::CloseDialog)),
+            Some(DialogAnswer::Close)
+        );
+        assert_eq!(key(KeyCode::Space), None);
+    }
+
+    #[test]
+    fn gamepad_a_is_continue_and_gamepad_b_is_close_through_the_bindings() {
+        let mut table = BindingTable::default();
+        let pad = |button| Chord::new(Control::Gamepad(button));
+        let south = pad(GamepadButton::South);
+        let east = pad(GamepadButton::East);
+        assert_eq!(
+            dialog_answer_for_chord(&table, south),
+            Some(DialogAnswer::Ok)
+        );
+        assert_eq!(
+            dialog_answer_for_chord(&table, east),
+            Some(DialogAnswer::Close),
+            "B is also Push, which does nothing in a dialog"
+        );
+        assert_eq!(
+            dialog_answer_for_chord(&table, pad(GamepadButton::West)),
+            None
+        );
+        table.set(UiAction::Interact, &[pad(GamepadButton::North)]);
+        assert_eq!(dialog_answer_for_chord(&table, south), None);
+        assert_eq!(
+            dialog_answer_for_chord(&table, pad(GamepadButton::North)),
+            Some(DialogAnswer::Ok)
+        );
+    }
+
+    #[test]
+    fn notices_wrap_inside_a_paragraph_and_keep_lists_and_paragraphs() {
+        let text = "Copyright 2024\nContributors.\n\nRedistribution is\npermitted:\n\n  * Keep the\n    notice.\n1. First";
+        assert_eq!(
+            reflow_notices(text),
+            "Copyright 2024 Contributors.\n\nRedistribution is permitted:\n\n  * Keep the\n    notice.\n1. First"
+        );
+    }
+
+    #[test]
+    fn about_shows_each_font_notice_one_time() {
+        let notices = about_notices();
+        for font in ["Josefin Sans", "Spectral", "Alegreya"] {
+            let line = format!("The interface uses the font {font}.");
+            assert_eq!(notices.matches(&line).count(), 1, "{font}");
+        }
+        let freedoom = "the instrument bank (GENMIDI) of the Freedoom project";
+        assert_eq!(notices.matches(freedoom).count(), 1);
+    }
+
+    #[test]
+    fn the_world_size_and_the_placement_of_a_dialog() {
+        assert_eq!(shown_world_size(7), 3);
+        assert_eq!(shown_world_size(0), 2);
+        assert_eq!(shown_world_size(1), 1);
+        let place = dialog_placement;
+        assert_eq!(place(Some(OptionsPopup::Sheet)), DialogPlacement::Sheet);
+        assert_eq!(place(Some(OptionsPopup::Centered)), DialogPlacement::Popup);
+        assert_eq!(place(None), DialogPlacement::Popup);
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum Call {
+        Journal(bool),
+        Overlay(bool),
+        Answer(bool),
+        NewWorld,
+        ReplayStory,
+        WorldSize(u16),
+        Save,
+        Open(Vec<u8>),
+    }
+
+    #[derive(Default)]
+    struct FakeCore {
+        calls: Vec<Call>,
+        view: GameView,
+        world_size: u16,
+        can_save: bool,
+        without_journal: bool,
+        help: Option<HelpFile>,
+        /// The menu commands ask their question during a game.
+        asks: bool,
+    }
+
+    impl FakeCore {
+        fn game_calls(&mut self) -> Vec<Call> {
+            let calls = std::mem::take(&mut self.calls);
+            calls
+                .into_iter()
+                .filter(|call| !matches!(call, Call::Journal(_) | Call::Overlay(_)))
+                .collect()
+        }
+    }
+
+    impl ScreenCore for FakeCore {
+        fn set_journal_open(&mut self, open: bool) {
+            self.calls.push(Call::Journal(open));
+        }
+
+        fn set_overlay_open(&mut self, open: bool, _time: Duration) {
+            self.calls.push(Call::Overlay(open));
+        }
+    }
+
+    impl DialogCore for FakeCore {
+        fn game_view(&self) -> GameView {
+            self.view.clone()
+        }
+
+        fn answer_dialog(&mut self, ok: bool, _time: Duration) {
+            self.view.dialog.clear();
+            self.calls.push(Call::Answer(ok));
+        }
+
+        fn new_world_command(&mut self, _time: Duration) {
+            if self.asks {
+                self.view.dialog = lines(&["¿Seguro?", "Sí: Enter, S o Y   No: N"]);
+            }
+            self.calls.push(Call::NewWorld);
+        }
+
+        fn replay_story_command(&mut self, _time: Duration) {
+            self.calls.push(Call::ReplayStory);
+        }
+
+        fn world_size(&self) -> u16 {
+            self.world_size
+        }
+
+        fn set_world_size(&mut self, size: u16) {
+            self.calls.push(Call::WorldSize(size));
+        }
+
+        fn can_save_world(&self) -> bool {
+            self.can_save
+        }
+
+        fn save_world_command(&mut self, _time: Duration) {
+            self.calls.push(Call::Save);
+        }
+
+        fn open_world(&mut self, bytes: &[u8], _time: Duration) {
+            self.calls.push(Call::Open(bytes.to_vec()));
+        }
+
+        fn opened_without_journal(&self) -> bool {
+            self.without_journal
+        }
+
+        fn help_file(&self) -> Option<&HelpFile> {
+            self.help.as_ref()
+        }
+    }
+
+    const T: Duration = Duration::ZERO;
+
+    fn screen(dialog: DialogId) -> ScreenId {
+        ScreenId::Dialog(dialog)
+    }
+
+    #[test]
+    fn new_game_sets_the_chosen_size_closes_all_screens_and_answers_the_question_of_the_core() {
+        let mut core = FakeCore {
+            world_size: 9,
+            asks: true,
+            ..FakeCore::default()
+        };
+        let mut stack = ScreenStack::new();
+        let mut dialogs = Dialogs::new();
+        stack.open(&mut core, ScreenId::Options, T);
+        dialogs.open(&mut core, &mut stack, DialogId::NewGame, T);
+        assert_eq!(dialogs.world_size(), 3);
+        dialogs.press(&mut core, &mut stack, DialogButton::WorldSize(1), T);
+        let key = ScreenKey::down(KeyCode::Enter);
+        let result = dialogs.key(&mut core, &mut stack, DialogId::NewGame, &key, T);
+        assert!(result.used);
+        assert_eq!(stack.top(), None);
+        assert_eq!(
+            core.game_calls(),
+            [Call::WorldSize(1), Call::NewWorld, Call::Answer(true)]
+        );
+    }
+
+    #[test]
+    fn save_works_only_when_the_game_can_save() {
+        let mut core = FakeCore::default();
+        let mut stack = ScreenStack::new();
+        let mut dialogs = Dialogs::new();
+        dialogs.open(&mut core, &mut stack, DialogId::SaveGame, T);
+        assert!(dialogs.cannot_save());
+        dialogs.press(&mut core, &mut stack, DialogButton::Continue, T);
+        assert_eq!(stack.top(), Some(screen(DialogId::SaveGame)));
+        core.can_save = true;
+        dialogs.follow_game(&mut core, &mut stack, T);
+        assert!(!dialogs.cannot_save());
+        dialogs.press(&mut core, &mut stack, DialogButton::Continue, T);
+        assert_eq!(stack.top(), None);
+        assert_eq!(core.game_calls(), [Call::Save]);
+    }
+
+    #[test]
+    fn open_asks_the_host_for_a_file_and_a_file_without_journal_shows_the_note() {
+        let mut core = FakeCore {
+            without_journal: true,
+            ..FakeCore::default()
+        };
+        let mut stack = ScreenStack::new();
+        let mut dialogs = Dialogs::new();
+        dialogs.open(&mut core, &mut stack, DialogId::OpenGame, T);
+        let effect = dialogs.press(&mut core, &mut stack, DialogButton::Continue, T);
+        assert_eq!(effect, Some(DialogEffect::ChooseWorldFile));
+        dialogs.world_file_chosen(&mut core, &mut stack, &[1, 2], T);
+        assert_eq!(core.game_calls(), [Call::Open(vec![1, 2])]);
+        assert_eq!(stack.screens(), [ScreenId::Dialog(DialogId::NoJournal)]);
+        let b = Chord::new(Control::Gamepad(GamepadButton::East));
+        let answer = dialog_answer_for_chord(&BindingTable::default(), b);
+        assert_eq!(answer, Some(DialogAnswer::Close));
+        dialogs.answer(
+            &mut core,
+            &mut stack,
+            DialogId::NoJournal,
+            DialogAnswer::Close,
+            T,
+        );
+        assert_eq!(stack.top(), None);
+
+        core.view.dialog = lines(&["No es un mundo.", "Aceptar: Enter"]);
+        dialogs.world_opened(&mut core, &mut stack, T);
+        assert_eq!(
+            stack.top(),
+            None,
+            "a file that is not a world gives the dialog of the core"
+        );
+    }
+
+    #[test]
+    fn the_dialog_of_the_core_shows_while_the_core_has_it_and_close_answers_cancel() {
+        let mut core = FakeCore::default();
+        let mut stack = ScreenStack::new();
+        let mut dialogs = Dialogs::new();
+        core.view.dialog = lines(&["¿Seguro?", "Sí: Enter, S o Y   No: N"]);
+        dialogs.follow_game(&mut core, &mut stack, T);
+        assert_eq!(stack.top(), Some(screen(DialogId::GameMessage)));
+        assert_eq!(dialogs.message_paragraphs(), ["¿Seguro?"]);
+        let key = ScreenKey::down(KeyCode::KeyQ);
+        dialogs.key(&mut core, &mut stack, DialogId::GameMessage, &key, T);
+        assert_eq!(core.game_calls(), [Call::Answer(false)]);
+        assert_eq!(stack.top(), None);
+
+        core.view.dialog = lines(&["Fin."]);
+        dialogs.follow_game(&mut core, &mut stack, T);
+        core.view.dialog.clear();
+        dialogs.follow_game(&mut core, &mut stack, T);
+        assert_eq!(
+            stack.top(),
+            None,
+            "the screen closes when the core closes its dialog"
+        );
+    }
+
+    #[test]
+    fn the_end_screens_open_after_the_last_text_and_close_with_a_new_game() {
+        let mut core = FakeCore::default();
+        let mut stack = ScreenStack::new();
+        let mut dialogs = Dialogs::new();
+        core.view = view(Some(GameEnd::Won), true, &[], Some(183));
+        dialogs.follow_game(&mut core, &mut stack, T);
+        assert_eq!(stack.top(), None);
+        core.view.text_open = false;
+        dialogs.follow_game(&mut core, &mut stack, T);
+        assert_eq!(stack.top(), Some(screen(DialogId::StoryComplete)));
+        assert_eq!(dialogs.score(), Some(183));
+        dialogs.press(&mut core, &mut stack, DialogButton::ReplayStory, T);
+        assert_eq!(core.game_calls(), [Call::ReplayStory]);
+        assert_eq!(stack.top(), None);
+
+        // The replayed story runs: no end.
+        core.view = GameView::default();
+        dialogs.follow_game(&mut core, &mut stack, T);
+        core.view = view(Some(GameEnd::Lost), false, &[], None);
+        dialogs.follow_game(&mut core, &mut stack, T);
+        assert_eq!(stack.top(), Some(screen(DialogId::GameOver)));
+        core.view = GameView::default();
+        dialogs.follow_game(&mut core, &mut stack, T);
+        assert_eq!(stack.top(), None);
+    }
+
+    fn help_file() -> HelpFile {
+        let topic = |title: &str, spans| Topic {
+            title: title.to_owned(),
+            paragraphs: vec![spans],
+        };
+        let link = |topic, popup| Span::Link {
+            text: "x".to_owned(),
+            topic: Some(topic),
+            popup,
+        };
+        HelpFile {
+            title: "Help".to_owned(),
+            topics: vec![
+                topic("Contents", vec![link(2, false), link(1, true)]),
+                topic("Note", vec![text("A note.")]),
+                topic("Weapons", vec![text("Use them.")]),
+            ],
+            pictures: std::collections::BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn help_moves_with_links_keys_and_buttons_and_close_hides_the_note_first() {
+        let mut core = FakeCore {
+            help: Some(help_file()),
+            ..FakeCore::default()
+        };
+        let mut stack = ScreenStack::new();
+        let mut dialogs = Dialogs::new();
+        dialogs.open(&mut core, &mut stack, DialogId::Help, T);
+        assert_eq!(dialogs.help().count(), 3);
+        let link = DialogButton::HelpLink {
+            topic: 2,
+            popup: false,
+        };
+        dialogs.press(&mut core, &mut stack, link, T);
+        assert_eq!(dialogs.help().topic(), 2);
+        let key = |dialogs: &mut Dialogs, core: &mut FakeCore, stack: &mut ScreenStack, code| {
+            dialogs.key(core, stack, DialogId::Help, &ScreenKey::down(code), T)
+        };
+        key(&mut dialogs, &mut core, &mut stack, KeyCode::Backspace);
+        assert_eq!(dialogs.help().topic(), 0);
+        let down = key(&mut dialogs, &mut core, &mut stack, KeyCode::ArrowDown);
+        assert_eq!(
+            down.effect,
+            Some(DialogEffect::Scroll(PageScroll::LineDown))
+        );
+        let enter = key(&mut dialogs, &mut core, &mut stack, KeyCode::Enter);
+        assert!(!enter.used, "Continue does nothing in the help");
+
+        let popup = DialogButton::HelpLink {
+            topic: 1,
+            popup: true,
+        };
+        dialogs.press(&mut core, &mut stack, popup, T);
+        assert_eq!(dialogs.help_note(), Some(1));
+        key(&mut dialogs, &mut core, &mut stack, KeyCode::Escape);
+        assert_eq!(dialogs.help_note(), None);
+        assert_eq!(stack.top(), Some(screen(DialogId::Help)));
+        key(&mut dialogs, &mut core, &mut stack, KeyCode::Escape);
+        assert_eq!(stack.top(), None);
+    }
+
+    #[test]
+    fn about_makes_its_notices_once() {
+        let mut core = FakeCore::default();
+        let mut stack = ScreenStack::new();
+        let mut dialogs = Dialogs::new();
+        assert_eq!(dialogs.notices(), "");
+        dialogs.open(&mut core, &mut stack, DialogId::About, T);
+        let first = dialogs.notices().to_owned();
+        dialogs.answer(
+            &mut core,
+            &mut stack,
+            DialogId::About,
+            DialogAnswer::Close,
+            T,
+        );
+        dialogs.open(&mut core, &mut stack, DialogId::About, T);
+        assert_eq!(dialogs.notices(), first);
+        assert_eq!(first, about_notices());
+    }
+}

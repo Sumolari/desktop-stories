@@ -39,7 +39,16 @@
             : "''${PROJECT_ROOT:?enter the development shell from the project root}"
             exec cargo run --quiet --release --manifest-path "$PROJECT_ROOT/Cargo.toml" --package da-cli -- "$@"
           '';
-          # Builds the web front end into web/pkg. `da-web serve` then serves the web
+          # Builds the web front end into web/pkg, two times: web/pkg/simd/ with WebAssembly
+          # SIMD (simd128) and web/pkg/base/ without it. The page loads the SIMD build when
+          # the browser has WebAssembly SIMD, else the base build (web/app/wasm.js).
+          # Each build has its cargo target folder (target/web-simd, target/web-base), so
+          # that the two RUSTFLAGS values do not make cargo build again each time.
+          # wasm-opt -Oz then makes each WebAssembly file smaller. Its --enable flags are the
+          # features of the rustc wasm32-unknown-unknown target
+          # (`rustc --print cfg --target wasm32-unknown-unknown`), with simd for the SIMD build.
+          #
+          # `da-web serve` then serves the web
           # folder on port 8000 of all network interfaces, also for other devices of the
           # local network (browsers do not load WebAssembly from file://). Some browsers give
           # gamepads only to secure pages: http://localhost is one, a LAN address is not.
@@ -56,10 +65,24 @@
           da-web = pkgs.writeShellScriptBin "da-web" ''
             : "''${PROJECT_ROOT:?enter the development shell from the project root}"
             set -e
-            cargo build --quiet --release --manifest-path "$PROJECT_ROOT/Cargo.toml" \
-              --package da-web --target wasm32-unknown-unknown
-            wasm-bindgen --target web --no-typescript --out-dir "$PROJECT_ROOT/web/pkg" \
-              "$PROJECT_ROOT/target/wasm32-unknown-unknown/release/da_web.wasm"
+            pkg="$PROJECT_ROOT/web/pkg"
+            rm -rf "$pkg"
+            # $1: the build name, $2: the rustc flags, then the wasm-opt flags of the build.
+            build_web() {
+              name="$1"
+              target="$PROJECT_ROOT/target/web-$1"
+              RUSTFLAGS="$2" cargo build --quiet --release --manifest-path "$PROJECT_ROOT/Cargo.toml" \
+                --package da-web --target wasm32-unknown-unknown --target-dir "$target"
+              shift 2
+              wasm-bindgen --target web --no-typescript --out-dir "$pkg/$name" \
+                "$target/wasm32-unknown-unknown/release/da_web.wasm"
+              wasm-opt -Oz --enable-bulk-memory --enable-bulk-memory-opt --enable-multivalue \
+                --enable-mutable-globals --enable-nontrapping-float-to-int --enable-reference-types \
+                --enable-sign-ext "$@" -o "$pkg/$name/da_web_bg.opt.wasm" "$pkg/$name/da_web_bg.wasm"
+              mv "$pkg/$name/da_web_bg.opt.wasm" "$pkg/$name/da_web_bg.wasm"
+            }
+            build_web simd "-C target-feature=+simd128" --enable-simd
+            build_web base ""
             ln -sf "$PROJECT_ROOT/crates/da-audio/banks/fluidr3mono-gm-22050.sf2pack" "$PROJECT_ROOT/web/pkg/"
             if [ "''${1:-}" = serve ]; then
               first_file() {
@@ -121,6 +144,8 @@
               # Makes the JavaScript side of the web front end. Its version must be the
               # same as the `wasm-bindgen` crate version in `crates/da-web/Cargo.toml`.
               pkgs.wasm-bindgen-cli_0_2_130
+              # Makes the WebAssembly of the web front end smaller (wasm-opt).
+              pkgs.binaryen
               # Run the original game in Windows for Workgroups 3.11, to compare it with
               # the engine. Windows and the game are not in the repository. QEMU runs
               # without a window and takes keys, mouse moves and screen captures through
