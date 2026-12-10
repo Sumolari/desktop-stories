@@ -1,4 +1,16 @@
-//! The `wgpu` device of the GPU back end.
+//! The `wgpu` back end. Start at [`context`]: it tells how a kind of item plugs in.
+
+pub mod context;
+pub mod glyphs;
+pub mod images;
+pub mod layers;
+pub mod paint;
+pub mod paths;
+mod renderer;
+pub mod shadow;
+
+pub use context::{GpuContext, GpuDraw};
+pub use renderer::GpuRenderer;
 
 /// A GPU device with no surface, for drawing to textures.
 pub struct Headless {

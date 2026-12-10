@@ -1,0 +1,325 @@
+//! Shadows and glows on the GPU.
+//!
+//! The mask is the same blurred mask as on the CPU ([`crate::cpu::effects::ShadowMask`], which
+//! uses [`crate::blur`]). The CPU makes it once per [`CacheKey`]; the GPU keeps it as an `R8`
+//! texture and draws it as one quad in the shadow color. An inner shadow also keeps the shape
+//! coverage (a second mask with no blur) and multiplies by it, as the CPU clips to the shape.
+//!
+//! Use: [`ShadowDraw::push`] for each shadow item (it gives the range to draw), then
+//! [`GpuDraw::upload`] and [`GpuDraw::draw`] as for each [`GpuDraw`]. Call
+//! [`ShadowDraw::keep_only`] with the keys of the scene to drop old masks.
+
+use std::collections::hash_map::Entry as Slot;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+
+use da_ui_model::{CacheKey, PointF, Rgba, Shadow};
+
+use super::context::{GpuContext, GpuDraw, f32_bytes};
+use crate::cpu::effects::ShadowMask;
+
+/// Group 0 is the viewport of [`GpuContext::shader`]; group 1 is one shadow.
+const SHADER: &str = "
+struct Params {
+    // mask origin, mask size
+    mask: vec4<f32>,
+    // clip origin, clip size
+    clip: vec4<f32>,
+    // straight color, 0..1
+    color: vec4<f32>,
+    // x: clip on (1) or off (0)
+    flags: vec4<f32>,
+}
+
+@group(1) @binding(0) var<uniform> params: Params;
+@group(1) @binding(1) var mask: texture_2d<f32>;
+@group(1) @binding(2) var clip: texture_2d<f32>;
+
+@vertex
+fn vs(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    var corners = array(vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0),
+                        vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0));
+    return to_clip(params.mask.xy + corners[index] * params.mask.zw);
+}
+
+fn coverage(t: texture_2d<f32>, at: vec2<i32>, size: vec2<f32>) -> f32 {
+    if at.x < 0 || at.y < 0 || at.x >= i32(size.x) || at.y >= i32(size.y) {
+        return 0.0;
+    }
+    return textureLoad(t, at, 0).r;
+}
+
+@fragment
+fn fs(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let pixel = vec2<i32>(floor(position.xy));
+    var cover = coverage(mask, pixel - vec2<i32>(params.mask.xy), params.mask.zw);
+    if params.flags.x > 0.5 {
+        cover = cover * coverage(clip, pixel - vec2<i32>(params.clip.xy), params.clip.zw);
+    }
+    let alpha = params.color.a * cover;
+    return vec4<f32>(params.color.rgb * alpha, alpha);
+}
+";
+
+/// The byte size of `Params` in [`SHADER`]: four `vec4<f32>`.
+const PARAMS_SIZE: u64 = 64;
+
+/// One alpha mask on the GPU.
+struct GpuMask {
+    view: wgpu::TextureView,
+    width: u32,
+    height: u32,
+}
+
+struct Entry {
+    mask: ShadowMask,
+    texture: GpuMask,
+    /// For an inner shadow: the coverage of the shape and its mask.
+    clip: Option<(ShadowMask, GpuMask)>,
+}
+
+/// The shadows of the GPU back end: the pipeline, the masks by [`CacheKey`], and the bind
+/// groups of the frame.
+pub struct ShadowDraw {
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    /// A 1 × 1 mask for the clip binding of an outer shadow.
+    no_clip: GpuMask,
+    entries: HashMap<CacheKey, Entry>,
+    /// One bind group for each shadow of the frame, in push order.
+    items: Vec<wgpu::BindGroup>,
+}
+
+impl ShadowDraw {
+    #[must_use]
+    pub fn new(ctx: &GpuContext) -> Self {
+        let texture_entry = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let layout = ctx
+            .device
+            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("shadow"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: wgpu::BufferSize::new(PARAMS_SIZE),
+                        },
+                        count: None,
+                    },
+                    texture_entry(1),
+                    texture_entry(2),
+                ],
+            });
+        let module = ctx.shader("shadow", SHADER);
+        let pipeline = ctx.pipeline("shadow", &module, &[], &[&layout]);
+        let no_clip = upload(ctx, &[0xff], 1, 1);
+        Self {
+            pipeline,
+            layout,
+            no_clip,
+            entries: HashMap::new(),
+            items: Vec::new(),
+        }
+    }
+
+    /// Adds `shadow` to the frame. Makes its mask if its key is new. Gives the range to draw;
+    /// an empty range if the shape has no area.
+    pub fn push(&mut self, ctx: &GpuContext, shadow: &Shadow) -> Range<u32> {
+        let at = u32::try_from(self.items.len()).unwrap_or(u32::MAX);
+        match self.bind_group(ctx, shadow) {
+            Some(bind_group) => {
+                self.items.push(bind_group);
+                at..at + 1
+            }
+            None => at..at,
+        }
+    }
+
+    fn bind_group(&mut self, ctx: &GpuContext, shadow: &Shadow) -> Option<wgpu::BindGroup> {
+        let entry = match self.entries.entry(shadow.cache) {
+            Slot::Occupied(slot) => slot.into_mut(),
+            Slot::Vacant(slot) => slot.insert(Entry::new(ctx, shadow)?),
+        };
+        let (x, y) = entry.mask.origin(shadow)?;
+        let (clip_view, clip_origin, clip_size, clip_on) = match &entry.clip {
+            Some((mask, texture)) => (
+                &texture.view,
+                mask.origin(&coverage_of(shadow))?,
+                (texture.width, texture.height),
+                1.0,
+            ),
+            None => (&self.no_clip.view, (0, 0), (1, 1), 0.0),
+        };
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "pixel positions and sizes are far below 2^24"
+        )]
+        let params: [f32; 16] = [
+            x as f32,
+            y as f32,
+            entry.texture.width as f32,
+            entry.texture.height as f32,
+            clip_origin.0 as f32,
+            clip_origin.1 as f32,
+            clip_size.0 as f32,
+            clip_size.1 as f32,
+            unit(shadow.color.r),
+            unit(shadow.color.g),
+            unit(shadow.color.b),
+            unit(shadow.color.a),
+            clip_on,
+            0.0,
+            0.0,
+            0.0,
+        ];
+        let buffer = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("shadow params"),
+            size: PARAMS_SIZE,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        ctx.queue.write_buffer(&buffer, 0, &f32_bytes(&params));
+        Some(ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("shadow"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&entry.texture.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(clip_view),
+                },
+            ],
+        }))
+    }
+
+    /// Drops the masks whose keys are not in `used`.
+    pub fn keep_only(&mut self, used: &HashSet<CacheKey>) {
+        self.entries.retain(|key, _| used.contains(key));
+    }
+
+    /// The number of masks kept.
+    #[must_use]
+    pub fn cached(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+impl GpuDraw for ShadowDraw {
+    fn begin_frame(&mut self) {
+        self.items.clear();
+    }
+
+    /// The masks and the parameters go to the GPU in [`ShadowDraw::push`].
+    fn upload(&mut self, _ctx: &GpuContext) {}
+
+    fn draw(&self, _ctx: &GpuContext, pass: &mut wgpu::RenderPass<'_>, range: Range<u32>) {
+        for index in range {
+            let Some(bind_group) = usize::try_from(index)
+                .ok()
+                .and_then(|index| self.items.get(index))
+            else {
+                continue;
+            };
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(1, bind_group, &[]);
+            pass.draw(0..6, 0..1);
+        }
+    }
+}
+
+impl Entry {
+    fn new(ctx: &GpuContext, shadow: &Shadow) -> Option<Self> {
+        let mut mask = ShadowMask::new(shadow)?;
+        let texture = upload_mask(ctx, &mut mask)?;
+        let clip = if shadow.inset {
+            let mut clip = ShadowMask::new(&coverage_of(shadow))?;
+            let texture = upload_mask(ctx, &mut clip)?;
+            Some((clip, texture))
+        } else {
+            None
+        };
+        Some(Self {
+            mask,
+            texture,
+            clip,
+        })
+    }
+}
+
+/// A shadow whose mask is the plain coverage of the shape of `shadow`: no blur, spread or
+/// offset.
+fn coverage_of(shadow: &Shadow) -> Shadow {
+    Shadow {
+        cache: shadow.cache,
+        shape: shadow.shape.clone(),
+        offset: PointF::new(0.0, 0.0),
+        blur_px: 0.0,
+        spread_px: 0.0,
+        color: Rgba::rgb(0xff, 0xff, 0xff),
+        inset: false,
+    }
+}
+
+/// The mask in white has the coverage in its alpha channel.
+fn upload_mask(ctx: &GpuContext, mask: &mut ShadowMask) -> Option<GpuMask> {
+    let pixmap = mask.colored(Rgba::rgb(0xff, 0xff, 0xff))?;
+    let alpha: Vec<u8> = pixmap.pixels().iter().map(|pixel| pixel.alpha()).collect();
+    Some(upload(ctx, &alpha, pixmap.width(), pixmap.height()))
+}
+
+fn upload(ctx: &GpuContext, alpha: &[u8], width: u32, height: u32) -> GpuMask {
+    let size = wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    };
+    let texture = ctx.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("shadow mask"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    ctx.queue.write_texture(
+        texture.as_image_copy(),
+        alpha,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width),
+            rows_per_image: None,
+        },
+        size,
+    );
+    GpuMask {
+        view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
+        width,
+        height,
+    }
+}
+
+fn unit(value: u8) -> f32 {
+    f32::from(value) / 255.0
+}

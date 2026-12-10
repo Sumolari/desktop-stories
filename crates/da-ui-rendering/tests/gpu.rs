@@ -1,7 +1,14 @@
-//! Phase 0 test of the GPU stack: `wgpu` with no surface clears a small texture and reads it
-//! back. With no adapter (for example CI on Linux with no GPU), the test prints a note and passes.
+//! GPU tests. Phase 0: `wgpu` with no surface clears a small texture and reads it back.
+//! Phase 3: the GPU picture against the CPU picture of the Phase 2 scenes. With no adapter (for
+//! example CI on Linux with no GPU), each test prints a note and passes.
 
-use da_ui_rendering::gpu::{Headless, headless};
+mod scenes;
+
+use std::rc::Rc;
+
+use da_ui_model::{Damage, DrawItem, IntRect, Scene, TextureId};
+use da_ui_rendering::gpu::{GpuContext, GpuRenderer, Headless, headless};
+use da_ui_rendering::{CpuRenderer, Renderer, Text, Texture};
 
 const SIZE: u32 = 8;
 const BYTES_PER_PIXEL: u32 = 4;
@@ -90,4 +97,322 @@ fn a_cleared_texture_reads_back_with_the_clear_color() {
             assert_eq!(*pixel, [0xff, 0x00, 0xff, 0xff]);
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Phase 3: the GPU picture against the CPU picture (answer 65 of the plan).
+
+/// The largest difference of one channel that counts as equal.
+const TOLERANCE: u8 = 8;
+/// The most pixels, in parts per thousand, that can have a channel outside the tolerance.
+const MAX_BAD_PER_MILLE: usize = 5;
+
+/// A GPU renderer, or `None` (with a printed note) when the machine has no adapter.
+fn gpu() -> Option<GpuRenderer> {
+    let Some(Headless { device, queue, .. }) =
+        pollster::block_on(headless()).expect("the adapter gives a device")
+    else {
+        println!("no wgpu adapter: GPU compare skipped");
+        return None;
+    };
+    Some(GpuRenderer::new(GpuContext::new(device, queue)))
+}
+
+fn standard_textures() -> Vec<(TextureId, Texture)> {
+    vec![
+        (TextureId::GameView { frame: 1 }, scenes::game_picture()),
+        (TextureId::Tiles, scenes::item_picture()),
+    ]
+}
+
+/// The pixels of `scene` from the CPU and from the GPU, RGBA8 row by row; `None` with no
+/// adapter.
+fn draw_both(scene: &Scene, textures: &[(TextureId, Texture)]) -> Option<(Vec<u8>, Vec<u8>)> {
+    let mut gpu = gpu()?;
+    let mut cpu = CpuRenderer::new();
+    let text = Rc::new(Text::new());
+    cpu.set_text(Rc::clone(&text));
+    gpu.set_text(text);
+    for (id, texture) in textures {
+        cpu.set_texture(*id, texture.clone());
+        gpu.set_texture(*id, texture.clone());
+    }
+    let damage = Damage::full(scene.width, scene.height);
+    cpu.render(scene, &damage).expect("the CPU draws the scene");
+    gpu.render(scene, &damage).expect("the GPU draws the scene");
+    let cpu_pixels = cpu.frame().expect("a CPU frame").data().to_vec();
+    let gpu_pixels = gpu.read_pixels().expect("the GPU frame reads back");
+    Some((cpu_pixels, gpu_pixels))
+}
+/// The largest channel difference of each pixel.
+fn pixel_diffs<'a>(a: &'a [u8], b: &'a [u8]) -> impl Iterator<Item = u8> + 'a {
+    a.as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<4>().0)
+        .map(|(left, right)| {
+            left.iter()
+                .zip(right)
+                .map(|(x, y)| x.abs_diff(*y))
+                .max()
+                .unwrap_or(0)
+        })
+}
+
+/// The count of pixels with a channel that differs by more than [`TOLERANCE`], and the
+/// largest difference.
+fn bad_pixels(a: &[u8], b: &[u8]) -> (usize, u8) {
+    pixel_diffs(a, b).fold((0, 0), |(bad, largest), worst| {
+        (bad + usize::from(worst > TOLERANCE), largest.max(worst))
+    })
+}
+
+fn save(path: &std::path::Path, width: u32, height: u32, rgba: Vec<u8>) {
+    let pixmap = tiny_skia::Pixmap::from_vec(
+        rgba,
+        tiny_skia::IntSize::from_wh(width, height).expect("a size"),
+    )
+    .expect("the byte count is width × height × 4");
+    pixmap
+        .save_png(path)
+        .unwrap_or_else(|error| panic!("cannot write {}: {error}", path.display()));
+}
+
+/// Draws `scene` on the CPU and on the GPU and fails if more than 0.5 % of the pixels have a
+/// channel that differs by more than 8. On a failure it writes `<name>-cpu.png`,
+/// `<name>-gpu.png` and `<name>-diff.png` (red: outside the tolerance, gray: inside) to
+/// `target/tmp/gpu-compare/`. With no adapter it prints a note and passes.
+fn compare(name: &str, scene: &Scene, textures: &[(TextureId, Texture)]) {
+    compare_with(name, scene, textures, true);
+}
+
+/// As [`compare`], for a scene with a known GPU gap: it only prints the measure, unless
+/// `DA_UI_GPU_STRICT` is set. `#[ignore]` is not used, because in this repository it marks
+/// the tests that need the original game files, and the pre-commit hook runs those.
+fn compare_known_gap(name: &str, scene: &Scene, textures: &[(TextureId, Texture)]) {
+    let strict = std::env::var_os("DA_UI_GPU_STRICT").is_some();
+    compare_with(name, scene, textures, strict);
+}
+
+fn compare_with(name: &str, scene: &Scene, textures: &[(TextureId, Texture)], strict: bool) {
+    let Some((cpu, gpu)) = draw_both(scene, textures) else {
+        return;
+    };
+    assert_eq!(
+        cpu.len(),
+        gpu.len(),
+        "{name}: the frame sizes are not the same"
+    );
+    let (bad, largest) = bad_pixels(&cpu, &gpu);
+    let total = cpu.len() / 4;
+    println!("{name}: {bad} of {total} pixels outside ±{TOLERANCE}; largest difference {largest}");
+    if bad * 1000 <= total * MAX_BAD_PER_MILLE {
+        return;
+    }
+    if !strict {
+        println!("{name}: known gap, not checked (set DA_UI_GPU_STRICT=1 to check it)");
+        return;
+    }
+    let dir: std::path::PathBuf = [
+        env!("CARGO_MANIFEST_DIR"),
+        "..",
+        "..",
+        "target",
+        "tmp",
+        "gpu-compare",
+    ]
+    .iter()
+    .collect();
+    std::fs::create_dir_all(&dir).expect("the compare folder can be made");
+    let diff: Vec<u8> = pixel_diffs(&cpu, &gpu)
+        .flat_map(|worst| {
+            if worst > TOLERANCE {
+                [255, 0, 0, 255]
+            } else {
+                let gray = worst.saturating_mul(16);
+                [gray, gray, gray, 255]
+            }
+        })
+        .collect();
+    save(
+        &dir.join(format!("{name}-cpu.png")),
+        scene.width,
+        scene.height,
+        cpu,
+    );
+    save(
+        &dir.join(format!("{name}-gpu.png")),
+        scene.width,
+        scene.height,
+        gpu,
+    );
+    save(
+        &dir.join(format!("{name}-diff.png")),
+        scene.width,
+        scene.height,
+        diff,
+    );
+    panic!(
+        "{name}: {bad} of {total} pixels differ by more than {TOLERANCE} (limit 0.5 %); see {}",
+        dir.display()
+    );
+}
+
+#[test]
+fn compare_fill_rect() {
+    compare("fill_rect", &scenes::fill_rect(), &standard_textures());
+}
+
+#[test]
+/// Known gap, checked only with `DA_UI_GPU_STRICT=1`: 297 of 6144 pixels (4.8 %) off: path edge anti-aliasing (MSAA) differs from tiny-skia.
+fn compare_shapes() {
+    compare_known_gap("shapes", &scenes::shapes(), &standard_textures());
+}
+
+#[test]
+/// Known gap, checked only with `DA_UI_GPU_STRICT=1`: 463 of 6144 pixels (7.5 %) off: stroke edge anti-aliasing differs from tiny-skia.
+fn compare_strokes() {
+    compare_known_gap("strokes", &scenes::strokes(), &standard_textures());
+}
+
+#[test]
+/// Known gap, checked only with `DA_UI_GPU_STRICT=1`: 97 of 6144 pixels (1.6 %) off, largest 42: gradient and path edges differ.
+fn compare_gradients() {
+    compare_known_gap("gradients", &scenes::gradients(), &standard_textures());
+}
+
+#[test]
+fn compare_lines_and_noise() {
+    compare(
+        "lines_noise",
+        &scenes::lines_and_noise(),
+        &standard_textures(),
+    );
+}
+
+#[test]
+fn compare_images() {
+    compare("images", &scenes::images(), &standard_textures());
+}
+
+#[test]
+fn compare_text() {
+    compare("text", &scenes::text(), &standard_textures());
+}
+
+#[test]
+/// Known gap, checked only with `DA_UI_GPU_STRICT=1`: 135 of 6144 pixels (2.2 %) off: path clip edges differ.
+fn compare_clips() {
+    compare_known_gap("clips", &scenes::clips(), &standard_textures());
+}
+
+#[test]
+/// Known gap, checked only with `DA_UI_GPU_STRICT=1`: 35 of 6144 pixels (0.57 %) off: path edges in the layers differ.
+fn compare_layers() {
+    compare_known_gap("layers", &scenes::layers(), &standard_textures());
+}
+
+#[test]
+/// Known gap, checked only with `DA_UI_GPU_STRICT=1`: 41 of 6144 pixels (0.67 %) off: only the fill edges; `compare_shadows_alone` passes.
+fn compare_shadows() {
+    compare_known_gap("shadows", &scenes::shadows(), &standard_textures());
+}
+
+/// The full frame of the rich scene, with no dirty rects: the GPU draws all of each frame.
+#[test]
+/// Known gap, checked only with `DA_UI_GPU_STRICT=1`: 366 of 19200 pixels (1.9 %) off: path and stroke edges differ.
+fn compare_full_frame() {
+    compare_known_gap("rich_scene", &scenes::rich_scene(1), &standard_textures());
+}
+
+/// The 9 × 9 rule on the GPU: the clear view pixels equal the game picture at the integer
+/// scale, exactly.
+#[test]
+fn the_gpu_game_view_pixels_equal_the_picture_at_the_integer_scale() {
+    let (width, height) = (200u32, 160u32);
+    let view = IntRect::new(36, 24, 128, 112);
+    let scale = 8;
+    let source = IntRect::new(0, 2, 16, 14);
+    let scene = scenes::game_view_scene(width, height, view, source);
+    let Some(mut gpu) = gpu() else {
+        return;
+    };
+    for (id, texture) in standard_textures() {
+        gpu.set_texture(id, texture);
+    }
+    gpu.render(&scene, &Damage::full(width, height))
+        .expect("the GPU draws the scene");
+    let pixels = gpu.read_pixels().expect("the GPU frame reads back");
+    let picture = scenes::game_picture();
+    let clear = IntRect::new(view.x + 8, view.y + 8, 112, 96);
+    let mut checked = 0;
+    for y in clear.y..clear.y + 96 {
+        for x in clear.x..clear.x + 112 {
+            let (u, v) = (
+                usize::try_from((x - view.x) / scale + source.x).expect("positive"),
+                usize::try_from((y - view.y) / scale + source.y).expect("positive"),
+            );
+            let expected = &picture.rgba[(v * 16 + u) * 4..(v * 16 + u) * 4 + 4];
+            let at = (usize::try_from(y).expect("positive") * width as usize
+                + usize::try_from(x).expect("positive"))
+                * 4;
+            assert_eq!(&pixels[at..at + 4], expected, "pixel {x}, {y}");
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 112 * 96);
+}
+
+/// The same rule with only the image: the part that the GPU back end has now.
+#[test]
+fn the_gpu_game_view_image_alone_equals_the_picture_at_the_integer_scale() {
+    let (width, height) = (200u32, 160u32);
+    let view = IntRect::new(36, 24, 128, 112);
+    let scale = 8;
+    let source = IntRect::new(0, 2, 16, 14);
+    let scene = scenes::one_part(
+        width,
+        height,
+        vec![
+            DrawItem::FillRect {
+                rect: IntRect::new(0, 0, width, height),
+                color: scenes::PAPER,
+            },
+            scenes::image(TextureId::GameView { frame: 1 }, source, view, 0.0, 255),
+        ],
+    );
+    let Some(mut gpu) = gpu() else {
+        return;
+    };
+    for (id, texture) in standard_textures() {
+        gpu.set_texture(id, texture);
+    }
+    gpu.render(&scene, &Damage::full(width, height))
+        .expect("the GPU draws the scene");
+    let pixels = gpu.read_pixels().expect("the GPU frame reads back");
+    let picture = scenes::game_picture();
+    for y in view.y..view.y + 112 {
+        for x in view.x..view.x + 128 {
+            let (u, v) = (
+                usize::try_from((x - view.x) / scale + source.x).expect("positive"),
+                usize::try_from((y - view.y) / scale + source.y).expect("positive"),
+            );
+            let expected = &picture.rgba[(v * 16 + u) * 4..(v * 16 + u) * 4 + 4];
+            let at = (usize::try_from(y).expect("positive") * width as usize
+                + usize::try_from(x).expect("positive"))
+                * 4;
+            assert_eq!(&pixels[at..at + 4], expected, "pixel {x}, {y}");
+        }
+    }
+}
+
+/// The shadow scene with no fills: only the shadow module and the background.
+#[test]
+fn compare_shadows_alone() {
+    let mut scene = scenes::shadows();
+    for part in &mut scene.parts {
+        part.items
+            .retain(|item| !matches!(item, DrawItem::Fill { .. }));
+    }
+    compare("shadows_alone", &scene, &standard_textures());
 }

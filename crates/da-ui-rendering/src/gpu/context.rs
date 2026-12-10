@@ -1,0 +1,333 @@
+//! The shared GPU state of the `wgpu` back end, and the plug-in shape for each kind of item.
+//!
+//! # API for the modules that draw (paths, glyphs, shadows)
+//!
+//! - [`GpuContext`] holds the device, the queue, the target format ([`TARGET_FORMAT`], RGBA8
+//!   with no sRGB conversion, as the CPU back end blends) and the stencil format
+//!   ([`STENCIL_FORMAT`]).
+//! - Bind group 0 of each pipeline is the viewport: [`GpuContext::viewport_layout`]. In WGSL:
+//!   `struct Viewport { size: vec2<f32>, pad: vec2<f32> }` and
+//!   `@group(0) @binding(0) var<uniform> viewport: Viewport;`. Vertex positions are in device
+//!   pixels, origin top left, y down. Use [`VIEWPORT_WGSL`] (paste it at the top of a shader with
+//!   `concat!`/`format!`, or call [`GpuContext::shader`], which puts it in front of the source).
+//!   It gives `fn to_clip(p: vec2<f32>) -> vec4<f32>`.
+//! - Colors out of a fragment shader are premultiplied alpha. Make each pipeline with
+//!   [`GpuContext::pipeline`]: it sets group 0, premultiplied blending, the target format and
+//!   the stencil test for path clips ([`GpuContext::content_stencil`]) and [`SAMPLE_COUNT`]
+//!   samples (MSAA; the renderer resolves the samples into the target).
+//! - A texture to sample: bind group layout [`GpuContext::texture_layout`] (binding 0 is a
+//!   `texture_2d<f32>`, binding 1 is a `sampler`), made with [`GpuContext::texture_bind_group`].
+//! - Each kind implements [`GpuDraw`]. The renderer walks the scene in order. For each item it
+//!   calls the push function of the module (its own API, for example
+//!   `PathDraw::push_fill(&mut self, ctx, shape, paint) -> Range<u32>`), which adds the
+//!   vertices to a list on the CPU and gives back the range for that item. Then the renderer
+//!   calls [`GpuDraw::upload`] once, and in the render pass [`GpuDraw::draw`] with each range,
+//!   in scene order. The renderer sets the scissor rect and the stencil reference before
+//!   `draw`; a module must not change them.
+
+use std::ops::Range;
+
+/// The format of the target textures (offscreen and layers).
+pub const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// The samples of each pixel in the passes of the renderer (anti-aliasing of path edges, as
+/// the CPU back end). The renderer resolves them into the target texture. WebGL2 and WebGPU
+/// both have 4.
+pub const SAMPLE_COUNT: u32 = 4;
+
+/// The format of the stencil buffer for path clips. WebGL2 also has it.
+pub const STENCIL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
+
+/// The WGSL of the viewport uniform (group 0). [`GpuContext::shader`] puts it in front of each
+/// shader.
+pub const VIEWPORT_WGSL: &str = "
+struct Viewport { size: vec2<f32>, pad: vec2<f32> }
+@group(0) @binding(0) var<uniform> viewport: Viewport;
+fn to_clip(p: vec2<f32>) -> vec4<f32> {
+    return vec4<f32>(p.x / viewport.size.x * 2.0 - 1.0, 1.0 - p.y / viewport.size.y * 2.0, 0.0, 1.0);
+}
+";
+
+/// One kind of item on the GPU (images, paths, glyphs, shadows).
+pub trait GpuDraw {
+    /// Forgets the items of the frame before.
+    fn begin_frame(&mut self);
+    /// Sends the items of this frame to the GPU, after all pushes and before the pass.
+    fn upload(&mut self, ctx: &GpuContext);
+    /// Draws the items in `range` (a range that a push gave) in the pass. The target has the
+    /// viewport of [`GpuContext::viewport_bind_group`] for its size; the renderer sets it.
+    fn draw(&self, ctx: &GpuContext, pass: &mut wgpu::RenderPass<'_>, range: Range<u32>);
+}
+
+/// The device, the queue and the objects that all pipelines share.
+pub struct GpuContext {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pub viewport_layout: wgpu::BindGroupLayout,
+    pub texture_layout: wgpu::BindGroupLayout,
+    pub nearest: wgpu::Sampler,
+    pub linear: wgpu::Sampler,
+}
+
+/// The viewport bind group of one target size.
+pub struct Viewport {
+    pub buffer: wgpu::Buffer,
+    pub bind_group: wgpu::BindGroup,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl GpuContext {
+    #[must_use]
+    pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
+        let viewport_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("viewport"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("texture"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let sampler = |label, filter| {
+            device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some(label),
+                mag_filter: filter,
+                min_filter: filter,
+                ..Default::default()
+            })
+        };
+        let nearest = sampler("nearest", wgpu::FilterMode::Nearest);
+        let linear = sampler("linear", wgpu::FilterMode::Linear);
+        Self {
+            device,
+            queue,
+            viewport_layout,
+            texture_layout,
+            nearest,
+            linear,
+        }
+    }
+
+    /// A viewport uniform for a target of `width × height` device pixels.
+    #[must_use]
+    pub fn viewport(&self, width: u32, height: u32) -> Viewport {
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("viewport"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        #[expect(clippy::cast_precision_loss, reason = "sizes are below 2^24")]
+        let size = [width as f32, height as f32, 0.0, 0.0];
+        self.queue.write_buffer(&buffer, 0, &f32_bytes(&size));
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("viewport"),
+            layout: &self.viewport_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            }],
+        });
+        Viewport {
+            buffer,
+            bind_group,
+            width,
+            height,
+        }
+    }
+
+    /// A bind group for [`Self::texture_layout`].
+    #[must_use]
+    pub fn texture_bind_group(
+        &self,
+        view: &wgpu::TextureView,
+        sampler: &wgpu::Sampler,
+    ) -> wgpu::BindGroup {
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("texture"),
+            layout: &self.texture_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+            ],
+        })
+    }
+
+    /// A shader module from WGSL, with [`VIEWPORT_WGSL`] in front.
+    #[must_use]
+    pub fn shader(&self, label: &str, source: &str) -> wgpu::ShaderModule {
+        let source = format!("{VIEWPORT_WGSL}\n{source}");
+        self.device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            })
+    }
+
+    /// The stencil state of all content pipelines: draw only where the stencil value is equal
+    /// to the reference (0 with no path clip), and do not change the stencil.
+    #[must_use]
+    pub fn content_stencil() -> wgpu::DepthStencilState {
+        let face = wgpu::StencilFaceState {
+            compare: wgpu::CompareFunction::Equal,
+            fail_op: wgpu::StencilOperation::Keep,
+            depth_fail_op: wgpu::StencilOperation::Keep,
+            pass_op: wgpu::StencilOperation::Keep,
+        };
+        wgpu::DepthStencilState {
+            format: STENCIL_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: wgpu::StencilState {
+                front: face,
+                back: face,
+                read_mask: 0xff,
+                write_mask: 0,
+            },
+            bias: wgpu::DepthBiasState::default(),
+        }
+    }
+
+    /// A pipeline layout with the viewport as group 0 and `groups` after it.
+    #[must_use]
+    pub fn pipeline_layout(&self, groups: &[&wgpu::BindGroupLayout]) -> wgpu::PipelineLayout {
+        let mut layouts = vec![Some(&self.viewport_layout)];
+        layouts.extend(groups.iter().map(|layout| Some(*layout)));
+        self.device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: None,
+                bind_group_layouts: &layouts,
+                immediate_size: 0,
+            })
+    }
+
+    /// A content pipeline: entry points `vs` and `fs`, triangle list, premultiplied blending
+    /// into [`TARGET_FORMAT`], the stencil of [`Self::content_stencil`].
+    #[must_use]
+    pub fn pipeline(
+        &self,
+        label: &str,
+        module: &wgpu::ShaderModule,
+        buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+        groups: &[&wgpu::BindGroupLayout],
+    ) -> wgpu::RenderPipeline {
+        self.pipeline_with(
+            label,
+            module,
+            buffers,
+            groups,
+            Self::content_stencil(),
+            true,
+        )
+    }
+
+    /// As [`Self::pipeline`], with a stencil state of your choice and color writes on or off
+    /// (off for pipelines that write only the stencil). With a stencil, the pipeline draws
+    /// into the passes of the renderer ([`SAMPLE_COUNT`] samples); with `None`, into a plain
+    /// texture with one sample and no stencil.
+    #[must_use]
+    pub fn pipeline_with(
+        &self,
+        label: &str,
+        module: &wgpu::ShaderModule,
+        buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+        groups: &[&wgpu::BindGroupLayout],
+        stencil: impl Into<Option<wgpu::DepthStencilState>>,
+        color: bool,
+    ) -> wgpu::RenderPipeline {
+        let layout = self.pipeline_layout(groups);
+        let stencil = stencil.into();
+        let count = if stencil.is_some() { SAMPLE_COUNT } else { 1 };
+        let targets = [Some(wgpu::ColorTargetState {
+            format: TARGET_FORMAT,
+            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            write_mask: if color {
+                wgpu::ColorWrites::ALL
+            } else {
+                wgpu::ColorWrites::empty()
+            },
+        })];
+        self.device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module,
+                    entry_point: Some("vs"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers,
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: stencil,
+                multisample: wgpu::MultisampleState {
+                    count,
+                    ..wgpu::MultisampleState::default()
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module,
+                    entry_point: Some("fs"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &targets,
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+    }
+
+    /// A vertex buffer with `bytes`, or `None` when `bytes` is empty.
+    #[must_use]
+    pub fn vertex_buffer(&self, label: &str, bytes: &[u8]) -> Option<wgpu::Buffer> {
+        if bytes.is_empty() {
+            return None;
+        }
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: bytes.len() as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.queue.write_buffer(&buffer, 0, bytes);
+        Some(buffer)
+    }
+}
+
+/// The bytes of `values` in little-endian order, for buffers.
+#[must_use]
+pub fn f32_bytes(values: &[f32]) -> Vec<u8> {
+    values
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect()
+}

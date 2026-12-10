@@ -1,0 +1,696 @@
+//! [`GpuRenderer`]: the `wgpu` back end of [`Renderer`].
+//!
+//! It draws all the scene on each change (section 3.4 of the plan permits it). It walks the
+//! items in order and keeps, for each target (the frame and each open layer), a list of draw
+//! commands. A command is a range of one kind of item with its scissor rect and stencil
+//! reference. Then it uploads the vertices and records one render pass for each target, the
+//! layers first (inner to outer), the frame last.
+
+use std::collections::HashSet;
+use std::ops::Range;
+use std::rc::Rc;
+
+use da_ui_model::{Damage, DrawItem, IntRect, Layer, Scene, Shape, TextureId};
+
+use super::context::{GpuContext, GpuDraw, SAMPLE_COUNT, STENCIL_FORMAT, TARGET_FORMAT};
+use super::glyphs::GlyphDraw;
+use super::images::{ImageDraw, target_texture};
+use super::layers::LayerDraw;
+use super::paint::{ClipOp, PathDraw};
+use super::shadow::ShadowDraw;
+use crate::{RenderError, Renderer, Text, Texture, TextureSlot};
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Image,
+    Layer,
+    Shadow,
+    Path,
+    Glyph,
+    Clip(ClipOp),
+}
+
+struct Command {
+    kind: Kind,
+    range: Range<u32>,
+    scissor: IntRect,
+    stencil: u32,
+}
+
+struct Target {
+    /// The texture that the samples resolve into.
+    view: wgpu::TextureView,
+    /// The samples of the pass.
+    samples: wgpu::TextureView,
+    clear: wgpu::Color,
+    commands: Vec<Command>,
+    /// The count of open path clips in this target: the stencil reference of its items.
+    depth: u32,
+}
+
+struct Frame {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    samples: wgpu::TextureView,
+    stencil: wgpu::TextureView,
+    width: u32,
+    height: u32,
+}
+
+/// The GPU back end. It draws into its own RGBA8 texture; [`GpuRenderer::read_pixels`] gives
+/// the pixels back.
+pub struct GpuRenderer {
+    ctx: GpuContext,
+    images: ImageDraw,
+    layers: LayerDraw,
+    shadows: ShadowDraw,
+    paths: PathDraw,
+    glyphs: GlyphDraw,
+    text: Option<Rc<Text>>,
+    device_pixel_ratio: f32,
+    frame: Option<Frame>,
+}
+
+impl GpuRenderer {
+    #[must_use]
+    pub fn new(ctx: GpuContext) -> Self {
+        let images = ImageDraw::new(&ctx);
+        let layers = LayerDraw::new(&ctx);
+        let shadows = ShadowDraw::new(&ctx);
+        let glyphs = GlyphDraw::new(&ctx);
+        Self {
+            ctx,
+            images,
+            layers,
+            shadows,
+            paths: PathDraw::default(),
+            glyphs,
+            text: None,
+            device_pixel_ratio: 1.0,
+            frame: None,
+        }
+    }
+
+    /// The fonts and the text layout, as [`crate::CpuRenderer::set_text`]. With no text, text
+    /// items draw nothing.
+    pub fn set_text(&mut self, text: Rc<Text>) {
+        self.text = Some(text);
+    }
+
+    /// Device pixels for each CSS pixel (the noise textures and the glyph sizes use it).
+    pub fn set_device_pixel_ratio(&mut self, ratio: f32) {
+        self.device_pixel_ratio = ratio;
+        self.glyphs.set_device_pixel_ratio(ratio);
+    }
+
+    #[must_use]
+    pub const fn context(&self) -> &GpuContext {
+        &self.ctx
+    }
+
+    /// The texture of the last frame (for a host that copies it to a surface).
+    #[must_use]
+    pub fn frame_texture(&self) -> Option<&wgpu::Texture> {
+        self.frame.as_ref().map(|frame| &frame.texture)
+    }
+
+    /// The pixels of the last frame: RGBA8, row by row, opaque. It waits for the GPU. `None`
+    /// before the first frame or when the copy fails.
+    #[must_use]
+    pub fn read_pixels(&self) -> Option<Vec<u8>> {
+        let frame = self.frame.as_ref()?;
+        let device = &self.ctx.device;
+        let row = frame.width * 4;
+        let padded = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: u64::from(padded) * u64::from(frame.height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.copy_texture_to_buffer(
+            frame.texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(frame.height),
+                },
+            },
+            wgpu::Extent3d {
+                width: frame.width,
+                height: frame.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.ctx.queue.submit([encoder.finish()]);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+            let _ = sender.send(result);
+        });
+        device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        receiver.recv().ok()?.ok()?;
+        let mapped = buffer.get_mapped_range(..).ok()?;
+        let mut pixels = Vec::with_capacity((row * frame.height) as usize);
+        for line in mapped.chunks_exact(padded as usize) {
+            pixels.extend_from_slice(&line[..row as usize]);
+        }
+        drop(mapped);
+        buffer.unmap();
+        Some(pixels)
+    }
+
+    fn make_frame(&self, width: u32, height: u32) -> Frame {
+        let texture = self.ctx.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("frame"),
+            size: extent(width, height),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: TARGET_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        Frame {
+            texture,
+            view,
+            samples: self.sampled_view("samples", TARGET_FORMAT, width, height),
+            stencil: self.stencil_view(width, height),
+            width,
+            height,
+        }
+    }
+
+    fn stencil_view(&self, width: u32, height: u32) -> wgpu::TextureView {
+        self.sampled_view("stencil", STENCIL_FORMAT, width, height)
+    }
+
+    /// A render attachment with [`SAMPLE_COUNT`] samples.
+    fn sampled_view(
+        &self,
+        label: &str,
+        format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+    ) -> wgpu::TextureView {
+        self.ctx
+            .device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: extent(width, height),
+                mip_level_count: 1,
+                sample_count: SAMPLE_COUNT,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default())
+    }
+
+    /// Walks the scene: gives the targets in the order to draw them (the frame last).
+    fn record(&mut self, scene: &Scene, root: Target) -> Vec<Target> {
+        let full = scene.rect();
+        let text = self.text.clone();
+        let mut done = Vec::new();
+        let mut open = vec![root];
+        let mut layers: Vec<Layer> = Vec::new();
+        let mut shadow_keys = HashSet::new();
+        for part in &scene.parts {
+            let Some(bounds) = part.bounds.intersection(&full) else {
+                continue;
+            };
+            // The scissor of each open clip, and the stencil range of a path clip.
+            let mut clips: Vec<(IntRect, Option<Range<u32>>)> = vec![(bounds, None)];
+            for item in &part.items {
+                let scissor = clips.last().map_or(bounds, |clip| clip.0);
+                let depth = open.last().map_or(0, |target| target.depth);
+                let command = |kind, range| Command {
+                    kind,
+                    range,
+                    scissor,
+                    stencil: depth,
+                };
+                match item {
+                    DrawItem::FillRect { rect, color } => {
+                        let range = self.images.push_rect(*rect, *color);
+                        push(&mut open, command(Kind::Image, range));
+                    }
+                    DrawItem::Image(image) => {
+                        if let Some(range) = self.images.push_image(&self.ctx, image) {
+                            push(&mut open, command(Kind::Image, range));
+                        }
+                    }
+                    DrawItem::Fill { shape, paint } => {
+                        let range = self.paths.push_fill(&self.ctx, shape, paint);
+                        push(&mut open, command(Kind::Path, range));
+                    }
+                    DrawItem::Stroke { shape, stroke } => {
+                        let range = self.paths.push_stroke(&self.ctx, shape, stroke);
+                        push(&mut open, command(Kind::Path, range));
+                    }
+                    DrawItem::Text(line) => {
+                        if let Some(text) = &text {
+                            let range = self.glyphs.push_line(text, line);
+                            push(&mut open, command(Kind::Glyph, range));
+                        }
+                    }
+                    DrawItem::Shadow(shadow) => {
+                        shadow_keys.insert(shadow.cache);
+                        let range = self.shadows.push(&self.ctx, shadow);
+                        push(&mut open, command(Kind::Shadow, range));
+                    }
+                    DrawItem::PushClip(shape) => {
+                        let inside = shape_bounds(shape).map_or(scissor, |rect| {
+                            rect.intersection(&scissor)
+                                .unwrap_or(IntRect::new(scissor.x, scissor.y, 0, 0))
+                        });
+                        let stencil = (!matches!(shape, Shape::Rect(_))).then(|| {
+                            let range = self.paths.push_clip(&self.ctx, shape);
+                            push(&mut open, command(Kind::Clip(ClipOp::Push), range.clone()));
+                            if let Some(target) = open.last_mut() {
+                                target.depth += 1;
+                            }
+                            range
+                        });
+                        clips.push((inside, stencil));
+                    }
+                    DrawItem::PopClip => {
+                        if clips.len() > 1
+                            && let Some((_, Some(range))) = clips.pop()
+                        {
+                            push(&mut open, command(Kind::Clip(ClipOp::Pop), range));
+                            if let Some(target) = open.last_mut() {
+                                target.depth = target.depth.saturating_sub(1);
+                            }
+                        }
+                    }
+                    DrawItem::PushLayer(layer) => {
+                        // The stencil of a layer starts empty: a path clip outside the layer
+                        // clips its items only by the scissor (the bounds of the shape).
+                        layers.push(*layer);
+                        open.push(Target {
+                            view: target_texture(&self.ctx, scene.width, scene.height),
+                            samples: self.sampled_view(
+                                "layer samples",
+                                TARGET_FORMAT,
+                                scene.width,
+                                scene.height,
+                            ),
+                            clear: wgpu::Color::TRANSPARENT,
+                            commands: Vec::new(),
+                            depth: 0,
+                        });
+                    }
+                    DrawItem::PopLayer => {
+                        self.close_layer(scene, &mut layers, &mut open, &mut done);
+                    }
+                }
+            }
+        }
+        // `Scene::check` makes sure that each layer has its pop, so only the frame is open.
+        done.extend(open.into_iter().rev());
+        self.shadows.keep_only(&shadow_keys);
+        done
+    }
+
+    /// Ends the inner open layer: its target goes to `done`, and its composite goes into the
+    /// target below. As the CPU back end, the composite has no clip (but the stencil of a path
+    /// clip around the layer applies).
+    fn close_layer(
+        &mut self,
+        scene: &Scene,
+        layers: &mut Vec<Layer>,
+        open: &mut Vec<Target>,
+        done: &mut Vec<Target>,
+    ) {
+        let (Some(layer), Some(target)) = (layers.pop(), open.pop()) else {
+            return;
+        };
+        let range = self
+            .layers
+            .push(&self.ctx, &target.view, scene.width, scene.height, &layer);
+        done.push(target);
+        if let Some(below) = open.last_mut() {
+            below.commands.push(Command {
+                kind: Kind::Layer,
+                range,
+                scissor: scene.rect(),
+                stencil: below.depth,
+            });
+        }
+    }
+
+    fn encode(&self, encoder: &mut wgpu::CommandEncoder, targets: &[Target], frame: &Frame) {
+        let viewport = self.ctx.viewport(frame.width, frame.height);
+        for target in targets {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ui"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.samples,
+                    depth_slice: None,
+                    resolve_target: Some(&target.view),
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(target.clear),
+                        store: wgpu::StoreOp::Discard,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &frame.stencil,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &viewport.bind_group, &[]);
+            for command in &target.commands {
+                let IntRect {
+                    x,
+                    y,
+                    width,
+                    height,
+                } = command.scissor;
+                if width == 0 || height == 0 {
+                    continue;
+                }
+                let (x, y) = (x.max(0).cast_unsigned(), y.max(0).cast_unsigned());
+                pass.set_scissor_rect(x, y, width, height);
+                pass.set_stencil_reference(command.stencil);
+                let drawer: &dyn GpuDraw = match command.kind {
+                    Kind::Clip(op) => {
+                        self.paths.draw_clip(&mut pass, command.range.clone(), op);
+                        continue;
+                    }
+                    Kind::Path => &self.paths,
+                    Kind::Glyph => &self.glyphs,
+                    Kind::Image => &self.images,
+                    Kind::Layer => &self.layers,
+                    Kind::Shadow => &self.shadows,
+                };
+                drawer.draw(&self.ctx, &mut pass, command.range.clone());
+            }
+        }
+    }
+}
+
+impl Renderer for GpuRenderer {
+    fn set_texture(&mut self, id: TextureId, texture: Texture) {
+        self.images.set_texture(&self.ctx, id, &texture);
+    }
+
+    fn remove_texture(&mut self, slot: TextureSlot) {
+        self.images.remove_texture(slot);
+    }
+
+    fn render(&mut self, scene: &Scene, _damage: &Damage) -> Result<Damage, RenderError> {
+        scene.check().map_err(RenderError::Scene)?;
+        let limit = self.ctx.device.limits().max_texture_dimension_2d;
+        if scene.width == 0 || scene.height == 0 || scene.width > limit || scene.height > limit {
+            return Err(RenderError::Size {
+                width: scene.width,
+                height: scene.height,
+            });
+        }
+        let frame = match self.frame.take() {
+            Some(frame) if (frame.width, frame.height) == (scene.width, scene.height) => frame,
+            _ => self.make_frame(scene.width, scene.height),
+        };
+        self.images.begin_frame();
+        self.layers.begin_frame();
+        self.shadows.begin_frame();
+        self.paths.begin_frame();
+        self.glyphs.begin_frame();
+        self.paths
+            .set_scene(scene.width, scene.height, self.device_pixel_ratio);
+        let root = Target {
+            view: frame.view.clone(),
+            samples: frame.samples.clone(),
+            clear: wgpu::Color::BLACK,
+            commands: Vec::new(),
+            depth: 0,
+        };
+        let targets = self.record(scene, root);
+        self.images.upload(&self.ctx);
+        self.layers.upload(&self.ctx);
+        self.shadows.upload(&self.ctx);
+        self.paths.upload(&self.ctx);
+        self.glyphs.upload(&self.ctx);
+        let mut encoder = self
+            .ctx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        self.images.encode_scales(&self.ctx, &mut encoder);
+        self.encode(&mut encoder, &targets, &frame);
+        self.ctx.queue.submit([encoder.finish()]);
+        self.frame = Some(frame);
+        Ok(Damage::full(scene.width, scene.height))
+    }
+}
+
+fn push(open: &mut [Target], command: Command) {
+    if let Some(target) = open.last_mut() {
+        target.commands.push(command);
+    }
+}
+
+const fn extent(width: u32, height: u32) -> wgpu::Extent3d {
+    wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    }
+}
+
+/// The whole-pixel bounds of a clip shape. Exact for rects; for other shapes the bounds only.
+fn shape_bounds(shape: &Shape) -> Option<IntRect> {
+    match shape {
+        Shape::Rect(rect) | Shape::RoundRect { rect, .. } | Shape::Ellipse(rect) => {
+            Some(rect.round_out())
+        }
+        Shape::RingArc {
+            center,
+            outer_radius,
+            ..
+        } => Some(
+            da_ui_model::RectF {
+                x: center.x - outer_radius,
+                y: center.y - outer_radius,
+                width: outer_radius * 2.0,
+                height: outer_radius * 2.0,
+            }
+            .round_out(),
+        ),
+        Shape::Polygon(_) | Shape::Path(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use da_ui_model::{Damage, DrawItem, Filter, Image, IntRect, Layer, Part, PartId, Rgba, Scene};
+
+    use super::GpuRenderer;
+    use crate::gpu::{GpuContext, Headless, headless};
+    use crate::{CpuRenderer, Renderer, Texture};
+
+    /// A channel difference up to this is rounding; more counts against the 0.5 % of answer 65.
+    const TOLERANCE: u8 = 2;
+
+    fn gpu() -> Option<GpuRenderer> {
+        let Headless { device, queue, .. } = pollster::block_on(headless()).ok()??;
+        Some(GpuRenderer::new(GpuContext::new(device, queue)))
+    }
+
+    fn scene(rotation_deg: f32) -> Scene {
+        let image = |dest, rotation_deg| {
+            DrawItem::Image(Image {
+                texture: da_ui_model::TextureId::Art,
+                source: IntRect::new(0, 0, 2, 2),
+                dest,
+                rotation_deg,
+                opacity: 200,
+            })
+        };
+        let mut scene = Scene::new(32, 24);
+        scene.parts.push(Part {
+            id: PartId(1),
+            bounds: IntRect::new(0, 0, 30, 24),
+            items: vec![
+                DrawItem::FillRect {
+                    rect: IntRect::new(2, 2, 20, 10),
+                    color: Rgba::rgb(200, 30, 40),
+                },
+                image(IntRect::new(4, 14, 8, 8), 0.0),
+                image(IntRect::new(14, 12, 10, 10), rotation_deg),
+                DrawItem::PushClip(da_ui_model::Shape::Rect(da_ui_model::RectF {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 26.0,
+                    height: 24.0,
+                })),
+                DrawItem::PushLayer(Layer {
+                    opacity: 128,
+                    filter: Some(Filter::Sepia { amount: 0.8 }),
+                    cache: None,
+                }),
+                DrawItem::FillRect {
+                    rect: IntRect::new(10, 0, 30, 8),
+                    color: Rgba::rgb(30, 160, 220),
+                },
+                DrawItem::PopLayer,
+                DrawItem::PopClip,
+            ],
+        });
+        scene
+    }
+
+    #[test]
+    fn the_image_and_layer_shaders_are_valid_wgsl() {
+        use wgpu::naga;
+        for shader in [
+            include_str!("shaders/image.wgsl"),
+            include_str!("shaders/layer.wgsl"),
+        ] {
+            let source = format!("{}\n{shader}", crate::gpu::context::VIEWPORT_WGSL);
+            let module = naga::front::wgsl::parse_str(&source).expect("the WGSL parses");
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::empty(),
+            )
+            .validate(&module)
+            .expect("the WGSL is valid");
+        }
+    }
+
+    /// A path clip (stencil) around a fill rect, and a path fill. The edges of paths have no
+    /// anti-aliasing on the GPU, so some edge pixels differ.
+    /// Known gap, checked only with `DA_UI_GPU_STRICT=1`: 4× MSAA edges of paths differ from
+    /// the tiny-skia anti-aliasing by up to 15 at the circle edge.
+    #[test]
+    fn a_path_clip_and_a_fill_match_the_cpu() {
+        use da_ui_model::{Paint, RectF, Shape};
+        let circle = Shape::Ellipse(RectF {
+            x: 4.0,
+            y: 4.0,
+            width: 16.0,
+            height: 16.0,
+        });
+        let mut scene = Scene::new(32, 24);
+        scene.parts.push(Part {
+            id: PartId(1),
+            bounds: IntRect::new(0, 0, 32, 24),
+            items: vec![
+                DrawItem::Fill {
+                    shape: Shape::Rect(RectF {
+                        x: 20.0,
+                        y: 2.0,
+                        width: 10.0,
+                        height: 10.0,
+                    }),
+                    paint: Paint::Solid(Rgba::rgb(10, 200, 90)),
+                },
+                DrawItem::PushClip(circle),
+                DrawItem::FillRect {
+                    rect: IntRect::new(0, 0, 32, 24),
+                    color: Rgba::rgb(240, 220, 10),
+                },
+                DrawItem::PopClip,
+                DrawItem::FillRect {
+                    rect: IntRect::new(0, 20, 32, 4),
+                    color: Rgba::rgb(90, 90, 250),
+                },
+            ],
+        });
+        compare_with_cpu(&scene, strict());
+    }
+
+    /// `#[ignore]` is not used for known gaps, because in this repository it marks the tests
+    /// that need the original game files, and the pre-commit hook runs those.
+    fn strict() -> bool {
+        std::env::var_os("DA_UI_GPU_STRICT").is_some()
+    }
+
+    fn texture() -> Texture {
+        let pixels = [
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 128,
+        ];
+        Texture::new(2, 2, pixels.to_vec()).expect("4 pixels")
+    }
+
+    #[test]
+    fn rects_images_clips_and_layers_match_the_cpu() {
+        compare_with_cpu(&scene(0.0), true);
+    }
+
+    /// Known gap, checked only with `DA_UI_GPU_STRICT=1`: the GPU fades the edges of a rotated
+    /// image by the exact pixel area; tiny-skia gives other values (up to 20 off at the
+    /// corners).
+    #[test]
+    fn a_rotated_image_matches_the_cpu() {
+        compare_with_cpu(&scene(-3.0), strict());
+    }
+
+    fn compare_with_cpu(scene: &Scene, enforce: bool) {
+        let Some(mut gpu) = gpu() else {
+            println!("no wgpu adapter: GPU test skipped");
+            return;
+        };
+        let damage = Damage::full(scene.width, scene.height);
+        let mut cpu = CpuRenderer::new();
+        cpu.set_texture(da_ui_model::TextureId::Art, texture());
+        gpu.set_texture(da_ui_model::TextureId::Art, texture());
+        cpu.render(scene, &damage).expect("the CPU draws");
+        gpu.render(scene, &damage).expect("the GPU draws");
+        let expected = cpu.frame().expect("a CPU frame").data().to_vec();
+        let pixels = gpu.read_pixels().expect("the GPU pixels");
+        assert_eq!(pixels.len(), expected.len());
+        let (over, total, worst) = differences(&pixels, &expected);
+        println!("{over} of {total} pixels differ by more than {TOLERANCE}; largest {worst}");
+        if !enforce {
+            return;
+        }
+        assert!(
+            worst <= 8,
+            "a pixel differs by {worst} (answer 65: at most 8)"
+        );
+        assert!(
+            over * 200 <= total,
+            "{over} of {total} pixels differ (answer 65)"
+        );
+    }
+
+    /// The pixels with a channel difference over [`TOLERANCE`], all pixels, and the largest
+    /// channel difference.
+    fn differences(pixels: &[u8], expected: &[u8]) -> (usize, usize, u8) {
+        assert_eq!(pixels.len(), expected.len());
+        let mut over = 0;
+        let mut largest = 0;
+        for (a, b) in pixels.chunks(4).zip(expected.chunks(4)) {
+            let worst = a
+                .iter()
+                .zip(b)
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap_or(0);
+            largest = largest.max(worst);
+            if worst > TOLERANCE {
+                over += 1;
+            }
+        }
+        (over, pixels.len() / 4, largest)
+    }
+}

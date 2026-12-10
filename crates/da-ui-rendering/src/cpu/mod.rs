@@ -5,8 +5,8 @@
 //! part is clipped to its bounds, in a full frame as well as in a dirty rect, so both give
 //! the same pixels.
 
-mod effects;
-mod geometry;
+pub(crate) mod effects;
+pub(crate) mod geometry;
 mod paint;
 
 use std::collections::hash_map::Entry;

@@ -1,0 +1,93 @@
+//! Layers: the renderer draws the items of a layer into a texture of the target size, then
+//! this module blends the texture into the target below with the opacity and the filter.
+
+use std::collections::HashMap;
+use std::ops::Range;
+
+use da_ui_model::{Filter, Layer};
+
+use super::context::{GpuContext, GpuDraw, f32_bytes};
+
+const SHADER: &str = include_str!("shaders/layer.wgsl");
+/// Floats in one vertex: position (2), uv (2), opacity and sepia amount (2).
+const FLOATS: usize = 6;
+
+const ATTRIBUTES: [wgpu::VertexAttribute; 3] =
+    wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x2];
+
+/// The layer composites of a frame.
+pub struct LayerDraw {
+    pipeline: wgpu::RenderPipeline,
+    floats: Vec<f32>,
+    buffer: Option<wgpu::Buffer>,
+    groups: HashMap<u32, wgpu::BindGroup>,
+}
+
+impl LayerDraw {
+    #[must_use]
+    pub fn new(ctx: &GpuContext) -> Self {
+        let module = ctx.shader("layer", SHADER);
+        let buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: (FLOATS * 4) as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &ATTRIBUTES,
+        })];
+        let pipeline = ctx.pipeline("layer", &module, &buffers, &[&ctx.texture_layout]);
+        Self {
+            pipeline,
+            floats: Vec::new(),
+            buffer: None,
+            groups: HashMap::new(),
+        }
+    }
+
+    /// Blends `view` (a texture of `width × height`, the size of the target) with `layer`.
+    #[expect(clippy::cast_precision_loss, reason = "UI sizes are far below 2^24")]
+    pub fn push(
+        &mut self,
+        ctx: &GpuContext,
+        view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        layer: &Layer,
+    ) -> Range<u32> {
+        let start = u32::try_from(self.floats.len() / FLOATS).unwrap_or(u32::MAX);
+        let opacity = f32::from(layer.opacity) / 255.0;
+        let sepia = match layer.filter {
+            Some(Filter::Sepia { amount }) => amount.clamp(0.0, 1.0),
+            None => 0.0,
+        };
+        let (w, h) = (width as f32, height as f32);
+        let corners = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]];
+        let uvs = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        for index in [0, 1, 2, 0, 2, 3] {
+            self.floats.extend_from_slice(&corners[index]);
+            self.floats.extend_from_slice(&uvs[index]);
+            self.floats.extend_from_slice(&[opacity, sepia]);
+        }
+        self.groups
+            .insert(start, ctx.texture_bind_group(view, &ctx.nearest));
+        start..start + 6
+    }
+}
+
+impl GpuDraw for LayerDraw {
+    fn begin_frame(&mut self) {
+        self.floats.clear();
+        self.groups.clear();
+    }
+
+    fn upload(&mut self, ctx: &GpuContext) {
+        self.buffer = ctx.vertex_buffer("layer vertices", &f32_bytes(&self.floats));
+    }
+
+    fn draw(&self, _ctx: &GpuContext, pass: &mut wgpu::RenderPass<'_>, range: Range<u32>) {
+        let (Some(buffer), Some(group)) = (&self.buffer, self.groups.get(&range.start)) else {
+            return;
+        };
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(1, group, &[]);
+        pass.set_vertex_buffer(0, buffer.slice(..));
+        pass.draw(range, 0..1);
+    }
+}

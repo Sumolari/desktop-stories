@@ -14,9 +14,12 @@ pub mod fog;
 pub mod gpu;
 pub mod icons;
 pub mod path;
+pub mod select;
 pub mod text;
 pub mod texture;
 
 pub use cpu::CpuRenderer;
 pub use draw::{RenderError, Renderer, Texture, TextureSlot};
+pub use gpu::GpuRenderer;
+pub use select::{AnyRenderer, Choice, select};
 pub use text::{ShapedLine, Text};
