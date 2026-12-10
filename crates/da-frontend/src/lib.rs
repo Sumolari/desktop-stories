@@ -120,15 +120,15 @@ const MUSIC_OFF_MESSAGE: u16 = 4;
 const FONTS: [(&str, &str); 3] = [
     (
         "Josefin Sans",
-        include_str!("../../../web/fonts/josefin-sans/OFL.txt"),
+        include_str!("../../da-ui-rendering/fonts/josefin-sans/OFL.txt"),
     ),
     (
         "Spectral",
-        include_str!("../../../web/fonts/spectral/OFL.txt"),
+        include_str!("../../da-ui-rendering/fonts/spectral/OFL.txt"),
     ),
     (
         "Alegreya",
-        include_str!("../../../web/fonts/alegreya/OFL.txt"),
+        include_str!("../../da-ui-rendering/fonts/alegreya/OFL.txt"),
     ),
 ];
 

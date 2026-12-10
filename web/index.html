@@ -4,7 +4,6 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Desktop Adventures</title>
-<link rel="stylesheet" href="ui/style.css">
 <style>
   /* The classic view (classic.js): the page of the first port, with no change. */
   [data-view="classic"] { color-scheme: light dark; font-family: system-ui, sans-serif; }
@@ -23,10 +22,11 @@
          border: 1px solid #8884; padding: .5rem; font-size: .9rem; }
   #classic kbd { border: 1px solid #8886; border-radius: 3px; padding: 0 .25rem; }
   .keys { font-size: .85rem; line-height: 1.6; margin: 0; }
+  .loader { max-width: 40rem; margin: 10vh auto 0; padding: 1rem; }
   [hidden] { display: none !important; }
 </style>
 </head>
-<body data-view="shell">
+<body data-view="classic">
 
 <form id="load" class="loader" hidden>
   <p>Select the two files of the original game. They stay on your computer: this page
@@ -44,14 +44,7 @@
   <output id="load-error"></output>
 </form>
 
-<!-- The new UI. shell.js puts one region for each part of the layout in the stage. -->
-<div id="shell" class="shell" hidden>
-  <div class="safe-probe" aria-hidden="true"></div>
-  <div class="shell-stage"></div>
-  <div class="too-small" hidden></div>
-</div>
-
-<!-- The classic view: only in debug mode, with the classic switch on. -->
+<!-- The classic view (classic.js). -->
 <div id="classic" hidden>
 <header>
   <h1>Desktop Adventures</h1>
@@ -102,9 +95,6 @@
   </details>
 </aside>
 </div>
-
-<!-- Debug mode only (ui/debug.js), over both views. -->
-<aside id="debug-panel" class="debug-panel" hidden></aside>
 
 <input type="file" id="world-file" accept=".wld" hidden>
 

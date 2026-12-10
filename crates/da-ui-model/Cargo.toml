@@ -1,0 +1,12 @@
+[package]
+name = "da-ui-model"
+description = "The logic of the Desktop Adventures UI: layout, screens, input and the scene to draw; no drawing code"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

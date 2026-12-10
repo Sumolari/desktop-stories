@@ -1,6 +1,5 @@
 // The classic view: the picture of the Windows 3.1 window of the game, and the side panel
-// with the zone, world, debug, volume and toggle controls. The page shows it in place of
-// the new UI when the classic switch of debug mode is on.
+// with the zone, world, debug, volume and toggle controls. It is the only view of the page.
 
 import { WebGame } from "./pkg/da_web.js";
 import { onSoundFontNote, retrySoundFont, startAudio } from "./app/audio.js";
