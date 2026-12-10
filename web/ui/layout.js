@@ -78,9 +78,9 @@ export const PHONE_LANDSCAPE = Object.freeze({
   minSide: 120,
   maxControl: 124,
   minControl: 88,
-  titleHeight: 44,
-  narrowTitleHeight: 72,
-  narrowBelow: 190,
+  titleHeight: 72,
+  narrowTitleHeight: 90,
+  narrowBelow: 172,
   healthHeight: 88,
   hintHeight: 32,
   hintGap: 6,
@@ -100,18 +100,20 @@ export const TABLET_PORTRAIT = Object.freeze({
   buttons: 56,
   buttonGap: 20,
   buttonsToAttack: 24,
-  hintWidth: 140,
+  hintWidth: 180,
   hintHeight: 48,
 });
 
 export const PORTRAIT = Object.freeze({
   top: 16,
-  gap: 12,
+  gap: 6,
   edge: 8,
-  titleHeight: 52,
-  inventoryGap: 10,
-  inventoryHeight: 124,
-  minGap: 12,
+  titleHeight: 44,
+  rowGap: 8,
+  healthHeight: 40,
+  inventoryHeight: 96,
+  minGap: 8,
+  promptHeight: 24,
   controlsEdge: 16,
   buttons: 48,
   buttonsGap: 16,
@@ -124,7 +126,7 @@ export const COMPACT_PORTRAIT = Object.freeze({
   gap: 8,
   edge: 8,
   titleHeight: 44,
-  inventoryHeight: 76,
+  inventoryHeight: 86,
   minGap: 8,
   controlsEdge: 12,
   maxControl: 132,
@@ -378,6 +380,8 @@ function phoneLandscape(tile, box, snap, viewport) {
   if (side < c.minSide - EPSILON) return null;
   const left = rect(leftEdge, top, side, bottom - top);
   const right = rect(viewport.width - rightEdge - side, top, side, bottom - top);
+  // Narrow columns: the name of the game takes two lines (style.css: content width 152 px,
+  // that is the column width less the padding of the title block).
   const titleHeight = side < c.narrowBelow ? c.narrowTitleHeight : c.titleHeight;
   const title = rect(left.x, top, side, titleHeight);
   const health = rect(left.x, bottomOf(title) + c.columnGap, side, c.healthHeight);
@@ -474,24 +478,36 @@ function portrait(tile, box, snap, viewport, touch) {
   const c = PORTRAIT;
   const controlsBottom = viewport.height - Math.max(c.bottom, viewport.height - bottomOf(box));
   const controlsHeight = c.buttons + c.buttonsGap + c.control;
-  const below = c.gap + c.titleHeight + c.inventoryGap + c.inventoryHeight + c.minGap + controlsHeight;
+  const rows = c.titleHeight + c.healthHeight + c.inventoryHeight;
+  const below = c.gap + rows + 2 * c.rowGap + c.minGap + controlsHeight;
   const placed = portraitPlay(tile, box, snap, viewport.width, c.top, controlsBottom - below);
   if (placed === null) return null;
   const { fog, play, view } = placed;
   const title = rect(box.x + c.edge, bottomOf(play) + c.gap, box.w - 2 * c.edge, c.titleHeight);
-  const inventory = rect(title.x, bottomOf(title) + c.inventoryGap, title.w, c.inventoryHeight);
+  const health = rect(title.x, bottomOf(title) + c.rowGap, title.w, c.healthHeight);
+  const inventory = rect(title.x, bottomOf(health) + c.rowGap, title.w, c.inventoryHeight);
   const controls = rect(box.x + c.controlsEdge, controlsBottom - controlsHeight, box.w - 2 * c.controlsEdge, controlsHeight);
-  const common = { kind: LAYOUTS.PORTRAIT, fog, play, view, framed: [play], sideColumns: [], title, inventory };
-  if (!touch) return { ...common, legend: controls, ...cornerButtons(view, tile, fog, box) };
+  const common = { kind: LAYOUTS.PORTRAIT, fog, play, view, framed: [play], sideColumns: [], title, health, inventory };
+  if (!touch) {
+    const itemPrompt = rect(controls.x, controls.y, controls.w, c.promptHeight);
+    const legendY = bottomOf(itemPrompt) + c.rowGap;
+    const legend = rect(controls.x, legendY, controls.w, bottomOf(controls) - legendY);
+    return { ...common, itemPrompt, legend, ...cornerButtons(view, tile, fog, box) };
+  }
   if (2 * c.control > controls.w + EPSILON) return null;
   const walkPad = rect(controls.x, controlsBottom - c.control, c.control, c.control);
   const attack = rect(rightOf(controls) - c.control, walkPad.y, c.control, c.control);
+  const mapButton = rect(attack.x, controls.y, c.buttons, c.buttons);
+  // The selected-item prompt and the walk hint: two lines as high as the Map and Journal buttons.
+  const linesWidth = mapButton.x - c.rowGap - controls.x;
+  const itemPrompt = rect(controls.x, controls.y, linesWidth, c.buttons / 2);
   return {
     ...common,
-    walkHint: rect(controls.x, controls.y, c.control, c.buttons),
+    itemPrompt,
+    walkHint: rect(controls.x, bottomOf(itemPrompt), linesWidth, c.buttons / 2),
     walkPad,
     attack,
-    mapButton: rect(attack.x, controls.y, c.buttons, c.buttons),
+    mapButton,
     journalButton: rect(rightOf(attack) - c.buttons, controls.y, c.buttons, c.buttons),
   };
 }
@@ -589,6 +605,7 @@ const PART_NAMES = [
   "title",
   "health",
   "inventory",
+  "itemPrompt",
   "legend",
   "walkHint",
   "walkPad",

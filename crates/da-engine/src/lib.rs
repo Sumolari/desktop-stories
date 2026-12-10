@@ -33,7 +33,8 @@ pub mod world_file;
 pub use attack::{DEATH_SOUND, Swing};
 pub use command::{Command, OTHER_KEY};
 pub use controls::{
-    Carried, Controls, EndScreen, Heading, MouseAction, MouseEvent, Point, Pose, view_origin,
+    Carried, Controls, EndScreen, Heading, MouseAction, MouseEvent, Point, Pose,
+    cell_center_in_view, cell_in_view, view_origin,
 };
 pub use input::Buttons;
 pub use items::{BANANA_TEXT, BANANA_WAVE};

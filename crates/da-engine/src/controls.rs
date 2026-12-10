@@ -374,6 +374,37 @@ pub fn view_origin(zone_width: usize, hero: Position) -> Point {
     }
 }
 
+/// The zone cell under the pixel `at` of the play area, with the view of
+/// [`view_origin`]. None for a pixel out of the play area.
+#[must_use]
+pub fn cell_in_view(zone_width: usize, hero: Position, at: Point) -> Option<Position> {
+    if !in_play_area(at) {
+        return None;
+    }
+    let origin = view_origin(zone_width, hero);
+    let cell = |pixel: i32| usize::try_from(pixel / CELL).ok();
+    Some(Position {
+        x: cell(at.x + origin.x)?,
+        y: cell(at.y + origin.y)?,
+    })
+}
+
+/// The pixel of the play area at the center of the zone cell `cell`, with the view of
+/// [`view_origin`]. It can be out of the play area.
+#[must_use]
+pub fn cell_center_in_view(zone_width: usize, hero: Position, cell: Position) -> Point {
+    let origin = view_origin(zone_width, hero);
+    let center = |cell: usize| {
+        i32::try_from(cell).map_or(i32::MAX, |cell| {
+            cell.saturating_mul(CELL).saturating_add(CELL / 2)
+        })
+    };
+    Point {
+        x: center(cell.x) - origin.x,
+        y: center(cell.y) - origin.y,
+    }
+}
+
 /// A rectangle as Windows tests it: the right and bottom edges are outside.
 #[derive(Clone, Copy)]
 struct Rect {

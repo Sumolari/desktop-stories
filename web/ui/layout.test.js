@@ -87,6 +87,29 @@ test("touch sizes: walk pad and Attack per layout", () => {
   assert.deepEqual(sizes(667, 375, 2), [124, 124]);
 });
 
+test("phone portrait: health and weapon block of its own between the title and the inventory", () => {
+  for (const safeArea of [{}, IPHONE_13_PORTRAIT]) {
+    const { rects } = computeLayout({ width: 390, height: 844, dpr: 3, input: "touch", safeArea });
+    assert.ok(rects.health, "health block");
+    assert.equal(rects.health.w, rects.inventory.w);
+    assert.ok(rects.health.y >= rects.title.y + rects.title.h);
+    assert.ok(rects.inventory.y >= rects.health.y + rects.health.h);
+  }
+});
+
+test("phone portrait: the item prompt line is above the walk hint, and both lines are as high as the Map and Journal buttons", () => {
+  for (const safeArea of [{}, IPHONE_13_PORTRAIT]) {
+    const { rects } = computeLayout({ width: 390, height: 844, dpr: 3, input: "touch", safeArea });
+    const { itemPrompt, walkHint, mapButton, journalButton } = rects;
+    assert.equal(itemPrompt.y, mapButton.y);
+    assert.equal(itemPrompt.y + itemPrompt.h, walkHint.y);
+    assert.equal(walkHint.y + walkHint.h, mapButton.y + mapButton.h);
+    assert.equal(journalButton.y, mapButton.y);
+    assert.equal(itemPrompt.x, walkHint.x);
+    assert.ok(itemPrompt.x + itemPrompt.w < mapButton.x);
+  }
+});
+
 test("iPad Air 11 turned: side columns 206 px", () => {
   const { rects } = computeLayout({ width: 1180, height: 820, dpr: 2, input: "touch" });
   assert.deepEqual(rects.sideColumns.map((c) => c.w), [206, 206]);
@@ -139,6 +162,9 @@ const inside = (r, box) =>
   r.x >= box.x - 1e-6 && r.y >= box.y - 1e-6 && r.x + r.w <= box.x + box.w + 1e-6 && r.y + r.h <= box.y + box.h + 1e-6;
 const overlaps = (a, b) => a.x < b.x + b.w - 1e-6 && b.x < a.x + a.w - 1e-6 && a.y < b.y + b.h - 1e-6 && b.y < a.y + a.h - 1e-6;
 
+// All parts except the play area: the corner buttons of the desktop layouts are on its fog.
+const BLOCK_PARTS = ["title", "health", "inventory", "itemPrompt", "legend", "walkHint", "walkPad", "attack", "mapButton", "journalButton"];
+
 test("every supported layout keeps its rules on many viewports", () => {
   const sizes = [];
   for (let width = 320; width <= 3840; width += 97) for (let height = 320; height <= 2160; height += 89) sizes.push([width, height]);
@@ -168,6 +194,9 @@ test("every supported layout keeps its rules on many viewports", () => {
             assert.ok(inside(r, box), `${name} outside the safe area: ${where} ${JSON.stringify(r)}`);
             if (name !== "view") assert.ok(!overlaps(r, rects.view), `${name} covers the view: ${where}`);
           }
+          const blocks = BLOCK_PARTS.filter((name) => rects[name]);
+          for (const [i, a] of blocks.entries())
+            for (const b of blocks.slice(i + 1)) assert.ok(!overlaps(rects[a], rects[b]), `${a} and ${b} overlap: ${where}`);
         }
   assert.ok(checked > 1000, `only ${checked} layouts checked`);
 });

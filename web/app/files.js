@@ -1,0 +1,69 @@
+// The files of the game: the bytes from the server or from the file inputs, the sound,
+// driver and help files, and the world files that the game saves and opens.
+
+import { WebGame } from "../pkg/da_web.js";
+
+export async function fetchBytes(path) {
+  const response = await fetch(path);
+  if (!response.ok) throw new Error(`${path}: ${response.status}`);
+  return new Uint8Array(await response.arrayBuffer());
+}
+
+/** Whether `fileName` is `name` (lowercase), packed (as `push.wa_`) or not (as `push.wav`). */
+function isFile(fileName, name) {
+  const lower = fileName.toLowerCase();
+  return lower === name || lower === `${name.slice(0, -1)}_`;
+}
+
+/**
+ * Gives the game a sound or music file of `game.sound_files()`, a driver file of
+ * `WebGame.driver_file_names()`, or the help file of
+ * `WebGame.help_file_name()`. The game ignores other files. `log` gets the errors.
+ */
+export function addFile(game, fileName, bytes, log) {
+  const sound = game.sound_files().find((name) => isFile(fileName, name));
+  const driver = WebGame.driver_file_names().find((name) => isFile(fileName, name));
+  try {
+    if (sound) game.add_sound_file(sound, bytes);
+    else if (driver) game.add_driver_file(driver, bytes);
+    else if (isFile(fileName, WebGame.help_file_name())) game.add_help_file(bytes);
+  } catch (error) {
+    log(`${fileName}: ${error.message ?? error}`);
+  }
+}
+
+/**
+ * Loads the sound and help files that `da-web serve` links into game/. Without a file, the
+ * game has no sound or no help.
+ */
+export async function loadServedFiles(game, log) {
+  for (const name of [
+    ...WebGame.driver_file_names(),
+    ...game.sound_files(),
+    WebGame.help_file_name(),
+  ]) {
+    if (name === "deskadv.exe") continue;
+    const packed = `${name.slice(0, -1)}_`;
+    const bytes = await fetchBytes(`game/${packed}`)
+      .catch(() => fetchBytes(`game/${name}`))
+      .catch(() => null);
+    if (bytes) addFile(game, name, bytes, log);
+  }
+}
+
+/**
+ * "Guardar Mundo" (Ctrl+G) downloads the world file. "Abrir Mundo" (Ctrl+A) asks for a
+ * file. A browser shows the file box only just after a key or a click, so the page asks
+ * for the file in the key event. `fileInput` is the hidden input for world files.
+ */
+export function serveWorldFiles(game, fileInput) {
+  const bytes = game.take_world_file();
+  if (bytes) {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
+    link.download = WebGame.world_file_name();
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+  if (game.take_open_world()) fileInput.click();
+}

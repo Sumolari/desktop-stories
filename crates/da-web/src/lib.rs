@@ -18,6 +18,8 @@ use da_input::{
 };
 use wasm_bindgen::prelude::*;
 
+mod modern;
+
 /// The device of the buttons of the page, for example "Give test items".
 const PAGE: Device = Device::program(0);
 
@@ -30,6 +32,8 @@ pub struct WebGame {
     world_file: Option<Vec<u8>>,
     /// "Abrir Mundo" asks the page for a file.
     open_world: bool,
+    /// The terrain of each zone that [`WebGame::zone_terrain`] gave.
+    terrains: HashMap<u16, Option<da_frontend::Terrain>>,
 }
 
 #[wasm_bindgen]
@@ -48,6 +52,7 @@ impl WebGame {
             gamepads: HashMap::new(),
             world_file: None,
             open_world: false,
+            terrains: HashMap::new(),
         })
     }
 
@@ -482,12 +487,7 @@ impl WebGame {
     /// # Errors
     /// Returns an error when the game data does not have a tile of the zone.
     pub fn picture(&self) -> Result<web_image::Picture, JsError> {
-        let picture = self.play.picture()?;
-        Ok(web_image::Picture {
-            width: u32::try_from(picture.width)?,
-            height: u32::try_from(picture.height)?,
-            rgba: picture.rgba,
-        })
+        web_image::Picture::new(self.play.picture()?)
     }
 }
 
@@ -499,6 +499,16 @@ mod web_image {
         pub width: u32,
         pub height: u32,
         pub rgba: Vec<u8>,
+    }
+
+    impl Picture {
+        pub(crate) fn new(picture: da_frontend::Picture) -> Result<Self, JsError> {
+            Ok(Self {
+                width: u32::try_from(picture.width)?,
+                height: u32::try_from(picture.height)?,
+                rgba: picture.rgba,
+            })
+        }
     }
 }
 
@@ -530,12 +540,16 @@ mod tests {
     use super::*;
 
     fn game() -> WebGame {
-        let game = da_engine::test_game::game();
+        web_game(da_engine::test_game::game())
+    }
+
+    fn web_game(game: GameData) -> WebGame {
         WebGame {
             play: Play::new(game, 0),
             gamepads: HashMap::new(),
             world_file: None,
             open_world: false,
+            terrains: HashMap::new(),
         }
     }
 
@@ -564,6 +578,91 @@ mod tests {
         assert!(
             keys.iter()
                 .any(|entry| entry.labels.first().is_some_and(|label| label == "Space"))
+        );
+    }
+
+    /// A game in zone 0 of the test game, with the tiles that the ring around the zone
+    /// needs.
+    fn modern_game() -> WebGame {
+        use da_formats::tile::{TILE_PIXELS, Tile};
+
+        let mut data = da_engine::test_game::game();
+        data.tiles.resize_with(200, || Tile {
+            flags: 0,
+            pixels: Box::new([5; TILE_PIXELS]),
+        });
+        let mut game = web_game(data);
+        game.set_ui_mode("modern").unwrap();
+        game.start(0).unwrap();
+        for step in 1..=50 {
+            game.frame(f64::from(step) * 50.0);
+        }
+        game
+    }
+
+    #[test]
+    fn the_modern_mode_gives_the_play_area_with_its_ring() {
+        let mut game = modern_game();
+        assert_eq!(game.ui_mode(), "modern");
+        let ring = game.play_area_ring(false).unwrap();
+        assert_eq!((ring.width, ring.height), (352, 352));
+        assert_eq!(WebGame::ring_size(), ring.width);
+        assert_eq!(ring.style, "fog");
+        let zone = ring.zone.expect("a zone");
+        assert_eq!(zone.edge_up, "wall");
+        let view = game.play_area(false).unwrap();
+        assert_eq!(view.width, WebGame::play_area_size());
+        assert!(
+            game.world_map().is_none(),
+            "a game in a zone has no world map"
+        );
+    }
+
+    #[test]
+    fn the_controls_of_the_modern_mode_reach_the_game_and_the_page() {
+        let mut game = modern_game();
+        assert_eq!(game.ui_context(), "game");
+        assert!(game.key("KeyJ", "j", true, 3000.0));
+        assert_eq!(game.take_ui_actions(), ["journal"]);
+        assert!(game.ui_action("pause", true, 3100.0));
+        assert!(game.ui_action("pause", false, 3150.0));
+        game.frame(3400.0);
+        assert!(game.paused());
+        assert!(game.hud().paused);
+        assert!(!game.ui_action("fly", true, 3500.0));
+    }
+
+    #[test]
+    fn the_bindings_show_in_the_key_style() {
+        let game = game();
+        let bindings = game.bindings("mac-symbols", "").unwrap();
+        let push = bindings.iter().find(|row| row.action == "push").unwrap();
+        assert_eq!(push.keyboard_prompt.as_ref().unwrap().caps, ["⇧"]);
+        assert!(push.is_default);
+        let chord = WebGame::key_chord("KeyW", false, true, "names")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (chord.symbol.as_str(), chord.caps.as_slice()),
+            (
+                "shift+key/KeyW",
+                ["Shift".to_owned(), "W".to_owned()].as_slice()
+            )
+        );
+        let shift = WebGame::key_chord("ShiftLeft", false, true, "names")
+            .unwrap()
+            .unwrap();
+        assert_eq!(shift.symbol, "key/ShiftLeft");
+        let south = WebGame::gamepad_chord(0, "054c-0ce6-DualSense").unwrap();
+        assert_eq!(
+            (south.symbol.as_str(), south.device.as_str()),
+            ("gamepad/south", "gamepad")
+        );
+        assert!(WebGame::gamepad_chord(99, "").is_none());
+        assert!(
+            WebGame::debug_tools()
+                .iter()
+                .any(|tool| tool.name == "next-zone")
         );
     }
 }

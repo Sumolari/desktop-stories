@@ -2,15 +2,17 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Desktop Adventures</title>
+<link rel="stylesheet" href="ui/style.css">
 <style>
-  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
-  body { margin: 0 auto; padding: 1rem; max-width: 60rem; display: grid; gap: 1rem;
-         grid-template-columns: auto 1fr; align-items: start; }
-  header, #load { grid-column: 1 / -1; }
-  h1 { font-size: 1.2rem; margin: 0; }
-  canvas { width: min(36rem, 90vw); image-rendering: pixelated; background: #000;
+  /* The classic view (classic.js): the page of the first port, with no change. */
+  [data-view="classic"] { color-scheme: light dark; font-family: system-ui, sans-serif; }
+  [data-view="classic"] #classic { margin: 0 auto; padding: 1rem; max-width: 60rem; display: grid;
+         gap: 1rem; grid-template-columns: auto 1fr; align-items: start; }
+  #classic header { grid-column: 1 / -1; }
+  #classic h1 { font-size: 1.2rem; margin: 0; }
+  #classic canvas { width: min(36rem, 90vw); image-rendering: pixelated; background: #000;
            display: block;
            touch-action: none; user-select: none; -webkit-user-select: none;
            -webkit-touch-callout: none; }
@@ -19,17 +21,14 @@
   #notices { white-space: pre-wrap; font-size: 0.8rem; }
   #log { height: 14rem; overflow-y: auto; white-space: pre-wrap; margin: 0;
          border: 1px solid #8884; padding: .5rem; font-size: .9rem; }
-  kbd { border: 1px solid #8886; border-radius: 3px; padding: 0 .25rem; }
+  #classic kbd { border: 1px solid #8886; border-radius: 3px; padding: 0 .25rem; }
   .keys { font-size: .85rem; line-height: 1.6; margin: 0; }
   [hidden] { display: none !important; }
 </style>
 </head>
-<body>
-<header>
-  <h1>Desktop Adventures</h1>
-</header>
+<body data-view="shell">
 
-<form id="load" hidden>
+<form id="load" class="loader" hidden>
   <p>Select the two files of the original game. They stay on your computer: this page
      sends them to no server.</p>
   <label>Data file (<code>desktop.daw</code> or <code>desktop.da_</code>)
@@ -45,13 +44,25 @@
   <output id="load-error"></output>
 </form>
 
-<main id="game" hidden>
+<!-- The new UI. shell.js puts one region for each part of the layout in the stage. -->
+<div id="shell" class="shell" hidden>
+  <div class="safe-probe" aria-hidden="true"></div>
+  <div class="shell-stage"></div>
+  <div class="too-small" hidden></div>
+</div>
+
+<!-- The classic view: only in debug mode, with the classic switch on. -->
+<div id="classic" hidden>
+<header>
+  <h1>Desktop Adventures</h1>
+</header>
+
+<main id="game">
   <canvas id="screen" width="288" height="288"></canvas>
   <p id="status"></p>
-  <input type="file" id="world-file" accept=".wld" hidden>
 </main>
 
-<aside id="side" hidden>
+<aside id="side">
   <form id="zone-form">
     <label>Zone <input type="number" id="zone" min="0" value="69" size="4"></label>
     <button>Start</button>
@@ -90,6 +101,12 @@
     <pre id="notices"></pre>
   </details>
 </aside>
+</div>
+
+<!-- Debug mode only (ui/debug.js), over both views. -->
+<aside id="debug-panel" class="debug-panel" hidden></aside>
+
+<input type="file" id="world-file" accept=".wld" hidden>
 
 <script type="module" src="main.js"></script>
 </body>

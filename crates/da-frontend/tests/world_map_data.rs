@@ -3,10 +3,11 @@
 //! `cargo test -- --ignored`.
 
 use std::path::Path;
+use std::time::Duration;
 
 use da_engine::generator;
 use da_formats::GameData;
-use da_frontend::{CellMark, Play};
+use da_frontend::{CellMark, Play, Terrain};
 
 fn load() -> GameData {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
@@ -66,4 +67,52 @@ fn the_map_texts_are_strings_of_the_program() {
     assert_eq!(string(0xE014), Some("¡Has ganado!"));
     assert_eq!(string(0xE015), Some("desconocido.."));
     assert_eq!(string(0xE01A), Some("...abierto! "));
+}
+
+/// The terrains of the zones of the first world with the thresholds of the mockup
+/// (decision 41): a mix with sand, forest, scrub and water.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn the_first_world_has_a_mix_of_terrains() {
+    let mut play = Play::new(load(), 0);
+    play.start_world().unwrap();
+    let map = play.world_map().expect("a world map");
+    let mut counts = [0_usize; Terrain::ALL.len()];
+    for zone in map.cells.iter().filter_map(|cell| cell.zone) {
+        let terrain = play.zone_terrain(zone).expect("a terrain");
+        let index = Terrain::ALL.iter().position(|&other| other == terrain);
+        counts[index.unwrap()] += 1;
+    }
+    assert_eq!(counts, [16, 9, 16, 3], "forest, scrub, sand, water");
+}
+
+/// The debug tools of the map (decision 42) in the first world: `give-map` gives the map,
+/// `reveal-map` shows each zone on the map, and `unblock-teleporters` makes each
+/// teleporter a teleport target.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn the_debug_tools_give_and_reveal_the_map_and_unblock_the_teleporters() {
+    let mut play = Play::new(load(), 0);
+    play.start_world().unwrap();
+    let time = Duration::ZERO;
+    assert!(!play.world_map().unwrap().has_map);
+    assert!(play.debug_action("give-map", time));
+    assert!(play.has_map() && play.world_map().unwrap().has_map);
+
+    assert!(play.debug_action("reveal-map", time));
+    let revealed = play.world_map().unwrap();
+    let with_zone = || revealed.cells.iter().filter(|cell| cell.zone.is_some());
+    assert!(with_zone().all(|cell| cell.visited));
+    assert!(with_zone().all(|cell| cell.mark != Some(CellMark::Unvisited)));
+    assert!(with_zone().filter(|cell| cell.text.is_some()).count() > 1);
+
+    assert!(play.debug_action("reveal-map", time));
+    assert!(play.debug_action("unblock-teleporters", time));
+    let map = play.world_map().unwrap();
+    let teleporters = map
+        .cells
+        .iter()
+        .filter(|cell| cell.mark == Some(CellMark::Teleporter))
+        .count();
+    assert_eq!(teleporters, 3, "the 3 teleporters of the first world");
 }

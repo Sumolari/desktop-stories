@@ -113,6 +113,63 @@ impl Chord {
         }
         Control::from_symbol(rest).map(|control| Self { modifiers, control })
     }
+
+    /// The text of each key cap of the chord, modifiers first, for example `["Shift",
+    /// "W"]` in [`KeyStyle::Names`] or `["⇧", "W"]` in [`KeyStyle::MacSymbols`]. A
+    /// gamepad control is one cap with its name for `style`.
+    #[must_use]
+    pub fn key_caps(self, key_style: KeyStyle, style: GamepadStyle) -> Vec<String> {
+        let mut caps = Vec::new();
+        if self.modifiers.ctrl {
+            caps.push(key_style.word("Ctrl"));
+        }
+        if self.modifiers.shift {
+            caps.push(key_style.word("Shift"));
+        }
+        let label = self.control.label(style);
+        caps.push(match self.control {
+            Control::Key(_) => label
+                .split(' ')
+                .map(|word| key_style.word(word))
+                .collect::<Vec<_>>()
+                .join(" "),
+            _ => label,
+        });
+        caps
+    }
+}
+
+/// How the key caps of the new UI name the special keys (user decision, 2026-12-10).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum KeyStyle {
+    /// Style B, on all platforms other than Apple platforms: Esc, Enter, Shift, Ctrl,
+    /// Alt, Tab, Backspace, Space.
+    #[default]
+    Names,
+    /// Style D, on macOS, iOS and tvOS (also the web on macOS): the symbols of the macOS
+    /// menus, ⎋ ↩ ⇧ ⌃ ⌥ ⌘ ⇥ ⌫. Space keeps its name.
+    MacSymbols,
+}
+
+impl KeyStyle {
+    /// The cap text of the word `word` of a key label.
+    fn word(self, word: &str) -> String {
+        if self == Self::Names {
+            return word.to_owned();
+        }
+        match word {
+            "Esc" => "⎋",
+            "Enter" => "↩",
+            "Shift" => "⇧",
+            "Ctrl" => "⌃",
+            "Alt" => "⌥",
+            "Meta" => "⌘",
+            "Tab" => "⇥",
+            "Backspace" => "⌫",
+            other => other,
+        }
+        .to_owned()
+    }
 }
 
 /// Where an action of the new user interface has an effect.
@@ -292,7 +349,6 @@ impl UiAction {
             Self::Interact => button(da_engine::Buttons::ACTION),
             Self::Attack => button(da_engine::Buttons::ATTACK),
             Self::Push => button(da_engine::Buttons::PUSH),
-            Self::Map => button(da_engine::Buttons::MAP),
             Self::SelectItem(index) => Action::DropItem(index),
             Self::UseItem => Action::UseSelectedItem,
             Self::Pause => Action::Pause,
@@ -576,6 +632,10 @@ impl BindingTable {
 
 /// The state of [`Play`] for the controls of [`UiMode::Modern`].
 #[derive(Debug, Clone, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent switches of the front end, which can be set together"
+)]
 pub(crate) struct UiInput {
     table: BindingTable,
     /// Goes up with each change of the table.
@@ -585,6 +645,10 @@ pub(crate) struct UiInput {
     in_mixer: Option<u64>,
     debug_mode: bool,
     journal_open: bool,
+    /// [`Play::set_overlay_open`].
+    overlay_open: bool,
+    /// [`Play::map_revealed`].
+    map_revealed: bool,
     /// The actions for the front end since the last [`Play::take_ui_actions`].
     actions: Vec<UiAction>,
 }
@@ -598,6 +662,12 @@ pub enum DebugTool {
     Action(Action),
     /// Ctrl+F8: the state information ("Información de Estado").
     StateInformation,
+    /// The maps of the new UI show each zone as visited, or not (see
+    /// [`Play::map_revealed`]). It changes only the maps, not the game.
+    RevealMap,
+    /// Each teleporter of the world becomes a teleport target (see
+    /// [`da_engine::World::unblock_teleporters`]). It changes the game.
+    UnblockTeleporters,
 }
 
 impl DebugTool {
@@ -625,7 +695,11 @@ impl DebugTool {
             .into_iter()
             .chain(toggles)
             .map(Self::Action)
-            .chain([Self::StateInformation])
+            .chain([
+                Self::StateInformation,
+                Self::RevealMap,
+                Self::UnblockTeleporters,
+            ])
             .collect()
     }
 
@@ -649,6 +723,8 @@ impl DebugTool {
             Self::Action(Action::StartupImage) => "startup-image",
             Self::Action(Action::NextSynthesizer) => "next-synthesizer",
             Self::StateInformation => "state-information",
+            Self::RevealMap => "reveal-map",
+            Self::UnblockTeleporters => "unblock-teleporters",
             Self::Action(_) => "",
         };
         name.to_owned()
@@ -666,6 +742,10 @@ impl DebugTool {
         match self {
             Self::Action(action) => action.description(),
             Self::StateInformation => "state information (zone, hero cell, goal)".to_owned(),
+            Self::RevealMap => "show the whole world map, or not (only the map)".to_owned(),
+            Self::UnblockTeleporters => {
+                "make each teleporter a teleport target (marks its cell as visited)".to_owned()
+            }
         }
     }
 }
@@ -765,14 +845,69 @@ impl Play {
         match tool {
             DebugTool::Action(action) => self.action(action, time),
             DebugTool::StateInformation => self.state_information(time),
+            DebugTool::RevealMap => {
+                let revealed = !self.ui_input.map_revealed;
+                self.ui_input.map_revealed = revealed;
+                self.log.push(format!(
+                    "reveal map: {}",
+                    if revealed { "on" } else { "off" }
+                ));
+            }
+            DebugTool::UnblockTeleporters => self.unblock_teleporters(time),
         }
         true
     }
 
+    /// The debug tool `reveal-map` is on: [`Play::world_map`] shows each cell with a zone
+    /// as visited. The game state does not change. Off at the start; the profile does not
+    /// keep it.
+    #[must_use]
+    pub fn map_revealed(&self) -> bool {
+        self.ui_input.map_revealed
+    }
+
+    fn unblock_teleporters(&mut self, time: Duration) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        let outcomes = session.advance_to(&self.game, time);
+        self.report(&outcomes);
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        let (enabled, visited) = session.state_mut().world.unblock_teleporters(&self.game);
+        self.redraw = true;
+        self.log.push(format!(
+            "unblock teleporters: {enabled} enabled, {visited} cells marked as visited"
+        ));
+    }
+
     /// The front end shows the journal, or not: the actions of [`UiContext::Journal`]
-    /// then have an effect.
+    /// then have an effect. The game pauses while the journal shows, as for
+    /// [`Play::set_overlay_open`].
     pub fn set_journal_open(&mut self, open: bool) {
         self.ui_input.journal_open = open;
+        self.sync_active();
+    }
+
+    /// The front end shows a screen over the game at `time` of the front-end clock, or not:
+    /// the options or the map of the new UI (user decision 10). The game pauses while the
+    /// screen or the journal shows. This pause is the pause of an inactive window (see
+    /// [`Play::set_window_active`]), not "Pausa": [`Play::paused`] does not change, and a
+    /// "Pausa" stays after the screen closes.
+    pub fn set_overlay_open(&mut self, open: bool, time: Duration) {
+        self.ui_input.overlay_open = open;
+        if let Some(session) = &mut self.session {
+            let outcomes = session.advance_to(&self.game, time);
+            self.report(&outcomes);
+        }
+        self.sync_active();
+    }
+
+    /// A screen of the new UI is over the game: [`Play::set_overlay_open`] or
+    /// [`Play::set_journal_open`].
+    pub(crate) fn ui_overlay_open(&self) -> bool {
+        self.ui_input.overlay_open || self.ui_input.journal_open
     }
 
     /// Where the actions of [`UiMode::Modern`] have an effect now.
@@ -895,6 +1030,7 @@ impl Play {
                 self.scroll_text(action == UiAction::ScrollDown);
             }
             UiAction::Options if self.selected_item().is_some() => self.deselect_item(),
+            UiAction::Map if !self.has_map() => {}
             UiAction::PreviousItem => self.select_next_item(false),
             UiAction::NextItem => self.select_next_item(true),
             _ => self.ui_input.actions.push(action),
@@ -1325,9 +1461,40 @@ mod tests {
     }
 
     #[test]
+    fn key_caps_have_names_or_mac_symbols() {
+        let caps = |chord: Chord, key_style| chord.key_caps(key_style, GamepadStyle::Xbox);
+        let shift_w = Chord {
+            modifiers: KeyModifiers::SHIFT,
+            control: Control::Key(KeyCode::KeyW),
+        };
+        assert_eq!(caps(shift_w, KeyStyle::Names), ["Shift", "W"]);
+        assert_eq!(caps(shift_w, KeyStyle::MacSymbols), ["⇧", "W"]);
+        let debug_f8 = Chord {
+            modifiers: DEBUG_KEY_MODIFIERS,
+            control: Control::Key(KeyCode::F8),
+        };
+        assert_eq!(caps(debug_f8, KeyStyle::MacSymbols), ["⌃", "⇧", "F8"]);
+        assert_eq!(caps(key(KeyCode::Escape), KeyStyle::Names), ["Esc"]);
+        assert_eq!(caps(key(KeyCode::Escape), KeyStyle::MacSymbols), ["⎋"]);
+        assert_eq!(caps(key(KeyCode::Space), KeyStyle::MacSymbols), ["Space"]);
+        assert_eq!(
+            caps(key(KeyCode::PageUp), KeyStyle::MacSymbols),
+            ["Page Up"]
+        );
+        assert_eq!(
+            caps(key(KeyCode::NumpadEnter), KeyStyle::MacSymbols),
+            ["Num ↩"]
+        );
+        assert_eq!(
+            caps(pad(GamepadButton::South), KeyStyle::MacSymbols),
+            [GamepadButton::South.label(GamepadStyle::Xbox)]
+        );
+    }
+
+    #[test]
     fn p_pauses_out_of_debug_mode_and_can_change() {
         let (mut play, start) = modern_playing();
-        let paused = |play: &Play| play.session.as_ref().unwrap().state().controls.paused;
+        let paused = Play::paused;
         let tap = |play: &mut Play, code, character, time| {
             for change in [Change::Down, Change::Up] {
                 play.key(Device::KEYBOARD, Some(code), character, change, time);
@@ -1369,7 +1536,7 @@ mod tests {
     #[test]
     fn each_debug_tool_has_a_name_and_works_by_name() {
         let tools = DebugTool::all();
-        assert_eq!(tools.len(), DebugTool::ACTIONS.len() + TOGGLES.len() + 1);
+        assert_eq!(tools.len(), DebugTool::ACTIONS.len() + TOGGLES.len() + 3);
         for tool in &tools {
             assert!(!tool.name().is_empty(), "{tool:?}");
             assert_eq!(DebugTool::from_name(&tool.name()), Some(*tool));
@@ -1396,5 +1563,127 @@ mod tests {
         assert_eq!(play.ui_context(), UiContext::Text);
         assert!(!play.debug_action("pause", Duration::ZERO));
         assert!(!play.debug_action("", Duration::ZERO));
+    }
+
+    #[test]
+    fn reveal_map_changes_only_the_map_and_unblock_teleporters_changes_the_game() {
+        let mut play = modern();
+        assert!(!play.map_revealed());
+        assert!(play.debug_action("reveal-map", Duration::ZERO));
+        assert!(play.map_revealed());
+        assert!(play.debug_action("reveal-map", Duration::ZERO));
+        assert!(!play.map_revealed());
+
+        let mut game = test_game::game();
+        game.hotspots.insert(
+            0,
+            vec![da_formats::zone_extras::Hotspot {
+                kind: da_formats::zone_extras::hotspot_kind::TELEPORTER,
+                x: 0,
+                y: 0,
+                enabled: 0,
+                argument: None,
+            }],
+        );
+        let mut play = Play::new(game, 0);
+        play.start(0).unwrap();
+        assert!(play.debug_action("unblock-teleporters", Duration::ZERO));
+        let state = play.session.as_ref().unwrap().state();
+        assert_eq!(state.world.zone_state().hotspots[0].enabled, 1);
+        assert_eq!(
+            play.log.last().map(String::as_str),
+            Some("unblock teleporters: 1 enabled, 0 cells marked as visited")
+        );
+    }
+
+    /// M and the View button of a gamepad: the new UI opens its own map, and only when the
+    /// player has the map. The game does not open the map of the original.
+    #[test]
+    fn the_map_action_goes_to_the_front_end_only_with_the_map() {
+        let press_map = |play: &mut Play, from: Duration| {
+            let mut time = from;
+            for change in [Change::Down, Change::Up] {
+                play.key(
+                    Device::KEYBOARD,
+                    Some(KeyCode::KeyM),
+                    Some('m'),
+                    change,
+                    time,
+                );
+                for _ in 0..15 {
+                    time += Duration::from_millis(20);
+                    play.advance_to(time);
+                }
+            }
+            time
+        };
+        let map_open = |play: &Play| play.session.as_ref().unwrap().state().controls.map_open;
+        let (mut play, start) = modern_playing();
+        let time = press_map(&mut play, start);
+        assert_eq!(play.take_ui_actions(), []);
+        assert!(play.debug_action("give-map", time));
+        assert!(play.has_map());
+        press_map(&mut play, time);
+        assert_eq!(play.take_ui_actions(), [UiAction::Map]);
+        assert!(!map_open(&play));
+
+        let (mut classic, start) = modern_playing();
+        classic.set_ui_mode(UiMode::Classic);
+        assert!(classic.debug_action("give-map", start));
+        press_map(&mut classic, start);
+        assert!(
+            map_open(&classic),
+            "the classic mode opens the map of the original"
+        );
+        assert_eq!(classic.take_ui_actions(), []);
+    }
+
+    /// Options, the journal and the map pause the game (user decision 10), and a pause
+    /// with P stays after they close.
+    #[test]
+    fn an_open_screen_pauses_the_game_and_keeps_the_pause_of_p() {
+        let (mut play, start) = modern_playing();
+        let inactive = |play: &Play| play.session.as_ref().unwrap().state().controls.inactive;
+        let mut time = start;
+        let mut wait = |play: &mut Play| {
+            time += Duration::from_secs(1);
+            play.advance_to(time);
+            time
+        };
+        let at = wait(&mut play);
+        play.set_overlay_open(true, at);
+        let at = wait(&mut play);
+        assert!(inactive(&play) && !play.paused());
+        play.set_overlay_open(false, at);
+        wait(&mut play);
+        assert!(!inactive(&play));
+
+        play.set_journal_open(true);
+        wait(&mut play);
+        assert!(inactive(&play), "the journal pauses the game");
+        play.set_journal_open(false);
+        let at = wait(&mut play);
+        assert!(!inactive(&play));
+
+        play.action(Action::Pause, at);
+        let at = wait(&mut play);
+        assert!(play.paused());
+        play.set_overlay_open(true, at);
+        let at = wait(&mut play);
+        play.set_overlay_open(false, at);
+        let at = wait(&mut play);
+        assert!(play.paused() && !inactive(&play), "the pause of P stays");
+
+        play.action(Action::Pause, at);
+        let at = wait(&mut play);
+        assert!(!play.paused());
+        play.set_overlay_open(true, at);
+        let at = wait(&mut play);
+        play.action(Action::Pause, at);
+        let at = wait(&mut play);
+        assert!(play.paused(), "P works while a screen is open");
+        play.set_overlay_open(false, at);
+        wait(&mut play);
+        assert!(play.paused() && !inactive(&play), "the pause of P stays");
     }
 }

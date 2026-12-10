@@ -106,8 +106,11 @@ impl CellMark {
 /// data does not yet have the visit of the start cell. Only this map has this rule: the
 /// game state does not change, and [`MapCell::locator_tile`] stays the tile of the
 /// original locator.
+///
+/// With `reveal` (a debug tool), each cell with a zone is visited on this map, with the
+/// same rule.
 #[must_use]
-pub fn overview(game: &GameData, state: &GameState) -> Option<MapOverview> {
+pub fn overview(game: &GameData, state: &GameState, reveal: bool) -> Option<MapOverview> {
     let world = &state.world;
     let map = world.map.as_ref()?;
     let teleport = state.controls.map_teleport;
@@ -120,7 +123,7 @@ pub fn overview(game: &GameData, state: &GameState) -> Option<MapOverview> {
         .enumerate()
         .map(|(index, (&cell, locator_tile))| {
             let cell = Cell {
-                visited: cell.visited || index == hero,
+                visited: cell.visited || index == hero || (reveal && cell.zone.is_some()),
                 ..cell
             };
             MapCell {
@@ -217,7 +220,7 @@ mod tests {
         let game = game();
         let mut state = ready(&game, 0, 0);
         state.world.map = None;
-        assert_eq!(overview(&game, &state), None);
+        assert_eq!(overview(&game, &state, false), None);
     }
 
     #[test]
@@ -240,7 +243,7 @@ mod tests {
                 (6, cell(1, true)),
             ],
         );
-        let map = overview(&game, &state).unwrap();
+        let map = overview(&game, &state, false).unwrap();
         let marks: Vec<_> = map.cells[..8].iter().map(|cell| cell.mark).collect();
         assert_eq!(
             marks,
@@ -288,7 +291,7 @@ mod tests {
                 (3, cell(1, true)),
             ],
         );
-        let map = overview(&game, &state).unwrap();
+        let map = overview(&game, &state, false).unwrap();
         assert_eq!(map.cells[0].text.as_deref(), Some(LUCASIO));
         assert_eq!(map.cells[1].text, None);
         assert_eq!(
@@ -311,7 +314,7 @@ mod tests {
             &game,
             &[(0, cell(11, true)), (1, gate_cell), (2, cell(1, true))],
         );
-        let map = overview(&game, &state).unwrap();
+        let map = overview(&game, &state, false).unwrap();
         let people: Vec<_> = map.cells[..3]
             .iter()
             .map(|cell| cell.people.clone())
@@ -324,9 +327,40 @@ mod tests {
         let game = game();
         let mut state = state_with(&game, &[]);
         state.world.inventory = vec![1, map_view::LOCATOR];
-        assert!(!overview(&game, &state).unwrap().has_map);
+        assert!(!overview(&game, &state, false).unwrap().has_map);
         state.world.inventory = vec![map_view::LOCATOR, 1];
-        assert!(overview(&game, &state).unwrap().has_map);
+        assert!(overview(&game, &state, false).unwrap().has_map);
+    }
+
+    #[test]
+    fn a_revealed_map_shows_each_cell_with_a_zone_as_visited() {
+        let game = game_with_texts();
+        let empty = Cell {
+            zone: None,
+            ..cell(2, false)
+        };
+        let state = state_with(
+            &game,
+            &[(0, cell(11, false)), (1, cell(2, false)), (2, empty)],
+        );
+        let map = overview(&game, &state, true).unwrap();
+        assert!(map.cells[0].visited && map.cells[1].visited);
+        assert!(!map.cells[2].visited);
+        assert_eq!(map.cells[0].text.as_deref(), Some(LUCASIO));
+        assert_eq!(
+            map.cells[1].mark,
+            Some(CellMark::Edge {
+                direction: Direction::Up,
+                open: false
+            })
+        );
+        let tiles = map_view::icons(&game, &state.world, false);
+        assert_eq!(
+            map.cells[1].locator_tile, tiles[1],
+            "the locator does not change"
+        );
+        let cells = &state.world.map.as_ref().unwrap().cells;
+        assert!(!cells[1].visited, "the game state does not change");
     }
 
     /// At the game start the game data does not have the visit of the start cell.
@@ -335,7 +369,7 @@ mod tests {
         let game = game_with_texts();
         let hero = generator::Point { x: 3, y: 4 }.index();
         let state = state_with(&game, &[(hero, cell(11, false)), (0, cell(2, false))]);
-        let map = overview(&game, &state).unwrap();
+        let map = overview(&game, &state, false).unwrap();
         let cell_of_hero = &map.cells[hero];
         assert!(cell_of_hero.visited);
         assert_eq!(cell_of_hero.mark, Some(CellMark::Town));
@@ -346,7 +380,7 @@ mod tests {
         assert!(!cells[hero].visited, "the game state does not change");
 
         let state = state_with(&game, &[(hero, cell(2, false))]);
-        let map = overview(&game, &state).unwrap();
+        let map = overview(&game, &state, false).unwrap();
         assert_eq!(
             map.cells[hero].mark,
             Some(CellMark::Edge {

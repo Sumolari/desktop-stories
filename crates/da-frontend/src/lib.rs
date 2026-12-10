@@ -14,6 +14,7 @@ mod ring;
 mod selection;
 pub mod toggles;
 mod ui_bindings;
+mod walk_to;
 mod world_map;
 
 use std::time::Duration;
@@ -48,9 +49,10 @@ pub use crate::ring::PlayAreaRing;
 pub use crate::selection::{ItemKind, SelectedItem, UiMode};
 pub use crate::toggles::{TOGGLES, Toggle, ToggleInfo, Toggles};
 pub use crate::ui_bindings::{
-    BindingTable, Chord, Conflict, DEBUG_KEY_MODIFIERS, DebugTool, KeyModifiers, UiAction,
-    UiContext,
+    BindingTable, Chord, Conflict, DEBUG_KEY_MODIFIERS, DebugTool, KeyModifiers, KeyStyle,
+    UiAction, UiContext,
 };
+pub use crate::world_map::Terrain;
 pub use da_audio::soundfont::FLUID_FILE_NAME as SOUND_FONT_FILE;
 pub use da_engine::map_overview::{CellMark, MapCell, MapOverview};
 use da_formats::help::Help as HelpFile;
@@ -114,19 +116,40 @@ const QUIT_QUESTION: u16 = 0xE01B;
 const OPEN_WORLD_QUESTION: u16 = 3;
 const MUSIC_OFF_MESSAGE: u16 = 4;
 
+/// The fonts of the new UI, each with its license file (SIL Open Font License 1.1).
+const FONTS: [(&str, &str); 3] = [
+    (
+        "Josefin Sans",
+        include_str!("../../../web/fonts/josefin-sans/OFL.txt"),
+    ),
+    (
+        "Spectral",
+        include_str!("../../../web/fonts/spectral/OFL.txt"),
+    ),
+    (
+        "Alegreya",
+        include_str!("../../../web/fonts/alegreya/OFL.txt"),
+    ),
+];
+
 /// The notices of the data of other projects in the program: the instrument bank of the
-/// FM synthesizers comes from the Freedoom project, and the SoundFont of the modern
-/// synthesizer is FluidR3Mono GM.
+/// FM synthesizers comes from the Freedoom project, the SoundFont of the modern
+/// synthesizer is FluidR3Mono GM, and the fonts of the new UI are [`FONTS`].
 #[must_use]
 pub fn notices() -> String {
+    let fonts: Vec<String> = FONTS
+        .iter()
+        .map(|(name, license)| format!("The interface uses the font {name}.\n\n{}", license.trim()))
+        .collect();
     format!(
         "The Windows 3.11 and Windows 95 music synthesizers use the instrument bank \
          (GENMIDI) of the Freedoom project, version 0.13.0, when no driver file is given.\n\n\
          {}\n\n\
          The modern music synthesizer uses the SoundFont FluidR3Mono GM, version 2.315, \
-         resampled to 22050 Hz.\n\n{}",
+         resampled to 22050 Hz.\n\n{}\n\n{}",
         da_audio::fm::freedoom_license(),
-        da_audio::soundfont::fluid_license()
+        da_audio::soundfont::fluid_license(),
+        fonts.join("\n\n")
     )
 }
 
@@ -875,9 +898,10 @@ impl Play {
     }
 
     /// Gives the game a [`Command::Active`] when the window or the Ctrl+F8 dialog changed
-    /// whether the main window of the original would be active.
+    /// whether the main window of the original would be active, or when a screen of the
+    /// new UI opened or closed ([`Play::set_overlay_open`]).
     fn sync_active(&mut self) {
-        let active = self.window_active && self.dialog.is_none();
+        let active = self.window_active && self.dialog.is_none() && !self.ui_overlay_open();
         if let Some(session) = &mut self.session
             && active == session.state().controls.inactive
         {
@@ -1857,6 +1881,15 @@ impl Play {
         if let Some(session) = &mut self.session {
             session.queue(Command::DropItemOnHero { item });
         }
+    }
+
+    /// The game is paused: "Pausa" (P in the original, [`UiAction::Pause`]) stopped it.
+    /// The pause of an inactive window is not this pause.
+    #[must_use]
+    pub fn paused(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| session.state().controls.paused)
     }
 
     /// Whether the mouse cursor is hidden: the original calls `SetCursor(NULL)` when an

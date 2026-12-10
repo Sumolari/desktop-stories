@@ -8,8 +8,14 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use da_engine::timer;
-use da_engine::{Buttons, Command, Event, GameState, MouseEvent, Outcome, Scene};
+use da_engine::{
+    Buttons, Command, Event, GameState, MouseAction, MouseEvent, Outcome, Point, Position, Scene,
+};
 use da_formats::GameData;
+
+/// A walk of [`Session::walk_to`] ends after this many ticks in a row without a step of the
+/// hero. Two ticks, so that one tick without a step does not end the walk.
+pub const WALK_TO_BLOCKED_TICKS: u8 = 2;
 
 /// The times of the session are on the time line of the BIOS ticks of the game timer
 /// ([`GameState::timer`]): BIOS tick `n` is at [`timer::time_of`]`(n)`.
@@ -28,6 +34,26 @@ pub struct Session {
     /// The script waits of the last tick that have not ended, in order: the time at
     /// which each ends, and the state that the screen shows.
     waits: VecDeque<(Duration, GameState)>,
+    /// The walk of [`Session::walk_to`] that goes on.
+    walk: Option<Walk>,
+    /// The left button went up during a text, which keeps the walk of the button: the
+    /// button goes up again after the text.
+    release_after_text: bool,
+}
+
+/// A walk of [`Session::walk_to`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Walk {
+    target: Position,
+    zone: u16,
+    /// The hero cell after the last tick.
+    hero: Position,
+    /// The ticks in a row without a step of the hero.
+    still_ticks: u8,
+}
+
+fn next_to(cell: Position, other: Position) -> bool {
+    cell.x.abs_diff(other.x) <= 1 && cell.y.abs_diff(other.y) <= 1
 }
 
 impl Session {
@@ -42,6 +68,8 @@ impl Session {
             last_tick: now,
             time: None,
             waits: VecDeque::new(),
+            walk: None,
+            release_after_text: false,
         }
     }
 
@@ -107,9 +135,121 @@ impl Session {
     }
 
     /// Applies `command` before the next tick, for example a drop of an item. A
-    /// [`Command::Tick`] is applied as one extra tick.
+    /// [`Command::Tick`] is applied as one extra tick. Each command is new input, so it
+    /// ends the walk of [`Session::walk_to`].
     pub fn queue(&mut self, command: Command) {
+        self.cancel_walk();
+        if let Command::Mouse(MouseEvent {
+            action: MouseAction::LeftDown | MouseAction::LeftUp,
+            ..
+        }) = command
+        {
+            self.release_after_text = false;
+        }
         self.queued.push(command);
+    }
+
+    /// Walks the hero to `target`, a cell of the current zone, as the left mouse button
+    /// held on that cell does: before each tick the cursor goes to the center of the
+    /// cell in the view of that tick, so the walk keeps the same steps when the view
+    /// moves. The walk ends, and the button goes up, after the tick in which:
+    /// - the hero is on `target`;
+    /// - the hero started the tick next to `target` and is not on it: the hero bumped into
+    ///   what is on `target` (and talked, pushed or used it as the held button does);
+    /// - the hero made no step for [`WALK_TO_BLOCKED_TICKS`] ticks in a row;
+    /// - a text shows, the zone changed or the walking mode ended.
+    ///
+    /// New input ends the walk too: each command of [`Session::queue`] (so also of
+    /// [`Session::press`], [`Session::release`] and [`Session::mouse`]),
+    /// [`Session::cancel_walk`] and the next [`Session::walk_to`].
+    pub fn walk_to(&mut self, target: Position) {
+        self.cancel_walk();
+        let hero = self.state.world.hero.position;
+        if hero == target {
+            return;
+        }
+        self.walk = Some(Walk {
+            target,
+            zone: self.state.world.zone,
+            hero,
+            still_ticks: 0,
+        });
+        // The move comes first: a move without the button ends the button walk.
+        let at = self.walk_pixel(target);
+        for action in [MouseAction::Move, MouseAction::LeftDown] {
+            self.queued.push(Command::Mouse(MouseEvent { action, at }));
+        }
+    }
+
+    /// Ends the walk of [`Session::walk_to`]: the left button goes up before the next
+    /// tick.
+    pub fn cancel_walk(&mut self) {
+        let Some(walk) = self.walk.take() else {
+            return;
+        };
+        let at = self.walk_pixel(walk.target);
+        self.release_after_text = self.state.message.is_some();
+        self.queued.push(Command::Mouse(MouseEvent {
+            action: MouseAction::LeftUp,
+            at,
+        }));
+    }
+
+    /// The target cell of the walk of [`Session::walk_to`] that goes on.
+    #[must_use]
+    pub fn walk_target(&self) -> Option<Position> {
+        self.walk.map(|walk| walk.target)
+    }
+
+    fn walk_pixel(&self, target: Position) -> Point {
+        let world = &self.state.world;
+        da_engine::cell_center_in_view(world.current_zone().width, world.hero.position, target)
+    }
+
+    /// Before a tick of a walk of [`Session::walk_to`]: the cursor goes to the target cell
+    /// in the view of now.
+    fn aim_walk(&mut self, game: &GameData, outcomes: &mut Vec<Outcome>) {
+        let Some(walk) = self.walk else {
+            return;
+        };
+        let at = self.walk_pixel(walk.target);
+        if self.state.controls.cursor != Some(at) {
+            let action = MouseAction::Move;
+            outcomes.push(self.apply(game, Command::Mouse(MouseEvent { action, at })));
+        }
+    }
+
+    /// After a tick: ends the walk of [`Session::walk_to`] when it is at its end (see
+    /// there), and after a text releases the button that went up during the text.
+    fn check_walk(&mut self) {
+        let state = &self.state;
+        if self.release_after_text && state.message.is_none() {
+            self.release_after_text = false;
+            let at = state.controls.cursor.unwrap_or_default();
+            let action = MouseAction::LeftUp;
+            self.queued.push(Command::Mouse(MouseEvent { action, at }));
+        }
+        let Some(walk) = &mut self.walk else {
+            return;
+        };
+        let hero = state.world.hero.position;
+        let started_next_to_target = next_to(walk.hero, walk.target);
+        if hero == walk.hero {
+            walk.still_ticks = walk.still_ticks.saturating_add(1);
+        } else {
+            walk.hero = hero;
+            walk.still_ticks = 0;
+        }
+        let ended = hero == walk.target
+            || started_next_to_target
+            || walk.still_ticks >= WALK_TO_BLOCKED_TICKS
+            || state.message.is_some()
+            || state.world.zone != walk.zone
+            || !state.controls.walking
+            || !state.controls.mouse_walk;
+        if ended {
+            self.cancel_walk();
+        }
     }
 
     /// Lets `elapsed` go by: applies the queued commands, then runs the tick that is due,
@@ -141,6 +281,7 @@ impl Session {
             if now > next {
                 self.state.timer.busy_until(now);
             }
+            self.aim_walk(game, &mut outcomes);
             let outcome = self.apply(game, Command::Tick(self.held));
             self.waits = waits(&outcome);
             let waited: Duration = self.waits.iter().map(|(time, _)| *time).sum();
@@ -151,6 +292,7 @@ impl Session {
                 *time = end;
             }
             outcomes.push(outcome);
+            self.check_walk();
         }
     }
 
@@ -418,5 +560,123 @@ mod tests {
             timer::BIOS_TICK * 2,
             "the next tick comes at the next time of the timer"
         );
+    }
+
+    const fn cell(x: usize, y: usize) -> Position {
+        Position { x, y }
+    }
+
+    /// Zone 0 of the test game, 12 × 12 cells of floor without hotspots, with `objects`
+    /// on the object layer. The hero stands at (1, 1) in normal play.
+    fn walk_session(objects: &[(Position, u16)]) -> (GameData, Session) {
+        let mut game = test_game::game();
+        let size = 12;
+        let zone = &mut game.zones[0];
+        zone.width = size;
+        zone.height = size;
+        zone.cells = vec![[Some(test_game::FLOOR), None, None]; size * size];
+        for &(at, tile) in objects {
+            zone.cells[at.y * size + at.x][1] = Some(tile);
+        }
+        game.hotspots.remove(&0);
+        let mut state = GameState::new(&game, 0, 0).unwrap();
+        state.world.hero.position = cell(1, 1);
+        let mut session = Session::new(state);
+        advance_ticks(&game, &mut session, 20);
+        assert_eq!(session.state().world.hero.position, cell(1, 1));
+        (game, session)
+    }
+
+    fn hero(session: &Session) -> Position {
+        session.state().world.hero.position
+    }
+
+    /// Runs ticks until the walk ends, at most `ticks`; returns the ticks that ran.
+    fn walk_ticks(game: &GameData, session: &mut Session, ticks: u32) -> u32 {
+        for tick in 1..=ticks {
+            advance_ticks(game, session, 1);
+            if session.walk_target().is_none() {
+                return tick;
+            }
+        }
+        panic!("the walk did not end in {ticks} ticks");
+    }
+
+    fn assert_released(game: &GameData, session: &mut Session) {
+        let at = hero(session);
+        advance_ticks(game, session, 3);
+        let controls = &session.state().controls;
+        assert!(!controls.walking && !controls.mouse_walk && !controls.left_button);
+        assert_eq!(hero(session), at, "the hero stands");
+    }
+
+    #[test]
+    fn walk_to_reaches_the_cell_with_the_steps_of_the_held_button() {
+        let (game, mut session) = walk_session(&[]);
+        session.walk_to(cell(4, 1));
+        assert_eq!(
+            walk_ticks(&game, &mut session, 10),
+            3,
+            "one cell in each tick"
+        );
+        assert_eq!(hero(&session), cell(4, 1));
+        assert_released(&game, &mut session);
+
+        // The view shows the cells 0 to 8 now; it moves down from the hero at row 5 on.
+        session.walk_to(cell(8, 8));
+        let ticks = walk_ticks(&game, &mut session, 20);
+        assert_eq!(hero(&session), cell(8, 8), "also when the view moves");
+        assert_eq!(ticks, 7, "diagonal steps first, then straight steps");
+        assert_released(&game, &mut session);
+    }
+
+    #[test]
+    fn walk_to_stops_when_the_hero_cannot_go_on() {
+        let wall: Vec<_> = (0..12).map(|y| (cell(4, y), test_game::WALL)).collect();
+        let (game, mut session) = walk_session(&wall);
+        session.walk_to(cell(8, 1));
+        walk_ticks(&game, &mut session, 10);
+        assert_eq!(hero(&session), cell(3, 1));
+        assert_released(&game, &mut session);
+    }
+
+    #[test]
+    fn walk_to_an_object_bumps_into_it_once() {
+        let (game, mut session) = walk_session(&[(cell(4, 1), test_game::ROCK)]);
+        session.walk_to(cell(4, 1));
+        assert_eq!(
+            walk_ticks(&game, &mut session, 10),
+            3,
+            "two steps and a bump"
+        );
+        // After the bump the held button steps around the rock, as the original does.
+        assert_eq!(hero(&session), cell(4, 0));
+        let rock = session.state().world.zone_state().tile(cell(4, 1), 1);
+        assert_eq!(rock, Some(test_game::ROCK), "no push without Shift");
+        assert_released(&game, &mut session);
+    }
+
+    #[test]
+    fn new_input_ends_walk_to() {
+        let (game, mut session) = walk_session(&[]);
+        session.walk_to(cell(8, 1));
+        advance_ticks(&game, &mut session, 1);
+        assert_eq!(hero(&session), cell(2, 1));
+        session.queue(Command::OtherKey { down: true });
+        assert_eq!(session.walk_target(), None);
+        assert_released(&game, &mut session);
+        assert_eq!(hero(&session), cell(2, 1));
+
+        session.walk_to(cell(8, 1));
+        advance_ticks(&game, &mut session, 1);
+        session.cancel_walk();
+        assert_released(&game, &mut session);
+        assert_eq!(hero(&session), cell(3, 1));
+
+        session.walk_to(cell(8, 1));
+        advance_ticks(&game, &mut session, 1);
+        session.walk_to(cell(4, 3));
+        walk_ticks(&game, &mut session, 10);
+        assert_eq!(hero(&session), cell(4, 3), "the last walk wins");
     }
 }

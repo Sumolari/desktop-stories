@@ -101,7 +101,7 @@ pub(crate) fn icon(game: &GameData, world: &World, cell: &Cell, teleport: bool) 
 }
 
 /// The cell of the first teleporter of `zone` with the enabled word 1.
-fn teleporter(game: &GameData, world: &World, zone: u16) -> Option<Position> {
+pub(crate) fn teleporter(game: &GameData, world: &World, zone: u16) -> Option<Position> {
     world
         .zone_hotspots(game, zone, |hotspots: &[Hotspot]| {
             hotspots
@@ -580,5 +580,48 @@ mod tests {
         let closed = by_key.apply(&game, click(center(0), center(0))).state;
         assert!(!closed.controls.map_open);
         assert_eq!(closed.world.zone, 1);
+    }
+
+    /// Zone 1 has a disabled teleporter in a kind 1 cell that is not visited, so the map
+    /// of a teleporter cannot take the hero there. After the debug tool, it can.
+    #[test]
+    fn the_debug_tool_makes_each_teleporter_a_teleport_target() {
+        let mut game = game();
+        let teleporter = |x, y, enabled| Hotspot {
+            kind: hotspot_kind::TELEPORTER,
+            x,
+            y,
+            enabled,
+            argument: None,
+        };
+        game.hotspots.insert(0, vec![teleporter(0, 1, 1)]);
+        game.hotspots.insert(1, vec![teleporter(1, 1, 0)]);
+        let target = Cell {
+            zone: Some(1),
+            ..cell(1, false)
+        };
+        let mut state = with_map_in(&game, &[(0, cell(1, true)), (1, target)]);
+        state.world.hero.position = Position { x: 0, y: 0 };
+        let opened = state
+            .step(&game, Buttons::DOWN)
+            .state
+            .step(&game, Buttons::NONE)
+            .state;
+        assert!(opened.controls.map_teleport);
+        let closed = opened.apply(&game, click(center(1), center(0))).state;
+        assert_eq!(closed.world.zone, 0, "the target is blocked");
+        assert_eq!(icons(&game, &opened.world, true)[1], Some(ICONS[UNVISITED]));
+
+        let mut unblocked = opened;
+        assert_eq!(unblocked.world.unblock_teleporters(&game), (1, 1));
+        assert_eq!(unblocked.world.unblock_teleporters(&game), (0, 0));
+        assert_eq!(
+            icons(&game, &unblocked.world, true)[1],
+            Some(ICONS[TELEPORT_TARGET_ICON])
+        );
+        let teleport = unblocked.apply(&game, click(center(1), center(0)));
+        assert_eq!(teleport.events, [Event::ChangedZone { from: 0, to: 1 }]);
+        assert_eq!(teleport.state.world.hero.position, Position { x: 1, y: 1 });
+        assert_eq!(teleport.state.world.zone_state().hotspots[0].enabled, 1);
     }
 }

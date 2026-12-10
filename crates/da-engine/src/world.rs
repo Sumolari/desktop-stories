@@ -1086,6 +1086,67 @@ impl World {
         }
     }
 
+    /// A debug tool, not a rule of the original: makes each teleporter of the world a
+    /// teleport target. The map of a teleporter takes the hero only to a visited kind 1
+    /// cell whose zone has an enabled teleporter (see [`crate::map_view::click`]). So
+    /// this enables each teleporter in the zones of the world cells and in the zones of
+    /// [`Self::zones`], and then marks each kind 1 cell with a teleporter as visited.
+    /// A visit changes more than the map: the scripts that test the set-up of a zone
+    /// (`seg3:0x2BF4`) do not run in a visited cell. Returns the number of teleporters
+    /// that it enabled and the number of cells that it marked.
+    pub fn unblock_teleporters(&mut self, game: &GameData) -> (usize, usize) {
+        let enabled = self.enable_teleporters(game);
+        let targets: Vec<usize> = self
+            .map
+            .iter()
+            .flat_map(|map| map.cells.iter().enumerate())
+            .filter(|(_, cell)| cell.kind == Some(1) && !cell.visited)
+            .filter(|(_, cell)| {
+                cell.zone
+                    .is_some_and(|zone| crate::map_view::teleporter(game, self, zone).is_some())
+            })
+            .map(|(index, _)| index)
+            .collect();
+        if let Some(map) = &mut self.map {
+            for &index in &targets {
+                map.cells[index].visited = true;
+            }
+        }
+        (enabled, targets.len())
+    }
+
+    /// The part of [`Self::unblock_teleporters`] that enables the teleporters.
+    fn enable_teleporters(&mut self, game: &GameData) -> usize {
+        let blocked =
+            |hotspot: &Hotspot| hotspot.kind == hotspot_kind::TELEPORTER && hotspot.enabled != 1;
+        let mut count = 0;
+        let mut unblock = |hotspots: &mut [Hotspot]| {
+            for hotspot in hotspots.iter_mut().filter(|hotspot| blocked(hotspot)) {
+                hotspot.enabled = 1;
+                count += 1;
+            }
+        };
+        for state in self.zones.values_mut() {
+            unblock(&mut state.hotspots);
+        }
+        let map_zones: Vec<u16> = self
+            .map
+            .iter()
+            .flat_map(|map| map.cells.iter().filter_map(|cell| cell.zone))
+            .filter(|zone| !self.zones.contains_key(zone))
+            .collect();
+        for zone in map_zones {
+            let Some(hotspots) = ZoneState::new(game, zone, &self.zone_changes)
+                .map(|state| state.hotspots)
+                .filter(|hotspots| hotspots.iter().any(blocked))
+            else {
+                continue;
+            };
+            unblock(self.zone_changes.hotspots.entry(zone).or_insert(hotspots));
+        }
+        count
+    }
+
     /// After a step from `left` in `heading`: moves a pushable object from the cell behind
     /// `left` into `left`, if `left` has no object (`seg4:0x82B7`).
     fn pull(&mut self, game: &GameData, left: Position, heading: Heading) -> Option<Push> {
