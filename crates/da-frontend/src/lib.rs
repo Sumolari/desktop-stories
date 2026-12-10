@@ -971,6 +971,7 @@ impl Play {
         if matches!(code, Some(KeyCode::ShiftLeft | KeyCode::ShiftRight)) {
             self.modifiers.shift = change == Change::Down;
         }
+        self.chord_key_change(device, code, character, change, time);
         if self.dialog.is_some() {
             self.key_in_dialog(device, code, character, change, time);
             return true;
@@ -1614,6 +1615,7 @@ impl Play {
     /// Ends all that `device` holds, for example when a gamepad goes away or the window
     /// loses the keyboard focus.
     pub fn release_device(&mut self, device: Device, time: Duration) {
+        self.end_chord_keys(device, |_| true, time);
         let transitions = self.mixer.release_device(device, time);
         self.run(&transitions);
     }
@@ -1626,6 +1628,7 @@ impl Play {
         released: impl Fn(Control) -> bool,
         time: Duration,
     ) {
+        self.end_chord_keys(device, &released, time);
         let transitions = self.mixer.release_controls(device, released, time);
         self.run(&transitions);
     }
@@ -1637,12 +1640,14 @@ impl Play {
         };
         let mut buttons_changed = false;
         for transition in transitions {
+            let started =
+                transition.change == Change::Down && !self.ui_stops_start(transition.action);
             match (transition.action, transition.change) {
-                (Action::Button(button), change) => {
-                    if change == Change::Down && [Buttons::UP, Buttons::DOWN].contains(&button) {
+                (Action::Button(button), _) => {
+                    if started && [Buttons::UP, Buttons::DOWN].contains(&button) {
                         self.scroll_text(button == Buttons::DOWN);
                     }
-                    if change == Change::Down && button == Buttons::CANCEL {
+                    if started && button == Buttons::CANCEL {
                         self.deselect_item();
                     }
                     buttons_changed = true;
@@ -1657,7 +1662,7 @@ impl Play {
                     if transition.device == Device::KEYBOARD {
                         self.other_key(change, transition.time);
                     }
-                    if change == Change::Down {
+                    if started {
                         self.action(action, transition.time);
                     }
                 }
@@ -1829,19 +1834,24 @@ impl Play {
         }
     }
 
+    /// The buttons of the active actions.
+    fn held_buttons(&self) -> Buttons {
+        self.mixer
+            .active()
+            .into_iter()
+            .filter(|&action| !self.ui_stops_hold(action))
+            .fold(Buttons::NONE, |held, action| match action {
+                Action::Button(button) => held.with(button),
+                Action::Ui(action) => self
+                    .ui_held_button(action)
+                    .map_or(held, |button| held.with(button)),
+                _ => held,
+            })
+    }
+
     /// Gives the buttons of the active actions to the game.
     fn give_held_buttons(&mut self, time: Duration) {
-        let held =
-            self.mixer
-                .active()
-                .into_iter()
-                .fold(Buttons::NONE, |held, action| match action {
-                    Action::Button(button) => held.with(button),
-                    Action::Ui(action) => self
-                        .ui_held_button(action)
-                        .map_or(held, |button| held.with(button)),
-                    _ => held,
-                });
+        let held = self.held_buttons();
         if let Some(session) = &mut self.session {
             // The ticks that were due before the event run first, so that the event
             // reaches the first tick after it.

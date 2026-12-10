@@ -651,6 +651,36 @@ pub(crate) struct UiInput {
     map_revealed: bool,
     /// The actions for the front end since the last [`Play::take_ui_actions`].
     actions: Vec<UiAction>,
+    /// The keys of chords with modifiers that are down (see [`Play::modern_key`]).
+    chord_keys: Vec<ChordKey>,
+}
+
+/// A key of a chord with modifiers that is down, and the actions that it started. The
+/// actions end when the key goes up, also when its modifiers went up first.
+#[derive(Debug, Clone)]
+struct ChordKey {
+    device: Device,
+    /// The place of the key, else its character, as [`da_input::Mixer::key`] keeps it.
+    key: Control,
+    actions: Vec<Action>,
+}
+
+fn key_id(code: Option<KeyCode>, character: Option<char>) -> Option<Control> {
+    code.map(Control::Key)
+        .or_else(|| character.map(|character| Control::Char(character.to_ascii_lowercase())))
+}
+
+/// The contexts of the [`UiAction`] whose controls give the game action `action`. `None`
+/// for an [`Action::Ui`], which [`Play::ui_action`] checks, and for an action that no
+/// [`UiAction`] gives.
+fn game_action_contexts(action: Action) -> Option<&'static [UiContext]> {
+    if matches!(action, Action::Ui(_)) {
+        return None;
+    }
+    UiAction::ALL
+        .into_iter()
+        .find(|ui_action| ui_action.play_action() == action)
+        .map(UiAction::contexts)
 }
 
 /// A debug tool, not a control of the game. On a desktop, the debug keys give them (see
@@ -887,6 +917,7 @@ impl Play {
     /// [`Play::set_overlay_open`].
     pub fn set_journal_open(&mut self, open: bool) {
         self.ui_input.journal_open = open;
+        self.sync_held_buttons();
         self.sync_active();
     }
 
@@ -901,7 +932,17 @@ impl Play {
             let outcomes = session.advance_to(&self.game, time);
             self.report(&outcomes);
         }
+        self.sync_held_buttons();
         self.sync_active();
+    }
+
+    /// Gives the game the held buttons again after a screen of the new UI opened or
+    /// closed (see [`Play::ui_stops_hold`]): a button that a screen takes goes up.
+    fn sync_held_buttons(&mut self) {
+        let held = self.held_buttons();
+        if let Some(session) = &mut self.session {
+            session.set_held(held);
+        }
     }
 
     /// A screen of the new UI is over the game: [`Play::set_overlay_open`] or
@@ -920,6 +961,26 @@ impl Play {
         } else {
             UiContext::Game
         }
+    }
+
+    /// In [`UiMode::Modern`], the start of the game action `action` of a control has no
+    /// effect: a screen of the new UI is open, or the [`UiAction`] of the control has no
+    /// effect in [`Play::ui_context`]. [`Play::ui_context`] stays [`UiContext::Game`] while
+    /// the options or the map show, because the map key closes the map.
+    pub(crate) fn ui_stops_start(&self, action: Action) -> bool {
+        self.ui_mode() == UiMode::Modern
+            && game_action_contexts(action).is_some_and(|contexts| {
+                self.ui_overlay_open() || !contexts.contains(&self.ui_context())
+            })
+    }
+
+    /// In [`UiMode::Modern`], the game does not get the held button of the game action
+    /// `action` of a control while a screen of the new UI is open. During a text, the game
+    /// gets the held buttons, as in the original.
+    pub(crate) fn ui_stops_hold(&self, action: Action) -> bool {
+        self.ui_mode() == UiMode::Modern
+            && self.ui_overlay_open()
+            && game_action_contexts(action).is_some()
     }
 
     /// The actions of [`UiMode::Modern`] that started since the last call, in order, for
@@ -953,7 +1014,9 @@ impl Play {
 
     /// The keys of [`UiMode::Modern`] that the mixer does not give: the debug keys, and
     /// the chords with modifiers. Returns `None` for other keys and in
-    /// [`UiMode::Classic`].
+    /// [`UiMode::Classic`]. The actions of a chord start when its key goes down and end
+    /// when the key goes up ([`Play::chord_key_change`]). A repeat of the held key starts
+    /// nothing, as for a key of the mixer.
     pub(crate) fn modern_key(
         &mut self,
         device: Device,
@@ -979,6 +1042,11 @@ impl Play {
                 return Some(true);
             }
         }
+        let key = key_id(code, character)?;
+        let held = |chord_key: &ChordKey| chord_key.device == device && chord_key.key == key;
+        if self.ui_input.chord_keys.iter().any(held) {
+            return Some(true);
+        }
         if modifiers == KeyModifiers::NONE {
             return None;
         }
@@ -987,28 +1055,84 @@ impl Play {
             code.map(Control::Key),
             character.map(|character| Control::Char(character.to_ascii_lowercase())),
         ];
-        let actions: Vec<Action> = controls
+        let mut actions: Vec<Action> = Vec::new();
+        for action in controls
             .into_iter()
             .flatten()
             .flat_map(|control| self.ui_input.table.actions(Chord { modifiers, control }))
             .filter(|action| action.contexts().contains(&context))
             .map(UiAction::play_action)
-            .collect();
+        {
+            if !actions.contains(&action) {
+                actions.push(action);
+            }
+        }
         if actions.is_empty() {
             return None;
         }
+        self.ui_input.chord_keys.push(ChordKey {
+            device,
+            key,
+            actions: actions.clone(),
+        });
         for action in actions {
-            for change in [Change::Down, Change::Up] {
+            let transitions = self.mixer.action(Transition {
+                device,
+                action,
+                change: Change::Down,
+                time,
+            });
+            self.run(&transitions);
+        }
+        Some(true)
+    }
+
+    /// A keyboard key went down or up. When it went up, the actions that it started as the
+    /// key of a chord with modifiers end (see [`Play::modern_key`]). In each mode, so that
+    /// a change of the mode does not keep them.
+    pub(crate) fn chord_key_change(
+        &mut self,
+        device: Device,
+        code: Option<KeyCode>,
+        character: Option<char>,
+        change: Change,
+        time: Duration,
+    ) {
+        if change == Change::Up
+            && let Some(key) = key_id(code, character)
+        {
+            self.end_chord_keys(device, |control| control == key, time);
+        }
+    }
+
+    /// Ends the actions of the chord keys of `device` that are down, for which `released`
+    /// is true. An action that a chord key of `device` still holds goes on.
+    pub(crate) fn end_chord_keys(
+        &mut self,
+        device: Device,
+        released: impl Fn(Control) -> bool,
+        time: Duration,
+    ) {
+        let (ended, kept): (Vec<ChordKey>, Vec<ChordKey>) =
+            std::mem::take(&mut self.ui_input.chord_keys)
+                .into_iter()
+                .partition(|chord_key| chord_key.device == device && released(chord_key.key));
+        self.ui_input.chord_keys = kept;
+        for action in ended.into_iter().flat_map(|chord_key| chord_key.actions) {
+            let still_held =
+                self.ui_input.chord_keys.iter().any(|chord_key| {
+                    chord_key.device == device && chord_key.actions.contains(&action)
+                });
+            if !still_held {
                 let transitions = self.mixer.action(Transition {
                     device,
                     action,
-                    change,
+                    change: Change::Up,
                     time,
                 });
                 self.run(&transitions);
             }
         }
-        Some(true)
     }
 
     /// The game button that the held `action` holds: "Close" in a text holds the cancel
@@ -1636,6 +1760,145 @@ mod tests {
             "the classic mode opens the map of the original"
         );
         assert_eq!(classic.take_ui_actions(), []);
+    }
+
+    fn held(play: &Play) -> Buttons {
+        play.session.as_ref().unwrap().held()
+    }
+
+    fn pad_button(play: &mut Play, button: GamepadButton, change: Change, time: Duration) {
+        play.control(ControlEvent {
+            device: Device::gamepad(0),
+            control: Control::Gamepad(button),
+            change,
+            time,
+        });
+    }
+
+    /// The journal, the options, the map and a text stop the game actions of the controls
+    /// whose [`UiAction::contexts`] do not have them, also when another action has the same
+    /// control.
+    #[test]
+    fn a_screen_or_a_text_stops_the_game_actions_of_the_controls() {
+        let (mut play, start) = modern_playing();
+        assert!(play.debug_action("test-items", start));
+        let tap = |play: &mut Play, code, character| {
+            for change in [Change::Down, Change::Up] {
+                play.key(Device::KEYBOARD, Some(code), character, change, start);
+            }
+        };
+        tap(&mut play, KeyCode::Digit1, Some('1'));
+        assert!(play.selected_item().is_some());
+
+        play.set_journal_open(true);
+        assert_eq!(play.ui_context(), UiContext::Journal);
+        for change in [Change::Down, Change::Up] {
+            pad_button(&mut play, GamepadButton::RightTrigger, change, start);
+        }
+        assert_eq!(play.take_ui_actions(), [UiAction::JournalNextSection]);
+        assert!(play.selected_item().is_some(), "no use of the item");
+        tap(&mut play, KeyCode::Digit2, Some('2'));
+        assert_eq!(play.selected_item().map(|selected| selected.index), Some(0));
+        press(&mut play, KeyCode::KeyD, Some('d'), Change::Down);
+        assert_eq!(play.take_ui_actions(), [UiAction::JournalNextPage]);
+        assert_eq!(
+            held(&play),
+            Buttons::NONE,
+            "D turns the page and does not walk"
+        );
+        play.set_journal_open(false);
+        assert_eq!(held(&play), Buttons::RIGHT, "the held key walks again");
+        play.set_journal_open(true);
+        assert_eq!(
+            held(&play),
+            Buttons::NONE,
+            "the journal takes the held button"
+        );
+        press(&mut play, KeyCode::KeyD, Some('d'), Change::Up);
+        play.set_journal_open(false);
+        assert_eq!(held(&play), Buttons::NONE, "no stuck button");
+
+        play.set_overlay_open(true, start);
+        assert_eq!(
+            play.ui_context(),
+            UiContext::Game,
+            "the map key closes the map"
+        );
+        tap(&mut play, KeyCode::KeyF, Some('f'));
+        assert!(play.selected_item().is_some(), "no use of the item");
+        press(&mut play, KeyCode::KeyW, Some('w'), Change::Down);
+        assert_eq!(held(&play), Buttons::NONE);
+        play.set_overlay_open(false, start);
+        assert_eq!(held(&play), Buttons::UP);
+        press(&mut play, KeyCode::KeyW, Some('w'), Change::Up);
+        assert_eq!(held(&play), Buttons::NONE);
+
+        play.session.as_mut().unwrap().state_mut().message = Some(Message {
+            anchor: Point { x: 100, y: 120 },
+            text: "a text".into(),
+            game_dialog: false,
+            gives: None,
+        });
+        assert_eq!(play.ui_context(), UiContext::Text);
+        tap(&mut play, KeyCode::KeyF, Some('f'));
+        assert!(play.selected_item().is_some(), "no use of the item");
+        press(&mut play, KeyCode::KeyE, Some('e'), Change::Down);
+        assert_eq!(held(&play), Buttons::ACTION, "Continue works in a text");
+    }
+
+    /// The classic mode keeps its controls: a screen of the new UI does not stop them.
+    #[test]
+    fn a_screen_does_not_stop_the_classic_controls() {
+        let (mut play, start) = modern_playing();
+        play.set_ui_mode(UiMode::Classic);
+        play.advance_to(start);
+        play.set_journal_open(true);
+        play.key(
+            Device::KEYBOARD,
+            Some(KeyCode::ArrowRight),
+            None,
+            Change::Down,
+            start,
+        );
+        assert_eq!(held(&play), Buttons::RIGHT);
+    }
+
+    /// A chord with a modifier holds its action until its key goes up, also when the
+    /// modifier goes up first. A repeat of the key starts nothing.
+    #[test]
+    fn a_chord_with_a_modifier_holds_its_action_until_its_key_goes_up() {
+        let (mut play, start) = modern_playing();
+        let shift_l = Chord {
+            modifiers: KeyModifiers::SHIFT,
+            control: Control::Key(KeyCode::KeyL),
+        };
+        play.set_ui_binding(UiAction::Walk(Direction8::Right), &[shift_l]);
+        let key = |play: &mut Play, code, change| {
+            play.key(Device::KEYBOARD, Some(code), None, change, start);
+        };
+        key(&mut play, KeyCode::ShiftLeft, Change::Down);
+        key(&mut play, KeyCode::KeyL, Change::Down);
+        assert_eq!(held(&play), Buttons::RIGHT.with(Buttons::PUSH));
+        key(&mut play, KeyCode::KeyL, Change::Down);
+        assert_eq!(held(&play), Buttons::RIGHT.with(Buttons::PUSH), "a repeat");
+        key(&mut play, KeyCode::ShiftLeft, Change::Up);
+        assert_eq!(held(&play), Buttons::RIGHT, "Shift went up first");
+        key(&mut play, KeyCode::KeyL, Change::Down);
+        assert_eq!(held(&play), Buttons::RIGHT, "a repeat without Shift");
+        key(&mut play, KeyCode::KeyL, Change::Up);
+        assert_eq!(held(&play), Buttons::NONE);
+
+        key(&mut play, KeyCode::ShiftLeft, Change::Down);
+        key(&mut play, KeyCode::KeyL, Change::Down);
+        play.release_device(Device::KEYBOARD, start);
+        assert_eq!(held(&play), Buttons::NONE, "the window lost the focus");
+        key(&mut play, KeyCode::ShiftLeft, Change::Down);
+        key(&mut play, KeyCode::KeyL, Change::Down);
+        assert_eq!(
+            held(&play),
+            Buttons::RIGHT.with(Buttons::PUSH),
+            "a new press"
+        );
     }
 
     /// Options, the journal and the map pause the game (user decision 10), and a pause

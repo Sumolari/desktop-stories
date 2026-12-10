@@ -174,6 +174,10 @@ impl Session {
             hero,
             still_ticks: 0,
         });
+        // The new LeftDown replaces a release that waits for the end of a text, as a
+        // LeftDown of `queue` does. When this walk ends during a text, `cancel_walk` sets
+        // the release again.
+        self.release_after_text = false;
         // The move comes first: a move without the button ends the button walk.
         let at = self.walk_pixel(target);
         for action in [MouseAction::Move, MouseAction::LeftDown] {
@@ -678,5 +682,41 @@ mod tests {
         session.walk_to(cell(4, 3));
         walk_ticks(&game, &mut session, 10);
         assert_eq!(hero(&session), cell(4, 3), "the last walk wins");
+    }
+
+    /// A walk that ended during a text keeps a release for after the text. A new walk
+    /// before the tick in which a key closes the text replaces that release: after that
+    /// tick only the end of the new walk releases the button.
+    #[test]
+    fn a_new_walk_replaces_the_release_after_a_text() {
+        let (game, mut session) = walk_session(&[]);
+        session.walk_to(cell(8, 1));
+        advance_ticks(&game, &mut session, 1);
+        session.state_mut().message = Some(da_engine::Message {
+            anchor: Point { x: 100, y: 120 },
+            text: "a text".into(),
+            game_dialog: false,
+            gives: None,
+        });
+        advance_ticks(&game, &mut session, 1);
+        assert_eq!(session.walk_target(), None, "the text ends the walk");
+        session.press(Buttons::ACTION);
+        session.walk_to(cell(8, 1));
+        let outcomes = advance_ticks(&game, &mut session, 1);
+        assert_eq!(session.state().message, None, "the key closes the text");
+        let releases = commands(&outcomes)
+            .into_iter()
+            .filter(|command| {
+                matches!(
+                    command,
+                    Command::Mouse(MouseEvent {
+                        action: MouseAction::LeftUp,
+                        ..
+                    })
+                )
+            })
+            .count();
+        assert_eq!(releases, 1, "{:?}", commands(&outcomes));
+        assert_released(&game, &mut session);
     }
 }
