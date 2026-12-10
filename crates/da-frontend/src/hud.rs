@@ -5,6 +5,8 @@
 
 use da_engine::{GameEnd, Neighbors, Scene};
 
+use crate::selection::SelectedItem;
+
 /// The text that the game shows until the player closes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextBubble {
@@ -53,6 +55,8 @@ pub struct Hud {
     pub ended: Option<GameEnd>,
     /// The lines of the open dialog of the front end (menu questions, options, help).
     pub dialog: Option<Vec<String>>,
+    /// The selected inventory item, only in [`crate::UiMode::Modern`].
+    pub selected: Option<SelectedItem>,
 }
 
 impl Hud {
@@ -81,6 +85,7 @@ impl Hud {
             map: scene.map.is_some(),
             ended: scene.ended,
             dialog: None,
+            selected: None,
         }
     }
 }

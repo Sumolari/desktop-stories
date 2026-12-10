@@ -14,6 +14,9 @@ use crate::generator;
 use crate::scene::Sprite;
 use crate::score::ScoreRecord;
 
+mod side_zones;
+pub use side_zones::SideZones;
+
 /// Frames of a character, as seen on the hero frame sheet: rows of 8, where row 0 is
 /// standing and rows 1 and 2 are the two walking steps. Each column is a direction (see
 /// [`Heading::frame_column`]); the hero data repeats the frames of up, down, left and
@@ -43,7 +46,7 @@ pub(crate) fn cell_number(cell: usize) -> i32 {
 /// meaning is not known.
 const HOTSPOT_KIND_HERO_CAN_ENTER: u32 = 12;
 /// The zone kind of a room: a step out of it is not possible (`seg3:0x17AA`).
-const ROOM_KIND: u16 = 8;
+pub const ROOM_KIND: u16 = 8;
 /// The zone kinds of the two ends of a tunnel (`Tunnel1A`, `Tunnel1B`, ...). The callers of
 /// the tunnel loop test them (`seg4:0x26B8`, `seg4:0x4722`, `seg4:0x74D9`); the walk step
 /// onto a tunnel cell does not.

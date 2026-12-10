@@ -40,6 +40,12 @@
 //! - the zone of each cell that is not visited gets its items (`seg5:0x7AE`);
 //! - the game starts in the saved zone as a new game (timer mode 11).
 //!
+//! The original does not read the size of the file, and it does not look at the return
+//! value of `CFile::Read`. After the last field (`seg3:0xD52E`) it closes the file
+//! (`seg3:0xD598`), so it does not read the bytes after the last field. [`load`] also
+//! does not read them. The world files of the port put their extension block there (see
+//! `da_formats::save_extension`).
+//!
 //! The engine differs here:
 //! - The original keeps the door cell of a zone after the hero went out through its door.
 //!   The engine keeps only the doors of the way back ([`WorldParts::came_from`]), so it

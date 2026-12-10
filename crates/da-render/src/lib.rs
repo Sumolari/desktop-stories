@@ -6,6 +6,7 @@ mod bdf_font;
 mod bubble;
 mod font;
 mod palette_cycle;
+mod ring;
 mod window;
 mod zone;
 
@@ -21,6 +22,7 @@ use da_formats::tile::TILE_SIZE;
 
 pub use bubble::{BubbleButton, TextView, button_at as bubble_button_at, last_scroll};
 pub use palette_cycle::animated_palette;
+pub use ring::{Edge, RING_SIZE, RingEdges, RingFrame, RingStyle, RingZone, play_area_ring_frame};
 pub use window::{play_area_frame, tile_rgba, window_frame, window_palette};
 pub use zone::{
     MissingTile, Shift, TRANSPARENT_INDEX, render_cells, render_zone, render_zone_with, tile_atlas,

@@ -944,7 +944,7 @@ fn the_debug_world_has_the_goal_zone_right_of_the_start() {
 }
 
 /// A world file of a game in play loads as the same game, and gives the same file again.
-/// (The world file that the original wrote at its start, `SAVEGAME.WLD` of the QEMU
+/// Bytes after the last field do not change the game, as in the original. (The world file that the original wrote at its start, `SAVEGAME.WLD` of the QEMU
 /// snapshot `game-start`, also gives the same file again, except the play time: see
 /// `docs/gaps.md`.)
 #[test]
@@ -970,6 +970,13 @@ fn a_saved_world_loads_as_the_same_game() {
     let saved = world_file::save(&state, &data).expect("a world file");
     let loaded = world_file::load(&saved, &data, state.random.clone()).expect("the game");
     assert_eq!(world_file::save(&loaded, &data).as_ref(), Some(&saved));
+    let mut longer = saved.clone();
+    longer.extend_from_slice(b"bytes after the last field");
+    let loaded_longer = world_file::load(&longer, &data, state.random.clone()).expect("game");
+    assert_eq!(
+        world_file::save(&loaded_longer, &data).as_ref(),
+        Some(&saved)
+    );
 
     let (before, after) = (state.world.to_parts(), loaded.world.to_parts());
     assert_eq!(after.zone, before.zone);

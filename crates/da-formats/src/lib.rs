@@ -13,6 +13,7 @@ pub mod opcode;
 pub mod palette;
 pub mod profile;
 pub mod puzzle;
+pub mod save_extension;
 pub mod szdd;
 pub mod text;
 pub mod tile;

@@ -10,6 +10,7 @@ use da_input::{
 
 use crate::TOGGLES;
 use crate::toggles::Toggle;
+use crate::ui_bindings::UiAction;
 
 /// What a control or a program can do in [`crate::Play`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +31,11 @@ pub enum Action {
     Inventory,
     /// Drops the inventory item at this index on the hero.
     DropItem(usize),
+    /// In [`crate::UiMode::Modern`]: uses the selected item on the hero
+    /// ([`crate::Play::use_selected_on_hero`]).
+    UseSelectedItem,
+    /// In [`crate::UiMode::Modern`]: puts the selected item back.
+    DeselectItem,
     /// Makes the game faster or slower.
     Faster,
     Slower,
@@ -48,10 +54,13 @@ pub enum Action {
     FlipToggle(Toggle),
     /// Selects the next synthesizer of the music.
     NextSynthesizer,
+    /// An action of [`crate::UiMode::Modern`] without a game button (see
+    /// [`crate::BindingTable`]).
+    Ui(UiAction),
 }
 
 /// The walk buttons, in the order of [`Direction8::ALL`].
-const WALK: [Buttons; 8] = [
+pub(crate) const WALK: [Buttons; 8] = [
     Buttons::UP,
     Buttons::UP_RIGHT,
     Buttons::RIGHT,
@@ -81,6 +90,8 @@ impl Action {
             Self::GiveMap => "give the map (the locator) as the first item".to_owned(),
             Self::Inventory => "show the inventory".to_owned(),
             Self::DropItem(index) => format!("drop inventory item {} on the hero", index + 1),
+            Self::UseSelectedItem => "use the selected item on the hero".to_owned(),
+            Self::DeselectItem => "put the selected item back".to_owned(),
             Self::Faster => "faster game (tick length down to 96 ms)".to_owned(),
             Self::Slower => "slower game (tick length up to 185 ms)".to_owned(),
             Self::NextZone => "next zone".to_owned(),
@@ -97,6 +108,7 @@ impl Action {
                 let default = if info.default { "on" } else { "off" };
                 format!("{} on or off (default {default})", info.name)
             }
+            Self::Ui(action) => action.description(),
         }
     }
 }

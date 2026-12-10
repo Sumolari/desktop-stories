@@ -94,6 +94,20 @@ impl Profile {
         self.set(section, key, &value.to_string());
     }
 
+    /// Removes `key` from `section`, as `WritePrivateProfileString` does with no value.
+    /// The section stays, also when it has no keys after this.
+    pub fn remove(&mut self, section: &str, key: &str) {
+        let Some(range) = self.section(section) else {
+            return;
+        };
+        let existing = range.clone().find(|&index| {
+            key_value(&self.lines[index]).is_some_and(|(name, _)| name.eq_ignore_ascii_case(key))
+        });
+        if let Some(index) = existing {
+            self.lines.remove(index);
+        }
+    }
+
     /// The lines after the header of `name`, up to the next header.
     fn section(&self, name: &str) -> Option<std::ops::Range<usize>> {
         let header = self.lines.iter().position(|line| {
@@ -194,6 +208,16 @@ mod tests {
             text.contains("Count=0\r\nExtra=7\r\n\r\n[GameData]"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_removed_key_goes_away_and_the_section_stays() {
+        let mut profile = Profile::parse(WRITTEN);
+        profile.remove("options", "gamespeed");
+        profile.remove("OPTIONS", "Missing");
+        profile.remove("Missing", "Count");
+        assert_eq!(profile.string("OPTIONS", "GameSpeed"), None);
+        assert_eq!(profile.text(), WRITTEN.replace("GameSpeed=140\r\n", ""));
     }
 
     #[test]

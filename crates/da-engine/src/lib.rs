@@ -14,6 +14,7 @@ pub mod generator;
 pub mod input;
 pub mod inventory;
 mod items;
+pub mod map_overview;
 pub mod map_view;
 pub mod random;
 mod rng;
@@ -48,8 +49,9 @@ pub use state::{
     DEFAULT_TICK_LENGTH, EDGE_SLIDE_STEP_PIXELS, EDGE_SLIDE_STEPS, EdgeSlide, Event, GameState,
     GameStateParts, MAX_TICK_LENGTH, MIN_PROFILE_TICK_LENGTH, MIN_TICK_LENGTH, Outcome,
 };
+pub use world::SideZones;
 pub use world::{
     CharacterBump, DEFAULT_DIFFICULTY, Direction, GameEnd, Health, Hero, MAX_DIFFICULTY,
-    MIN_DIFFICULTY, MOST_GAMES_WON, Neighbors, OBJECT_LAYER, PlacedCharacter, Position, Push, Shot,
-    Step, World, WorldMap, WorldParts, ZoneChanges, ZoneState,
+    MIN_DIFFICULTY, MOST_GAMES_WON, Neighbors, OBJECT_LAYER, PlacedCharacter, Position, Push,
+    ROOM_KIND, Shot, Step, World, WorldMap, WorldParts, ZoneChanges, ZoneState,
 };

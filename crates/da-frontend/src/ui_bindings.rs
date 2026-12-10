@@ -1,0 +1,1400 @@
+//! The controls of the new user interface ([`UiMode::Modern`]): a table that gives each
+//! [`UiAction`] its [`Chord`]s, with the defaults that the user decided, and a section
+//! of the profile for the changes of the player. [`UiMode::Classic`] keeps the fixed
+//! bindings of [`crate::default_bindings`].
+//!
+//! In [`UiMode::Modern`], the debug keys of the classic bindings (and Ctrl+F8) work only
+//! in debug mode ([`Play::set_debug_mode`]) and with [`DEBUG_KEY_MODIFIERS`] held, so that
+//! they do not clash with the new keys (W walks, F uses an item, M opens the map). P is
+//! not a debug key: it is [`UiAction::Pause`]. A front end without these keys gives the
+//! debug tools by name ([`DebugTool`], [`Play::debug_action`]).
+
+use std::time::Duration;
+
+use da_engine::Buttons;
+use da_formats::profile::Profile;
+use da_input::{
+    Bindings, Change, Control, ControlKind, Device, Direction8, GamepadButton, GamepadStyle,
+    KeyCode, Stick, Transition,
+};
+
+use crate::input::{Action, WALK};
+use crate::{Play, TOGGLES, UiMode, default_bindings};
+
+/// A section of `DESKADV.INI` that the original does not have: the chords of each
+/// [`UiAction`] that the player changed (key: [`UiAction::name`], value: the
+/// [`Chord::symbol`]s with a space between them). An action without a key has its
+/// default chords; an empty value means no chords.
+const BINDINGS_SECTION: &str = "Bindings";
+
+/// The modifier keys that a chord needs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct KeyModifiers {
+    /// Ctrl (left or right) is down.
+    pub ctrl: bool,
+    /// Shift (left or right) is down.
+    pub shift: bool,
+}
+
+impl KeyModifiers {
+    pub const NONE: Self = Self {
+        ctrl: false,
+        shift: false,
+    };
+    pub const SHIFT: Self = Self {
+        ctrl: false,
+        shift: true,
+    };
+}
+
+/// The modifiers that a debug key needs in [`UiMode::Modern`], with debug mode on.
+pub const DEBUG_KEY_MODIFIERS: KeyModifiers = KeyModifiers {
+    ctrl: true,
+    shift: true,
+};
+
+/// A control, with the modifier keys that must be down with it. Modifiers apply only to
+/// keyboard controls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Chord {
+    pub modifiers: KeyModifiers,
+    pub control: Control,
+}
+
+impl Chord {
+    /// The control without modifiers.
+    #[must_use]
+    pub const fn new(control: Control) -> Self {
+        Self {
+            modifiers: KeyModifiers::NONE,
+            control,
+        }
+    }
+
+    /// The text for the player, for example `Shift+W` or `RB`.
+    #[must_use]
+    pub fn label(self, style: GamepadStyle) -> String {
+        let mut text = String::new();
+        if self.modifiers.ctrl {
+            text.push_str("Ctrl+");
+        }
+        if self.modifiers.shift {
+            text.push_str("Shift+");
+        }
+        text + &self.control.label(style)
+    }
+
+    /// A stable name, for example `shift+key/KeyW` or `gamepad/south` (see
+    /// [`Control::symbol`]).
+    #[must_use]
+    pub fn symbol(self) -> String {
+        let mut text = String::new();
+        if self.modifiers.ctrl {
+            text.push_str("ctrl+");
+        }
+        if self.modifiers.shift {
+            text.push_str("shift+");
+        }
+        text + &self.control.symbol()
+    }
+
+    /// The chord with the stable name `symbol` (see [`Self::symbol`]).
+    #[must_use]
+    pub fn from_symbol(symbol: &str) -> Option<Self> {
+        let mut modifiers = KeyModifiers::NONE;
+        let mut rest = symbol;
+        if let Some(after) = rest.strip_prefix("ctrl+") {
+            modifiers.ctrl = true;
+            rest = after;
+        }
+        if let Some(after) = rest.strip_prefix("shift+") {
+            modifiers.shift = true;
+            rest = after;
+        }
+        Control::from_symbol(rest).map(|control| Self { modifiers, control })
+    }
+}
+
+/// Where an action of the new user interface has an effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UiContext {
+    /// The game, with no open text.
+    Game,
+    /// A text of the game or a dialog is open.
+    Text,
+    /// The journal shows ([`Play::set_journal_open`]).
+    Journal,
+}
+
+/// What a control does in the new user interface. Two actions can have the same chord
+/// when they have no [`UiContext`] in common.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UiAction {
+    Walk(Direction8),
+    /// Talk, use, or show the next text ("Next" in a text).
+    Interact,
+    Attack,
+    /// Hold to push and pull.
+    Push,
+    /// Closes a text with cancel, as Esc in the original (`IDCANCEL`), or the journal.
+    CloseDialog,
+    Journal,
+    Map,
+    Options,
+    /// "Pausa" (P in the original): the game pauses, or goes on.
+    Pause,
+    /// Selects the inventory item at this index (0 is the first item).
+    SelectItem(usize),
+    PreviousItem,
+    NextItem,
+    /// Uses the selected item on the hero.
+    UseItem,
+    ScrollUp,
+    ScrollDown,
+    JournalPreviousSection,
+    JournalNextSection,
+    JournalPreviousPage,
+    JournalNextPage,
+}
+
+impl UiAction {
+    /// All actions, in the order of a list for the player.
+    pub const ALL: [Self; 34] = [
+        Self::Walk(Direction8::Up),
+        Self::Walk(Direction8::Down),
+        Self::Walk(Direction8::Left),
+        Self::Walk(Direction8::Right),
+        Self::Walk(Direction8::UpLeft),
+        Self::Walk(Direction8::UpRight),
+        Self::Walk(Direction8::DownLeft),
+        Self::Walk(Direction8::DownRight),
+        Self::Interact,
+        Self::Attack,
+        Self::Push,
+        Self::CloseDialog,
+        Self::Journal,
+        Self::Map,
+        Self::Options,
+        Self::Pause,
+        Self::SelectItem(0),
+        Self::SelectItem(1),
+        Self::SelectItem(2),
+        Self::SelectItem(3),
+        Self::SelectItem(4),
+        Self::SelectItem(5),
+        Self::SelectItem(6),
+        Self::SelectItem(7),
+        Self::SelectItem(8),
+        Self::PreviousItem,
+        Self::NextItem,
+        Self::UseItem,
+        Self::ScrollUp,
+        Self::ScrollDown,
+        Self::JournalPreviousSection,
+        Self::JournalNextSection,
+        Self::JournalPreviousPage,
+        Self::JournalNextPage,
+    ];
+
+    /// A stable name, for settings, in kebab case.
+    #[must_use]
+    pub fn name(self) -> String {
+        match self {
+            Self::Walk(direction) => format!("walk-{}", direction.name()),
+            Self::SelectItem(index) => format!("select-item-{}", index + 1),
+            Self::Interact => "action".to_owned(),
+            Self::Attack => "attack".to_owned(),
+            Self::Push => "push".to_owned(),
+            Self::CloseDialog => "close".to_owned(),
+            Self::Journal => "journal".to_owned(),
+            Self::Map => "map".to_owned(),
+            Self::Options => "options".to_owned(),
+            Self::Pause => "pause".to_owned(),
+            Self::PreviousItem => "previous-item".to_owned(),
+            Self::NextItem => "next-item".to_owned(),
+            Self::UseItem => "use-item".to_owned(),
+            Self::ScrollUp => "scroll-up".to_owned(),
+            Self::ScrollDown => "scroll-down".to_owned(),
+            Self::JournalPreviousSection => "journal-previous-section".to_owned(),
+            Self::JournalNextSection => "journal-next-section".to_owned(),
+            Self::JournalPreviousPage => "journal-previous-page".to_owned(),
+            Self::JournalNextPage => "journal-next-page".to_owned(),
+        }
+    }
+
+    /// The action with the stable name `name` (see [`Self::name`]).
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|action| action.name() == name)
+    }
+
+    /// The text for the player.
+    #[must_use]
+    pub fn description(self) -> String {
+        match self {
+            Self::Walk(direction) => format!("walk {}", direction.name().replace('-', " and ")),
+            Self::SelectItem(index) => format!("select inventory item {}", index + 1),
+            Self::Interact => "talk, use, next text".to_owned(),
+            Self::Attack => "attack, take a found item".to_owned(),
+            Self::Push => "hold to push and pull".to_owned(),
+            Self::CloseDialog => "close a text or the journal".to_owned(),
+            Self::Journal => "open and close the journal".to_owned(),
+            Self::Map => "open and close the world map".to_owned(),
+            Self::Options => "open the options".to_owned(),
+            Self::Pause => "pause, or go on".to_owned(),
+            Self::PreviousItem => "select the previous item".to_owned(),
+            Self::NextItem => "select the next item".to_owned(),
+            Self::UseItem => "use the selected item on the hero".to_owned(),
+            Self::ScrollUp => "scroll up".to_owned(),
+            Self::ScrollDown => "scroll down".to_owned(),
+            Self::JournalPreviousSection => "previous journal section".to_owned(),
+            Self::JournalNextSection => "next journal section".to_owned(),
+            Self::JournalPreviousPage => "previous journal page".to_owned(),
+            Self::JournalNextPage => "next journal page".to_owned(),
+        }
+    }
+
+    /// Where the action has an effect.
+    #[must_use]
+    pub fn contexts(self) -> &'static [UiContext] {
+        use UiContext::{Game, Journal, Text};
+        match self {
+            Self::Walk(_)
+            | Self::Attack
+            | Self::Push
+            | Self::Map
+            | Self::Options
+            | Self::Pause
+            | Self::SelectItem(_)
+            | Self::PreviousItem
+            | Self::NextItem
+            | Self::UseItem => &[Game],
+            Self::Interact => &[Game, Text],
+            Self::Journal => &[Game, Journal],
+            Self::CloseDialog | Self::ScrollUp | Self::ScrollDown => &[Text, Journal],
+            Self::JournalPreviousSection
+            | Self::JournalNextSection
+            | Self::JournalPreviousPage
+            | Self::JournalNextPage => &[Journal],
+        }
+    }
+
+    /// The action of [`Play`] that the controls of this action give: the game button or
+    /// the number key of the classic bindings, else [`Action::Ui`].
+    #[must_use]
+    pub fn play_action(self) -> Action {
+        let button = |button| Action::Button(button);
+        match self {
+            Self::Walk(direction) => {
+                let index = Direction8::ALL.iter().position(|&other| other == direction);
+                index.map_or(Action::Ui(self), |index| button(WALK[index]))
+            }
+            Self::Interact => button(da_engine::Buttons::ACTION),
+            Self::Attack => button(da_engine::Buttons::ATTACK),
+            Self::Push => button(da_engine::Buttons::PUSH),
+            Self::Map => button(da_engine::Buttons::MAP),
+            Self::SelectItem(index) => Action::DropItem(index),
+            Self::UseItem => Action::UseSelectedItem,
+            Self::Pause => Action::Pause,
+            _ => Action::Ui(self),
+        }
+    }
+
+    /// The chords that the user decided for the new user interface (2026-12-10). The
+    /// first chord of each device is the one that the prompts show (see
+    /// [`BindingTable::prompt_chord`]). The diagonal walks also have the keys of the
+    /// original: Home, Page Up, End and Page Down. These are extra chords, next to the two
+    /// keys of the straight walks held together, and no prompt shows them.
+    #[must_use]
+    pub fn default_chords(self) -> Vec<Chord> {
+        let keys = |codes: &[KeyCode]| {
+            codes
+                .iter()
+                .map(|&code| Chord::new(Control::Key(code)))
+                .collect::<Vec<_>>()
+        };
+        let pad = |button| Chord::new(Control::Gamepad(button));
+        let shifted = |code| Chord {
+            modifiers: KeyModifiers::SHIFT,
+            control: Control::Key(code),
+        };
+        let stick = |side, direction| Chord::new(Control::Stick(side, direction));
+        let mut chords = match self {
+            Self::Walk(direction) => {
+                let (codes, d_pad): (&[KeyCode], _) = match direction {
+                    Direction8::Up => (
+                        &[KeyCode::KeyW, KeyCode::ArrowUp],
+                        Some(GamepadButton::DPadUp),
+                    ),
+                    Direction8::Down => (
+                        &[KeyCode::KeyS, KeyCode::ArrowDown],
+                        Some(GamepadButton::DPadDown),
+                    ),
+                    Direction8::Left => (
+                        &[KeyCode::KeyA, KeyCode::ArrowLeft],
+                        Some(GamepadButton::DPadLeft),
+                    ),
+                    Direction8::Right => (
+                        &[KeyCode::KeyD, KeyCode::ArrowRight],
+                        Some(GamepadButton::DPadRight),
+                    ),
+                    Direction8::UpLeft => (&[KeyCode::Home], None),
+                    Direction8::UpRight => (&[KeyCode::PageUp], None),
+                    Direction8::DownLeft => (&[KeyCode::End], None),
+                    Direction8::DownRight => (&[KeyCode::PageDown], None),
+                };
+                let mut chords = keys(codes);
+                chords.push(stick(Stick::Left, direction));
+                chords.extend(d_pad.map(pad));
+                return chords;
+            }
+            Self::Interact => keys(&[KeyCode::KeyE, KeyCode::Enter, KeyCode::NumpadEnter]),
+            Self::Attack => keys(&[KeyCode::Space]),
+            Self::Push => keys(&[KeyCode::ShiftLeft, KeyCode::ShiftRight]),
+            Self::CloseDialog => keys(&[KeyCode::KeyQ, KeyCode::Escape]),
+            Self::Journal => keys(&[KeyCode::Tab, KeyCode::KeyJ]),
+            Self::Map => keys(&[KeyCode::KeyM]),
+            Self::Options => keys(&[KeyCode::Escape]),
+            Self::Pause => keys(&[KeyCode::KeyP]),
+            Self::SelectItem(index) => {
+                let digit = KeyCode::from_code(&format!("Digit{}", index + 1));
+                digit.map_or_else(Vec::new, |code| keys(&[code]))
+            }
+            Self::PreviousItem => keys(&[KeyCode::KeyZ]),
+            Self::NextItem => keys(&[KeyCode::KeyX]),
+            Self::UseItem => keys(&[KeyCode::KeyF]),
+            Self::ScrollUp => vec![shifted(KeyCode::KeyW)],
+            Self::ScrollDown => vec![shifted(KeyCode::KeyS)],
+            Self::JournalPreviousPage => keys(&[KeyCode::KeyA]),
+            Self::JournalNextPage => keys(&[KeyCode::KeyD]),
+            Self::JournalPreviousSection | Self::JournalNextSection => Vec::new(),
+        };
+        let gamepad = match self {
+            Self::Interact => vec![pad(GamepadButton::South)],
+            Self::Attack => vec![pad(GamepadButton::West)],
+            Self::Push | Self::CloseDialog => vec![pad(GamepadButton::East)],
+            Self::Journal => vec![pad(GamepadButton::North)],
+            Self::Map => vec![pad(GamepadButton::Back)],
+            Self::Options => vec![pad(GamepadButton::Start)],
+            Self::PreviousItem | Self::JournalPreviousPage => {
+                vec![pad(GamepadButton::LeftShoulder)]
+            }
+            Self::NextItem | Self::JournalNextPage => vec![pad(GamepadButton::RightShoulder)],
+            Self::UseItem | Self::JournalNextSection => vec![pad(GamepadButton::RightTrigger)],
+            Self::JournalPreviousSection => vec![pad(GamepadButton::LeftTrigger)],
+            Self::ScrollUp => vec![stick(Stick::Right, Direction8::Up)],
+            Self::ScrollDown => vec![stick(Stick::Right, Direction8::Down)],
+            Self::Walk(_) | Self::SelectItem(_) | Self::Pause => Vec::new(),
+        };
+        chords.extend(gamepad);
+        chords
+    }
+}
+
+/// Two actions with a context in common have the same chord.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Conflict {
+    pub chord: Chord,
+    pub first: UiAction,
+    pub second: UiAction,
+}
+
+/// The chords of each [`UiAction`]: the remappable bindings of [`UiMode::Modern`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindingTable {
+    /// The chords of each action, in the order of [`UiAction::ALL`].
+    chords: Vec<Vec<Chord>>,
+}
+
+impl Default for BindingTable {
+    fn default() -> Self {
+        Self {
+            chords: UiAction::ALL.map(UiAction::default_chords).to_vec(),
+        }
+    }
+}
+
+fn index(action: UiAction) -> usize {
+    UiAction::ALL
+        .iter()
+        .position(|&other| other == action)
+        .unwrap_or_default()
+}
+
+impl BindingTable {
+    /// Each action with its chords, in the order of [`UiAction::ALL`].
+    pub fn entries(&self) -> impl Iterator<Item = (UiAction, &[Chord])> + '_ {
+        UiAction::ALL
+            .into_iter()
+            .zip(self.chords.iter().map(Vec::as_slice))
+    }
+
+    #[must_use]
+    pub fn chords(&self, action: UiAction) -> &[Chord] {
+        &self.chords[index(action)]
+    }
+
+    /// The chords of `action` for one device family, for example for a settings row (a
+    /// prompt uses [`Self::prompt_chord`]).
+    pub fn chords_of_kind(
+        &self,
+        action: UiAction,
+        kind: ControlKind,
+    ) -> impl Iterator<Item = Chord> + '_ {
+        self.chords(action)
+            .iter()
+            .copied()
+            .filter(move |chord| chord.control.kind() == kind)
+    }
+
+    /// The chord that a prompt shows for `action` on one device family: the first chord
+    /// of [`Self::chords_of_kind`]. `None` when the action has no chord of this family,
+    /// and for a diagonal walk: its prompt shows the chords of the two straight walks.
+    #[must_use]
+    pub fn prompt_chord(&self, action: UiAction, kind: ControlKind) -> Option<Chord> {
+        let diagonal = matches!(
+            action,
+            UiAction::Walk(
+                Direction8::UpLeft
+                    | Direction8::UpRight
+                    | Direction8::DownLeft
+                    | Direction8::DownRight
+            )
+        );
+        if diagonal {
+            return None;
+        }
+        self.chords_of_kind(action, kind).next()
+    }
+
+    /// Gives `action` the chords `chords`, in this order, each one time.
+    pub fn set(&mut self, action: UiAction, chords: &[Chord]) {
+        let list = &mut self.chords[index(action)];
+        list.clear();
+        for &chord in chords {
+            if !list.contains(&chord) {
+                list.push(chord);
+            }
+        }
+    }
+
+    /// Gives `action` its default chords again.
+    pub fn reset(&mut self, action: UiAction) {
+        self.chords[index(action)] = action.default_chords();
+    }
+
+    /// Gives all actions their default chords again.
+    pub fn reset_all(&mut self) {
+        *self = Self::default();
+    }
+
+    #[must_use]
+    pub fn is_default(&self, action: UiAction) -> bool {
+        self.chords(action) == action.default_chords()
+    }
+
+    /// The actions with the chord `chord`.
+    pub fn actions(&self, chord: Chord) -> impl Iterator<Item = UiAction> + '_ {
+        self.entries()
+            .filter(move |(_, chords)| chords.contains(&chord))
+            .map(|(action, _)| action)
+    }
+
+    /// Each pair of actions that have a chord and a context in common.
+    #[must_use]
+    pub fn conflicts(&self) -> Vec<Conflict> {
+        let mut conflicts = Vec::new();
+        let entries: Vec<_> = self.entries().collect();
+        for (place, &(first, chords)) in entries.iter().enumerate() {
+            for &(second, others) in &entries[place + 1..] {
+                let shared = first
+                    .contexts()
+                    .iter()
+                    .any(|context| second.contexts().contains(context));
+                if !shared {
+                    continue;
+                }
+                for &chord in chords.iter().filter(|chord| others.contains(chord)) {
+                    conflicts.push(Conflict {
+                        chord,
+                        first,
+                        second,
+                    });
+                }
+            }
+        }
+        conflicts
+    }
+
+    /// The table with the changes of the section [`BINDINGS_SECTION`] of `profile`.
+    /// Unknown action names and unknown chord names have no effect.
+    #[must_use]
+    pub fn read(profile: &Profile) -> Self {
+        let mut table = Self::default();
+        for action in UiAction::ALL {
+            if let Some(value) = profile.string(BINDINGS_SECTION, &action.name()) {
+                let chords: Vec<Chord> = value
+                    .split_whitespace()
+                    .filter_map(Chord::from_symbol)
+                    .collect();
+                table.set(action, &chords);
+            }
+        }
+        table
+    }
+
+    /// Writes the actions that do not have their default chords to `profile`, and
+    /// removes the others from it.
+    pub fn write(&self, profile: &mut Profile) {
+        for (action, chords) in self.entries() {
+            let name = action.name();
+            if self.is_default(action) {
+                profile.remove(BINDINGS_SECTION, &name);
+            } else {
+                let symbols: Vec<String> = chords.iter().map(|chord| chord.symbol()).collect();
+                profile.set(BINDINGS_SECTION, &name, &symbols.join(" "));
+            }
+        }
+    }
+
+    /// The bindings of the mixer of [`Play`]: the chords without modifiers. [`Play::key`]
+    /// gives the chords with modifiers.
+    #[must_use]
+    pub fn mixer_bindings(&self) -> Bindings<Action> {
+        let mut bindings = Bindings::new();
+        for (action, chords) in self.entries() {
+            for chord in chords
+                .iter()
+                .filter(|chord| chord.modifiers == KeyModifiers::NONE)
+            {
+                bindings.bind(chord.control, action.play_action());
+            }
+        }
+        bindings
+    }
+}
+
+/// The state of [`Play`] for the controls of [`UiMode::Modern`].
+#[derive(Debug, Clone, Default)]
+pub(crate) struct UiInput {
+    table: BindingTable,
+    /// Goes up with each change of the table.
+    generation: u64,
+    /// The generation of the table that the mixer has, or `None` when the mixer has the
+    /// bindings of [`UiMode::Classic`].
+    in_mixer: Option<u64>,
+    debug_mode: bool,
+    journal_open: bool,
+    /// The actions for the front end since the last [`Play::take_ui_actions`].
+    actions: Vec<UiAction>,
+}
+
+/// A debug tool, not a control of the game. On a desktop, the debug keys give them (see
+/// the module documentation); a front end without these keys, for example a debug panel on
+/// the web, gives them with [`Play::debug_action`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DebugTool {
+    /// An action of a debug key of the classic bindings.
+    Action(Action),
+    /// Ctrl+F8: the state information ("Información de Estado").
+    StateInformation,
+}
+
+impl DebugTool {
+    /// The actions of the debug keys of the classic bindings.
+    const ACTIONS: [Action; 12] = [
+        Action::NextWeapon,
+        Action::TestItems,
+        Action::GiveMap,
+        Action::Inventory,
+        Action::Faster,
+        Action::Slower,
+        Action::NextZone,
+        Action::PreviousZone,
+        Action::NewWorld,
+        Action::DebugWorld,
+        Action::StartupImage,
+        Action::NextSynthesizer,
+    ];
+
+    /// All debug tools, in the order of a list for the player.
+    #[must_use]
+    pub fn all() -> Vec<Self> {
+        let toggles = TOGGLES.iter().map(|info| Action::FlipToggle(info.toggle));
+        Self::ACTIONS
+            .into_iter()
+            .chain(toggles)
+            .map(Self::Action)
+            .chain([Self::StateInformation])
+            .collect()
+    }
+
+    /// A stable name, in kebab case, for example `next-zone` or `toggle-frame-stats`.
+    #[must_use]
+    pub fn name(self) -> String {
+        let name = match self {
+            Self::Action(Action::FlipToggle(toggle)) => {
+                return format!("toggle-{}", toggle.info().name);
+            }
+            Self::Action(Action::NextWeapon) => "next-weapon",
+            Self::Action(Action::TestItems) => "test-items",
+            Self::Action(Action::GiveMap) => "give-map",
+            Self::Action(Action::Inventory) => "inventory",
+            Self::Action(Action::Faster) => "faster",
+            Self::Action(Action::Slower) => "slower",
+            Self::Action(Action::NextZone) => "next-zone",
+            Self::Action(Action::PreviousZone) => "previous-zone",
+            Self::Action(Action::NewWorld) => "new-world",
+            Self::Action(Action::DebugWorld) => "debug-world",
+            Self::Action(Action::StartupImage) => "startup-image",
+            Self::Action(Action::NextSynthesizer) => "next-synthesizer",
+            Self::StateInformation => "state-information",
+            Self::Action(_) => "",
+        };
+        name.to_owned()
+    }
+
+    /// The debug tool with the stable name `name` (see [`Self::name`]).
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::all().into_iter().find(|tool| tool.name() == name)
+    }
+
+    /// The text for the player.
+    #[must_use]
+    pub fn description(self) -> String {
+        match self {
+            Self::Action(action) => action.description(),
+            Self::StateInformation => "state information (zone, hero cell, goal)".to_owned(),
+        }
+    }
+}
+
+/// Whether `action` is a debug tool, not a control of the game.
+fn is_debug(action: Action) -> bool {
+    matches!(action, Action::FlipToggle(_)) || DebugTool::ACTIONS.contains(&action)
+}
+
+/// The character of the key at `code` on a US keyboard, for a platform that gives no
+/// character while Ctrl is down.
+fn us_character(code: KeyCode) -> Option<char> {
+    match code {
+        KeyCode::Minus => Some('-'),
+        KeyCode::Equal => Some('='),
+        _ => {
+            let mut letters = code.code().strip_prefix("Key")?.chars();
+            match (letters.next(), letters.next()) {
+                (Some(letter), None) => Some(letter.to_ascii_lowercase()),
+                _ => None,
+            }
+        }
+    }
+}
+
+/// The debug action of the classic bindings for a key: by its character first, then by
+/// its place.
+fn debug_key_action(code: Option<KeyCode>, character: Option<char>) -> Option<Action> {
+    let classic = default_bindings();
+    let controls = [
+        character.map(|character| Control::Char(character.to_ascii_lowercase())),
+        code.and_then(us_character).map(Control::Char),
+        code.map(Control::Key),
+    ];
+    controls
+        .into_iter()
+        .flatten()
+        .find_map(|control| classic.actions(control).find(|&action| is_debug(action)))
+}
+
+impl Play {
+    /// The remappable controls of [`UiMode::Modern`].
+    #[must_use]
+    pub fn binding_table(&self) -> &BindingTable {
+        &self.ui_input.table
+    }
+
+    /// Gives `action` the chords `chords` in [`UiMode::Modern`]; the profile keeps them.
+    pub fn set_ui_binding(&mut self, action: UiAction, chords: &[Chord]) {
+        self.ui_input.table.set(action, chords);
+        self.ui_bindings_changed();
+    }
+
+    /// Gives `action` its default chords again; the profile forgets the change.
+    pub fn reset_ui_binding(&mut self, action: UiAction) {
+        self.ui_input.table.reset(action);
+        self.ui_bindings_changed();
+    }
+
+    /// Gives all actions their default chords again.
+    pub fn reset_ui_bindings(&mut self) {
+        self.ui_input.table.reset_all();
+        self.ui_bindings_changed();
+    }
+
+    fn ui_bindings_changed(&mut self) {
+        self.ui_input.table.write(&mut self.profile);
+        self.ui_input.generation += 1;
+        self.profile_changes += 1;
+    }
+
+    /// Reads the changes of the controls of [`UiMode::Modern`] from `profile`.
+    pub(crate) fn read_ui_bindings(&mut self, profile: &Profile) {
+        self.ui_input.table = BindingTable::read(profile);
+        self.ui_input.generation += 1;
+    }
+
+    /// Debug mode: in [`UiMode::Modern`], the debug keys work only in debug mode. It is
+    /// off at the start, and the profile does not keep it.
+    #[must_use]
+    pub fn debug_mode(&self) -> bool {
+        self.ui_input.debug_mode
+    }
+
+    pub fn set_debug_mode(&mut self, on: bool) {
+        self.ui_input.debug_mode = on;
+    }
+
+    /// Does the debug tool with the name `name` (see [`DebugTool::name`]) at `time` of the
+    /// front-end clock, as its debug key does. It works in each mode and also out of debug
+    /// mode: the front end decides when it shows its debug tools. Returns false, and does
+    /// nothing, for a name that is not in [`DebugTool::all`].
+    pub fn debug_action(&mut self, name: &str, time: Duration) -> bool {
+        let Some(tool) = DebugTool::from_name(name) else {
+            return false;
+        };
+        match tool {
+            DebugTool::Action(action) => self.action(action, time),
+            DebugTool::StateInformation => self.state_information(time),
+        }
+        true
+    }
+
+    /// The front end shows the journal, or not: the actions of [`UiContext::Journal`]
+    /// then have an effect.
+    pub fn set_journal_open(&mut self, open: bool) {
+        self.ui_input.journal_open = open;
+    }
+
+    /// Where the actions of [`UiMode::Modern`] have an effect now.
+    #[must_use]
+    pub fn ui_context(&self) -> UiContext {
+        if self.open_text().is_some() || self.dialog.is_some() {
+            UiContext::Text
+        } else if self.ui_input.journal_open {
+            UiContext::Journal
+        } else {
+            UiContext::Game
+        }
+    }
+
+    /// The actions of [`UiMode::Modern`] that started since the last call, in order, for
+    /// the front end to do: open the journal, the map or the options, scroll or turn the
+    /// journal. Only the actions with an effect in the [`Play::ui_context`] of their start
+    /// are in the list.
+    pub fn take_ui_actions(&mut self) -> Vec<UiAction> {
+        std::mem::take(&mut self.ui_input.actions)
+    }
+
+    /// Gives the mixer the bindings of the user interface mode, when they changed. The
+    /// bindings of [`Play::set_bindings`] stay in [`UiMode::Classic`].
+    pub(crate) fn sync_bindings(&mut self, time: Duration) {
+        let bindings = match (self.ui_mode(), self.ui_input.in_mixer) {
+            (UiMode::Classic, None) => return,
+            (UiMode::Classic, Some(_)) => {
+                self.ui_input.in_mixer = None;
+                default_bindings()
+            }
+            (UiMode::Modern, Some(generation)) if generation == self.ui_input.generation => {
+                return;
+            }
+            (UiMode::Modern, _) => {
+                self.ui_input.in_mixer = Some(self.ui_input.generation);
+                self.ui_input.table.mixer_bindings()
+            }
+        };
+        let transitions = self.mixer.set_bindings(bindings, Device::KEYBOARD, time);
+        self.run(&transitions);
+    }
+
+    /// The keys of [`UiMode::Modern`] that the mixer does not give: the debug keys, and
+    /// the chords with modifiers. Returns `None` for other keys and in
+    /// [`UiMode::Classic`].
+    pub(crate) fn modern_key(
+        &mut self,
+        device: Device,
+        code: Option<KeyCode>,
+        character: Option<char>,
+        change: Change,
+        time: Duration,
+    ) -> Option<bool> {
+        if self.ui_mode() != UiMode::Modern || change != Change::Down {
+            return None;
+        }
+        let modifiers = KeyModifiers {
+            ctrl: self.modifiers.ctrl,
+            shift: self.modifiers.shift,
+        };
+        if modifiers == DEBUG_KEY_MODIFIERS && self.ui_input.debug_mode {
+            if code == Some(KeyCode::F8) {
+                self.state_information(time);
+                return Some(true);
+            }
+            if let Some(action) = debug_key_action(code, character) {
+                self.action(action, time);
+                return Some(true);
+            }
+        }
+        if modifiers == KeyModifiers::NONE {
+            return None;
+        }
+        let context = self.ui_context();
+        let controls = [
+            code.map(Control::Key),
+            character.map(|character| Control::Char(character.to_ascii_lowercase())),
+        ];
+        let actions: Vec<Action> = controls
+            .into_iter()
+            .flatten()
+            .flat_map(|control| self.ui_input.table.actions(Chord { modifiers, control }))
+            .filter(|action| action.contexts().contains(&context))
+            .map(UiAction::play_action)
+            .collect();
+        if actions.is_empty() {
+            return None;
+        }
+        for action in actions {
+            for change in [Change::Down, Change::Up] {
+                let transitions = self.mixer.action(Transition {
+                    device,
+                    action,
+                    change,
+                    time,
+                });
+                self.run(&transitions);
+            }
+        }
+        Some(true)
+    }
+
+    /// The game button that the held `action` holds: "Close" in a text holds the cancel
+    /// button, as Esc in the original (`IDCANCEL`).
+    pub(crate) fn ui_held_button(&self, action: UiAction) -> Option<Buttons> {
+        (action == UiAction::CloseDialog && self.ui_context() == UiContext::Text)
+            .then_some(Buttons::CANCEL)
+    }
+
+    /// The start of an action of [`UiMode::Modern`] without a game button.
+    pub(crate) fn ui_action(&mut self, action: UiAction) {
+        let context = self.ui_context();
+        if !action.contexts().contains(&context) {
+            return;
+        }
+        match action {
+            UiAction::CloseDialog if context == UiContext::Text => {}
+            UiAction::ScrollUp | UiAction::ScrollDown if context == UiContext::Text => {
+                self.scroll_text(action == UiAction::ScrollDown);
+            }
+            UiAction::Options if self.selected_item().is_some() => self.deselect_item(),
+            UiAction::PreviousItem => self.select_next_item(false),
+            UiAction::NextItem => self.select_next_item(true),
+            _ => self.ui_input.actions.push(action),
+        }
+    }
+
+    /// Selects the item after (or before) the selected item, around the end of the
+    /// inventory. Without a selected item, it selects the first (or last) item.
+    fn select_next_item(&mut self, forward: bool) {
+        let count = self.inventory().len();
+        if count == 0 {
+            return;
+        }
+        let selected = self.selected_item().map(|selected| selected.index);
+        let index = match (selected, forward) {
+            (Some(index), true) => (index + 1) % count,
+            (Some(index), false) => (index + count - 1) % count,
+            (None, true) => 0,
+            (None, false) => count - 1,
+        };
+        if selected != Some(index) {
+            self.select_item(index);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use da_engine::{Message, Point, Position, test_game};
+    use da_input::ControlEvent;
+
+    use super::*;
+    use crate::Toggle;
+
+    fn modern() -> Play {
+        let mut play = Play::new(test_game::game(), 0);
+        play.start(0).unwrap();
+        play.set_ui_mode(UiMode::Modern);
+        play.advance_to(Duration::ZERO);
+        play
+    }
+
+    fn press(play: &mut Play, code: KeyCode, character: Option<char>, change: Change) -> bool {
+        play.key(
+            Device::KEYBOARD,
+            Some(code),
+            character,
+            change,
+            Duration::ZERO,
+        )
+    }
+
+    fn key(code: KeyCode) -> Chord {
+        Chord::new(Control::Key(code))
+    }
+
+    fn pad(button: GamepadButton) -> Chord {
+        Chord::new(Control::Gamepad(button))
+    }
+
+    #[test]
+    fn the_defaults_are_the_decisions_of_the_user() {
+        let table = BindingTable::default();
+        let up = table.chords(UiAction::Walk(Direction8::Up));
+        assert_eq!(
+            up,
+            [
+                key(KeyCode::KeyW),
+                key(KeyCode::ArrowUp),
+                Chord::new(Control::Stick(Stick::Left, Direction8::Up)),
+                pad(GamepadButton::DPadUp),
+            ]
+        );
+        assert_eq!(
+            table.chords(UiAction::Attack),
+            [key(KeyCode::Space), pad(GamepadButton::West)]
+        );
+        assert_eq!(
+            table.chords(UiAction::CloseDialog),
+            [
+                key(KeyCode::KeyQ),
+                key(KeyCode::Escape),
+                pad(GamepadButton::East)
+            ]
+        );
+        assert_eq!(
+            table.chords(UiAction::ScrollUp)[0].label(GamepadStyle::Generic),
+            "Shift+W"
+        );
+        assert_eq!(
+            table.chords(UiAction::SelectItem(8)),
+            [key(KeyCode::Digit9)]
+        );
+        let first_key = |action| {
+            table
+                .prompt_chord(action, ControlKind::Keyboard)
+                .map(|chord| chord.label(GamepadStyle::Xbox))
+        };
+        let first_button = |action| {
+            table
+                .prompt_chord(action, ControlKind::Gamepad)
+                .map(|chord| chord.label(GamepadStyle::Xbox))
+        };
+        let prompts = [
+            (UiAction::Interact, "E", "A"),
+            (UiAction::Push, "Shift", "B"),
+            (UiAction::Journal, "Tab", "Y"),
+            (UiAction::Map, "M", "View"),
+            (UiAction::Options, "Esc", "Menu"),
+            (UiAction::PreviousItem, "Z", "LB"),
+            (UiAction::NextItem, "X", "RB"),
+            (UiAction::UseItem, "F", "RT"),
+        ];
+        for (action, keyboard, gamepad) in prompts {
+            assert_eq!(first_key(action).as_deref(), Some(keyboard), "{action:?}");
+            assert_eq!(first_button(action).as_deref(), Some(gamepad), "{action:?}");
+        }
+        assert_eq!(table.actions(key(KeyCode::Insert)).next(), None);
+        assert_eq!(
+            table.actions(key(KeyCode::KeyA)).collect::<Vec<_>>(),
+            [
+                UiAction::Walk(Direction8::Left),
+                UiAction::JournalPreviousPage
+            ]
+        );
+    }
+
+    #[test]
+    fn home_page_up_end_and_page_down_walk_diagonally_with_no_prompt() {
+        let diagonals = [
+            (Direction8::UpLeft, KeyCode::Home, Buttons::UP_LEFT),
+            (Direction8::UpRight, KeyCode::PageUp, Buttons::UP_RIGHT),
+            (Direction8::DownLeft, KeyCode::End, Buttons::DOWN_LEFT),
+            (
+                Direction8::DownRight,
+                KeyCode::PageDown,
+                Buttons::DOWN_RIGHT,
+            ),
+        ];
+        let mut play = modern();
+        let table = play.binding_table().clone();
+        for (direction, code, button) in diagonals {
+            let walk = UiAction::Walk(direction);
+            assert_eq!(
+                table.chords(walk),
+                [
+                    key(code),
+                    Chord::new(Control::Stick(Stick::Left, direction))
+                ]
+            );
+            for kind in [ControlKind::Keyboard, ControlKind::Gamepad] {
+                assert_eq!(table.prompt_chord(walk, kind), None, "{direction:?}");
+            }
+            assert_eq!(
+                play.bindings()
+                    .actions(Control::Key(code))
+                    .collect::<Vec<_>>(),
+                [Action::Button(button)]
+            );
+        }
+        assert_eq!(
+            table.prompt_chord(UiAction::Walk(Direction8::Up), ControlKind::Keyboard),
+            Some(key(KeyCode::KeyW))
+        );
+        play.set_ui_binding(UiAction::Walk(Direction8::UpLeft), &[key(KeyCode::KeyK)]);
+        play.advance_to(Duration::ZERO);
+        assert_eq!(
+            play.bindings().actions(Control::Key(KeyCode::Home)).next(),
+            None
+        );
+        assert_eq!(
+            play.bindings()
+                .actions(Control::Key(KeyCode::KeyK))
+                .collect::<Vec<_>>(),
+            [Action::Button(Buttons::UP_LEFT)]
+        );
+    }
+
+    #[test]
+    fn the_defaults_have_no_conflicts_and_names_read_back() {
+        assert_eq!(BindingTable::default().conflicts(), []);
+        for action in UiAction::ALL {
+            assert_eq!(UiAction::from_name(&action.name()), Some(action));
+            for chord in action.default_chords() {
+                assert_eq!(Chord::from_symbol(&chord.symbol()), Some(chord));
+            }
+        }
+        let mut table = BindingTable::default();
+        table.set(UiAction::Map, &[key(KeyCode::Space)]);
+        assert_eq!(
+            table.conflicts(),
+            [Conflict {
+                chord: key(KeyCode::Space),
+                first: UiAction::Attack,
+                second: UiAction::Map
+            }]
+        );
+    }
+
+    #[test]
+    fn a_change_goes_to_the_profile_and_back() {
+        let mut table = BindingTable::default();
+        let shift_k = Chord {
+            modifiers: KeyModifiers::SHIFT,
+            control: Control::Key(KeyCode::KeyK),
+        };
+        table.set(
+            UiAction::Attack,
+            &[shift_k, pad(GamepadButton::RightTrigger)],
+        );
+        table.set(UiAction::Map, &[]);
+        let mut profile = Profile::parse("[OPTIONS]\r\nPlaySound=1\r\n");
+        table.write(&mut profile);
+        let text = profile.text();
+        assert!(
+            text.ends_with("[Bindings]\r\nattack=shift+key/KeyK gamepad/right-trigger\r\nmap=\r\n"),
+            "{text}"
+        );
+        assert_eq!(BindingTable::read(&Profile::parse(&text)), table);
+
+        table.reset(UiAction::Map);
+        assert!(table.is_default(UiAction::Map));
+        table.write(&mut profile);
+        assert_eq!(profile.string(BINDINGS_SECTION, "map"), None);
+        table.reset_all();
+        assert_eq!(table, BindingTable::default());
+    }
+
+    #[test]
+    fn a_change_of_play_goes_to_the_profile_text_and_back() {
+        let mut play = modern();
+        play.set_ui_binding(UiAction::Journal, &[key(KeyCode::KeyK)]);
+        let text = play.profile_text();
+        assert!(text.contains("journal=key/KeyK\r\n"), "{text}");
+        let mut next = Play::new(test_game::game(), 0);
+        next.load_profile(&text);
+        assert_eq!(next.binding_table(), play.binding_table());
+        next.reset_ui_bindings();
+        assert!(!next.profile_text().contains("journal="));
+    }
+
+    #[test]
+    fn the_modes_use_their_bindings() {
+        let mut play = Play::new(test_game::game(), 0);
+        play.start(0).unwrap();
+        assert_eq!(play.ui_mode(), UiMode::Classic);
+        assert_eq!(*play.bindings(), default_bindings());
+        play.set_ui_mode(UiMode::Modern);
+        play.advance_to(Duration::ZERO);
+        let actions = |play: &Play, code| {
+            play.bindings()
+                .actions(Control::Key(code))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            actions(&play, KeyCode::KeyA),
+            [
+                Action::Button(Buttons::LEFT),
+                Action::Ui(UiAction::JournalPreviousPage)
+            ]
+        );
+        assert_eq!(
+            actions(&play, KeyCode::Space),
+            [Action::Button(Buttons::ATTACK)]
+        );
+        assert_eq!(actions(&play, KeyCode::Insert), []);
+        assert!(!play.bindings().is_bound(Control::Char('w')));
+        play.set_ui_binding(UiAction::Attack, &[key(KeyCode::Insert)]);
+        play.advance_to(Duration::ZERO);
+        assert_eq!(
+            actions(&play, KeyCode::Insert),
+            [Action::Button(Buttons::ATTACK)]
+        );
+        play.set_ui_mode(UiMode::Classic);
+        play.advance_to(Duration::ZERO);
+        assert_eq!(*play.bindings(), default_bindings());
+    }
+
+    #[test]
+    fn debug_keys_need_debug_mode_and_ctrl_shift_in_the_modern_mode() {
+        let mut play = modern();
+        let frame_stats = |play: &Play| play.toggles().is_on(Toggle::FrameStats);
+        press(&mut play, KeyCode::KeyF, Some('f'), Change::Down);
+        press(&mut play, KeyCode::KeyF, Some('f'), Change::Up);
+        assert!(!frame_stats(&play), "F uses an item");
+        press(&mut play, KeyCode::ControlLeft, None, Change::Down);
+        press(&mut play, KeyCode::ShiftLeft, None, Change::Down);
+        press(&mut play, KeyCode::KeyF, Some('F'), Change::Down);
+        press(&mut play, KeyCode::KeyF, Some('F'), Change::Up);
+        assert!(!frame_stats(&play), "no debug mode");
+        play.set_debug_mode(true);
+        press(&mut play, KeyCode::KeyF, None, Change::Down);
+        press(&mut play, KeyCode::KeyF, None, Change::Up);
+        assert!(
+            frame_stats(&play),
+            "debug mode, Ctrl+Shift, a key without a character"
+        );
+        press(&mut play, KeyCode::ShiftLeft, None, Change::Up);
+        press(&mut play, KeyCode::KeyF, Some('f'), Change::Down);
+        assert!(frame_stats(&play), "Ctrl without Shift");
+
+        let mut classic = Play::new(test_game::game(), 0);
+        classic.start(0).unwrap();
+        press(&mut classic, KeyCode::KeyF, Some('f'), Change::Down);
+        assert!(frame_stats(&classic), "the classic mode does not change");
+    }
+
+    #[test]
+    fn the_new_keys_close_and_scroll_a_text_and_go_to_the_front_end() {
+        let mut play = modern();
+        let open = |play: &mut Play| {
+            play.session.as_mut().unwrap().state_mut().message = Some(Message {
+                anchor: Point { x: 100, y: 120 },
+                text: "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 \
+                       27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50"
+                    .into(),
+                game_dialog: false,
+                gives: None,
+            });
+        };
+        open(&mut play);
+        assert_eq!(play.ui_context(), UiContext::Text);
+        press(&mut play, KeyCode::ShiftLeft, None, Change::Down);
+        assert!(press(&mut play, KeyCode::KeyS, Some('S'), Change::Down));
+        assert_eq!(play.text_scroll(), 1);
+        press(&mut play, KeyCode::KeyS, Some('S'), Change::Up);
+        press(&mut play, KeyCode::ShiftLeft, None, Change::Up);
+        press(&mut play, KeyCode::KeyQ, Some('q'), Change::Down);
+        let mut time = Duration::ZERO;
+        while play.open_text().is_some() && time < Duration::from_secs(2) {
+            time += Duration::from_millis(50);
+            play.advance_to(time);
+        }
+        assert_eq!(play.open_text(), None, "Q closes the text");
+        press(&mut play, KeyCode::KeyQ, Some('q'), Change::Up);
+
+        assert_eq!(play.ui_context(), UiContext::Game);
+        for code in [KeyCode::Tab, KeyCode::KeyQ, KeyCode::Escape] {
+            press(&mut play, code, None, Change::Down);
+            press(&mut play, code, None, Change::Up);
+        }
+        assert_eq!(
+            play.take_ui_actions(),
+            [UiAction::Journal, UiAction::Options]
+        );
+        play.set_journal_open(true);
+        press(&mut play, KeyCode::KeyD, Some('d'), Change::Down);
+        press(&mut play, KeyCode::KeyD, Some('d'), Change::Up);
+        assert_eq!(play.take_ui_actions(), [UiAction::JournalNextPage]);
+        play.set_journal_open(false);
+
+        open(&mut play);
+        press(&mut play, KeyCode::Escape, None, Change::Down);
+        press(&mut play, KeyCode::Escape, None, Change::Up);
+        assert_eq!(
+            play.take_ui_actions(),
+            [],
+            "no options while a text is open"
+        );
+    }
+
+    /// [`modern`], after the start of the game: input then has its effect on the game.
+    fn modern_playing() -> (Play, Duration) {
+        let mut play = modern();
+        let start = Duration::from_secs(5);
+        let mut time = Duration::ZERO;
+        while time < start {
+            time += Duration::from_millis(20);
+            play.advance_to(time);
+        }
+        (play, start)
+    }
+
+    /// The mission text of Marcus gives the first item only when it closes with OK (see
+    /// `da_engine::talk`): "Close" closes it with cancel, as Esc in the original, and
+    /// "Continue" with OK.
+    #[test]
+    fn close_cancels_a_text_and_continue_closes_it_with_ok() {
+        let gives = (1, Position { x: 1, y: 1 });
+        let found_item_after = |close: &dyn Fn(&mut Play, Change, Duration)| {
+            let (mut play, start) = modern_playing();
+            play.session.as_mut().unwrap().state_mut().message = Some(Message {
+                anchor: Point { x: 100, y: 120 },
+                text: "the mission".into(),
+                game_dialog: true,
+                gives: Some(gives),
+            });
+            close(&mut play, Change::Down, start);
+            let end = start + Duration::from_millis(500);
+            play.advance_to(end);
+            close(&mut play, Change::Up, end);
+            assert_eq!(play.open_text(), None);
+            play.session.as_ref().unwrap().state().found_item
+        };
+        let with_key = |code, character| {
+            move |play: &mut Play, change, time| {
+                play.key(Device::KEYBOARD, Some(code), character, change, time);
+            }
+        };
+        let with_button = |button| {
+            move |play: &mut Play, change, time| {
+                play.control(ControlEvent {
+                    device: Device::gamepad(0),
+                    control: Control::Gamepad(button),
+                    change,
+                    time,
+                });
+            }
+        };
+        assert_eq!(found_item_after(&with_key(KeyCode::KeyQ, Some('q'))), None);
+        assert_eq!(found_item_after(&with_key(KeyCode::Escape, None)), None);
+        assert_eq!(found_item_after(&with_button(GamepadButton::East)), None);
+        for (code, character) in [
+            (KeyCode::KeyE, Some('e')),
+            (KeyCode::Enter, None),
+            (KeyCode::NumpadEnter, None),
+        ] {
+            assert_eq!(
+                found_item_after(&with_key(code, character)),
+                Some(gives),
+                "{code:?}"
+            );
+        }
+        assert_eq!(
+            found_item_after(&with_button(GamepadButton::South)),
+            Some(gives)
+        );
+    }
+
+    #[test]
+    fn p_pauses_out_of_debug_mode_and_can_change() {
+        let (mut play, start) = modern_playing();
+        let paused = |play: &Play| play.session.as_ref().unwrap().state().controls.paused;
+        let tap = |play: &mut Play, code, character, time| {
+            for change in [Change::Down, Change::Up] {
+                play.key(Device::KEYBOARD, Some(code), character, change, time);
+            }
+            play.advance_to(time + Duration::from_millis(200));
+        };
+        assert_eq!(
+            BindingTable::default().chords(UiAction::Pause),
+            [key(KeyCode::KeyP)]
+        );
+        assert!(!play.debug_mode());
+        tap(&mut play, KeyCode::KeyP, Some('p'), start);
+        assert!(paused(&play));
+        tap(
+            &mut play,
+            KeyCode::KeyP,
+            Some('p'),
+            start + Duration::from_secs(1),
+        );
+        assert!(!paused(&play));
+
+        play.set_ui_binding(UiAction::Pause, &[key(KeyCode::Insert)]);
+        tap(
+            &mut play,
+            KeyCode::KeyP,
+            Some('p'),
+            start + Duration::from_secs(2),
+        );
+        assert!(!paused(&play), "P has no action now");
+        tap(
+            &mut play,
+            KeyCode::Insert,
+            None,
+            start + Duration::from_secs(3),
+        );
+        assert!(paused(&play));
+    }
+
+    #[test]
+    fn each_debug_tool_has_a_name_and_works_by_name() {
+        let tools = DebugTool::all();
+        assert_eq!(tools.len(), DebugTool::ACTIONS.len() + TOGGLES.len() + 1);
+        for tool in &tools {
+            assert!(!tool.name().is_empty(), "{tool:?}");
+            assert_eq!(DebugTool::from_name(&tool.name()), Some(*tool));
+        }
+        assert!(!tools.contains(&DebugTool::Action(Action::Pause)));
+        let classic = default_bindings();
+        for character in ('a'..='z').chain(['+', '=', '-']) {
+            for action in classic.actions(Control::Char(character)) {
+                let game_control = matches!(
+                    action,
+                    Action::Button(_) | Action::DropItem(_) | Action::Pause
+                );
+                let debug = tools.contains(&DebugTool::Action(action));
+                assert_eq!(debug, !game_control, "{character}: {action:?}");
+                assert_eq!(debug, is_debug(action), "{character}: {action:?}");
+            }
+        }
+
+        let mut play = modern();
+        assert!(!play.debug_mode());
+        assert!(play.debug_action("toggle-frame-stats", Duration::ZERO));
+        assert!(play.toggles().is_on(Toggle::FrameStats));
+        assert!(play.debug_action("state-information", Duration::ZERO));
+        assert_eq!(play.ui_context(), UiContext::Text);
+        assert!(!play.debug_action("pause", Duration::ZERO));
+        assert!(!play.debug_action("", Duration::ZERO));
+    }
+}

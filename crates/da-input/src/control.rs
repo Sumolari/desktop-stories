@@ -155,6 +155,15 @@ impl GamepadButton {
             .map_or("", |(_, name)| name)
     }
 
+    /// The button with the stable name `name` (see [`Self::name`]).
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::NAMES
+            .iter()
+            .find(|(_, other)| *other == name)
+            .map(|(button, _)| *button)
+    }
+
     /// The text on or near the button, for a gamepad of `style`.
     #[must_use]
     pub fn label(self, style: GamepadStyle) -> &'static str {
@@ -349,6 +358,37 @@ impl Control {
             }
         }
     }
+
+    /// The control with the symbol name `symbol` (see [`Self::symbol`]), for example
+    /// from a settings file.
+    #[must_use]
+    pub fn from_symbol(symbol: &str) -> Option<Self> {
+        let (family, rest) = symbol.split_once('/')?;
+        match family {
+            "key" => KeyCode::from_code(rest).map(Self::Key),
+            "char" => {
+                let mut characters = rest.chars();
+                match (characters.next(), characters.next()) {
+                    (Some(character), None) => Some(Self::Char(character)),
+                    _ => None,
+                }
+            }
+            "gamepad" => GamepadButton::from_name(rest).map(Self::Gamepad),
+            "stick" => {
+                let (side, direction) = rest.split_once('/')?;
+                let stick = match side {
+                    "left" => Stick::Left,
+                    "right" => Stick::Right,
+                    _ => return None,
+                };
+                Direction8::ALL
+                    .into_iter()
+                    .find(|other| other.name() == direction)
+                    .map(|direction| Self::Stick(stick, direction))
+            }
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for Control {
@@ -367,6 +407,34 @@ mod tests {
             assert_eq!(KeyCode::from_code(key.code()), Some(*key));
         }
         assert_eq!(KeyCode::from_code("Fn"), None);
+    }
+
+    #[test]
+    fn symbols_read_back() {
+        let mut controls: Vec<Control> = KeyCode::ALL.iter().copied().map(Control::Key).collect();
+        controls.extend(
+            GamepadButton::NAMES
+                .iter()
+                .map(|(button, _)| Control::Gamepad(*button)),
+        );
+        for direction in Direction8::ALL {
+            controls.push(Control::Stick(Stick::Left, direction));
+            controls.push(Control::Stick(Stick::Right, direction));
+        }
+        controls.extend([Control::Char('+'), Control::Char('/'), Control::Char('w')]);
+        for control in controls {
+            assert_eq!(Control::from_symbol(&control.symbol()), Some(control));
+        }
+        for wrong in [
+            "",
+            "key/Fn",
+            "char/ab",
+            "gamepad/z",
+            "stick/middle/up",
+            "mouse/left",
+        ] {
+            assert_eq!(Control::from_symbol(wrong), None, "{wrong}");
+        }
     }
 
     #[test]

@@ -55,7 +55,7 @@ pub fn icons(game: &GameData, world: &World, teleport: bool) -> Vec<Option<u16>>
 /// The icon number of a cell (`seg3:0x4048`), from the zone kind that the generator
 /// asked for. The original also shows the icons of the cells that are not visited when
 /// game `+0xC3E` is set (by `seg5:0x1170`); the engine does not have that flag.
-fn icon(game: &GameData, world: &World, cell: &Cell, teleport: bool) -> Option<usize> {
+pub(crate) fn icon(game: &GameData, world: &World, cell: &Cell, teleport: bool) -> Option<usize> {
     let zone = cell.zone?;
     let kind = cell.kind?;
     let solved_or = |solved: usize, not_solved: usize| {
@@ -177,6 +177,18 @@ pub fn click(game: &GameData, world: &World, at: Point, teleport: bool) -> MapCl
     else {
         return MapClick::Close;
     };
+    visited_cell_click(game, world, point, &cell, teleport)
+}
+
+/// The part of [`click`] after the test of the visit: a click on the world cell `point`,
+/// which has the data `cell`.
+pub(crate) fn visited_cell_click(
+    game: &GameData,
+    world: &World,
+    point: generator::Point,
+    cell: &Cell,
+    teleport: bool,
+) -> MapClick {
     if cell.kind == Some(1) {
         let target = cell
             .zone

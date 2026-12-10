@@ -8,8 +8,13 @@ pub mod frame_stats;
 mod help;
 mod hud;
 pub mod input;
+mod journal;
 mod motion;
+mod ring;
+mod selection;
 pub mod toggles;
+mod ui_bindings;
+mod world_map;
 
 use std::time::Duration;
 
@@ -21,6 +26,7 @@ use da_engine::{
 };
 use da_formats::character::{CharacterKind, ITEM_FRAME};
 use da_formats::profile::Profile;
+use da_formats::save_extension::{self, ChunkId, Extension, ExtensionError};
 use da_formats::tile::TILE_SIZE;
 use da_formats::{GameData, ne};
 use da_input::{
@@ -36,10 +42,19 @@ pub use crate::help::HELP_FILE;
 use crate::help::{HelpKey, HelpView};
 pub use crate::hud::{CarriedItem, Hud, TextBubble};
 pub use crate::input::{Action, MENU_KEYS, default_bindings, gamepad_help, help_lines, key_help};
+pub use crate::journal::{JournalEntry, JournalRequest, Speaker};
 use crate::motion::{Cells, Motion};
+pub use crate::ring::PlayAreaRing;
+pub use crate::selection::{ItemKind, SelectedItem, UiMode};
 pub use crate::toggles::{TOGGLES, Toggle, ToggleInfo, Toggles};
+pub use crate::ui_bindings::{
+    BindingTable, Chord, Conflict, DEBUG_KEY_MODIFIERS, DebugTool, KeyModifiers, UiAction,
+    UiContext,
+};
 pub use da_audio::soundfont::FLUID_FILE_NAME as SOUND_FONT_FILE;
+pub use da_engine::map_overview::{CellMark, MapCell, MapOverview};
 use da_formats::help::Help as HelpFile;
+pub use da_render::{Edge, RING_SIZE, RingEdges, RingStyle, RingZone};
 
 /// The timer of the text dialog (`SetTimer`, `seg4:0xC5DC`). At each tick it scrolls the
 /// text by one line while a scroll button of the bubble shows as pushed (`seg4:0xD380`).
@@ -215,6 +230,9 @@ pub struct Play {
     shown_world_start_pass: Option<u32>,
     requests: Vec<Request>,
     audio: audio::Audio,
+    selection: selection::ItemSelection,
+    journal: journal::Journal,
+    ui_input: ui_bindings::UiInput,
 }
 
 /// Something that only the front end can do, for a command of the original.
@@ -436,6 +454,9 @@ impl Play {
             shown_world_start_pass: None,
             requests: Vec::new(),
             audio,
+            selection: selection::ItemSelection::default(),
+            journal: journal::Journal::default(),
+            ui_input: ui_bindings::UiInput::default(),
         }
     }
 
@@ -626,6 +647,7 @@ impl Play {
         {
             self.audio.set_synthesizer(synthesizer);
         }
+        self.read_ui_bindings(&profile);
         self.profile = profile;
         if self.toggles.is_on(Toggle::Windows95Music) {
             return;
@@ -781,6 +803,7 @@ impl Play {
     /// have (a zone, a debug world).
     fn begin(&mut self, state: GameState) {
         self.world_start = None;
+        self.journal.clear();
         self.install(state);
     }
 
@@ -788,6 +811,7 @@ impl Play {
     /// at once, else after the world start effect.
     fn begin_world(&mut self, state: GameState) {
         self.world_start = None;
+        self.journal.clear();
         let Some(session) = self.session.take() else {
             self.audio.world_starts();
             self.install(state);
@@ -894,11 +918,19 @@ impl Play {
             self.key_in_dialog(device, code, character, change, time);
             return true;
         }
+        self.sync_bindings(time);
+        if let Some(used) = self.modern_key(device, code, character, change, time) {
+            return used;
+        }
         if code == Some(KeyCode::F1) && change == Change::Down && !self.modifiers.ctrl {
             self.open_help(time);
             return true;
         }
-        if code == Some(KeyCode::F8) && change == Change::Down && self.modifiers.ctrl {
+        if code == Some(KeyCode::F8)
+            && change == Change::Down
+            && self.modifiers.ctrl
+            && self.ui_mode() == UiMode::Classic
+        {
             self.state_information(time);
             return true;
         }
@@ -1344,7 +1376,8 @@ impl Play {
     }
 
     /// "Guardar Mundo" (Ctrl+G): asks the front end to save the world file of the game
-    /// (see [`world_file::can_save`]).
+    /// (see [`world_file::can_save`]). The file is the world file of the original, then
+    /// the extension block of the port with the journal (see [`save_extension`]).
     fn save_world(&mut self, time: Duration) {
         self.catch_up(time);
         let Some(session) = &self.session else {
@@ -1354,7 +1387,11 @@ impl Play {
         if !world_file::can_save(state) {
             return;
         }
-        if let Some(bytes) = world_file::save(state, &self.game) {
+        let mut extension = Extension::default();
+        extension.set(ChunkId::JOURNAL, self.journal_text().into_bytes());
+        let bytes =
+            world_file::save(state, &self.game).and_then(|original| extension.to_file(&original));
+        if let Some(bytes) = bytes {
             self.log.push(format!(
                 "Guardar Mundo: zone {}, {} bytes",
                 state.world.zone,
@@ -1369,14 +1406,17 @@ impl Play {
 
     /// "Abrir Mundo" with the file that the front end read: a new game in the world of
     /// the file, which also takes its difficulty. For a file that is not a world, the
-    /// original shows string `0xE008` and the game goes on.
+    /// original shows string `0xE008` and the game goes on. A world file of the original
+    /// opens with an empty journal. When the extension block is not valid, the world
+    /// opens from the original data, and the log tells why.
     pub fn open_world(&mut self, bytes: &[u8], time: Duration) {
         self.catch_up(time);
         let random = self.session.as_ref().map_or_else(
             || Random::from(CRand::new(1)),
             |session| session.state().random.clone(),
         );
-        match world_file::load(bytes, &self.game, random) {
+        let file = save_extension::split(bytes);
+        match world_file::load(file.original, &self.game, random) {
             Ok(state) => {
                 self.difficulty = state.world.difficulty();
                 self.profile_changes += 1;
@@ -1385,12 +1425,41 @@ impl Play {
                     state.world.zone, self.difficulty
                 ));
                 self.begin_world(state);
+                self.open_extension(file.extension);
             }
             Err(error) => {
                 self.log.push(format!("Abrir Mundo: {error}"));
                 let mut lines = wrap(self.string(world_file::NOT_A_WORLD), DIALOG_LINE_LENGTH);
                 lines.push("Aceptar: Enter".to_owned());
                 self.open_dialog(lines, DialogKind::Information);
+            }
+        }
+    }
+
+    /// Puts back the data of the extension block of an opened world file. Call it after
+    /// [`Play::begin_world`], because that clears the journal.
+    fn open_extension(&mut self, extension: Result<Option<Extension>, ExtensionError>) {
+        let extension = match extension {
+            Ok(Some(extension)) => extension,
+            Ok(None) => {
+                self.journal.file_had_no_block = true;
+                return;
+            }
+            Err(error) => {
+                self.log.push(format!(
+                    "Abrir Mundo: only the original data loads: {error}"
+                ));
+                self.journal.file_had_no_block = true;
+                return;
+            }
+        };
+        if let Some(journal) = extension.get(ChunkId::JOURNAL) {
+            let loaded = std::str::from_utf8(journal)
+                .map_err(|error| error.to_string())
+                .and_then(|text| self.load_journal(text));
+            if let Err(error) = loaded {
+                self.log
+                    .push(format!("Abrir Mundo: the journal does not load: {error}"));
             }
         }
     }
@@ -1430,6 +1499,7 @@ impl Play {
 
     /// Gives a control of a device that went down or up, for example a gamepad button.
     pub fn control(&mut self, event: ControlEvent) {
+        self.sync_bindings(event.time);
         let transitions = self.mixer.control(event);
         self.run(&transitions);
     }
@@ -1472,6 +1542,15 @@ impl Play {
                     if change == Change::Down && [Buttons::UP, Buttons::DOWN].contains(&button) {
                         self.scroll_text(button == Buttons::DOWN);
                     }
+                    if change == Change::Down && button == Buttons::CANCEL {
+                        self.deselect_item();
+                    }
+                    buttons_changed = true;
+                }
+                (Action::Ui(UiAction::CloseDialog), Change::Up) => buttons_changed = true,
+                (Action::Ui(UiAction::CloseDialog), Change::Down)
+                    if self.ui_held_button(UiAction::CloseDialog).is_some() =>
+                {
                     buttons_changed = true;
                 }
                 (action, change) => {
@@ -1658,6 +1737,9 @@ impl Play {
                 .into_iter()
                 .fold(Buttons::NONE, |held, action| match action {
                     Action::Button(button) => held.with(button),
+                    Action::Ui(action) => self
+                        .ui_held_button(action)
+                        .map_or(held, |button| held.with(button)),
                     _ => held,
                 });
         if let Some(session) = &mut self.session {
@@ -1672,6 +1754,7 @@ impl Play {
     /// Runs the ticks that are due at `time` of the front-end clock. Returns whether the
     /// picture changed since the last call.
     pub fn advance_to(&mut self, time: Duration) -> bool {
+        self.sync_bindings(time);
         if self.world_start.is_some() {
             let pass = self.world_start_pass(time);
             if pass.is_some() {
@@ -1921,6 +2004,7 @@ impl Play {
             .shown_scene()
             .map_or_default(|(scene, _, _)| Hud::new(&scene, self.text_scroll()));
         hud.dialog = self.dialog.as_ref().map(|dialog| dialog.lines.clone());
+        hud.selected = self.selected_item();
         hud
     }
 
@@ -1994,6 +2078,10 @@ impl Play {
                 self.set_synthesizer(next);
                 self.log.push(format!("synthesizer: {}", next.name()));
             }
+            Action::DropItem(index) if self.select_with_key(index) => {}
+            Action::UseSelectedItem => self.use_selected_on_hero(time),
+            Action::DeselectItem => self.deselect_item(),
+            Action::Ui(action) => self.ui_action(action),
             _ => self.game_action(key),
         }
     }
@@ -2045,6 +2133,9 @@ impl Play {
             | Action::NewWorld
             | Action::DebugWorld
             | Action::NextSynthesizer
+            | Action::UseSelectedItem
+            | Action::DeselectItem
+            | Action::Ui(_)
             | Action::FlipToggle(_) => {}
         }
     }
@@ -2069,6 +2160,7 @@ impl Play {
     fn report(&mut self, outcomes: &[Outcome]) {
         for outcome in outcomes {
             self.redraw = true;
+            self.journal.record(&self.game, outcome);
             if let Command::Tick(_) = outcome.command {
                 self.cells_before = self.cells_now.take();
                 self.cells_now = Some(Cells::of(&outcome.state.world));

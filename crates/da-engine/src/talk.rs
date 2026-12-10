@@ -19,6 +19,7 @@ use da_formats::GameData;
 use da_formats::puzzle::Puzzle;
 
 use crate::controls::{CELL, Point};
+use crate::generator::Cell;
 use crate::script::Message;
 use crate::world::{GameEnd, OBJECT_LAYER, Position, World, cell_number};
 
@@ -94,6 +95,14 @@ pub(crate) fn talk(world: &World, game: &GameData, cell: Position) -> Option<Mes
     };
     let anchor = world.cell_anchor(cell_number(cell.x), cell_number(cell.y));
     Some(game_dialog(anchor, text, None))
+}
+
+/// The character tiles that [`talk`] lets speak in the world cell `cell`: Marcus Brody in
+/// the start cell, and the character item of a gate cell.
+pub(crate) fn speakers(cell: &Cell) -> Vec<u16> {
+    let marcus = (cell.kind == Some(START_CELL_KIND)).then_some(MARCUS_BRODY);
+    let gate_character = cell.gate.and(cell.hotspot_item);
+    marcus.into_iter().chain(gate_character).collect()
 }
 
 fn game_dialog(anchor: Point, text: String, gives: Option<(u16, Position)>) -> Message {

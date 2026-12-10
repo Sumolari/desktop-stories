@@ -544,6 +544,69 @@ fn ctrl_g_saves_the_world_and_ctrl_a_opens_it() {
     assert_eq!(run.hero(), hero, "the hero is back where the file has it");
 }
 
+/// The world file of Ctrl+G is the world file of the original, then an extension block
+/// with the journal. "Abrir Mundo" puts the journal back. The world file of the original
+/// (the file without the block) opens with an empty journal. A damaged block opens the
+/// world from the original data, and the log tells why.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn the_world_file_keeps_the_journal() {
+    use da_formats::save_extension::{self, ChunkId, ExtensionError};
+    let mut run = Run::new();
+    run.wait(3000);
+    let journal = "DA-JOURNAL 1\n0\t0\t120\t\thero\t0\t\tHola\n";
+    run.play.load_journal(journal).unwrap();
+    assert!(!run.play.opened_without_journal(), "a new game");
+    run.key(KeyCode::ControlLeft, Change::Down);
+    run.tap_key(KeyCode::KeyG);
+    run.key(KeyCode::ControlLeft, Change::Up);
+    let requests = run.play.take_requests();
+    let [da_frontend::Request::SaveWorld { name, bytes }] = requests.as_slice() else {
+        panic!("one save request: {requests:?}");
+    };
+    assert_eq!(*name, "SAVEGAME.WLD");
+    let file = save_extension::split(bytes);
+    assert!(file.original.starts_with(b"INDYSAV44"));
+    let extension = file.extension.clone().unwrap().unwrap();
+    assert_eq!(extension.get(ChunkId::JOURNAL), Some(journal.as_bytes()));
+
+    let open = |run: &mut Run, bytes: &[u8]| {
+        run.play.take_log();
+        run.play.open_world(bytes, run.time);
+        let log = run.play.take_log();
+        assert!(log[0].starts_with("Abrir Mundo: zone "), "{log:?}");
+        run.wait(3000);
+        (
+            log,
+            run.play.journal_text(),
+            run.play.opened_without_journal(),
+        )
+    };
+    let (log, text, no_journal) = open(&mut run, bytes);
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert_eq!(text, journal);
+    assert!(!no_journal);
+
+    let (log, text, no_journal) = open(&mut run, file.original);
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert_eq!(text, "DA-JOURNAL 1\n", "a new world clears the journal");
+    assert!(no_journal, "a file of the original has no journal");
+
+    let mut damaged = bytes.clone();
+    let last_payload_byte = damaged.len() - 17;
+    damaged[last_payload_byte] ^= 0xFF;
+    let (log, text, no_journal) = open(&mut run, &damaged);
+    assert!(no_journal, "a damaged block gives no journal");
+    let error = ExtensionError::BadChecksum;
+    assert_eq!(
+        log[1..],
+        [format!(
+            "Abrir Mundo: only the original data loads: {error}"
+        )]
+    );
+    assert_eq!(text, "DA-JOURNAL 1\n");
+}
+
 /// Ctrl+C opens the box of dialog 100; while it is open, the keys go to the box, and Enter
 /// closes it.
 #[test]
