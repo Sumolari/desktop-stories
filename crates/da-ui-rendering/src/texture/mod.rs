@@ -1,0 +1,224 @@
+//! Textures: the noise of the SVG `feTurbulence` filters and the repeating line patterns
+//! (section 3.6 and answer 51 of `docs/ui-rework/rust-ui-plan.md`).
+//!
+//! # Source of the noise
+//!
+//! [`turbulence`] is a port of the C reference code in SVG 1.1 (Second Edition), section
+//! 15.24 "Filter primitive `feTurbulence`" (<https://www.w3.org/TR/SVG11/filters.html#feTurbulenceElement>):
+//! the random generator of Park and Miller, `init` (the lattice and gradient tables),
+//! `noise2` (the `s_curve` and `lerp` of the lattice), `turbulence` (the octaves and the
+//! stitch values), and the spec text that changes a result to a color value. One change:
+//! when a random gradient has length zero, the reference code divides by zero; this port
+//! keeps a zero vector.
+//!
+//! # The UI filters
+//!
+//! The deleted HTML UI had three `feTurbulence` filters, all for the leather of the journal
+//! cover (`.leather-oiled`, `web/ui/screens/journal/journal.css:102-104` at commit
+//! `43f7f98`). Each one is a `feTurbulence` and then a `feColorMatrix`, with the default
+//! `color-interpolation-filters: linearRGB`. So the noise and the matrix work in linear RGB,
+//! and the result changes to sRGB at the end. [`noise`] makes the same layers, in the same
+//! order as the CSS `background-image` list. The CSS had no paper noise.
+//!
+//! The point of a device pixel is as in Chromium: the center of the pixel in user space, plus
+//! 0.5 (Skia `src/opts/SkRasterPipeline_opts.h`, stage `perlin_noise`:
+//! `noiseVecX = (r + 0.5) * baseFrequencyX`). At a scale of 1 this is the pixel corner plus
+//! one pixel. The golden test in `tests/texture.rs` compares this module with PNGs that
+//! headless Chromium made from the same filters (`tests/texture/render.mjs`).
+//!
+//! Chromium uses at most 9 octaves (`fe_turbulence.cc` of Blink); the spec and this port have
+//! no limit. Skia computes in `f32`; this port computes in `f64`, as the reference code.
+
+pub mod lines;
+pub mod turbulence;
+
+use da_ui_model::NoiseKind;
+use tiny_skia::{Pixmap, PixmapPaint, PremultipliedColorU8, Transform};
+
+pub use lines::line_pattern;
+pub use turbulence::{StitchTile, Turbulence, TurbulenceParams, TurbulenceType};
+
+/// The offset in user space (CSS px) that Skia adds to the center of a pixel before it
+/// samples the noise. See the module doc.
+const SAMPLE_OFFSET: f64 = 0.5;
+
+/// One SVG filter: a `feTurbulence`, then an optional `feColorMatrix type="matrix"`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NoiseLayer {
+    pub turbulence: TurbulenceParams,
+    /// The 20 values of `feColorMatrix`, row by row (R, G, B, A rows; R, G, B, A, 1 columns).
+    pub color_matrix: Option<[f64; 20]>,
+    /// `true` for `color-interpolation-filters: linearRGB` (the default), `false` for `sRGB`.
+    pub linear_rgb: bool,
+}
+
+const fn leather_layer(
+    kind: TurbulenceType,
+    base_frequency: (f64, f64),
+    num_octaves: u32,
+    seed: f64,
+    color: [f64; 3],
+    alpha: (f64, f64),
+) -> NoiseLayer {
+    NoiseLayer {
+        turbulence: TurbulenceParams {
+            kind,
+            base_frequency,
+            num_octaves,
+            seed,
+            stitch: None,
+        },
+        color_matrix: Some([
+            0.0, 0.0, 0.0, 0.0, color[0], //
+            0.0, 0.0, 0.0, 0.0, color[1], //
+            0.0, 0.0, 0.0, 0.0, color[2], //
+            0.0, 0.0, 0.0, alpha.0, alpha.1,
+        ]),
+        linear_rgb: true,
+    }
+}
+
+/// The fine grain of the leather (filter `g`, `journal.css:102` at `43f7f98`).
+pub const LEATHER_GRAIN: NoiseLayer = leather_layer(
+    TurbulenceType::FractalNoise,
+    (0.9, 0.9),
+    3,
+    7.0,
+    [0.10, 0.06, 0.02],
+    (1.1, -0.35),
+);
+
+/// The creases of the leather (filter `c`, `journal.css:103` at `43f7f98`).
+pub const LEATHER_CREASES: NoiseLayer = leather_layer(
+    TurbulenceType::Turbulence,
+    (0.006, 0.022),
+    4,
+    3.0,
+    [0.13, 0.06, 0.02],
+    (-2.6, 0.62),
+);
+
+/// The large spots of the leather (filter `m`, `journal.css:104` at `43f7f98`).
+pub const LEATHER_MOTTLE: NoiseLayer = leather_layer(
+    TurbulenceType::FractalNoise,
+    (0.018, 0.018),
+    3,
+    11.0,
+    [0.2, 0.1, 0.04],
+    (1.6, -0.55),
+);
+
+/// Makes the noise texture `kind` of `width` × `height` device pixels, with `scale` device
+/// pixels for each CSS pixel. The texture has only the noise layers, on a clear background;
+/// the color under them is a separate fill. A size of zero becomes one.
+///
+/// [`NoiseKind::Leather`]: [`LEATHER_MOTTLE`], then [`LEATHER_CREASES`], then
+/// [`LEATHER_GRAIN`] on top, as the CSS `background-image` list. The CSS repeated its
+/// 1400 × 1000 tile; this function makes noise for the full size and does not repeat.
+#[must_use]
+pub fn noise(kind: NoiseKind, width: u32, height: u32, scale: f32) -> Pixmap {
+    let mut pixmap = new_pixmap(width, height);
+    match kind {
+        NoiseKind::Leather => {
+            for layer in [&LEATHER_MOTTLE, &LEATHER_CREASES, &LEATHER_GRAIN] {
+                let top = render_layer(layer, width, height, scale);
+                pixmap.draw_pixmap(
+                    0,
+                    0,
+                    top.as_ref(),
+                    &PixmapPaint::default(),
+                    Transform::identity(),
+                    None,
+                );
+            }
+        }
+    }
+    pixmap
+}
+
+/// Makes the result of one filter as Chromium does: the noise in the filter color space, the
+/// color matrix on straight alpha, clamped to 0..1, the change from linear RGB to sRGB, and
+/// then premultiplied alpha at 8 bits.
+#[must_use]
+pub fn render_layer(layer: &NoiseLayer, width: u32, height: u32, scale: f32) -> Pixmap {
+    let mut pixmap = new_pixmap(width, height);
+    let turbulence = Turbulence::new(&layer.turbulence);
+    let used = used_channels(layer.color_matrix.as_ref());
+    let scale = f64::from(scale);
+    let row_width = pixmap.width() as usize;
+    for (index, pixel) in pixmap.pixels_mut().iter_mut().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let point = [
+            ((index % row_width) as f64 + 0.5) / scale + SAMPLE_OFFSET,
+            ((index / row_width) as f64 + 0.5) / scale + SAMPLE_OFFSET,
+        ];
+        let mut rgba = [0.0; 4];
+        for (channel, value) in rgba.iter_mut().enumerate() {
+            if used[channel] {
+                *value = turbulence.channel(channel, point);
+            }
+        }
+        if let Some(matrix) = &layer.color_matrix {
+            rgba = apply_matrix(matrix, rgba);
+        }
+        if layer.linear_rgb {
+            for value in &mut rgba[..3] {
+                *value = linear_to_srgb(*value);
+            }
+        }
+        *pixel = premultiply(rgba);
+    }
+    pixmap
+}
+
+fn new_pixmap(width: u32, height: u32) -> Pixmap {
+    Pixmap::new(width.max(1), height.max(1)).unwrap_or_else(|| unreachable_size(width, height))
+}
+
+#[cold]
+fn unreachable_size(width: u32, height: u32) -> ! {
+    panic!("a {width} × {height} texture is too large for tiny-skia")
+}
+
+/// The noise channels that the color matrix reads (all four with no matrix).
+fn used_channels(matrix: Option<&[f64; 20]>) -> [bool; 4] {
+    let mut used = [true; 4];
+    if let Some(matrix) = matrix {
+        for (channel, flag) in used.iter_mut().enumerate() {
+            *flag = (0..4).any(|row| matrix[row * 5 + channel] != 0.0);
+        }
+    }
+    used
+}
+
+fn apply_matrix(matrix: &[f64; 20], rgba: [f64; 4]) -> [f64; 4] {
+    let mut out = [0.0; 4];
+    for (row, value) in out.iter_mut().enumerate() {
+        let m = &matrix[row * 5..row * 5 + 5];
+        *value = (m[0] * rgba[0] + m[1] * rgba[1] + m[2] * rgba[2] + m[3] * rgba[3] + m[4])
+            .clamp(0.0, 1.0);
+    }
+    out
+}
+
+/// The sRGB transfer function (IEC 61966-2-1).
+fn linear_to_srgb(value: f64) -> f64 {
+    if value <= 0.003_130_8 {
+        value * 12.92
+    } else {
+        1.055 * value.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+fn premultiply(rgba: [f64; 4]) -> PremultipliedColorU8 {
+    let alpha = rgba[3];
+    let byte = |value: f64| {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let byte = (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+        byte
+    };
+    let a = byte(alpha);
+    let channel = |value: f64| byte(value * alpha).min(a);
+    PremultipliedColorU8::from_rgba(channel(rgba[0]), channel(rgba[1]), channel(rgba[2]), a)
+        .unwrap_or(PremultipliedColorU8::TRANSPARENT)
+}

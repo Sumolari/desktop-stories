@@ -7,8 +7,16 @@
 //!
 //! Phase 0 of `docs/ui-rework/rust-ui-plan.md`: only the pieces that test the stack.
 
+pub mod blur;
+pub mod cpu;
+pub mod draw;
+pub mod fog;
 pub mod gpu;
+pub mod icons;
 pub mod path;
 pub mod text;
+pub mod texture;
 
+pub use cpu::CpuRenderer;
+pub use draw::{RenderError, Renderer, Texture, TextureSlot};
 pub use text::{ShapedLine, Text};

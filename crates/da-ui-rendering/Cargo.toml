@@ -17,6 +17,9 @@ wgpu = { version = "31", features = ["webgl"] }
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash", "wasm-web"] }
 
 [dev-dependencies]
+da-formats = { path = "../da-formats" }
+da-input = { path = "../da-input" }
+da-frontend = { path = "../da-frontend", default-features = false }
 pollster = "1"
 
 [lints]

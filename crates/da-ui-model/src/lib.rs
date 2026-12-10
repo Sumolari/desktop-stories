@@ -14,6 +14,7 @@
 
 pub mod a11y;
 pub mod dialogs;
+pub mod fog;
 pub mod hit;
 pub mod hud_geometry;
 pub mod input;
@@ -345,8 +346,8 @@ pub struct LinePattern {
 /// makes each texture once for each size and keeps it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NoiseKind {
+    /// The leather of the journal cover. The deleted CSS has no other noise.
     Leather,
-    Paper,
 }
 
 /// The paint of a fill or stroke.
@@ -379,12 +380,46 @@ pub struct Dash {
     pub offset: f32,
 }
 
+/// The form of the open ends of a stroke (CSS `stroke-linecap`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LineCap {
+    #[default]
+    Butt,
+    Round,
+    Square,
+}
+
+/// The form of the corners of a stroke (CSS `stroke-linejoin`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LineJoin {
+    #[default]
+    Miter,
+    Round,
+    Bevel,
+}
+
 /// The line along the edge of a shape.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stroke {
     pub width: f32,
     pub paint: Paint,
     pub dash: Option<Dash>,
+    pub cap: LineCap,
+    pub join: LineJoin,
+}
+
+impl Stroke {
+    /// A stroke with butt caps, miter joins and no dash (the CSS defaults).
+    #[must_use]
+    pub const fn new(width: f32, paint: Paint) -> Self {
+        Self {
+            width,
+            paint,
+            dash: None,
+            cap: LineCap::Butt,
+            join: LineJoin::Miter,
+        }
+    }
 }
 
 /// A name for a picture that a back end makes once and keeps (a blur mask, a static
@@ -474,7 +509,12 @@ pub struct Shadow {
     pub cache: CacheKey,
     pub shape: Shape,
     pub offset: PointF,
+    /// The CSS `box-shadow` blur radius: two times the standard deviation of the blur. The
+    /// length in CSS `drop-shadow()` is the standard deviation, so give two times that length.
     pub blur_px: f32,
+    /// The shape grows by this length before the blur (shrinks if negative). Rects, rounded
+    /// rects, ellipses and ring arcs grow exactly; polygons and paths grow by a stroke with
+    /// round joins and do not shrink.
     pub spread_px: f32,
     pub color: Rgba,
     /// An inner shadow, inside the shape.

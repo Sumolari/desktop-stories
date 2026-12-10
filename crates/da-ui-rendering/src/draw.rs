@@ -1,0 +1,88 @@
+//! The drawing interface that both back ends implement (section 3.2 of the plan).
+//!
+//! The host or the UI registers the pictures that images come from ([`Texture`]) by their
+//! [`TextureId`]. Then it gives each new [`Scene`] with its [`Damage`]. The back end draws
+//! and tells which rects changed, so that the host shows only them.
+
+use da_ui_model::{Damage, Scene, TextureId};
+
+/// The RGBA8 pixels of a picture, with straight (not premultiplied) alpha, row by row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Texture {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+impl Texture {
+    /// A texture from its pixels; `None` if the byte count is not `width × height × 4`.
+    #[must_use]
+    pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Option<Self> {
+        let expected = usize::try_from(u64::from(width) * u64::from(height) * 4).ok()?;
+        (rgba.len() == expected && width > 0 && height > 0).then_some(Self {
+            width,
+            height,
+            rgba,
+        })
+    }
+}
+
+/// The place of a texture in a back end. A new frame of the game picture or a new version of a
+/// picture replaces the texture in the same slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TextureSlot {
+    GameView,
+    Tiles,
+    Art,
+    Picture(u32),
+}
+
+impl From<TextureId> for TextureSlot {
+    fn from(id: TextureId) -> Self {
+        match id {
+            TextureId::GameView { .. } => Self::GameView,
+            TextureId::Tiles => Self::Tiles,
+            TextureId::Art => Self::Art,
+            TextureId::Picture { id, .. } => Self::Picture(id),
+        }
+    }
+}
+
+/// A scene that the back end cannot draw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderError {
+    /// The scene breaks a rule of [`Scene::check`].
+    Scene(da_ui_model::SceneError),
+    /// The scene has no pixel, or it is too large for the back end.
+    Size { width: u32, height: u32 },
+}
+
+impl std::fmt::Display for RenderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Scene(error) => write!(f, "the scene is not valid: {error:?}"),
+            Self::Size { width, height } => {
+                write!(f, "the back end cannot draw a scene of {width} × {height}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for RenderError {}
+
+/// One back end: the CPU (`tiny-skia`) or the GPU (`wgpu`).
+pub trait Renderer {
+    /// Puts `texture` in the slot of `id`. It replaces the texture that was in that slot.
+    fn set_texture(&mut self, id: TextureId, texture: Texture);
+
+    /// Removes the texture of the slot. Images from that slot then draw nothing.
+    fn remove_texture(&mut self, slot: TextureSlot);
+
+    /// Draws `scene`. A back end that can draw parts of the frame draws only `damage`; the
+    /// first frame and a new size always draw all. Gives the rects that it drew.
+    ///
+    /// # Errors
+    ///
+    /// When the scene is not valid or its size is not possible.
+    fn render(&mut self, scene: &Scene, damage: &Damage) -> Result<Damage, RenderError>;
+}
