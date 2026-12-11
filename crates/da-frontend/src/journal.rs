@@ -14,17 +14,23 @@
 //! extension block of the world file (`da_formats::save_extension`), and "Abrir Mundo"
 //! reads it back.
 
-use da_engine::{Event, GameState, OBJECT_LAYER, Outcome, Point, Position, World, WorldMap};
+use da_engine::{BANANA_TEXT, Event, GameState, OBJECT_LAYER, Outcome, Position, World, WorldMap};
 use da_formats::GameData;
+use da_formats::action::{Action, Command};
+use da_formats::opcode::{conditions as c, instructions as i};
 
 use crate::Play;
+use crate::speakers::{goal_speaker, shown_speaker, speaker_name};
 
 /// The first line of [`Play::journal_text`], with the version of the format.
 const HEADER: &str = "DA-JOURNAL 1";
 const FIELD_COUNT: usize = 8;
+/// The frame of a character that faces down.
+const FACING_DOWN: usize = 1;
 
 /// Who says a text. The engine knows only the play-area pixel where the bubble points,
-/// so the speaker is the thing at that cell when the bubble opens.
+/// so the speaker comes from that cell and from the action that shows the text (see
+/// `speaker`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Speaker {
     /// The bubble points at the hero.
@@ -112,11 +118,8 @@ impl Journal {
 
     fn add(&mut self, game: &GameData, state: &GameState, message: &da_engine::Message) {
         let world = &state.world;
-        let speaker = speaker(world, message.anchor);
-        let name = match speaker {
-            Speaker::Tile(tile) => game.tile_names.get(&tile).cloned(),
-            _ => None,
-        };
+        let speaker = shown_speaker(game, speaker(game, state, message));
+        let name = speaker_name(game, speaker);
         let talk = match self.entries.last() {
             Some(last) if self.talk_open => last.talk,
             Some(last) => last.talk + 1,
@@ -203,9 +206,23 @@ impl Journal {
     }
 }
 
-/// The thing at the cell where the bubble at `anchor` points.
-fn speaker(world: &World, anchor: Point) -> Speaker {
-    if anchor == world.hero_anchor() {
+/// The thing that says `message`. A desk text of a goal puzzle of the speaker table has the speaker
+/// of that table. Else a bubble of a script points at a cell; the speaker is,
+/// in this order: a tile that the same action put on that cell before the text, the
+/// object tile that a condition of the action names at that cell (in zone 80 a spider
+/// `CHAR` stands on the cells where the people of the bump conditions speak), the tile
+/// on the object layer of the cell, a character on the cell, a named tile on another layer
+/// of the cell (the statue of zone 284), else unknown. The journal shows some tiles as
+/// another speaker: see [`shown_speaker`].
+///
+/// The bananas text is the text of the hero: the original points its bubble at another
+/// cell (see [`BANANA_TEXT`]).
+fn speaker(game: &GameData, state: &GameState, message: &da_engine::Message) -> Speaker {
+    let world = &state.world;
+    if let Some(speaker) = goal_speaker(game, world, &message.text) {
+        return speaker;
+    }
+    if message.anchor == world.hero_anchor() || message.text == BANANA_TEXT {
         return Speaker::Hero;
     }
     let zone = world.current_zone();
@@ -215,21 +232,93 @@ fn speaker(world: &World, anchor: Point) -> Speaker {
     };
     let Some(cell) = (0..zone.height)
         .flat_map(|y| (0..zone.width).map(move |x| Position { x, y }))
-        .find(|&cell| anchor_of(cell) == anchor)
+        .find(|&cell| anchor_of(cell) == message.anchor)
     else {
         return Speaker::Unknown;
     };
     let zone_state = world.zone_state();
-    let character = zone_state
+    let object_tile = zone_state.tile(cell, OBJECT_LAYER);
+    if let Some((action, said_at)) = saying_action(game, state) {
+        let before = &action.instructions[..said_at];
+        if let Some(tile) = object_tile.filter(|_| puts_tile_on(before, cell)) {
+            return Speaker::Tile(tile);
+        }
+        if let Some(tile) = condition_tile(&action.conditions, cell) {
+            return Speaker::Tile(tile);
+        }
+    }
+    if let Some(tile) = object_tile {
+        return Speaker::Tile(tile);
+    }
+    zone_state
         .characters
         .iter()
         .find(|placed| placed.enabled && placed.position == cell)
-        .and_then(|placed| placed.character);
-    match (character, zone_state.tile(cell, OBJECT_LAYER)) {
-        (Some(character), _) => Speaker::Character(character),
-        (None, Some(tile)) => Speaker::Tile(tile),
-        (None, None) => Speaker::Unknown,
-    }
+        .and_then(|placed| placed.character)
+        .map(Speaker::Character)
+        .or_else(|| {
+            (0..da_formats::zone::LAYERS)
+                .rev()
+                .filter(|&layer| layer != OBJECT_LAYER)
+                .filter_map(|layer| zone_state.tile(cell, layer))
+                .map(Speaker::Tile)
+                .find(|&tile| speaker_name(game, tile).is_some())
+        })
+        .unwrap_or(Speaker::Unknown)
+}
+
+/// The action of the script whose text shows now, and the place of that text in it.
+fn saying_action<'a>(game: &'a GameData, state: &GameState) -> Option<(&'a Action, usize)> {
+    let script = state.script.as_ref()?;
+    let action = game.actions.get(&script.zone)?.get(script.action)?;
+    let said_at = script.instruction?.checked_sub(1)?;
+    let said = action.instructions.get(said_at)?;
+    (said.opcode == i::CHARACTER_SAYS).then_some((action, said_at))
+}
+
+/// Whether the last of `instructions` that changes the object layer of `cell` puts a
+/// tile there: "place tile" on the cell, or "move tile" to it.
+fn puts_tile_on(instructions: &[Command], cell: Position) -> bool {
+    instructions
+        .iter()
+        .rev()
+        .filter(|command| is_object_layer(command.arguments[2]))
+        .find_map(|command| {
+            let a = command.arguments;
+            let puts = match command.opcode {
+                i::PLACE_TILE => is_cell(a[0], a[1], cell),
+                i::MOVE_TILE => is_cell(a[3], a[4], cell),
+                _ => false,
+            };
+            let empties = match command.opcode {
+                i::REMOVE_TILE => is_cell(a[0], a[1], cell),
+                i::MOVE_TILE => is_cell(a[0], a[1], cell) && !puts,
+                _ => false,
+            };
+            (puts || empties).then_some(puts)
+        })
+        .unwrap_or(false)
+}
+
+/// The object tile that "bump into" or "use item on" of `conditions` names at `cell`.
+fn condition_tile(conditions: &[Command], cell: Position) -> Option<u16> {
+    conditions.iter().find_map(|condition| {
+        let a = condition.arguments;
+        let tile = match condition.opcode {
+            c::BUMP_INTO if is_cell(a[0], a[1], cell) => a[2],
+            c::USE_ITEM_ON if is_cell(a[0], a[1], cell) && is_object_layer(a[2]) => a[3],
+            _ => return None,
+        };
+        u16::try_from(tile).ok()
+    })
+}
+
+fn is_cell(x: i16, y: i16, cell: Position) -> bool {
+    usize::try_from(x).ok() == Some(cell.x) && usize::try_from(y).ok() == Some(cell.y)
+}
+
+fn is_object_layer(layer: i16) -> bool {
+    usize::try_from(layer).ok() == Some(OBJECT_LAYER)
 }
 
 /// The same conditions as the talk of a gate cell in `da_engine` (`talk.rs`): the person
@@ -322,6 +411,16 @@ impl Play {
         self.journal.entries()
     }
 
+    /// The face of the character `character` of the `CHAR` section, for the journal: its
+    /// tile that faces down (frame 1, the column of a step down).
+    #[must_use]
+    pub fn character_face(&self, character: u16) -> Option<u16> {
+        self.game
+            .characters
+            .get(&character)
+            .and_then(|character| character.frames[FACING_DOWN])
+    }
+
     /// True when the current game comes from a world file with no valid extension block
     /// of the port, so it opened with an empty journal: a file of the original game, or
     /// a file of the port that the original game saved again. The new UI shows a note
@@ -368,6 +467,7 @@ mod tests {
     use da_engine::generator::{self, CELLS, Cell};
     use da_engine::test_game::{ROCK, game};
     use da_engine::{Buttons, Command, Message, PlacedCharacter, ScriptRun, Shot, Trigger};
+    use da_formats::action::{Action as Script, Command as ScriptCommand};
 
     use super::*;
 
@@ -469,16 +569,13 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_character_of_the_zone_is_the_speaker_at_its_cell() {
-        let mut state = state();
-        let at = Position { x: 2, y: 0 };
+    fn place_character(state: &mut GameState, at: Position, character: u16) {
         state
             .world
             .zone_state_mut()
             .characters
             .push(PlacedCharacter {
-                character: Some(7),
+                character: Some(character),
                 position: at,
                 enabled: true,
                 damage: 0,
@@ -493,10 +590,144 @@ mod tests {
                 rolling: false,
                 roll_frame: 0,
             });
+    }
+
+    #[test]
+    fn a_character_of_the_zone_is_the_speaker_at_its_cell() {
+        let mut state = state();
+        let at = Position { x: 2, y: 0 };
+        place_character(&mut state, at, 7);
         say(&mut state, Some(at), "hola");
         let mut journal = Journal::default();
         journal.record(&game(), &outcome(&state, true));
         assert_eq!(texts(&journal), [(0, Speaker::Character(7), "hola")]);
+    }
+
+    /// Zone 80: a spider stands on the cell of the person that speaks.
+    #[test]
+    fn the_object_tile_speaks_before_a_character_on_its_cell() {
+        let mut state = state();
+        let at = Position { x: 0, y: 0 };
+        place_character(&mut state, at, 7);
+        say(&mut state, Some(at), "hola");
+        let mut journal = Journal::default();
+        journal.record(&game(), &outcome(&state, true));
+        assert_eq!(texts(&journal), [(0, Speaker::Tile(NAMED), "hola")]);
+    }
+
+    /// A script that runs `instructions` and then says a text at (0, 0), after a bump
+    /// into the tile `BUMPED` at (0, 0). The state is at that text.
+    fn script_says(
+        instructions: Vec<ScriptCommand>,
+        tile_now: Option<u16>,
+    ) -> (GameData, GameState) {
+        let command = |opcode, arguments: [i16; 5]| ScriptCommand {
+            opcode,
+            arguments,
+            text: "hola".into(),
+        };
+        let mut game = game();
+        let mut instructions = instructions;
+        instructions.push(command(i::CHARACTER_SAYS, [0; 5]));
+        let said_after = instructions.len();
+        game.actions.insert(
+            0,
+            vec![Script {
+                conditions: vec![command(c::BUMP_INTO, [0, 0, BUMPED, 0, 0])],
+                instructions,
+            }],
+        );
+        let mut state = state();
+        state
+            .world
+            .zone_state_mut()
+            .set_tile(Position { x: 0, y: 0 }, OBJECT_LAYER, tile_now);
+        let mut script = ScriptRun::new(0, Trigger::default());
+        script.instruction = Some(said_after);
+        state.script = Some(script);
+        say(&mut state, Some(Position { x: 0, y: 0 }), "hola");
+        (game, state)
+    }
+
+    const BUMPED: i16 = 500;
+    const PLACED: i16 = 600;
+
+    fn speaker_of(game: &GameData, state: &GameState) -> Speaker {
+        let mut journal = Journal::default();
+        journal.record(game, &outcome(state, true));
+        journal.entries()[0].speaker
+    }
+
+    #[test]
+    fn a_tile_that_the_action_put_on_the_cell_speaks_first() {
+        let place = ScriptCommand {
+            opcode: i::PLACE_TILE,
+            arguments: [0, 0, 1, PLACED, 0],
+            text: String::new(),
+        };
+        let (game, state) = script_says(vec![place], Some(600));
+        assert_eq!(speaker_of(&game, &state), Speaker::Tile(600));
+    }
+
+    #[test]
+    fn the_tile_of_the_condition_speaks_before_the_object_layer() {
+        let remove = ScriptCommand {
+            opcode: i::REMOVE_TILE,
+            arguments: [0, 0, 1, 0, 0],
+            text: String::new(),
+        };
+        let (game, state) = script_says(vec![remove], None);
+        assert_eq!(speaker_of(&game, &state), Speaker::Tile(500));
+        let (game, state) = script_says(Vec::new(), Some(NAMED));
+        assert_eq!(speaker_of(&game, &state), Speaker::Tile(500));
+    }
+
+    #[test]
+    fn the_face_of_a_character_is_its_frame_that_faces_down() {
+        let mut game = game();
+        let hero = game.characters.get_mut(&0).unwrap();
+        hero.frames[FACING_DOWN] = Some(42);
+        let play = Play::new(game, 0);
+        assert_eq!(play.character_face(0), Some(42));
+        assert_eq!(play.character_face(9), None);
+    }
+
+    /// A named tile on another layer speaks when the cell has no other speaker (the
+    /// statue of zone 284); a tile with no name does not.
+    #[test]
+    fn a_named_tile_on_another_layer_speaks_last() {
+        let mut state = state();
+        let cell = Position { x: 0, y: 0 };
+        say(&mut state, Some(cell), "hola");
+        let zone = state.world.zone_state_mut();
+        zone.set_tile(cell, OBJECT_LAYER, None);
+        zone.set_tile(cell, 0, Some(7));
+        zone.set_tile(cell, 2, Some(1005));
+        assert_eq!(speaker_of(&game(), &state), Speaker::Tile(1005));
+        state.world.zone_state_mut().set_tile(cell, 2, None);
+        assert_eq!(speaker_of(&game(), &state), Speaker::Unknown);
+    }
+
+    /// Tile 226 (the hero thinks) speaks as the hero, the desk of Marcus as Marcus.
+    #[test]
+    fn some_tiles_speak_as_another_speaker() {
+        for (tile, shown) in [(226, Speaker::Hero), (794, Speaker::Tile(462))] {
+            let (game, state) = script_says(Vec::new(), Some(tile));
+            let mut game = game;
+            game.actions.clear();
+            assert_eq!(speaker_of(&game, &state), shown, "tile {tile}");
+        }
+    }
+
+    /// The original points the bubble of the bananas text at another cell; the journal
+    /// gives it to the hero.
+    #[test]
+    fn the_bananas_text_is_the_text_of_the_hero() {
+        let mut state = state();
+        say(&mut state, Some(Position { x: 0, y: 0 }), BANANA_TEXT);
+        let mut journal = Journal::default();
+        journal.record(&game(), &outcome(&state, true));
+        assert_eq!(texts(&journal), [(0, Speaker::Hero, BANANA_TEXT)]);
     }
 
     #[test]
@@ -553,8 +784,6 @@ mod tests {
     /// talk, and a new game clears the journal.
     #[test]
     fn play_records_the_bubbles_of_a_script() {
-        use da_formats::action::{Action as Script, Command as ScriptCommand};
-        use da_formats::opcode::{conditions as c, instructions as i};
         use da_input::{Change, Device, Transition};
 
         use crate::Action;

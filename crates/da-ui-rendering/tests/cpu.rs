@@ -9,6 +9,7 @@
 )]
 
 mod common;
+mod scenes;
 
 use std::rc::Rc;
 use std::time::Instant;
@@ -480,6 +481,7 @@ fn layer(opacity: u8, filter: Option<Filter>, cache: Option<CacheKey>) -> DrawIt
         opacity,
         filter,
         cache,
+        rotation: None,
     })
 }
 
@@ -630,6 +632,18 @@ fn golden_shadows() {
     check_golden("cpu_shadows", &render(&scene));
 }
 
+/// A48, A54: a layer turns as one picture when it blends.
+#[test]
+fn golden_turned_layers() {
+    check_golden("cpu_turned_layers", &render(&scenes::turned_layers()));
+}
+
+/// A15: the shadow of the alpha of a picture follows its outline, also turned.
+#[test]
+fn golden_image_shadows() {
+    check_golden("cpu_image_shadows", &render(&scenes::image_shadows()));
+}
+
 /// The 9 × 9 rule: the clear view pixels are the game picture scaled with nearest, with no
 /// change from the effects around the view.
 #[test]
@@ -656,6 +670,7 @@ fn the_game_view_pixels_equal_the_picture_at_the_integer_scale() {
             opacity: 230,
             filter: Some(Filter::Sepia { amount: 0.6 }),
             cache: None,
+            rotation: None,
         }),
         DrawItem::PushClip(Shape::Rect(view.into())),
     ];

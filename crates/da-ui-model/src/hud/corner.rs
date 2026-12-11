@@ -2,14 +2,17 @@
 //! with a key badge (keyboard, gamepad) or a text label (mouse, touch). The map button is
 //! dimmed until the player has the map item. Port of `parts/corner-buttons.js`.
 
-use super::draw::{Ctx, Text, boxed, hit, outset, shadow};
+use super::draw::{Ctx, Text, boxed, hit, outset};
 use super::{ART_JOURNAL, HudOut, HudState, MAP_TILE, part_id, tile_source, widget_id};
 use crate::a11y::{A11yNode, A11yRole};
 use crate::input::detect::InputKind;
 use crate::input::prompts::PromptSymbol;
 use crate::layout::Part as Region;
 use crate::theme::{FontRole, gold, panel, rgba, text};
-use crate::{DrawItem, Image, IntRect, Paint, PartId, RectF, TextureId, WidgetId};
+use crate::{
+    CacheKey, DrawItem, Image, ImageShadow, IntRect, Paint, PartId, PointF, RectF, TextureId,
+    WidgetId,
+};
 
 struct Button<'a> {
     region: Region,
@@ -70,31 +73,30 @@ fn corner_button(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>, button: &But
         side,
     );
     let mut items = Vec::new();
-    let glow_shape = super::draw::round_rect(super::draw::inset(art, side * 0.12), side * 0.1);
-    if lit {
-        items.push(shadow(
-            0xC0_61_00,
-            glow_shape,
-            0.0,
-            ctx.px(12.0),
-            rgba(217, 164, 65, 0.8),
-        ));
-    } else if button.enabled {
-        items.push(shadow(
-            0xC0_5D_00,
-            glow_shape,
-            ctx.px(4.0),
-            ctx.px(12.0),
-            rgba(0, 0, 0, 0.5),
-        ));
-    }
-    items.push(DrawItem::Image(Image {
+    let picture = Image {
         texture: button.texture,
         source: button.source,
         dest: art.round_out(),
         rotation_deg: -3.0,
         opacity: if button.enabled { 255 } else { 102 },
-    }));
+    };
+    // `filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.5))`, and on hover or focus
+    // `drop-shadow(0 0 6px rgba(217, 164, 65, 0.8))`: the shadow of the alpha of the art.
+    let glow = if lit {
+        Some((0.0, rgba(217, 164, 65, 0.8)))
+    } else {
+        button.enabled.then(|| (ctx.px(4.0), rgba(0, 0, 0, 0.5)))
+    };
+    if let Some((offset_y, color)) = glow {
+        items.push(DrawItem::ImageShadow(ImageShadow {
+            cache: CacheKey(0xC0_5D_00 | u64::from(button.part.0)),
+            image: picture,
+            offset: PointF::new(0.0, offset_y),
+            blur_px: ctx.px(12.0),
+            color,
+        }));
+    }
+    items.push(DrawItem::Image(picture));
     let badge = badge(&mut items, ctx, rect, button);
     let bounds = outset(rect, ctx.px(16.0)).union(&outset(badge, ctx.px(2.0)));
     out.push_part(button.part, bounds, items);

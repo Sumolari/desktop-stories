@@ -72,6 +72,14 @@ impl Play {
         map_overview::overview(&self.game, session.state(), self.map_revealed())
     }
 
+    /// The seed that made the world of the current game (the world file keeps it);
+    /// `None` while the start-up image shows, and for a game that started in a zone.
+    #[must_use]
+    pub fn world_seed(&self) -> Option<i32> {
+        let session = self.session.as_ref()?;
+        session.state().world.map.as_ref().map(|map| map.seed)
+    }
+
     /// A small picture of `zone` as the game data has it (not as a visit changed it):
     /// `pixels_per_tile` × `pixels_per_tile` pixels for each tile, each pixel the mean
     /// color of its part of the tile. `pixels_per_tile` is kept in 1 to the tile size.
@@ -147,6 +155,14 @@ mod tests {
     #[test]
     fn no_world_map_shows_before_a_game() {
         assert_eq!(Play::new(game(), 0).world_map(), None);
+        assert_eq!(Play::new(game(), 0).world_seed(), None);
+    }
+
+    #[test]
+    fn a_game_that_starts_in_a_zone_has_no_world_seed() {
+        let mut play = Play::new(game(), 0);
+        play.start(0).expect("a start zone");
+        assert_eq!(play.world_seed(), None);
     }
 
     #[test]

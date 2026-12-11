@@ -1,7 +1,10 @@
 //! Shadows (blurred shape masks) and the sepia filter.
 
-use da_ui_model::{Filter, Rgba, Shadow};
-use tiny_skia::{FillRule, LineJoin, Mask, Pixmap, PremultipliedColorU8, Stroke, Transform};
+use da_ui_model::{Filter, ImageShadow, IntRect, Rgba, Shadow};
+use tiny_skia::{
+    FillRule, FilterQuality, LineJoin, Mask, Paint, Pattern, Pixmap, PremultipliedColorU8,
+    SpreadMode, Stroke, Transform,
+};
 
 use super::geometry;
 use crate::blur;
@@ -67,6 +70,104 @@ impl ShadowMask {
         })
     }
 
+    /// Makes the blurred mask of the alpha of `shadow.image`, whose texture is `texture`.
+    /// `None` if the source is not in the texture or the picture has no area.
+    pub fn of_image(texture: &Pixmap, shadow: &ImageShadow) -> Option<Self> {
+        let image = &shadow.image;
+        let inside = IntRect::new(0, 0, texture.width(), texture.height());
+        if image.source.intersection(&inside) != Some(image.source) || image.dest.is_empty() {
+            return None;
+        }
+        let sigma = shadow.blur_px.max(0.0) / 2.0;
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "the reach is a few hundred px at most"
+        )]
+        let margin = blur::reach(sigma) as f32 + 1.0;
+        let (left, top, right, bottom) = turned_bounds(image.dest, image.rotation_deg);
+        let size = |length: f32| {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "the length is positive and far below u32::MAX"
+            )]
+            let size = (length + 2.0 * margin).ceil() as u32;
+            size
+        };
+        let (width, height) = (size(right - left), size(bottom - top));
+        let mut pixmap = Pixmap::new(width, height)?;
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "picture sizes are far below 2^24"
+        )]
+        let (dest, source) = (
+            tiny_skia::Rect::from_xywh(
+                image.dest.x as f32,
+                image.dest.y as f32,
+                image.dest.width as f32,
+                image.dest.height as f32,
+            )?,
+            (image.source.x as f32, image.source.y as f32),
+        );
+        let (sx, sy) = (
+            dest.width() / f32_of(image.source.width),
+            dest.height() / f32_of(image.source.height),
+        );
+        let to_dest = Transform::from_row(
+            sx,
+            0.0,
+            0.0,
+            sy,
+            dest.x() - source.0 * sx,
+            dest.y() - source.1 * sy,
+        );
+        let center = (
+            dest.x() + dest.width() / 2.0,
+            dest.y() + dest.height() / 2.0,
+        );
+        let place = Transform::from_translate(margin - left, margin - top).pre_concat(
+            Transform::from_rotate_at(image.rotation_deg, center.0, center.1),
+        );
+        let quality = if image.rotation_deg == 0.0 {
+            FilterQuality::Nearest
+        } else {
+            FilterQuality::Bilinear
+        };
+        let paint = Paint {
+            shader: Pattern::new(
+                texture.as_ref(),
+                SpreadMode::Pad,
+                quality,
+                f32::from(image.opacity) / 255.0,
+                to_dest,
+            ),
+            anti_alias: image.rotation_deg != 0.0,
+            ..Paint::default()
+        };
+        pixmap.fill_rect(dest, &paint, place, None);
+        let mut alpha: Vec<u8> = pixmap.pixels().iter().map(|pixel| pixel.alpha()).collect();
+        blur::blur_alpha(&mut alpha, width as usize, height as usize, sigma);
+        Some(Self {
+            alpha,
+            width,
+            height,
+            margin,
+            colored: None,
+        })
+    }
+
+    /// The top left corner of the mask of [`ShadowMask::of_image`] in scene pixels for
+    /// `shadow` now.
+    pub fn image_origin(&self, shadow: &ImageShadow) -> (i32, i32) {
+        let (left, top, _, _) = turned_bounds(shadow.image.dest, shadow.image.rotation_deg);
+        #[expect(clippy::cast_possible_truncation, reason = "`as` saturates")]
+        let at = |value: f32| value.round() as i32;
+        (
+            at(left - self.margin + shadow.offset.x),
+            at(top - self.margin + shadow.offset.y),
+        )
+    }
+
     /// The top left corner of the mask in scene pixels for `shadow` now.
     pub fn origin(&self, shadow: &Shadow) -> Option<(i32, i32)> {
         let (path, _) = shadow_path(shadow)?;
@@ -102,6 +203,33 @@ impl ShadowMask {
         }
         self.colored.as_ref().map(|(_, pixmap)| pixmap)
     }
+}
+
+/// The bounds (left, top, right, bottom) of `dest` turned by `degrees` around its center.
+fn turned_bounds(dest: IntRect, degrees: f32) -> (f32, f32, f32, f32) {
+    let (width, height) = (f32_of(dest.width), f32_of(dest.height));
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "scene coordinates are far below 2^24"
+    )]
+    let center = (dest.x as f32 + width / 2.0, dest.y as f32 + height / 2.0);
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let half_x = (width * cos).abs() / 2.0 + (height * sin).abs() / 2.0;
+    let half_y = (width * sin).abs() / 2.0 + (height * cos).abs() / 2.0;
+    (
+        center.0 - half_x,
+        center.1 - half_y,
+        center.0 + half_x,
+        center.1 + half_y,
+    )
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "picture sizes are far below 2^24"
+)]
+fn f32_of(length: u32) -> f32 {
+    length as f32
 }
 
 /// `a × b / 255`, rounded.

@@ -7,7 +7,7 @@ use std::time::Duration;
 use da_engine::Position;
 use da_engine::controls::view_origin;
 use da_formats::GameData;
-use da_frontend::Play;
+use da_frontend::{Play, Speaker, speaker_name};
 use da_input::{Change, Device, KeyCode, PointerAction, PointerEvent};
 
 fn load() -> GameData {
@@ -709,4 +709,66 @@ fn a_new_world_closes_the_view_first() {
         "{}",
         run.play.status()
     );
+}
+
+/// Each speaker of the speaker list of answer A50 (the tiles and characters that say a
+/// text of a zone script or of a gate puzzle) has a name in the journal.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn every_speaker_has_a_name() {
+    const TILES: [u16; 50] = [
+        154, 180, 229, 447, 458, 459, 460, 461, 462, 484, 485, 486, 487, 488, 489, 490, 491, 492,
+        493, 495, 533, 534, 535, 536, 537, 539, 540, 541, 542, 543, 562, 585, 688, 689, 691, 758,
+        791, 893, 898, 900, 1005, 1026, 1046, 1050, 1062, 1101, 1102, 1103, 1105, 1120,
+    ];
+    const CHARACTERS: [(u16, &str); 2] = [(12, "Bandido"), (25, "Oficial")];
+    let game = load();
+    let unnamed: Vec<u16> = TILES
+        .into_iter()
+        .filter(|&tile| speaker_name(&game, Speaker::Tile(tile)).is_none())
+        .collect();
+    assert_eq!(unnamed, [], "tiles with no name");
+    for (tile, name) in [
+        (495, "Bandido"),
+        (758, "Gabriela"),
+        (585, "José"),
+        (462, "Marcus Brody"),
+        (791, "Marcus Brody"),
+        (794, "Marcus Brody"),
+        (689, "Soldado"),
+        (691, "Soldado"),
+        (898, "Forajido"),
+        (1050, "Forajido"),
+        (1103, "Oficial"),
+        (1105, "Oficial"),
+    ] {
+        assert_eq!(
+            speaker_name(&game, Speaker::Tile(tile)).as_deref(),
+            Some(name),
+            "tile {tile}"
+        );
+    }
+    for (character, name) in CHARACTERS {
+        assert_eq!(
+            speaker_name(&game, Speaker::Character(character)).as_deref(),
+            Some(name),
+            "character {character}"
+        );
+    }
+}
+
+/// Puzzle 111 is `MarcusGO`: in the journal the hero says its "extra" text and Schlossberg its
+/// "offer" text (answer A50).
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn puzzle_111_has_the_desk_texts_of_marcusgo() {
+    let game = load();
+    let puzzle = &game.puzzles[&111];
+    assert!(puzzle.extra.starts_with("Oh-oh"), "{}", puzzle.extra);
+    assert!(
+        puzzle.offer.starts_with("Marcus no está aquí"),
+        "{}",
+        puzzle.offer
+    );
+    assert_eq!(game.tile_names[&484], "Schlossberg");
 }

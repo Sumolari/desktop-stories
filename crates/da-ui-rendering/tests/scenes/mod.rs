@@ -10,9 +10,9 @@
 )]
 
 use da_ui_model::{
-    CacheKey, Dash, DrawItem, Filter, FontFamily, GradientStop, Image, IntRect, Layer, LineCap,
-    LineJoin, LinePattern, NoiseKind, Paint, Part, PartId, PathCmd, PointF, Radii, RectF, Rgba,
-    Scene, Shadow, Shape, Stroke, TextBand, TextLine, TextSpan, TextStyle, TextureId,
+    CacheKey, Dash, DrawItem, Filter, FontFamily, GradientStop, Image, ImageShadow, IntRect, Layer,
+    LineCap, LineJoin, LinePattern, NoiseKind, Paint, Part, PartId, PathCmd, PointF, Radii, RectF,
+    Rgba, Rotation, Scene, Shadow, Shape, Stroke, TextBand, TextLine, TextSpan, TextStyle, TextureId,
 };
 use da_ui_rendering::Texture;
 
@@ -444,6 +444,7 @@ pub fn layer(opacity: u8, filter: Option<Filter>, cache: Option<CacheKey>) -> Dr
         opacity,
         filter,
         cache,
+        rotation: None,
     })
 }
 
@@ -706,6 +707,7 @@ pub fn game_view_scene(width: u32, height: u32, view: IntRect, source: IntRect) 
             opacity: 230,
             filter: Some(Filter::Sepia { amount: 0.6 }),
             cache: None,
+            rotation: None,
         }),
         DrawItem::PushClip(Shape::Rect(view.into())),
     ];
@@ -734,4 +736,68 @@ pub fn game_view_scene(width: u32, height: u32, view: IntRect, source: IntRect) 
         stroke: Stroke::new(1.0, Paint::Solid(GOLD)),
     });
     one_part(width, height, items)
+}
+
+/// The item picture, straight and turned, each with the shadow of its alpha under it.
+pub fn image_shadows() -> Scene {
+    let picture = |dest: IntRect, rotation_deg: f32, opacity: u8| Image {
+        texture: TextureId::Tiles,
+        source: IntRect::new(0, 0, 8, 8),
+        dest,
+        rotation_deg,
+        opacity,
+    };
+    let shadowed = |cache: u64, image: Image, offset: PointF, blur_px: f32| {
+        [
+            DrawItem::ImageShadow(ImageShadow {
+                cache: CacheKey(cache),
+                image,
+                offset,
+                blur_px,
+                color: Rgba { a: 200, ..INK },
+            }),
+            DrawItem::Image(image),
+        ]
+    };
+    let mut items = Vec::new();
+    items.extend(shadowed(
+        11,
+        picture(IntRect::new(6, 6, 32, 32), 0.0, 255),
+        PointF::new(0.0, 4.0),
+        6.0,
+    ));
+    items.extend(shadowed(
+        12,
+        picture(IntRect::new(50, 10, 32, 32), -8.0, 255),
+        PointF::new(2.0, 3.0),
+        12.0,
+    ));
+    items.extend(shadowed(
+        13,
+        picture(IntRect::new(20, 40, 16, 16), 0.0, 128),
+        PointF::new(3.0, 0.0),
+        0.0,
+    ));
+    small(items)
+}
+
+/// Layers that turn: 90° around the center of the first group, −8° around the second; the
+/// text turns as well.
+pub fn turned_layers() -> Scene {
+    let turned = |degrees: f32, center: PointF| {
+        DrawItem::PushLayer(Layer {
+            opacity: 255,
+            filter: None,
+            cache: None,
+            rotation: Some(Rotation { center, degrees }),
+        })
+    };
+    let mut items = vec![turned(90.0, PointF::new(16.0, 16.0))];
+    items.extend(colorful());
+    items.push(DrawItem::PopLayer);
+    items.push(turned(-8.0, PointF::new(64.0, 32.0)));
+    items.extend(moved(colorful(), 44.0));
+    items.push(text_line(PointF::new(44.0, 30.0)));
+    items.push(DrawItem::PopLayer);
+    small(items)
 }

@@ -37,13 +37,14 @@ use std::time::Duration;
 
 use accesskit::{ActionRequest, TreeUpdate};
 use da_frontend::{Play, UiAction, UiContext, UiMode};
-use da_input::{Change, Device, Transition, w3c_key};
+use da_input::{Change, Device, KeyCode, Transition, w3c_key};
 
 use crate::a11y::{A11yAction, A11yNode, A11yRole, A11yTree, ScrollDirection};
 use crate::fog::PlayCanvas;
 use crate::hit::{HitMap, Hover};
 use crate::hud::{self, HudOut, HudPainter, HudState, HudTarget};
 use crate::input::detect::{InputKind, InputTracker};
+use crate::input::gamepad_ids::{PadFamily, gamepad_family};
 use crate::input::key_style::{KeyStyle, key_style};
 use crate::input::to_core::CoreInput;
 use crate::input::{InputEvent, Mods};
@@ -91,6 +92,24 @@ impl Platform {
         }
     }
 
+    /// The symbols of the gamepad with the id `pad_id` (empty: no gamepad yet). With no
+    /// gamepad id, a Steam Deck shows its own buttons (A8): its controls are the first input.
+    #[must_use]
+    pub fn pad_family(&self, pad_id: &str) -> PadFamily {
+        if pad_id.is_empty() && *self == Self::SteamDeck {
+            PadFamily::SteamDeck
+        } else {
+            gamepad_family(pad_id)
+        }
+    }
+
+    /// Whether the program can end itself. A page cannot, so the web shows no Quit
+    /// control (A21): the menu key Ctrl+L, which asks to quit, does nothing there.
+    #[must_use]
+    pub const fn can_quit(&self) -> bool {
+        !matches!(self, Self::Web { .. })
+    }
+
     /// The input that the prompts show before the first event.
     const fn first_input(&self) -> InputKind {
         match self {
@@ -124,7 +143,8 @@ pub enum HostRequest {
     /// A help page shows the help picture `n` for the first time: get it with
     /// [`Ui::help_picture`] and upload it as the texture of [`GamePicture::texture`].
     UploadPicture(u16),
-    /// Mute (`true`) or unmute the sound output of the host (the sound button).
+    /// [`Play::muted`] changed (the sound button, or the profile at the start). The output
+    /// of [`Play`] is already silent; the host may also pause its own output.
     Mute(bool),
     /// The map shows the zone picture of `zone` for the first time: get it with
     /// [`Ui::map_miniature`] and upload it as the texture of [`GamePicture::texture`].
@@ -201,7 +221,9 @@ pub struct Ui {
     game_frame: u64,
     /// The host must upload the game picture at the next frame.
     upload: bool,
-    muted: bool,
+    /// The mute that the host knows: it starts unmuted, and each change of
+    /// [`Play::muted`] gives [`HostRequest::Mute`].
+    host_muted: bool,
     requests: Vec<HostRequest>,
     inventory_scroll: f32,
     /// The item whose name shows, and the end of the show.
@@ -233,7 +255,7 @@ impl Ui {
             last_root: None,
             game_frame: 0,
             upload: true,
-            muted: false,
+            host_muted: false,
             requests: Vec::new(),
             inventory_scroll: 0.0,
             tooltip: None,
@@ -607,6 +629,9 @@ impl Ui {
                 return;
             }
         }
+        if down && mods.ctrl && key_code == Some(KeyCode::KeyL) && !self.platform.can_quit() {
+            return;
+        }
         self.core_input.key(play, code, key, down, time);
     }
 
@@ -642,8 +667,7 @@ impl Ui {
                 self.tooltip = Some((index, time + TOOLTIP_TIME));
             }
             HudTarget::Sound => {
-                self.muted = !self.muted;
-                self.requests.push(HostRequest::Mute(self.muted));
+                play.set_muted(!play.muted());
             }
             HudTarget::BubbleContinue => press(play, UiAction::Interact, time),
             HudTarget::BubbleClose => press(play, UiAction::CloseDialog, time),
@@ -660,7 +684,7 @@ impl Ui {
                 self.lay_out();
             }
             HudTarget::Options => self.open_screen(play, ScreenId::Options, time),
-            HudTarget::MapButton => self.open_screen(play, ScreenId::Map, time),
+            HudTarget::MapButton => self.open_map(play, time),
             HudTarget::JournalButton => self.open_screen(play, ScreenId::Journal, time),
             HudTarget::View | HudTarget::Weapon | HudTarget::WalkPad | HudTarget::Volume(_) => {}
         }

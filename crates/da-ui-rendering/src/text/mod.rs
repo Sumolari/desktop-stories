@@ -19,7 +19,7 @@ use std::sync::Arc;
 use cosmic_text::fontdb::{Database, Source};
 use cosmic_text::{
     Attrs, Buffer, Ellipsize, EllipsizeHeightLimit, Family, FontSystem, LayoutGlyph, Metrics,
-    Shaping, SwashCache, Weight, Wrap,
+    Shaping, Style, SwashCache, Weight, Wrap,
 };
 use da_ui_model::{FontFamily, PointF, RectF, Rgba, TextLine, TextMeasure, TextSpan, TextStyle};
 use tiny_skia::{Mask, Paint, PixmapMut, Rect, Transform};
@@ -30,6 +30,7 @@ pub use paragraph::{Paragraph, ParagraphLine};
 const JOSEFIN_SANS: &[u8] = include_bytes!("../../fonts/josefin-sans/JosefinSans-wght.ttf");
 const ALEGREYA: &[u8] = include_bytes!("../../fonts/alegreya/Alegreya-wght.ttf");
 const SPECTRAL: &[u8] = include_bytes!("../../fonts/spectral/Spectral-Medium.ttf");
+const MONO: &[u8] = include_bytes!("../../fonts/jetbrains-mono/JetBrainsMono-wght.ttf");
 
 /// The height of the line box of a [`TextLine`], in em of its largest span.
 pub const LINE_HEIGHT_EM: f32 = 1.3;
@@ -175,6 +176,7 @@ struct State {
     josefin_sans: String,
     alegreya: String,
     spectral: String,
+    mono: String,
     lines: HashMap<RunKey, Arc<LineShape>>,
     paragraphs: HashMap<RunKey, Arc<Vec<paragraph::LineRange>>>,
     glyphs: HashMap<GlyphKey, Option<Arc<GlyphImage>>>,
@@ -188,7 +190,7 @@ impl Default for Text {
 }
 
 impl Text {
-    /// Loads the three fonts from the binary. No system font is loaded.
+    /// Loads the four fonts from the binary. No system font is loaded.
     ///
     /// # Panics
     ///
@@ -205,6 +207,7 @@ impl Text {
         let josefin_sans = family_of(JOSEFIN_SANS);
         let alegreya = family_of(ALEGREYA);
         let spectral = family_of(SPECTRAL);
+        let mono = family_of(MONO);
         Self {
             state: RefCell::new(State {
                 fonts: FontSystem::new_with_locale_and_db("es-ES".to_owned(), db),
@@ -212,6 +215,7 @@ impl Text {
                 josefin_sans,
                 alegreya,
                 spectral,
+                mono,
                 lines: HashMap::new(),
                 paragraphs: HashMap::new(),
                 glyphs: HashMap::new(),
@@ -425,8 +429,9 @@ impl State {
     fn family(&self, family: FontFamily) -> &str {
         match family {
             FontFamily::JosefinSans => &self.josefin_sans,
-            FontFamily::Alegreya => &self.alegreya,
+            FontFamily::Alegreya | FontFamily::AlegreyaItalic => &self.alegreya,
             FontFamily::Spectral => &self.spectral,
+            FontFamily::Mono => &self.mono,
         }
     }
 
@@ -435,6 +440,11 @@ impl State {
         Attrs::new()
             .family(Family::Name(self.family(style.family)))
             .weight(Weight(style.weight))
+            .style(if style.family == FontFamily::AlegreyaItalic {
+                Style::Italic
+            } else {
+                Style::Normal
+            })
             .letter_spacing(f32::from_bits(style.letter_spacing_bits))
             .metrics(Metrics::new(size, size * LINE_HEIGHT_EM))
     }

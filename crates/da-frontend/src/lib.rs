@@ -12,6 +12,7 @@ mod journal;
 mod motion;
 mod ring;
 mod selection;
+mod speakers;
 pub mod toggles;
 mod ui_bindings;
 mod walk_to;
@@ -47,6 +48,7 @@ pub use crate::journal::{JournalEntry, JournalRequest, Speaker};
 use crate::motion::{Cells, Motion};
 pub use crate::ring::PlayAreaRing;
 pub use crate::selection::{ItemKind, SelectedItem, UiMode};
+pub use crate::speakers::speaker_name;
 pub use crate::toggles::{TOGGLES, Toggle, ToggleInfo, Toggles};
 pub use crate::ui_bindings::{
     BindingTable, Chord, Conflict, DEBUG_KEY_MODIFIERS, DebugTool, KeyModifiers, KeyStyle,
@@ -117,7 +119,7 @@ const OPEN_WORLD_QUESTION: u16 = 3;
 const MUSIC_OFF_MESSAGE: u16 = 4;
 
 /// The fonts of the new UI, each with its license file (SIL Open Font License 1.1).
-const FONTS: [(&str, &str); 3] = [
+const FONTS: [(&str, &str); 4] = [
     (
         "Josefin Sans",
         include_str!("../../da-ui-rendering/fonts/josefin-sans/OFL.txt"),
@@ -129,6 +131,10 @@ const FONTS: [(&str, &str); 3] = [
     (
         "Alegreya",
         include_str!("../../da-ui-rendering/fonts/alegreya/OFL.txt"),
+    ),
+    (
+        "JetBrains Mono",
+        include_str!("../../da-ui-rendering/fonts/jetbrains-mono/OFL.txt"),
     ),
 ];
 
@@ -183,10 +189,12 @@ const MIDI_LOAD: &str = "MIDILoad";
 /// (key: its name, value: 1 or 0), written when it changes.
 const TOGGLES_SECTION: &str = "Toggles";
 /// A section of `DESKADV.INI` that the original does not have: the percent of each
-/// [`Volume`] (key: its name) and the [`Synthesizer`], written when they change.
+/// [`Volume`] (key: its name), the [`Synthesizer`] and the mute, written when they change.
 const VOLUME_SECTION: &str = "Volume";
 /// The key of the [`Synthesizer`] (its name) in [`VOLUME_SECTION`].
 const SYNTHESIZER_KEY: &str = "Synthesizer";
+/// The key of the mute (1 or 0) in [`VOLUME_SECTION`].
+const MUTED_KEY: &str = "Muted";
 
 #[derive(Debug)]
 pub struct Play {
@@ -553,6 +561,21 @@ impl Play {
         self.profile_changes += 1;
     }
 
+    /// Whether the sound button of the new UI silences all output.
+    #[must_use]
+    pub const fn muted(&self) -> bool {
+        self.audio.muted()
+    }
+
+    /// Silences all output (`true`) or gives it back, and keeps the volumes; the profile
+    /// keeps it.
+    pub fn set_muted(&mut self, muted: bool) {
+        self.audio.set_muted(muted);
+        self.profile
+            .set_int(VOLUME_SECTION, MUTED_KEY, i32::from(muted));
+        self.profile_changes += 1;
+    }
+
     #[must_use]
     pub fn synthesizer(&self) -> Synthesizer {
         self.audio.synthesizer()
@@ -697,6 +720,8 @@ impl Play {
             self.audio
                 .set_volume(control, u8::try_from(percent).unwrap_or(MAX_VOLUME));
         }
+        self.audio
+            .set_muted(profile.int(VOLUME_SECTION, MUTED_KEY, 0) != 0);
         if let Some(synthesizer) = profile
             .string(VOLUME_SECTION, SYNTHESIZER_KEY)
             .and_then(Synthesizer::named)
@@ -2687,6 +2712,26 @@ mod tests {
         audio.mix(&mut out);
         out.iter()
             .fold(0.0, |loudest, sample| loudest.max(sample.abs()))
+    }
+
+    /// A4: the mute silences all output and keeps the volumes; the profile keeps it.
+    #[test]
+    fn the_mute_silences_the_music_and_the_profile_keeps_it() {
+        let mut game = test_game::game();
+        game.sounds = (0..15).map(|number| format!("S{number}.MID")).collect();
+        let mut play = Play::new(game.clone(), 0);
+        play.add_sound_file("s14.mid", &short_midi()).unwrap();
+        play.audio.game_starts();
+        play.audio.world_starts();
+        assert!(loudest_of(&mut play.audio.clone(), 2205) > 0.01);
+        play.set_muted(true);
+        assert!(loudest_of(&mut play.audio.clone(), 2205) < 1e-6);
+        assert_eq!(play.volume(Volume::Overall), MAX_VOLUME);
+        let mut again = Play::new(game, 0);
+        again.load_profile(&play.profile_text());
+        assert!(again.muted());
+        play.set_muted(false);
+        assert!(loudest_of(&mut play.audio.clone(), 2205) > 0.01);
     }
 
     #[test]

@@ -149,7 +149,8 @@ impl<'a> Sheet<'a> {
     }
 }
 
-/// A part of a text: `strong` shows it in gold, semibold (the file name of Save).
+/// A part of a text: `strong` shows it in gold, in the monospace font, semibold (the file
+/// name of Save: `.dlg-file`, 600 14 px).
 #[derive(Clone, Copy, Debug)]
 pub struct Run<'a> {
     pub text: &'a str,
@@ -648,7 +649,10 @@ impl Builder<'_, '_> {
 
     fn wrap_runs(&self, runs: &[Run<'_>], width: f32) -> Vec<Vec<Span>> {
         let regular = self.ui(16.0, 400);
-        let strong = self.ui(15.0, 600);
+        let strong = TextStyle {
+            family: FontFamily::Mono,
+            ..self.ui(14.0, 600)
+        };
         let parts: Vec<(&str, TextStyle, Rgba)> = runs
             .iter()
             .map(|run| {
@@ -968,7 +972,7 @@ impl Builder<'_, '_> {
             text_color::MUTED,
             legend_rect,
         );
-        let mut group = A11yNode::new(self.text_id(255), A11yRole::Group)
+        let mut group = A11yNode::new(self.text_id(255), A11yRole::RadioGroup)
             .with_name(legend)
             .with_bounds(scale(rect, self.s()).round_out());
         let saved = std::mem::take(&mut self.children);
@@ -1029,7 +1033,7 @@ impl Builder<'_, '_> {
             );
             self.control(
                 choice.id,
-                A11yRole::CheckBox,
+                A11yRole::Radio,
                 choice.name,
                 device,
                 self.px(12.0),
@@ -1148,6 +1152,7 @@ impl Builder<'_, '_> {
                 opacity: DISABLED_OPACITY,
                 filter: None,
                 cache: None,
+                rotation: None,
             }));
         }
         match button.kind {
@@ -1240,6 +1245,7 @@ impl Builder<'_, '_> {
                     opacity: DISABLED_OPACITY,
                     filter: None,
                     cache: None,
+                    rotation: None,
                 }));
             }
             let item = self.draw.text(self.px(x), self.px(top + 8.0 + 7.5), t);
@@ -1347,4 +1353,91 @@ const CHOICE_HEIGHT: f32 = 59.0;
 /// A rect in CSS px in device px.
 fn scale(rect: RectF, s: f32) -> RectF {
     RectF::new(rect.x * s, rect.y * s, rect.width * s, rect.height * s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::{Viewport, compute_layout};
+
+    /// Text widths of half an em for each letter.
+    struct FakePainter;
+
+    impl crate::TextMeasure for FakePainter {
+        #[expect(clippy::cast_precision_loss, reason = "short test texts")]
+        fn width(&self, text: &str, style: &TextStyle) -> f32 {
+            text.chars().count() as f32 * style.size_px * 0.5
+        }
+    }
+
+    impl HudPainter for FakePainter {
+        fn symbol_size(&self, _symbol: &Symbol, scale: f32) -> (f32, f32) {
+            (20.0 * scale, 20.0 * scale)
+        }
+
+        fn symbol(&self, _symbol: &Symbol, _rect: RectF, _scale: f32) -> Vec<DrawItem> {
+            Vec::new()
+        }
+    }
+
+    fn find(node: &A11yNode, id: WidgetId) -> Option<&A11yNode> {
+        if node.id == id {
+            return Some(node);
+        }
+        node.children.iter().find_map(|child| find(child, id))
+    }
+
+    /// The middle of the capitals of the text line `words`, in device px.
+    fn caps_middle(items: &[DrawItem], words: &str) -> f32 {
+        let line = items
+            .iter()
+            .find_map(|item| match item {
+                DrawItem::Text(line) if line.spans[0].text == words => Some(line),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("a text line {words}"));
+        let size = line.spans[0].style.size_px;
+        line.origin.y + size * (LINE_HEIGHT_EM / 2.0 - crate::theme::CAPS_DROP_EM)
+    }
+
+    /// `.dlg-button-text { text-box: trim-both cap alphabetic }`: the capitals of each
+    /// button label are in the middle of the button, at each DPR.
+    #[test]
+    #[expect(clippy::cast_precision_loss, reason = "small pixel values")]
+    fn button_labels_are_centered_on_their_capitals() {
+        const PRIMARY: WidgetId = WidgetId(901);
+        const SECONDARY: WidgetId = WidgetId(902);
+        for dpr in [1.0, 2.0, 3.0] {
+            let layout = compute_layout(Viewport::new(1440.0, 900.0, dpr));
+            let ctx = SheetCtx {
+                layout: &layout,
+                painter: &FakePainter,
+                placement: DialogPlacement::Popup,
+                focus: None,
+                continue_prompt: None,
+                back_prompt: None,
+            };
+            let sheet = Sheet::new(WidgetId(900), "Test");
+            let out = build(
+                &ctx,
+                &sheet,
+                &[Block::Buttons(vec![
+                    Button::primary(PRIMARY, "Continue"),
+                    Button::secondary(SECONDARY, "Cancel"),
+                ])],
+            );
+            let node = out.node.as_ref().expect("the dialog node");
+            for (id, words) in [(PRIMARY, "CONTINUE"), (SECONDARY, "CANCEL")] {
+                let bounds = find(node, id)
+                    .and_then(|button| button.bounds)
+                    .expect("the bounds of the button");
+                let center = bounds.y as f32 + bounds.height as f32 / 2.0;
+                let middle = caps_middle(&out.items, words);
+                assert!(
+                    (middle - center).abs() <= 0.5,
+                    "{words} at DPR {dpr}: capitals at {middle}, button at {center}"
+                );
+            }
+        }
+    }
 }

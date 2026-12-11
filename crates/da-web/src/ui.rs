@@ -1009,6 +1009,8 @@ const fn aria_role(role: Role) -> &'static str {
         Role::Link => "link",
         Role::Switch => "switch",
         Role::CheckBox => "checkbox",
+        Role::RadioButton => "radio",
+        Role::RadioGroup => "radiogroup",
         Role::Slider => "slider",
         Role::TabList => "tablist",
         Role::Tab => "tab",

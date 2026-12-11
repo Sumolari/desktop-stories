@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 
 use da_frontend::{MapOverview, Terrain};
 
+use super::chart::{Chart, cell_rect, draw_chart};
 use crate::a11y::{A11yNode, A11yRole};
 use crate::hud::draw::{Ctx, LINE_HEIGHT_EM, Text, boxed, focus_ring, hit};
 use crate::hud::tile_source;
@@ -16,7 +17,6 @@ use crate::journal::{
     page_of_entry, page_people, people_entries, text_runs, wrap_text,
 };
 use crate::map::{CellView, SIDE, cell_view};
-use crate::screens::map_view::{Chart, cell_rect, draw_chart};
 use crate::theme::{FontRole, gold, ink, paper, rgba};
 use crate::{
     DrawItem, FontFamily, Image, IntRect, Layer, LinePattern, Paint, PointF, Radii, RectF, Rgba,
@@ -789,6 +789,7 @@ fn footers(out: &mut SectionOut, view: &PeopleView<'_>, page: usize, count: usiz
                     opacity: 115,
                     filter: None,
                     cache: None,
+                    rotation: None,
                 }));
             }
             let end = ctx.symbols(items, &symbols, x, middle, 4.0);

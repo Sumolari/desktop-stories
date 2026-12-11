@@ -292,7 +292,7 @@ pub struct OptionsView<'a> {
     /// The classic window switch of the host (web only): `Some(on)` shows it in the Debug
     /// tab.
     pub classic: Option<bool>,
-    /// The state of the SoundFont of the modern synthesizer, for the Debug tab.
+    /// The state of the SoundFont of the modern synthesizer, for the Sound tab.
     pub sound_font_note: Option<&'a str>,
 }
 
@@ -611,7 +611,7 @@ impl OptionsPage {
     /// The rows of the selected tab and the links, into `body`.
     fn fill(&self, body: &mut Body<'_>, view: &OptionsView<'_>, tab: OptionsTab, in_sheet: bool) {
         match tab {
-            OptionsTab::Sound => sound_tab(body, view.values),
+            OptionsTab::Sound => sound_tab(body, view),
             OptionsTab::Game => game_tab(body, view.values),
             OptionsTab::Controls => self.controls_tab(body, view, in_sheet),
             OptionsTab::Debug => debug_tab(body, view),
@@ -653,7 +653,7 @@ impl OptionsPage {
                 ..ButtonSpec::new(WidgetId(ids::FAMILY_FIRST + index as u64), label)
             })
             .collect();
-        body.buttons(&families, FAMILY, None);
+        body.choices("Button symbols", &families, FAMILY, None);
         let columns = if in_sheet {
             Columns {
                 keyboard: 120.0,
@@ -1134,7 +1134,8 @@ fn debug_tools() -> Vec<DebugTool> {
         .collect()
 }
 
-fn sound_tab(body: &mut Body<'_>, values: &OptionsValues) {
+fn sound_tab(body: &mut Body<'_>, view: &OptionsView<'_>) {
+    let values = view.values;
     body.list(18.0);
     for (index, control) in Volume::CONTROLS.into_iter().enumerate() {
         let value = values.volumes[index];
@@ -1157,6 +1158,19 @@ fn sound_tab(body: &mut Body<'_>, values: &OptionsValues) {
                 step: 1.0,
             },
         });
+    }
+    body.group("Music synthesizer");
+    let synths: Vec<ButtonSpec<'_>> = Synthesizer::ALL
+        .iter()
+        .enumerate()
+        .map(|(index, &synth)| ButtonSpec {
+            pressed: Some(synth == values.synthesizer),
+            ..ButtonSpec::new(WidgetId(ids::SYNTH_FIRST + index as u64), synth.name())
+        })
+        .collect();
+    body.choices("Music synthesizer", &synths, CHOICE, Some(2));
+    if let Some(note) = view.sound_font_note {
+        body.muted(note);
     }
 }
 
@@ -1218,19 +1232,6 @@ fn debug_tab(body: &mut Body<'_>, view: &OptionsView<'_>) {
     let values = view.values;
     body.list(18.0);
     body.note(DEBUG_NOTE);
-    body.group("Music synthesizer");
-    let synths: Vec<ButtonSpec<'_>> = Synthesizer::ALL
-        .iter()
-        .enumerate()
-        .map(|(index, &synth)| ButtonSpec {
-            pressed: Some(synth == values.synthesizer),
-            ..ButtonSpec::new(WidgetId(ids::SYNTH_FIRST + index as u64), synth.name())
-        })
-        .collect();
-    body.buttons(&synths, CHOICE, Some(2));
-    if let Some(note) = view.sound_font_note {
-        body.muted(note);
-    }
     for (index, info) in TOGGLES.iter().enumerate() {
         let label = match info.toggle {
             Toggle::SmoothMovement => continue,

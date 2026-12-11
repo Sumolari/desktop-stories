@@ -16,13 +16,17 @@ use crate::input::symbols::KeyCap;
 use crate::layout::Layout;
 use crate::theme::{FontRole, gold, ink, panel, paper, rgba, text};
 use crate::{
-    CacheKey, Dash, DrawItem, GradientStop, IntRect, LineCap, LinePattern, NoiseKind, Paint,
-    PathCmd, PointF, Radii, RectF, Rgba, Shadow, Shape, Stroke, WidgetId,
+    CacheKey, Dash, DrawItem, GradientStop, IntRect, Layer, LineCap, LinePattern, NoiseKind, Paint,
+    PathCmd, PointF, Radii, RectF, Rgba, Rotation, Shadow, Shape, Stroke, WidgetId,
 };
 
+use super::map_sheet::PAGE_SHEET_ROOM;
 use super::{
     Form, JournalPrompts, JournalView, Section, SectionOut, caption_node, ids, page_id, tab_id,
 };
+
+/// The smallest side padding of a page in the page form, in journal px.
+const PAGE_MIN_SIDE: f32 = 8.0;
 
 /// The book form in journal px (`BOOK` of `journal.js`).
 const BOOK_WIDTH: f32 = 1408.0;
@@ -324,6 +328,17 @@ impl Frame {
             Form::Book => (34.0, 40.0, 22.0, 40.0),
             Form::Page => (40.0, 18.0, 12.0, 22.0),
         };
+        // A narrow page gives the map sheet room from its side padding, down to
+        // `PAGE_MIN_SIDE` at each side (answer A56).
+        let narrow = |page: RectF| {
+            if self.form != Form::Page {
+                return (left, right);
+            }
+            let sides = left + right;
+            let short = (PAGE_SHEET_ROOM - (page.width - sides)).max(0.0);
+            let cut = short.min(sides - 2.0 * PAGE_MIN_SIDE);
+            (left - cut * left / sides, right - cut * right / sides)
+        };
         let foot = if footer {
             self.footer_height() + 12.0
         } else {
@@ -332,6 +347,7 @@ impl Frame {
         self.pages()
             .into_iter()
             .map(|page| {
+                let (left, right) = narrow(page);
                 RectF::new(
                     page.x + left,
                     page.y + top,
@@ -504,7 +520,8 @@ pub fn finish(
         .iter()
         .filter_map(|region| region.focus.map(|order| (order, region.id)))
         .collect();
-    ordered.sort_by_key(|&(order, _)| order);
+    // The frame (close, tabs, page buttons) first, then the section body in its order.
+    ordered.sort_by_key(|&(order, id)| (!super::is_frame_id(id), order));
     let mut focus_order: Vec<WidgetId> = Vec::new();
     for (_, id) in ordered {
         if !focus_order.contains(&id) {
@@ -640,7 +657,7 @@ fn top_bar(
     ]
 }
 
-/// The ✕ of the round close button.
+/// The â of the round close button.
 fn cross(items: &mut Vec<DrawItem>, center: PointF, half: f32, width: f32, color: Rgba) {
     let path = vec![
         PathCmd::MoveTo(PointF::new(center.x - half, center.y - half)),
@@ -1642,32 +1659,33 @@ fn draw_tabs(
         }
         fastener(items, frame, section, on, side, rect);
         if side {
+            // `writing-mode: vertical-rl; transform: rotate(180deg)`: the label reads from the
+            // bottom up, a line turned −90° (answer A48).
             let area_w = rect.width - if on { 54.0 } else { 26.0 };
-            let letters: Vec<String> = section
-                .title()
-                .to_uppercase()
-                .chars()
-                .map(String::from)
-                .collect();
-            let step = 13.0;
-            #[expect(clippy::cast_precision_loss, reason = "a short word")]
-            let letters_h = letters.len() as f32 * step;
+            let upper = section.title().to_uppercase();
+            let word = Text {
+                words: &upper,
+                ..label
+            };
+            let word_w = ctx.text_width(&word) / k;
             let gap = if symbols.is_empty() { 0.0 } else { 6.0 };
-            let total = letters_h + gap + symbols_h;
-            let mut y = rect.y + (rect.height - total) / 2.0;
+            let total = word_w + gap + symbols_h;
+            let top = rect.y + (rect.height - total) / 2.0;
             let cx = rect.x + area_w / 2.0;
-            for letter in &letters {
-                let one = Text {
-                    words: letter,
-                    ..label
-                };
-                let width = ctx.text_width(&one) / k;
-                let at = frame.pt(cx - width / 2.0, y + step / 2.0);
-                items.push(ctx.text(at.x, at.y, one));
-                y += step;
-            }
+            let center = frame.pt(cx, top + word_w / 2.0);
+            items.push(DrawItem::PushLayer(Layer {
+                opacity: 255,
+                filter: None,
+                cache: None,
+                rotation: Some(Rotation {
+                    center,
+                    degrees: -90.0,
+                }),
+            }));
+            items.push(ctx.text(center.x - word_w * k / 2.0, center.y, word));
+            items.push(DrawItem::PopLayer);
             if !symbols.is_empty() {
-                let at = frame.pt(cx - symbols_w / 2.0, y + gap + symbols_h / 2.0);
+                let at = frame.pt(cx - symbols_w / 2.0, top + word_w + gap + symbols_h / 2.0);
                 small.symbols(items, &symbols, at.x, at.y, 4.0);
             }
         } else {

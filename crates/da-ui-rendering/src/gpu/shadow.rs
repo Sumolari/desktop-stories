@@ -13,10 +13,12 @@ use std::collections::hash_map::Entry as Slot;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use da_ui_model::{CacheKey, PointF, Rgba, Shadow};
+use da_ui_model::{CacheKey, ImageShadow, PointF, Rgba, Shadow};
+use tiny_skia::{Pixmap, PremultipliedColorU8};
 
 use super::context::{GpuContext, GpuDraw, f32_bytes};
 use crate::cpu::effects::ShadowMask;
+use crate::{Texture, TextureSlot};
 
 /// Group 0 is the viewport of [`GpuContext::shader`]; group 1 is one shadow.
 const SHADER: &str = "
@@ -86,6 +88,11 @@ pub struct ShadowDraw {
     /// A 1 × 1 mask for the clip binding of an outer shadow.
     no_clip: GpuMask,
     entries: HashMap<CacheKey, Entry>,
+    /// The masks of [`ImageShadow`]s, with the texture slot of their picture.
+    image_entries: HashMap<CacheKey, (TextureSlot, ShadowMask, GpuMask)>,
+    /// The alpha of each texture (white, premultiplied) that an [`ImageShadow`] can use. The
+    /// game view changes at each frame and casts no shadow, so it is not kept.
+    alphas: HashMap<TextureSlot, Pixmap>,
     /// One bind group for each shadow of the frame, in push order.
     items: Vec<wgpu::BindGroup>,
 }
@@ -130,6 +137,8 @@ impl ShadowDraw {
             layout,
             no_clip,
             entries: HashMap::new(),
+            image_entries: HashMap::new(),
+            alphas: HashMap::new(),
             items: Vec::new(),
         }
     }
@@ -137,8 +146,20 @@ impl ShadowDraw {
     /// Adds `shadow` to the frame. Makes its mask if its key is new. Gives the range to draw;
     /// an empty range if the shape has no area.
     pub fn push(&mut self, ctx: &GpuContext, shadow: &Shadow) -> Range<u32> {
+        let group = self.bind_group(ctx, shadow);
+        self.push_group(group)
+    }
+
+    /// Adds `shadow` (the shadow of the alpha of a picture) to the frame, as
+    /// [`ShadowDraw::push`].
+    pub fn push_image(&mut self, ctx: &GpuContext, shadow: &ImageShadow) -> Range<u32> {
+        let group = self.image_bind_group(ctx, shadow);
+        self.push_group(group)
+    }
+
+    fn push_group(&mut self, group: Option<wgpu::BindGroup>) -> Range<u32> {
         let at = u32::try_from(self.items.len()).unwrap_or(u32::MAX);
-        match self.bind_group(ctx, shadow) {
+        match group {
             Some(bind_group) => {
                 self.items.push(bind_group);
                 at..at + 1
@@ -152,75 +173,143 @@ impl ShadowDraw {
             Slot::Occupied(slot) => slot.into_mut(),
             Slot::Vacant(slot) => slot.insert(Entry::new(ctx, shadow)?),
         };
-        let (x, y) = entry.mask.origin(shadow)?;
-        let (clip_view, clip_origin, clip_size, clip_on) = match &entry.clip {
-            Some((mask, texture)) => (
-                &texture.view,
-                mask.origin(&coverage_of(shadow))?,
-                (texture.width, texture.height),
-                1.0,
-            ),
-            None => (&self.no_clip.view, (0, 0), (1, 1), 0.0),
+        let origin = entry.mask.origin(shadow)?;
+        let clip = match &entry.clip {
+            Some((mask, texture)) => Some((texture, mask.origin(&coverage_of(shadow))?)),
+            None => None,
         };
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "pixel positions and sizes are far below 2^24"
-        )]
-        let params: [f32; 16] = [
-            x as f32,
-            y as f32,
-            entry.texture.width as f32,
-            entry.texture.height as f32,
-            clip_origin.0 as f32,
-            clip_origin.1 as f32,
-            clip_size.0 as f32,
-            clip_size.1 as f32,
-            unit(shadow.color.r),
-            unit(shadow.color.g),
-            unit(shadow.color.b),
-            unit(shadow.color.a),
-            clip_on,
-            0.0,
-            0.0,
-            0.0,
-        ];
-        let buffer = ctx.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("shadow params"),
-            size: PARAMS_SIZE,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        ctx.queue.write_buffer(&buffer, 0, &f32_bytes(&params));
-        Some(ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("shadow"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&entry.texture.view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(clip_view),
-                },
-            ],
-        }))
+        Some(params_group(
+            ctx,
+            &self.layout,
+            (&entry.texture, origin),
+            clip.unwrap_or((&self.no_clip, (0, 0))),
+            clip.is_some(),
+            shadow.color,
+        ))
+    }
+
+    fn image_bind_group(
+        &mut self,
+        ctx: &GpuContext,
+        shadow: &ImageShadow,
+    ) -> Option<wgpu::BindGroup> {
+        let slot = TextureSlot::from(shadow.image.texture);
+        let (_, mask, texture) = match self.image_entries.entry(shadow.cache) {
+            Slot::Occupied(entry) => entry.into_mut(),
+            Slot::Vacant(entry) => {
+                let mut mask = ShadowMask::of_image(self.alphas.get(&slot)?, shadow)?;
+                let texture = upload_mask(ctx, &mut mask)?;
+                entry.insert((slot, mask, texture))
+            }
+        };
+        let origin = mask.image_origin(shadow);
+        Some(params_group(
+            ctx,
+            &self.layout,
+            (texture, origin),
+            (&self.no_clip, (0, 0)),
+            false,
+            shadow.color,
+        ))
+    }
+
+    /// Keeps the alpha of `texture` for the shadows of its pictures, and drops the masks
+    /// that the old texture of `slot` made.
+    pub fn set_texture(&mut self, slot: TextureSlot, texture: &Texture) {
+        self.image_entries.retain(|_, (used, _, _)| *used != slot);
+        if slot == TextureSlot::GameView {
+            return;
+        }
+        let Some(mut pixmap) = Pixmap::new(texture.width, texture.height) else {
+            return;
+        };
+        for (pixel, rgba) in pixmap
+            .pixels_mut()
+            .iter_mut()
+            .zip(texture.rgba.as_chunks::<4>().0)
+        {
+            let alpha = rgba[3];
+            *pixel = PremultipliedColorU8::from_rgba(alpha, alpha, alpha, alpha)
+                .unwrap_or(PremultipliedColorU8::TRANSPARENT);
+        }
+        self.alphas.insert(slot, pixmap);
+    }
+
+    pub fn remove_texture(&mut self, slot: TextureSlot) {
+        self.image_entries.retain(|_, (used, _, _)| *used != slot);
+        self.alphas.remove(&slot);
     }
 
     /// Drops the masks whose keys are not in `used`.
     pub fn keep_only(&mut self, used: &HashSet<CacheKey>) {
         self.entries.retain(|key, _| used.contains(key));
+        self.image_entries.retain(|key, _| used.contains(key));
     }
 
     /// The number of masks kept.
     #[must_use]
     pub fn cached(&self) -> usize {
-        self.entries.len()
+        self.entries.len() + self.image_entries.len()
     }
+}
+
+/// The bind group of one shadow: its mask and the origin of the mask in scene pixels, the
+/// clip mask and its origin (used when `clip_on`), and the color.
+fn params_group(
+    ctx: &GpuContext,
+    layout: &wgpu::BindGroupLayout,
+    (mask, origin): (&GpuMask, (i32, i32)),
+    (clip, clip_origin): (&GpuMask, (i32, i32)),
+    clip_on: bool,
+    color: Rgba,
+) -> wgpu::BindGroup {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "pixel positions and sizes are far below 2^24"
+    )]
+    let params: [f32; 16] = [
+        origin.0 as f32,
+        origin.1 as f32,
+        mask.width as f32,
+        mask.height as f32,
+        clip_origin.0 as f32,
+        clip_origin.1 as f32,
+        clip.width as f32,
+        clip.height as f32,
+        unit(color.r),
+        unit(color.g),
+        unit(color.b),
+        unit(color.a),
+        if clip_on { 1.0 } else { 0.0 },
+        0.0,
+        0.0,
+        0.0,
+    ];
+    let buffer = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("shadow params"),
+        size: PARAMS_SIZE,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    ctx.queue.write_buffer(&buffer, 0, &f32_bytes(&params));
+    ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("shadow"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&mask.view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(&clip.view),
+            },
+        ],
+    })
 }
 
 impl GpuDraw for ShadowDraw {

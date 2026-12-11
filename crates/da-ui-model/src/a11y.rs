@@ -26,6 +26,11 @@ pub enum A11yRole {
     /// An on/off switch (Options).
     Switch,
     CheckBox,
+    /// One choice of a [`Self::RadioGroup`]: `toggled` says if it is the chosen one.
+    Radio,
+    /// A set of choices where one is chosen (the button symbols of Options, the world
+    /// size of New game).
+    RadioGroup,
     Slider,
     TabList,
     Tab,
@@ -53,6 +58,8 @@ impl A11yRole {
             Self::Link => Role::Link,
             Self::Switch => Role::Switch,
             Self::CheckBox => Role::CheckBox,
+            Self::Radio => Role::RadioButton,
+            Self::RadioGroup => Role::RadioGroup,
             Self::Slider => Role::Slider,
             Self::TabList => Role::TabList,
             Self::Tab => Role::Tab,
@@ -73,7 +80,7 @@ impl A11yRole {
     pub const fn is_clickable(self) -> bool {
         matches!(
             self,
-            Self::Button | Self::Link | Self::Switch | Self::CheckBox | Self::Tab
+            Self::Button | Self::Link | Self::Switch | Self::CheckBox | Self::Radio | Self::Tab
         )
     }
 }

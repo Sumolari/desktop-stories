@@ -20,8 +20,8 @@ use crate::input::WheelUnit;
 use crate::journal::{HintRequest, PeopleMetrics, hint_requests};
 use crate::theme::{FontRole, ink, rgba};
 use crate::{
-    DrawItem, Layer, Paint, PathCmd, PointF, RectF, Rgba, Shape, Stroke, TextMeasure, TextStyle,
-    WidgetId,
+    DrawItem, Layer, Paint, PathCmd, PointF, RectF, Rgba, Rotation, Shape, Stroke, TextMeasure,
+    TextStyle, WidgetId,
 };
 
 // Shared parts (Hints and the Map sheet).
@@ -339,6 +339,38 @@ fn stamp(ctx: &Ctx<'_>) -> (TextStyle, f32, f32) {
     (style, width, height)
 }
 
+/// Draws the stamp "Done" from `left`, centered on `mid`, turned −8° (`.jr-stamp`).
+fn draw_stamp(out: &mut Vec<DrawItem>, ctx: &Ctx<'_>, left: f32, mid: f32) {
+    let k = ctx.s;
+    let (style, width, height) = stamp(ctx);
+    let rect = RectF::new(left, mid - height / 2.0, width, height);
+    out.push(DrawItem::PushLayer(Layer {
+        opacity: 255,
+        filter: None,
+        cache: None,
+        rotation: Some(Rotation {
+            center: PointF::new(left + width / 2.0, mid),
+            degrees: -8.0,
+        }),
+    }));
+    out.push(DrawItem::Stroke {
+        shape: round_rect(inset(rect, 1.25 * k), 4.75 * k),
+        stroke: Stroke::new(2.5 * k, Paint::Solid(rgba(122, 62, 28, 0.75))),
+    });
+    out.push(ctx.text(
+        rect.x + 13.5 * k,
+        rect.y + (2.5 + 5.0 + 7.0) * k,
+        Text {
+            words: "Done",
+            role: FontRole::UiBold,
+            style,
+            color: rgba(122, 62, 28, 0.85),
+            max_width: None,
+        },
+    ));
+    out.push(DrawItem::PopLayer);
+}
+
 /// The paragraphs of `texts` from `top`; gives their height (each paragraph with its
 /// padding).
 fn paragraphs(
@@ -444,28 +476,7 @@ impl<'a> Card<'a> {
         let name_width = ctx.text_width(&name).min(metrics.body_width);
         out.push(ctx.text(x, at.y + self.head / 2.0, name));
         if self.done {
-            let (style, stamp_w, stamp_h) = stamp(ctx);
-            let rect = RectF::new(
-                x + name_width + 10.0 * k,
-                at.y + (self.head - stamp_h) / 2.0,
-                stamp_w,
-                stamp_h,
-            );
-            out.push(DrawItem::Stroke {
-                shape: round_rect(inset(rect, 1.25 * k), 4.75 * k),
-                stroke: Stroke::new(2.5 * k, Paint::Solid(rgba(122, 62, 28, 0.75))),
-            });
-            out.push(ctx.text(
-                rect.x + 13.5 * k,
-                rect.y + (2.5 + 5.0 + 7.0) * k,
-                Text {
-                    words: "Done",
-                    role: FontRole::UiBold,
-                    style,
-                    color: rgba(122, 62, 28, 0.85),
-                    max_width: None,
-                },
-            ));
+            draw_stamp(out, ctx, x + name_width + 10.0 * k, at.y + self.head / 2.0);
         }
         let top = at.y + self.head + metrics.head_padding_bottom;
         let mut ask = Vec::new();
@@ -476,6 +487,7 @@ impl<'a> Card<'a> {
                 opacity: 153,
                 filter: None,
                 cache: None,
+                rotation: None,
             }));
             let strikes: Vec<DrawItem> = ask
                 .iter()

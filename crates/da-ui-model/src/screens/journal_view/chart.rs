@@ -2,7 +2,7 @@
 //! is one flat terrain color (answer 41), each zone that the hero did not visit is gray
 //! hatching (answer 14), with the marks of the journal catalog "Map cells and markers", the
 //! hero pin and the ring of the selected cell. Port of `web/ui/screens/map/draw.js` (commit
-//! `43f7f98`). The journal map (phase 5d) can use the same functions.
+//! `43f7f98`). The Map section of the journal and the People mini maps use it.
 //!
 //! The sizes in the comments are CSS px; `k` is the device px for each CSS px.
 

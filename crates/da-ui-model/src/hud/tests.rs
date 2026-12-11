@@ -436,3 +436,83 @@ fn the_use_hint_with_no_selection_is_use_item_dimmed_for_keys_only() {
         assert_eq!(hint.dimmed, keys, "{input:?}");
     }
 }
+
+/// The ✕ of the speech bubble shows for the mouse and touch only; the keyboard and the
+/// gamepad have the Continue prompt (answer A55). The hit region and the accessibility node
+/// follow the button.
+#[test]
+fn the_bubble_close_button_is_only_for_pointers() {
+    fn has_node(node: &A11yNode, id: WidgetId) -> bool {
+        node.id == id || node.children.iter().any(|child| has_node(child, id))
+    }
+    let layout = compute_layout(Viewport::new(1440.0, 900.0, 1.0));
+    for input in [
+        InputKind::Keyboard,
+        InputKind::Mouse,
+        InputKind::Gamepad,
+        InputKind::Touch,
+    ] {
+        let out = build(
+            &HudState {
+                input,
+                ..sample_state()
+            },
+            &layout,
+            &FakePainter,
+        );
+        let pointer = matches!(input, InputKind::Mouse | InputKind::Touch);
+        let hit = out.hits.iter().any(|hit| hit.id == widget_id::BUBBLE_CLOSE);
+        let node = out
+            .a11y
+            .iter()
+            .any(|node| has_node(node, widget_id::BUBBLE_CLOSE));
+        assert_eq!(hit, pointer, "{input:?}: hit region");
+        assert_eq!(node, pointer, "{input:?}: accessibility node");
+        assert!(
+            out.a11y
+                .iter()
+                .any(|node| has_node(node, widget_id::BUBBLE_CONTINUE)),
+            "{input:?}: Continue"
+        );
+        let bubble = out
+            .a11y
+            .iter()
+            .find(|node| node.id == widget_id::BUBBLE)
+            .expect("the bubble node");
+        assert!(bubble.modal, "A16: modal for screen readers");
+    }
+}
+
+/// A text with [`draw::CLOSE_ICON`] draws the text before and after it, and the close icon
+/// in its place (two crossed lines in the color of the text); the width counts the icon.
+#[test]
+fn the_close_icon_is_drawn_inline_in_a_text() {
+    let layout = compute_layout(Viewport::new(1440.0, 900.0, 1.0));
+    let ctx = draw::Ctx::new(&layout, &FakePainter);
+    let color = Rgba::rgb(9, 8, 7);
+    let text = draw::Text::new(
+        &ctx,
+        "Click the ✕ to close",
+        crate::theme::FontRole::Ui,
+        14.0,
+        color,
+    );
+    let mut items = Vec::new();
+    let end = ctx.icon_text(&mut items, 10.0, 50.0, text);
+    let words: Vec<&str> = items
+        .iter()
+        .filter_map(|item| match item {
+            DrawItem::Text(line) => Some(line.spans[0].text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(words, ["Click the ", " to close"]);
+    let icons = items
+        .iter()
+        .filter(|item| {
+            matches!(item, DrawItem::Stroke { stroke, .. } if stroke.paint == Paint::Solid(color))
+        })
+        .count();
+    assert_eq!(icons, 1);
+    assert!((end - 10.0 - ctx.icon_text_width(&text)).abs() < 0.01);
+}

@@ -55,7 +55,8 @@ pub use scroll::{LINE_STEP, PAGE_PART, ScrollBox, dark_bar_colors, paper_bar_col
 use crate::a11y::{A11yAction, A11yLive, A11yNode, A11yRole, ScrollDirection};
 use crate::dialogs::{DialogButton, HelpNavigation, HelpPart, PageScroll, help_paragraphs};
 use crate::hit::{FocusDirection, HitRegion};
-use crate::hud::draw::{boxed, hit, inset, round_rect, shadow};
+use crate::hud::bubble::{paper_fill, torn_edge, torn_paper};
+use crate::hud::draw::{boxed, hit, inset, round_rect};
 use crate::input::WheelUnit;
 use crate::screens::ScreenKey;
 use crate::screens::sheet::{self, Block, Button, Close, Sheet, SheetCtx};
@@ -528,19 +529,10 @@ impl HelpScreen {
         );
         self.note_rect = Some(rect);
         self.note_scroll.set_sizes(height, content);
-        let shape = round_rect(rect, 6.0 * k);
-        items.push(shadow(
-            0x4E_07E0,
-            shape.clone(),
-            8.0 * k,
-            28.0 * k,
-            rgba(0, 0, 0, 0.45),
-        ));
-        sheet::parchment(items, rect, k);
-        items.push(DrawItem::Stroke {
-            shape: shape.clone(),
-            stroke: Stroke::new(1.5 * k, Paint::Solid(ink::LINE)),
-        });
+        // The torn paper and the edge and shadow of the speech bubble (answer A33).
+        let shape = Shape::Polygon(torn_paper(rect));
+        torn_edge(items, &shape, 0x4E_07E0, k);
+        paper_fill(items, &shape, rect, k);
         hits.push(hit(ids::NOTE, rect, z + 3, None));
         let origin = PointF::new(
             rect.x + 22.0 * k,

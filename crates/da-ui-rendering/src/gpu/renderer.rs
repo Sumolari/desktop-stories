@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 
-use da_ui_model::{Damage, DrawItem, IntRect, Layer, Scene, Shape, TextureId};
+use da_ui_model::{CacheKey, Damage, DrawItem, IntRect, Layer, Scene, Shape, TextureId};
 
 use super::context::{GpuContext, GpuDraw, SAMPLE_COUNT, STENCIL_FORMAT, TARGET_FORMAT};
 use super::glyphs::GlyphDraw;
@@ -262,9 +262,8 @@ impl GpuRenderer {
                             push(&mut open, command(Kind::Glyph, range));
                         }
                     }
-                    DrawItem::Shadow(shadow) => {
-                        shadow_keys.insert(shadow.cache);
-                        let range = self.shadows.push(&self.ctx, shadow);
+                    DrawItem::Shadow(_) | DrawItem::ImageShadow(_) => {
+                        let range = self.push_shadow(item, &mut shadow_keys);
                         push(&mut open, command(Kind::Shadow, range));
                     }
                     DrawItem::PushClip(shape) => {
@@ -319,6 +318,21 @@ impl GpuRenderer {
         done.extend(open.into_iter().rev());
         self.shadows.keep_only(&shadow_keys);
         done
+    }
+
+    /// Adds a [`DrawItem::Shadow`] or a [`DrawItem::ImageShadow`] and keeps its key.
+    fn push_shadow(&mut self, item: &DrawItem, keys: &mut HashSet<CacheKey>) -> Range<u32> {
+        match item {
+            DrawItem::Shadow(shadow) => {
+                keys.insert(shadow.cache);
+                self.shadows.push(&self.ctx, shadow)
+            }
+            DrawItem::ImageShadow(shadow) => {
+                keys.insert(shadow.cache);
+                self.shadows.push_image(&self.ctx, shadow)
+            }
+            _ => 0..0,
+        }
     }
 
     /// Ends the inner open layer: its target goes to `done`, and its composite goes into the
@@ -414,10 +428,12 @@ impl GpuRenderer {
 impl Renderer for GpuRenderer {
     fn set_texture(&mut self, id: TextureId, texture: Texture) {
         self.images.set_texture(&self.ctx, id, &texture);
+        self.shadows.set_texture(TextureSlot::from(id), &texture);
     }
 
     fn remove_texture(&mut self, slot: TextureSlot) {
         self.images.remove_texture(slot);
+        self.shadows.remove_texture(slot);
     }
 
     fn render(&mut self, scene: &Scene, _damage: &Damage) -> Result<Damage, RenderError> {
@@ -549,6 +565,7 @@ mod tests {
                     opacity: 128,
                     filter: Some(Filter::Sepia { amount: 0.8 }),
                     cache: None,
+                    rotation: None,
                 }),
                 DrawItem::FillRect {
                     rect: IntRect::new(10, 0, 30, 8),

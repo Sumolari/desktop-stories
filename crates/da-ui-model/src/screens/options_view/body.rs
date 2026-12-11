@@ -463,6 +463,28 @@ impl<'c> Body<'c> {
         self.y += row_h;
     }
 
+    /// A set of choices `name` (A27): [`Self::buttons`] with a pressed state, in a radio group.
+    pub fn choices(
+        &mut self,
+        name: &str,
+        list: &[ButtonSpec<'_>],
+        look: Look,
+        columns: Option<usize>,
+    ) {
+        let first = self.nodes.len();
+        let top = self.abs(self.y);
+        self.buttons(list, look, columns);
+        let bottom = self.abs(self.y);
+        let children: Vec<A11yNode> = self.nodes.drain(first..).collect();
+        let id = self.label_id();
+        self.nodes.push(
+            A11yNode::new(id, A11yRole::RadioGroup)
+                .with_name(name)
+                .with_bounds(RectF::new(self.left, top, self.width, bottom - top).round_out())
+                .with_children(children),
+        );
+    }
+
     /// A row of buttons: in `columns` equal columns, or in rows that wrap.
     pub fn buttons(&mut self, list: &[ButtonSpec<'_>], look: Look, columns: Option<usize>) {
         self.item();
@@ -532,7 +554,13 @@ impl<'c> Body<'c> {
         )
         .max(rect.width);
         self.items.push(self.ctx.text(x, rect.center().y, text));
-        let mut node = A11yNode::new(button.id, A11yRole::Button).with_name(button.label);
+        // A button with a pressed state is one choice of a set (A27).
+        let role = if button.pressed.is_some() {
+            A11yRole::Radio
+        } else {
+            A11yRole::Button
+        };
+        let mut node = A11yNode::new(button.id, role).with_name(button.label);
         node.toggled = button.pressed;
         node.disabled = button.disabled;
         node.focusable = !button.disabled;

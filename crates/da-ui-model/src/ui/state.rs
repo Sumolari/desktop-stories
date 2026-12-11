@@ -4,7 +4,6 @@ use da_frontend::{MAX_VOLUME, Play, UiAction, UiContext, Volume};
 
 use super::Ui;
 use crate::hud::{BubbleState, HudItem, HudState, ItemPrompts, SoundState, TouchState};
-use crate::input::gamepad_ids::gamepad_family;
 use crate::input::prompts::{action_prompt, legend_items};
 
 /// The HUD of this frame. `game_frame` is left at 0: the caller sets it.
@@ -17,7 +16,7 @@ pub(super) fn hud_state(play: &Play, ui: &Ui) -> HudState {
     };
     let input = ui.tracker.kind();
     let table = play.binding_table();
-    let family = gamepad_family(ui.tracker.gamepad_id());
+    let family = ui.platform.pad_family(ui.tracker.gamepad_id());
     let key_style = ui.platform.key_style();
     let prompt = |action| action_prompt(table, action, input, family, key_style);
     let bubble = hud.text.map(|text| BubbleState {
@@ -47,7 +46,7 @@ pub(super) fn hud_state(play: &Play, ui: &Ui) -> HudState {
         continue_prompt: prompt(UiAction::Interact),
         map_available: play.has_map(),
         sound: SoundState {
-            muted: ui.muted,
+            muted: play.muted(),
             panel_open: false,
             volumes: Volume::CONTROLS
                 .iter()

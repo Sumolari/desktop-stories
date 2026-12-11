@@ -295,8 +295,8 @@ impl UiAction {
             Self::Attack => "attack, take a found item".to_owned(),
             Self::Push => "hold to push and pull".to_owned(),
             Self::CloseDialog => "close a text or the journal".to_owned(),
-            Self::Journal => "open and close the journal".to_owned(),
-            Self::Map => "open and close the world map".to_owned(),
+            Self::Journal => "open the journal".to_owned(),
+            Self::Map => "open the map of the journal".to_owned(),
             Self::Options => "open the options".to_owned(),
             Self::Pause => "pause, or go on".to_owned(),
             Self::PreviousItem => "select the previous item".to_owned(),
@@ -319,6 +319,7 @@ impl UiAction {
             Self::Walk(_)
             | Self::Attack
             | Self::Push
+            | Self::Journal
             | Self::Map
             | Self::Options
             | Self::Pause
@@ -327,7 +328,6 @@ impl UiAction {
             | Self::NextItem
             | Self::UseItem => &[Game],
             Self::Interact => &[Game, Text],
-            Self::Journal => &[Game, Journal],
             Self::CloseDialog | Self::ScrollUp | Self::ScrollDown => &[Text, Journal],
             Self::JournalPreviousSection
             | Self::JournalNextSection

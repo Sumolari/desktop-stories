@@ -7,12 +7,19 @@ use crate::input::prompts::PromptSymbol;
 use crate::layout::{Layout, Part as Region, Rect};
 use crate::theme::{CAPS_DROP_EM, FontRole, panel};
 use crate::{
-    DrawItem, IntRect, Paint, PointF, Radii, RectF, Rgba, Shadow, Shape, Stroke, TextLine,
-    TextSpan, TextStyle, WidgetId,
+    DrawItem, IntRect, LineCap, Paint, PathCmd, PointF, Radii, RectF, Rgba, Shadow, Shape, Stroke,
+    TextLine, TextSpan, TextStyle, WidgetId,
 };
 
 /// The line box height of a [`TextLine`], in em (`da_ui_rendering::text::LINE_HEIGHT_EM`).
 pub const LINE_HEIGHT_EM: f32 = 1.3;
+
+/// The mark of the close icon in the words of [`Ctx::icon_text`].
+pub const CLOSE_ICON: char = '✕';
+/// The words of [`CLOSE_ICON`] in accessible names.
+pub const CLOSE_ICON_NAME: &str = "close button";
+/// The width of the close icon of [`Ctx::icon_text`], in em.
+const ICON_EM: f32 = 0.7;
 
 /// The size of the face buttons of gamepad prompts (`.kbd-pad` min width 22 px).
 pub const PAD_SYMBOL: f32 = 22.0;
@@ -115,6 +122,67 @@ impl<'a> Ctx<'a> {
     /// The width of a text as [`Self::text`] draws it (with its case).
     pub fn text_width(&self, text: &Text<'_>) -> f32 {
         self.width(&text.role.case(text.words), &text.style)
+    }
+
+    /// The width of a text as [`Self::icon_text`] draws it: each [`CLOSE_ICON`] is an icon.
+    pub fn icon_text_width(&self, text: &Text<'_>) -> f32 {
+        let icon = text.style.size_px * ICON_EM;
+        text.words
+            .split(CLOSE_ICON)
+            .enumerate()
+            .map(|(index, part)| {
+                let gap = if index == 0 { 0.0 } else { icon };
+                gap + self.text_width(&Text {
+                    words: part,
+                    ..*text
+                })
+            })
+            .sum()
+    }
+
+    /// One line of text as [`Self::text`], with the close icon (✕ of the close buttons) in
+    /// the place of each [`CLOSE_ICON`]: the fonts have no ✕ glyph. The icon is in the
+    /// middle of the capitals, in the color of the text. Gives the end of the line.
+    pub fn icon_text(&self, items: &mut Vec<DrawItem>, x: f32, mid_y: f32, text: Text<'_>) -> f32 {
+        let size = text.style.size_px;
+        let icon = size * ICON_EM;
+        let caps_mid = if text.role == FontRole::Button {
+            mid_y
+        } else {
+            mid_y - size * CAPS_DROP_EM
+        };
+        let mut x = x;
+        for (index, part) in text.words.split(CLOSE_ICON).enumerate() {
+            if index > 0 {
+                let center = PointF::new(x + icon / 2.0, caps_mid);
+                let half = size * 0.22;
+                items.push(DrawItem::Stroke {
+                    shape: Shape::Path(vec![
+                        PathCmd::MoveTo(PointF::new(center.x - half, center.y - half)),
+                        PathCmd::LineTo(PointF::new(center.x + half, center.y + half)),
+                        PathCmd::MoveTo(PointF::new(center.x + half, center.y - half)),
+                        PathCmd::LineTo(PointF::new(center.x - half, center.y + half)),
+                    ]),
+                    stroke: Stroke {
+                        cap: LineCap::Round,
+                        ..Stroke::new(size * 0.1, Paint::Solid(text.color))
+                    },
+                });
+                x += icon;
+            }
+            if part.is_empty() {
+                continue;
+            }
+            let part = Text {
+                words: part,
+                max_width: None,
+                ..text
+            };
+            let width = self.text_width(&part);
+            items.push(self.text(x, mid_y, part));
+            x += width;
+        }
+        x
     }
 
     /// The items of a symbol centered in `rect`.

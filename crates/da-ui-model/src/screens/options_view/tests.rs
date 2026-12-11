@@ -553,10 +553,54 @@ fn the_debug_tab_has_the_debug_panel_switches_and_tools() {
     assert!(example.disabled, "no core function yet");
     let tool = find(&out.node, WidgetId(ids::TOOL_FIRST)).expect("a debug tool");
     assert_eq!(tool.name.as_deref(), Some("next-weapon"));
+    assert!(find(&out.node, WidgetId(ids::SYNTH_FIRST)).is_none());
+}
+
+/// A17: the synthesizer choice is a radio group in the Sound tab, also out of debug mode.
+#[test]
+fn the_sound_tab_has_the_synthesizer_choice() {
+    let mut core = FakeCore::default();
+    let (mut page, _) = open(&core);
+    let out = go_to_tab(&mut page, &mut core, OptionsTab::Sound);
+    let mut groups = Vec::new();
+    find_role(&out.node, A11yRole::RadioGroup, &mut groups);
+    assert!(
+        groups
+            .iter()
+            .any(|group| group.name.as_deref() == Some("Music synthesizer"))
+    );
     page.click(
         &mut core,
         WidgetId(ids::SYNTH_FIRST + 2),
         PointF::new(0.0, 0.0),
     );
     assert_eq!(core.synthesizer, Synthesizer::ALL[2]);
+}
+
+/// A27: the button symbols are a radio group; each family is a radio, and the shown family
+/// is the checked one.
+#[test]
+fn the_button_symbols_are_a_radio_group() {
+    let mut core = FakeCore::default();
+    let (mut page, _) = open(&core);
+    let out = go_to_tab(&mut page, &mut core, OptionsTab::Controls);
+    let mut groups = Vec::new();
+    find_role(&out.node, A11yRole::RadioGroup, &mut groups);
+    let group = groups
+        .iter()
+        .find(|group| group.name.as_deref() == Some("Button symbols"))
+        .expect("the radio group");
+    assert_ne!(group.children.len(), 0);
+    assert!(
+        group
+            .children
+            .iter()
+            .all(|radio| radio.role == A11yRole::Radio && radio.toggled.is_some())
+    );
+    let checked = group
+        .children
+        .iter()
+        .filter(|radio| radio.toggled == Some(true))
+        .count();
+    assert_eq!(checked, 1);
 }

@@ -340,49 +340,73 @@ const INPUTS: [InputKind; 4] = [
     InputKind::Touch,
 ];
 
-/// The name of the game is never cut with "…" (answer A13): at each review size, the
-/// smallest landscape size and the smallest touch sizes, each line of the name fits.
+/// The heights of the size sweep of [`title_is_never_cut`]: the smallest landscape height,
+/// the heights of small phones on their side, and the heights of small phones upright.
+const SWEEP_HEIGHTS: [f64; 9] = [
+    384.0, 390.0, 414.0, 480.0, 568.0, 640.0, 667.0, 780.0, 844.0,
+];
+
+/// The name of the game is never cut with "…" (answer A13): at each review size, and at each
+/// supported size of a sweep from 320 px wide up (all inputs, DPR 1 and 3, with and without
+/// the Paused pill), each line of the name fits.
 #[test]
 fn title_is_never_cut() {
-    let small = [
-        (375.0, 667.0, 2.0),
-        (360.0, 780.0, 3.0),
-        (667.0, 375.0, 2.0),
-    ];
-    for (width, height, dpr) in REVIEW_SIZES.into_iter().chain(small) {
+    let sweep = (320_u16..=1100).step_by(10).flat_map(|width| {
+        SWEEP_HEIGHTS
+            .into_iter()
+            .flat_map(move |height| [1.0, 3.0].map(|dpr| (f64::from(width), height, dpr)))
+    });
+    let mut checked = 0;
+    for (width, height, dpr) in REVIEW_SIZES.into_iter().chain(sweep) {
+        let text = Rc::new(Text::new());
+        #[expect(clippy::cast_possible_truncation, reason = "a device pixel ratio")]
+        text.set_device_pixel_ratio(dpr as f32);
+        let painter = Painter::new(Rc::clone(&text));
         for input in INPUTS {
             let layout = compute_layout(viewport(width, height, dpr, input));
             if !layout.is_supported() {
                 continue;
             }
-            let text = Rc::new(Text::new());
-            #[expect(clippy::cast_possible_truncation, reason = "a device pixel ratio")]
-            text.set_device_pixel_ratio(dpr as f32);
-            let painter = Painter::new(Rc::clone(&text));
-            let out = hud::build(&state(input), &layout, &painter);
-            let title = out
-                .parts
-                .iter()
-                .find(|part| part.id == hud::part_id::TITLE)
-                .expect("a title part");
-            let mut lines = 0;
-            for item in &title.items {
-                let DrawItem::Text(line) = item else { continue };
-                let words = &line.spans[0].text;
-                if !["DESKTOP ADVENTURES", "DESKTOP", "ADVENTURES"].contains(&words.as_str()) {
-                    continue;
-                }
-                lines += 1;
-                let used = text.width(words, &line.spans[0].style);
-                let room = line.max_width.expect("the name has a width");
-                assert!(
-                    used <= room,
-                    "{width} × {height} {input:?}: {words} is {used} px in {room} px"
+            for paused in [false, true] {
+                let out = hud::build(
+                    &HudState {
+                        paused,
+                        ..state(input)
+                    },
+                    &layout,
+                    &painter,
                 );
+                let title = out
+                    .parts
+                    .iter()
+                    .find(|part| part.id == hud::part_id::TITLE)
+                    .expect("a title part");
+                let mut lines = Vec::new();
+                for item in &title.items {
+                    let DrawItem::Text(line) = item else { continue };
+                    let words = &line.spans[0].text;
+                    if !["DESKTOP ADVENTURES", "DESKTOP", "ADVENTURES"].contains(&words.as_str()) {
+                        continue;
+                    }
+                    lines.push(words.as_str());
+                    let used = text.width(words, &line.spans[0].style);
+                    let room = line.max_width.expect("the name has a width");
+                    assert!(
+                        used <= room,
+                        "{width} × {height} @ {dpr} {input:?} paused {paused}: {words} is \
+                         {used} px in {room} px"
+                    );
+                }
+                assert_eq!(
+                    lines.join(" "),
+                    "DESKTOP ADVENTURES",
+                    "{width} × {height} @ {dpr} {input:?}: the whole name"
+                );
+                checked += 1;
             }
-            assert!(lines > 0, "{width} × {height} {input:?}: no name");
         }
     }
+    assert!(checked > 1000, "{checked} supported sizes");
 }
 
 /// The text widths that the layout uses for the height of the title block are the widths

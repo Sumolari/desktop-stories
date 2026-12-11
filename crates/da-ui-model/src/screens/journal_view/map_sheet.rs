@@ -9,26 +9,29 @@
 //! `web/ui/screens/journal/journal.js` and of the `.jr-place`, `.jr-key` and `.jr-sheet`
 //! rules of `journal.css` (commit `43f7f98`).
 //!
-//! The chart and the bubble are the ones of the world map screen
-//! ([`crate::screens::map_view`]); the bubble ids of that screen (8000 to 8019) become the
-//! ids 9700 to 9719 here.
+//! The chart is in [`super::chart`], the details bubble in [`super::bubble`], and the
+//! input helpers in [`super::map_input`]. The Map section is the only world map of the UI
+//! (A57): the Map button and the map key open the journal on it.
 
 use std::time::Duration;
 
 use da_frontend::{BindingTable, Chord, MapOverview, UiAction};
 use da_input::{Control, GamepadButton, KeyCode};
 
+use super::bubble::{self, BubbleInput, BubblePerson};
+use super::chart::{Chart, draw_chart, draw_sample};
 use super::hints::{
     PAGE_FORM_BOTTOM, PAGE_GAP, PageScroll, clip, empty_height, empty_text, head_height, page_head,
     page_metrics, rule,
 };
+use super::map_input::{MapPrompts, arrow, four_way, pad_direction, place_name as cell_name};
 use super::people::face;
-use super::{Form, JournalInput, SectionBody, SectionOut, SectionView, ids};
+use super::{Form, JournalInput, JournalView, SectionBody, SectionOut, SectionView, ids};
 use crate::a11y::{A11yAction, A11yNode, A11yRole};
-use crate::hit::HitRegion;
 use crate::hud::Symbol;
 use crate::hud::draw::{
-    Ctx, LINE_HEIGHT_EM, Text, boxed, focus_ring, hit, inset, round_rect, shadow,
+    CLOSE_ICON, CLOSE_ICON_NAME, Ctx, LINE_HEIGHT_EM, Text, boxed, focus_ring, hit, inset,
+    round_rect, shadow,
 };
 use crate::input::WheelUnit;
 use crate::input::detect::InputKind;
@@ -38,19 +41,24 @@ use crate::map::{
     move_focus,
 };
 use crate::screens::ScreenKey;
-use crate::screens::map_view::bubble::{self, BubbleInput};
-use crate::screens::map_view::{
-    self, Chart, MapPrompts, arrow, draw_chart, draw_sample, four_way, pad_direction,
-};
 use crate::theme::{FontRole, ink, rgba};
-use crate::{Dash, DrawItem, LinePattern, Paint, PointF, RectF, Rgba, Shape, Stroke, WidgetId};
+use crate::{
+    Dash, DrawItem, Layer, LinePattern, Paint, PointF, RectF, Rgba, Rotation, Shape, Stroke,
+    WidgetId,
+};
 
 /// The ids of the Map sheet.
 pub mod sheet_ids {
     use super::ids::MAP_FIRST;
     use crate::WidgetId;
-    /// The ids of the bubble: `MAP_FIRST + (map id − 8000)` for the map ids 8000 to 8019.
-    pub const BUBBLE_SPAN: u64 = 20;
+    /// The details bubble and its parts.
+    pub const BUBBLE: WidgetId = WidgetId(MAP_FIRST + 5);
+    pub const READ: WidgetId = WidgetId(MAP_FIRST + 6);
+    pub const BUBBLE_CLOSE: WidgetId = WidgetId(MAP_FIRST + 7);
+    pub const BUBBLE_TITLE: WidgetId = WidgetId(MAP_FIRST + 10);
+    pub const BUBBLE_TEXT: WidgetId = WidgetId(MAP_FIRST + 11);
+    pub const BUBBLE_PEOPLE: WidgetId = WidgetId(MAP_FIRST + 12);
+    pub const BUBBLE_HERE: WidgetId = WidgetId(MAP_FIRST + 13);
     pub const PLACES: WidgetId = WidgetId(MAP_FIRST + 20);
     pub const KEY: WidgetId = WidgetId(MAP_FIRST + 21);
     /// The chart: a list of the places.
@@ -69,16 +77,6 @@ pub mod sheet_ids {
     pub const CELL: u64 = MAP_FIRST + 100;
     /// The place rows: `ROW + index` (at most 100).
     pub const ROW: u64 = MAP_FIRST + 200;
-}
-
-/// The id of the bubble part with the map id `id`.
-const fn bubble_id(id: WidgetId) -> WidgetId {
-    let first = map_view::ids::SCREEN.0;
-    if id.0 >= first && id.0 < first + sheet_ids::BUBBLE_SPAN {
-        WidgetId(ids::MAP_FIRST + (id.0 - first))
-    } else {
-        id
-    }
 }
 
 /// The widget id of the cell `index`.
@@ -105,6 +103,13 @@ fn row_of(id: WidgetId) -> Option<usize> {
     (index < 100).then_some(index)
 }
 
+/// The room that the sheet keeps free at its sides, for its tilt and its shadow.
+const SHEET_SLACK: f32 = 12.0;
+/// The content width that the page form needs for the map sheet of the JS
+/// (`mapSheet(278)`: 10 cells of `floor(278 / 10)` = 27 px, the paper padding at each side and
+/// [`SHEET_SLACK`]), in journal px. The page padding gets smaller for it (answer A56).
+pub(super) const PAGE_SHEET_ROOM: f32 = 270.0 + 2.0 * 11.0 + SHEET_SLACK;
+
 /// The paper of the sheet (`.jr-sheet-paper`).
 const SHEET_PAPER: Rgba = Rgba::rgb(0xE9, 0xD8, 0xAE);
 /// The ground of a place swatch with no terrain (`terrain.neutral`).
@@ -116,6 +121,8 @@ struct Metrics {
     sheet: f32,
     /// The padding of the sheet paper.
     pad: f32,
+    /// The tilt of the sheet in degrees (`mapSheet(size, rotation)`).
+    tilt: f32,
     /// The face size in the place rows.
     face: f32,
     name_size: f32,
@@ -128,6 +135,7 @@ impl Metrics {
             Form::Book => Self {
                 sheet: 470.0,
                 pad: 18.0,
+                tilt: 0.8,
                 face: 30.0,
                 name_size: 17.0,
                 key_size: 14.0,
@@ -135,6 +143,7 @@ impl Metrics {
             Form::Page => Self {
                 sheet: 278.0,
                 pad: 11.0,
+                tilt: 0.6,
                 face: 26.0,
                 name_size: 15.0,
                 key_size: 12.0,
@@ -188,6 +197,39 @@ impl MapSheet {
             .is_some_and(|cell| cell.zone.is_some())
     }
 
+    /// Indy talked to people in the cell `index`.
+    fn has_people(&self, index: Option<usize>) -> bool {
+        self.places
+            .iter()
+            .any(|place| Some(place.cell) == index && !place.people.is_empty())
+    }
+
+    /// The people of the selected place for the bubble, each with the last line that the
+    /// person said (`personLastLine` of the deleted `journal.js`).
+    fn bubble_people(&self, journal: &JournalView<'_>) -> Vec<BubblePerson> {
+        let Some(place) = self
+            .places
+            .iter()
+            .find(|place| Some(place.cell) == self.focus)
+        else {
+            return Vec::new();
+        };
+        place
+            .people
+            .iter()
+            .map(|person| BubblePerson {
+                tile: (journal.face)(person.key),
+                name: person.label.name.clone(),
+                line: journal
+                    .lines
+                    .iter()
+                    .rev()
+                    .find(|line| line.speaker == person.key)
+                    .map_or_else(String::new, |line| line.text.clone()),
+            })
+            .collect()
+    }
+
     /// Page form: scrolls the sheet into view (`revealFocus`).
     fn reveal(&mut self) {
         if let Some((page, top, bottom)) = self.sheet_range {
@@ -226,7 +268,7 @@ impl MapSheet {
             .zip(self.focus)
             .and_then(|(map, focus)| map.cells.get(focus));
         match cell {
-            Some(cell) if self.details && cell.visited && !cell.people.is_empty() => cell
+            Some(cell) if self.details && self.has_people(self.focus) => cell
                 .zone
                 .map_or(JournalInput::Unused, |zone| JournalInput::ReadInPeople {
                     zone,
@@ -290,7 +332,7 @@ fn hint_items(
         InputKind::Mouse => vec![(
             Vec::new(),
             if details {
-                "Click the × or outside the note to close it"
+                "Click the ✕ or outside the note to close it"
             } else {
                 "Click a place to see who is there"
             },
@@ -298,7 +340,7 @@ fn hint_items(
         InputKind::Touch => vec![(
             Vec::new(),
             if details {
-                "Tap the × or outside the note to close it"
+                "Tap the ✕ or outside the note to close it"
             } else {
                 "Tap a place to see who is there"
             },
@@ -331,7 +373,7 @@ fn draw_hint(
         } else {
             ctx.symbols_width(symbols, 4.0) + 6.0 * k
         };
-        let item = symbols_width + ctx.text_width(&text);
+        let item = symbols_width + ctx.icon_text_width(&text);
         if x > at.x && x + item > at.x + width {
             x = at.x;
             y += row + 8.0 * k;
@@ -340,7 +382,7 @@ fn draw_hint(
         if !symbols.is_empty() {
             ctx.symbols(out, symbols, x, mid, 4.0);
         }
-        out.push(ctx.text(x + symbols_width, mid, text));
+        ctx.icon_text(out, x + symbols_width, mid, text);
         x += item + 16.0 * k;
     }
     y + row - at.y
@@ -444,20 +486,6 @@ fn draw_no_map(out: &mut Vec<DrawItem>, ctx: &Ctx<'_>, rect: RectF) {
         let width = ctx.text_width(&text).min(rect.width - 32.0 * k);
         out.push(ctx.text(rect.x + (rect.width - width) / 2.0, y + height / 2.0, text));
         y += height + 6.0 * k;
-    }
-}
-
-/// Changes the map ids of the bubble into the ids of the Map sheet.
-fn remap_node(node: &mut A11yNode) {
-    node.id = bubble_id(node.id);
-    for child in &mut node.children {
-        remap_node(child);
-    }
-}
-
-fn remap_hits(hits: &mut [HitRegion]) {
-    for region in hits {
-        region.id = bubble_id(region.id);
     }
 }
 
@@ -579,7 +607,7 @@ impl SectionBody for MapSheet {
 
         // The sheet size: the map side of the form, made smaller to fit the page.
         let pad = metrics.pad * k;
-        let room_w = sheet_rect_page.width - 2.0 * pad - 12.0 * k;
+        let room_w = sheet_rect_page.width - 2.0 * pad - SHEET_SLACK * k;
         let room_h = match view.form {
             Form::Book => {
                 sheet_rect_page.height - head_height(k, false) - 2.0 * gap - hint_h - 2.0 * pad
@@ -820,6 +848,18 @@ impl SectionBody for MapSheet {
                             sheet_side,
                             sheet_side,
                         );
+                        items.push(DrawItem::PushLayer(Layer {
+                            opacity: 255,
+                            filter: None,
+                            cache: None,
+                            rotation: Some(Rotation {
+                                center: PointF::new(
+                                    paper_rect.x + sheet_side / 2.0,
+                                    paper_rect.y + sheet_side / 2.0,
+                                ),
+                                degrees: metrics.tilt,
+                            }),
+                        }));
                         items.push(shadow(
                             0x4A53_4854_0000_0000 ^ u64::from(sheet_side.to_bits()),
                             Shape::Rect(paper_rect),
@@ -843,6 +883,7 @@ impl SectionBody for MapSheet {
                         };
                         draw_chart(&mut items, &chart, ctx);
                         creases(&mut items, paper_rect);
+                        items.push(DrawItem::PopLayer);
                         if let Some(visible) = clip(paper_rect, rect) {
                             out.hits.push(hit(sheet_ids::SHEET, visible, 2, None));
                         }
@@ -857,7 +898,7 @@ impl SectionBody for MapSheet {
                                 out.hits.push(hit(cell_id(index), visible, 3, None));
                             }
                             let mut node = A11yNode::new(cell_id(index), A11yRole::ListItem)
-                                .with_name(map_view::place_name(*cell_view, index, index == hero))
+                                .with_name(cell_name(*cell_view, index, index == hero))
                                 .with_bounds(cell_rect.round_out());
                             node.focusable = true;
                             node.clickable = true;
@@ -890,7 +931,10 @@ impl SectionBody for MapSheet {
                     }
                     Part::Hint => {
                         draw_hint(&mut items, ctx, &hint, at, rect.width);
-                        let words: Vec<&str> = hint.iter().map(|(_, words)| *words).collect();
+                        let words: Vec<String> = hint
+                            .iter()
+                            .map(|(_, words)| words.replace(CLOSE_ICON, CLOSE_ICON_NAME))
+                            .collect();
                         nodes.push(
                             A11yNode::new(sheet_ids::PROMPTS, A11yRole::Label)
                                 .with_name(words.join(". "))
@@ -914,18 +958,18 @@ impl SectionBody for MapSheet {
         if let Some((page, info, anchor)) = bubble_out {
             let name = info.needed_item.map(|tile| (journal.item_name)(tile));
             let prompts = MapPrompts {
-                input: Some(journal.input),
                 select: journal.prompts.select.clone(),
                 details: journal.prompts.details.clone(),
-                close: None,
                 read: journal.prompts.read.clone(),
             };
+            let people = self.bubble_people(journal);
             let bounds = view.pages[page];
-            let mut built = bubble::build(
+            let built = bubble::build(
                 ctx,
                 &BubbleInput {
                     info: &info,
                     item_name: name.as_deref(),
+                    people: &people,
                     input: journal.input,
                     prompts: &prompts,
                     anchor,
@@ -933,15 +977,18 @@ impl SectionBody for MapSheet {
                     room_css: bounds.width / k,
                 },
             );
-            remap_hits(&mut built.hits);
-            remap_node(&mut built.node);
             out.items.extend(built.items);
-            out.hits.extend(built.hits);
+            // Tab order (A46): the places, then the buttons of the bubble.
+            out.hits.extend(built.hits.into_iter().map(|mut region| {
+                region.focus = region.focus.map(|order| order + focus_order);
+                region
+            }));
             if let Some(slot) = out.pages.get_mut(page) {
                 slot.push(built.node);
             }
             out.tiles.extend(info.needed_item);
-            out.tiles.extend(info.people.iter().copied());
+            out.tiles
+                .extend(people.iter().filter_map(|person| person.tile));
         }
         out.scrolls = view.form == Form::Page && self.scroll.scrolls(0);
         if journal.miniatures
@@ -1061,16 +1108,13 @@ impl SectionBody for MapSheet {
         if let Some(row) = row_of(id) {
             return self.click_row(row);
         }
-        let read = bubble_id(map_view::ids::READ);
-        let close = bubble_id(map_view::ids::BUBBLE_CLOSE);
-        let bubble = bubble_id(map_view::ids::BUBBLE);
         match id {
-            _ if id == read => self.read(),
-            _ if id == close => {
+            sheet_ids::READ => self.read(),
+            sheet_ids::BUBBLE_CLOSE => {
                 self.details = false;
                 JournalInput::Used
             }
-            _ if id == bubble => JournalInput::Used,
+            sheet_ids::BUBBLE => JournalInput::Used,
             sheet_ids::SHEET | ids::SCREEN if self.details => {
                 self.details = false;
                 JournalInput::Used

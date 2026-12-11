@@ -87,6 +87,9 @@ pub struct DialogExtras {
     pub menu_keys: bool,
     /// The caps of the Ctrl key in the key style of the platform ("Ctrl" or "⌃").
     pub ctrl: &'static str,
+    /// The ✕ of the dialogs with a Continue button shows (mouse and touch input). With the
+    /// keyboard and the gamepad, the Continue prompt is enough (answer A55).
+    pub close_button: bool,
 }
 
 /// The sheet of `dialog`, or `None` for Help and About.
@@ -185,7 +188,9 @@ pub fn build(
             ]),
         ],
         DialogId::NoJournal => {
-            spec.close = Some(close);
+            if extras.close_button {
+                spec.close = Some(close);
+            }
             vec![
                 title(text::NO_JOURNAL_TITLE),
                 sheet::text(text::NO_JOURNAL_BODY),
@@ -230,7 +235,9 @@ pub fn build(
         ],
         DialogId::GameMessage => {
             spec.width = 460.0;
-            spec.close = Some(close);
+            if extras.close_button {
+                spec.close = Some(close);
+            }
             vec![
                 Block::Lines {
                     lines: &message,

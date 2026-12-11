@@ -67,9 +67,8 @@ const LICENSE_SLOT: u32 = 1;
 const NOTES_SLOT: u32 = 2;
 const NOTICES_SLOT: u32 = 3;
 
-/// The size of the notices in CSS px. The JS UI used a monospace font at 11.5 px; the UI
-/// has no monospace font, so the notices use Josefin Sans.
-const NOTICE_FONT: f32 = 12.0;
+/// The size of the notices in CSS px (`.dlg-notices`: the monospace font at 11.5 px).
+const NOTICE_FONT: f32 = 11.5;
 const NOTICE_LINE: f32 = NOTICE_FONT * 1.45;
 
 /// What [`AboutScreen::build`] needs.
@@ -297,7 +296,10 @@ impl AboutScreen {
             Paint::Solid(panel::P0),
             Some((k, panel::LINE)),
         ));
-        let style = josefin(NOTICE_FONT, k);
+        let style = TextStyle {
+            family: FontFamily::Mono,
+            ..josefin(NOTICE_FONT, k)
+        };
         let inner_w = (rect.width - 28.0 * k).max(1.0);
         if self.lines.width.to_bits() != inner_w.to_bits()
             || self.lines.k.to_bits() != k.to_bits()

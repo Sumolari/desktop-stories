@@ -172,7 +172,7 @@ fn three_columns_have_a_left_column_as_wide_as_the_title_bar_and_300_px_right() 
     let rects = layout(1366.0, 638.0, 1.0).rects;
     let widths: Vec<f64> = rects.side_columns.iter().map(|c| c.w).collect();
     assert_eq!(widths, [TitleLook::bar_width(), 300.0]);
-    assert_eq!(TitleLook::bar_width(), 319.0);
+    assert_eq!(TitleLook::bar_width(), 320.0);
     assert_eq!(rect(rects.title).x, rects.side_columns[0].x);
     assert_eq!(rect(rects.health).x, rects.side_columns[1].x);
 }
@@ -270,9 +270,9 @@ fn title_takes_two_lines_when_the_name_does_not_fit_on_one_line() {
     assert_eq!(TitleLook::Big.height(200.0), 128.0);
     assert_eq!(TitleLook::Bar.height(374.0), 56.0);
     assert_eq!(TitleLook::Bar.height(500.0), 56.0);
-    assert_eq!(TitleLook::for_column(318.0), TitleLook::Big);
-    assert_eq!(TitleLook::for_column(319.0), TitleLook::PaddedBar);
-    assert_eq!(TitleLook::PaddedBar.height(319.0), 68.0);
+    assert_eq!(TitleLook::for_column(319.0), TitleLook::Big);
+    assert_eq!(TitleLook::for_column(320.0), TitleLook::PaddedBar);
+    assert_eq!(TitleLook::PaddedBar.height(320.0), 68.0);
     let three = layout(1366.0, 638.0, 1.0).rects;
     assert_eq!(rect(three.title).h, 68.0);
 }

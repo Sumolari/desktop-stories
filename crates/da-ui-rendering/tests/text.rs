@@ -417,3 +417,21 @@ fn golden_spectral_ellipsis_and_key_cap() {
     text.draw_line(&mut pixmap.as_mut(), &key, None);
     common::check_golden("text-spectral-ellipsis-key", &pixmap);
 }
+
+/// A47: the slanted Alegreya has the advances of the upright face and slanted glyphs (the
+/// program has no italic file; the renderer slants the upright glyphs, as the browser did).
+#[test]
+fn alegreya_italic_slants_the_upright_glyphs() {
+    let text = Text::new();
+    let upright = style(FontFamily::Alegreya, 400, 30.0, 0.0);
+    let italic = style(FontFamily::AlegreyaItalic, 400, 30.0, 0.0);
+    assert!((text.width("Hola", &upright) - text.width("Hola", &italic)).abs() < 0.01);
+    let draw = |style| {
+        let mut pixmap = Pixmap::new(120, 50).expect("the size is not zero");
+        let sample = line(4.0, 4.0, vec![span("l", style, INK)], None);
+        text.draw_line(&mut pixmap.as_mut(), &sample, None);
+        pixmap
+    };
+    let (a, b) = (draw(upright), draw(italic));
+    assert_ne!(a.data(), b.data(), "the italic glyph is slanted");
+}

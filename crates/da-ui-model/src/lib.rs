@@ -230,15 +230,22 @@ impl WidgetId {
     pub const ROOT: Self = Self(0);
 }
 
-/// The three font families of the UI (`docs/ui-rework/decisions/style.md`).
+/// The font families of the UI (`docs/ui-rework/decisions/style.md`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FontFamily {
     /// Titles, key caps and button labels.
     JosefinSans,
     /// Game texts, bubbles and the journal.
     Alegreya,
+    /// Alegreya slanted: the JS `font-style: italic` (`.jr-bubble-status`). The program has no
+    /// italic file of Alegreya (the JS UI had none too), so the renderer slants the upright
+    /// glyphs, as the browser did.
+    AlegreyaItalic,
     /// Item names.
     Spectral,
+    /// The monospace font `JetBrains Mono` (`--font-mono` of the JS UI): the Save file name
+    /// and the About notices.
+    Mono,
 }
 
 /// The style of one text run.
@@ -524,6 +531,22 @@ pub struct Shadow {
     pub inset: bool,
 }
 
+/// The blurred shadow of the alpha of a picture (CSS `filter: drop-shadow()` on an image): the
+/// opaque pixels of `image` cast it, so a sprite casts a shadow of its own outline.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImageShadow {
+    /// The blurred mask, made once. Equal keys must mean an equal picture, size, rotation and
+    /// blur; the position can change. A new texture in the slot of the picture makes the mask
+    /// again.
+    pub cache: CacheKey,
+    /// The picture as [`DrawItem::Image`] draws it; its opacity scales the shadow.
+    pub image: Image,
+    pub offset: PointF,
+    /// The CSS blur radius: two times the length in `drop-shadow()`, as for [`Shadow`].
+    pub blur_px: f32,
+    pub color: Rgba,
+}
+
 /// A color effect on a layer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Filter {
@@ -540,6 +563,16 @@ pub struct Layer {
     /// With a key, the back end can keep the drawn layer and draw it again with no work
     /// (static backgrounds; section 3.4 of the plan).
     pub cache: Option<CacheKey>,
+    /// The drawn layer turns by this rotation when it blends (CSS `transform: rotate()`). The
+    /// part bounds must hold the items before the turn, and the turned result.
+    pub rotation: Option<Rotation>,
+}
+
+/// A turn around a point, clockwise for positive degrees (as CSS `rotate()` on the screen).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rotation {
+    pub center: PointF,
+    pub degrees: f32,
 }
 
 /// One thing to draw.
@@ -561,6 +594,7 @@ pub enum DrawItem {
     Image(Image),
     Text(TextLine),
     Shadow(Shadow),
+    ImageShadow(ImageShadow),
     /// The items up to the next [`DrawItem::PopClip`] draw only inside the shape.
     PushClip(Shape),
     PopClip,
@@ -958,6 +992,7 @@ mod tests {
             opacity: 128,
             filter: None,
             cache: None,
+            rotation: None,
         };
         let clip = Shape::Rect(RectF::from(rect));
         let good = scene(vec![with(vec![

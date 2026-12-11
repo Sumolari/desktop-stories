@@ -13,6 +13,8 @@
 //! - [`people`]: the People section (entries, pages, mini maps, faces, page buttons).
 //! - [`hints`] and [`map_sheet`]: the Hints section and the Map sheet. Each is a
 //!   [`SectionBody`].
+//! - [`chart`], [`bubble`] and [`map_input`]: the world map chart, the details bubble and
+//!   the input helpers of the Map sheet (they came from the deleted world map screen).
 //!
 //! # Section API (for the Hints section and the Map sheet)
 //!
@@ -52,9 +54,8 @@
 //! # Wiring API (for `Ui`, a later step)
 //!
 //! - Open: push [`crate::screens::ScreenId::Journal`] (the stack pauses the game) and call
-//!   [`JournalScreen::reset`]. "Read in People" of the map screen
-//!   ([`crate::screens::map_view::MapInput::ReadInPeople`]): close the map, open the
-//!   journal and call [`JournalScreen::open_at`] with the zone after `reset`.
+//!   [`JournalScreen::reset`]. The Map button and the map key open the journal on the Map
+//!   section (A57): call [`JournalScreen::set_section`] with [`Section::Map`] after `reset`.
 //! - New game or open file: [`JournalScreen::set_seed`] with a new seed (the decorations
 //!   change). The screen also picks new decorations when the journal gets shorter.
 //! - Each frame, while the journal is the top screen: make the prompts with
@@ -62,17 +63,21 @@
 //!   [`JournalView`]: `lines` is `Play::journal`, `requests` is `Play::journal_requests`,
 //!   `map` is `Play::world_map`, `has_map` is `Play::has_map`, `terrain` is
 //!   `Play::zone_terrain`, `item_name` is `Play::item_name`, `face` is [`speaker_tile`]
-//!   and `miniatures` is [`crate::map::MapSettings::real_miniatures`]. Give
-//!   [`JournalScreen::tick`] the time of each frame.
+//!   with `Play::character_face` for a character, and `miniatures` is
+//!   [`crate::map::MapSettings::real_miniatures`]. Give [`JournalScreen::tick`] the time
+//!   of each frame.
 //! - [`JournalOut`]: put `part` in the scene, `hits` in the hit regions, `node` as the
 //!   only child of the window node, and `focus` as the AccessKit focus.
 //! - Textures: [`JournalOut::tiles`] has the item tiles of the faces (and of the bodies):
-//!   add them to the [`crate::TextureId::Tiles`] atlas, as with
-//!   [`crate::screens::map_view::MapOut::tiles`]. [`JournalOut::miniatures`]: as
-//!   [`crate::screens::map_view::MapOut::miniatures`].
+//!   add them to the [`crate::TextureId::Tiles`] atlas. [`JournalOut::miniatures`] has the
+//!   zones of the real zone pictures (debug switch on): for each zone that the host does
+//!   not have, `Ui` sends `HostRequest::UploadMiniature`; the host gets the pixels with
+//!   [`map_input::miniature_picture`] and uploads them as the texture
+//!   [`chart::miniature_texture`].
 //! - A key down: [`JournalScreen::key`] with the binding table (`Play::binding_table`).
-//!   The journal key of the core toggles the journal; on [`JournalInput::Unused`] give the
-//!   key to the next step.
+//!   Tab and Shift+Tab move the focus over the controls (the frame, then the section body:
+//!   the Map places, then the buttons of the bubble); the journal key only opens the
+//!   journal (A53). On [`JournalInput::Unused`] give the key to the next step.
 //! - Gamepad: [`JournalScreen::pad_down`] and [`JournalScreen::pad_up`] with the binding
 //!   table. LB / RB (the page actions) turn the pages, LT / RT (the section actions) select
 //!   a section (around), B closes.
@@ -86,7 +91,10 @@
 //! The journal uses the widget ids 9000 to 9999 ([`ids`]) and the part id [`PART`] (290).
 
 pub mod book;
+pub mod bubble;
+pub mod chart;
 pub mod hints;
+pub mod map_input;
 pub mod map_sheet;
 pub mod people;
 #[cfg(test)]
@@ -190,7 +198,8 @@ pub enum JournalInput {
 }
 
 /// The tile of the face of `speaker` (`face` of `journal.js`): the hero tile for the hero,
-/// the object tile for a tile speaker, and no tile ("?") for the others.
+/// the object tile for a tile speaker, and no tile ("?") for the others. `Ui` gives a
+/// character its tile that faces down (`Play::character_face`).
 #[must_use]
 pub const fn speaker_tile(speaker: Speaker) -> Option<u16> {
     match speaker {
@@ -249,7 +258,7 @@ pub fn journal_prompts(
             .map(PromptSymbol::Pad)
     };
     let glyph = |button| gamepad_glyph(Control::Gamepad(button), family).map(PromptSymbol::Pad);
-    let map = crate::screens::map_view::map_prompts(input, table, family, key_style);
+    let map = map_input::map_prompts(input, table, family, key_style);
     let base = JournalPrompts {
         input: Some(input),
         select: map.select,
@@ -305,7 +314,8 @@ pub struct JournalView<'a> {
     pub terrain: &'a dyn Fn(u16) -> Option<Terrain>,
     /// `Play::item_name`.
     pub item_name: &'a dyn Fn(u16) -> String,
-    /// The face tile of a speaker: [`speaker_tile`].
+    /// The face tile of a speaker: [`speaker_tile`], with `Play::character_face` for a
+    /// character.
     pub face: &'a dyn Fn(Speaker) -> Option<u16>,
 }
 
@@ -487,6 +497,12 @@ impl JournalScreen {
         self.section
     }
 
+    /// The widget with the keyboard focus.
+    #[must_use]
+    pub const fn focus(&self) -> Option<WidgetId> {
+        self.focus
+    }
+
     /// The first People page that shows.
     #[must_use]
     pub const fn page(&self) -> usize {
@@ -590,6 +606,33 @@ impl JournalScreen {
 
     // Input.
 
+    /// Tab and Shift+Tab (A53): the next or the previous control of the last build, around.
+    /// The journal stays open.
+    fn move_focus(&mut self, back: bool) -> JournalInput {
+        let count = self.focus_order.len();
+        if count == 0 {
+            return JournalInput::Used;
+        }
+        let now = self
+            .focus
+            .and_then(|focus| self.focus_order.iter().position(|&id| id == focus));
+        let next = match (now, back) {
+            (None, false) => 0,
+            (None, true) => count - 1,
+            (Some(index), false) => (index + 1) % count,
+            (Some(index), true) => (index + count - 1) % count,
+        };
+        let id = self.focus_order[next];
+        self.focus = Some(id);
+        if !is_frame_id(id) {
+            let used = self.body().map_or(JournalInput::Unused, |body| {
+                body.a11y_action(&A11yAction::Focus(id))
+            });
+            self.take_body(used);
+        }
+        JournalInput::Used
+    }
+
     /// A key down. See the module doc.
     pub fn key(&mut self, key: &ScreenKey, table: &BindingTable) -> JournalInput {
         let Some(code) = key.code.filter(|_| key.down) else {
@@ -598,6 +641,9 @@ impl JournalScreen {
         let modifiers = key.modifiers;
         if modifiers.ctrl {
             return JournalInput::Unused;
+        }
+        if code == KeyCode::Tab {
+            return self.move_focus(modifiers.shift);
         }
         if !modifiers.shift
             && let Some(section) = digit(code)

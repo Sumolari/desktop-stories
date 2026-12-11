@@ -1,5 +1,4 @@
-//! The full screens of the new UI over the game (journal, map, Options, dialogs, Help,
-//! About), their contexts (answer 66: the contexts stay here, the core `UiContext` does not
+//! The full screens of the new UI over the game (journal, Options, dialogs, Help, About), their contexts (answer 66: the contexts stay here, the core `UiContext` does not
 //! change), and the route of a key while a screen is open.
 //!
 //! Port of `web/ui/screens/stack.js` and of `keyRoute` of `web/ui/screens/options/logic.js`
@@ -9,7 +8,7 @@ pub mod about;
 pub mod dialog_view;
 pub mod help;
 pub mod journal_view;
-pub mod map_view;
+
 pub mod options_view;
 pub mod sheet;
 mod stack;
@@ -26,7 +25,6 @@ pub use stack::{ActionOutcome, ScreenChange, ScreenStack};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScreenId {
     Journal,
-    Map,
     Options,
     Dialog(DialogId),
 }
@@ -37,7 +35,6 @@ impl ScreenId {
     pub const fn context(self) -> ScreenContext {
         match self {
             Self::Journal => ScreenContext::Journal,
-            Self::Map => ScreenContext::Map,
             Self::Options => ScreenContext::Options,
             Self::Dialog(_) => ScreenContext::Dialog,
         }
@@ -53,7 +50,6 @@ pub enum ScreenContext {
     /// No screen is open, and a text or a dialog of the game shows.
     Text,
     Journal,
-    Map,
     Options,
     /// A dialog, Help or About is on top.
     Dialog,

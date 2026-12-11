@@ -14,8 +14,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use da_ui_model::{
-    CacheKey, Damage, DrawItem, Image, IntRect, Layer, LineCap, LineJoin, Paint as ScenePaint,
-    Part, PointF, RectF, Scene, Shadow, Shape, TextLine, TextureId,
+    CacheKey, Damage, DrawItem, Image, ImageShadow, IntRect, Layer, LineCap, LineJoin,
+    Paint as ScenePaint, Part, PointF, RectF, Scene, Shadow, Shape, TextLine, TextureId,
 };
 use tiny_skia::{
     Color, FilterQuality, Mask, Paint, Pattern, Pixmap, PixmapPaint, Rect, Shader, SpreadMode,
@@ -38,6 +38,8 @@ pub struct CpuRenderer {
     paints: PaintTextures,
     text: Option<Rc<Text>>,
     shadows: HashMap<CacheKey, ShadowMask>,
+    /// The masks of [`DrawItem::ImageShadow`], with the texture slot of their picture.
+    image_shadows: HashMap<CacheKey, (TextureSlot, ShadowMask)>,
     layers: HashMap<CacheKey, CachedLayer>,
     scaled: HashMap<ScaledKey, Pixmap>,
 }
@@ -91,6 +93,7 @@ impl CpuRenderer {
             paints: PaintTextures::new(),
             text: None,
             shadows: HashMap::new(),
+            image_shadows: HashMap::new(),
             layers: HashMap::new(),
             scaled: HashMap::new(),
         }
@@ -204,6 +207,9 @@ impl CpuRenderer {
                 DrawItem::Image(image) => self.draw_image(image, target, surface, mask),
                 DrawItem::Text(line) => self.draw_text(line, target, surface, mask),
                 DrawItem::Shadow(shadow) => self.draw_shadow(shadow, target, surface, mask),
+                DrawItem::ImageShadow(shadow) => {
+                    self.draw_image_shadow(shadow, target, surface, mask);
+                }
                 DrawItem::PushClip(shape) => {
                     let next = clip_mask(target.width(), target.height(), mask, shape, surface);
                     clips.push(next);
@@ -212,16 +218,9 @@ impl CpuRenderer {
                     clips.pop();
                 }
                 DrawItem::PushLayer(layer) => {
-                    if let Some(key) = layer.cache {
+                    if layer.cache.is_some() || layer.rotation.is_some() {
                         let end = index + matching_pop(&items[index..]);
-                        self.draw_cached_layer(
-                            key,
-                            *layer,
-                            &items[index..end],
-                            target,
-                            surface,
-                            mask,
-                        );
+                        self.draw_bounds_layer(*layer, &items[index..end], target, surface, mask);
                         index = end + 1;
                     } else if let Some(pixmap) = Pixmap::new(target.width(), target.height()) {
                         layers.push((pixmap, *layer));
@@ -247,9 +246,10 @@ impl CpuRenderer {
         }
     }
 
-    fn draw_cached_layer(
+    /// A layer that a cache keeps or that turns: its items draw over all the part bounds, so
+    /// that a dirty rect gets the same pixels as a full frame.
+    fn draw_bounds_layer(
         &mut self,
-        key: CacheKey,
         layer: Layer,
         items: &[DrawItem],
         target: &mut Pixmap,
@@ -257,34 +257,69 @@ impl CpuRenderer {
         mask: Option<&Mask>,
     ) {
         let bounds = surface.bounds;
-        if self
-            .layers
-            .get(&key)
-            .is_none_or(|cached| cached.bounds != bounds)
-        {
-            let Some(mut pixmap) = Pixmap::new(bounds.width, bounds.height) else {
+        let fresh;
+        let pixmap = if let Some(key) = layer.cache {
+            if self
+                .layers
+                .get(&key)
+                .is_none_or(|cached| cached.bounds != bounds)
+            {
+                let Some(pixmap) = self.bounds_pixmap(layer, items, bounds) else {
+                    return;
+                };
+                self.layers.insert(key, CachedLayer { bounds, pixmap });
+            }
+            let Some(cached) = self.layers.get(&key) else {
                 return;
             };
-            let inner = Surface {
-                origin: (bounds.x, bounds.y),
-                bounds,
+            &cached.pixmap
+        } else {
+            let Some(pixmap) = self.bounds_pixmap(layer, items, bounds) else {
+                return;
             };
-            self.draw_items(items, &mut pixmap, inner, None);
-            if let Some(filter) = layer.filter {
-                effects::apply_filter(&mut pixmap, filter);
-            }
-            self.layers.insert(key, CachedLayer { bounds, pixmap });
+            fresh = pixmap;
+            &fresh
+        };
+        let mut paint = opacity(layer.opacity);
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "scene coordinates are far below 2^24"
+        )]
+        let turn = layer.rotation.map_or(Transform::identity(), |rotation| {
+            paint.quality = FilterQuality::Bilinear;
+            Transform::from_rotate_at(
+                rotation.degrees,
+                rotation.center.x - surface.origin.0 as f32,
+                rotation.center.y - surface.origin.1 as f32,
+            )
+        });
+        target.draw_pixmap(
+            bounds.x - surface.origin.0,
+            bounds.y - surface.origin.1,
+            pixmap.as_ref(),
+            &paint,
+            turn,
+            mask,
+        );
+    }
+
+    /// The items of a layer drawn over `bounds`, with the filter of the layer.
+    fn bounds_pixmap(
+        &mut self,
+        layer: Layer,
+        items: &[DrawItem],
+        bounds: IntRect,
+    ) -> Option<Pixmap> {
+        let mut pixmap = Pixmap::new(bounds.width, bounds.height)?;
+        let inner = Surface {
+            origin: (bounds.x, bounds.y),
+            bounds,
+        };
+        self.draw_items(items, &mut pixmap, inner, None);
+        if let Some(filter) = layer.filter {
+            effects::apply_filter(&mut pixmap, filter);
         }
-        if let Some(cached) = self.layers.get(&key) {
-            target.draw_pixmap(
-                bounds.x - surface.origin.0,
-                bounds.y - surface.origin.1,
-                cached.pixmap.as_ref(),
-                &opacity(layer.opacity),
-                Transform::identity(),
-                mask,
-            );
-        }
+        Some(pixmap)
     }
 
     fn draw_image(
@@ -447,9 +482,44 @@ impl CpuRenderer {
         }
     }
 
+    fn draw_image_shadow(
+        &mut self,
+        shadow: &ImageShadow,
+        target: &mut Pixmap,
+        surface: Surface,
+        mask: Option<&Mask>,
+    ) {
+        let slot = TextureSlot::from(shadow.image.texture);
+        let cached = match self.image_shadows.entry(shadow.cache) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let Some(made) = self
+                    .textures
+                    .get(&slot)
+                    .and_then(|texture| ShadowMask::of_image(texture, shadow))
+                else {
+                    return;
+                };
+                entry.insert((slot, made))
+            }
+        };
+        let (x, y) = cached.1.image_origin(shadow);
+        if let Some(colored) = cached.1.colored(shadow.color) {
+            target.draw_pixmap(
+                x - surface.origin.0,
+                y - surface.origin.1,
+                colored.as_ref(),
+                &PixmapPaint::default(),
+                Transform::identity(),
+                mask,
+            );
+        }
+    }
+
     /// Drops the cached pictures that `scene` does not name.
     fn keep_only_used(&mut self, scene: &Scene) {
         let mut shadows = HashSet::new();
+        let mut image_shadows = HashSet::new();
         let mut layers = HashSet::new();
         let mut scaled = HashSet::new();
         let mut lines = Vec::new();
@@ -466,6 +536,9 @@ impl CpuRenderer {
                 }
                 DrawItem::Shadow(shadow) => {
                     shadows.insert(shadow.cache);
+                }
+                DrawItem::ImageShadow(shadow) => {
+                    image_shadows.insert(shadow.cache);
                 }
                 DrawItem::PushLayer(Layer {
                     cache: Some(key), ..
@@ -484,6 +557,8 @@ impl CpuRenderer {
             }
         }
         self.shadows.retain(|key, _| shadows.contains(key));
+        self.image_shadows
+            .retain(|key, _| image_shadows.contains(key));
         self.layers.retain(|key, _| layers.contains(key));
         self.scaled.retain(|key, _| scaled.contains(key));
         self.paints.keep_lines(&lines);
@@ -508,6 +583,7 @@ impl Renderer for CpuRenderer {
         }
         if let Some(pixmap) = Pixmap::from_vec(rgba, size) {
             let slot = TextureSlot::from(id);
+            self.image_shadows.retain(|_, (used, _)| *used != slot);
             self.scaled
                 .retain(|key, _| TextureSlot::from(key.texture) != slot);
             self.textures.insert(slot, pixmap);
@@ -516,6 +592,7 @@ impl Renderer for CpuRenderer {
 
     fn remove_texture(&mut self, slot: TextureSlot) {
         self.textures.remove(&slot);
+        self.image_shadows.retain(|_, (used, _)| *used != slot);
         self.scaled
             .retain(|key, _| TextureSlot::from(key.texture) != slot);
     }

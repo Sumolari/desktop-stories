@@ -1,6 +1,6 @@
 //! The speech bubble: torn parchment over the play area, the chevron tip on the anchor pixel,
 //! up to 7 lines that scroll with a fade, words in capitals on a gold band, one "Continue"
-//! prompt, and a close button. Port of `parts/bubble.js` and its CSS.
+//! prompt, and a close button for the mouse and touch. Port of `parts/bubble.js` and its CSS.
 
 use super::draw::{Ctx, LINE_HEIGHT_EM, Text, hit, outset, shadow};
 use super::{BubbleState, HudOut, HudState, Symbol, part_id, widget_id};
@@ -210,18 +210,7 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     let points = torn_with_tail(paper_rect, place.tip_x as f32 * k, place.below, k);
     let cover = bounds_of(&points);
     let paper = Shape::Polygon(points);
-    // `drop-shadow(0 8px 14px rgba(0, 0, 0, 0.45))` of the paper and the chevron.
-    items.push(shadow(
-        0xB0_B1_00,
-        paper.clone(),
-        8.0 * k,
-        28.0 * k,
-        rgba(0, 0, 0, 0.45),
-    ));
-    items.push(DrawItem::Stroke {
-        shape: paper.clone(),
-        stroke: Stroke::new(1.5 * k, Paint::Solid(ink::INK)),
-    });
+    torn_edge(&mut items, &paper, 0xB0_B1_00, k);
     paper_fill_cover(&mut items, &paper, paper_rect, cover, k);
     // The text, clipped to 7 lines.
     let text_box = RectF::new(
@@ -281,13 +270,60 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
         paper_rect.x + width - PAD_SIDE * k,
         prompt_mid,
     );
-    // The close button "✕" at the top right corner.
-    let close = RectF::new(
-        paper_rect.x + width - (8.0 + 24.0) * k,
-        paper_rect.y + 6.0 * k,
-        24.0 * k,
-        24.0 * k,
-    );
+    // The close button "✕" at the top right corner, for the mouse and touch only: the
+    // keyboard and the gamepad have the Continue prompt (answer A55).
+    let close = has_close_button(state.input).then(|| {
+        RectF::new(
+            paper_rect.x + width - (8.0 + 24.0) * k,
+            paper_rect.y + 6.0 * k,
+            24.0 * k,
+            24.0 * k,
+        )
+    });
+    if let Some(close) = close {
+        close_button(&mut items, state, close, k);
+    }
+    let bounds = outset(paper_rect, 40.0 * k);
+    out.push_part(part_id::BUBBLE, bounds, items);
+    out.hits
+        .push(hit(widget_id::BUBBLE, paper_rect, 5, Some(1)));
+    if let Some(close) = close {
+        out.hits
+            .push(hit(widget_id::BUBBLE_CLOSE, close, 6, Some(2)));
+    }
+    let mut text = A11yNode::new(widget_id::BUBBLE_TEXT, A11yRole::Status)
+        .with_name(bubble.text.clone())
+        .with_bounds(text_box.round_out());
+    text.live = Some(A11yLive::Polite);
+    text.scrollable = max_scroll > 0.0;
+    let mut children = vec![
+        text,
+        A11yNode::new(widget_id::BUBBLE_CONTINUE, A11yRole::Button).with_name("Continue"),
+    ];
+    if let Some(close) = close {
+        children.push(
+            A11yNode::new(widget_id::BUBBLE_CLOSE, A11yRole::Button)
+                .with_name("Close")
+                .with_bounds(close.round_out()),
+        );
+    }
+    // A modal dialog for screen readers (A16): they keep the reading in the bubble until it
+    // closes. Only the accessibility tree changes: the game keys still go to the game, which
+    // advances and closes the text.
+    let node = A11yNode::new(widget_id::BUBBLE, A11yRole::Dialog)
+        .with_name("Game text")
+        .with_bounds(paper_rect.round_out())
+        .with_children(children);
+    out.a11y.push(node);
+}
+
+/// The ✕ of the bubble shows for the mouse and touch only.
+const fn has_close_button(input: InputKind) -> bool {
+    matches!(input, InputKind::Mouse | InputKind::Touch)
+}
+
+/// The round ✕ button in `close`, with a light disc under the pointer or the focus.
+fn close_button(items: &mut Vec<DrawItem>, state: &HudState, close: RectF, k: f32) {
     if state.hover == Some(widget_id::BUBBLE_CLOSE) || state.focus == Some(widget_id::BUBBLE_CLOSE)
     {
         items.push(DrawItem::Fill {
@@ -309,30 +345,6 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
             ..Stroke::new(1.5 * k, Paint::Solid(ink::TEXT))
         },
     });
-    let bounds = outset(paper_rect, 40.0 * k);
-    out.push_part(part_id::BUBBLE, bounds, items);
-    out.hits
-        .push(hit(widget_id::BUBBLE, paper_rect, 5, Some(1)));
-    out.hits
-        .push(hit(widget_id::BUBBLE_CLOSE, close, 6, Some(2)));
-    let mut text = A11yNode::new(widget_id::BUBBLE_TEXT, A11yRole::Status)
-        .with_name(bubble.text.clone())
-        .with_bounds(text_box.round_out());
-    text.live = Some(A11yLive::Polite);
-    text.scrollable = max_scroll > 0.0;
-    let mut node = A11yNode::new(widget_id::BUBBLE, A11yRole::Dialog)
-        .with_name("Game text")
-        .with_bounds(paper_rect.round_out())
-        .with_children([
-            text,
-            A11yNode::new(widget_id::BUBBLE_CONTINUE, A11yRole::Button).with_name("Continue"),
-            A11yNode::new(widget_id::BUBBLE_CLOSE, A11yRole::Button)
-                .with_name("Close")
-                .with_bounds(close.round_out()),
-        ]);
-    // The game screen still takes input while the bubble shows.
-    node.modal = false;
-    out.a11y.push(node);
 }
 
 /// The anchor pixel of the core on the screen, in CSS px.
@@ -355,19 +367,72 @@ pub(crate) fn chevron_shape(paper_rect: RectF, tip_x: f32, below: bool, k: f32) 
     Shape::Polygon(points.collect())
 }
 
+/// The torn paper of `.parchment` on `rect`, as one polygon.
+pub(crate) fn torn_paper(rect: RectF) -> Vec<PointF> {
+    TORN.iter()
+        .map(|&(x, y)| PointF::new(rect.x + x * rect.width, rect.y + y * rect.height))
+        .collect()
+}
+
+/// The shadows under torn paper (the `filter` of `.speech-bubble`, answer A15): the CSS
+/// chain `drop-shadow(1px 0 0 rgba(42, 29, 16, 0.7)) drop-shadow(0 -1px 0 …)
+/// drop-shadow(-1.5px 0 0 var(--ink)) drop-shadow(0 1.5px 0 var(--ink))` makes an edge that is
+/// light at the right and the top and dark at the left and the bottom; then
+/// `drop-shadow(0 8px 14px rgba(0, 0, 0, 0.45))`. Each drop shadow of the chain is the shadow
+/// of all that is before it, so each step copies all the earlier copies; a hard shadow of the
+/// paper is the paper polygon moved. Draw the paper over the result.
+pub(crate) fn torn_edge(items: &mut Vec<DrawItem>, paper: &Shape, cache: u64, k: f32) {
+    items.push(shadow(
+        cache,
+        paper.clone(),
+        8.0 * k,
+        28.0 * k,
+        rgba(0, 0, 0, 0.45),
+    ));
+    let Shape::Polygon(points) = paper else {
+        return;
+    };
+    let brown = rgba(42, 29, 16, 1.0);
+    let chain = [
+        ((1.0, 0.0), brown, 0.7),
+        ((0.0, -1.0), brown, 0.7),
+        ((-1.5, 0.0), ink::INK, 1.0),
+        ((0.0, 1.5), ink::INK, 1.0),
+    ];
+    // The copies under the paper, from the back; the paper is at (0, 0) with alpha 1.
+    let mut copies: Vec<((f32, f32), Rgba, f32)> = Vec::new();
+    for ((dx, dy), color, alpha) in chain {
+        let mut shadows: Vec<((f32, f32), Rgba, f32)> = copies
+            .iter()
+            .chain(std::iter::once(&((0.0, 0.0), color, 1.0)))
+            .map(|&((x, y), _, under)| ((x + dx, y + dy), color, alpha * under))
+            .collect();
+        shadows.append(&mut copies);
+        copies = shadows;
+    }
+    for ((dx, dy), color, alpha) in copies {
+        let moved = points
+            .iter()
+            .map(|point| PointF::new(point.x + dx * k, point.y + dy * k))
+            .collect();
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "the alpha is in 0..=255"
+        )]
+        let a = (alpha * 255.0).round() as u8;
+        items.push(DrawItem::Fill {
+            shape: Shape::Polygon(moved),
+            paint: Paint::Solid(Rgba { a, ..color }),
+        });
+    }
+}
+
 /// The outline of the torn paper with the chevron in it, as one polygon: the sides of the
 /// chevron go from the place where they cross the torn edge to the tip. Without a crossing
 /// (it cannot occur for the bubble sizes), the outline is the torn paper only.
 pub(crate) fn torn_with_tail(paper_rect: RectF, tip_x: f32, below: bool, k: f32) -> Vec<PointF> {
-    let torn: Vec<PointF> = TORN
-        .iter()
-        .map(|&(x, y)| {
-            PointF::new(
-                paper_rect.x + x * paper_rect.width,
-                paper_rect.y + y * paper_rect.height,
-            )
-        })
-        .collect();
+    let torn = torn_paper(paper_rect);
     let Shape::Polygon(tail) = chevron_shape(paper_rect, tip_x, below, k) else {
         return torn;
     };

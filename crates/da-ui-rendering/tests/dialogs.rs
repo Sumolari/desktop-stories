@@ -111,6 +111,7 @@ fn draw(dialog: DialogId, can_save: bool) -> Pixmap {
         can_save,
         menu_keys: true,
         ctrl: "⌃",
+        close_button: false,
     };
     let sheet = dialog_view::build(&ctx, &dialogs(dialog, can_save), dialog, &extras)
         .expect("a dialog sheet");

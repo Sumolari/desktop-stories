@@ -136,8 +136,9 @@ pub enum FontRole {
     Title,
     /// Small labels in capitals: Josefin Sans 400, tracking 0.12 em, muted.
     Label,
-    /// Buttons: Josefin Sans 500, capitals, tracking 0.06 em. The JS UI asked for 400, but
-    /// the browser drew it heavier; 500 gives the look of the JS UI.
+    /// Buttons: Josefin Sans 600, capitals, tracking 0.06 em. The JS `.button` and
+    /// `.dlg-secondary` asked for 400 (inherited), but the browser drew them heavier: 600
+    /// gives the ink of the JS pictures.
     Button,
     /// Other interface text (legend, hints): Josefin Sans 400.
     Ui,
@@ -162,7 +163,7 @@ impl FontRole {
         let (family, weight, letter_spacing_em) = match self {
             Self::Title => (FontFamily::JosefinSans, 700, tracking::TITLE),
             Self::Label => (FontFamily::JosefinSans, 400, tracking::LABEL),
-            Self::Button => (FontFamily::JosefinSans, 500, tracking::BUTTON),
+            Self::Button => (FontFamily::JosefinSans, 600, tracking::BUTTON),
             Self::Ui => (FontFamily::JosefinSans, 400, 0.0),
             Self::UiBold => (FontFamily::JosefinSans, 700, tracking::LABEL),
             Self::Item => (FontFamily::Spectral, 500, tracking::ITEM),
@@ -200,11 +201,14 @@ impl FontRole {
 
 /// The gold band under words in capitals of game texts (`.bubble-text .caps` of the JS UI: a
 /// background from 55 % to 92 % of the content box of Alegreya, ascent 1.016 em and descent
-/// 0.345 em, centered in the 1.3 em line box). The band goes past the baseline (0.986 em).
+/// 0.345 em, centered in the 1.3 em line box: 0.718 em to 1.222 em). The band goes past the
+/// baseline (0.986 em). The browser put the band 0.03 em lower than that calculation: at
+/// 15 px, these values give the rows of the JS picture (4 px above the baseline to 4 px
+/// below it).
 pub const CAPS_BAND: TextBand = TextBand {
     color: gold::BAND,
-    top_em: 0.72,
-    bottom_em: 1.22,
+    top_em: 0.75,
+    bottom_em: 1.25,
 };
 
 /// Josefin Sans puts its capitals 0.1 em above the middle of the line box (baseline 0.9 em,

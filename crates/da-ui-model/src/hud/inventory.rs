@@ -12,8 +12,8 @@ use crate::input::detect::InputKind;
 use crate::layout::{LayoutKind, Part as Region};
 use crate::theme::{FontRole, faded, gold, panel, rgba, size, text};
 use crate::{
-    Dash, DrawItem, GradientStop, Image, IntRect, Paint, PointF, RectF, Rgba, Shape, Stroke,
-    TextureId, WidgetId,
+    CacheKey, Dash, DrawItem, GradientStop, Image, ImageShadow, IntRect, Paint, PointF, RectF,
+    Rgba, Shape, Stroke, TextureId, WidgetId,
 };
 
 /// Inventories lower than this (CSS px) have no prompt line and smaller rows.
@@ -178,6 +178,7 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
                 opacity: 89,
                 filter: None,
                 cache: None,
+                rotation: None,
             }));
         }
         item_box(&mut items, ctx, *place, selected, hover);
@@ -783,6 +784,7 @@ fn draw_hint_lines(
                     opacity: DIMMED_OPACITY,
                     filter: None,
                     cache: None,
+                    rotation: None,
                 }));
             }
             let mut pen = ctx.symbols(items, &hint.symbols, left, mid, 3.0);
@@ -913,26 +915,23 @@ pub fn build_drag(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     let half = side as f32 / 2.0;
     let rect = RectF::new(drag.at.x - half, drag.at.y - half, 2.0 * half, 2.0 * half);
     let dest = rect.round_out();
+    let picture = Image {
+        texture: TextureId::Tiles,
+        source: tile_source(item.tile),
+        dest,
+        rotation_deg: -8.0,
+        opacity: 255,
+    };
     let items = vec![
-        shadow(
-            0xD8_A6_00,
-            Shape::Rect(RectF::new(
-                rect.x + half / 2.0,
-                rect.y + half / 2.0,
-                half,
-                half,
-            )),
-            ctx.px(6.0),
-            ctx.px(12.0),
-            rgba(0, 0, 0, 0.6),
-        ),
-        DrawItem::Image(Image {
-            texture: TextureId::Tiles,
-            source: tile_source(item.tile),
-            dest,
-            rotation_deg: -8.0,
-            opacity: 255,
+        // `filter: drop-shadow(0 6px 6px rgba(0, 0, 0, 0.6))`.
+        DrawItem::ImageShadow(ImageShadow {
+            cache: CacheKey(0xD8A6_0000_0000 | u64::from(item.tile)),
+            image: picture,
+            offset: PointF::new(0.0, ctx.px(6.0)),
+            blur_px: ctx.px(12.0),
+            color: rgba(0, 0, 0, 0.6),
         }),
+        DrawItem::Image(picture),
     ];
     out.push_part(part_id::DRAG, outset(rect, ctx.px(24.0)), items);
 }

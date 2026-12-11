@@ -1,36 +1,37 @@
-//! The screen stack in the UI (plan sections 6.3 and 7, rules R1 to R4): Options, the world
-//! map, the dialogs and the pages (Help, About) open over the HUD, the game pauses while one
+//! The screen stack in the UI (plan sections 6.3 and 7, rules R1 to R4): Options, the
+//! journal, the dialogs and the pages (Help, About) open over the HUD, the game pauses while one
 //! shows, and the top screen gets the input first.
 //!
 //! - Keys: Options takes all key events while it is on top; under another screen, a
-//!   capture of Options still eats its key (rule R2, `OptionsPage::eats_key`). The map
-//!   (`MapScreen::key`), a page (`HelpScreen::key`, `AboutScreen::key`) or a dialog
-//!   ([`Dialogs::key`]; Tab, Shift+Tab and Enter move and click the focus) gets each key
+//!   capture of Options still eats its key (rule R2, `OptionsPage::eats_key`). The journal
+//!   (`JournalScreen::key`), a page (`HelpScreen::key`, `AboutScreen::key`) or a dialog
+//!   ([`Dialogs::key`]; Tab, Shift+Tab, Enter and Space move and click the focus) gets each key
 //!   down first. A key that the top screen did not use goes through the bindings of the
 //!   player in the context of the top screen ([`ScreenStack::ui_action`]): for example the
-//!   map key closes the map. A key that a screen used does not go to the game: not its
+//!   journal key closes the journal. A key that a screen used does not go to the game: not its
 //!   repeats and not its up.
 //! - Gamepad: while Options is open, its capture sees each poll first and eats the control
 //!   that it took (rule R2). Then the top screen: Options (directions, A, B, LB, RB), the
-//!   map (`MapScreen::pad_down`, `pad_up`), a page (directions) and the dialogs (rule R1:
+//!   journal (`JournalScreen::pad_down`, `pad_up`), a page (directions) and the dialogs (rule R1:
 //!   Continue is gamepad A, Close is gamepad B, [`dialog_answer_for_chord`]). The core does
 //!   not get a press that a screen used, nor its release.
 //! - Pointer: while a screen is open, presses go to the top screen only.
 //! - Actions of `Play::take_ui_actions` go through [`ScreenStack::ui_action`] (rules R3 and
-//!   R4). The map opens only when the player has the map item. "Read in People" of the map
-//!   closes the map and opens the journal at the talks of that zone.
+//!   R4). The Map button and the map key open the journal on its Map section, only when
+//!   the player has the map item (A57: the Map section is the only world map). "Read in
+//!   People" of the Map section opens People at the talks of that zone.
 //! - Requests of the core: "Guardar Mundo" gives [`HostRequest::SaveFile`], "Abrir Mundo"
 //!   gives [`HostRequest::OpenFile`], "Salir" gives [`HostRequest::Quit`]. A change of the
 //!   synthesizer gives [`HostRequest::RetrySoundFont`].
 //! - Pictures: [`HostRequest::UploadPicture`] for a help picture and
-//!   [`HostRequest::UploadMiniature`] for a zone picture of the map, the first time that a
-//!   screen shows it.
+//!   [`HostRequest::UploadMiniature`] for a zone picture of the Map section, the first time
+//!   that the journal shows it.
 //!
 //! [`ScreenStack::ui_action`]: crate::screens::ScreenStack::ui_action
 
 use std::time::Duration;
 
-use da_frontend::{Chord, MapOverview, Play, Request, Synthesizer, UiAction};
+use da_frontend::{Chord, Play, Request, Speaker, Synthesizer, UiAction};
 use da_input::{Change, Control, Device, Direction8, GamepadButton, KeyCode, Stick};
 
 use super::{GamePicture, HostRequest, Ui};
@@ -42,7 +43,6 @@ use crate::hit::FocusDirection;
 use crate::hud::{HudOut, HudState};
 use crate::input::detect::InputKind;
 use crate::input::gamepad::{BUTTON_DOWN, GamepadPoll};
-use crate::input::gamepad_ids::gamepad_family;
 use crate::input::key_style::KeyStyle;
 use crate::input::to_core::PointerSample;
 use crate::input::{PointerButton, PointerPhase, WheelUnit};
@@ -52,23 +52,22 @@ use crate::options::PadState;
 use crate::screens::about::{AboutScreen, AboutView};
 use crate::screens::dialog_view::{self, DialogExtras};
 use crate::screens::help::{HelpScreen, HelpView, PageInput, picture_rgba, picture_texture};
+use crate::screens::journal_view::map_input::miniature_picture;
 use crate::screens::journal_view::{
-    JournalInput, JournalScreen, JournalView, journal_prompts, speaker_tile,
+    JournalInput, JournalScreen, JournalView, Section, journal_prompts, speaker_tile,
 };
-use crate::screens::map_view::{MapInput, MapScreen, MapView, map_prompts, miniature_picture};
 use crate::screens::options_view::{OptionsInput, OptionsPage, OptionsValues, OptionsView};
 use crate::screens::sheet::SheetCtx;
-use crate::screens::{ScreenContext, ScreenId, ScreenKey};
+use crate::screens::{ActionOutcome, ScreenContext, ScreenId, ScreenKey};
 use crate::{IntRect, Part, PartId, PointF, WidgetId};
 
-/// The scene parts of the dialogs: 200 + the index in the stack (the map, Help, About and
-/// Options have their own parts: 270, 260, 261 and 280).
+/// The scene parts of the dialogs: 200 + the index in the stack (Help, About, Options and
+/// the journal have their own parts: 260, 261, 280 and 290).
 const PART_FIRST: u32 = 200;
 
-/// The widget ids of the controls of Options and of the map (the first id of each range is
-/// the screen node).
+/// The widget ids of the controls of Options and of the journal (the first id of each range
+/// is the screen node).
 const OPTIONS_CONTROLS: std::ops::Range<u64> = 7001..8000;
-const MAP_CONTROLS: std::ops::Range<u64> = 8001..9000;
 const JOURNAL_CONTROLS: std::ops::Range<u64> = 9001..10000;
 
 /// What the screens show, to find a change from frame to frame.
@@ -87,7 +86,6 @@ enum Top {
     Help,
     About,
     Options,
-    Map,
     Dialog(DialogId),
     Journal,
 }
@@ -99,12 +97,11 @@ pub(super) struct Modal {
     help: HelpScreen,
     about: AboutScreen,
     pub(super) options: OptionsPage,
-    map: MapScreen,
     map_settings: MapSettings,
     journal: JournalScreen,
-    /// The zone of "Read in People" of the map, for the journal that opens.
-    read_in_people: Option<u16>,
-    /// The seed of the decorations of the journal: from the world now.
+    /// The Map button or the map key opened the journal: it shows the Map section.
+    open_map: bool,
+    /// The seed of the world now, which is also the seed of the decorations of the journal.
     world_seed: Option<u32>,
     /// The item tiles that the map and the journal show (for the tile atlas).
     pub(super) screen_tiles: Vec<u16>,
@@ -144,11 +141,34 @@ impl Ui {
         self.modal.dialogs.open(play, &mut self.stack, dialog, time);
     }
 
-    /// Opens Options, the journal, or the map when the player has the map item.
-    pub(super) fn open_screen(&mut self, play: &mut Play, screen: ScreenId, time: Duration) {
-        if screen == ScreenId::Map && !play.has_map() {
+    /// The Map button: opens the journal on its Map section when the player has the map
+    /// item (A57: the Map section is the only world map).
+    pub(super) fn open_map(&mut self, play: &mut Play, time: Duration) {
+        if !play.has_map() {
             return;
         }
+        if self.stack.is_open(ScreenId::Journal) {
+            self.modal.journal.set_section(Section::Map);
+        } else {
+            self.modal.open_map = true;
+            self.stack.open(play, ScreenId::Journal, time);
+        }
+    }
+
+    /// The open section of the journal.
+    #[cfg(test)]
+    pub(super) const fn journal_section(&self) -> Section {
+        self.modal.journal.section()
+    }
+
+    /// The widget with the focus in the journal.
+    #[cfg(test)]
+    pub(super) const fn journal_focus(&self) -> Option<WidgetId> {
+        self.modal.journal.focus()
+    }
+
+    /// Opens Options or the journal.
+    pub(super) fn open_screen(&mut self, play: &mut Play, screen: ScreenId, time: Duration) {
         if !self.stack.is_open(screen) {
             self.stack.open(play, screen, time);
         }
@@ -214,16 +234,16 @@ impl Ui {
     /// and the requests of the core.
     pub(super) fn follow_screens(&mut self, play: &mut Play, time: Duration) {
         self.modal.dialogs.follow_game(play, &mut self.stack, time);
-        if self.stack.is_open(ScreenId::Map) && play.world_map().is_none() {
-            self.stack.close(play, ScreenId::Map, time);
-        }
         for action in play.take_ui_actions() {
             if self.stack.top().is_none() && action == UiAction::Map && !play.has_map() {
                 continue;
             }
             let context = play.ui_context();
             let capturing = self.capturing();
-            self.stack.ui_action(play, time, context, capturing, action);
+            let outcome = self.stack.ui_action(play, time, context, capturing, action);
+            if action == UiAction::Map && outcome == ActionOutcome::Opened(ScreenId::Journal) {
+                self.modal.open_map = true;
+            }
         }
         for request in play.take_requests() {
             match request {
@@ -236,6 +256,10 @@ impl Ui {
                 Request::Minimize => {}
             }
         }
+        if self.host_muted != play.muted() {
+            self.host_muted = play.muted();
+            self.requests.push(HostRequest::Mute(self.host_muted));
+        }
         let synthesizer = play.synthesizer();
         if self
             .modal
@@ -245,16 +269,9 @@ impl Ui {
         {
             self.requests.push(HostRequest::RetrySoundFont);
         }
-        match self.stack.top() {
-            Some(ScreenId::Map) => {
-                let input = self.modal.map.tick(time);
-                self.map_input(play, input, time);
-            }
-            Some(ScreenId::Journal) => {
-                let input = self.modal.journal.tick(time);
-                self.journal_input(play, input, time);
-            }
-            _ => {}
+        if self.stack.top() == Some(ScreenId::Journal) {
+            let input = self.modal.journal.tick(time);
+            self.journal_input(play, input, time);
         }
         let changes = self.stack.take_changes();
         for change in &changes {
@@ -263,11 +280,10 @@ impl Ui {
                 (ScreenId::Dialog(DialogId::About), true) => self.modal.about.reset(),
                 (ScreenId::Options, true) => self.modal.options.reset(),
                 (ScreenId::Options, false) => self.modal.options.hidden(),
-                (ScreenId::Map, true) => self.modal.map.reset(),
                 (ScreenId::Journal, true) => {
                     self.modal.journal.reset();
-                    if let Some(zone) = self.modal.read_in_people.take() {
-                        self.modal.journal.open_at(zone);
+                    if std::mem::take(&mut self.modal.open_map) {
+                        self.modal.journal.set_section(Section::Map);
                     }
                 }
                 _ => {}
@@ -301,7 +317,6 @@ impl Ui {
             ScreenId::Dialog(DialogId::About) => Top::About,
             ScreenId::Dialog(dialog) => Top::Dialog(dialog),
             ScreenId::Options => Top::Options,
-            ScreenId::Map => Top::Map,
             ScreenId::Journal => Top::Journal,
         })
     }
@@ -326,7 +341,7 @@ impl Ui {
         let input = state.input;
         let table = play.binding_table();
         let pad_id = self.tracker.gamepad_id();
-        let family = gamepad_family(pad_id);
+        let family = self.platform.pad_family(pad_id);
         let connected = (!pad_id.is_empty()).then_some(family);
         let key_style = self.platform.key_style();
         let back_prompt = (input == InputKind::Gamepad)
@@ -343,6 +358,7 @@ impl Ui {
         let extras = DialogExtras {
             can_save: play.can_save_world(),
             menu_keys: matches!(input, InputKind::Keyboard | InputKind::Mouse),
+            close_button: matches!(input, InputKind::Mouse | InputKind::Touch),
             ctrl: match key_style {
                 KeyStyle::MacSymbols => "⌃",
                 KeyStyle::Names => "Ctrl",
@@ -365,17 +381,20 @@ impl Ui {
             let page = match screen {
                 ScreenId::Journal => {
                     let map = play.world_map();
-                    if let Some(map) = &map {
-                        let seed = world_seed(map);
-                        if self.modal.world_seed != Some(seed) {
-                            self.modal.world_seed = Some(seed);
-                            self.modal.journal.set_seed(seed);
-                        }
+                    if let Some(seed) = play.world_seed().map(i32::cast_unsigned)
+                        && self.modal.world_seed != Some(seed)
+                    {
+                        self.modal.world_seed = Some(seed);
+                        self.modal.journal.set_seed(seed);
                     }
                     let prompts = journal_prompts(input, table, family, key_style);
                     let requests = play.journal_requests();
                     let terrain = |zone| play.zone_terrain(zone);
                     let item_name = |tile| play.item_name(tile).to_owned();
+                    let face = |speaker| match speaker {
+                        Speaker::Character(character) => play.character_face(character),
+                        _ => speaker_tile(speaker),
+                    };
                     let built = self.modal.journal.build(&JournalView {
                         layout,
                         painter: self.painter.as_ref(),
@@ -388,28 +407,7 @@ impl Ui {
                         miniatures: self.modal.map_settings.real_miniatures(play.debug_mode()),
                         terrain: &terrain,
                         item_name: &item_name,
-                        face: &speaker_tile,
-                    });
-                    self.upload_miniatures(&built.miniatures);
-                    self.modal.screen_tiles.extend(&built.tiles);
-                    (built.part, built.hits, built.node, built.focus)
-                }
-                ScreenId::Map => {
-                    let Some(map) = play.world_map() else {
-                        continue;
-                    };
-                    let prompts = map_prompts(input, table, family, key_style);
-                    let terrain = |zone| play.zone_terrain(zone);
-                    let item_name = |tile| play.item_name(tile).to_owned();
-                    let built = self.modal.map.build(&MapView {
-                        layout,
-                        painter: self.painter.as_ref(),
-                        map: &map,
-                        input,
-                        prompts: &prompts,
-                        miniatures: self.modal.map_settings.real_miniatures(play.debug_mode()),
-                        terrain: &terrain,
-                        item_name: &item_name,
+                        face: &face,
                     });
                     self.upload_miniatures(&built.miniatures);
                     self.modal.screen_tiles.extend(&built.tiles);
@@ -536,10 +534,6 @@ impl Ui {
             return true;
         }
         let used = match top {
-            Top::Map => {
-                let input = self.modal.map.key(&key, play.binding_table());
-                self.map_input(play, input, time)
-            }
             Top::Help | Top::About | Top::Dialog(_) => self.top_dialog_key(play, key, time),
             Top::Journal => {
                 let input = self.modal.journal.key(&key, play.binding_table());
@@ -610,7 +604,7 @@ impl Ui {
                         self.move_focus(focused, key.modifiers.shift);
                         return true;
                     }
-                    Some(KeyCode::Enter | KeyCode::NumpadEnter) => {
+                    Some(KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space) => {
                         if let Some(id) = focused {
                             self.press_screen(play, id, time);
                             return true;
@@ -673,24 +667,6 @@ impl Ui {
         true
     }
 
-    /// Does what the map asks. False for [`MapInput::Unused`].
-    fn map_input(&mut self, play: &mut Play, input: MapInput, time: Duration) -> bool {
-        match input {
-            MapInput::Unused => return false,
-            MapInput::Close => {
-                self.stack.close(play, ScreenId::Map, time);
-            }
-            MapInput::ReadInPeople { zone } => {
-                self.stack.close(play, ScreenId::Map, time);
-                self.modal.read_in_people = Some(zone);
-                self.stack.open(play, ScreenId::Journal, time);
-            }
-            MapInput::Used => {}
-        }
-        self.modal.pages += 1;
-        true
-    }
-
     /// Does what the journal asks. False for [`JournalInput::Unused`].
     fn journal_input(&mut self, play: &mut Play, input: JournalInput, time: Duration) -> bool {
         match input {
@@ -744,7 +720,7 @@ impl Ui {
                 self.dialog_effect(effect, None);
                 true
             }
-            Some(Top::Options | Top::Map | Top::Journal) | None => false,
+            Some(Top::Options | Top::Journal) | None => false,
         }
     }
 
@@ -768,10 +744,6 @@ impl Ui {
             Some(Top::Options) => {
                 let input = self.modal.options.a11y_action(play, action);
                 self.options_input(play, input, time)
-            }
-            Some(Top::Map) => {
-                let input = self.modal.map.a11y_action(action);
-                self.map_input(play, input, time)
             }
             Some(Top::Journal) => {
                 let input = self.modal.journal.a11y_action(action);
@@ -808,7 +780,7 @@ impl Ui {
                 let input = self.modal.journal.wheel(point, dy, unit);
                 self.journal_input(play, input, time);
             }
-            Some(Top::Map | Top::Dialog(_)) => {}
+            Some(Top::Dialog(_)) => {}
             None => return false,
         }
         true
@@ -871,16 +843,9 @@ impl Ui {
                     }
                 }
                 Change::Up => {
-                    match self.top() {
-                        Some(Top::Map) => {
-                            let input = self.modal.map.pad_up(event.control, time);
-                            self.map_input(play, input, time);
-                        }
-                        Some(Top::Journal) => {
-                            let input = self.modal.journal.pad_up(event.control, time);
-                            self.journal_input(play, input, time);
-                        }
-                        _ => {}
+                    if self.top() == Some(Top::Journal) {
+                        let input = self.modal.journal.pad_up(event.control, time);
+                        self.journal_input(play, input, time);
                     }
                     if let Some(index) = self.modal.pads.iter().position(|&pad| pad == held) {
                         self.modal.pads.remove(index);
@@ -914,11 +879,6 @@ impl Ui {
                     OptionsInput::Unused
                 };
                 self.options_input(play, input, time)
-                    || self.screen_action(play, Chord::new(control), time)
-            }
-            Top::Map => {
-                let input = self.modal.map.pad_down(control, time);
-                self.map_input(play, input, time)
                     || self.screen_action(play, Chord::new(control), time)
             }
             Top::Help | Top::About => {
@@ -1011,10 +971,6 @@ impl Ui {
                     let input = self.modal.options.drag(play, id, point);
                     self.options_input(play, input, time);
                 }
-                (Some(Top::Map), _) => {
-                    let input = self.modal.map.pointer_move(point);
-                    self.map_input(play, input, time);
-                }
                 (Some(Top::Journal), _) => {
                     let input = self.modal.journal.pointer_move(point);
                     self.journal_input(play, input, time);
@@ -1026,10 +982,6 @@ impl Ui {
                     self.modal.press = None;
                     if under == Some(id) {
                         match top {
-                            Some(Top::Map) => {
-                                let input = self.modal.map.click(id);
-                                self.map_input(play, input, time);
-                            }
                             Some(Top::Journal) => {
                                 let input = self.modal.journal.click(id);
                                 self.journal_input(play, input, time);
@@ -1050,7 +1002,6 @@ impl Ui {
     fn is_screen_control(&self, id: WidgetId) -> bool {
         match self.top() {
             Some(Top::Options) => OPTIONS_CONTROLS.contains(&id.0),
-            Some(Top::Map) => MAP_CONTROLS.contains(&id.0),
             Some(Top::Help | Top::About) => self.modal.focus_order.contains(&id),
             Some(Top::Dialog(_)) => dialog_view::button(id).is_some(),
             Some(Top::Journal) => JOURNAL_CONTROLS.contains(&id.0),
@@ -1099,16 +1050,4 @@ impl Ui {
         self.modal.keys.retain(|&other| other != code);
         self.modal.keys.len() != before
     }
-}
-
-/// A seed for the decorations of the journal, from the cells of the world (FNV-1a): the
-/// same for one world, other for a new world. `Play` does not give the seed of the world.
-fn world_seed(map: &MapOverview) -> u32 {
-    let mut hash: u32 = 0x811C_9DC5;
-    for cell in &map.cells {
-        for byte in cell.zone.unwrap_or(u16::MAX).to_le_bytes() {
-            hash = (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193);
-        }
-    }
-    hash
 }

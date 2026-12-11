@@ -158,7 +158,7 @@ pub const MAX_VOLUME: u8 = 100;
 
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "the two sound options of the profile, the Windows version and the set-up"
+    reason = "the two sound options of the profile, the Windows version, the set-up and the mute"
 )]
 #[derive(Debug, Clone)]
 pub struct Audio {
@@ -190,6 +190,8 @@ pub struct Audio {
     set_up_done: bool,
     /// The percents of [`Volume::CONTROLS`].
     volumes: [u8; 3],
+    /// The sound button of the new UI: all output is silent, and the volumes stay.
+    muted: bool,
 }
 
 /// The theme plays once, after the start frames of the first game.
@@ -229,6 +231,7 @@ impl Audio {
             theme: Theme::NoGame,
             set_up_done: false,
             volumes: [MAX_VOLUME; 3],
+            muted: false,
         }
     }
 
@@ -510,8 +513,28 @@ impl Audio {
     /// Sets a volume, up to [`MAX_VOLUME`]; the sounds that play change at once.
     pub fn set_volume(&mut self, control: Volume, percent: u8) {
         self.volumes[control.index()] = percent.min(MAX_VOLUME);
+        self.apply_gains();
+    }
+
+    #[must_use]
+    pub const fn muted(&self) -> bool {
+        self.muted
+    }
+
+    /// Silences all output (`true`) or gives it back at the volumes; the sounds that play
+    /// go on.
+    pub fn set_muted(&mut self, muted: bool) {
+        self.muted = muted;
+        self.apply_gains();
+    }
+
+    fn apply_gains(&mut self) {
         let factor = |control: Volume| f32::from(self.volume(control)) / f32::from(MAX_VOLUME);
-        let overall = factor(Volume::Overall);
+        let overall = if self.muted {
+            0.0
+        } else {
+            factor(Volume::Overall)
+        };
         self.mixer.set_gains(Gains {
             music: overall * factor(Volume::Music),
             waves: overall * factor(Volume::Effects),

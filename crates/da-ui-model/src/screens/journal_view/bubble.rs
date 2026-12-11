@@ -1,23 +1,29 @@
-//! The zone bubble of the world map: torn parchment in the speech bubble style (board
+//! The details bubble of the Map section: torn parchment in the speech bubble style (board
 //! `MapFullDialog`), anchored to the selected cell, with the state title, the original text,
-//! the needed item (kind 16), the people of the zone, "You are here.", "Read in People" and
-//! the close control of the input. Port of `bubbleContent` and `showBubble` of the deleted
-//! `web/ui/screens/map/screen.js` and of the `.map-bubble` rules of `map.css` (commit
-//! `43f7f98`).
+//! the needed item (kind 16), each person that Indy talked to in the place with the last
+//! line of that person, "You are here.", "Read in People" and the close control of the
+//! input. Port of `bubbleContent` and `showBubble` of the deleted
+//! `web/ui/screens/map/screen.js`, of `bubble` of `web/ui/screens/journal/journal.js` and of
+//! the `.map-bubble` and `.jr-bubble` rules (commit `43f7f98`).
 
 use super::chart::draw_sample;
-use super::{MapPrompts, ids};
+use super::map_input::MapPrompts;
+use super::map_sheet::sheet_ids as ids;
+use super::people::face;
 use crate::a11y::{A11yLive, A11yNode, A11yRole};
 use crate::hit::HitRegion;
 use crate::hud::Symbol;
 use crate::hud::bubble::{TORN, chevron_shape, paper_fill};
-use crate::hud::draw::{Ctx, LINE_HEIGHT_EM, Text, boxed, hit, round_rect, shadow};
+use crate::hud::draw::{Ctx, LINE_HEIGHT_EM, Text, boxed, hit, shadow};
 use crate::hud::tile_source;
 use crate::input::detect::InputKind;
 use crate::input::prompts::PromptSymbol;
 use crate::map::{BubbleInfo, HERE_TEXT, KeySample, Rect, place_bubble};
 use crate::theme::{FontRole, ink, paper, rgba};
-use crate::{DrawItem, Image, LineCap, Paint, PathCmd, PointF, RectF, Shape, Stroke, TextureId};
+use crate::{
+    DrawItem, FontFamily, Image, LineCap, Paint, PathCmd, PointF, RectF, Shape, Stroke, TextStyle,
+    TextureId,
+};
 
 /// The CSS sizes of `.map-bubble`.
 const MAX_WIDTH: f32 = 300.0;
@@ -31,7 +37,12 @@ const FONT: f32 = 15.0;
 const TEXT_LINE: f32 = 1.35;
 const SAMPLE: f32 = 22.0;
 const PICTURE: f32 = 32.0;
-const FACE: f32 = 38.0;
+/// `.jr-bubble-who`: the face, the gap after it, and the name; `.jr-bubble-person`: the
+/// gap over the line; `.jr-bubble-line`: the font size of the line.
+const FACE: f32 = 26.0;
+const WHO_GAP: f32 = 8.0;
+const PERSON_GAP: f32 = 4.0;
+const LINE_FONT: f32 = 14.0;
 const SMALL_GAP: f32 = 6.0;
 const SMALL_FONT: f32 = 13.0;
 const BUTTON_HEIGHT: f32 = 36.0;
@@ -45,6 +56,8 @@ pub struct BubbleInput<'a> {
     pub info: &'a BubbleInfo,
     /// The name of the needed item.
     pub item_name: Option<&'a str>,
+    /// The people that Indy talked to in the place, newest talk first.
+    pub people: &'a [BubblePerson],
     pub input: InputKind,
     pub prompts: &'a MapPrompts,
     /// The selected cell, in device px.
@@ -53,6 +66,13 @@ pub struct BubbleInput<'a> {
     pub bounds: RectF,
     /// The free width of the screen, in CSS px.
     pub room_css: f32,
+}
+
+/// A person in the bubble: the face, the name and the last line that the person said.
+pub struct BubblePerson {
+    pub tile: Option<u16>,
+    pub name: String,
+    pub line: String,
 }
 
 /// The drawn bubble.
@@ -71,9 +91,10 @@ enum Row {
         tile: u16,
         name: String,
     },
-    People {
-        tiles: Vec<u16>,
-        per_row: usize,
+    /// The person `index` of [`BubbleInput::people`] with the lines of the quote.
+    Person {
+        index: usize,
+        lines: Vec<String>,
     },
     Here,
     Read,
@@ -108,12 +129,8 @@ fn row_height(row: &Row, k: f32) -> f32 {
         #[expect(clippy::cast_precision_loss, reason = "a few lines")]
         Row::Text(lines) => lines.len() as f32 * FONT * TEXT_LINE,
         Row::Item { .. } => PICTURE,
-        Row::People { tiles, per_row } => {
-            let rows = tiles.len().div_ceil((*per_row).max(1));
-            #[expect(clippy::cast_precision_loss, reason = "a few rows")]
-            let rows = rows as f32;
-            SMALL_FONT * LINE_HEIGHT_EM + rows * (SMALL_GAP + FACE)
-        }
+        #[expect(clippy::cast_precision_loss, reason = "a few lines")]
+        Row::Person { lines, .. } => FACE + PERSON_GAP + lines.len() as f32 * LINE_FONT * TEXT_LINE,
         Row::Here => SMALL_FONT * LINE_HEIGHT_EM,
         Row::Read => BUTTON_HEIGHT,
         Row::Prompt => 2.0 + PROMPT_HEIGHT,
@@ -136,6 +153,7 @@ fn prompt_symbols(symbol: Option<&PromptSymbol>) -> Vec<Symbol> {
     clippy::too_many_lines,
     reason = "one pass over the parts of the bubble keeps their order clear"
 )]
+#[must_use]
 pub fn build(ctx: &Ctx<'_>, input: &BubbleInput<'_>) -> BubbleOut {
     let k = ctx.s;
     let info = input.info;
@@ -148,7 +166,11 @@ pub fn build(ctx: &Ctx<'_>, input: &BubbleInput<'_>) -> BubbleOut {
         PAD_SIDE
     };
     let content = (width_css - PAD_SIDE - pad_right) * k;
-    let text_style = FontRole::Paper.style(FONT, ctx.dpr);
+    // `.jr-bubble-status`: italic paper text (A47).
+    let text_style = TextStyle {
+        family: FontFamily::AlegreyaItalic,
+        ..FontRole::Paper.style(FONT, ctx.dpr)
+    };
 
     let mut rows = vec![Row::Head];
     if let Some(tile) = info.needed_item {
@@ -160,24 +182,18 @@ pub fn build(ctx: &Ctx<'_>, input: &BubbleInput<'_>) -> BubbleOut {
     } else if let Some(words) = &info.text {
         rows.push(Row::Text(wrap(ctx, words, &text_style, content)));
     }
-    if !info.people.is_empty() {
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "a few faces fit in a bubble"
-        )]
-        let per_row = ((content / k + SMALL_GAP) / (FACE + SMALL_GAP))
-            .floor()
-            .max(1.0) as usize;
-        rows.push(Row::People {
-            tiles: info.people.clone(),
-            per_row,
+    let line_style = FontRole::Paper.style(LINE_FONT, ctx.dpr);
+    for (index, person) in input.people.iter().enumerate() {
+        let quote = format!("\u{201C}{}\u{201D}", person.line);
+        rows.push(Row::Person {
+            index,
+            lines: wrap(ctx, &quote, &line_style, content),
         });
     }
     if info.here {
         rows.push(Row::Here);
     }
-    if !info.people.is_empty() {
+    if !input.people.is_empty() {
         rows.push(Row::Read);
     }
     let close_prompt = prompt_symbols(input.prompts.details.as_ref());
@@ -270,7 +286,10 @@ pub fn build(ctx: &Ctx<'_>, input: &BubbleInput<'_>) -> BubbleOut {
                 }
             }
             Row::Item { verb, tile, name } => {
-                let verb_text = Text::new(ctx, verb, FontRole::Paper, FONT, ink::INK);
+                let verb_text = Text {
+                    style: text_style,
+                    ..Text::new(ctx, verb, FontRole::Paper, FONT, ink::INK)
+                };
                 items.push(ctx.text(left, mid, verb_text));
                 let mut x = left;
                 if !verb.is_empty() {
@@ -289,44 +308,35 @@ pub fn build(ctx: &Ctx<'_>, input: &BubbleInput<'_>) -> BubbleOut {
                         .with_name(format!("{verb} {name}").trim().to_owned()),
                 );
             }
-            Row::People { tiles, per_row } => {
-                let label_h = SMALL_FONT * LINE_HEIGHT_EM * k;
-                let label = Text::new(ctx, "People here", FontRole::Ui, SMALL_FONT, ink::TEXT);
-                items.push(ctx.text(left, y + label_h / 2.0, label));
-                for (index, &tile) in tiles.iter().enumerate() {
-                    let column = index % per_row;
-                    let line = index / per_row;
-                    #[expect(clippy::cast_precision_loss, reason = "a few faces")]
-                    let face = RectF::new(
-                        left + column as f32 * (FACE + SMALL_GAP) * k,
-                        y + label_h + SMALL_GAP * k + line as f32 * (FACE + SMALL_GAP) * k,
-                        FACE * k,
-                        FACE * k,
-                    );
-                    items.push(shadow(
-                        0x4D41_5300,
-                        round_rect(face, 5.0 * k),
-                        2.0 * k,
-                        3.0 * k,
-                        rgba(42, 29, 16, 0.4),
-                    ));
-                    items.extend(boxed(
-                        face,
-                        5.0 * k,
-                        Paint::Solid(paper::JOURNAL),
-                        Some((1.5 * k, ink::INK)),
-                    ));
-                    let inner = (FACE - PICTURE) / 2.0 * k;
-                    items.push(tile_image(
-                        tile,
-                        RectF::new(face.x + inner, face.y + inner, PICTURE * k, PICTURE * k),
-                    ));
+            Row::Person { index, lines } => {
+                let person = &input.people[*index];
+                let who = RectF::new(left, y, FACE * k, FACE * k);
+                face(&mut items, ctx, person.tile, who, true);
+                let name = Text::new(ctx, &person.name, FontRole::Ui, SMALL_FONT, ink::INK)
+                    .max(content - (FACE + WHO_GAP) * k);
+                items.push(ctx.text(who.x + who.width + WHO_GAP * k, who.center().y, name));
+                let line_h = LINE_FONT * TEXT_LINE * k;
+                let top = who.y + who.height + PERSON_GAP * k;
+                for (row, line) in lines.iter().enumerate() {
+                    #[expect(clippy::cast_precision_loss, reason = "a few lines")]
+                    let line_mid = top + line_h * (row as f32 + 0.5);
+                    let words = Text {
+                        style: line_style,
+                        ..Text::new(ctx, line, FontRole::Paper, LINE_FONT, ink::INK)
+                    };
+                    items.push(ctx.text(left, line_mid, words));
                 }
-                let noun = if tiles.len() == 1 { "person" } else { "people" };
-                children.push(
-                    A11yNode::new(ids::BUBBLE_PEOPLE, A11yRole::Label)
-                        .with_name(format!("People here: {} {noun}", tiles.len())),
-                );
+                if *index + 1 == input.people.len() {
+                    let words: Vec<String> = input
+                        .people
+                        .iter()
+                        .map(|person| format!("{}: \u{201C}{}\u{201D}", person.name, person.line))
+                        .collect();
+                    children.push(
+                        A11yNode::new(ids::BUBBLE_PEOPLE, A11yRole::Label)
+                            .with_name(words.join(". ")),
+                    );
+                }
             }
             Row::Here => {
                 let here = Text::new(ctx, HERE_TEXT, FontRole::Ui, SMALL_FONT, ink::TEXT);

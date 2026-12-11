@@ -183,11 +183,13 @@ impl ScreenStack {
 
     /// Does an action of [`da_frontend::Play::take_ui_actions`] in the context of the top
     /// screen (rules R3 and R4): the core gives the actions of its own context, which
-    /// stays `Game` while Options or the map shows.
+    /// stays `Game` while Options shows.
     ///
-    /// - Game: Journal, Map and Options open their screen.
-    /// - Journal: Journal and Close close it; scroll, page and section actions go to it.
-    /// - Map: Map closes it. Options: Options closes it.
+    /// - Game: Journal and Options open their screen; Map opens the journal (its Map
+    ///   section, A57).
+    /// - Journal: Close closes it (the journal key only opens it: inside the journal, Tab
+    ///   moves the focus); scroll, page and section actions go to it.
+    /// - Options: Options closes it.
     /// - Text, Dialog and Capture: no action. The dialogs take gamepad Continue and Close
     ///   themselves (rule R1, [`crate::dialogs::dialog_answer_for_chord`]).
     pub fn ui_action<C: ScreenCore + ?Sized>(
@@ -201,7 +203,6 @@ impl ScreenStack {
         let opens = |screen| {
             match action {
                 UiAction::Journal => Some(ScreenId::Journal),
-                UiAction::Map => Some(ScreenId::Map),
                 UiAction::Options => Some(ScreenId::Options),
                 _ => None,
             }
@@ -210,8 +211,7 @@ impl ScreenStack {
         match self.context(core_context, capturing) {
             ScreenContext::Game => {
                 let screen = match action {
-                    UiAction::Journal => ScreenId::Journal,
-                    UiAction::Map => ScreenId::Map,
+                    UiAction::Journal | UiAction::Map => ScreenId::Journal,
                     UiAction::Options => ScreenId::Options,
                     _ => return ActionOutcome::Dropped,
                 };
@@ -219,7 +219,7 @@ impl ScreenStack {
                 ActionOutcome::Opened(screen)
             }
             ScreenContext::Journal => match action {
-                UiAction::Journal | UiAction::CloseDialog => {
+                UiAction::CloseDialog => {
                     self.close(core, ScreenId::Journal, time);
                     ActionOutcome::Closed(ScreenId::Journal)
                 }
@@ -231,7 +231,7 @@ impl ScreenStack {
                 | UiAction::JournalNextPage => ActionOutcome::ToTop(ScreenId::Journal, action),
                 _ => ActionOutcome::Dropped,
             },
-            ScreenContext::Map | ScreenContext::Options => {
+            ScreenContext::Options => {
                 let Some(screen) = self.top().and_then(opens) else {
                     return ActionOutcome::Dropped;
                 };
@@ -326,15 +326,21 @@ mod tests {
         let mut core = FakeCore::default();
         let mut stack = ScreenStack::new();
         let m = ScreenKey::down(KeyCode::KeyM);
-        let map_uses_m = |top: ScreenId, key: &ScreenKey| top == ScreenId::Map && key == &m;
-        assert_eq!(stack.key_down(&mut core, T, &m, map_uses_m), KeyRoute::Game);
-        stack.toggle(&mut core, ScreenId::Map, T);
-        stack.open(&mut core, HELP, T);
-        assert_eq!(stack.key_down(&mut core, T, &m, map_uses_m), KeyRoute::Game);
-        stack.open(&mut core, ScreenId::Map, T);
-        assert_eq!(stack.top(), Some(ScreenId::Map));
+        let options_uses_m = |top: ScreenId, key: &ScreenKey| top == ScreenId::Options && key == &m;
         assert_eq!(
-            stack.key_down(&mut core, T, &m, map_uses_m),
+            stack.key_down(&mut core, T, &m, options_uses_m),
+            KeyRoute::Game
+        );
+        stack.toggle(&mut core, ScreenId::Options, T);
+        stack.open(&mut core, HELP, T);
+        assert_eq!(
+            stack.key_down(&mut core, T, &m, options_uses_m),
+            KeyRoute::Game
+        );
+        stack.open(&mut core, ScreenId::Options, T);
+        assert_eq!(stack.top(), Some(ScreenId::Options));
+        assert_eq!(
+            stack.key_down(&mut core, T, &m, options_uses_m),
             KeyRoute::Screen
         );
         assert!(
@@ -342,7 +348,7 @@ mod tests {
             "the up of a used key stays out of the game"
         );
         assert!(!stack.key_up(KeyCode::KeyM));
-        stack.toggle(&mut core, ScreenId::Map, T);
+        stack.toggle(&mut core, ScreenId::Options, T);
         assert_eq!(stack.top(), Some(HELP));
     }
 
@@ -357,7 +363,7 @@ mod tests {
             "no screen: the core deselects the item or opens Options"
         );
         stack.open(&mut core, ScreenId::Journal, T);
-        stack.open(&mut core, ScreenId::Map, T);
+        stack.open(&mut core, ScreenId::Options, T);
         assert_eq!(
             stack.key_down(&mut core, T, &escape, |_, _| false),
             KeyRoute::CloseTop
@@ -396,22 +402,19 @@ mod tests {
         let mut core = FakeCore::default();
         let mut stack = ScreenStack::new();
         let game = UiContext::Game;
+        // The map key opens the journal (its Map section, A57).
         assert_eq!(
             act(&mut stack, &mut core, game, UiAction::Map),
-            ActionOutcome::Opened(ScreenId::Map)
-        );
-        // The core context stays Game while the map shows.
-        assert_eq!(
-            act(&mut stack, &mut core, game, UiAction::Journal),
-            ActionOutcome::Dropped
+            ActionOutcome::Opened(ScreenId::Journal)
         );
         assert_eq!(
-            act(&mut stack, &mut core, game, UiAction::Options),
-            ActionOutcome::Dropped
-        );
-        assert_eq!(
-            act(&mut stack, &mut core, game, UiAction::Map),
-            ActionOutcome::Closed(ScreenId::Map)
+            act(
+                &mut stack,
+                &mut core,
+                UiContext::Journal,
+                UiAction::CloseDialog
+            ),
+            ActionOutcome::Closed(ScreenId::Journal)
         );
         assert_eq!(
             act(&mut stack, &mut core, game, UiAction::Options),

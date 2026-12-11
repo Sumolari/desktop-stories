@@ -9,7 +9,7 @@
 // nodes and makes the DOM again from the root after each update.
 
 /** Roles that are an HTML button: the browser then gives Enter, Space and click. */
-const BUTTON_ROLES = new Set(["button", "link", "switch", "checkbox", "tab"]);
+const BUTTON_ROLES = new Set(["button", "link", "switch", "checkbox", "radio", "tab"]);
 
 /** Keys of a slider and their actions. */
 const SLIDER_KEYS = {
@@ -73,7 +73,7 @@ export function createA11yMirror(layer, onAction) {
     setOrRemove(view, "aria-disabled", node.disabled ? "true" : null);
     setOrRemove(view, "aria-modal", node.modal ? "true" : null);
     setOrRemove(view, "aria-live", node.live);
-    const checked = node.role === "switch" || node.role === "checkbox";
+    const checked = node.role === "switch" || node.role === "checkbox" || node.role === "radio";
     setOrRemove(view, "aria-checked", checked && node.toggled !== null ? String(node.toggled) : null);
     setOrRemove(view, "aria-pressed", !checked && node.toggled !== null ? String(node.toggled) : null);
     setOrRemove(view, "aria-selected", node.selected === null ? null : String(node.selected));

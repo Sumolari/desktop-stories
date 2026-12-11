@@ -93,7 +93,7 @@ pub mod title_rule {
     /// "ADVENTURES", the longer line of the name on two lines, in the title font.
     pub const LONG_LINE_EM: f64 = 7.95;
     /// "OPTIONS" in the button font.
-    pub const OPTIONS_EM: f64 = 5.05;
+    pub const OPTIONS_EM: f64 = 5.07;
 }
 
 /// The looks of the title block, as `hud::title` draws them for a block height.

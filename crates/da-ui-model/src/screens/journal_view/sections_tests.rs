@@ -276,6 +276,7 @@ fn the_map_sheet_shows_no_map_yet_before_the_map() {
 fn a_click_on_a_place_opens_its_bubble_with_journal_ids() {
     let mut fixture = Fixture::book();
     fixture.map = Some(fake_map());
+    (fixture.lines, fixture.requests) = requests(1, |_| false);
     let (mut screen, out) = fixture.open(Section::Map);
     let chart = find(&out.node, sheet_ids::CHART).unwrap();
     assert_eq!(chart.children.len(), 3);
@@ -284,7 +285,7 @@ fn a_click_on_a_place_opens_its_bubble_with_journal_ids() {
     let bubble = WidgetId(super::ids::MAP_FIRST + 5);
     assert!(find(&out.node, bubble).is_some());
     assert!(out.hits.iter().all(|hit| !(8000..9000).contains(&hit.id.0)));
-    assert!(out.tiles.contains(&812));
+    assert!(out.tiles.contains(&800), "the face of the person");
     // A second click on the same place closes the bubble.
     screen.click(cell_id(23));
     let out = fixture.build(&mut screen);
@@ -295,6 +296,7 @@ fn a_click_on_a_place_opens_its_bubble_with_journal_ids() {
 fn read_in_people_opens_the_people_section() {
     let mut fixture = Fixture::book();
     fixture.map = Some(fake_map());
+    (fixture.lines, fixture.requests) = requests(1, |_| false);
     let (mut screen, _) = fixture.open(Section::Map);
     screen.click(cell_id(23));
     fixture.build(&mut screen);
@@ -333,4 +335,98 @@ fn a_place_row_selects_its_cell_and_opens_the_details() {
     screen.click(row_id(0).unwrap());
     assert_eq!(screen.map.selected(), Some(23));
     assert!(screen.map.details_open());
+}
+
+#[test]
+fn the_bubble_shows_each_person_with_the_last_line_of_that_person() {
+    let mut fixture = Fixture::book();
+    fixture.map = Some(fake_map());
+    let person = Speaker::Tile(800);
+    fixture.lines = vec![
+        line(0, 0, 23, person, "The first words."),
+        line(1, 1, 42, Speaker::Tile(801), "Words in another place."),
+        line(2, 2, 23, person, "The last words."),
+    ];
+    let (mut screen, _) = fixture.open(Section::Map);
+    screen.click(cell_id(23));
+    let out = fixture.build(&mut screen);
+    let bubble = find(&out.node, sheet_ids::BUBBLE).expect("the bubble");
+    assert_eq!(bubble.name.as_deref(), Some("Something to do"));
+    assert_eq!(
+        find(bubble, sheet_ids::BUBBLE_TEXT).and_then(|node| node.name.as_deref()),
+        Some("necesita Item 441")
+    );
+    assert_eq!(
+        find(bubble, sheet_ids::BUBBLE_PEOPLE).and_then(|node| node.name.as_deref()),
+        Some("Person 2: \u{201C}The last words.\u{201D}")
+    );
+    assert!(find(bubble, sheet_ids::READ).is_some());
+    assert!(out.tiles.contains(&441) && out.tiles.contains(&800));
+}
+
+#[test]
+fn a_place_with_no_talks_has_no_people_and_no_read_in_people() {
+    let mut fixture = Fixture::book();
+    fixture.map = Some(fake_map());
+    let (mut screen, _) = fixture.open(Section::Map);
+    screen.click(cell_id(22));
+    let out = fixture.build(&mut screen);
+    let bubble = find(&out.node, sheet_ids::BUBBLE).expect("the bubble");
+    assert_eq!(bubble.name.as_deref(), Some("Start town"));
+    assert!(find(bubble, sheet_ids::BUBBLE_HERE).is_some());
+    assert!(find(bubble, sheet_ids::BUBBLE_PEOPLE).is_none());
+    assert!(find(bubble, sheet_ids::READ).is_none());
+    assert_eq!(screen.click(sheet_ids::READ), JournalInput::Unused);
+}
+
+/// A46 and A53: in the Map section, Tab goes over the frame, then the places, then the
+/// buttons of the open bubble; it does not close the journal.
+#[test]
+fn tab_goes_over_the_frame_then_the_places_then_the_bubble() {
+    let mut fixture = Fixture::book();
+    fixture.map = Some(fake_map());
+    (fixture.lines, fixture.requests) = requests(1, |_| false);
+    let (mut screen, _) = fixture.open(Section::Map);
+    screen.click(row_id(0).unwrap());
+    fixture.build(&mut screen);
+    let order = screen.focus_order.clone();
+    let row = order
+        .iter()
+        .position(|&id| id == row_id(0).unwrap())
+        .expect("the place row");
+    let read = order
+        .iter()
+        .position(|&id| id == WidgetId(super::ids::MAP_FIRST + 6))
+        .expect("Read in People");
+    assert_eq!(order[0], super::ids::CLOSE);
+    assert!(
+        order[..row]
+            .iter()
+            .all(|&id| crate::screens::journal_view::is_frame_id(id))
+    );
+    assert!(row < read, "{order:?}");
+    let table = BindingTable::default();
+    for _ in 0..order.len() {
+        assert_eq!(
+            screen.key(&ScreenKey::down(KeyCode::Tab), &table),
+            JournalInput::Used
+        );
+    }
+    assert_eq!(screen.focus(), order.last().copied());
+}
+
+/// A56: on a phone the map sheet keeps the size of the JS sheet (`mapSheet(278)`: cells of
+/// 27 px). On a narrower phone the page padding gets smaller first (it was 24 px cells at
+/// 360 px and 20 px cells at 320 px).
+#[test]
+fn the_phone_map_sheet_keeps_its_js_size() {
+    for (width, cell_px) in [(390.0, 27), (360.0, 26), (320.0, 22)] {
+        let mut fixture = Fixture::new(width, 844.0, 3.0);
+        fixture.map = Some(fake_map());
+        let (_, out) = fixture.open(Section::Map);
+        let cell = find(&out.node, cell_id(22))
+            .and_then(|node| node.bounds)
+            .unwrap();
+        assert_eq!(cell.width, cell_px * 3, "at {width} px");
+    }
 }

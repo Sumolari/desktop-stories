@@ -1,5 +1,6 @@
 //! Layers: the renderer draws the items of a layer into a texture of the target size, then
-//! this module blends the texture into the target below with the opacity and the filter.
+//! this module blends the texture into the target below with the opacity and the filter, turned
+//! by the rotation of the layer (with bilinear filtering).
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -52,13 +53,29 @@ impl LayerDraw {
         layer: &Layer,
     ) -> Range<u32> {
         let start = u32::try_from(self.floats.len() / FLOATS).unwrap_or(u32::MAX);
+        let sampler = if layer.rotation.is_some() {
+            &ctx.linear
+        } else {
+            &ctx.nearest
+        };
         let opacity = f32::from(layer.opacity) / 255.0;
         let sepia = match layer.filter {
             Some(Filter::Sepia { amount }) => amount.clamp(0.0, 1.0),
             None => 0.0,
         };
         let (w, h) = (width as f32, height as f32);
-        let corners = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]];
+        let turn = |[x, y]: [f32; 2]| match layer.rotation {
+            Some(rotation) => {
+                let (sin, cos) = rotation.degrees.to_radians().sin_cos();
+                let (dx, dy) = (x - rotation.center.x, y - rotation.center.y);
+                [
+                    rotation.center.x + dx * cos - dy * sin,
+                    rotation.center.y + dx * sin + dy * cos,
+                ]
+            }
+            None => [x, y],
+        };
+        let corners = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]].map(turn);
         let uvs = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
         for index in [0, 1, 2, 0, 2, 3] {
             self.floats.extend_from_slice(&corners[index]);
@@ -66,7 +83,7 @@ impl LayerDraw {
             self.floats.extend_from_slice(&[opacity, sepia]);
         }
         self.groups
-            .insert(start, ctx.texture_bind_group(view, &ctx.nearest));
+            .insert(start, ctx.texture_bind_group(view, sampler));
         start..start + 6
     }
 }

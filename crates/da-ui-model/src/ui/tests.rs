@@ -115,6 +115,19 @@ fn key(code: &str, down: bool) -> InputEvent {
     }
 }
 
+fn shift_tab(down: bool) -> InputEvent {
+    InputEvent::Key {
+        code: "Tab".to_owned(),
+        key: String::new(),
+        down,
+        repeat: false,
+        mods: Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    }
+}
+
 #[test]
 fn a_frame_with_no_change_gives_no_scene() {
     let (mut ui, mut play, first) = desktop();
@@ -383,6 +396,7 @@ mod screens {
     use crate::dialogs::{DialogId, Dialogs};
     use crate::screens::ScreenId;
     use crate::screens::dialog_view::{dialog_widget, widget_id as dialog};
+    use crate::screens::journal_view::Section;
 
     fn pad(buttons: &[usize]) -> InputEvent {
         let mut pressed = vec![0.0; 17];
@@ -474,6 +488,17 @@ mod screens {
         assert_eq!(ui.focus, Some(dialog::CLOSE));
         ui.frame(&mut play, ms(4));
         tap_key(&mut ui, &mut play, "Enter", ms(5));
+        assert_eq!(ui.screens(), []);
+    }
+
+    /// A28: Space clicks the focused control of a dialog, as Enter.
+    #[test]
+    fn space_clicks_the_focused_button() {
+        let (mut ui, mut play) = opened(DialogId::OpenGame);
+        tap_key(&mut ui, &mut play, "Tab", ms(3));
+        assert_eq!(ui.focus, Some(dialog::CLOSE));
+        ui.frame(&mut play, ms(4));
+        tap_key(&mut ui, &mut play, "Space", ms(5));
         assert_eq!(ui.screens(), []);
     }
 
@@ -596,7 +621,7 @@ mod screens {
     }
 
     #[test]
-    fn the_map_opens_only_with_the_map_item_and_esc_closes_it() {
+    fn the_map_opens_the_journal_on_its_map_section_only_with_the_map_item() {
         let mut play = play();
         let mut ui = ui(Viewport::new(1440.0, 900.0, 1.0));
         ui.frame(&mut play, ms(0));
@@ -613,14 +638,125 @@ mod screens {
         ui.frame(&mut play, ms(1));
         let button = center(&ui, widget_id::MAP_BUTTON);
         click(&mut ui, &mut play, button, ms(2));
-        assert_eq!(ui.screens(), [ScreenId::Map]);
-        tap_key(&mut ui, &mut play, "Escape", ms(3));
-        assert_eq!(ui.screens(), []);
-
-        // The test game has no world map: the next frame closes the map.
-        click(&mut ui, &mut play, button, ms(4));
-        assert_eq!(ui.screens(), [ScreenId::Map]);
+        ui.frame(&mut play, ms(3));
+        assert_eq!(ui.screens(), [ScreenId::Journal]);
+        assert_eq!(ui.journal_section(), Section::Map);
+        tap_key(&mut ui, &mut play, "Escape", ms(4));
         ui.frame(&mut play, ms(5));
         assert_eq!(ui.screens(), []);
+
+        // The map key does the same.
+        tap_key(&mut ui, &mut play, "KeyM", ms(6));
+        ui.frame(&mut play, ms(7));
+        assert_eq!(ui.screens(), [ScreenId::Journal]);
+        assert_eq!(ui.journal_section(), Section::Map);
     }
+}
+
+/// A53: Tab opens the journal; in the journal, Tab and Shift+Tab move the focus and do not
+/// close it; Esc closes it.
+#[test]
+fn tab_opens_the_journal_and_moves_the_focus_in_it() {
+    let (mut ui, mut play, _) = desktop();
+    ui.event(&mut play, key("Tab", true), ms(5));
+    ui.event(&mut play, key("Tab", false), ms(6));
+    ui.frame(&mut play, ms(7));
+    assert_eq!(ui.screens(), [ScreenId::Journal]);
+    let focus = Ui::journal_focus;
+    let mut seen = Vec::new();
+    for step in 0..4_u64 {
+        ui.event(&mut play, key("Tab", true), ms(8 + 2 * step));
+        ui.event(&mut play, key("Tab", false), ms(9 + 2 * step));
+        ui.frame(&mut play, ms(9 + 2 * step));
+        assert_eq!(
+            ui.screens(),
+            [ScreenId::Journal],
+            "Tab keeps the journal open"
+        );
+        seen.push(focus(&ui).expect("a focus"));
+    }
+    assert_eq!(seen[0], crate::screens::journal_view::ids::CLOSE);
+    seen.dedup();
+    assert_eq!(seen.len(), 4, "each Tab moves the focus: {seen:?}");
+    ui.event(&mut play, shift_tab(true), ms(20));
+    ui.event(&mut play, shift_tab(false), ms(21));
+    assert_eq!(focus(&ui), Some(seen[2]), "Shift+Tab goes back");
+    ui.event(&mut play, key("Escape", true), ms(22));
+    ui.event(&mut play, key("Escape", false), ms(23));
+    ui.frame(&mut play, ms(24));
+    assert_eq!(ui.screens(), []);
+}
+
+/// A8: a Steam Deck starts with the gamepad input and the Steam Deck symbols; a gamepad id
+/// gives the family of that gamepad.
+#[test]
+fn a_steam_deck_starts_with_its_own_gamepad_symbols() {
+    use crate::input::gamepad_ids::PadFamily;
+    let deck = Platform::SteamDeck;
+    assert_eq!(deck.first_input(), crate::input::detect::InputKind::Gamepad);
+    assert_eq!(deck.pad_family(""), PadFamily::SteamDeck);
+    assert_eq!(
+        deck.pad_family("Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e Product: 0b13)"),
+        PadFamily::Xbox
+    );
+    assert_eq!(Platform::Linux.pad_family(""), PadFamily::Generic);
+}
+
+/// A21: a page cannot end itself, so on the web the menu key Ctrl+L does not ask to quit.
+/// Other platforms keep the question of the original.
+#[test]
+fn ctrl_l_asks_to_quit_only_out_of_the_web() {
+    for (platform, asks) in [
+        (
+            Platform::Web {
+                name: "Linux".to_owned(),
+            },
+            false,
+        ),
+        (Platform::Linux, true),
+    ] {
+        let mut play = play();
+        let mut ui = Ui::new(platform, Box::new(FakePainter));
+        ui.set_viewport(Viewport::new(1440.0, 900.0, 1.0));
+        for step in 0..=500 {
+            ui.frame(&mut play, ms(step * 20));
+        }
+        for (code, down) in [
+            ("ControlLeft", true),
+            ("KeyL", true),
+            ("KeyL", false),
+            ("ControlLeft", false),
+        ] {
+            let event = InputEvent::Key {
+                code: code.to_owned(),
+                key: String::new(),
+                down,
+                repeat: false,
+                mods: Mods {
+                    ctrl: true,
+                    ..Mods::default()
+                },
+            };
+            ui.event(&mut play, event, ms(10_010));
+        }
+        ui.frame(&mut play, ms(10_020));
+        assert_eq!(play.hud().dialog.is_some(), asks);
+    }
+}
+
+/// A4: the sound button changes the mute of `Play`, and the next frame tells the host.
+#[test]
+fn the_sound_button_mutes_the_core_and_tells_the_host() {
+    let (mut ui, mut play, _) = desktop();
+    let at = center(&ui, widget_id::SOUND);
+    click(&mut ui, &mut play, at, ms(100));
+    assert!(play.muted());
+    let out = ui.frame(&mut play, ms(120));
+    assert!(out.requests.contains(&HostRequest::Mute(true)));
+    let out = ui.frame(&mut play, ms(140));
+    assert!(
+        !out.requests
+            .iter()
+            .any(|r| matches!(r, HostRequest::Mute(_)))
+    );
 }
