@@ -96,7 +96,9 @@ pub struct InventoryMode {
 }
 
 /// How the inventory shows the items for a layout kind. `inventory_columns` is the value of
-/// the layout ([`Layout::inventory_columns`]); with `None` the icon grid has 2 columns.
+/// the layout ([`Layout::inventory_columns`]): the icon columns of phone landscape (`None`:
+/// two), and the name columns of the tablet portrait (`None`: three) and of the phone
+/// portrait for keys (`None`: one row of icons).
 #[must_use]
 pub fn inventory_mode(kind: LayoutKind, inventory_columns: Option<u32>) -> InventoryMode {
     use LayoutKind::{
@@ -108,19 +110,24 @@ pub fn inventory_mode(kind: LayoutKind, inventory_columns: Option<u32>) -> Inven
         columns,
         row: false,
     };
+    let icons = |columns| InventoryMode {
+        named: false,
+        columns,
+        row: false,
+    };
+    let row = InventoryMode {
+        named: false,
+        columns: 0,
+        row: true,
+    };
     match kind {
-        TwoColumns | ThreeColumns | TouchLandscape | TabletLandscape => named(1),
-        TabletPortrait => named(3),
-        Portrait | PortraitScaled | CompactPortrait => InventoryMode {
-            named: false,
-            columns: 0,
-            row: true,
-        },
-        LayoutKind::PhoneLandscape | LayoutKind::NotSupported => InventoryMode {
-            named: false,
-            columns: inventory_columns.unwrap_or(2),
-            row: false,
-        },
+        TwoColumns | TouchLandscape | TabletLandscape | ThreeColumns => named(1),
+        TabletPortrait => named(inventory_columns.unwrap_or(3)),
+        Portrait => inventory_columns.map_or(row, named),
+        PortraitScaled | CompactPortrait => row,
+        LayoutKind::PhoneLandscape | LayoutKind::NotSupported => {
+            icons(inventory_columns.unwrap_or(2))
+        }
     }
 }
 
@@ -419,6 +426,15 @@ mod tests {
                 row: false
             }
         );
+        assert_eq!(
+            inventory_mode(LayoutKind::Portrait, Some(2)),
+            InventoryMode {
+                named: true,
+                columns: 2,
+                row: false
+            }
+        );
+        assert!(inventory_mode(LayoutKind::ThreeColumns, None).named);
         assert!(inventory_mode(LayoutKind::Portrait, None).row);
         assert!(inventory_mode(LayoutKind::CompactPortrait, None).row);
     }

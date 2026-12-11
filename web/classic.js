@@ -1,5 +1,6 @@
 // The classic view: the picture of the Windows 3.1 window of the game, and the side panel
-// with the zone, world, debug, volume and toggle controls. It is the only view of the page.
+// with the zone, world, debug, volume and toggle controls. It is a debug view: the page shows
+// it only with `?debug` (main.js).
 
 import { WebGame } from "./app/wasm.js";
 import { onSoundFontNote, retrySoundFont, startAudio } from "./app/audio.js";

@@ -1,0 +1,913 @@
+//! The People section of the journal (`renderPeopleBook`, `renderPeoplePage` and the
+//! People helpers of `journal.js`): the entries of the people, on pages, newest first, with
+//! the mini map of each entry and the face of the person on its corner, "Talk N", and the
+//! Newer and Older buttons. The mini map and the face helpers are also for the Hints
+//! section.
+
+use std::collections::BTreeMap;
+
+use da_frontend::{MapOverview, Terrain};
+
+use crate::a11y::{A11yNode, A11yRole};
+use crate::hud::draw::{Ctx, LINE_HEIGHT_EM, Text, boxed, focus_ring, hit};
+use crate::hud::tile_source;
+use crate::journal::{
+    ENTRY_GAP, EntryItem, Form, PeopleMetrics, PersonEntry, entry_items, head_subtitle,
+    page_of_entry, page_people, people_entries, text_runs, wrap_text,
+};
+use crate::map::{CellView, SIDE, cell_view};
+use crate::screens::map_view::{Chart, cell_rect, draw_chart};
+use crate::theme::{FontRole, gold, ink, paper, rgba};
+use crate::{
+    DrawItem, FontFamily, Image, IntRect, Layer, LinePattern, Paint, PointF, Radii, RectF, Rgba,
+    Shape, Stroke, TextBand, TextLine, TextSpan, TextStyle, TextureId, WidgetId,
+};
+
+use super::book::Frame;
+use super::{JournalView, SectionOut, ids};
+
+/// The color of the "Talk N" labels (`.jr-talk`).
+const TALK: Rgba = Rgba::rgb(0x8A, 0x72, 0x55);
+
+/// The gold band under words in capitals in the journal (`.jr-caps`: the lower 0.45 em of
+/// the text box).
+const JOURNAL_BAND: TextBand = TextBand {
+    color: gold::BAND,
+    top_em: 0.78,
+    bottom_em: 1.2,
+};
+
+/// The side of the mini map (`miniSize`), in journal px.
+#[must_use]
+pub const fn mini_size(form: Form) -> f32 {
+    match form {
+        Form::Book => 84.0,
+        Form::Page => 60.0,
+    }
+}
+
+/// What [`build`] needs.
+pub struct PeopleView<'a> {
+    pub journal: &'a JournalView<'a>,
+    pub ctx: &'a Ctx<'a>,
+    pub frame: &'a Frame,
+    /// The first page that shows.
+    pub page: usize,
+    /// "Read in People": show the first page with talks in this zone.
+    pub pending_zone: Option<u16>,
+    pub focus: Option<WidgetId>,
+    pub terrains: &'a BTreeMap<u16, Option<Terrain>>,
+}
+
+/// The result of [`build`].
+pub struct PeopleOut {
+    pub out: SectionOut,
+    /// The first page that shows, after the limits.
+    pub page: usize,
+    pub page_count: usize,
+}
+
+/// The data of the mini maps of one frame: the map without the hero pin and the view of
+/// each cell. Make it once with [`MiniMaps::new`].
+pub struct MiniMaps {
+    map: Option<MapOverview>,
+    views: Vec<CellView>,
+    has_map: bool,
+    miniatures: bool,
+}
+
+impl MiniMaps {
+    /// The mini map data of `map` (`Play::world_map`); the mini maps show only with
+    /// `has_map`.
+    #[must_use]
+    pub fn new(
+        map: Option<&MapOverview>,
+        has_map: bool,
+        miniatures: bool,
+        terrains: &BTreeMap<u16, Option<Terrain>>,
+    ) -> Self {
+        let map = map.filter(|_| has_map).map(|map| {
+            let mut map = map.clone();
+            map.hero.x = SIDE;
+            map.hero.y = SIDE;
+            map
+        });
+        let views = map.as_ref().map_or_else(Vec::new, |map| {
+            map.cells
+                .iter()
+                .map(|cell| {
+                    let terrain = cell
+                        .zone
+                        .and_then(|zone| terrains.get(&zone).copied().flatten());
+                    cell_view(cell, terrain)
+                })
+                .collect()
+        });
+        Self {
+            map,
+            views,
+            has_map,
+            miniatures,
+        }
+    }
+
+    /// The zones of the real zone pictures that a mini map shows.
+    #[must_use]
+    pub fn zones(&self) -> Vec<u16> {
+        match &self.map {
+            Some(map) if self.miniatures => map
+                .cells
+                .iter()
+                .zip(&self.views)
+                .filter(|(_, view)| view.zone)
+                .filter_map(|(cell, _)| cell.zone)
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// The mini map of an entry in `rect` (device px, the square box): the map with the cell
+/// of the talk in a gold frame and the face on its corner; "No map yet" before the map is
+/// found (`miniMap`). `who` is the name of the person. Gives the accessible name.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the map and the no-map box share the badge"
+)]
+pub(super) fn mini_map(
+    items: &mut Vec<DrawItem>,
+    ctx: &Ctx<'_>,
+    data: &MiniMaps,
+    cell: Option<usize>,
+    face_tile: Option<u16>,
+    rect: RectF,
+    who: &str,
+) -> String {
+    let k = ctx.s;
+    let size = rect.width / k;
+    let shown = data
+        .map
+        .as_ref()
+        .zip(cell)
+        .filter(|(map, cell)| data.has_map && *cell < map.cells.len());
+    let name = if let Some((map, cell)) = shown {
+        items.extend(boxed(
+            rect,
+            4.0 * k,
+            Paint::Solid(Rgba::rgb(0xE6, 0xD3, 0xA8)),
+            Some((1.5 * k, rgba(74, 53, 32, 0.7))),
+        ));
+        let cell_css = ((size - 4.0) / 10.0).floor().max(2.0);
+        let grid_side = cell_css * 10.0 * k;
+        let origin = PointF::new(
+            (rect.x + (rect.width - grid_side) / 2.0).round(),
+            (rect.y + (rect.height - grid_side) / 2.0).round(),
+        );
+        draw_chart(
+            items,
+            &Chart {
+                map,
+                views: &data.views,
+                origin,
+                cell: cell_css * k,
+                focus: None,
+                miniatures: data.miniatures,
+            },
+            ctx,
+        );
+        let here = cell_rect(origin, cell_css * k, cell);
+        let here = RectF::new(
+            here.x - 2.0 * k,
+            here.y - 2.0 * k,
+            here.width + 4.0 * k,
+            here.height + 4.0 * k,
+        );
+        items.push(DrawItem::Shadow(crate::Shadow {
+            cache: crate::CacheKey(0x4A52_0000_1000),
+            shape: Shape::RoundRect {
+                rect: here,
+                radii: Radii::all(2.0 * k),
+            },
+            offset: PointF::new(0.0, 0.0),
+            blur_px: 6.0 * k,
+            spread_px: 2.0 * k,
+            color: rgba(217, 164, 65, 0.7),
+            inset: false,
+        }));
+        items.push(DrawItem::Stroke {
+            shape: Shape::RoundRect {
+                rect: inset(here, -0.5 * k),
+                radii: Radii::all(2.5 * k),
+            },
+            stroke: Stroke::new(k, Paint::Solid(ink::INK)),
+        });
+        items.push(DrawItem::Stroke {
+            shape: Shape::RoundRect {
+                rect: inset(here, k),
+                radii: Radii::all(k),
+            },
+            stroke: Stroke::new(2.0 * k, Paint::Solid(gold::GOLD)),
+        });
+        format!("Map: where you talked to {who}")
+    } else {
+        let shape = Shape::RoundRect {
+            rect,
+            radii: Radii::all(4.0 * k),
+        };
+        items.push(DrawItem::Fill {
+            shape: shape.clone(),
+            paint: Paint::Lines(LinePattern {
+                angle_deg: 135.0,
+                period_px: 8.0 * k,
+                line_px: 4.0 * k,
+                color: rgba(74, 53, 32, 0.08),
+                background: None,
+            }),
+        });
+        let mut dashed = Stroke::new(1.5 * k, Paint::Solid(rgba(74, 53, 32, 0.6)));
+        dashed.dash = Some(crate::Dash {
+            on: 4.5 * k,
+            off: 3.0 * k,
+            offset: 0.0,
+        });
+        items.push(DrawItem::Stroke {
+            shape: Shape::RoundRect {
+                rect: inset(rect, 0.75 * k),
+                radii: Radii::all(3.25 * k),
+            },
+            stroke: dashed,
+        });
+        let font = if size < 70.0 { 8.5 } else { 10.0 };
+        let style = TextStyle {
+            family: FontFamily::JosefinSans,
+            weight: 700,
+            size_px: font * k,
+            letter_spacing_em: 0.06,
+        };
+        let words = "NO MAP YET";
+        let inner = RectF::new(
+            rect.x + 4.0 * k,
+            rect.y,
+            rect.width - 4.0 * k - size * 0.12 * k,
+            rect.height - size * 0.15 * k,
+        );
+        let lines = wrap_text(words, inner.width, &style, &style, ctx.painter);
+        let line_h = font * 1.15 * k;
+        #[expect(clippy::cast_precision_loss, reason = "a few lines")]
+        let total = lines.len() as f32 * line_h;
+        let mut y = inner.y + (inner.height - total) / 2.0;
+        for line in lines {
+            let part = &words[line];
+            let width = ctx.width(part, &style);
+            items.push(DrawItem::Text(TextLine {
+                origin: PointF::new(
+                    inner.x + (inner.width - width) / 2.0,
+                    y + (line_h - style.size_px * LINE_HEIGHT_EM) / 2.0,
+                ),
+                spans: vec![TextSpan {
+                    text: part.to_owned(),
+                    style,
+                    color: rgba(74, 53, 32, 0.75),
+                    band: None,
+                }],
+                max_width: None,
+            }));
+            y += line_h;
+        }
+        format!("No map yet: find the map to see where you talked to {who}")
+    };
+    let badge = (size * 0.5).round() * k;
+    let badge_rect = RectF::new(
+        rect.x + rect.width + 0.22 * badge - badge,
+        rect.y + rect.height + 0.22 * badge - badge,
+        badge,
+        badge,
+    );
+    items.push(DrawItem::Shadow(crate::Shadow {
+        cache: crate::CacheKey(0x4A52_0000_1001),
+        shape: Shape::RoundRect {
+            rect: badge_rect,
+            radii: Radii::all(6.0 * k),
+        },
+        offset: PointF::new(0.0, 2.0 * k),
+        blur_px: 4.0 * k,
+        spread_px: 0.0,
+        color: rgba(42, 29, 16, 0.35),
+        inset: false,
+    }));
+    items.extend(boxed(
+        badge_rect,
+        6.0 * k,
+        Paint::Solid(paper::JOURNAL),
+        Some((1.5 * k, ink::INK)),
+    ));
+    face(items, ctx, face_tile, inset(badge_rect, 3.0 * k), false);
+    name
+}
+
+/// The face of a person in `rect` (device px): the item tile at a whole scale when it can
+/// be, or "?" (`face`). `framed`: with the ink border and the paper of the place lists and
+/// the bubbles.
+pub(super) fn face(
+    items: &mut Vec<DrawItem>,
+    ctx: &Ctx<'_>,
+    tile: Option<u16>,
+    rect: RectF,
+    framed: bool,
+) {
+    let k = ctx.s;
+    let rect = if framed {
+        items.extend(boxed(
+            rect,
+            5.0 * k,
+            Paint::Solid(paper::JOURNAL),
+            Some((1.5 * k, ink::INK)),
+        ));
+        inset(rect, 3.5 * k)
+    } else {
+        rect
+    };
+    if let Some(tile) = tile {
+        items.push(tile_picture(ctx, tile, rect.center(), rect.width / k));
+    } else {
+        let style = TextStyle {
+            family: FontFamily::Alegreya,
+            weight: 700,
+            size_px: rect.width * 0.6,
+            letter_spacing_em: 0.0,
+        };
+        let width = ctx.width("?", &style);
+        let center = rect.center();
+        items.push(DrawItem::Text(TextLine {
+            origin: PointF::new(
+                center.x - width / 2.0,
+                center.y - style.size_px * LINE_HEIGHT_EM / 2.0,
+            ),
+            spans: vec![TextSpan {
+                text: "?".to_owned(),
+                style,
+                color: rgba(74, 53, 32, 0.7),
+                band: None,
+            }],
+            max_width: None,
+        }));
+    }
+}
+
+/// One paragraph of a journal text from `top` (device px): the lines of `text` in
+/// `width`, with the words in capitals in bold on the gold band (`richText`). Gives the
+/// height of the lines.
+pub(super) fn rich_text(
+    items: &mut Vec<DrawItem>,
+    text: &str,
+    left: f32,
+    top: f32,
+    width: f32,
+    metrics: &PeopleMetrics,
+    measure: &dyn crate::TextMeasure,
+) -> f32 {
+    let runs = text_runs(text);
+    let lines = wrap_text(text, width, &metrics.line, &metrics.line_caps, measure);
+    let mut y = top;
+    let offset = (metrics.line_height - metrics.line.size_px * LINE_HEIGHT_EM) / 2.0;
+    for line in &lines {
+        let spans: Vec<TextSpan> = runs
+            .iter()
+            .filter_map(|run| {
+                let start = run.bytes.start.max(line.start);
+                let end = run.bytes.end.min(line.end);
+                (start < end).then(|| TextSpan {
+                    text: text[start..end].to_owned(),
+                    style: if run.caps {
+                        metrics.line_caps
+                    } else {
+                        metrics.line
+                    },
+                    color: ink::INK,
+                    band: run.caps.then_some(JOURNAL_BAND),
+                })
+            })
+            .collect();
+        items.push(DrawItem::Text(TextLine {
+            origin: PointF::new(left, y + offset),
+            spans,
+            max_width: None,
+        }));
+        y += metrics.line_height;
+    }
+    #[expect(clippy::cast_precision_loss, reason = "a text has few lines")]
+    let height = lines.len() as f32 * metrics.line_height;
+    height
+}
+
+fn inset(rect: RectF, by: f32) -> RectF {
+    RectF::new(
+        rect.x + by,
+        rect.y + by,
+        (rect.width - 2.0 * by).max(0.0),
+        (rect.height - 2.0 * by).max(0.0),
+    )
+}
+
+/// The People metrics of `form` for a content `width` journal px wide, in device px for
+/// `k` device px for each journal px.
+#[must_use]
+pub fn device_metrics(form: Form, width: f32, k: f32) -> PeopleMetrics {
+    let metrics = PeopleMetrics::new(form, width);
+    let style = |style: TextStyle| TextStyle {
+        size_px: style.size_px * k,
+        ..style
+    };
+    PeopleMetrics {
+        body_width: metrics.body_width * k,
+        name: style(metrics.name),
+        name_line_height: metrics.name_line_height * k,
+        subtitle: style(metrics.subtitle),
+        subtitle_line_height: metrics.subtitle_line_height * k,
+        head_gap: metrics.head_gap * k,
+        head_padding_bottom: metrics.head_padding_bottom * k,
+        talk: style(metrics.talk),
+        talk_line_height: metrics.talk_line_height * k,
+        talk_padding_top: metrics.talk_padding_top * k,
+        line: style(metrics.line),
+        line_caps: style(metrics.line_caps),
+        line_height: metrics.line_height * k,
+        line_padding_bottom: metrics.line_padding_bottom * k,
+        mini_map_height: metrics.mini_map_height * k,
+    }
+}
+
+/// Gives widget ids to the nodes of one page.
+struct NodeIds {
+    next: u64,
+    last: u64,
+}
+
+impl NodeIds {
+    fn new(slot: usize) -> Self {
+        let base = ids::ENTRY_FIRST + 200 * u64::try_from(slot).unwrap_or(0);
+        Self {
+            next: base,
+            last: base + 199,
+        }
+    }
+
+    fn take(&mut self) -> WidgetId {
+        let id = WidgetId(self.next.min(self.last));
+        self.next += 1;
+        id
+    }
+}
+
+/// The People section.
+#[must_use]
+pub fn build(view: &PeopleView<'_>) -> PeopleOut {
+    let journal = view.journal;
+    let frame = view.frame;
+    let ctx = view.ctx;
+    let k = frame.k;
+    let entries = people_entries(journal.lines);
+    let mut out = SectionOut::default();
+    let page_count_shown = if frame.form == Form::Book { 2 } else { 1 };
+    out.pages = vec![Vec::new(); page_count_shown];
+    if entries.is_empty() {
+        let content = frame.content(false)[0];
+        empty(&mut out, ctx, frame.rect(content));
+        "People".clone_into(&mut out.caption);
+        return PeopleOut {
+            out,
+            page: 0,
+            page_count: 0,
+        };
+    }
+    let contents = frame.content(true);
+    let metrics = device_metrics(frame.form, contents[0].width, k);
+    let pages = page_people(&entries, &metrics, ctx.painter, contents[0].height * k);
+    let last = pages.len().saturating_sub(1);
+    let mut page = view.page;
+    if let Some(zone) = view.pending_zone
+        && let Some(entry) = entries.iter().find(|entry| entry.zone == zone)
+        && let Some(found) = page_of_entry(&pages, &entries, entry.key)
+    {
+        page = found;
+    }
+    let page = match frame.form {
+        Form::Book => (page - page % 2).min(last - last % 2),
+        Form::Page => page.min(last),
+    };
+    let minis = MiniMaps::new(
+        journal.map,
+        journal.has_map,
+        journal.miniatures,
+        view.terrains,
+    );
+    let mut drew_map = false;
+    for slot in 0..page_count_shown {
+        let Some(parts) = pages.get(page + slot) else {
+            continue;
+        };
+        let content = frame.rect(contents[slot]);
+        let mut ids = NodeIds::new(slot);
+        let mut y = content.y;
+        for (at, part) in parts.iter().enumerate() {
+            if at > 0 {
+                let rule = RectF::new(content.x, y + 14.0 * k, content.width, k);
+                out.items.push(DrawItem::Fill {
+                    shape: Shape::Rect(rule),
+                    paint: Paint::Solid(rgba(74, 53, 32, 0.25)),
+                });
+                y += ENTRY_GAP * k;
+            }
+            let entry = &entries[part.block];
+            let all = entry_items(entry);
+            let shown = &all[part.from..part.to.min(all.len())];
+            let (height, node, tiles) = draw_entry(
+                &mut out.items,
+                ctx,
+                &minis,
+                journal,
+                &metrics,
+                entry,
+                shown,
+                part.continued,
+                PointF::new(content.x, y),
+                &mut ids,
+                frame.form,
+            );
+            drew_map |= journal.has_map;
+            out.tiles.extend(tiles);
+            out.pages[slot].push(node);
+            y += height;
+        }
+    }
+    if drew_map {
+        out.miniatures = minis.zones();
+    }
+    footers(&mut out, view, page, pages.len());
+    let shown_last = (page + page_count_shown).min(pages.len());
+    out.caption = if shown_last > page + 1 {
+        format!("Pages {}–{} of {}", page + 1, shown_last, pages.len())
+    } else {
+        format!("Page {} of {}", page + 1, pages.len())
+    };
+    PeopleOut {
+        out,
+        page,
+        page_count: pages.len(),
+    }
+}
+
+/// "No talks yet" (`emptyPeople`).
+fn empty(out: &mut SectionOut, ctx: &Ctx<'_>, content: RectF) {
+    let k = ctx.s;
+    let mut title_style = ctx.style(FontRole::UiBold, 15.0);
+    title_style.letter_spacing_em = crate::theme::tracking::LABEL;
+    let title = Text {
+        words: "People",
+        role: FontRole::UiBold,
+        style: title_style,
+        color: ink::RUST,
+        max_width: None,
+    };
+    let mut y = content.y;
+    out.items.push(ctx.text(content.x, y + 9.0 * k, title));
+    y += 18.0 * k + 2.0 * k;
+    let sub = Text::new(ctx, "No talks yet", FontRole::Ui, 14.0, ink::TEXT);
+    out.items.push(ctx.text(content.x, y + 8.5 * k, sub));
+    y += 17.0 * k + 14.0 * k;
+    let words = "Talk to the people that you meet. What they say goes in this journal.";
+    let style = ctx.style(FontRole::Paper, 17.1);
+    let line_h = 17.1 * 1.45 * k;
+    for line in wrap_text(words, content.width, &style, &style, ctx.painter) {
+        out.items.push(DrawItem::Text(TextLine {
+            origin: PointF::new(
+                content.x,
+                y + (line_h - style.size_px * LINE_HEIGHT_EM) / 2.0,
+            ),
+            spans: vec![TextSpan {
+                text: words[line].to_owned(),
+                style,
+                color: ink::TEXT,
+                band: None,
+            }],
+            max_width: None,
+        }));
+        y += line_h;
+    }
+    out.pages[0] = vec![
+        A11yNode::new(WidgetId(ids::ENTRY_FIRST), A11yRole::Heading).with_name("People"),
+        A11yNode::new(WidgetId(ids::ENTRY_FIRST + 1), A11yRole::Label).with_name("No talks yet"),
+        A11yNode::new(WidgetId(ids::ENTRY_FIRST + 2), A11yRole::Label).with_name(words),
+    ];
+}
+
+/// One line of text in a line box of `line_height` from `top` (device px).
+fn line(
+    text: String,
+    style: TextStyle,
+    color: Rgba,
+    left: f32,
+    top: f32,
+    line_height: f32,
+    max: f32,
+) -> DrawItem {
+    DrawItem::Text(TextLine {
+        origin: PointF::new(
+            left,
+            top + (line_height - style.size_px * LINE_HEIGHT_EM) / 2.0,
+        ),
+        spans: vec![TextSpan {
+            text,
+            style,
+            color,
+            band: None,
+        }],
+        max_width: Some(max),
+    })
+}
+
+/// One part of an entry at `at` (device px): the mini map, the head and the items. Gives
+/// the height, the accessibility node and the tiles.
+#[expect(clippy::too_many_arguments, reason = "the parts of one entry")]
+fn draw_entry(
+    items: &mut Vec<DrawItem>,
+    ctx: &Ctx<'_>,
+    minis: &MiniMaps,
+    journal: &JournalView<'_>,
+    metrics: &PeopleMetrics,
+    entry: &PersonEntry,
+    shown: &[EntryItem<'_>],
+    continued: bool,
+    at: PointF,
+    ids: &mut NodeIds,
+    form: Form,
+) -> (f32, A11yNode, Vec<u16>) {
+    let k = ctx.s;
+    let form_mini = mini_size(form);
+    let gap = if form == Form::Book { 18.0 } else { 14.0 };
+    let mini = RectF::new(at.x, at.y + 4.0 * k, form_mini * k, form_mini * k);
+    let tile = (journal.face)(entry.key);
+    let name = entry.label.name.to_uppercase();
+    let map_name = mini_map(
+        items,
+        ctx,
+        minis,
+        entry.map_cell,
+        tile,
+        mini,
+        &entry.label.name,
+    );
+    let left = at.x + (form_mini + gap) * k;
+    let width = metrics.body_width;
+    let mut y = at.y;
+    items.push(line(
+        name.clone(),
+        metrics.name,
+        ink::RUST,
+        left,
+        y,
+        metrics.name_line_height,
+        width,
+    ));
+    y += metrics.name_line_height + metrics.head_gap;
+    let subtitle = head_subtitle(entry, continued);
+    items.push(line(
+        subtitle.clone(),
+        metrics.subtitle,
+        ink::TEXT,
+        left,
+        y,
+        metrics.subtitle_line_height,
+        width,
+    ));
+    y += metrics.subtitle_line_height + metrics.head_padding_bottom;
+    let mut group = A11yNode::new(ids.take(), A11yRole::Group)
+        .with_name(format!("{}, {subtitle}", entry.label.name));
+    group
+        .children
+        .push(A11yNode::new(ids.take(), A11yRole::Image).with_name(map_name));
+    for item in shown {
+        match *item {
+            EntryItem::TalkLabel(label) => {
+                y += metrics.talk_padding_top;
+                items.push(line(
+                    label.to_uppercase(),
+                    metrics.talk,
+                    TALK,
+                    left,
+                    y,
+                    metrics.talk_line_height,
+                    width,
+                ));
+                y += metrics.talk_line_height;
+                group
+                    .children
+                    .push(A11yNode::new(ids.take(), A11yRole::Heading).with_name(label));
+            }
+            EntryItem::Line(text) => {
+                y += rich_text(items, text, left, y, width, metrics, ctx.painter);
+                y += metrics.line_padding_bottom;
+                group
+                    .children
+                    .push(A11yNode::new(ids.take(), A11yRole::Label).with_name(text));
+            }
+        }
+        y += k;
+    }
+    let height = (y - at.y).max(metrics.mini_map_height);
+    group.bounds = Some(RectF::new(at.x, at.y, left - at.x + width, height).round_out());
+    (height, group, tile.into_iter().collect())
+}
+
+/// The footers of the People pages: Newer, the page numbers and Older.
+#[expect(clippy::too_many_lines, reason = "the two forms of the footers")]
+fn footers(out: &mut SectionOut, view: &PeopleView<'_>, page: usize, count: usize) {
+    let frame = view.frame;
+    let ctx = view.ctx;
+    let k = frame.k;
+    let prompts = view.journal.prompts;
+    let rows = frame.footers();
+    let last = count.saturating_sub(1);
+    let number = |words| number_text(ctx, words);
+    let height = frame.footer_height();
+    let button = |out: &mut SectionOut,
+                  id: WidgetId,
+                  label: &str,
+                  enabled: bool,
+                  newer: bool,
+                  x: f32,
+                  from_right: bool,
+                  mid: f32|
+     -> f32 {
+        let prompt = if newer {
+            &prompts.newer
+        } else {
+            &prompts.older
+        };
+        let symbols: Vec<crate::hud::Symbol> =
+            prompt.as_ref().map_or_else(Vec::new, Ctx::prompt_symbols);
+        let mut style = ctx.style(FontRole::Button, 14.0);
+        style.weight = 700;
+        let color = if enabled {
+            rgba(74, 53, 32, 0.95)
+        } else {
+            rgba(74, 53, 32, 0.4)
+        };
+        let text = Text {
+            words: label,
+            role: FontRole::Button,
+            style,
+            color,
+            max_width: None,
+        };
+        let label_w = ctx.text_width(&text) / k;
+        let symbols_w = ctx.symbols_width(&symbols, 4.0) / k;
+        let gap = if symbols.is_empty() { 0.0 } else { 8.0 };
+        let width = 10.0 + label_w + gap + symbols_w + 8.0;
+        let left = if from_right { x - width } else { x };
+        let rect = RectF::new(left, mid - height / 2.0, width, height);
+        let device = frame.rect(rect);
+        let border = if enabled {
+            rgba(74, 53, 32, 0.45)
+        } else {
+            rgba(74, 53, 32, 0.2)
+        };
+        let focused = view.focus == Some(id);
+        out.items.extend(boxed(
+            device,
+            8.0 * k,
+            Paint::Solid(Rgba {
+                a: 0,
+                ..paper::JOURNAL
+            }),
+            Some((k, if focused { ink::RUST } else { border })),
+        ));
+        let middle = device.y + device.height / 2.0;
+        let draw_symbols = |items: &mut Vec<DrawItem>, x: f32| {
+            if !enabled {
+                items.push(DrawItem::PushLayer(Layer {
+                    opacity: 115,
+                    filter: None,
+                    cache: None,
+                }));
+            }
+            let end = ctx.symbols(items, &symbols, x, middle, 4.0);
+            if !enabled {
+                items.push(DrawItem::PopLayer);
+            }
+            end
+        };
+        let mut cursor = device.x + 10.0 * k;
+        if newer {
+            cursor = draw_symbols(&mut out.items, cursor) + gap * k;
+            out.items.push(ctx.text(cursor, middle, text));
+        } else {
+            out.items.push(ctx.text(cursor, middle, text));
+            cursor += (label_w + gap) * k;
+            draw_symbols(&mut out.items, cursor);
+        }
+        if focused {
+            out.items.push(focus_ring(ctx, device, 8.0 * k));
+        }
+        if enabled {
+            out.hits
+                .push(hit(id, device, 2, Some(if newer { 10 } else { 11 })));
+        }
+        let mut node = A11yNode::new(id, A11yRole::Button).with_name(label);
+        node.disabled = !enabled;
+        node.focusable = enabled;
+        node.clickable = enabled;
+        node.bounds = Some(device.round_out());
+        let slot = if newer { 0 } else { out.pages.len() - 1 };
+        out.pages[slot].push(node);
+        width
+    };
+    match frame.form {
+        Form::Book => {
+            let (left, right) = (rows[0], rows[1]);
+            let mid = left.y + left.height / 2.0;
+            let width = button(out, ids::NEWER, "Newer", page > 0, true, left.x, false, mid);
+            let words = (page + 1).to_string();
+            let at = frame.pt(left.x + width + 12.0, mid);
+            out.items.push(ctx.text(at.x, at.y, number(&words)));
+            let right_end = right.x + right.width;
+            let width = button(
+                out,
+                ids::OLDER,
+                "Older",
+                page + 1 < last,
+                false,
+                right_end,
+                true,
+                mid,
+            );
+            if page < last {
+                let words = (page + 2).to_string();
+                let text = number(&words);
+                let text_w = ctx.text_width(&text);
+                let at = frame.pt(right_end - width - 12.0, mid);
+                out.items.push(ctx.text(at.x - text_w, at.y, text));
+            }
+        }
+        Form::Page => {
+            let row = rows[0];
+            let mid = row.y + row.height / 2.0;
+            button(out, ids::NEWER, "Newer", page > 0, true, row.x, false, mid);
+            button(
+                out,
+                ids::OLDER,
+                "Older",
+                page < last,
+                false,
+                row.x + row.width,
+                true,
+                mid,
+            );
+            let words = format!("{} / {}", page + 1, count);
+            let text = number(&words);
+            let text_w = ctx.text_width(&text);
+            let at = frame.pt(row.x + row.width / 2.0, mid);
+            out.items.push(ctx.text(at.x - text_w / 2.0, at.y, text));
+        }
+    }
+}
+
+/// A page number in the footer (`.jr-foot`).
+fn number_text<'a>(ctx: &Ctx<'_>, words: &'a str) -> Text<'a> {
+    Text::new(ctx, words, FontRole::Ui, 14.0, rgba(74, 53, 32, 0.8))
+}
+
+/// An item tile of `css` journal px centered on `center`, at a whole scale of the 32 px
+/// tile when one is within 25 % (as the HUD item pictures).
+fn tile_picture(ctx: &Ctx<'_>, tile: u16, center: PointF, css: f32) -> DrawItem {
+    let device = ctx.px(css);
+    let multiple = (device / 32.0).round().max(1.0) * 32.0;
+    let side = if (multiple - device).abs() <= device * 0.25 {
+        multiple
+    } else {
+        device.round().max(1.0)
+    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a picture side is small and positive"
+    )]
+    let side_px = side as u32;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "screen coordinates fit in i32"
+    )]
+    let dest = IntRect::new(
+        (center.x - side / 2.0).round() as i32,
+        (center.y - side / 2.0).round() as i32,
+        side_px,
+        side_px,
+    );
+    DrawItem::Image(Image {
+        texture: TextureId::Tiles,
+        source: tile_source(tile),
+        dest,
+        rotation_deg: 0.0,
+        opacity: 255,
+    })
+}

@@ -29,7 +29,8 @@ const BOTTOM: f32 = 3.0;
 enum KeyKind {
     Shoulder,
     Trigger,
-    Round,
+    /// A round center key, as big as the face buttons.
+    Round(f32),
 }
 
 impl KeyKind {
@@ -37,7 +38,7 @@ impl KeyKind {
         match self {
             Self::Shoulder => 24.0,
             Self::Trigger => 30.0,
-            Self::Round => ROUND_SIZE,
+            Self::Round(side) => side,
         }
     }
 
@@ -45,7 +46,7 @@ impl KeyKind {
         let (radii, bottom) = match self {
             Self::Shoulder => ([8.0; 4], BOTTOM),
             Self::Trigger => ([12.0, 12.0, 5.0, 5.0], BOTTOM),
-            Self::Round => ([ROUND_SIZE / 2.0; 4], 1.0),
+            Self::Round(side) => ([side / 2.0; 4], 1.0),
         };
         KeyBox {
             width,
@@ -66,7 +67,7 @@ enum KeyFace<'a> {
     CreateRays,
 }
 
-fn key_of(glyph: PadGlyph) -> Option<(KeyKind, KeyFace<'static>)> {
+fn key_of(glyph: PadGlyph, size: f32) -> Option<(KeyKind, KeyFace<'static>)> {
     match glyph {
         PadGlyph::Key { shape, text } => {
             let kind = match shape {
@@ -78,9 +79,9 @@ fn key_of(glyph: PadGlyph) -> Option<(KeyKind, KeyFace<'static>)> {
         PadGlyph::Center(CenterKey { shape, text, .. }) => Some(match shape {
             CenterShape::Create => (KeyKind::Shoulder, KeyFace::CreateRays),
             CenterShape::Round if matches!(text, "≡" | "⧉") => {
-                (KeyKind::Round, KeyFace::RoundIcon(text))
+                (KeyKind::Round(size), KeyFace::RoundIcon(text))
             }
-            CenterShape::Round => (KeyKind::Round, KeyFace::Text(text.to_uppercase())),
+            CenterShape::Round => (KeyKind::Round(size), KeyFace::Text(text.to_uppercase())),
             CenterShape::Pill => (KeyKind::Shoulder, KeyFace::Text(text.to_uppercase())),
         }),
         PadGlyph::Face { .. } | PadGlyph::DPad | PadGlyph::Stick(_) => None,
@@ -89,7 +90,7 @@ fn key_of(glyph: PadGlyph) -> Option<(KeyKind, KeyFace<'static>)> {
 
 fn key_width(kind: KeyKind, face: &KeyFace<'_>, scale: f32, text: &IconText<'_>) -> f32 {
     match (kind, face) {
-        (KeyKind::Round, _) => ROUND_SIZE,
+        (KeyKind::Round(side), _) => side,
         (_, KeyFace::Text(label)) => {
             let style = josefin(KEY_WEIGHT, KEY_FONT, KEY_SPACING_EM, scale);
             (2.0 * (1.0 + KEY_PADDING) + label_width(text, label, &style, scale)).max(KEY_MIN_WIDTH)
@@ -105,14 +106,14 @@ pub(super) fn glyph_size(
     scale: f32,
     text: &IconText<'_>,
 ) -> (f32, f32) {
-    match key_of(glyph) {
+    match key_of(glyph, size) {
         Some((kind, face)) => (key_width(kind, &face, scale, text), kind.height()),
         None => (size, size),
     }
 }
 
 pub(super) fn glyph(pen: &mut Pen<'_>, glyph: PadGlyph, size: f32) {
-    if let Some((kind, face)) = key_of(glyph) {
+    if let Some((kind, face)) = key_of(glyph, size) {
         key(pen, kind, &face);
         return;
     }
@@ -131,8 +132,8 @@ fn key(pen: &mut Pen<'_>, kind: KeyKind, face: &KeyFace<'_>) {
     let (cx, cy) = key_box.content_center();
     match face {
         KeyFace::Text(label) => {
-            let font = if matches!(kind, KeyKind::Round) {
-                ROUND_FONT
+            let font = if let KeyKind::Round(side) = kind {
+                ROUND_FONT * side / ROUND_SIZE
             } else {
                 KEY_FONT
             };

@@ -1,0 +1,336 @@
+//! Model tests of the Hints section and the Map sheet, through the journal screen: the
+//! request lists of both forms, the scroll, the place rows, the selection, the details
+//! bubble with its ids, "Read in People" and "No map yet", with a fake text measure and a
+//! small fake world map.
+
+use da_engine::generator::Point;
+use da_frontend::{
+    BindingTable, CellMark, JournalEntry, JournalRequest, KeyStyle, MapCell, MapOverview, Speaker,
+    Terrain,
+};
+use da_input::KeyCode;
+
+use super::super::map_sheet::{cell_id, row_id, sheet_ids};
+use super::super::{
+    JournalInput, JournalOut, JournalPrompts, JournalScreen, JournalView, Section, journal_prompts,
+    speaker_tile,
+};
+use super::{card_id, hint_ids};
+use crate::a11y::{A11yNode, A11yRole};
+use crate::hud::{HudPainter, Symbol};
+use crate::input::WheelUnit;
+use crate::input::detect::InputKind;
+use crate::input::gamepad_ids::PadFamily;
+use crate::layout::{Layout, Viewport, compute_layout};
+use crate::screens::ScreenKey;
+use crate::{DrawItem, RectF, TextMeasure, TextStyle, WidgetId};
+
+/// Text widths of half an em for each letter; symbols are 20 × 20 CSS px.
+struct FakePainter;
+
+impl TextMeasure for FakePainter {
+    #[expect(clippy::cast_precision_loss, reason = "short test texts")]
+    fn width(&self, text: &str, style: &TextStyle) -> f32 {
+        text.chars().count() as f32 * style.size_px * 0.5
+    }
+}
+
+impl HudPainter for FakePainter {
+    fn symbol_size(&self, _symbol: &Symbol, scale: f32) -> (f32, f32) {
+        (20.0 * scale, 20.0 * scale)
+    }
+
+    fn symbol(&self, _symbol: &Symbol, _rect: RectF, _scale: f32) -> Vec<DrawItem> {
+        Vec::new()
+    }
+}
+
+fn zone_cell(zone: u16) -> MapCell {
+    MapCell {
+        zone: Some(zone),
+        kind: Some(1),
+        visited: true,
+        mark: Some(CellMark::Plain),
+        locator_tile: None,
+        text: None,
+        needed_item: None,
+        people: Vec::new(),
+    }
+}
+
+/// Zones at 22 (hero, town), 23 (puzzle with a person) and 42 (plain).
+fn fake_map() -> MapOverview {
+    let mut cells: Vec<MapCell> = (0..100)
+        .map(|_| MapCell {
+            zone: None,
+            visited: false,
+            mark: None,
+            ..zone_cell(0)
+        })
+        .collect();
+    cells[22] = MapCell {
+        mark: Some(CellMark::Town),
+        ..zone_cell(10)
+    };
+    cells[23] = MapCell {
+        mark: Some(CellMark::Puzzle { solved: false }),
+        text: Some("necesita una pieza...".to_owned()),
+        needed_item: Some(441),
+        people: vec![812],
+        ..zone_cell(11)
+    };
+    cells[42] = zone_cell(13);
+    MapOverview {
+        cells,
+        hero: Point { x: 2, y: 2 },
+        has_map: true,
+    }
+}
+
+fn line(sequence: u32, talk: u32, cell: usize, speaker: Speaker, text: &str) -> JournalEntry {
+    JournalEntry {
+        sequence,
+        talk,
+        zone: 11,
+        map_cell: Some(cell),
+        speaker,
+        name: Some(format!("Person {sequence}")),
+        text: text.to_owned(),
+        request: true,
+    }
+}
+
+/// `count` requests of different people in cell 23; the request `index` is done when
+/// `done(index)`.
+fn requests(count: u32, done: impl Fn(u32) -> bool) -> (Vec<JournalEntry>, Vec<JournalRequest>) {
+    let mut lines = Vec::new();
+    let mut list = Vec::new();
+    for talk in 0..count {
+        lines.push(line(
+            talk,
+            talk,
+            23,
+            Speaker::Tile(800 + u16::try_from(talk).unwrap()),
+            "Hace poco robaron un AMULETO de unas excavaciones cercanas. Tráemelo y te \
+             dejaré pasar.",
+        ));
+        list.push(JournalRequest {
+            cell: 23,
+            entry: usize::try_from(talk).unwrap(),
+            done: done(talk),
+        });
+    }
+    (lines, list)
+}
+
+struct Fixture {
+    layout: Layout,
+    prompts: JournalPrompts,
+    input: InputKind,
+    lines: Vec<JournalEntry>,
+    requests: Vec<JournalRequest>,
+    map: Option<MapOverview>,
+}
+
+impl Fixture {
+    fn new(width: f64, height: f64, dpr: f64) -> Self {
+        let input = InputKind::Keyboard;
+        Self {
+            layout: compute_layout(Viewport::new(width, height, dpr)),
+            prompts: journal_prompts(
+                input,
+                &BindingTable::default(),
+                PadFamily::Xbox,
+                KeyStyle::Names,
+            ),
+            input,
+            lines: Vec::new(),
+            requests: Vec::new(),
+            map: None,
+        }
+    }
+
+    fn book() -> Self {
+        Self::new(1440.0, 900.0, 1.0)
+    }
+
+    fn phone() -> Self {
+        Self::new(390.0, 844.0, 3.0)
+    }
+
+    fn build(&self, screen: &mut JournalScreen) -> JournalOut {
+        screen.build(&JournalView {
+            layout: &self.layout,
+            painter: &FakePainter,
+            input: self.input,
+            prompts: &self.prompts,
+            lines: &self.lines,
+            requests: &self.requests,
+            map: self.map.as_ref(),
+            has_map: self.map.is_some(),
+            miniatures: false,
+            terrain: &|zone| {
+                Some(if zone % 2 == 0 {
+                    Terrain::Forest
+                } else {
+                    Terrain::Sand
+                })
+            },
+            item_name: &|tile| format!("Item {tile}"),
+            face: &speaker_tile,
+        })
+    }
+
+    /// A screen on `section`, built once.
+    fn open(&self, section: Section) -> (JournalScreen, JournalOut) {
+        let mut screen = JournalScreen::default();
+        screen.reset();
+        screen.set_section(section);
+        let out = self.build(&mut screen);
+        (screen, out)
+    }
+}
+
+fn find(node: &A11yNode, id: WidgetId) -> Option<&A11yNode> {
+    if node.id == id {
+        return Some(node);
+    }
+    node.children.iter().find_map(|child| find(child, id))
+}
+
+#[test]
+fn the_book_shows_open_requests_left_and_done_requests_right() {
+    let mut fixture = Fixture::book();
+    (fixture.lines, fixture.requests) = requests(3, |index| index == 1);
+    let (_, out) = fixture.open(Section::Hints);
+    let open_head = find(&out.node, WidgetId(hint_ids::HEAD)).unwrap();
+    assert_eq!(open_head.name.as_deref(), Some("Open requests, 2 to do"));
+    let done_head = find(&out.node, WidgetId(hint_ids::HEAD + 1)).unwrap();
+    assert_eq!(done_head.name.as_deref(), Some("Done, 1 done"));
+    let first = find(&out.node, card_id(0).unwrap()).unwrap();
+    assert_eq!(first.role, A11yRole::ListItem);
+    assert!(
+        first
+            .name
+            .as_deref()
+            .unwrap()
+            .starts_with("Person 0: Hace poco")
+    );
+    let done = find(&out.node, card_id(2).unwrap()).unwrap();
+    assert!(done.name.as_deref().unwrap().contains("Done."));
+    assert!(
+        done.description
+            .as_deref()
+            .unwrap()
+            .starts_with("No map yet")
+    );
+    assert!(out.hits.iter().any(|hit| Some(hit.id) == card_id(0)));
+    assert!(out.tiles.contains(&800));
+}
+
+#[test]
+fn an_empty_page_form_shows_the_empty_text() {
+    let fixture = Fixture::phone();
+    let (_, out) = fixture.open(Section::Hints);
+    let empty = find(&out.node, WidgetId(hint_ids::EMPTY)).unwrap();
+    assert_eq!(
+        empty.name.as_deref(),
+        Some("When someone asks you for something, the request goes here.")
+    );
+    let head = find(&out.node, WidgetId(hint_ids::HEAD)).unwrap();
+    assert_eq!(head.name.as_deref(), Some("Requests, 0 open · 0 done"));
+}
+
+#[test]
+fn many_requests_scroll_with_the_wheel() {
+    let mut fixture = Fixture::phone();
+    (fixture.lines, fixture.requests) = requests(12, |_| false);
+    let (mut screen, out) = fixture.open(Section::Hints);
+    let list = find(&out.node, WidgetId(hint_ids::LIST)).unwrap();
+    assert!(list.scrollable);
+    let page = list.bounds.unwrap();
+    #[expect(clippy::cast_precision_loss, reason = "screen coordinates")]
+    let point = crate::PointF::new(page.x as f32 + 10.0, page.y as f32 + 10.0);
+    assert_eq!(
+        screen.wheel(point, 3.0, WheelUnit::Lines),
+        JournalInput::Used
+    );
+    assert!(screen.hints.offset(0) > 0.0);
+    fixture.build(&mut screen);
+    assert_eq!(
+        screen.wheel(point, -1000.0, WheelUnit::Pixels),
+        JournalInput::Used
+    );
+    assert!(screen.hints.offset(0).abs() < f32::EPSILON);
+}
+
+#[test]
+fn the_map_sheet_shows_no_map_yet_before_the_map() {
+    let fixture = Fixture::book();
+    let (_, out) = fixture.open(Section::Map);
+    assert!(find(&out.node, sheet_ids::NO_MAP).is_some());
+    assert!(find(&out.node, sheet_ids::CHART).is_none());
+}
+
+#[test]
+fn a_click_on_a_place_opens_its_bubble_with_journal_ids() {
+    let mut fixture = Fixture::book();
+    fixture.map = Some(fake_map());
+    let (mut screen, out) = fixture.open(Section::Map);
+    let chart = find(&out.node, sheet_ids::CHART).unwrap();
+    assert_eq!(chart.children.len(), 3);
+    assert_eq!(screen.click(cell_id(23)), JournalInput::Used);
+    let out = fixture.build(&mut screen);
+    let bubble = WidgetId(super::ids::MAP_FIRST + 5);
+    assert!(find(&out.node, bubble).is_some());
+    assert!(out.hits.iter().all(|hit| !(8000..9000).contains(&hit.id.0)));
+    assert!(out.tiles.contains(&812));
+    // A second click on the same place closes the bubble.
+    screen.click(cell_id(23));
+    let out = fixture.build(&mut screen);
+    assert!(find(&out.node, bubble).is_none());
+}
+
+#[test]
+fn read_in_people_opens_the_people_section() {
+    let mut fixture = Fixture::book();
+    fixture.map = Some(fake_map());
+    let (mut screen, _) = fixture.open(Section::Map);
+    screen.click(cell_id(23));
+    fixture.build(&mut screen);
+    let read = WidgetId(super::ids::MAP_FIRST + 6);
+    screen.click(read);
+    assert_eq!(screen.section(), Section::People);
+}
+
+#[test]
+fn arrows_move_the_selection_and_esc_closes_the_details_first() {
+    let mut fixture = Fixture::book();
+    fixture.map = Some(fake_map());
+    let (mut screen, _) = fixture.open(Section::Map);
+    assert_eq!(screen.map.selected(), Some(22));
+    let table = BindingTable::default();
+    assert_eq!(
+        screen.key(&ScreenKey::down(KeyCode::ArrowRight), &table),
+        JournalInput::Used
+    );
+    assert_eq!(screen.map.selected(), Some(23));
+    screen.key(&ScreenKey::down(KeyCode::Enter), &table);
+    assert!(screen.map.details_open());
+    screen.key(&ScreenKey::down(KeyCode::Escape), &table);
+    assert!(!screen.map.details_open());
+}
+
+#[test]
+fn a_place_row_selects_its_cell_and_opens_the_details() {
+    let mut fixture = Fixture::phone();
+    fixture.map = Some(fake_map());
+    (fixture.lines, fixture.requests) = requests(1, |_| false);
+    let (mut screen, out) = fixture.open(Section::Map);
+    let row = find(&out.node, row_id(0).unwrap()).unwrap();
+    assert_eq!(row.role, A11yRole::Button);
+    assert!(row.name.as_deref().unwrap().starts_with("Sand: Person 0"));
+    screen.click(row_id(0).unwrap());
+    assert_eq!(screen.map.selected(), Some(23));
+    assert!(screen.map.details_open());
+}

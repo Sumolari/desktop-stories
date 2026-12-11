@@ -404,6 +404,9 @@ impl GpuRenderer {
                 };
                 drawer.draw(&self.ctx, &mut pass, command.range.clone());
             }
+            // The GL back end resolves the samples with `glBlitFramebuffer`, which obeys the
+            // scissor: without this, it resolves only the scissor of the last command.
+            pass.set_scissor_rect(0, 0, frame.width, frame.height);
         }
     }
 }

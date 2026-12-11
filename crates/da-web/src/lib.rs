@@ -18,6 +18,8 @@ use da_input::{
 };
 use wasm_bindgen::prelude::*;
 
+mod ui;
+
 /// The device of the buttons of the page, for example "Give test items".
 const PAGE: Device = Device::program(0);
 
@@ -30,6 +32,8 @@ pub struct WebGame {
     world_file: Option<Vec<u8>>,
     /// "Abrir Mundo" asks the page for a file.
     open_world: bool,
+    /// The Rust UI, after `ui_start` (`ui.rs`).
+    ui: Option<ui::WebUi>,
 }
 
 #[wasm_bindgen]
@@ -48,6 +52,7 @@ impl WebGame {
             gamepads: HashMap::new(),
             world_file: None,
             open_world: false,
+            ui: None,
         })
     }
 
@@ -411,7 +416,9 @@ impl WebGame {
     }
 
     pub fn take_log(&mut self) -> Vec<String> {
-        self.play.take_log()
+        let mut lines = self.play.take_log();
+        lines.extend(self.take_ui_log());
+        lines
     }
 
     /// The names of the volume controls: `Overall`, `Music` and `Effects`.
@@ -544,6 +551,7 @@ mod tests {
             gamepads: HashMap::new(),
             world_file: None,
             open_world: false,
+            ui: None,
         }
     }
 

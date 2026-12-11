@@ -3,8 +3,8 @@
 
 use super::{
     GAME_TILE, INTERACTIVE_PARTS, Insets, Layout, LayoutKind, MAX_VERTICAL_OVERFLOW, OptionsPopup,
-    Part, Rect, SMALLEST_LANDSCAPE, VIEW_TILES, Viewport, canvas_geometry, compute_layout,
-    fallback_layout, js_round, window_layout,
+    Part, Rect, SMALLEST_LANDSCAPE, TitleLook, VIEW_TILES, Viewport, canvas_geometry,
+    compute_layout, fallback_layout, js_round, window_layout,
 };
 
 const IPHONE_13_PORTRAIT: Insets = Insets {
@@ -105,8 +105,8 @@ const DEVICE_ROWS: [DeviceRow; 16] = {
         row("laptop 1920 × 1080 at 125 % full screen", 1536.0, 864.0, 1.25, false, NO_INSETS, TwoColumns, 76.8, 52.4),
         row("Steam Deck full screen", 1280.0, 800.0, 1.0, false, NO_INSETS, TwoColumns, 64.0, 64.0),
         row("desktop 1440 × 900", 1440.0, 900.0, 1.0, false, NO_INSETS, TwoColumns, 64.0, 64.0),
-        row("smallest landscape", 692.0, 384.0, 1.0, false, NO_INSETS, TwoColumns, 32.0, 16.0),
-        row("iPhone SE upright", 375.0, 667.0, 2.0, true, SE_TOP, CompactPortrait, 32.0, 32.0),
+        row("smallest landscape", 692.0, 384.0, 1.0, false, NO_INSETS, ThreeColumns, 32.0, 21.0),
+        row("iPhone SE upright", 375.0, 667.0, 2.0, true, SE_TOP, CompactPortrait, 32.0, 30.5),
         row("iPhone SE turned", 667.0, 375.0, 2.0, true, NO_INSETS, PhoneLandscape, 32.0, 32.0),
         row("iPhone 13 upright", 390.0, 844.0, 3.0, true, IPHONE_13_PORTRAIT, Portrait, 32.0, 32.0),
         row("iPhone 13 turned", 844.0, 390.0, 3.0, true, IPHONE_13_LANDSCAPE, PhoneLandscape, 32.0, 32.0),
@@ -143,7 +143,7 @@ fn play_area_of_1366_by_638_is_1_px_past_the_top_and_the_bottom() {
     let layout = layout(1366.0, 638.0, 1.0);
     assert_eq!(
         layout.rects.play,
-        Some(Rect::new(313.0, -1.0, 640.0, 640.0))
+        Some(Rect::new(373.0, -1.0, 640.0, 640.0))
     );
     let overflow = layout.overflow.unwrap();
     assert_eq!(
@@ -168,10 +168,11 @@ fn two_columns_side_column_and_legend() {
 }
 
 #[test]
-fn three_columns_have_200_px_left_and_300_px_right() {
+fn three_columns_have_a_left_column_as_wide_as_the_title_bar_and_300_px_right() {
     let rects = layout(1366.0, 638.0, 1.0).rects;
     let widths: Vec<f64> = rects.side_columns.iter().map(|c| c.w).collect();
-    assert_eq!(widths, [200.0, 300.0]);
+    assert_eq!(widths, [TitleLook::bar_width(), 300.0]);
+    assert_eq!(TitleLook::bar_width(), 319.0);
     assert_eq!(rect(rects.title).x, rects.side_columns[0].x);
     assert_eq!(rect(rects.health).x, rects.side_columns[1].x);
 }
@@ -199,11 +200,11 @@ fn touch_sizes_of_walk_pad_and_attack_for_each_layout() {
         (rect(rects.walk_pad).w, rect(rects.attack).w)
     };
     assert_eq!(sizes(1440.0, 900.0, 1.0, NO_INSETS), (172.0, 172.0));
-    assert_eq!(sizes(1180.0, 820.0, 2.0, NO_INSETS), (172.0, 172.0));
+    assert_eq!(sizes(1180.0, 820.0, 2.0, NO_INSETS), (172.0, 146.0));
     assert_eq!(sizes(820.0, 1180.0, 2.0, NO_INSETS), (172.0, 172.0));
     assert_eq!(sizes(390.0, 844.0, 3.0, IPHONE_13_PORTRAIT), (160.0, 160.0));
     assert_eq!(sizes(375.0, 667.0, 2.0, NO_INSETS), (132.0, 132.0));
-    assert_eq!(sizes(667.0, 375.0, 2.0, NO_INSETS), (124.0, 124.0));
+    assert_eq!(sizes(667.0, 375.0, 2.0, NO_INSETS), (124.0, 93.5));
 }
 
 #[test]
@@ -232,7 +233,7 @@ fn phone_portrait_prompt_line_is_above_the_walk_hint_and_both_are_as_high_as_the
         assert_eq!(walk_hint.bottom(), map.bottom());
         assert_eq!(journal.y, map.y);
         assert_eq!(item_prompt.x, walk_hint.x);
-        assert!(item_prompt.right() < map.x);
+        assert!(item_prompt.right() <= map.x);
     }
 }
 
@@ -260,13 +261,20 @@ fn phone_landscape_has_3_item_columns_from_a_170_px_column() {
 }
 
 #[test]
-fn phone_landscape_title_takes_two_lines_in_a_narrow_column() {
+fn title_takes_two_lines_when_the_name_does_not_fit_on_one_line() {
     let narrow = touch(667.0, 375.0, 2.0, NO_INSETS).rects;
-    assert!(narrow.side_columns[0].w < 172.0);
+    assert_eq!(narrow.side_columns[0].w, 141.5);
     assert_eq!(rect(narrow.title).h, 90.0);
-    let wide = touch(780.0, 360.0, 3.0, NO_INSETS).rects;
-    assert!(wide.side_columns[0].w >= 172.0);
-    assert_eq!(rect(wide.title).h, 72.0);
+    assert_eq!(TitleLook::Medium.height(250.0), 72.0);
+    assert_eq!(TitleLook::Big.height(340.0), 104.0);
+    assert_eq!(TitleLook::Big.height(200.0), 128.0);
+    assert_eq!(TitleLook::Bar.height(374.0), 56.0);
+    assert_eq!(TitleLook::Bar.height(500.0), 56.0);
+    assert_eq!(TitleLook::for_column(318.0), TitleLook::Big);
+    assert_eq!(TitleLook::for_column(319.0), TitleLook::PaddedBar);
+    assert_eq!(TitleLook::PaddedBar.height(319.0), 68.0);
+    let three = layout(1366.0, 638.0, 1.0).rects;
+    assert_eq!(rect(three.title).h, 68.0);
 }
 
 #[test]
@@ -551,4 +559,96 @@ fn js_round_takes_halves_up() {
     assert_eq!(js_round(-2.5), -2.0);
     assert_eq!(js_round(-2.6), -3.0);
     assert_eq!(js_round(0.4), 0.0);
+}
+
+/// Touch layouts with Attack in a side column have Map over Journal, directly on the left of
+/// Attack.
+#[test]
+fn map_is_over_journal_on_the_left_of_attack() {
+    for (width, height) in [
+        (1440.0, 900.0),
+        (1366.0, 638.0),
+        (1180.0, 820.0),
+        (844.0, 390.0),
+    ] {
+        let rects = touch(width, height, 2.0, NO_INSETS).rects;
+        let (attack, map, journal) = (
+            rect(rects.attack),
+            rect(rects.map_button),
+            rect(rects.journal_button),
+        );
+        assert_eq!(map.x, journal.x, "{width} × {height}");
+        assert!(map.bottom() < journal.y, "{width} × {height}");
+        assert!(map.right() < attack.x, "{width} × {height}");
+        assert!(attack.x - map.right() <= 16.0, "{width} × {height}");
+    }
+}
+
+/// Three columns (1366 × 638) have Map and Journal side by side under the title, at full size.
+#[test]
+fn three_columns_have_map_and_journal_under_the_title() {
+    let rects = layout(1366.0, 638.0, 1.0).rects;
+    let (title, map, journal) = (
+        rect(rects.title),
+        rect(rects.map_button),
+        rect(rects.journal_button),
+    );
+    let left = rects.side_columns[0];
+    assert_eq!((map.w, journal.w), (64.0, 64.0));
+    assert_eq!(map.y, title.bottom() + 16.0);
+    assert_eq!(journal.y, map.y);
+    assert!(map.right() < journal.x);
+    assert!(map.x >= left.x && journal.right() <= left.right());
+    assert!(rect(rects.legend).y > map.bottom());
+}
+
+/// In the touch layouts with side columns, the walk pad and Attack are twice as far from the
+/// game area as from the sides of the screen, at the same height. A pad bigger than Attack
+/// has the bottom of Attack.
+#[test]
+fn walk_pad_and_attack_are_twice_as_far_from_the_game_as_from_the_sides() {
+    for (width, height) in [
+        (1440.0, 900.0),
+        (1366.0, 638.0),
+        (1180.0, 820.0),
+        (844.0, 390.0),
+    ] {
+        let layout = touch(width, height, 2.0, NO_INSETS);
+        let area = Rect::new(0.0, 0.0, width, height);
+        let (pad, attack) = (rect(layout.rects.walk_pad), rect(layout.rects.attack));
+        let play = rect(layout.rects.play);
+        let pad_center = pad.x + pad.w / 2.0;
+        near(
+            play.x - pad.right(),
+            2.0 * (pad.x - area.x),
+            "pad gaps",
+            1e-6,
+        );
+        let map = rect(layout.rects.map_button);
+        assert!(map.x >= play.right() - 1e-6, "map off the game area");
+        // When Map and Journal need the room, Attack is nearer to the side.
+        if map.x > play.right() + 1e-3 {
+            near(
+                attack.x - play.right(),
+                2.0 * (area.right() - attack.right()),
+                "attack gaps",
+                1e-6,
+            );
+        }
+        if pad.h > attack.h {
+            near(pad.bottom(), attack.bottom(), "bottom", 1e-6);
+        } else {
+            near(
+                pad.y + pad.h / 2.0,
+                attack.y + attack.h / 2.0,
+                "height",
+                1e-6,
+            );
+        }
+        let hint = rect(layout.rects.walk_hint);
+        assert!(hint.x >= area.x, "hint inside");
+        if hint.x > area.x {
+            near(hint.x + hint.w / 2.0, pad_center, "hint over the pad", 1e-6);
+        }
+    }
 }

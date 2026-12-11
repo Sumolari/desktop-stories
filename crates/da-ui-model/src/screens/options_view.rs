@@ -1,0 +1,1351 @@
+//! The Options screen ("Settings"): the tabs Sound, Game, Controls and, in debug mode only,
+//! Debug, as a popup near the top, or as a sheet from the bottom when the short side of the
+//! viewport is below [`crate::layout::OPTIONS_SHEET_BELOW`]. A port of the deleted
+//! `web/ui/screens/options/options.js` and `options.css` and of the debug panel
+//! `web/ui/debug-panel.js` (read them with `git show 43f7f98:<file>`). The state logic
+//! (tabs, speed steps, capture of a control, conflicts, keys) is in [`crate::options`].
+//!
+//! # State
+//!
+//! [`OptionsPage`] keeps the logic state ([`OptionsScreen`]: the tab and the capture), the
+//! keyboard focus, the scroll of the tab, the chosen button symbols, the last poll of each
+//! gamepad and the geometry of the last build. The values (volumes, speed, difficulty,
+//! toggles, debug mode, synthesizer, bindings) are not kept here: each build reads them
+//! ([`OptionsValues::read`], [`Play::binding_table`]) and each change writes them at once
+//! through [`OptionsCore`] (the calls of [`Play`]).
+//!
+//! # API (for the step that wires Options into `Ui`)
+//!
+//! - Options opens: [`OptionsPage::reset`] (the focus goes to the selected tab). Options
+//!   closes: [`OptionsPage::hidden`] (the capture stops).
+//! - Each frame: [`OptionsPage::build`] with an [`OptionsView`] gives a [`PageOut`]: one
+//!   [`Part`](crate::Part) ([`PART`]), the hit regions, the dialog node and the focused
+//!   widget. Give [`SheetCtx::placement`] from
+//!   [`crate::dialogs::dialog_placement`]`(Some(layout.options_popup))`.
+//! - A key event (down, repeat and up) while Options is on top: [`OptionsPage::key`]. It
+//!   uses all keys, so that the game gets none (rule R3). While Options is not on top,
+//!   give each key event to [`OptionsPage::eats_key`] first and drop the key when it gives
+//!   true: the key that a capture took stays out of the game until its release (rule R2).
+//! - Each gamepad poll, while Options is open, before the gamepad actions go anywhere:
+//!   [`OptionsPage::gamepad`] for each pad. Drop the actions of the controls that it gives
+//!   (rule R2: the control that a capture took does nothing until its release). While
+//!   [`OptionsPage::capturing_gamepad`] is true, give no gamepad action to the screen.
+//! - A gamepad direction: [`OptionsPage::pad`]. Gamepad A: [`OptionsPage::activate_focus`].
+//!   Gamepad B and the Options action: close Options. LB and RB:
+//!   [`OptionsPage::next_tab`].
+//! - A pointer press on a hit region: [`OptionsPage::click`] with the point; a move with
+//!   the pointer down on a slider: [`OptionsPage::drag`].
+//! - A wheel turn: [`OptionsPage::wheel`]. An action of the accessibility layer:
+//!   [`OptionsPage::a11y_action`].
+//! - [`OptionsPage::context`] is the [`ScreenContext`] while Options is on top.
+//!
+//! Each input gives an [`OptionsInput`]: `Used` needs only a new frame; `Close` closes
+//! Options; `Open` opens a dialog on top of Options ([`crate::ui::Ui::open_dialog`]);
+//! `DebugTool` asks for [`Play::debug_action`] (and closes Options when `close` is true);
+//! `Classic` asks the host to change to the classic window and closes Options.
+//!
+//! # Ids
+//!
+//! Options uses the widget ids 7000 to 7999 ([`ids`]) and the part id [`PART`] (280).
+
+mod body;
+#[cfg(test)]
+mod tests;
+
+use std::time::Duration;
+
+use da_frontend::{
+    BindingTable, Chord, DebugTool, KeyStyle, MAX_VOLUME, Play, Synthesizer, TOGGLES, Toggle,
+    Toggles, UiAction, Volume,
+};
+use da_input::{ControlKind, GamepadStyle, KeyCode};
+
+use crate::a11y::{A11yAction, A11yNode, A11yRole, A11yValue, ScrollDirection};
+use crate::dialogs::{DialogId, DialogPlacement, PageScroll};
+use crate::hit::FocusDirection;
+use crate::hud::Symbol;
+use crate::hud::draw::{Ctx, PAD_SYMBOL, Text, focus_ring, hit, round_rect};
+use crate::input::WheelUnit;
+use crate::input::gamepad_ids::PadFamily;
+use crate::input::symbols::{KeyCap, gamepad_glyph};
+use crate::options::{
+    BindingCore, ConflictMap, DIFFICULTY, OptionsKey, OptionsScreen, OptionsTab, PadControl,
+    PadState, SPEED_STEPS, action_label, speed_shown, speed_step, speed_tick, tabs,
+};
+use crate::screens::ScreenContext;
+use crate::screens::ScreenKey;
+use crate::screens::help::{PageOut, ScrollBox, dark_bar_colors, window_bounds};
+use crate::screens::sheet::{self, Block, Close, Sheet, SheetCtx};
+use crate::theme::{FontRole, panel, text as text_color};
+use crate::{DrawItem, Paint, PartId, PointF, RectF, Shape, WidgetId};
+
+use body::{
+    Body, ButtonSpec, CHOICE, CellSpec, Columns, FAMILY, Focusable, Piece, RowSpec, SliderSpec,
+    TOOL, count, intersect, track_fraction,
+};
+
+/// The scene part of Options.
+pub const PART: PartId = PartId(280);
+
+/// The widget ids of Options.
+pub mod ids {
+    use crate::WidgetId;
+    pub const DIALOG: WidgetId = WidgetId(7000);
+    pub const CLOSE: WidgetId = WidgetId(7001);
+    pub const TAB_LIST: WidgetId = WidgetId(7002);
+    /// The tab panel: the scroll area.
+    pub const PANEL: WidgetId = WidgetId(7003);
+    pub const RESET_ALL: WidgetId = WidgetId(7004);
+    pub const DEBUG_MODE: WidgetId = WidgetId(7005);
+    pub const CLASSIC: WidgetId = WidgetId(7006);
+    pub const DIFFICULTY: WidgetId = WidgetId(7007);
+    pub const SPEED: WidgetId = WidgetId(7008);
+    /// `TAB_FIRST + index` in the order of [`crate::options::tabs`].
+    pub const TAB_FIRST: u64 = 7020;
+    /// In the order of `Volume::CONTROLS`.
+    pub const VOLUME_FIRST: u64 = 7030;
+    /// In the order of `TOGGLES`.
+    pub const TOGGLE_FIRST: u64 = 7040;
+    pub const FAMILY_FIRST: u64 = 7050;
+    /// In the order of `Synthesizer::ALL`.
+    pub const SYNTH_FIRST: u64 = 7060;
+    pub const EXAMPLE_FIRST: u64 = 7070;
+    pub const LINK_FIRST: u64 = 7080;
+    /// The debug tools that are not toggles, in the order of `DebugTool::all`.
+    pub const TOOL_FIRST: u64 = 7100;
+    /// The binding cells, the reset buttons and the rows: `+ index` in `UiAction::ALL`.
+    pub const KEY_CELL_FIRST: u64 = 7200;
+    pub const PAD_CELL_FIRST: u64 = 7300;
+    pub const RESET_FIRST: u64 = 7400;
+    pub const ROW_FIRST: u64 = 7500;
+    /// The static texts.
+    pub const TEXT_FIRST: u64 = 7600;
+}
+
+const TABS_SLOT: u32 = 1;
+const BODY_SLOT: u32 = 2;
+
+/// The button symbols of the Controls tab, with their names.
+const FAMILIES: [(PadFamily, &str); 7] = [
+    (PadFamily::Xbox, "Xbox"),
+    (PadFamily::DualSense, "PlayStation 5"),
+    (PadFamily::DualShock, "PlayStation 4"),
+    (PadFamily::Nintendo, "Nintendo"),
+    (PadFamily::SteamDeck, "Steam Deck"),
+    (PadFamily::SteamController, "Steam Controller"),
+    (PadFamily::Generic, "Generic"),
+];
+
+/// The dialogs that Options links to.
+const LINKS: [(DialogId, &str); 5] = [
+    (DialogId::NewGame, "New game"),
+    (DialogId::SaveGame, "Save…"),
+    (DialogId::OpenGame, "Open…"),
+    (DialogId::Help, "Help"),
+    (DialogId::About, "About"),
+];
+
+/// The example worlds of the board `DialogsDebug`: name, note and the debug tool that starts
+/// the world. The core has no function yet for the worlds without a tool.
+const EXAMPLE_WORLDS: [(&str, &str, Option<&str>); 6] = [
+    (
+        "Goal next door",
+        "The goal zone is next to the start zone.",
+        Some("debug-world"),
+    ),
+    (
+        "Puzzles not solved",
+        "Every puzzle of the story is still open. Not in the core yet.",
+        None,
+    ),
+    (
+        "No puzzles",
+        "A world with the goal and no puzzle before it. Not in the core yet.",
+        None,
+    ),
+    (
+        "All puzzles solved",
+        "Every puzzle is done: only the goal is left. Not in the core yet.",
+        None,
+    ),
+    (
+        "Hero almost dead",
+        "The hero starts with very little health, next to an enemy. Not in the core yet.",
+        None,
+    ),
+    (
+        "Full inventory",
+        "The hero carries every item that the world uses. Not in the core yet.",
+        None,
+    ),
+];
+
+const DEBUG_NOTE: &str = "Debug mode is on. Players never see this tab. To turn debug mode on: \
+                          on the desktop, start the game with a command line flag; on a phone \
+                          or tablet, shake the device 3 times; on the web, add ?debug to the \
+                          page address.";
+
+const CAPTURE_HINT: &str = "Click a key or a button to change it. Esc stops the wait.";
+
+/// The calls of Options to the core: read and write the settings.
+pub trait OptionsCore: BindingCore {
+    fn volume(&self, control: Volume) -> u8;
+    fn set_volume(&mut self, control: Volume, percent: u8);
+    fn difficulty(&self) -> u16;
+    fn set_difficulty(&mut self, difficulty: u16);
+    fn tick_length(&self) -> Duration;
+    fn set_tick_length(&mut self, length: Duration);
+    fn toggles(&self) -> Toggles;
+    fn set_toggle(&mut self, toggle: Toggle, on: bool);
+    fn debug_mode(&self) -> bool;
+    fn set_debug_mode(&mut self, on: bool);
+    fn synthesizer(&self) -> Synthesizer;
+    fn set_synthesizer(&mut self, synthesizer: Synthesizer);
+}
+
+impl OptionsCore for Play {
+    fn volume(&self, control: Volume) -> u8 {
+        Self::volume(self, control)
+    }
+
+    fn set_volume(&mut self, control: Volume, percent: u8) {
+        Self::set_volume(self, control, percent);
+    }
+
+    fn difficulty(&self) -> u16 {
+        Self::difficulty(self)
+    }
+
+    fn set_difficulty(&mut self, difficulty: u16) {
+        Self::set_difficulty(self, difficulty);
+    }
+
+    fn tick_length(&self) -> Duration {
+        Self::tick_length(self)
+    }
+
+    fn set_tick_length(&mut self, length: Duration) {
+        Self::set_tick_length(self, length);
+    }
+
+    fn toggles(&self) -> Toggles {
+        Self::toggles(self)
+    }
+
+    fn set_toggle(&mut self, toggle: Toggle, on: bool) {
+        Self::set_toggle(self, toggle, on);
+    }
+
+    fn debug_mode(&self) -> bool {
+        Self::debug_mode(self)
+    }
+
+    fn set_debug_mode(&mut self, on: bool) {
+        Self::set_debug_mode(self, on);
+    }
+
+    fn synthesizer(&self) -> Synthesizer {
+        Self::synthesizer(self)
+    }
+
+    fn set_synthesizer(&mut self, synthesizer: Synthesizer) {
+        Self::set_synthesizer(self, synthesizer);
+    }
+}
+
+/// The settings that a build shows, read from the core.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OptionsValues {
+    /// In the order of `Volume::CONTROLS`.
+    pub volumes: [u8; 3],
+    pub difficulty: u16,
+    /// 0 to `SPEED_STEPS - 1`.
+    pub speed_step: usize,
+    pub toggles: Toggles,
+    pub debug: bool,
+    pub synthesizer: Synthesizer,
+}
+
+impl OptionsValues {
+    #[must_use]
+    pub fn read<C: OptionsCore + ?Sized>(core: &C) -> Self {
+        Self {
+            volumes: Volume::CONTROLS.map(|control| core.volume(control)),
+            difficulty: core.difficulty(),
+            speed_step: speed_step(core.tick_length()),
+            toggles: core.toggles(),
+            debug: core.debug_mode(),
+            synthesizer: core.synthesizer(),
+        }
+    }
+}
+
+/// What [`OptionsPage::build`] needs.
+pub struct OptionsView<'a> {
+    /// The frame context. Its `focus` is not used: the page has its own focus.
+    pub sheet: &'a SheetCtx<'a>,
+    pub values: &'a OptionsValues,
+    pub table: &'a BindingTable,
+    pub key_style: KeyStyle,
+    /// The family of the connected standard gamepad, if any.
+    pub connected: Option<PadFamily>,
+    /// The classic window switch of the host (web only): `Some(on)` shows it in the Debug
+    /// tab.
+    pub classic: Option<bool>,
+    /// The state of the SoundFont of the modern synthesizer, for the Debug tab.
+    pub sound_font_note: Option<&'a str>,
+}
+
+/// What an input did in Options.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OptionsInput {
+    /// Options did not use the input.
+    Unused,
+    /// Options used the input: draw a new frame.
+    Used,
+    /// Close Options.
+    Close,
+    /// Open this dialog on top of Options.
+    Open(DialogId),
+    /// Do the debug tool `name` ([`Play::debug_action`]); then close Options if `close`.
+    DebugTool { name: String, close: bool },
+    /// Close Options and change to the classic window (`true`) or back.
+    Classic(bool),
+}
+
+/// A slider of Options.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SliderKind {
+    Volume(usize),
+    Difficulty,
+    Speed,
+}
+
+/// The value of a slider for the core and for the accessibility layer.
+#[derive(Clone, Copy, Debug)]
+struct Range {
+    value: f64,
+    min: f64,
+    max: f64,
+    step: f64,
+}
+
+/// The view state of Options.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OptionsPage {
+    logic: OptionsScreen,
+    focus: Option<WidgetId>,
+    scroll: ScrollBox,
+    family: Option<PadFamily>,
+    pads: Vec<(u32, PadState)>,
+    /// Device px for each CSS px at the last build.
+    k: f32,
+    /// The scroll area in device px at the last build.
+    area: RectF,
+    order: Vec<WidgetId>,
+    places: Vec<Focusable>,
+    tracks: Vec<(WidgetId, RectF)>,
+    classic: Option<bool>,
+}
+
+impl OptionsPage {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Options opens: the focus goes to the selected tab and the tab scrolls to the top.
+    /// The tab and the chosen button symbols stay from the last time.
+    pub fn reset(&mut self) {
+        self.focus = Some(tab_id(self.logic.tab, true));
+        self.scroll = ScrollBox::default();
+        self.order.clear();
+    }
+
+    /// Selects `tab` (for example the tab of a link from another screen); the focus goes to
+    /// it. The Debug tab shows only in debug mode.
+    pub fn set_tab(&mut self, tab: OptionsTab) {
+        let index = tabs(true).iter().position(|&t| t == tab).unwrap_or(0);
+        self.select_tab(tab, index);
+    }
+
+    /// Options closes: the capture stops. The keys and controls that it took stay out of the
+    /// game until their release.
+    pub fn hidden(&mut self) {
+        self.logic.hidden();
+    }
+
+    /// The logic state: the tab and the capture.
+    #[must_use]
+    pub const fn logic(&self) -> &OptionsScreen {
+        &self.logic
+    }
+
+    #[must_use]
+    pub const fn focus(&self) -> Option<WidgetId> {
+        self.focus
+    }
+
+    /// The controls in the order of the Tab key, at the last build.
+    #[must_use]
+    pub fn focus_order(&self) -> &[WidgetId] {
+        &self.order
+    }
+
+    #[must_use]
+    pub const fn scroll(&self) -> &ScrollBox {
+        &self.scroll
+    }
+
+    /// The button symbols that the player chose, if any.
+    #[must_use]
+    pub const fn chosen_family(&self) -> Option<PadFamily> {
+        self.family
+    }
+
+    #[must_use]
+    pub fn capturing_gamepad(&self) -> bool {
+        self.logic
+            .capture
+            .waiting()
+            .is_some_and(|(_, kind)| kind == ControlKind::Gamepad)
+    }
+
+    /// The context of the UI while Options is on top.
+    #[must_use]
+    pub fn context(&self) -> ScreenContext {
+        if self.logic.capture.is_capturing() {
+            ScreenContext::Capture
+        } else {
+            ScreenContext::Options
+        }
+    }
+
+    /// The popup or the sheet, the tabs, the selected tab and the accessibility nodes.
+    #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one pass over the parts of the popup keeps the order of the items clear"
+    )]
+    pub fn build(&mut self, view: &OptionsView<'_>) -> PageOut {
+        let layout = view.sheet.layout;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a device pixel ratio fits in f32"
+        )]
+        let k = layout.viewport.dpr as f32;
+        self.k = k;
+        self.classic = view.classic;
+        let tab = self.logic.shown_tab(view.values.debug);
+        let in_sheet = view.sheet.placement == DialogPlacement::Sheet;
+        let short = in_sheet && layout.viewport.height <= 480.0;
+        let ctx = SheetCtx {
+            layout,
+            painter: view.sheet.painter,
+            placement: view.sheet.placement,
+            focus: self.focus,
+            continue_prompt: None,
+            back_prompt: view.sheet.back_prompt.clone(),
+        };
+        let tab_h = if short { 34.0 } else { 40.0 };
+        let frame = |height: f32| Sheet {
+            width: if in_sheet { 640.0 } else { 520.0 },
+            height: Some(height),
+            padding: if in_sheet { 16.0 } else { 28.0 },
+            gap: if in_sheet { 14.0 } else { 22.0 },
+            close: Some(Close {
+                id: ids::CLOSE,
+                label: "Close settings",
+            }),
+            ..Sheet::new(ids::DIALOG, "Settings")
+        };
+        let blocks = [
+            Block::Title {
+                text: "Settings",
+                size: if short { 19.0 } else { 23.0 },
+                color: text_color::LIGHT,
+            },
+            Block::Slot {
+                key: TABS_SLOT,
+                height: tab_h + 8.0,
+            },
+            Block::Fill { key: BODY_SLOT },
+        ];
+        let draw = Ctx {
+            layout,
+            dpr: layout.viewport.dpr,
+            s: k,
+            painter: view.sheet.painter,
+        };
+        let first = sheet::build(&ctx, &frame(10_000.0), &blocks);
+        let room = first.slot(BODY_SLOT).unwrap_or_default();
+        let mut measure = Body::new(draw_ctx(&draw), room, 0.0, RectF::default());
+        self.fill(&mut measure, view, tab, in_sheet);
+        let content = measure.y;
+        let mut out = if content < room.height {
+            let height = (first.panel.height - (room.height - content)) / k;
+            sheet::build(&ctx, &frame(height), &blocks)
+        } else {
+            first
+        };
+        let area = out.slot(BODY_SLOT).unwrap_or_default();
+        self.area = area;
+        self.scroll.set_sizes(area.height, content);
+        let mut dialog = out
+            .node
+            .take()
+            .unwrap_or_else(|| A11yNode::new(ids::DIALOG, A11yRole::Dialog));
+        let mut items = std::mem::take(&mut out.items);
+        let mut hits = std::mem::take(&mut out.hits);
+        let mut order = std::mem::take(&mut out.focus_order);
+
+        let strip = out.slot(TABS_SLOT).unwrap_or_default();
+        let (tab_items, tab_hits, tab_node) = self.tabs(&draw, strip, tab, view.values.debug);
+        items.extend(tab_items);
+        hits.extend(tab_hits);
+        dialog.children.push(tab_node);
+        order.push(tab_id(tab, view.values.debug));
+
+        let clip = RectF::new(area.x - 8.0 * k, area.y, area.width + 16.0 * k, area.height);
+        let mut body = Body::new(draw_ctx(&draw), area, area.y - self.scroll.offset(), clip);
+        body.focus = self.focus;
+        body.focus_base = u32::try_from(order.len()).unwrap_or(0);
+        self.fill(&mut body, view, tab, in_sheet);
+        items.push(DrawItem::PushClip(Shape::Rect(clip)));
+        items.append(&mut body.items);
+        items.push(DrawItem::PopClip);
+        if content > area.height {
+            self.scroll.bar(
+                &mut items,
+                RectF::new(area.x + area.width + 2.0 * k, area.y, 4.0 * k, area.height),
+                dark_bar_colors(),
+            );
+        }
+        hits.append(&mut body.hits);
+        order.extend(body.order.iter().map(|place| place.id));
+        self.places = std::mem::take(&mut body.order);
+        self.tracks = std::mem::take(&mut body.tracks);
+        let mut panel_node = A11yNode::new(ids::PANEL, A11yRole::TabPanel)
+            .with_name(tab.label())
+            .with_bounds(area.round_out())
+            .with_children(std::mem::take(&mut body.nodes));
+        panel_node.scrollable = true;
+        dialog.children.push(panel_node);
+        if self.focus.is_none_or(|id| !order.contains(&id)) {
+            self.focus = Some(tab_id(tab, view.values.debug));
+        }
+        self.order = order;
+        PageOut {
+            part: crate::Part {
+                id: PART,
+                bounds: window_bounds(layout),
+                items,
+            },
+            hits,
+            node: dialog,
+            focus: self.focus,
+            pictures: Vec::new(),
+        }
+    }
+
+    /// The tab strip (`.options-tabs`): its items, hit regions and tab list node.
+    fn tabs(
+        &self,
+        draw: &Ctx<'_>,
+        strip: RectF,
+        tab: OptionsTab,
+        debug: bool,
+    ) -> (Vec<DrawItem>, Vec<crate::hit::HitRegion>, A11yNode) {
+        let k = draw.s;
+        let mut items = Vec::new();
+        let mut hits = Vec::new();
+        items.push(DrawItem::Fill {
+            shape: round_rect(strip, 12.0 * k),
+            paint: Paint::Solid(panel::P0),
+        });
+        let names = tabs(debug);
+        let pad = 4.0 * k;
+        let width = (strip.width - 2.0 * pad - pad * count(names.len() - 1)) / count(names.len());
+        let mut list = A11yNode::new(ids::TAB_LIST, A11yRole::TabList)
+            .with_name("Settings")
+            .with_bounds(strip.round_out());
+        for (index, &name) in names.iter().enumerate() {
+            let id = WidgetId(ids::TAB_FIRST + index as u64);
+            let rect = RectF::new(
+                strip.x + pad + count(index) * (width + pad),
+                strip.y + pad,
+                width,
+                strip.height - 2.0 * pad,
+            );
+            let selected = name == tab;
+            if selected {
+                items.push(DrawItem::Fill {
+                    shape: round_rect(rect, 9.0 * k),
+                    paint: Paint::Solid(panel::LINE),
+                });
+            }
+            let color = if selected {
+                text_color::LIGHT
+            } else {
+                text_color::MUTED
+            };
+            let mut text = Text::new(draw, name.label(), FontRole::Button, 15.0, color);
+            text.style.weight = 700;
+            let text_w = draw.text_width(&text);
+            items.push(draw.text(rect.x + (rect.width - text_w) / 2.0, rect.center().y, text));
+            if self.focus == Some(id) {
+                items.push(focus_ring(draw, rect, 9.0 * k));
+            }
+            hits.push(hit(id, rect, 1002, selected.then_some(1)));
+            let mut node = A11yNode::new(id, A11yRole::Tab)
+                .with_name(name.label())
+                .with_bounds(rect.round_out());
+            node.selected = Some(selected);
+            node.focusable = selected;
+            node.clickable = true;
+            list.children.push(node);
+        }
+        (items, hits, list)
+    }
+
+    /// The rows of the selected tab and the links, into `body`.
+    fn fill(&self, body: &mut Body<'_>, view: &OptionsView<'_>, tab: OptionsTab, in_sheet: bool) {
+        match tab {
+            OptionsTab::Sound => sound_tab(body, view.values),
+            OptionsTab::Game => game_tab(body, view.values),
+            OptionsTab::Controls => self.controls_tab(body, view, in_sheet),
+            OptionsTab::Debug => debug_tab(body, view),
+        }
+        let links: Vec<ButtonSpec<'_>> = LINKS
+            .iter()
+            .enumerate()
+            .map(|(index, &(_, label))| {
+                ButtonSpec::new(WidgetId(ids::LINK_FIRST + index as u64), label)
+            })
+            .collect();
+        body.links(&links);
+    }
+
+    fn shown_family(&self, view: &OptionsView<'_>) -> PadFamily {
+        self.family.or(view.connected).unwrap_or(PadFamily::Xbox)
+    }
+
+    /// The Controls tab: the button symbols, the binding grid and its foot.
+    fn controls_tab(&self, body: &mut Body<'_>, view: &OptionsView<'_>, in_sheet: bool) {
+        body.list(12.0);
+        let family = self.shown_family(view);
+        let note = view.connected.map_or_else(
+            || "No gamepad found".to_owned(),
+            |connected| {
+                let name = FAMILIES
+                    .iter()
+                    .find(|(value, _)| *value == connected)
+                    .map_or("unknown gamepad", |(_, name)| name);
+                format!("Connected: {name}")
+            },
+        );
+        body.group_with_note("Button symbols", &note);
+        let families: Vec<ButtonSpec<'_>> = FAMILIES
+            .iter()
+            .enumerate()
+            .map(|(index, &(value, label))| ButtonSpec {
+                pressed: Some(value == family),
+                ..ButtonSpec::new(WidgetId(ids::FAMILY_FIRST + index as u64), label)
+            })
+            .collect();
+        body.buttons(&families, FAMILY, None);
+        let columns = if in_sheet {
+            Columns {
+                keyboard: 120.0,
+                gamepad: 76.0,
+                reset: 28.0,
+                gap: 6.0,
+            }
+        } else {
+            Columns {
+                keyboard: 150.0,
+                gamepad: 96.0,
+                reset: 28.0,
+                gap: 8.0,
+            }
+        };
+        body.grid_head(columns);
+        let conflicts = ConflictMap::new(&view.table.conflicts());
+        let waiting = self.logic.capture.waiting();
+        for (index, (action, _)) in view.table.entries().enumerate() {
+            let name = action_label(&action.description());
+            let others = conflicts.others(action);
+            let conflict = (!others.is_empty()).then(|| {
+                let labels: Vec<String> = others
+                    .iter()
+                    .map(|other| action_label(&other.description()))
+                    .collect();
+                format!("Same control as: {}", labels.join(", "))
+            });
+            let cell = |kind: ControlKind, first: u64| {
+                let chords: Vec<Chord> = view.table.chords_of_kind(action, kind).collect();
+                binding_cell(
+                    &CellInput {
+                        id: WidgetId(first + index as u64),
+                        name: &name,
+                        kind,
+                        chords: &chords,
+                        waiting: waiting == Some((action, kind)),
+                        conflict: chords.iter().any(|&chord| conflicts.has_chord(chord)),
+                    },
+                    view.key_style,
+                    family,
+                )
+            };
+            let row = RowSpec {
+                id: WidgetId(ids::ROW_FIRST + index as u64),
+                conflict,
+                cells: [
+                    cell(ControlKind::Keyboard, ids::KEY_CELL_FIRST),
+                    cell(ControlKind::Gamepad, ids::PAD_CELL_FIRST),
+                ],
+                reset: (!view.table.is_default(action))
+                    .then_some(WidgetId(ids::RESET_FIRST + index as u64)),
+                name,
+            };
+            body.binding_row(&row, columns);
+        }
+        let hint = self.logic.capture.message().unwrap_or(CAPTURE_HINT);
+        body.foot(hint, &ButtonSpec::new(ids::RESET_ALL, "Reset all"));
+    }
+
+    /// A key event while Options is on top. See the module doc.
+    pub fn key<C: OptionsCore + ?Sized>(&mut self, core: &mut C, key: &ScreenKey) -> OptionsInput {
+        if self.logic.capture.key(core, key) || !key.down {
+            return OptionsInput::Used;
+        }
+        let used = match key.code {
+            Some(KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space | KeyCode::KeyE)
+                if self.focus.is_some() && !key.repeat =>
+            {
+                Some(self.activate_focus(core))
+            }
+            Some(KeyCode::ArrowLeft) => Some(self.pad(core, FocusDirection::Left)),
+            Some(KeyCode::ArrowRight) => Some(self.pad(core, FocusDirection::Right)),
+            Some(KeyCode::ArrowUp) => Some(self.pad(core, FocusDirection::Up)),
+            Some(KeyCode::ArrowDown) => Some(self.pad(core, FocusDirection::Down)),
+            Some(KeyCode::PageUp) => Some(self.page(PageScroll::PageUp)),
+            Some(KeyCode::Space | KeyCode::PageDown) => Some(self.page(PageScroll::PageDown)),
+            _ => None,
+        };
+        if let Some(used) = used {
+            return used;
+        }
+        match self.logic.key(core, key) {
+            OptionsKey::Used => OptionsInput::Used,
+            OptionsKey::Close => OptionsInput::Close,
+            OptionsKey::FocusNext => {
+                self.move_focus(false);
+                OptionsInput::Used
+            }
+            OptionsKey::FocusPrevious => {
+                self.move_focus(true);
+                OptionsInput::Used
+            }
+        }
+    }
+
+    /// A key event while Options is not on top: true when a capture took this key, so the
+    /// game must not get it (rule R2).
+    pub fn eats_key<C: OptionsCore + ?Sized>(&mut self, core: &mut C, key: &ScreenKey) -> bool {
+        self.logic.capture.key(core, key)
+    }
+
+    /// One poll of the gamepad `index`. Gives the controls that the game and the screens
+    /// must not get in this poll (rule R2).
+    pub fn gamepad<C: OptionsCore + ?Sized>(
+        &mut self,
+        core: &mut C,
+        index: u32,
+        state: &PadState,
+    ) -> Vec<PadControl> {
+        match self.pads.iter_mut().find(|(pad, _)| *pad == index) {
+            Some((_, last)) => last.clone_from(state),
+            None => self.pads.push((index, state.clone())),
+        }
+        self.logic.capture.gamepad(core, index, state)
+    }
+
+    /// A direction of the arrow keys or the gamepad: on a slider, left and right change the
+    /// value; on the tabs, they select the previous or the next tab; else all directions
+    /// move the focus.
+    pub fn pad<C: OptionsCore + ?Sized>(
+        &mut self,
+        core: &mut C,
+        direction: FocusDirection,
+    ) -> OptionsInput {
+        let forward = matches!(direction, FocusDirection::Right | FocusDirection::Down);
+        let sideways = matches!(direction, FocusDirection::Left | FocusDirection::Right);
+        if sideways && let Some(id) = self.focus {
+            if let Some(kind) = slider_kind(id) {
+                step_slider(core, kind, if forward { 1.0 } else { -1.0 });
+                return OptionsInput::Used;
+            }
+            if tab_index(id).is_some() {
+                return self.next_tab(core, forward);
+            }
+        }
+        self.move_focus(!forward);
+        OptionsInput::Used
+    }
+
+    /// Selects the next (or the previous) tab, around; the focus goes to it.
+    pub fn next_tab<C: OptionsCore + ?Sized>(
+        &mut self,
+        core: &mut C,
+        forward: bool,
+    ) -> OptionsInput {
+        let names = tabs(core.debug_mode());
+        let debug = core.debug_mode();
+        let at = names
+            .iter()
+            .position(|&tab| tab == self.logic.shown_tab(debug))
+            .unwrap_or(0);
+        let next = if forward {
+            (at + 1) % names.len()
+        } else {
+            (at + names.len() - 1) % names.len()
+        };
+        self.select_tab(names[next], next);
+        OptionsInput::Used
+    }
+
+    fn select_tab(&mut self, tab: OptionsTab, index: usize) {
+        if self.logic.tab != tab {
+            self.scroll.scroll_to(0.0);
+        }
+        self.logic.set_tab(tab);
+        self.focus = Some(WidgetId(ids::TAB_FIRST + index as u64));
+    }
+
+    /// Presses the focused widget (Enter, Space, E, gamepad A).
+    pub fn activate_focus<C: OptionsCore + ?Sized>(&mut self, core: &mut C) -> OptionsInput {
+        match self.focus {
+            Some(id) => self.activate(core, id),
+            None => OptionsInput::Unused,
+        }
+    }
+
+    /// A pointer press on the hit region `id` at `point` (device px). The focus does not
+    /// move, except to a tab.
+    pub fn click<C: OptionsCore + ?Sized>(
+        &mut self,
+        core: &mut C,
+        id: WidgetId,
+        point: PointF,
+    ) -> OptionsInput {
+        if slider_kind(id).is_some() {
+            return self.drag(core, id, point);
+        }
+        self.activate(core, id)
+    }
+
+    /// A pointer move with the button down that started on the slider `id`.
+    pub fn drag<C: OptionsCore + ?Sized>(
+        &mut self,
+        core: &mut C,
+        id: WidgetId,
+        point: PointF,
+    ) -> OptionsInput {
+        let (Some(kind), Some(&(_, track))) = (
+            slider_kind(id),
+            self.tracks.iter().find(|(track, _)| *track == id),
+        ) else {
+            return OptionsInput::Unused;
+        };
+        let range = slider_range(core, kind);
+        let fraction = f64::from(track_fraction(track, point, 16.0 * self.k_or_one()));
+        set_slider(core, kind, range.min + fraction * (range.max - range.min));
+        OptionsInput::Used
+    }
+
+    /// A wheel turn at `point` (device px): it scrolls the tab when the point is over it.
+    pub fn wheel(&mut self, point: PointF, dy: f32, unit: WheelUnit) -> OptionsInput {
+        let k = self.k_or_one();
+        if intersect(self.area, RectF::new(point.x, point.y, 1.0, 1.0)).is_some()
+            && self.scroll.wheel(dy, unit, k)
+        {
+            OptionsInput::Used
+        } else {
+            OptionsInput::Unused
+        }
+    }
+
+    /// An action of the accessibility layer.
+    pub fn a11y_action<C: OptionsCore + ?Sized>(
+        &mut self,
+        core: &mut C,
+        action: &A11yAction,
+    ) -> OptionsInput {
+        match *action {
+            A11yAction::Activate(id) => self.activate(core, id),
+            A11yAction::Focus(id) => {
+                if !self.order.contains(&id) {
+                    return OptionsInput::Unused;
+                }
+                self.focus = Some(id);
+                self.show_focus();
+                OptionsInput::Used
+            }
+            A11yAction::Increment(id) | A11yAction::Decrement(id) => {
+                let Some(kind) = slider_kind(id) else {
+                    return OptionsInput::Unused;
+                };
+                let up = matches!(action, A11yAction::Increment(_));
+                step_slider(core, kind, if up { 1.0 } else { -1.0 });
+                OptionsInput::Used
+            }
+            A11yAction::SetValue { id, value } => {
+                let Some(kind) = slider_kind(id) else {
+                    return OptionsInput::Unused;
+                };
+                let value = if kind == SliderKind::Speed {
+                    value / 100.0 * f64::from(count(SPEED_STEPS - 1))
+                } else {
+                    value
+                };
+                set_slider(core, kind, value);
+                OptionsInput::Used
+            }
+            A11yAction::Scroll {
+                id: ids::PANEL,
+                direction,
+                page,
+            } => {
+                let step = match (direction, page) {
+                    (ScrollDirection::Up, false) => PageScroll::LineUp,
+                    (ScrollDirection::Down, false) => PageScroll::LineDown,
+                    (ScrollDirection::Up, true) => PageScroll::PageUp,
+                    (ScrollDirection::Down, true) => PageScroll::PageDown,
+                    (ScrollDirection::Left | ScrollDirection::Right, _) => {
+                        return OptionsInput::Unused;
+                    }
+                };
+                self.page(step)
+            }
+            A11yAction::ScrollIntoView(id) => match self.places.iter().find(|p| p.id == id) {
+                Some(&place) => {
+                    self.scroll.show(place.top, place.bottom);
+                    OptionsInput::Used
+                }
+                None => OptionsInput::Unused,
+            },
+            A11yAction::Scroll { .. } => OptionsInput::Unused,
+        }
+    }
+
+    fn activate<C: OptionsCore + ?Sized>(&mut self, core: &mut C, id: WidgetId) -> OptionsInput {
+        if id == ids::CLOSE {
+            return OptionsInput::Close;
+        }
+        if id == ids::DEBUG_MODE {
+            core.set_debug_mode(!core.debug_mode());
+            return OptionsInput::Used;
+        }
+        if id == ids::RESET_ALL {
+            self.logic.reset_all_bindings(core);
+            return OptionsInput::Used;
+        }
+        if id == ids::CLASSIC {
+            return self
+                .classic
+                .map_or(OptionsInput::Unused, |on| OptionsInput::Classic(!on));
+        }
+        if let Some(index) = tab_index(id) {
+            let names = tabs(core.debug_mode());
+            if let Some(&tab) = names.get(index) {
+                self.select_tab(tab, index);
+                return OptionsInput::Used;
+            }
+            return OptionsInput::Unused;
+        }
+        if slider_kind(id).is_some() {
+            return OptionsInput::Used;
+        }
+        let in_range = |first: u64, len: usize| {
+            id.0.checked_sub(first)
+                .and_then(|at| usize::try_from(at).ok())
+                .filter(|&at| at < len)
+        };
+        if let Some(at) = in_range(ids::TOGGLE_FIRST, TOGGLES.len()) {
+            let toggle = TOGGLES[at].toggle;
+            core.set_toggle(toggle, !core.toggles().is_on(toggle));
+        } else if let Some(at) = in_range(ids::FAMILY_FIRST, FAMILIES.len()) {
+            self.family = Some(FAMILIES[at].0);
+        } else if let Some(at) = in_range(ids::KEY_CELL_FIRST, UiAction::ALL.len()) {
+            self.logic
+                .press_cell(UiAction::ALL[at], ControlKind::Keyboard, self.pads.clone());
+        } else if let Some(at) = in_range(ids::PAD_CELL_FIRST, UiAction::ALL.len()) {
+            self.logic
+                .press_cell(UiAction::ALL[at], ControlKind::Gamepad, self.pads.clone());
+        } else if let Some(at) = in_range(ids::RESET_FIRST, UiAction::ALL.len()) {
+            self.logic.reset_binding(core, UiAction::ALL[at]);
+        } else if let Some(at) = in_range(ids::SYNTH_FIRST, Synthesizer::ALL.len()) {
+            core.set_synthesizer(Synthesizer::ALL[at]);
+        } else if let Some(at) = in_range(ids::EXAMPLE_FIRST, EXAMPLE_WORLDS.len()) {
+            return match EXAMPLE_WORLDS[at].2 {
+                Some(name) if DebugTool::from_name(name).is_some() => OptionsInput::DebugTool {
+                    name: name.to_owned(),
+                    close: true,
+                },
+                _ => OptionsInput::Used,
+            };
+        } else if let Some(at) = in_range(ids::TOOL_FIRST, 100) {
+            return debug_tools().get(at).map_or(OptionsInput::Unused, |tool| {
+                OptionsInput::DebugTool {
+                    name: tool.name(),
+                    close: false,
+                }
+            });
+        } else if let Some(at) = in_range(ids::LINK_FIRST, LINKS.len()) {
+            return OptionsInput::Open(LINKS[at].0);
+        } else {
+            return OptionsInput::Unused;
+        }
+        OptionsInput::Used
+    }
+
+    fn page(&mut self, step: PageScroll) -> OptionsInput {
+        let k = self.k_or_one();
+        self.scroll.step(step, k);
+        OptionsInput::Used
+    }
+
+    /// Tab and Shift+Tab: the focus goes around inside Options.
+    fn move_focus(&mut self, backward: bool) {
+        let order = &self.order;
+        if order.is_empty() {
+            return;
+        }
+        let position = self
+            .focus
+            .and_then(|id| order.iter().position(|&o| o == id));
+        let index = match (position, backward) {
+            (None, false) => 0,
+            (None, true) => order.len() - 1,
+            (Some(at), false) => (at + 1) % order.len(),
+            (Some(at), true) => (at + order.len() - 1) % order.len(),
+        };
+        self.focus = Some(order[index]);
+        self.show_focus();
+    }
+
+    fn show_focus(&mut self) {
+        let ring = 4.0 * self.k_or_one();
+        if let Some(place) = self.places.iter().find(|p| Some(p.id) == self.focus) {
+            self.scroll.show(place.top - ring, place.bottom + ring);
+        }
+    }
+
+    fn k_or_one(&self) -> f32 {
+        if self.k > 0.0 { self.k } else { 1.0 }
+    }
+}
+
+/// A copy of the drawing context (it holds only references and numbers).
+fn draw_ctx<'a>(draw: &Ctx<'a>) -> Ctx<'a> {
+    Ctx {
+        layout: draw.layout,
+        dpr: draw.dpr,
+        s: draw.s,
+        painter: draw.painter,
+    }
+}
+
+/// The id of the tab `tab` (Sound when it does not show).
+fn tab_id(tab: OptionsTab, debug: bool) -> WidgetId {
+    let index = tabs(debug).iter().position(|&t| t == tab).unwrap_or(0);
+    WidgetId(ids::TAB_FIRST + index as u64)
+}
+
+fn tab_index(id: WidgetId) -> Option<usize> {
+    id.0.checked_sub(ids::TAB_FIRST)
+        .and_then(|at| usize::try_from(at).ok())
+        .filter(|&at| at < 4)
+}
+
+fn slider_kind(id: WidgetId) -> Option<SliderKind> {
+    match id {
+        ids::DIFFICULTY => Some(SliderKind::Difficulty),
+        ids::SPEED => Some(SliderKind::Speed),
+        _ => {
+            id.0.checked_sub(ids::VOLUME_FIRST)
+                .and_then(|at| usize::try_from(at).ok())
+                .filter(|&at| at < Volume::CONTROLS.len())
+                .map(SliderKind::Volume)
+        }
+    }
+}
+
+fn slider_range<C: OptionsCore + ?Sized>(core: &C, kind: SliderKind) -> Range {
+    match kind {
+        SliderKind::Volume(index) => Range {
+            value: f64::from(core.volume(Volume::CONTROLS[index])),
+            min: 0.0,
+            max: f64::from(MAX_VOLUME),
+            step: 1.0,
+        },
+        SliderKind::Difficulty => Range {
+            value: f64::from(core.difficulty()),
+            min: f64::from(*DIFFICULTY.start()),
+            max: f64::from(*DIFFICULTY.end()),
+            step: 1.0,
+        },
+        SliderKind::Speed => Range {
+            value: f64::from(count(speed_step(core.tick_length()))),
+            min: 0.0,
+            max: f64::from(count(SPEED_STEPS - 1)),
+            step: 1.0,
+        },
+    }
+}
+
+/// Sets a slider to `value` (rounded and kept in its range).
+fn set_slider<C: OptionsCore + ?Sized>(core: &mut C, kind: SliderKind, value: f64) {
+    let range = slider_range(core, kind);
+    let value = value.round().clamp(range.min, range.max);
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the value is rounded and kept in a small range that is not negative"
+    )]
+    match kind {
+        SliderKind::Volume(index) => core.set_volume(Volume::CONTROLS[index], value as u8),
+        SliderKind::Difficulty => core.set_difficulty(value as u16),
+        SliderKind::Speed => core.set_tick_length(speed_tick(value as i64)),
+    }
+}
+
+fn step_slider<C: OptionsCore + ?Sized>(core: &mut C, kind: SliderKind, by: f64) {
+    let range = slider_range(core, kind);
+    set_slider(core, kind, range.value + by * range.step);
+}
+
+/// The debug tools that are not toggles (the toggles show as switches).
+fn debug_tools() -> Vec<DebugTool> {
+    DebugTool::all()
+        .into_iter()
+        .filter(|tool| !tool.name().starts_with("toggle-"))
+        .collect()
+}
+
+fn sound_tab(body: &mut Body<'_>, values: &OptionsValues) {
+    body.list(18.0);
+    for (index, control) in Volume::CONTROLS.into_iter().enumerate() {
+        let value = values.volumes[index];
+        let label = if control == Volume::Overall {
+            "Overall volume"
+        } else {
+            control.name()
+        };
+        body.slider(&SliderSpec {
+            id: WidgetId(ids::VOLUME_FIRST + index as u64),
+            label,
+            fraction: f32::from(value) / f32::from(MAX_VOLUME),
+            shown: value.to_string(),
+            ends: None,
+            marks: 0,
+            value: A11yValue::Number {
+                value: f64::from(value),
+                min: 0.0,
+                max: f64::from(MAX_VOLUME),
+                step: 1.0,
+            },
+        });
+    }
+}
+
+fn game_tab(body: &mut Body<'_>, values: &OptionsValues) {
+    body.list(18.0);
+    let (low, high) = (*DIFFICULTY.start(), *DIFFICULTY.end());
+    body.slider(&SliderSpec {
+        id: ids::DIFFICULTY,
+        label: "Combat difficulty",
+        fraction: f32::from(values.difficulty.saturating_sub(low))
+            / f32::from(high.saturating_sub(low).max(1)),
+        shown: values.difficulty.to_string(),
+        ends: Some(("Easy", "Hard")),
+        marks: 0,
+        value: A11yValue::Number {
+            value: f64::from(values.difficulty),
+            min: f64::from(low),
+            max: f64::from(high),
+            step: 1.0,
+        },
+    });
+    let shown = speed_shown(values.speed_step);
+    let step_shown = speed_shown(1);
+    body.slider(&SliderSpec {
+        id: ids::SPEED,
+        label: "Game speed",
+        fraction: count(values.speed_step) / count(SPEED_STEPS - 1),
+        shown: shown.to_string(),
+        ends: Some(("Slow", "Fast")),
+        marks: SPEED_STEPS,
+        value: A11yValue::Number {
+            value: f64::from(count(shown)),
+            min: 0.0,
+            max: 100.0,
+            step: f64::from(count(step_shown)),
+        },
+    });
+    body.group("Changes that are not in the original game");
+    for (index, info) in TOGGLES.iter().enumerate() {
+        if info.toggle == Toggle::SmoothMovement {
+            body.switch(
+                WidgetId(ids::TOGGLE_FIRST + index as u64),
+                "Smooth movement",
+                values.toggles.is_on(info.toggle),
+                Some(info.description),
+            );
+        }
+    }
+    body.group("Debug");
+    body.switch(
+        ids::DEBUG_MODE,
+        "Debug mode: show the world and zone numbers",
+        values.debug,
+        None,
+    );
+}
+
+fn debug_tab(body: &mut Body<'_>, view: &OptionsView<'_>) {
+    let values = view.values;
+    body.list(18.0);
+    body.note(DEBUG_NOTE);
+    body.group("Music synthesizer");
+    let synths: Vec<ButtonSpec<'_>> = Synthesizer::ALL
+        .iter()
+        .enumerate()
+        .map(|(index, &synth)| ButtonSpec {
+            pressed: Some(synth == values.synthesizer),
+            ..ButtonSpec::new(WidgetId(ids::SYNTH_FIRST + index as u64), synth.name())
+        })
+        .collect();
+    body.buttons(&synths, CHOICE, Some(2));
+    if let Some(note) = view.sound_font_note {
+        body.muted(note);
+    }
+    for (index, info) in TOGGLES.iter().enumerate() {
+        let label = match info.toggle {
+            Toggle::SmoothMovement => continue,
+            Toggle::FrameStats => "Frame statistics",
+            Toggle::Windows95Music => "Windows 95 music",
+        };
+        body.switch(
+            WidgetId(ids::TOGGLE_FIRST + index as u64),
+            label,
+            values.toggles.is_on(info.toggle),
+            Some(info.description),
+        );
+    }
+    if let Some(on) = view.classic {
+        body.switch(ids::CLASSIC, "Classic Windows 3.1 window", on, None);
+    }
+    body.group("Example worlds");
+    let examples: Vec<ButtonSpec<'_>> = EXAMPLE_WORLDS
+        .iter()
+        .enumerate()
+        .map(|(index, &(label, note, tool))| ButtonSpec {
+            disabled: tool.and_then(DebugTool::from_name).is_none(),
+            description: Some(note),
+            ..ButtonSpec::new(WidgetId(ids::EXAMPLE_FIRST + index as u64), label)
+        })
+        .collect();
+    body.buttons(&examples, CHOICE, Some(2));
+    body.group("Debug tools");
+    let tools = debug_tools();
+    let names: Vec<(String, String)> = tools
+        .iter()
+        .map(|tool| (tool.name(), tool.description()))
+        .collect();
+    let buttons: Vec<ButtonSpec<'_>> = names
+        .iter()
+        .enumerate()
+        .map(|(index, (name, description))| ButtonSpec {
+            description: Some(description),
+            ..ButtonSpec::new(WidgetId(ids::TOOL_FIRST + index as u64), name)
+        })
+        .collect();
+    body.buttons(&buttons, TOOL, None);
+}
+
+/// What a binding cell needs.
+struct CellInput<'a> {
+    id: WidgetId,
+    name: &'a str,
+    kind: ControlKind,
+    chords: &'a [Chord],
+    waiting: bool,
+    conflict: bool,
+}
+
+/// A binding cell: the key caps or the gamepad symbols of the chords, "/" between them,
+/// "—" for none, or "Press a key" while it waits.
+fn binding_cell(input: &CellInput<'_>, key_style: KeyStyle, family: PadFamily) -> CellSpec {
+    let keyboard = input.kind == ControlKind::Keyboard;
+    let mut pieces = Vec::new();
+    if input.waiting {
+        let words = if keyboard {
+            "Press a key"
+        } else {
+            "Press a button"
+        };
+        pieces.push(Piece::Word(words.to_owned(), crate::theme::gold::LIGHT));
+    } else if input.chords.is_empty() {
+        pieces.push(Piece::Word("—".to_owned(), text_color::MUTED));
+    } else {
+        for (index, chord) in input.chords.iter().enumerate() {
+            if index > 0 {
+                pieces.push(Piece::Word("/".to_owned(), text_color::MUTED));
+            }
+            if keyboard {
+                pieces.extend(
+                    chord
+                        .key_caps(key_style, GamepadStyle::Generic)
+                        .iter()
+                        .map(|cap| Piece::Symbol(Symbol::KeyCap(KeyCap::of(cap)))),
+                );
+            } else if let Some(glyph) = gamepad_glyph(chord.control, family) {
+                pieces.push(Piece::Symbol(Symbol::Pad {
+                    glyph,
+                    size: PAD_SYMBOL,
+                }));
+            } else {
+                pieces.push(Piece::Word(
+                    chord.label(GamepadStyle::Generic),
+                    text_color::LIGHT,
+                ));
+            }
+        }
+    }
+    let names: Vec<String> = input
+        .chords
+        .iter()
+        .map(|chord| {
+            if keyboard {
+                chord.key_caps(key_style, GamepadStyle::Generic).join(" ")
+            } else {
+                chord.label(GamepadStyle::Generic)
+            }
+        })
+        .collect();
+    let names = if names.is_empty() {
+        "none".to_owned()
+    } else {
+        names.join(" or ")
+    };
+    let device = if keyboard { "keyboard" } else { "gamepad" };
+    CellSpec {
+        id: input.id,
+        pieces,
+        waiting: input.waiting,
+        conflict: input.conflict,
+        label: format!("{}, {device}: {names}. Change", input.name),
+    }
+}

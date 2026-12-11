@@ -1,0 +1,221 @@
+//! Options (`da_ui_model::screens::options_view`), drawn on the CPU and compared with golden
+//! pictures: each tab of the popup at 1440 × 900, and the bottom sheet at 390 × 844 (device
+//! pixel ratio 3). With `DA_UI_SIDE_BY_SIDE=1`, each test also writes its picture next to the
+//! closest reference screenshot of the deleted JS UI into
+//! `docs/ui-rework/reference/side-by-side/`.
+
+mod common;
+
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use da_frontend::{BindingTable, KeyStyle, Synthesizer, Toggles};
+use da_ui_model::dialogs::dialog_placement;
+use da_ui_model::layout::{Viewport, compute_layout};
+use da_ui_model::options::OptionsTab;
+use da_ui_model::screens::options_view::{OptionsPage, OptionsValues, OptionsView};
+use da_ui_model::screens::sheet::SheetCtx;
+use da_ui_model::theme::PAGE;
+use da_ui_model::{Damage, DrawItem, IntRect, Part, PartId, Scene};
+use da_ui_rendering::hud::Painter;
+use da_ui_rendering::{CpuRenderer, Renderer, Text};
+use tiny_skia::{IntSize, Pixmap, PixmapPaint, Transform};
+
+use common::check_golden;
+
+/// The values of the reference screenshots: full volumes, difficulty 50, speed 50.
+fn values(debug: bool) -> OptionsValues {
+    OptionsValues {
+        volumes: [100; 3],
+        difficulty: 50,
+        speed_step: 5,
+        toggles: Toggles::default(),
+        debug,
+        synthesizer: Synthesizer::Windows3,
+    }
+}
+
+fn draw(viewport: Viewport, tab: OptionsTab, debug: bool) -> Pixmap {
+    let layout = compute_layout(viewport);
+    #[expect(clippy::cast_possible_truncation, reason = "a device pixel ratio")]
+    let dpr = viewport.dpr as f32;
+    let text = Rc::new(Text::new());
+    text.set_device_pixel_ratio(dpr);
+    let painter = Painter::new(Rc::clone(&text));
+    let ctx = SheetCtx {
+        layout: &layout,
+        painter: &painter,
+        placement: dialog_placement(Some(layout.options_popup)),
+        focus: None,
+        continue_prompt: None,
+        back_prompt: None,
+    };
+    let values = values(debug);
+    let table = BindingTable::default();
+    let mut page = OptionsPage::new();
+    page.set_tab(tab);
+    page.reset();
+    let out = page.build(&OptionsView {
+        sheet: &ctx,
+        values: &values,
+        table: &table,
+        key_style: KeyStyle::Names,
+        connected: None,
+        classic: Some(false),
+        sound_font_note: None,
+    });
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "screen sizes"
+    )]
+    let (width, height) = (
+        (viewport.width * viewport.dpr).round() as u32,
+        (viewport.height * viewport.dpr).round() as u32,
+    );
+    let background = Part {
+        id: PartId(1),
+        bounds: IntRect::new(0, 0, width, height),
+        items: vec![DrawItem::FillRect {
+            rect: IntRect::new(0, 0, width, height),
+            color: PAGE,
+        }],
+    };
+    let scene = Scene {
+        width,
+        height,
+        parts: vec![background, out.part],
+    };
+    let mut renderer = CpuRenderer::new();
+    renderer.set_device_pixel_ratio(dpr);
+    renderer.set_text(Rc::clone(&text));
+    renderer
+        .render(&scene, &Damage::full(width, height))
+        .expect("the scene is valid");
+    renderer.frame().expect("a frame").clone()
+}
+
+/// With `DA_UI_SIDE_BY_SIDE=1`: the reference screenshot on the left, the Rust picture on the
+/// right, into the internal folder `docs/ui-rework/reference/side-by-side/`.
+fn side_by_side(name: &str, reference: &str, pixels: &Pixmap) {
+    if !std::env::var("DA_UI_SIDE_BY_SIDE").is_ok_and(|value| value == "1") {
+        return;
+    }
+    let docs: PathBuf = [
+        env!("CARGO_MANIFEST_DIR"),
+        "..",
+        "..",
+        "docs",
+        "ui-rework",
+        "reference",
+    ]
+    .iter()
+    .collect();
+    let left = Pixmap::load_png(docs.join("options").join(reference)).expect("the reference");
+    let gap = 16;
+    let size = IntSize::from_wh(
+        left.width() + gap + pixels.width(),
+        left.height().max(pixels.height()),
+    )
+    .expect("a size");
+    let mut out = Pixmap::new(size.width(), size.height()).expect("a pixmap");
+    out.fill(tiny_skia::Color::WHITE);
+    out.draw_pixmap(
+        0,
+        0,
+        left.as_ref(),
+        &PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
+    #[expect(clippy::cast_possible_wrap, reason = "a screenshot width")]
+    let x = (left.width() + gap) as i32;
+    out.draw_pixmap(
+        x,
+        0,
+        pixels.as_ref(),
+        &PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
+    let folder = docs.join("side-by-side");
+    std::fs::create_dir_all(&folder).expect("the folder");
+    out.save_png(folder.join(format!("{name}.png")))
+        .expect("the side-by-side picture");
+}
+
+fn check(name: &str, reference: &str, viewport: Viewport, tab: OptionsTab, debug: bool) {
+    let pixels = draw(viewport, tab, debug);
+    check_golden(name, &pixels);
+    side_by_side(name, reference, &pixels);
+}
+
+fn desk() -> Viewport {
+    Viewport::new(1440.0, 900.0, 1.0)
+}
+
+#[test]
+fn options_sound_1440x900() {
+    check(
+        "options-sound-1440x900",
+        "desk-1440x900-sound.png",
+        desk(),
+        OptionsTab::Sound,
+        false,
+    );
+}
+
+#[test]
+fn options_game_1440x900() {
+    check(
+        "options-game-1440x900",
+        "desk-1440x900-game.png",
+        desk(),
+        OptionsTab::Game,
+        false,
+    );
+}
+
+#[test]
+fn options_controls_1440x900() {
+    check(
+        "options-controls-1440x900",
+        "desk-1440x900-controls.png",
+        desk(),
+        OptionsTab::Controls,
+        false,
+    );
+}
+
+#[test]
+fn options_debug_1440x900() {
+    check(
+        "options-debug-1440x900",
+        "debug-1440x900-debug.png",
+        desk(),
+        OptionsTab::Debug,
+        true,
+    );
+}
+
+#[test]
+fn options_sheet_sound_390x844() {
+    check(
+        "options-sheet-sound-390x844",
+        "phone-390x844-sound.png",
+        Viewport::new(390.0, 844.0, 3.0),
+        OptionsTab::Sound,
+        false,
+    );
+}
+
+#[test]
+fn options_sheet_controls_390x844() {
+    check(
+        "options-sheet-controls-390x844",
+        "phone-390x844-controls.png",
+        Viewport::new(390.0, 844.0, 3.0),
+        OptionsTab::Controls,
+        false,
+    );
+}

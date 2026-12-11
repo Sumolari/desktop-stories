@@ -5,6 +5,13 @@
 //! Port of `web/ui/screens/stack.js` and of `keyRoute` of `web/ui/screens/options/logic.js`
 //! (commit `43f7f98`). Rules R1 to R4: section 11 of `docs/ui-rework/rust-ui-plan.md`.
 
+pub mod about;
+pub mod dialog_view;
+pub mod help;
+pub mod journal_view;
+pub mod map_view;
+pub mod options_view;
+pub mod sheet;
 mod stack;
 
 use std::time::Duration;

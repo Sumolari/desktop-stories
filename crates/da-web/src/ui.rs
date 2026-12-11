@@ -1,0 +1,1045 @@
+//! The host API of the Rust UI on the web (section 8.1 of `docs/ui-rework/rust-ui-plan.md`).
+//!
+//! The page (`web/app/ui-host.js`) calls these functions in this order:
+//! 1. [`WebGame::ui_start`] with the platform name of the browser and the debug mode (`?debug`).
+//! 2. The renderer: [`WebGame::connect_gpu`] on a canvas (WebGPU, then WebGL2) and
+//!    [`WebGame::ui_use_gpu`]; if that fails, [`WebGame::ui_use_cpu`] for a 2D canvas.
+//! 3. [`WebGame::ui_set_viewport`] at the start and at each change of size, DPR or safe area.
+//! 4. The `ui_key`, `ui_pointer`, `ui_wheel`, `ui_gamepad`, `ui_gamepad_removed` and
+//!    `ui_focus` functions for the input, with the time of the page clock.
+//! 5. [`WebGame::ui_frame`] once for each `requestAnimationFrame`. It runs the game ticks
+//!    (do not call [`WebGame::frame`] too). The GPU path presents the frame itself. On the
+//!    CPU path, when it gives `true`, copy each rect of [`WebGame::ui_dirty`] with
+//!    [`WebGame::ui_pixels`] and `putImageData`.
+//! 6. After each frame: [`WebGame::ui_cursor`], [`WebGame::ui_take_requests`] and
+//!    [`WebGame::ui_a11y`] (the DOM mirror). The mirror sends actions with
+//!    [`WebGame::ui_a11y_action`].
+//!
+//! Positions from the page are in CSS pixels; this module multiplies them by the DPR, as the
+//! UI works in device pixels. Bounds in the accessibility JSON are in CSS pixels.
+
+use std::fmt::Write as _;
+use std::rc::Rc;
+
+use accesskit::TreeUpdate;
+use accesskit::{Action, ActionData, ActionRequest, Live, Node, NodeId, Role, Toggled, TreeId};
+use da_frontend::Play;
+use da_ui_model::input::{
+    InputEvent, Mods, PointerButton, PointerButtons, PointerKind, PointerPhase, WheelUnit,
+};
+use da_ui_model::layout::{Insets, Viewport};
+use da_ui_model::ui::{Cursor, GamePicture, HostRequest, Platform, Ui};
+use da_ui_model::{IntRect, TextureId};
+use da_ui_rendering::fog::FogRenderer;
+use da_ui_rendering::hud::Painter;
+use da_ui_rendering::{AnyRenderer, CpuRenderer, Renderer, Text, Texture};
+use wasm_bindgen::Clamped;
+use wasm_bindgen::prelude::*;
+
+use crate::{WebGame, duration};
+
+/// The renderer and, on the GPU path, the surface of the canvas.
+enum Output {
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        expect(dead_code, reason = "only the wasm build has canvas surfaces")
+    )]
+    Gpu(AnyRenderer, Box<surface::Output>),
+    Cpu(AnyRenderer),
+}
+
+impl Output {
+    const fn renderer(&mut self) -> &mut AnyRenderer {
+        match self {
+            Self::Gpu(renderer, _) | Self::Cpu(renderer) => renderer,
+        }
+    }
+}
+
+/// The state of the Rust UI in the page.
+pub(crate) struct WebUi {
+    ui: Ui,
+    text: Rc<Text>,
+    output: Option<Output>,
+    choice: String,
+    viewport: Option<Viewport>,
+    /// The size of the last scene, in device pixels.
+    size: (u32, u32),
+    /// The scene shows at this scale ([`da_ui_model::ui::FrameOut::scale`]).
+    scale: f64,
+    /// The fog ring of the play area; it keeps its masks while the canvas stays.
+    fog: Option<FogRenderer>,
+    /// The rects of the last CPU frame that the page must copy.
+    dirty: Vec<IntRect>,
+    cursor: Cursor,
+    requests: Vec<HostRequest>,
+    /// Accessibility updates as JSON, for the DOM mirror.
+    a11y: Vec<String>,
+    log: Vec<String>,
+    /// Debug mode (`?debug`).
+    debug: bool,
+}
+
+impl WebUi {
+    fn dpr(&self) -> f64 {
+        self.viewport.map_or(1.0, |viewport| viewport.dpr)
+    }
+
+    /// A position of the page (CSS pixels) in device pixels.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "positions on a screen fit in f32"
+    )]
+    fn device(&self, css: f64) -> f32 {
+        (css * self.dpr()) as f32
+    }
+
+    /// Uploads the play-area canvas: the game picture with its fog ring.
+    fn upload_picture(&mut self, play: &Play) {
+        let Some(output) = self.output.as_mut() else {
+            return;
+        };
+        let (Some(picture), Some(canvas)) = (self.ui.game_picture(play), self.ui.play_canvas())
+        else {
+            return;
+        };
+        let Ok(ring) = play.play_area_ring(false) else {
+            return;
+        };
+        if self.fog.as_ref().is_none_or(|fog| *fog.canvas() != canvas) {
+            self.fog = FogRenderer::new(canvas);
+        }
+        if let Some(texture) = self.fog.as_ref().and_then(|fog| fog.texture(&ring)) {
+            output.renderer().set_texture(picture.texture, texture);
+        }
+    }
+
+    /// Uploads the tile atlas ([`TextureId::Tiles`]) and the art of the UI
+    /// ([`TextureId::Art`]), for a new renderer.
+    fn upload_art(&mut self, play: &Play) {
+        let Some(output) = self.output.as_mut() else {
+            return;
+        };
+        upload(output, self.ui.tile_atlas(play));
+        match journal_art() {
+            Some(art) => output.renderer().set_texture(TextureId::Art, art),
+            None => self.log.push("UI: journal.png cannot be read".to_owned()),
+        }
+    }
+
+    /// Keeps the requests that the last input made (for example `openFile`), so that the
+    /// page serves them in the event of the press: a browser shows a file box only then.
+    fn take_event_requests(&mut self) {
+        self.requests.extend(self.ui.take_requests());
+    }
+
+    fn set_output(&mut self, play: &Play, output: Output, choice: String) {
+        self.output = Some(output);
+        self.choice = choice;
+        self.apply_dpr();
+        self.ui.textures_lost();
+        self.upload_picture(play);
+        self.upload_art(play);
+        if let Some(viewport) = self.viewport {
+            // A new viewport makes the next frame give a full scene.
+            self.ui.set_viewport(viewport);
+        }
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a device pixel ratio fits in f32"
+    )]
+    fn apply_dpr(&mut self) {
+        let ratio = self.dpr() as f32;
+        match self.output.as_mut().map(Output::renderer) {
+            Some(AnyRenderer::Gpu(renderer)) => renderer.set_device_pixel_ratio(ratio),
+            Some(AnyRenderer::Cpu(renderer)) => renderer.set_device_pixel_ratio(ratio),
+            None => {}
+        }
+    }
+
+    /// Draws the scene of a frame. Gives whether the page has new pixels to show.
+    fn draw(&mut self, scene: &da_ui_model::Scene, damage: &da_ui_model::Damage) -> bool {
+        let Some(output) = self.output.as_mut() else {
+            return false;
+        };
+        let drawn = match output.renderer().render(scene, damage) {
+            Ok(drawn) => drawn,
+            Err(error) => {
+                self.log.push(format!("UI: the renderer failed: {error:?}"));
+                return false;
+            }
+        };
+        self.size = (scene.width, scene.height);
+        match output {
+            Output::Gpu(AnyRenderer::Gpu(renderer), surface) => {
+                self.dirty.clear();
+                let (width, height) = scaled(self.size, self.scale);
+                surface.present(renderer, width, height)
+            }
+            Output::Gpu(..) => false,
+            Output::Cpu(_) => {
+                self.dirty = drawn.rects().to_vec();
+                !self.dirty.is_empty()
+            }
+        }
+    }
+}
+
+#[wasm_bindgen]
+impl WebGame {
+    /// Starts the Rust UI. `platform` is `navigator.userAgentData.platform` or
+    /// `navigator.platform` (it gives the key style of the prompts).
+    pub fn ui_start(&mut self, platform: &str, debug: bool) {
+        let text = Rc::new(Text::new());
+        let mut ui = Ui::new(
+            Platform::Web {
+                name: platform.to_owned(),
+            },
+            Box::new(Painter::new(Rc::clone(&text))),
+        );
+        // The page has the classic view: the Debug tab of Options shows its switch.
+        ui.set_classic_switch(Some(false));
+        self.ui = Some(WebUi {
+            ui,
+            text,
+            output: None,
+            choice: String::new(),
+            viewport: None,
+            size: (0, 0),
+            scale: 1.0,
+            fog: None,
+            dirty: Vec::new(),
+            cursor: Cursor::Arrow,
+            requests: Vec::new(),
+            a11y: Vec::new(),
+            log: Vec::new(),
+            debug,
+        });
+    }
+
+    /// Draws with the CPU back end; the page shows the pixels in a 2D canvas. `reason` goes
+    /// to the debug panel.
+    pub fn ui_use_cpu(&mut self, reason: &str) {
+        let WebGame { play, ui, .. } = self;
+        let Some(web) = ui.as_mut() else {
+            return;
+        };
+        let mut renderer = CpuRenderer::new();
+        renderer.set_text(Rc::clone(&web.text));
+        let output = Output::Cpu(AnyRenderer::Cpu(Box::new(renderer)));
+        web.set_output(play, output, format!("CPU: {reason}"));
+    }
+
+    /// The back end that draws, and the adapter for the GPU, for the debug panel.
+    #[must_use]
+    pub fn ui_renderer(&self) -> String {
+        self.ui
+            .as_ref()
+            .map_or_else(String::new, |web| web.choice.clone())
+    }
+
+    /// The size of the viewport in CSS pixels, the device pixels for each CSS pixel, the
+    /// safe-area insets in CSS pixels, and whether the current input is touch.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the page gives plain numbers; a JS object would need serde"
+    )]
+    pub fn ui_set_viewport(
+        &mut self,
+        width: f64,
+        height: f64,
+        dpr: f64,
+        top: f64,
+        right: f64,
+        bottom: f64,
+        left: f64,
+        touch: bool,
+    ) {
+        let Some(web) = self.ui.as_mut() else {
+            return;
+        };
+        let mut viewport = Viewport::new(width, height, dpr);
+        viewport.safe_area = Insets {
+            top,
+            right,
+            bottom,
+            left,
+        };
+        viewport.touch = touch;
+        viewport.debug = web.debug;
+        web.viewport = Some(viewport);
+        web.apply_dpr();
+        web.ui.set_viewport(viewport);
+    }
+
+    /// A key event: W3C `code` and `key`, down or up, repeat, and the modifier keys.
+    #[expect(
+        clippy::too_many_arguments,
+        clippy::fn_params_excessive_bools,
+        reason = "the page gives the fields of a KeyboardEvent"
+    )]
+    pub fn ui_key(
+        &mut self,
+        code: &str,
+        key: &str,
+        down: bool,
+        repeat: bool,
+        shift: bool,
+        ctrl: bool,
+        alt: bool,
+        meta: bool,
+        time_ms: f64,
+    ) {
+        let event = InputEvent::Key {
+            code: code.to_owned(),
+            key: key.to_owned(),
+            down,
+            repeat,
+            mods: Mods {
+                shift,
+                ctrl,
+                alt,
+                meta,
+            },
+        };
+        self.ui_event(event, time_ms);
+    }
+
+    /// A pointer event. `kind` is `PointerEvent.pointerType`; `phase` is `down`, `move`,
+    /// `up`, `cancel` or `leave`; (`x`, `y`) is in CSS pixels of the canvas; `button` and
+    /// `buttons` are `PointerEvent.button` and `PointerEvent.buttons`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the page gives the fields of a PointerEvent"
+    )]
+    pub fn ui_pointer(
+        &mut self,
+        id: u32,
+        kind: &str,
+        phase: &str,
+        x: f64,
+        y: f64,
+        button: i16,
+        buttons: u16,
+        time_ms: f64,
+    ) {
+        let Some(web) = self.ui.as_ref() else {
+            return;
+        };
+        let phase = match phase {
+            "down" => PointerPhase::Down,
+            "move" => PointerPhase::Move,
+            "up" => PointerPhase::Up,
+            "cancel" => PointerPhase::Cancel,
+            _ => PointerPhase::Leave,
+        };
+        let kind = match kind {
+            "touch" => PointerKind::Touch,
+            "pen" => PointerKind::Pen,
+            _ => PointerKind::Mouse,
+        };
+        // W3C order: 0 main, 1 auxiliary (middle), 2 secondary; `buttons` is a bit mask
+        // with 1 main, 2 secondary, 4 auxiliary.
+        let button = match button {
+            0 => PointerButton::Primary,
+            1 => PointerButton::Middle,
+            2 => PointerButton::Secondary,
+            other => PointerButton::Other(u8::try_from(other).unwrap_or(u8::MAX)),
+        };
+        let event = InputEvent::Pointer {
+            id: u64::from(id),
+            kind,
+            phase,
+            x: web.device(x),
+            y: web.device(y),
+            button,
+            buttons: PointerButtons {
+                primary: buttons & 1 != 0,
+                secondary: buttons & 2 != 0,
+                middle: buttons & 4 != 0,
+            },
+        };
+        self.ui_event(event, time_ms);
+    }
+
+    /// A wheel event at (`x`, `y`) in CSS pixels. `mode` is `WheelEvent.deltaMode`: 0
+    /// pixels (CSS pixels, given to the UI in device pixels), 1 lines, 2 pages (given as
+    /// lines).
+    pub fn ui_wheel(&mut self, x: f64, y: f64, dx: f64, dy: f64, mode: u32, time_ms: f64) {
+        let Some(web) = self.ui.as_ref() else {
+            return;
+        };
+        let (dx, dy, unit) = if mode == 0 {
+            (web.device(dx), web.device(dy), WheelUnit::Pixels)
+        } else {
+            #[expect(clippy::cast_possible_truncation, reason = "wheel lines fit in f32")]
+            let lines = (dx as f32, dy as f32, WheelUnit::Lines);
+            lines
+        };
+        let event = InputEvent::Wheel {
+            x: web.device(x),
+            y: web.device(y),
+            dx,
+            dy,
+            unit,
+        };
+        self.ui_event(event, time_ms);
+    }
+
+    /// A poll of a gamepad with the W3C standard mapping: `Gamepad.index`, `Gamepad.id`,
+    /// the button values and the axes.
+    pub fn ui_gamepad(
+        &mut self,
+        index: u32,
+        id: &str,
+        buttons: Vec<f32>,
+        axes: Vec<f32>,
+        time_ms: f64,
+    ) {
+        let event = InputEvent::Gamepad {
+            index,
+            id: id.to_owned(),
+            buttons,
+            axes,
+        };
+        self.ui_event(event, time_ms);
+    }
+
+    pub fn ui_gamepad_removed(&mut self, index: u32, time_ms: f64) {
+        self.ui_event(InputEvent::GamepadRemoved { index }, time_ms);
+    }
+
+    /// The page got (`active`) or lost the focus.
+    pub fn ui_focus(&mut self, active: bool, time_ms: f64) {
+        self.ui_event(InputEvent::Focus { active }, time_ms);
+    }
+
+    /// Runs the UI and the game to `time_ms` and draws the frame if it changed. Gives whether
+    /// the page has new pixels: on the CPU path, copy [`WebGame::ui_dirty`] then.
+    pub fn ui_frame(&mut self, time_ms: f64) -> bool {
+        let WebGame { play, ui, .. } = self;
+        let Some(web) = ui.as_mut() else {
+            return false;
+        };
+        let out = web.ui.frame(play, duration(time_ms));
+        web.cursor = out.cursor;
+        web.scale = out.scale;
+        for request in out.requests {
+            match request {
+                HostRequest::UploadGamePicture => web.upload_picture(play),
+                HostRequest::UploadTiles => {
+                    if let Some(output) = web.output.as_mut() {
+                        upload(output, web.ui.tile_atlas(play));
+                    }
+                }
+                HostRequest::UploadPicture(number) => {
+                    if let Some(output) = web.output.as_mut() {
+                        upload(output, web.ui.help_picture(play, number));
+                    }
+                }
+                HostRequest::UploadMiniature(zone) => {
+                    if let Some(output) = web.output.as_mut() {
+                        upload(output, web.ui.map_miniature(play, zone));
+                    }
+                }
+                request => web.requests.push(request),
+            }
+        }
+        if let Some(update) = &out.a11y {
+            // Bounds of the scene to CSS px of the page.
+            let dpr = web.dpr() / web.scale;
+            web.a11y.push(tree_json(update, dpr));
+        }
+        let changed = out
+            .scene
+            .as_ref()
+            .is_some_and(|scene| web.draw(scene, &out.damage));
+        self.take_requests();
+        changed
+    }
+
+    /// The width of the last scene in device pixels: the backing width of the canvas.
+    #[must_use]
+    pub fn ui_width(&self) -> u32 {
+        self.ui.as_ref().map_or(0, |web| web.size.0)
+    }
+
+    /// The height of the last scene in device pixels: the backing height of the canvas.
+    #[must_use]
+    pub fn ui_height(&self) -> u32 {
+        self.ui.as_ref().map_or(0, |web| web.size.1)
+    }
+
+    /// The scale of the scene on the screen: 1, or less after "Continue with smaller tiles".
+    /// The CSS size of the canvas is the scene size × scale / DPR.
+    #[must_use]
+    pub fn ui_scale(&self) -> f64 {
+        self.ui.as_ref().map_or(1.0, |web| web.scale)
+    }
+
+    /// The rects of the last CPU frame, four numbers each: x, y, width, height in device
+    /// pixels. Empty on the GPU path.
+    #[must_use]
+    pub fn ui_dirty(&self) -> Vec<u32> {
+        let Some(web) = self.ui.as_ref() else {
+            return Vec::new();
+        };
+        web.dirty
+            .iter()
+            .flat_map(|rect| {
+                let (x, y) = (rect.x.max(0).unsigned_abs(), rect.y.max(0).unsigned_abs());
+                [x, y, rect.width, rect.height]
+            })
+            .collect()
+    }
+
+    /// A copy of the RGBA pixels of a rect of the last CPU frame, for `new ImageData(pixels,
+    /// width, height)`. Empty if the rect is not in the frame.
+    #[must_use]
+    pub fn ui_pixels(&self, x: u32, y: u32, width: u32, height: u32) -> Clamped<Vec<u8>> {
+        let frame = self.ui.as_ref().and_then(|web| match &web.output {
+            Some(Output::Cpu(AnyRenderer::Cpu(renderer))) => renderer.frame(),
+            _ => None,
+        });
+        let Some(frame) = frame else {
+            return Clamped(Vec::new());
+        };
+        if x.saturating_add(width) > frame.width() || y.saturating_add(height) > frame.height() {
+            return Clamped(Vec::new());
+        }
+        let (stride, x, width) = (
+            to_usize(frame.width()) * 4,
+            to_usize(x) * 4,
+            to_usize(width) * 4,
+        );
+        let data = frame.data();
+        let mut pixels = Vec::with_capacity(width * to_usize(height));
+        for row in y..y + height {
+            let start = to_usize(row) * stride + x;
+            pixels.extend_from_slice(&data[start..start + width]);
+        }
+        Clamped(pixels)
+    }
+
+    /// The CSS `cursor` value for the canvas.
+    #[must_use]
+    pub fn ui_cursor(&self) -> String {
+        match self.ui.as_ref().map_or(Cursor::Arrow, |web| web.cursor) {
+            Cursor::Arrow => "default",
+            Cursor::Hand => "pointer",
+            Cursor::Hidden => "none",
+        }
+        .to_owned()
+    }
+
+    /// The requests of the UI to the page since the last call.
+    pub fn ui_take_requests(&mut self) -> Vec<request::UiRequest> {
+        let Some(web) = self.ui.as_mut() else {
+            return Vec::new();
+        };
+        std::mem::take(&mut web.requests)
+            .into_iter()
+            .filter_map(request::UiRequest::new)
+            .collect()
+    }
+
+    /// The accessibility updates since the last call, as a JSON array (see
+    /// `web/app/a11y-mirror.js`), or `None` when none came.
+    pub fn ui_a11y(&mut self) -> Option<String> {
+        let web = self.ui.as_mut()?;
+        if web.a11y.is_empty() {
+            return None;
+        }
+        let updates = std::mem::take(&mut web.a11y);
+        Some(format!("[{}]", updates.join(",")))
+    }
+
+    /// The full accessibility tree as a JSON array of one update, for a new DOM mirror.
+    pub fn ui_a11y_full(&mut self) -> Option<String> {
+        let web = self.ui.as_mut()?;
+        // Bounds of the scene to CSS px of the page.
+        let dpr = web.dpr() / web.scale;
+        let update = web.ui.a11y_full_tree()?;
+        web.a11y.clear();
+        Some(format!("[{}]", tree_json(&update, dpr)))
+    }
+
+    /// An action of the DOM mirror on the node `id` (the decimal id of the JSON): `click`,
+    /// `focus`, `increment`, `decrement`, `setValue` (with `value`), `scrollUp` or
+    /// `scrollDown`. Unknown ids and actions do nothing.
+    pub fn ui_a11y_action(&mut self, id: &str, action: &str, value: Option<f64>, time_ms: f64) {
+        let Ok(id) = id.parse::<u64>() else {
+            return;
+        };
+        let (action, data) = match action {
+            "click" => (Action::Click, None),
+            "focus" => (Action::Focus, None),
+            "increment" => (Action::Increment, None),
+            "decrement" => (Action::Decrement, None),
+            "setValue" => (Action::SetValue, value.map(ActionData::NumericValue)),
+            "scrollUp" => (Action::ScrollUp, None),
+            "scrollDown" => (Action::ScrollDown, None),
+            _ => return,
+        };
+        let request = ActionRequest {
+            action,
+            target_tree: TreeId::ROOT,
+            target_node: NodeId(id),
+            data,
+        };
+        let WebGame { play, ui, .. } = self;
+        if let Some(web) = ui.as_mut() {
+            web.ui.a11y_action(play, request, duration(time_ms));
+            web.take_event_requests();
+        }
+    }
+
+    /// The text about the SoundFont load of the page (`onSoundFontNote` of `audio.js`; ""
+    /// for none), for the Debug tab of Options.
+    pub fn ui_set_sound_font_note(&mut self, text: &str) {
+        if let Some(web) = self.ui.as_mut() {
+            web.ui.set_sound_font_note(Some(text.to_owned()));
+        }
+    }
+
+    /// The page read the world file that the player chose after an `openFile` request:
+    /// the screens close and the game opens it (in place of [`WebGame::open_world`] while
+    /// the Rust UI runs).
+    pub fn ui_open_file(&mut self, bytes: &[u8], time_ms: f64) {
+        let WebGame { play, ui, .. } = self;
+        if let Some(web) = ui.as_mut() {
+            web.ui.open_file(play, bytes, duration(time_ms));
+        } else {
+            play.open_world(bytes, duration(time_ms));
+        }
+        self.take_requests();
+    }
+}
+
+impl WebGame {
+    fn ui_event(&mut self, event: InputEvent, time_ms: f64) {
+        let WebGame { play, ui, .. } = self;
+        if let Some(web) = ui.as_mut() {
+            web.ui.event(play, event, duration(time_ms));
+            web.take_event_requests();
+        }
+        self.take_requests();
+    }
+
+    /// The log lines of the UI since the last call.
+    pub(crate) fn take_ui_log(&mut self) -> Vec<String> {
+        self.ui
+            .as_mut()
+            .map_or_else(Vec::new, |web| std::mem::take(&mut web.log))
+    }
+}
+
+/// A size in device pixels at `scale`.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the value is between 1 and the size, which is a u32"
+)]
+fn scaled((width, height): (u32, u32), scale: f64) -> (u32, u32) {
+    let side = |value: u32| {
+        (f64::from(value) * scale)
+            .round()
+            .clamp(1.0, f64::from(value.max(1))) as u32
+    };
+    (side(width), side(height))
+}
+
+/// The art of the UI (`crates/da-ui-rendering/art/journal.png`) as straight RGBA.
+fn journal_art() -> Option<Texture> {
+    let pixmap =
+        tiny_skia::Pixmap::decode_png(include_bytes!("../../da-ui-rendering/art/journal.png"))
+            .ok()?;
+    let rgba = pixmap
+        .pixels()
+        .iter()
+        .flat_map(|pixel| {
+            let color = pixel.demultiply();
+            [color.red(), color.green(), color.blue(), color.alpha()]
+        })
+        .collect();
+    Texture::new(pixmap.width(), pixmap.height(), rgba)
+}
+
+/// Gives `picture` to the renderer as its texture.
+fn upload(output: &mut Output, picture: Option<GamePicture>) {
+    let Some(picture) = picture else {
+        return;
+    };
+    if let Some(texture) = Texture::new(picture.width, picture.height, picture.rgba) {
+        output.renderer().set_texture(picture.texture, texture);
+    }
+}
+
+fn to_usize(value: u32) -> usize {
+    usize::try_from(value).unwrap_or(usize::MAX)
+}
+
+/// The GPU surface on a canvas. Only the wasm build has `wgpu` surfaces of canvases; the
+/// native build (tests, clippy) has an empty output that never presents.
+mod surface {
+    #[cfg(target_arch = "wasm32")]
+    pub use da_ui_rendering::gpu::surface::SurfaceOutput as Output;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub struct Output;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    impl Output {
+        #[expect(clippy::unused_self, reason = "the same form as the wasm output")]
+        pub const fn present(
+            &mut self,
+            _renderer: &da_ui_rendering::GpuRenderer,
+            _width: u32,
+            _height: u32,
+        ) -> bool {
+            false
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod gpu {
+    use da_ui_rendering::gpu::surface::{SurfaceOutput, connect};
+    use da_ui_rendering::{AnyRenderer, GpuRenderer};
+    use wasm_bindgen::prelude::*;
+
+    use super::Output;
+    use crate::WebGame;
+
+    /// A GPU renderer with the surface of a canvas, before the UI takes it.
+    #[wasm_bindgen]
+    pub struct GpuSurface {
+        renderer: GpuRenderer,
+        output: SurfaceOutput,
+        choice: String,
+    }
+
+    #[wasm_bindgen]
+    impl GpuSurface {
+        /// The adapter and the back end, for the debug panel.
+        #[must_use]
+        pub fn choice(&self) -> String {
+            self.choice.clone()
+        }
+    }
+
+    #[wasm_bindgen]
+    impl WebGame {
+        /// Makes a `wgpu` surface on `canvas` with WebGPU (`webgpu`) or WebGL2, and a GPU
+        /// renderer for it, with a first size of `width × height` device pixels. A canvas
+        /// keeps the first context kind that it gets: after a failure, give a new canvas.
+        ///
+        /// # Errors
+        ///
+        /// When the browser has no such API, or no adapter, device or surface format fits.
+        pub async fn connect_gpu(
+            canvas: web_sys::HtmlCanvasElement,
+            webgpu: bool,
+            width: u32,
+            height: u32,
+        ) -> Result<GpuSurface, JsError> {
+            if webgpu && !wgpu::util::is_browser_webgpu_supported().await {
+                return Err(JsError::new("the browser has no WebGPU"));
+            }
+            let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+            descriptor.backends = if webgpu {
+                wgpu::Backends::BROWSER_WEBGPU
+            } else {
+                wgpu::Backends::GL
+            };
+            let instance = wgpu::Instance::new(descriptor);
+            let surface = instance
+                .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
+                .map_err(|error| JsError::new(&error.to_string()))?;
+            let (renderer, output, choice) = connect(&instance, surface, width, height)
+                .await
+                .map_err(|reason| JsError::new(&format!("{reason:?}")))?;
+            Ok(GpuSurface {
+                renderer,
+                output,
+                choice: choice.to_string(),
+            })
+        }
+
+        /// Draws with the GPU renderer of `gpu` from now on.
+        pub fn ui_use_gpu(&mut self, gpu: GpuSurface) {
+            let WebGame { play, ui, .. } = self;
+            let Some(web) = ui.as_mut() else {
+                return;
+            };
+            let mut renderer = gpu.renderer;
+            renderer.set_text(std::rc::Rc::clone(&web.text));
+            let output = Output::Gpu(AnyRenderer::Gpu(Box::new(renderer)), Box::new(gpu.output));
+            web.set_output(play, output, gpu.choice);
+        }
+    }
+}
+
+mod request {
+    use da_ui_model::ui::HostRequest;
+    use wasm_bindgen::prelude::*;
+
+    /// A request of the UI to the page. `kind` is `openFile`, `saveFile` (with `name` and
+    /// `bytes`), `openUrl` (with `url`), `fullscreen` (with `on`), `mute` (with `on`),
+    /// `classic` (with `on`: change to the classic view), `retrySoundFont` or `quit`.
+    #[wasm_bindgen(getter_with_clone)]
+    pub struct UiRequest {
+        pub kind: String,
+        pub name: String,
+        pub url: String,
+        pub on: bool,
+        pub bytes: Vec<u8>,
+    }
+
+    impl UiRequest {
+        pub(super) fn new(request: HostRequest) -> Option<Self> {
+            let mut out = Self {
+                kind: String::new(),
+                name: String::new(),
+                url: String::new(),
+                on: false,
+                bytes: Vec::new(),
+            };
+            match request {
+                HostRequest::UploadGamePicture
+                | HostRequest::UploadTiles
+                | HostRequest::UploadPicture(_)
+                | HostRequest::UploadMiniature(_) => return None,
+                HostRequest::OpenFile => "openFile",
+                HostRequest::SaveFile { name, bytes } => {
+                    out.name = name;
+                    out.bytes = bytes;
+                    "saveFile"
+                }
+                HostRequest::OpenUrl(url) => {
+                    out.url = url;
+                    "openUrl"
+                }
+                HostRequest::Fullscreen(on) => {
+                    out.on = on;
+                    "fullscreen"
+                }
+                HostRequest::Mute(on) => {
+                    out.on = on;
+                    "mute"
+                }
+                HostRequest::Classic(on) => {
+                    out.on = on;
+                    "classic"
+                }
+                HostRequest::RetrySoundFont => "retrySoundFont",
+                HostRequest::Quit => "quit",
+            }
+            .clone_into(&mut out.kind);
+            Some(out)
+        }
+    }
+}
+
+/// One accessibility update as JSON for the DOM mirror:
+/// `{"root": id or null, "focus": id, "nodes": [node, …]}`. Ids are decimal strings (a
+/// `u64` does not fit in a JS number). A node: `id`, `role` (an ARIA role), `name`,
+/// `description`, `value`, `num` (`[value, min, max, step]`), `bounds` (`[x, y, width,
+/// height]` in CSS pixels), `children`, `actions`, `disabled`, `selected`, `toggled`,
+/// `live`, `modal`, `hidden`. Absent values are `null`.
+fn tree_json(update: &TreeUpdate, dpr: f64) -> String {
+    let mut json = String::from("{\"root\":");
+    match &update.tree {
+        Some(tree) => json_id(&mut json, tree.root),
+        None => json.push_str("null"),
+    }
+    json.push_str(",\"focus\":");
+    json_id(&mut json, update.focus);
+    json.push_str(",\"nodes\":[");
+    for (index, (id, node)) in update.nodes.iter().enumerate() {
+        if index > 0 {
+            json.push(',');
+        }
+        node_json(&mut json, *id, node, dpr);
+    }
+    json.push_str("]}");
+    json
+}
+
+fn node_json(json: &mut String, id: NodeId, node: &Node, dpr: f64) {
+    json.push_str("{\"id\":");
+    json_id(json, id);
+    let _ = write!(json, ",\"role\":\"{}\"", aria_role(node.role()));
+    for (key, value) in [
+        ("name", node.label()),
+        ("description", node.description()),
+        ("value", node.value()),
+    ] {
+        let _ = write!(json, ",\"{key}\":");
+        json_text(json, value);
+    }
+    json.push_str(",\"num\":");
+    match node.numeric_value() {
+        Some(value) => {
+            let numbers = [
+                value,
+                node.min_numeric_value().unwrap_or(f64::NAN),
+                node.max_numeric_value().unwrap_or(f64::NAN),
+                node.numeric_value_step().unwrap_or(f64::NAN),
+            ];
+            json.push('[');
+            for (index, number) in numbers.into_iter().enumerate() {
+                if index > 0 {
+                    json.push(',');
+                }
+                json_number(json, number);
+            }
+            json.push(']');
+        }
+        None => json.push_str("null"),
+    }
+    json.push_str(",\"bounds\":");
+    match node.bounds() {
+        Some(rect) => {
+            json.push('[');
+            for (index, number) in [rect.x0, rect.y0, rect.x1 - rect.x0, rect.y1 - rect.y0]
+                .into_iter()
+                .enumerate()
+            {
+                if index > 0 {
+                    json.push(',');
+                }
+                json_number(json, number / dpr);
+            }
+            json.push(']');
+        }
+        None => json.push_str("null"),
+    }
+    json.push_str(",\"children\":[");
+    for (index, child) in node.children().iter().enumerate() {
+        if index > 0 {
+            json.push(',');
+        }
+        json_id(json, *child);
+    }
+    json.push_str("],\"actions\":[");
+    let actions = [
+        (Action::Click, "click"),
+        (Action::Focus, "focus"),
+        (Action::Increment, "increment"),
+        (Action::Decrement, "decrement"),
+        (Action::SetValue, "setValue"),
+        (Action::ScrollUp, "scrollUp"),
+        (Action::ScrollDown, "scrollDown"),
+    ];
+    let mut first = true;
+    for (action, name) in actions {
+        if node.supports_action(action) {
+            if !first {
+                json.push(',');
+            }
+            first = false;
+            let _ = write!(json, "\"{name}\"");
+        }
+    }
+    let toggled = match node.toggled() {
+        Some(Toggled::True) => "true",
+        Some(Toggled::False) => "false",
+        Some(Toggled::Mixed) => "\"mixed\"",
+        None => "null",
+    };
+    let selected = match node.is_selected() {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "null",
+    };
+    let live = match node.live() {
+        Some(Live::Polite) => "\"polite\"",
+        Some(Live::Assertive) => "\"assertive\"",
+        Some(Live::Off) | None => "null",
+    };
+    let _ = write!(
+        json,
+        "],\"disabled\":{},\"selected\":{selected},\"toggled\":{toggled},\"live\":{live},\
+         \"modal\":{},\"hidden\":{}}}",
+        node.is_disabled(),
+        node.is_modal(),
+        node.is_hidden()
+    );
+}
+
+fn json_id(json: &mut String, id: NodeId) {
+    let _ = write!(json, "\"{}\"", id.0);
+}
+
+fn json_number(json: &mut String, number: f64) {
+    if number.is_finite() {
+        let _ = write!(json, "{number}");
+    } else {
+        json.push_str("null");
+    }
+}
+
+fn json_text(json: &mut String, text: Option<&str>) {
+    let Some(text) = text else {
+        json.push_str("null");
+        return;
+    };
+    json.push('"');
+    for character in text.chars() {
+        match character {
+            '"' => json.push_str("\\\""),
+            '\\' => json.push_str("\\\\"),
+            '\n' => json.push_str("\\n"),
+            character if u32::from(character) < 0x20 => {
+                let _ = write!(json, "\\u{:04x}", u32::from(character));
+            }
+            character => json.push(character),
+        }
+    }
+    json.push('"');
+}
+
+/// The ARIA role of an AccessKit role of the UI (`da_ui_model::a11y::A11yRole`).
+const fn aria_role(role: Role) -> &'static str {
+    match role {
+        Role::Button => "button",
+        Role::Link => "link",
+        Role::Switch => "switch",
+        Role::CheckBox => "checkbox",
+        Role::Slider => "slider",
+        Role::TabList => "tablist",
+        Role::Tab => "tab",
+        Role::TabPanel => "tabpanel",
+        Role::Dialog => "dialog",
+        Role::AlertDialog => "alertdialog",
+        Role::List => "list",
+        Role::ListItem => "listitem",
+        Role::Heading => "heading",
+        Role::Image => "img",
+        Role::Status => "status",
+        Role::Label => "note",
+        _ => "group",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use da_ui_model::WidgetId;
+    use da_ui_model::a11y::{A11yNode, A11yRole, A11yTree};
+
+    use super::tree_json;
+
+    #[test]
+    fn the_mirror_json_has_roles_names_and_css_bounds() {
+        let root = A11yNode::new(WidgetId(1), A11yRole::Window)
+            .with_child(A11yNode::new(WidgetId(2), A11yRole::Button).with_name("Say \"hi\""));
+        let update = A11yTree::new().full_update(&root, None).unwrap();
+        let json = tree_json(&update, 2.0);
+        assert!(json.starts_with("{\"root\":\"1\",\"focus\":\"1\",\"nodes\":["));
+        assert!(json.contains("\"id\":\"2\",\"role\":\"button\",\"name\":\"Say \\\"hi\\\"\""));
+        assert!(json.contains("\"children\":[\"2\"]"));
+    }
+}

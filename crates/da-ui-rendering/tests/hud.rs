@@ -1,0 +1,441 @@
+//! The game screen with the HUD (`da_ui_model::hud`), drawn on the CPU at the six sizes of the
+//! HUD review for each input (keyboard, mouse, gamepad, touch) with a fixed fake state and the
+//! real prompts of each input, compared with golden pictures.
+//!
+//! The pictures of the game are fakes that the test makes (no art of the original game). With
+//! `DA_UI_SIDE_BY_SIDE=1`, the test also writes each picture next to the closest reference
+//! screenshot of the deleted JS UI into `docs/ui-rework/reference/side-by-side/`, for a check
+//! by eye (answer 52).
+
+mod common;
+
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use da_frontend::{BindingTable, ItemKind, KeyStyle, UiAction};
+use da_ui_model::fog::{Edge, Picture, PlayAreaRing, PlayCanvas, RingEdges, RingStyle, RingZone};
+use da_ui_model::hud::{self, BubbleState, HudItem, HudState, TILES_PER_ROW};
+use da_ui_model::input::detect::InputKind;
+use da_ui_model::input::gamepad_ids::PadFamily;
+use da_ui_model::input::prompts::{action_prompt, legend_items};
+use da_ui_model::layout::{Viewport, compute_layout, title_rule};
+use da_ui_model::theme::FontRole;
+use da_ui_model::{Damage, DrawItem, Scene, TextMeasure, TextureId};
+use da_ui_rendering::fog::FogRenderer;
+use da_ui_rendering::hud::Painter;
+use da_ui_rendering::{CpuRenderer, Renderer, Text, Texture};
+use tiny_skia::{IntSize, Pixmap, PixmapPaint, Transform};
+
+use common::check_golden;
+
+const RING_SIDE: usize = 352;
+const TILE: usize = 32;
+
+/// A ring picture: a checker of green and sand tiles with a darker diagonal in each tile.
+fn ring_picture() -> Picture {
+    let mut rgba = vec![0; RING_SIDE * RING_SIDE * 4];
+    for y in 0..RING_SIDE {
+        for x in 0..RING_SIDE {
+            let at = (y * RING_SIDE + x) * 4;
+            let dark = (x / TILE + y / TILE).is_multiple_of(2);
+            let mut pixel = if dark {
+                [0x4F, 0x6B, 0x2C, 255]
+            } else {
+                [0xC9, 0xA3, 0x5A, 255]
+            };
+            if x % TILE == y % TILE {
+                pixel = [0x2A, 0x1D, 0x10, 255];
+            }
+            rgba[at..at + 4].copy_from_slice(&pixel);
+        }
+    }
+    Picture {
+        width: RING_SIDE,
+        height: RING_SIDE,
+        rgba,
+    }
+}
+
+fn ring() -> PlayAreaRing {
+    PlayAreaRing {
+        picture: ring_picture(),
+        zone: Some(RingZone {
+            left: -100,
+            top: -100,
+            right: 500,
+            bottom: 500,
+            edges: RingEdges {
+                up: Edge::ZoneContinues,
+                down: Edge::ZoneContinues,
+                left: Edge::ZoneContinues,
+                right: Edge::ZoneContinues,
+            },
+        }),
+        style: RingStyle::Fog,
+    }
+}
+
+/// The tile atlas: each tile is a colored diamond on a clear ground.
+fn tiles() -> Texture {
+    let columns = TILES_PER_ROW as usize;
+    let rows = 9;
+    let (width, height) = (columns * TILE, rows * TILE);
+    let mut rgba = vec![0; width * height * 4];
+    for tile in 0..columns * rows {
+        #[expect(clippy::cast_possible_truncation, reason = "tile numbers are small")]
+        let shade = (tile * 37 % 200) as u8;
+        let (left, top) = ((tile % columns) * TILE, (tile / columns) * TILE);
+        for y in 0..TILE {
+            for x in 0..TILE {
+                if x.abs_diff(16) + y.abs_diff(16) > 13 {
+                    continue;
+                }
+                let at = ((top + y) * width + left + x) * 4;
+                let edge = x.abs_diff(16) + y.abs_diff(16) > 11;
+                let pixel = if edge {
+                    [0x2A, 0x1D, 0x10, 255]
+                } else {
+                    [255 - shade, 80 + shade / 2, shade, 255]
+                };
+                rgba[at..at + 4].copy_from_slice(&pixel);
+            }
+        }
+    }
+    Texture::new(
+        u32::try_from(width).unwrap(),
+        u32::try_from(height).unwrap(),
+        rgba,
+    )
+    .expect("the atlas size")
+}
+
+fn texture_of(pixmap: &Pixmap) -> Texture {
+    let rgba = pixmap
+        .pixels()
+        .iter()
+        .flat_map(|pixel| {
+            let c = pixel.demultiply();
+            [c.red(), c.green(), c.blue(), c.alpha()]
+        })
+        .collect();
+    Texture::new(pixmap.width(), pixmap.height(), rgba).expect("the picture size")
+}
+
+fn journal_art() -> Texture {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/art/journal.png");
+    texture_of(&Pixmap::load_png(path).expect("the journal art"))
+}
+
+/// The HUD state of the fixture, with the real prompts of `input` for the default controls
+/// (key names, Xbox gamepad symbols).
+fn state(input: InputKind) -> HudState {
+    let item = |tile, name: &str, kind| HudItem {
+        tile,
+        name: name.to_owned(),
+        kind,
+    };
+    let table = BindingTable::default();
+    let (family, key_style) = (PadFamily::Xbox, KeyStyle::Names);
+    let prompt = |action| action_prompt(&table, action, input, family, key_style);
+    let names = [
+        "Whip",
+        "Locket",
+        "Map fragment",
+        "Ancient key with a very long name",
+        "Torch",
+        "Rope",
+        "Shovel",
+        "Gold coin",
+        "Medicine",
+        "Old letter",
+    ];
+    HudState {
+        game_frame: 0,
+        health_level: 1,
+        health_points: 35,
+        weapon: Some(item(510, "Whip", ItemKind::Weapon)),
+        items: names
+            .iter()
+            .zip(510..)
+            .map(|(name, tile)| item(tile, name, ItemKind::Other))
+            .collect(),
+        selected: Some(2),
+        input,
+        legend: legend_items(input, &table, family, key_style),
+        item_prompts: hud::ItemPrompts {
+            previous: prompt(UiAction::PreviousItem),
+            next: prompt(UiAction::NextItem),
+            use_item: prompt(UiAction::UseItem),
+        },
+        map_prompt: prompt(UiAction::Map),
+        journal_prompt: prompt(UiAction::Journal),
+        continue_prompt: prompt(UiAction::Interact),
+        map_available: true,
+        paused: false,
+        bubble: Some(BubbleState {
+            text: "You found the AMULET of the old temple! Bring it to the village before \
+                   the night comes."
+                .into(),
+            anchor_x: 150,
+            anchor_y: 130,
+            scroll: 0,
+            last_scroll: 0,
+        }),
+        debug_zone: None,
+        ..HudState::default()
+    }
+}
+
+/// Draws the game screen of `viewport` on the CPU.
+fn draw(viewport: Viewport, input: InputKind) -> Pixmap {
+    let layout = compute_layout(viewport);
+    assert!(layout.is_supported(), "{viewport:?}");
+    #[expect(clippy::cast_possible_truncation, reason = "a device pixel ratio")]
+    let dpr = viewport.dpr as f32;
+    let text = Rc::new(Text::new());
+    text.set_device_pixel_ratio(dpr);
+    let painter = Painter::new(Rc::clone(&text));
+    let out = hud::build(&state(input), &layout, &painter);
+    let canvas = PlayCanvas::from_layout(&layout).expect("a play canvas");
+    let mut renderer = CpuRenderer::new();
+    renderer.set_device_pixel_ratio(dpr);
+    renderer.set_text(Rc::clone(&text));
+    renderer.set_texture(
+        TextureId::GameView { frame: 0 },
+        FogRenderer::new(canvas)
+            .expect("a fog renderer")
+            .texture(&ring())
+            .expect("a play-area texture"),
+    );
+    renderer.set_texture(TextureId::Tiles, tiles());
+    renderer.set_texture(TextureId::Art, journal_art());
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "screen sizes"
+    )]
+    let (width, height) = (
+        (viewport.width * viewport.dpr).round() as u32,
+        (viewport.height * viewport.dpr).round() as u32,
+    );
+    let scene = Scene {
+        width,
+        height,
+        parts: out.parts,
+    };
+    renderer
+        .render(&scene, &Damage::full(width, height))
+        .expect("the scene is valid");
+    renderer.frame().expect("a frame").clone()
+}
+
+/// With `DA_UI_SIDE_BY_SIDE=1`: the reference screenshot on the left, the Rust picture on the
+/// right, into the internal folder `docs/ui-rework/reference/side-by-side/`.
+fn side_by_side(name: &str, reference: &str, pixels: &Pixmap) {
+    if !std::env::var("DA_UI_SIDE_BY_SIDE").is_ok_and(|value| value == "1") {
+        return;
+    }
+    let docs: PathBuf = [
+        env!("CARGO_MANIFEST_DIR"),
+        "..",
+        "..",
+        "docs",
+        "ui-rework",
+        "reference",
+    ]
+    .iter()
+    .collect();
+    let left = Pixmap::load_png(docs.join("hud").join(reference)).expect("the reference");
+    let gap = 16;
+    let size = IntSize::from_wh(
+        left.width() + gap + pixels.width(),
+        left.height().max(pixels.height()),
+    )
+    .expect("a size");
+    let mut out = Pixmap::new(size.width(), size.height()).expect("a pixmap");
+    out.fill(tiny_skia::Color::WHITE);
+    out.draw_pixmap(
+        0,
+        0,
+        left.as_ref(),
+        &PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
+    #[expect(clippy::cast_possible_wrap, reason = "a screenshot width")]
+    let x = (left.width() + gap) as i32;
+    out.draw_pixmap(
+        x,
+        0,
+        pixels.as_ref(),
+        &PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
+    let folder = docs.join("side-by-side");
+    std::fs::create_dir_all(&folder).expect("the folder");
+    out.save_png(folder.join(format!("{name}.png")))
+        .expect("the side-by-side picture");
+}
+
+/// The viewport of a review size for `input`: touch sets the touch flag of the layout.
+fn viewport(width: f64, height: f64, dpr: f64, input: InputKind) -> Viewport {
+    Viewport::new(width, height, dpr).with_touch(input == InputKind::Touch)
+}
+
+/// One golden test for each review size and input. The first three names are the names of
+/// the goldens before the review; the other names are `hud-<w>x<h>-<input>`.
+macro_rules! hud_goldens {
+    ($($test:ident: $width:literal x $height:literal @ $dpr:literal, $input:ident => $name:literal $(, $reference:literal)?;)*) => {$(
+        #[test]
+        fn $test() {
+            let pixels = draw(viewport($width, $height, $dpr, InputKind::$input), InputKind::$input);
+            check_golden($name, &pixels);
+            $(side_by_side($name, $reference, &pixels);)?
+        }
+    )*};
+}
+
+hud_goldens! {
+    hud_1440x900_keyboard: 1440.0 x 900.0 @ 1.0, Keyboard => "hud-1440x900", "c-1440-bubble.png";
+    hud_1440x900_mouse: 1440.0 x 900.0 @ 1.0, Mouse => "hud-1440x900-mouse";
+    hud_1440x900_gamepad: 1440.0 x 900.0 @ 1.0, Gamepad => "hud-1440x900-gamepad";
+    hud_1440x900_touch: 1440.0 x 900.0 @ 1.0, Touch => "hud-1440x900-touch";
+    hud_1366x638_keyboard: 1366.0 x 638.0 @ 1.0, Keyboard => "hud-1366x638-keyboard";
+    hud_1366x638_mouse: 1366.0 x 638.0 @ 1.0, Mouse => "hud-1366x638-mouse";
+    hud_1366x638_gamepad: 1366.0 x 638.0 @ 1.0, Gamepad => "hud-1366x638-gamepad";
+    hud_1366x638_touch: 1366.0 x 638.0 @ 1.0, Touch => "hud-1366x638-touch";
+    hud_820x1180_keyboard: 820.0 x 1180.0 @ 2.0, Keyboard => "hud-820x1180-keyboard";
+    hud_820x1180_mouse: 820.0 x 1180.0 @ 2.0, Mouse => "hud-820x1180-mouse";
+    hud_820x1180_gamepad: 820.0 x 1180.0 @ 2.0, Gamepad => "hud-820x1180-gamepad";
+    hud_820x1180_touch: 820.0 x 1180.0 @ 2.0, Touch => "hud-820x1180-touch";
+    hud_390x844_keyboard: 390.0 x 844.0 @ 3.0, Keyboard => "hud-390x844-keyboard";
+    hud_390x844_mouse: 390.0 x 844.0 @ 3.0, Mouse => "hud-390x844-mouse";
+    hud_390x844_gamepad: 390.0 x 844.0 @ 3.0, Gamepad => "hud-390x844-gamepad";
+    hud_390x844_touch: 390.0 x 844.0 @ 3.0, Touch => "hud-1170x2532", "390x844.png";
+    hud_844x390_keyboard: 844.0 x 390.0 @ 3.0, Keyboard => "hud-844x390-keyboard";
+    hud_844x390_mouse: 844.0 x 390.0 @ 3.0, Mouse => "hud-844x390-mouse";
+    hud_844x390_gamepad: 844.0 x 390.0 @ 3.0, Gamepad => "hud-844x390-gamepad";
+    hud_844x390_touch: 844.0 x 390.0 @ 3.0, Touch => "hud-844x390-touch";
+    hud_692x384_keyboard: 692.0 x 384.0 @ 1.0, Keyboard => "hud-692x384-keyboard";
+    hud_692x384_mouse: 692.0 x 384.0 @ 1.0, Mouse => "hud-692x384", "1366x638.png";
+    hud_692x384_gamepad: 692.0 x 384.0 @ 1.0, Gamepad => "hud-692x384-gamepad";
+    hud_692x384_touch: 692.0 x 384.0 @ 1.0, Touch => "hud-692x384-touch";
+}
+
+/// The review sizes: width, height and DPR.
+const REVIEW_SIZES: [(f64, f64, f64); 6] = [
+    (1440.0, 900.0, 1.0),
+    (1366.0, 638.0, 1.0),
+    (820.0, 1180.0, 2.0),
+    (390.0, 844.0, 3.0),
+    (844.0, 390.0, 3.0),
+    (692.0, 384.0, 1.0),
+];
+
+const INPUTS: [InputKind; 4] = [
+    InputKind::Keyboard,
+    InputKind::Mouse,
+    InputKind::Gamepad,
+    InputKind::Touch,
+];
+
+/// The name of the game is never cut with "…" (answer A13): at each review size, the
+/// smallest landscape size and the smallest touch sizes, each line of the name fits.
+#[test]
+fn title_is_never_cut() {
+    let small = [
+        (375.0, 667.0, 2.0),
+        (360.0, 780.0, 3.0),
+        (667.0, 375.0, 2.0),
+    ];
+    for (width, height, dpr) in REVIEW_SIZES.into_iter().chain(small) {
+        for input in INPUTS {
+            let layout = compute_layout(viewport(width, height, dpr, input));
+            if !layout.is_supported() {
+                continue;
+            }
+            let text = Rc::new(Text::new());
+            #[expect(clippy::cast_possible_truncation, reason = "a device pixel ratio")]
+            text.set_device_pixel_ratio(dpr as f32);
+            let painter = Painter::new(Rc::clone(&text));
+            let out = hud::build(&state(input), &layout, &painter);
+            let title = out
+                .parts
+                .iter()
+                .find(|part| part.id == hud::part_id::TITLE)
+                .expect("a title part");
+            let mut lines = 0;
+            for item in &title.items {
+                let DrawItem::Text(line) = item else { continue };
+                let words = &line.spans[0].text;
+                if !["DESKTOP ADVENTURES", "DESKTOP", "ADVENTURES"].contains(&words.as_str()) {
+                    continue;
+                }
+                lines += 1;
+                let used = text.width(words, &line.spans[0].style);
+                let room = line.max_width.expect("the name has a width");
+                assert!(
+                    used <= room,
+                    "{width} × {height} {input:?}: {words} is {used} px in {room} px"
+                );
+            }
+            assert!(lines > 0, "{width} × {height} {input:?}: no name");
+        }
+    }
+}
+
+/// The text widths that the layout uses for the height of the title block are the widths
+/// of the fonts.
+#[test]
+fn title_widths_of_the_layout_match_the_fonts() {
+    let text = Text::new();
+    let em =
+        |words: &str, role: FontRole| f64::from(text.width(words, &role.style(100.0, 1.0))) / 100.0;
+    let name = em("DESKTOP ADVENTURES", FontRole::Title);
+    let long_line = em("ADVENTURES", FontRole::Title);
+    let options = em("OPTIONS", FontRole::Button);
+    assert!((name - title_rule::NAME_EM).abs() < 0.01, "name {name} em");
+    assert!(
+        (long_line - title_rule::LONG_LINE_EM).abs() < 0.01,
+        "long line {long_line} em"
+    );
+    assert!(
+        (options - title_rule::OPTIONS_EM).abs() < 0.01,
+        "options {options} em"
+    );
+}
+
+/// At 390 × 844 with touch, the whole use hint (tap, "Use", the picture and the name) fits on
+/// its line with the real fonts.
+#[test]
+fn the_whole_use_hint_fits_at_390_by_844_touch() {
+    let (width, height, dpr) = (390.0, 844.0, 3.0);
+    let layout = compute_layout(viewport(width, height, dpr, InputKind::Touch));
+    let text = Rc::new(Text::new());
+    #[expect(clippy::cast_possible_truncation, reason = "a device pixel ratio")]
+    text.set_device_pixel_ratio(dpr as f32);
+    let painter = Painter::new(Rc::clone(&text));
+    let out = hud::build(&state(InputKind::Touch), &layout, &painter);
+    let prompt = out
+        .parts
+        .iter()
+        .find(|part| part.id == hud::part_id::ITEM_PROMPT)
+        .expect("an item prompt part");
+    let texts: Vec<_> = prompt
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            DrawItem::Text(line) => Some(line.spans[0].text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, ["Use", "MAP FRAGMENT"]);
+    assert!(
+        prompt
+            .items
+            .iter()
+            .any(|item| matches!(item, DrawItem::Image(_))),
+        "the item picture"
+    );
+}

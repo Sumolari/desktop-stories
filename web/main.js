@@ -3,18 +3,28 @@
 // input at the time when it happened. The game decides what each control means and gives
 // the help texts; the page only gives the events.
 //
-// The page has one view: the classic view (classic.js) with the picture of the Windows 3.1
-// window.
+// The page has two views. The default is the Rust UI (app/ui-host.js): one canvas that
+// Rust draws. The classic view (classic.js), with the picture of the Windows 3.1 window and
+// the side panel, is a debug view: only with `?debug` (for example
+// http://localhost:8000/?debug), and then a button switches the views. `?cpu` makes the
+// Rust UI draw with the CPU.
 
 import { WebGame } from "./app/wasm.js";
 import { addFile, fetchBytes, loadServedFiles, serveWorldFiles } from "./app/files.js";
 import * as audio from "./app/audio.js";
+import { createUiHost } from "./app/ui-host.js";
 import { createClassic, firstZone, log, startWith } from "./classic.js";
 
 const $ = (id) => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+const debug = params.has("debug");
+const forceCpu = params.has("cpu");
 
 let game = null;
 let classic = null;
+let host = null;
+// The classic view is on the screen (debug mode only).
+let classicView = false;
 // The page keeps DESKADV.INI of the game (options, games won, history of the world
 // generator) in the storage of the browser.
 const PROFILE_KEY = "DESKADV.INI";
@@ -27,7 +37,7 @@ $("load").addEventListener("submit", async (event) => {
     const [daw, exe] = await Promise.all(
       [$("daw"), $("exe")].map(async (input) => new Uint8Array(await input.files[0].arrayBuffer())),
     );
-    begin(daw, exe);
+    await begin(daw, exe);
     for (const file of $("sounds").files) addFile(game, file.name, new Uint8Array(await file.arrayBuffer()), log);
     startProgram();
   } catch (error) {
@@ -42,7 +52,7 @@ const served = await Promise.all(["game/desktop.daw", "game/deskadv.exe"].map(fe
 );
 try {
   if (served) {
-    begin(...served);
+    await begin(...served);
     loadServedFiles(game, log).then(startProgram);
   }
 } catch (error) {
@@ -56,41 +66,92 @@ function startProgram() {
   startWith(() => game.start_world());
 }
 
+/** The platform name for the key style of the prompts. */
+function platformName() {
+  return navigator.userAgentData?.platform ?? navigator.platform ?? "";
+}
+
 /** Starts the page with the bytes of the two game files. */
-function begin(daw, exe) {
+async function begin(daw, exe) {
   game = new WebGame(daw, exe, firstZone());
   addFile(game, "deskadv.exe", exe, log);
   game.load_profile(localStorage.getItem(PROFILE_KEY) ?? "");
   savedProfileChanges = game.profile_changes();
   classic = createClassic(game);
-  classic.show(true);
   $("load").hidden = true;
+  game.ui_start(platformName(), debug);
+  showView(false);
+  host = await createUiHost(game, {
+    container: $("ui"),
+    a11yLayer: $("a11y"),
+    fileInput: $("world-file"),
+    forceCpu,
+    log,
+    onClassic: (on) => {
+      showView(on);
+      if (!on) host.redraw();
+    },
+  });
+  if (debug) {
+    $("debug").hidden = false;
+    $("renderer").textContent = host.choice;
+    $("switch-view").addEventListener("click", () => {
+      showView(!classicView);
+      if (!classicView) host.redraw();
+    });
+  }
   requestAnimationFrame(frame);
 }
 
+/** Shows the classic view (`on`) or the Rust UI. */
+function showView(on) {
+  classicView = on;
+  document.body.dataset.view = on ? "classic" : "ui";
+  $("ui").hidden = on;
+  classic.show(on);
+  $("switch-view").textContent = on ? "Rust UI" : "Classic view";
+}
+
 window.addEventListener("keydown", (event) => {
-  if (!game || event.target instanceof HTMLInputElement) return;
+  if (!host || event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return;
   audio.startAudio();
-  if (game.key(event.code, event.key, true, event.timeStamp)) event.preventDefault();
+  const used = classicView
+    ? game.key(event.code, event.key, true, event.timeStamp)
+    : host.key(event, true);
+  if (used) event.preventDefault();
   serveWorldFiles(game, $("world-file"));
 });
 
 window.addEventListener("keyup", (event) => {
-  if (game?.key(event.code, event.key, false, event.timeStamp)) event.preventDefault();
+  if (!host) return;
+  const used = classicView
+    ? game.key(event.code, event.key, false, event.timeStamp)
+    : host.key(event, false);
+  if (used) event.preventDefault();
 });
 
 $("world-file").addEventListener("change", async (event) => {
   const [file] = event.target.files;
   event.target.value = "";
-  if (file) game.open_world(new Uint8Array(await file.arrayBuffer()), performance.now());
+  if (!file) return;
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  // The Rust UI closes its screens and shows the no-journal note when it must.
+  if (classicView) game.open_world(bytes, performance.now());
+  else game.ui_open_file(bytes, performance.now());
 });
 
 // The original pauses while its window is not active.
 window.addEventListener("blur", () => {
-  game?.release_keyboard(performance.now());
-  game?.set_window_active(false, performance.now());
+  if (!host) return;
+  game.release_keyboard(performance.now());
+  if (classicView) game.set_window_active(false, performance.now());
+  else host.focus(false);
 });
-window.addEventListener("focus", () => game?.set_window_active(true, performance.now()));
+window.addEventListener("focus", () => {
+  if (!host) return;
+  if (classicView) game.set_window_active(true, performance.now());
+  else host.focus(true);
+});
 // A hidden page is as a minimized window of the original: the sounds wait.
 document.addEventListener("visibilitychange", () => game?.set_minimized(document.hidden));
 // Closing the page is the end of the program (the MIDILoad guard of DESKADV.INI).
@@ -122,15 +183,21 @@ window.addEventListener("gamepadconnected", (event) => {
 });
 
 window.addEventListener("gamepaddisconnected", (event) => {
-  if (!game) return;
+  if (!host) return;
   game.gamepad_removed(event.gamepad.index, performance.now());
+  host.gamepadRemoved(event.gamepad.index);
   log(`gamepad ${event.gamepad.index} disconnected`);
 });
 
 function frame(time) {
-  pollGamepads(time);
-  if (game.frame(time)) classic.draw();
-  classic.frame();
+  if (classicView) {
+    pollGamepads(time);
+    if (game.frame(time)) classic.draw();
+    classic.frame();
+  } else {
+    host.pollGamepads(time);
+    host.frame(time);
+  }
   audio.loadSoundFont(game);
   serveWorldFiles(game, $("world-file"));
   audio.playAudio(game, time);

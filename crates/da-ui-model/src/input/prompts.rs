@@ -95,8 +95,10 @@ fn gamepad_items(table: &BindingTable, family: PadFamily) -> Vec<LegendItem> {
 }
 
 /// The items of the controls legend for `input`. `family` gives the gamepad symbols and
-/// `key_style` the key caps. Touch (also a pen) has no legend: the touch controls and the
-/// walk hint show instead.
+/// `key_style` the key caps. The mouse legend is short: only the two buttons of the game
+/// (hold the left button to walk, the right button attacks); the player clicks the items,
+/// the corner buttons and Options, which show text labels and no keys. Touch (also a pen)
+/// has no legend: the touch controls and the walk hint show instead.
 #[must_use]
 pub fn legend_items(
     input: InputKind,
@@ -118,6 +120,24 @@ pub fn legend_items(
             },
         ],
         InputKind::Touch => Vec::new(),
+    }
+}
+
+/// The prompt of `action` for the keyboard or the gamepad; mouse and touch show none.
+#[must_use]
+pub fn action_prompt(
+    table: &BindingTable,
+    action: UiAction,
+    input: InputKind,
+    family: PadFamily,
+    key_style: KeyStyle,
+) -> Option<PromptSymbol> {
+    match input {
+        InputKind::Keyboard => {
+            key_prompt(table, action, key_style).map(|caps| PromptSymbol::Keys(vec![caps]))
+        }
+        InputKind::Gamepad => pad_prompt(table, action, family).map(PromptSymbol::Pad),
+        InputKind::Mouse | InputKind::Touch => None,
     }
 }
 

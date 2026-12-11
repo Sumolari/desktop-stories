@@ -1,0 +1,294 @@
+// The host of the Rust UI (section 8.1 of the plan): one canvas, drawn by Rust with the GPU
+// (a wgpu surface: WebGPU, else WebGL2) or with the CPU (putImageData of the changed rects
+// into a 2D canvas). This file reads the viewport (size, DPR, safe-area insets), gives the
+// input to Rust, runs a frame in each requestAnimationFrame, shows the cursor and serves the
+// requests of the UI. `crates/da-web/src/ui.rs` tells the order of the calls.
+//
+// Positions go to Rust in CSS px of the canvas; Rust multiplies them by the DPR.
+
+import { WebGame } from "./wasm.js";
+import { downloadFile } from "./files.js";
+import { onSoundFontNote, retrySoundFont, setMuted, startAudio } from "./audio.js";
+import { createA11yMirror } from "./a11y-mirror.js";
+
+/**
+ * Makes the host in `container` (an element that fills the window), with the hidden input
+ * for world files `fileInput`. `forceCpu` (`?cpu`) skips the GPU. `log` gets lines for the
+ * log. `onClassic(on)` changes to the classic view (Options, Debug tab). Gives the host after
+ * the choice of the renderer.
+ */
+export async function createUiHost(game, { container, a11yLayer, fileInput, forceCpu, log, onClassic }) {
+  let canvas = null;
+  let context = null;
+  let touch = false;
+  let dpr = window.devicePixelRatio || 1;
+  const probe = safeAreaProbe();
+  const mirror = createA11yMirror(a11yLayer, (id, action, value) => {
+    game.ui_a11y_action(id, action, value, performance.now());
+    frameNow();
+  });
+
+  function newCanvas() {
+    canvas?.remove();
+    canvas = document.createElement("canvas");
+    canvas.setAttribute("aria-hidden", "true");
+    container.prepend(canvas);
+    return canvas;
+  }
+
+  function viewportSize() {
+    return [container.clientWidth, container.clientHeight];
+  }
+
+  let choice;
+  const [width, height] = viewportSize();
+  if (!forceCpu) {
+    for (const webgpu of [true, false]) {
+      try {
+        const gpu = await WebGame.connect_gpu(
+          newCanvas(),
+          webgpu,
+          Math.round(width * dpr),
+          Math.round(height * dpr),
+        );
+        choice = gpu.choice();
+        game.ui_use_gpu(gpu);
+        break;
+      } catch (error) {
+        log(`UI: ${webgpu ? "WebGPU" : "WebGL2"} not used: ${error.message ?? error}`);
+      }
+    }
+  }
+  if (!choice) {
+    // A canvas keeps the first context kind: the 2D context needs a new canvas.
+    context = newCanvas().getContext("2d");
+    game.ui_use_cpu(forceCpu ? "forced (?cpu)" : "no usable GPU");
+  }
+  log(`UI: ${game.ui_renderer()}`);
+
+  function setViewport() {
+    dpr = window.devicePixelRatio || 1;
+    const [w, h] = viewportSize();
+    const style = getComputedStyle(probe);
+    const inset = (name) => parseFloat(style[name]) || 0;
+    game.ui_set_viewport(
+      w,
+      h,
+      dpr,
+      inset("paddingTop"),
+      inset("paddingRight"),
+      inset("paddingBottom"),
+      inset("paddingLeft"),
+      touch,
+    );
+  }
+
+  // A DPR change (a zoom, or a move to another screen) does not fire `resize` in all
+  // browsers: a media query for the current DPR tells it.
+  function watchDpr() {
+    const query = matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+    query.addEventListener(
+      "change",
+      () => {
+        setViewport();
+        watchDpr();
+      },
+      { once: true },
+    );
+  }
+  watchDpr();
+  new ResizeObserver(setViewport).observe(container);
+  setViewport();
+  mirror.apply(game.ui_a11y_full());
+
+  function setTouch(on) {
+    if (touch === on) return;
+    touch = on;
+    setViewport();
+  }
+
+  // The CSS size is the scene size × scale / DPR: at scale 1, one pixel of the scene is one
+  // device pixel. The 2D canvas has the scene size and the browser scales it; the wgpu
+  // surface has the scaled size and sets the backing store itself (`Surface::configure`).
+  function sizeCanvas() {
+    const w = game.ui_width();
+    const h = game.ui_height();
+    if (context && (canvas.width !== w || canvas.height !== h)) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    const scale = game.ui_scale();
+    canvas.style.width = `${Math.max(1, Math.round(w * scale)) / dpr}px`;
+    canvas.style.height = `${Math.max(1, Math.round(h * scale)) / dpr}px`;
+  }
+
+  function copyDirtyRects() {
+    const rects = game.ui_dirty();
+    for (let i = 0; i < rects.length; i += 4) {
+      const [x, y, w, h] = rects.subarray(i, i + 4);
+      const pixels = game.ui_pixels(x, y, w, h);
+      if (pixels.length) context.putImageData(new ImageData(pixels, w, h), x, y);
+    }
+  }
+
+  function serveRequests() {
+    for (const request of game.ui_take_requests()) {
+      switch (request.kind) {
+        case "openFile":
+          fileInput.click();
+          break;
+        case "saveFile":
+          downloadFile(request.bytes, request.name);
+          break;
+        case "openUrl":
+          window.open(request.url, "_blank", "noopener");
+          break;
+        case "fullscreen":
+          if (request.on) document.documentElement.requestFullscreen?.().catch(() => {});
+          else if (document.fullscreenElement) document.exitFullscreen();
+          break;
+        case "mute":
+          setMuted(request.on);
+          break;
+        case "classic":
+          onClassic?.(request.on);
+          break;
+        case "retrySoundFont":
+          retrySoundFont();
+          break;
+        // A page cannot close itself: "quit" does nothing.
+      }
+      request.free();
+    }
+  }
+
+  /** One frame of the UI at `time` (the page clock). */
+  function frame(time) {
+    if (game.ui_frame(time)) {
+      sizeCanvas();
+      if (context) copyDirtyRects();
+    }
+    container.style.cursor = game.ui_cursor();
+    serveRequests();
+    mirror.apply(game.ui_a11y());
+  }
+
+  /** A frame inside an input event, so that a request that needs a user gesture (the file
+   * box) runs in the same event. The time is now: it is not before the last frame. */
+  function frameNow() {
+    frame(performance.now());
+  }
+
+  // Pointer, touch and pen. The capture keeps the moves and the release of a press that
+  // leaves the canvas.
+  function pointer(phase, event) {
+    const box = container.getBoundingClientRect();
+    game.ui_pointer(
+      event.pointerId,
+      event.pointerType,
+      phase,
+      event.clientX - box.left,
+      event.clientY - box.top,
+      event.button,
+      event.buttons,
+      event.timeStamp,
+    );
+  }
+  container.addEventListener("pointerdown", (event) => {
+    if (a11yLayer.contains(event.target)) return;
+    startAudio();
+    setTouch(event.pointerType === "touch");
+    container.setPointerCapture(event.pointerId);
+    pointer("down", event);
+    frameNow();
+    event.preventDefault();
+  });
+  container.addEventListener("pointermove", (event) => pointer("move", event));
+  container.addEventListener("pointerup", (event) => {
+    pointer("up", event);
+    frameNow();
+  });
+  container.addEventListener("pointercancel", (event) => pointer("cancel", event));
+  container.addEventListener("pointerleave", (event) => pointer("leave", event));
+  container.addEventListener(
+    "wheel",
+    (event) => {
+      event.preventDefault();
+      const box = container.getBoundingClientRect();
+      game.ui_wheel(
+        event.clientX - box.left,
+        event.clientY - box.top,
+        event.deltaX,
+        event.deltaY,
+        event.deltaMode,
+        event.timeStamp,
+      );
+    },
+    { passive: false },
+  );
+  // The right button puts the selected item back: no menu of the browser.
+  container.addEventListener("contextmenu", (event) => event.preventDefault());
+  // The Debug tab of Options shows the state of the SoundFont load.
+  onSoundFontNote((text) => game.ui_set_sound_font_note(text));
+
+  return {
+    choice: game.ui_renderer(),
+    frame,
+    /** A key event of the window. Gives whether the page must not do its default action. */
+    key(event, down) {
+      setTouch(false);
+      game.ui_key(
+        event.code,
+        event.key,
+        down,
+        event.repeat,
+        event.shiftKey,
+        event.ctrlKey,
+        event.altKey,
+        event.metaKey,
+        event.timeStamp,
+      );
+      if (down) frameNow();
+      return !browserKey(event);
+    },
+    /** Polls the gamepads with the standard mapping (one poll for each frame). */
+    pollGamepads(time) {
+      for (const pad of navigator.getGamepads()) {
+        if (pad?.mapping !== "standard") continue;
+        const buttons = Float32Array.from(pad.buttons, (button) => button.value);
+        game.ui_gamepad(pad.index, pad.id, buttons, Float32Array.from(pad.axes), time);
+      }
+    },
+    gamepadRemoved(index) {
+      game.ui_gamepad_removed(index, performance.now());
+    },
+    focus(active) {
+      game.ui_focus(active, performance.now());
+    },
+    /** Draws all again (after the classic view was on the screen). */
+    redraw() {
+      setViewport();
+      mirror.clear();
+      mirror.apply(game.ui_a11y_full());
+    },
+  };
+}
+
+/** Keys that stay with the browser: the Command (Meta) shortcuts, Tab (it moves the focus in
+ * the accessibility mirror), reload, full screen and the developer tools. */
+function browserKey(event) {
+  if (event.metaKey) return true;
+  if (["Tab", "F5", "F11", "F12"].includes(event.code)) return true;
+  return event.ctrlKey && event.shiftKey && ["KeyI", "KeyJ"].includes(event.code);
+}
+
+/** An element whose padding is the safe-area insets (`env(safe-area-inset-*)`). */
+function safeAreaProbe() {
+  const probe = document.createElement("div");
+  probe.style.cssText =
+    "position:fixed;inset:0;visibility:hidden;pointer-events:none;" +
+    "padding:env(safe-area-inset-top) env(safe-area-inset-right) " +
+    "env(safe-area-inset-bottom) env(safe-area-inset-left)";
+  document.body.append(probe);
+  return probe;
+}

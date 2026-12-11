@@ -1,0 +1,438 @@
+//! Model tests of the HUD: hit regions in the safe area and off the clear view, a name for
+//! each actionable accessibility node, valid scenes, and the id to target map.
+
+use super::*;
+use crate::a11y::A11yNode;
+use crate::hit::HitShape;
+use crate::input::prompts::{LegendItem, PromptSymbol};
+use crate::input::symbols::{KeyCap, MouseSymbol};
+use crate::layout::{Viewport, compute_layout};
+use crate::{Paint, Rgba, Scene, Shape, TextStyle};
+
+/// Text widths of half an em for each letter; symbols are 20 × 20 CSS px.
+pub struct FakePainter;
+
+impl TextMeasure for FakePainter {
+    #[expect(clippy::cast_precision_loss, reason = "short test texts")]
+    fn width(&self, text: &str, style: &TextStyle) -> f32 {
+        text.chars().count() as f32 * style.size_px * 0.5
+    }
+}
+
+impl HudPainter for FakePainter {
+    fn symbol_size(&self, _symbol: &Symbol, scale: f32) -> (f32, f32) {
+        (20.0 * scale, 20.0 * scale)
+    }
+
+    fn symbol(&self, _symbol: &Symbol, rect: RectF, _scale: f32) -> Vec<DrawItem> {
+        vec![DrawItem::Fill {
+            shape: Shape::Rect(rect),
+            paint: Paint::Solid(Rgba::rgb(1, 2, 3)),
+        }]
+    }
+}
+
+pub fn sample_state() -> HudState {
+    let item = |tile, name: &str, kind| HudItem {
+        tile,
+        name: name.to_owned(),
+        kind,
+    };
+    let keys = |text: &str| PromptSymbol::Keys(vec![vec![KeyCap::Text(text.to_owned())]]);
+    HudState {
+        health_level: 1,
+        health_points: 30,
+        weapon: Some(item(510, "Whip", ItemKind::Weapon)),
+        items: (0..12)
+            .map(|i| {
+                // An item with no name gets a fallback accessible name.
+                let name = if i == 3 {
+                    String::new()
+                } else {
+                    format!("Item number {i}")
+                };
+                item(500 + i, &name, ItemKind::Other)
+            })
+            .collect(),
+        selected: Some(2),
+        legend: vec![
+            LegendItem {
+                symbol: PromptSymbol::Mouse(MouseSymbol::Left),
+                text: "Walk",
+            },
+            LegendItem {
+                symbol: keys("Space"),
+                text: "Attack",
+            },
+        ],
+        map_prompt: Some(keys("M")),
+        journal_prompt: Some(keys("J")),
+        continue_prompt: Some(keys("Space")),
+        map_available: true,
+        paused: true,
+        bubble: Some(BubbleState {
+            text: "Find the AMULET of the old temple.\nThen come back.".into(),
+            anchor_x: 144,
+            anchor_y: 144,
+            scroll: 0,
+            last_scroll: 0,
+        }),
+        debug_zone: Some(42),
+        ..HudState::default()
+    }
+}
+
+/// Viewports of the device table of `layout` and the reference screenshots.
+fn viewports() -> Vec<Viewport> {
+    vec![
+        Viewport::new(1440.0, 900.0, 1.0),
+        Viewport::new(1366.0, 638.0, 1.0),
+        Viewport::new(692.0, 384.0, 1.0),
+        Viewport::new(1920.0, 1080.0, 1.25),
+        Viewport::new(390.0, 844.0, 3.0).with_touch(true),
+        Viewport::new(844.0, 390.0, 3.0).with_touch(true),
+        Viewport::new(820.0, 1180.0, 2.0).with_touch(true),
+        Viewport::new(1180.0, 820.0, 2.0).with_touch(true),
+        Viewport::new(375.0, 667.0, 2.0).with_touch(true),
+        Viewport::new(1440.0, 900.0, 2.0).with_touch(true),
+    ]
+}
+
+fn rect_of(shape: &HitShape) -> crate::IntRect {
+    match *shape {
+        HitShape::Rect(rect) => rect,
+        HitShape::Circle { center, radius }
+        | HitShape::Sector {
+            center,
+            outer_radius: radius,
+            ..
+        } => RectF::new(
+            center.x - radius,
+            center.y - radius,
+            2.0 * radius,
+            2.0 * radius,
+        )
+        .round_out(),
+    }
+}
+
+/// The regions that may lie on the clear view: the view, and the bubble that points into it.
+fn over_view_allowed(id: WidgetId) -> bool {
+    matches!(
+        id,
+        widget_id::VIEW | widget_id::BUBBLE | widget_id::BUBBLE_CLOSE
+    )
+}
+
+#[test]
+fn hits_stay_in_the_safe_area_and_off_the_clear_view() {
+    for viewport in viewports() {
+        let layout = compute_layout(viewport);
+        assert!(layout.is_supported(), "{viewport:?}");
+        let out = build(&sample_state(), &layout, &FakePainter);
+        let safe = viewport.safe_box().to_device(viewport.dpr);
+        let view = layout.rects.view.expect("a view").to_device(viewport.dpr);
+        assert!(out.hits.len() > 1, "hits at {viewport:?}");
+        for hit in &out.hits {
+            let rect = rect_of(&hit.shape);
+            if hit.id != widget_id::BUBBLE && hit.id != widget_id::BUBBLE_CLOSE {
+                assert_eq!(
+                    rect.intersection(&safe),
+                    Some(rect),
+                    "{:?} out of the safe area at {viewport:?}",
+                    hit.id
+                );
+            }
+            if !over_view_allowed(hit.id) {
+                assert!(
+                    !rect.intersects(&view),
+                    "{:?} over the clear view at {viewport:?}",
+                    hit.id
+                );
+            }
+        }
+    }
+}
+
+fn walk(nodes: &[A11yNode], seen: &mut Vec<WidgetId>) {
+    for node in nodes {
+        if node.clickable || node.focusable {
+            assert!(
+                node.name.as_deref().is_some_and(|name| !name.is_empty()),
+                "{:?} has no name",
+                node.id
+            );
+        }
+        assert!(!seen.contains(&node.id), "{:?} twice", node.id);
+        seen.push(node.id);
+        walk(&node.children, seen);
+    }
+}
+
+#[test]
+fn each_actionable_node_has_a_name_and_ids_are_unique() {
+    for viewport in viewports() {
+        let layout = compute_layout(viewport);
+        let out = build(&sample_state(), &layout, &FakePainter);
+        walk(&out.a11y, &mut Vec::new());
+        for hit in &out.hits {
+            if hit.focus.is_some() {
+                assert!(target(hit.id).is_some(), "{:?} has no target", hit.id);
+            }
+        }
+    }
+}
+
+fn find_live(nodes: &[A11yNode], live: &mut Vec<WidgetId>) {
+    for node in nodes {
+        if node.live.is_some() {
+            live.push(node.id);
+        }
+        find_live(&node.children, live);
+    }
+}
+
+#[test]
+fn the_bubble_and_paused_are_live() {
+    let layout = compute_layout(Viewport::new(1440.0, 900.0, 1.0));
+    let out = build(&sample_state(), &layout, &FakePainter);
+    let mut live = Vec::new();
+    find_live(&out.a11y, &mut live);
+    assert!(live.contains(&widget_id::BUBBLE_TEXT));
+    assert!(live.contains(&widget_id::PAUSED));
+}
+
+#[test]
+fn scenes_are_valid_and_part_ids_unique() {
+    for viewport in viewports() {
+        let layout = compute_layout(viewport);
+        let mut state = sample_state();
+        state.sound.panel_open = true;
+        state.sound.volumes = vec![("Music".into(), 5), ("Effects".into(), 9)];
+        state.sound.max_volume = 10;
+        state.drag = Some(DragState {
+            item: 0,
+            at: PointF::new(10.0, 10.0),
+            over_weapon: false,
+        });
+        let out = build(&state, &layout, &FakePainter);
+        let scene = Scene {
+            width: 1,
+            height: 1,
+            parts: out.parts,
+        };
+        assert_eq!(scene.check(), Ok(()), "{viewport:?}");
+    }
+}
+
+#[test]
+fn targets_of_items_and_volumes() {
+    assert_eq!(
+        target(WidgetId(widget_id::ITEM_FIRST.0 + 5)),
+        Some(HudTarget::Item(5))
+    );
+    assert_eq!(
+        target(WidgetId(widget_id::VOLUME_FIRST.0 + 1)),
+        Some(HudTarget::Volume(1))
+    );
+    assert_eq!(
+        target(widget_id::BUBBLE_CLOSE),
+        Some(HudTarget::BubbleClose)
+    );
+    assert_eq!(target(widget_id::TITLE), None);
+}
+
+#[test]
+fn too_small_has_its_button() {
+    let viewport = Viewport::new(500.0, 300.0, 2.0);
+    let out = build_too_small(&viewport, &FakePainter);
+    assert_eq!(out.hits.len(), 1);
+    assert_eq!(target(out.hits[0].id), Some(HudTarget::ContinueSmaller));
+    walk(&out.a11y, &mut Vec::new());
+}
+
+#[test]
+fn tile_sources_are_in_the_atlas() {
+    assert_eq!(tile_source(0), crate::IntRect::new(0, 0, 32, 32));
+    assert_eq!(tile_source(65), crate::IntRect::new(32, 32, 32, 32));
+}
+
+/// In the narrow three columns (692 × 384) the Map and Journal buttons are in the left
+/// column under the title, and take mouse clicks.
+#[test]
+fn map_and_journal_buttons_are_in_the_left_column_at_692_by_384() {
+    let layout = compute_layout(Viewport::new(692.0, 384.0, 1.0));
+    let column = layout.rects.side_columns[0].to_device(1.0);
+    let state = HudState {
+        input: crate::input::detect::InputKind::Mouse,
+        map_prompt: None,
+        journal_prompt: None,
+        ..sample_state()
+    };
+    let out = build(&state, &layout, &FakePainter);
+    for (id, wanted) in [
+        (widget_id::MAP_BUTTON, HudTarget::MapButton),
+        (widget_id::JOURNAL_BUTTON, HudTarget::JournalButton),
+    ] {
+        let region = out
+            .hits
+            .iter()
+            .find(|hit| hit.id == id)
+            .expect("a hit region for the row");
+        let rect = rect_of(&region.shape);
+        assert!(
+            rect.intersection(&column) == Some(rect),
+            "{id:?} in the left column"
+        );
+        assert_eq!(target(id), Some(wanted));
+    }
+}
+
+/// The number in the health ring has the middle of its capitals in the middle of the ring,
+/// as button labels ([`crate::theme::CAPS_DROP_EM`]).
+#[test]
+fn badge_numbers_are_centered_on_their_capitals() {
+    let layout = compute_layout(Viewport::new(1440.0, 900.0, 1.0));
+    let out = build(&sample_state(), &layout, &FakePainter);
+    let health = out
+        .parts
+        .iter()
+        .find(|part| part.id == part_id::HEALTH)
+        .expect("a health part");
+    let ring = health
+        .items
+        .iter()
+        .find_map(|item| match item {
+            DrawItem::Stroke {
+                shape: Shape::Ellipse(rect),
+                ..
+            } => Some(*rect),
+            _ => None,
+        })
+        .expect("the ring");
+    let number = health
+        .items
+        .iter()
+        .find_map(|item| match item {
+            DrawItem::Text(line) if line.spans[0].text == "90" => Some(line),
+            _ => None,
+        })
+        .expect("the percent");
+    let size = number.spans[0].style.size_px;
+    let line_mid = number.origin.y + size * draw::LINE_HEIGHT_EM / 2.0;
+    let caps_mid = line_mid - size * crate::theme::CAPS_DROP_EM;
+    assert!(
+        (caps_mid - ring.center().y).abs() < 0.01,
+        "capitals at {caps_mid}, ring at {}",
+        ring.center().y
+    );
+}
+
+/// The use hint as drawn: "Use" or "Use item", whether an item picture follows it, the item
+/// name when it follows (after the picture), and whether the hint is dimmed.
+struct UseHint {
+    text: String,
+    picture: bool,
+    name: Option<String>,
+    dimmed: bool,
+}
+
+fn use_hint(state: &HudState, viewport: Viewport) -> UseHint {
+    let layout = compute_layout(viewport);
+    let out = build(state, &layout, &FakePainter);
+    for part in &out.parts {
+        let items = &part.items;
+        let Some(index) = items.iter().position(|item| {
+            matches!(item, DrawItem::Text(line) if matches!(line.spans[0].text.as_str(), "Use" | "Use item"))
+        }) else {
+            continue;
+        };
+        let DrawItem::Text(line) = &items[index] else {
+            unreachable!()
+        };
+        let name = items[index + 1..]
+            .iter()
+            .find(|item| !matches!(item, DrawItem::Image(_)))
+            .and_then(|item| match item {
+                DrawItem::Text(line) => Some(line.spans[0].text.clone()),
+                _ => None,
+            });
+        let dimmed = matches!(
+            items[..index].iter().rev().find(|item| matches!(item, DrawItem::PushLayer(_) | DrawItem::PopLayer)),
+            Some(DrawItem::PushLayer(layer)) if layer.opacity < 255
+        );
+        return UseHint {
+            text: line.spans[0].text.clone(),
+            picture: matches!(items.get(index + 1), Some(DrawItem::Image(_))),
+            name,
+            dimmed,
+        };
+    }
+    panic!("no use hint at {viewport:?}");
+}
+
+fn use_hint_viewports() -> Vec<(InputKind, Viewport)> {
+    vec![
+        (InputKind::Keyboard, Viewport::new(1440.0, 900.0, 1.0)),
+        (InputKind::Gamepad, Viewport::new(692.0, 384.0, 1.0)),
+        (InputKind::Mouse, Viewport::new(1366.0, 638.0, 1.0)),
+        (
+            InputKind::Touch,
+            Viewport::new(1440.0, 900.0, 2.0).with_touch(true),
+        ),
+        (
+            InputKind::Touch,
+            Viewport::new(390.0, 844.0, 3.0).with_touch(true),
+        ),
+    ]
+}
+
+fn with_selected_name(input: InputKind, name: &str) -> HudState {
+    let mut state = HudState {
+        input,
+        ..sample_state()
+    };
+    state.items[2].name = name.to_owned();
+    state
+}
+
+#[test]
+fn the_use_hint_names_the_selected_item_when_it_fits() {
+    for (input, viewport) in use_hint_viewports() {
+        let state = with_selected_name(input, "ROPE");
+        let hint = use_hint(&state, viewport);
+        assert_eq!(hint.text, "Use", "{input:?}");
+        assert!(hint.picture, "{input:?}");
+        assert_eq!(hint.name.as_deref(), Some("ROPE"), "{input:?}");
+        assert!(!hint.dimmed, "{input:?}");
+    }
+}
+
+#[test]
+fn the_use_hint_keeps_the_picture_when_the_name_does_not_fit() {
+    let long = "A VERY LONG ITEM NAME ".repeat(8);
+    for (input, viewport) in use_hint_viewports() {
+        let state = with_selected_name(input, &long);
+        let hint = use_hint(&state, viewport);
+        assert_eq!(hint.text, "Use", "{input:?}");
+        assert!(hint.picture, "{input:?}");
+        assert_ne!(hint.name.as_deref(), Some(long.as_str()), "{input:?}");
+        assert!(!hint.dimmed, "{input:?}");
+    }
+}
+
+#[test]
+fn the_use_hint_with_no_selection_is_use_item_dimmed_for_keys_only() {
+    for (input, viewport) in use_hint_viewports() {
+        let state = HudState {
+            input,
+            selected: None,
+            ..sample_state()
+        };
+        let hint = use_hint(&state, viewport);
+        assert_eq!(hint.text, "Use item", "{input:?}");
+        assert!(!hint.picture, "{input:?}");
+        let keys = matches!(input, InputKind::Keyboard | InputKind::Gamepad);
+        assert_eq!(hint.dimmed, keys, "{input:?}");
+    }
+}

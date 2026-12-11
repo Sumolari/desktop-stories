@@ -16,6 +16,7 @@ pub mod a11y;
 pub mod dialogs;
 pub mod fog;
 pub mod hit;
+pub mod hud;
 pub mod hud_geometry;
 pub mod input;
 pub mod journal;
@@ -23,6 +24,8 @@ pub mod layout;
 pub mod map;
 pub mod options;
 pub mod screens;
+pub mod theme;
+pub mod ui;
 
 use std::collections::{HashMap, HashSet};
 

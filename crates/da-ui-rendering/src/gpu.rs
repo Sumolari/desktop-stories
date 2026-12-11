@@ -8,6 +8,7 @@ pub mod paint;
 pub mod paths;
 mod renderer;
 pub mod shadow;
+pub mod surface;
 
 pub use context::{GpuContext, GpuDraw};
 pub use renderer::GpuRenderer;

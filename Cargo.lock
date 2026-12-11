@@ -644,6 +644,7 @@ name = "da-ui-rendering"
 version = "0.1.0"
 dependencies = [
  "cosmic-text",
+ "da-engine",
  "da-formats",
  "da-frontend",
  "da-input",
@@ -669,11 +670,18 @@ dependencies = [
 name = "da-web"
 version = "0.1.0"
 dependencies = [
+ "accesskit",
  "da-engine",
  "da-formats",
  "da-frontend",
  "da-input",
+ "da-ui-model",
+ "da-ui-rendering",
+ "tiny-skia",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "wgpu",
 ]
 
 [[package]]

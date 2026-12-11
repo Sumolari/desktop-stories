@@ -85,12 +85,85 @@ pub mod kind_rule {
     pub const TABLET_PORTRAIT_WIDTH: f64 = 700.0;
 }
 
+/// The text widths that set the height of the title block (`hud::title`), in em of the font
+/// size. A test of `da-ui-rendering` (`tests/hud.rs`) measures them with the real fonts.
+pub mod title_rule {
+    /// "DESKTOP ADVENTURES" in the title font (Josefin Sans 700, tracking 0.1 em).
+    pub const NAME_EM: f64 = 13.85;
+    /// "ADVENTURES", the longer line of the name on two lines, in the title font.
+    pub const LONG_LINE_EM: f64 = 7.95;
+    /// "OPTIONS" in the button font.
+    pub const OPTIONS_EM: f64 = 5.05;
+}
+
+/// The looks of the title block, as `hud::title` draws them for a block height.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TitleLook {
+    /// The name (20 px) over the buttons. The block gets the height of two lines of the name
+    /// when the name does not fit on one line.
+    Big,
+    /// The name (16 px) over smaller buttons, on one or two lines as `Big`.
+    Medium,
+    /// The name (16 px) on two lines, with the buttons on its right.
+    Bar,
+    /// `Bar` in a side column: the pads above and below the buttons are as wide as the pads
+    /// at the sides.
+    PaddedBar,
+}
+
+impl TitleLook {
+    /// The height of the title block for a block `width` points wide.
+    #[must_use]
+    pub fn height(self, width: f64) -> f64 {
+        use title_rule::NAME_EM;
+        let (name_px, room, one_line, two_lines) = match self {
+            Self::Big => (20.0, width - 32.0, 104.0, 128.0),
+            Self::Medium => (16.0, width - 20.0, 72.0, 90.0),
+            Self::Bar => return 56.0,
+            Self::PaddedBar => return 44.0 + 2.0 * 12.0,
+        };
+        if NAME_EM * name_px <= room {
+            one_line
+        } else {
+            two_lines
+        }
+    }
+
+    /// The narrowest block of the bar look: the 12 px pads, the longer line of the name at
+    /// 16 px, 8 px gaps, the 44 px sound button and the Options button (15 px label, 32 px
+    /// of pads).
+    #[must_use]
+    pub fn bar_width() -> f64 {
+        use title_rule::{LONG_LINE_EM, OPTIONS_EM};
+        (24.0 + LONG_LINE_EM * 16.0 + 8.0 + 44.0 + 8.0 + OPTIONS_EM * 15.0 + 32.0).ceil()
+    }
+
+    /// The look of a title block in a side column `width` points wide: the bar when it fits,
+    /// else the name over the buttons.
+    #[must_use]
+    pub fn for_column(width: f64) -> Self {
+        if width >= Self::bar_width() {
+            Self::PaddedBar
+        } else {
+            Self::Big
+        }
+    }
+}
+
+/// The height of the title block in a side column `width` points wide.
+fn column_title_height(width: f64) -> f64 {
+    TitleLook::for_column(width).height(width)
+}
+
 /// Blocks of the side columns, shared by the layouts that stack them.
 pub mod blocks {
-    pub const TITLE_HEIGHT: f64 = 104.0;
     pub const HEALTH_HEIGHT: f64 = 136.0;
+    /// The health and weapon block on one row (short columns).
+    pub const HEALTH_LINE_HEIGHT: f64 = 56.0;
     pub const COLUMN_GAP: f64 = 16.0;
     pub const INVENTORY_MIN_HEIGHT: f64 = 96.0;
+    /// The space between the side columns and the top and bottom of the screen.
+    pub const SIDE_EDGE: f64 = 16.0;
 }
 
 pub mod two_columns {
@@ -98,23 +171,71 @@ pub mod two_columns {
     pub const GAP: f64 = 32.0;
     pub const LEGEND_GAP: f64 = 12.0;
     pub const LEGEND_HEIGHT: f64 = 56.0;
+    /// Two columns need an inventory with its prompt line (`hud::inventory`); else the
+    /// layout has three columns.
+    pub const MIN_INVENTORY: f64 = 160.0;
 }
 
 pub mod three_columns {
+    /// The left column is this wide, or as wide as the bar look of the title when it fits.
     pub const LEFT: f64 = 200.0;
     pub const RIGHT: f64 = 300.0;
     pub const GAP: f64 = 32.0;
     pub const LEGEND_HEIGHT: f64 = 128.0;
+    /// The Map and Journal buttons under the title, side by side, as the corner buttons of
+    /// two columns.
+    pub const BUTTONS: f64 = 64.0;
+    pub const BUTTON_GAP: f64 = 24.0;
+    /// The key badge sticks out under the buttons by this much (`hud::corner`).
+    pub const BADGE_ROOM: f64 = 8.0;
+}
+
+/// Three columns for narrow landscape screens: the left column has the title and the
+/// legend, the right column the health and weapon and the inventory with one item in each
+/// row.
+pub mod narrow_three_columns {
+    pub const EDGE: f64 = 8.0;
+    pub const GAP: f64 = 8.0;
+    pub const LEFT_MIN: f64 = 150.0;
+    pub const LEFT_MAX: f64 = 200.0;
+    pub const RIGHT_MIN: f64 = 180.0;
+    /// A right column narrower than this has the health and the weapon on two rows.
+    pub const HEALTH_LINE_FROM: f64 = 240.0;
+    pub const LEGEND_MIN_HEIGHT: f64 = 100.0;
+    /// The Map and Journal buttons under the title are as big as fits, from `MIN_BUTTONS` to
+    /// `MAX_BUTTONS`, and leave `LEGEND_ROOM` for the legend: the rows of the longest legend
+    /// (keyboard, with "Walk" under the keys).
+    pub const MIN_BUTTONS: f64 = 32.0;
+    pub const MAX_BUTTONS: f64 = 64.0;
+    pub const BUTTON_GAP: f64 = 16.0;
+    pub const LEGEND_ROOM: f64 = 170.0;
+}
+
+/// The tablet portrait layout for keyboard, mouse and gamepad: under the play area, the
+/// title, the health and the legend on the left, the inventory on the right.
+pub mod tablet_portrait_keys {
+    pub const LEFT: f64 = 340.0;
+    /// The inventory takes at least this part of the viewport width.
+    pub const MIN_INVENTORY_PART: f64 = 0.5;
+    pub const LEGEND_MIN_HEIGHT: f64 = 128.0;
+    pub const ITEM_COLUMNS: u32 = 2;
+}
+
+/// The phone portrait layout for keyboard, mouse and gamepad.
+pub mod portrait_keys {
+    pub const LEGEND_HEIGHT: f64 = 110.0;
+    pub const INVENTORY_MAX: f64 = 260.0;
+    /// The items show their names in this number of columns.
+    pub const ITEM_COLUMNS: u32 = 2;
 }
 
 pub mod touch_landscape {
-    pub const SIDE: f64 = 308.0;
+    pub const SIDE: f64 = 320.0;
     pub const EDGE: f64 = 16.0;
     pub const MIN_GAP: f64 = 32.0;
     pub const CONTROL: f64 = 172.0;
-    pub const BUTTONS: f64 = 64.0;
-    pub const BUTTON_GAP: f64 = 20.0;
-    pub const BUTTONS_TO_ATTACK: f64 = 24.0;
+    pub const BUTTONS: f64 = 56.0;
+    pub const BUTTON_GAP: f64 = 12.0;
     pub const HINT_HEIGHT: f64 = 40.0;
     pub const HINT_GAP: f64 = 12.0;
 }
@@ -124,9 +245,16 @@ pub mod tablet_landscape {
     pub const GAP: f64 = 16.0;
     pub const MIN_SIDE: f64 = 200.0;
     pub const CONTROL: f64 = 172.0;
+    pub const MIN_CONTROL: f64 = 120.0;
     pub const BUTTONS: f64 = 56.0;
     pub const COLUMN_GAP: f64 = 12.0;
+    /// Health and weapon on one row: the 32 px ring with the 14 px pads of that look on all
+    /// sides (`hud::health`).
+    pub const HEALTH_HEIGHT: f64 = 60.0;
     pub const HINT_HEIGHT: f64 = 40.0;
+    /// The walk pad and Attack are this much above the bottom of their columns, nearer to
+    /// the thumbs of hands that hold the tablet.
+    pub const LIFT: f64 = 40.0;
 }
 
 pub mod phone_landscape {
@@ -137,15 +265,11 @@ pub mod phone_landscape {
     pub const MIN_SIDE: f64 = 120.0;
     pub const MAX_CONTROL: f64 = 124.0;
     pub const MIN_CONTROL: f64 = 88.0;
-    pub const TITLE_HEIGHT: f64 = 72.0;
-    /// In a column narrower than [`NARROW_BELOW`], the name of the game takes two lines.
-    pub const NARROW_TITLE_HEIGHT: f64 = 90.0;
-    pub const NARROW_BELOW: f64 = 172.0;
     pub const HEALTH_HEIGHT: f64 = 88.0;
     pub const HINT_HEIGHT: f64 = 32.0;
     pub const HINT_GAP: f64 = 6.0;
     pub const BUTTONS: f64 = 44.0;
-    /// The pad and Attack are at most the column width less this.
+    /// The pad is at most the column width less this.
     pub const CONTROL_INSET: f64 = 10.0;
     pub const THREE_ITEM_COLUMNS_FROM: f64 = 170.0;
 }
@@ -156,7 +280,6 @@ pub mod tablet_portrait {
     pub const GAP: f64 = 16.0;
     pub const TITLE_WIDTH: f64 = 360.0;
     pub const ROW_HEIGHT: f64 = 56.0;
-    pub const INVENTORY_HEIGHT: f64 = 152.0;
     pub const CONTROL: f64 = 172.0;
     pub const BOTTOM: f64 = 24.0;
     pub const BUTTONS: f64 = 56.0;
@@ -170,15 +293,17 @@ pub mod portrait {
     pub const TOP: f64 = 16.0;
     pub const GAP: f64 = 6.0;
     pub const EDGE: f64 = 8.0;
-    pub const TITLE_HEIGHT: f64 = 44.0;
     pub const ROW_GAP: f64 = 8.0;
-    pub const HEALTH_HEIGHT: f64 = 40.0;
-    pub const INVENTORY_HEIGHT: f64 = 96.0;
+    /// With touch, the rows of the title, the health and the inventory are closer, so that
+    /// the touch controls keep their room.
+    pub const TOUCH_ROW_GAP: f64 = 2.0;
+    /// With touch: the title takes two lines, so the inventory is one row. It is higher than
+    /// the row, so that the shadows of the items have room (`hud::inventory`).
+    pub const INVENTORY_HEIGHT: f64 = 92.0;
     pub const MIN_GAP: f64 = 8.0;
-    pub const PROMPT_HEIGHT: f64 = 24.0;
     pub const CONTROLS_EDGE: f64 = 16.0;
     pub const BUTTONS: f64 = 48.0;
-    pub const BUTTONS_GAP: f64 = 16.0;
+    pub const BUTTONS_GAP: f64 = 4.0;
     pub const CONTROL: f64 = 160.0;
     pub const BOTTOM: f64 = 12.0;
 }
@@ -187,7 +312,6 @@ pub mod compact_portrait {
     pub const TOP: f64 = 8.0;
     pub const GAP: f64 = 8.0;
     pub const EDGE: f64 = 8.0;
-    pub const TITLE_HEIGHT: f64 = 44.0;
     pub const INVENTORY_HEIGHT: f64 = 86.0;
     pub const MIN_GAP: f64 = 8.0;
     pub const CONTROLS_EDGE: f64 = 12.0;
@@ -510,7 +634,7 @@ pub struct Layout {
     pub overflow: Option<Overflow>,
     /// The scale of the parts other than the play area (portrait scaled), else 1.
     pub scale: f64,
-    /// The item columns of the phone landscape inventory; `None` in other layouts.
+    /// The item columns of the inventory, for the layouts that set them ([`Layout::inventory_mode`]).
     pub inventory_columns: Option<u32>,
     pub rects: Regions,
 }
@@ -605,10 +729,10 @@ fn min_of(values: &[f64]) -> f64 {
     values.iter().copied().fold(f64::INFINITY, f64::min)
 }
 
-/// Keeps the vertical span of a column inside the box.
-fn clamp_to_box(r: Rect, outer: Rect) -> Rect {
-    let top = r.y.max(outer.y);
-    let bottom = r.bottom().min(outer.bottom());
+/// Keeps the vertical span of a column inside the box, `edge` from its top and bottom.
+fn clamp_to_box(r: Rect, outer: Rect, edge: f64) -> Rect {
+    let top = r.y.max(outer.y + edge);
+    let bottom = r.bottom().min(outer.bottom() - edge);
     Rect::new(r.x, top, r.w, bottom - top)
 }
 
@@ -671,7 +795,7 @@ fn stack_column(
         y += h + blocks::COLUMN_GAP;
         r
     };
-    let title = with_title.then(|| take(blocks::TITLE_HEIGHT));
+    let title = with_title.then(|| take(column_title_height(column.w)));
     let health = with_health.then(|| take(blocks::HEALTH_HEIGHT));
     (
         title,
@@ -723,9 +847,10 @@ fn two_columns(tile_pt: f64, space: Space) -> Option<Parts> {
     let column = clamp_to_box(
         Rect::new(x + play_size + GAP, play.y, SIDE, play_size + under),
         area,
+        blocks::SIDE_EDGE,
     );
     let (title, health, inventory) = stack_column(column, true, true);
-    if inventory.h < blocks::INVENTORY_MIN_HEIGHT - EPSILON {
+    if inventory.h < two_columns::MIN_INVENTORY - EPSILON {
         return None;
     }
     let (map, journal) = corner_buttons(view, tile_pt, fog, area);
@@ -743,12 +868,18 @@ fn two_columns(tile_pt: f64, space: Space) -> Option<Parts> {
 }
 
 fn three_columns(tile_pt: f64, space: Space) -> Option<Parts> {
-    use three_columns::{GAP, LEFT, LEGEND_HEIGHT, RIGHT};
+    use three_columns::{BADGE_ROOM, BUTTON_GAP, BUTTONS, GAP, LEFT, LEGEND_HEIGHT, RIGHT};
     let area = space.content;
     let width_limit = fog_limit(area.w - LEFT - RIGHT - 2.0 * GAP, tile_pt);
     let fog = landscape_fog(tile_pt, area.h, width_limit)?;
     let play_size = VIEW * tile_pt + 2.0 * fog;
-    let x = area.x + (area.w - LEFT - GAP - play_size - GAP - RIGHT) / 2.0 + LEFT + GAP;
+    let free = area.w - 2.0 * blocks::SIDE_EDGE - play_size - 2.0 * GAP - RIGHT;
+    let left_w = if free >= TitleLook::bar_width() - EPSILON {
+        LEFT.max(TitleLook::bar_width())
+    } else {
+        LEFT
+    };
+    let x = area.x + (area.w - left_w - GAP - play_size - GAP - RIGHT) / 2.0 + left_w + GAP;
     let (play, view) = place_play(
         x,
         area.y + (area.h - play_size) / 2.0,
@@ -757,26 +888,40 @@ fn three_columns(tile_pt: f64, space: Space) -> Option<Parts> {
         space.snap,
         Rounding::Nearest,
     );
-    let left_column = clamp_to_box(Rect::new(x - GAP - LEFT, play.y, LEFT, play_size), area);
+    let left_column = clamp_to_box(
+        Rect::new(x - GAP - left_w, play.y, left_w, play_size),
+        area,
+        blocks::SIDE_EDGE,
+    );
     let right_column = clamp_to_box(
         Rect::new(x + play_size + GAP, play.y, RIGHT, play_size),
         area,
+        blocks::SIDE_EDGE,
     );
     let (_, health, inventory) = stack_column(right_column, false, true);
     if inventory.h < blocks::INVENTORY_MIN_HEIGHT - EPSILON {
         return None;
     }
-    let title = Rect::new(left_column.x, left_column.y, LEFT, blocks::TITLE_HEIGHT);
+    let title = Rect::new(
+        left_column.x,
+        left_column.y,
+        left_w,
+        column_title_height(left_w),
+    );
+    let buttons_y = title.bottom() + blocks::COLUMN_GAP;
+    let buttons_x = left_column.x + (left_w - 2.0 * BUTTONS - BUTTON_GAP) / 2.0;
+    let map = Rect::new(buttons_x, buttons_y, BUTTONS, BUTTONS);
+    let journal = Rect::new(map.right() + BUTTON_GAP, buttons_y, BUTTONS, BUTTONS);
+    let legend_y = map.bottom() + BADGE_ROOM + blocks::COLUMN_GAP;
     let legend = Rect::new(
         left_column.x,
-        left_column.bottom() - LEGEND_HEIGHT,
-        LEFT,
-        LEGEND_HEIGHT,
+        legend_y,
+        left_w,
+        left_column.bottom() - legend_y,
     );
-    if legend.y < title.bottom() + blocks::COLUMN_GAP - EPSILON {
+    if legend.h < LEGEND_HEIGHT - EPSILON {
         return None;
     }
-    let (map, journal) = corner_buttons(view, tile_pt, fog, area);
     let mut parts = Parts::new(LayoutKind::ThreeColumns, fog, play, view);
     let regions = &mut parts.rects;
     regions.legend = Some(legend);
@@ -789,31 +934,224 @@ fn three_columns(tile_pt: f64, space: Space) -> Option<Parts> {
     Some(parts)
 }
 
-/// Desktop landscape: for each tile size, two columns win when they fit, else three columns.
-fn desktop_landscape(tile_pt: f64, space: Space) -> Option<Parts> {
-    two_columns(tile_pt, space).or_else(|| three_columns(tile_pt, space))
+/// Three columns for short and narrow screens (844 × 390, 692 × 384). The left column has
+/// the title, the Map and Journal buttons under it, and the legend. The right column has the
+/// health and weapon (on one row, or on two rows in a narrow column), and the inventory.
+fn narrow_three_columns(tile_pt: f64, space: Space) -> Option<Parts> {
+    use narrow_three_columns::{
+        BUTTON_GAP, EDGE, GAP, HEALTH_LINE_FROM, LEFT_MAX, LEFT_MIN, LEGEND_MIN_HEIGHT,
+        LEGEND_ROOM, MAX_BUTTONS, MIN_BUTTONS, RIGHT_MIN,
+    };
+    let area = space.content;
+    let width_limit = fog_limit(
+        area.w - 2.0 * EDGE - 2.0 * GAP - LEFT_MIN - RIGHT_MIN,
+        tile_pt,
+    );
+    let fog = landscape_fog(tile_pt, area.h, width_limit)?;
+    let play_size = VIEW * tile_pt + 2.0 * fog;
+    let sides = area.w - 2.0 * EDGE - 2.0 * GAP - play_size;
+    let left_w = LEFT_MAX.min(sides - RIGHT_MIN);
+    if left_w < LEFT_MIN - EPSILON {
+        return None;
+    }
+    let right_w = sides - left_w;
+    let x = area.x + EDGE + left_w + GAP;
+    let (play, view) = place_play(
+        x,
+        area.y + (area.h - play_size) / 2.0,
+        tile_pt,
+        fog,
+        space.snap,
+        Rounding::Nearest,
+    );
+    let (top, bottom) = (area.y + EDGE, area.bottom() - EDGE);
+    let left = Rect::new(area.x + EDGE, top, left_w, bottom - top);
+    let right = Rect::new(x + play_size + GAP, top, right_w, bottom - top);
+    let title = Rect::new(left.x, top, left_w, TitleLook::Medium.height(left_w));
+    let health_h = if right_w < HEALTH_LINE_FROM {
+        phone_landscape::HEALTH_HEIGHT
+    } else {
+        blocks::HEALTH_LINE_HEIGHT
+    };
+    let health = Rect::new(right.x, top, right_w, health_h);
+    let inventory_y = health.bottom() + GAP;
+    let inventory = Rect::new(right.x, inventory_y, right_w, bottom - inventory_y);
+    if inventory.h < blocks::INVENTORY_MIN_HEIGHT - EPSILON {
+        return None;
+    }
+    let buttons_y = title.bottom() + GAP;
+    let side = min_of(&[
+        MAX_BUTTONS,
+        (left_w - BUTTON_GAP) / 2.0,
+        bottom - LEGEND_ROOM - GAP - three_columns::BADGE_ROOM - buttons_y,
+    ]);
+    if side < MIN_BUTTONS - EPSILON {
+        return None;
+    }
+    let map = Rect::new(
+        left.x + (left_w - 2.0 * side - BUTTON_GAP) / 2.0,
+        buttons_y,
+        side,
+        side,
+    );
+    let journal = Rect::new(map.right() + BUTTON_GAP, buttons_y, side, side);
+    let legend_y = map.bottom() + three_columns::BADGE_ROOM + GAP;
+    let legend = Rect::new(left.x, legend_y, left_w, bottom - legend_y);
+    if legend.h < LEGEND_MIN_HEIGHT - EPSILON {
+        return None;
+    }
+    let mut parts = Parts::new(LayoutKind::ThreeColumns, fog, play, view);
+    let regions = &mut parts.rects;
+    regions.legend = Some(legend);
+    regions.side_columns = vec![left, right];
+    regions.title = Some(title);
+    regions.health = Some(health);
+    regions.inventory = Some(inventory);
+    regions.map_button = Some(map);
+    regions.journal_button = Some(journal);
+    Some(parts)
 }
 
-/// Walk hint and walk pad at the bottom of a column, the pad centered. Gives (pad, hint).
-fn pad_at_bottom(column: Rect, control: f64, hint_height: f64, hint_gap: f64) -> (Rect, Rect) {
+/// Desktop landscape: for each tile size, two columns win when they fit, else three
+/// columns, else three narrow columns.
+fn desktop_landscape(tile_pt: f64, space: Space) -> Option<Parts> {
+    two_columns(tile_pt, space)
+        .or_else(|| three_columns(tile_pt, space))
+        .or_else(|| narrow_three_columns(tile_pt, space))
+}
+
+/// The width of the walk hint text ("Or tap a tile to walk to it", `hud::legend`), with a small
+/// margin.
+const HINT_TEXT_WIDTH: f64 = 156.0;
+
+/// The gap between a control and the game area when it is twice the gap between the control
+/// and the side of the screen: `room` is the space between the game area and the side.
+fn inner_gap(room: f64, control: f64) -> f64 {
+    2.0 * (room - control) / 3.0
+}
+
+/// Moves the Attack group sideways so that Attack is twice as far from the game area as from
+/// the right side of `area`; Map and Journal move with it.
+fn space_attack(group: AttackGroup, area: Rect, play: Rect) -> AttackGroup {
+    let reach = group.attack.x - group.map.x;
+    // When the room is short, Map and Journal stay off the game area: Attack goes nearer to
+    // the side than the rule says.
+    let x = (play.right() + inner_gap(area.right() - play.right(), group.attack.w))
+        .max(play.right() + reach)
+        .min(area.right() - group.attack.w);
+    let dx = x - group.attack.x;
+    let shift = |r: Rect| Rect::new(r.x + dx, r.y, r.w, r.h);
+    AttackGroup {
+        attack: shift(group.attack),
+        map: shift(group.map),
+        journal: shift(group.journal),
+        top: group.top,
+    }
+}
+
+/// The walk pad twice as far from the game area as from the left side of `area`, as Attack on
+/// the right; at the height of Attack (or on its bottom when the pad is bigger), and the walk
+/// hint centered over it, as wide as `column` when that fits. Gives (pad, hint).
+fn mirror_pad(
+    area: Rect,
+    play: Rect,
+    attack: Rect,
+    control: f64,
+    column: Rect,
+    hint: (f64, f64),
+) -> (Rect, Rect) {
+    let (hint_height, hint_gap) = hint;
+    let center_x = play.x - inner_gap(play.x - area.x, control) - control / 2.0;
+    // A pad bigger than Attack has its bottom on the bottom of Attack, so it stays inside.
+    let center_y = (attack.y + attack.h / 2.0).min(attack.bottom() - control / 2.0);
     let walk_pad = Rect::new(
-        column.x + (column.w - control) / 2.0,
-        column.bottom() - control,
+        center_x - control / 2.0,
+        center_y - control / 2.0,
         control,
         control,
     );
-    let walk_hint = Rect::new(
-        column.x,
-        walk_pad.y - hint_gap - hint_height,
+    let hint_w = min_of(&[
         column.w,
+        2.0 * (center_x - area.x),
+        2.0 * (play.x - center_x),
+    ]);
+    // Near the left side there is no room for the whole hint centered over the pad: it starts
+    // at the side, as near to the middle of the pad as it can be.
+    let (hint_x, hint_w) = if hint_w < HINT_TEXT_WIDTH {
+        (area.x, HINT_TEXT_WIDTH)
+    } else {
+        (center_x - hint_w / 2.0, hint_w)
+    };
+    let walk_hint = Rect::new(
+        hint_x,
+        walk_pad.y - hint_gap - hint_height,
+        hint_w,
         hint_height,
     );
     (walk_pad, walk_hint)
 }
 
+/// The sizes of the Attack group of a touch layout.
+#[derive(Clone, Copy)]
+struct AttackSizes {
+    control: f64,
+    min_control: f64,
+    buttons: f64,
+    gap: f64,
+}
+
+/// The Attack group of a touch layout.
+#[derive(Clone, Copy)]
+struct AttackGroup {
+    attack: Rect,
+    map: Rect,
+    journal: Rect,
+    /// The top of the highest of the three.
+    top: f64,
+}
+
+/// Attack at the bottom right of `column` with its bottom at `bottom`, and the Map and
+/// Journal buttons on its left, Map over Journal, so that Attack is nearest to the right thumb
+/// and the two buttons are near it. Attack can move right up to `right_limit` and get smaller
+/// down to `min_control`. Gives `None` when the group does not fit.
+fn attack_group(
+    column: Rect,
+    bottom: f64,
+    right_limit: f64,
+    sizes: AttackSizes,
+) -> Option<AttackGroup> {
+    let AttackSizes {
+        control,
+        min_control,
+        buttons,
+        gap,
+    } = sizes;
+    let control = control.min(right_limit - column.x - buttons - gap);
+    if control < min_control - EPSILON {
+        return None;
+    }
+    let attack_right = (column.x + buttons + gap + control)
+        .max(column.right())
+        .min(right_limit);
+    let attack = Rect::new(attack_right - control, bottom - control, control, control);
+    let stack = 2.0 * buttons + gap;
+    let stack_y = (attack.y + (control - stack) / 2.0).min(bottom - stack);
+    let x = attack.x - gap - buttons;
+    let map = Rect::new(x, stack_y, buttons, buttons);
+    let journal = Rect::new(x, map.bottom() + gap, buttons, buttons);
+    Some(AttackGroup {
+        attack,
+        map,
+        journal,
+        top: attack.y.min(stack_y),
+    })
+}
+
+/// Touch on a large landscape screen (1440 × 900): the title and the walk pad on the left,
+/// the health, the inventory and the Attack group on the right.
 fn touch_landscape(tile_pt: f64, space: Space) -> Option<Parts> {
     use touch_landscape::{
-        BUTTON_GAP, BUTTONS, BUTTONS_TO_ATTACK, CONTROL, EDGE, HINT_GAP, HINT_HEIGHT, MIN_GAP, SIDE,
+        BUTTON_GAP, BUTTONS, CONTROL, EDGE, HINT_GAP, HINT_HEIGHT, MIN_GAP, SIDE,
     };
     let area = space.content;
     let width_limit = fog_limit(area.w - 2.0 * (EDGE + SIDE + MIN_GAP), tile_pt);
@@ -827,36 +1165,47 @@ fn touch_landscape(tile_pt: f64, space: Space) -> Option<Parts> {
         space.snap,
         Rounding::Nearest,
     );
-    let left = clamp_to_box(Rect::new(area.x + EDGE, play.y, SIDE, play_size), area);
+    let left = clamp_to_box(
+        Rect::new(area.x + EDGE, play.y, SIDE, play_size),
+        area,
+        EDGE,
+    );
     let right = clamp_to_box(
         Rect::new(area.right() - EDGE - SIDE, play.y, SIDE, play_size),
         area,
+        EDGE,
     );
-    let (title, health, _) = stack_column(left, true, true);
-    let health = health?;
-    let (walk_pad, walk_hint) = pad_at_bottom(left, CONTROL, HINT_HEIGHT, HINT_GAP);
-    if walk_hint.y < health.bottom() + blocks::COLUMN_GAP - EPSILON {
+    let title = Rect::new(left.x, left.y, SIDE, column_title_height(SIDE));
+    let health = Rect::new(right.x, right.y, SIDE, blocks::HEALTH_HEIGHT);
+    let group = attack_group(
+        right,
+        right.bottom(),
+        right.right(),
+        AttackSizes {
+            control: CONTROL,
+            min_control: CONTROL,
+            buttons: BUTTONS,
+            gap: BUTTON_GAP,
+        },
+    )?;
+    let group = space_attack(group, area, play);
+    let (walk_pad, walk_hint) = mirror_pad(
+        area,
+        play,
+        group.attack,
+        CONTROL,
+        left,
+        (HINT_HEIGHT, HINT_GAP),
+    );
+    if walk_hint.y < title.bottom() + blocks::COLUMN_GAP - EPSILON || walk_pad.right() > play.x {
         return None;
     }
-    let group_x = right.x + (SIDE - (BUTTONS + BUTTONS_TO_ATTACK + CONTROL)) / 2.0;
-    let attack = Rect::new(
-        group_x + BUTTONS + BUTTONS_TO_ATTACK,
-        right.bottom() - CONTROL,
-        CONTROL,
-        CONTROL,
-    );
-    let map = Rect::new(
-        group_x,
-        attack.y + (CONTROL - 2.0 * BUTTONS - BUTTON_GAP) / 2.0,
-        BUTTONS,
-        BUTTONS,
-    );
-    let journal = Rect::new(group_x, map.bottom() + BUTTON_GAP, BUTTONS, BUTTONS);
+    let inventory_y = health.bottom() + blocks::COLUMN_GAP;
     let inventory = Rect::new(
         right.x,
-        right.y,
+        inventory_y,
         SIDE,
-        attack.y - blocks::COLUMN_GAP - right.y,
+        group.top - blocks::COLUMN_GAP - inventory_y,
     );
     if inventory.h < blocks::INVENTORY_MIN_HEIGHT {
         return None;
@@ -864,19 +1213,31 @@ fn touch_landscape(tile_pt: f64, space: Space) -> Option<Parts> {
     let mut parts = Parts::new(LayoutKind::TouchLandscape, fog, play, view);
     let regions = &mut parts.rects;
     regions.side_columns = vec![left, right];
-    regions.title = title;
+    regions.title = Some(title);
     regions.health = Some(health);
     regions.inventory = Some(inventory);
     regions.walk_hint = Some(walk_hint);
     regions.walk_pad = Some(walk_pad);
-    regions.attack = Some(attack);
-    regions.map_button = Some(map);
-    regions.journal_button = Some(journal);
+    regions.attack = Some(group.attack);
+    regions.map_button = Some(group.map);
+    regions.journal_button = Some(group.journal);
     Some(parts)
 }
 
+/// Touch on a tablet in landscape: the title and the walk pad on the left, the health, the
+/// inventory and the Attack group on the right. The pad and the group are [`LIFT`] above the
+/// bottom of the columns when that fits.
+///
+/// [`LIFT`]: tablet_landscape::LIFT
 fn tablet_landscape(tile_pt: f64, space: Space) -> Option<Parts> {
-    use tablet_landscape::{BUTTONS, COLUMN_GAP, CONTROL, EDGE, GAP, HINT_HEIGHT, MIN_SIDE};
+    tablet_landscape_lifted(tile_pt, space, tablet_landscape::LIFT)
+        .or_else(|| tablet_landscape_lifted(tile_pt, space, 0.0))
+}
+
+fn tablet_landscape_lifted(tile_pt: f64, space: Space, raise: f64) -> Option<Parts> {
+    use tablet_landscape::{
+        BUTTONS, COLUMN_GAP, CONTROL, EDGE, GAP, HEALTH_HEIGHT, HINT_HEIGHT, MIN_CONTROL, MIN_SIDE,
+    };
     let area = space.content;
     let width_limit = fog_limit(area.w - 2.0 * (EDGE + GAP + MIN_SIDE), tile_pt);
     let fog = landscape_fog(tile_pt, area.h, width_limit)?;
@@ -890,32 +1251,47 @@ fn tablet_landscape(tile_pt: f64, space: Space) -> Option<Parts> {
         Rounding::Nearest,
     );
     let side = (play.x - area.x).min(area.right() - play.right()) - EDGE - GAP;
-    let left = clamp_to_box(Rect::new(area.x + EDGE, play.y, side, play_size), area);
+    let left = clamp_to_box(
+        Rect::new(area.x + EDGE, play.y, side, play_size),
+        area,
+        EDGE,
+    );
     let right = clamp_to_box(
         Rect::new(area.right() - EDGE - side, play.y, side, play_size),
         area,
+        EDGE,
     );
-    let title = Rect::new(left.x, left.y, side, blocks::TITLE_HEIGHT);
-    let (walk_pad, walk_hint) = pad_at_bottom(left, CONTROL, HINT_HEIGHT, COLUMN_GAP);
-    if walk_hint.y < title.bottom() + COLUMN_GAP - EPSILON {
+    let title = Rect::new(left.x, left.y, side, column_title_height(side));
+    let health = Rect::new(right.x, right.y, side, HEALTH_HEIGHT);
+    let group = attack_group(
+        right,
+        right.bottom() - raise,
+        area.right() - EDGE / 2.0,
+        AttackSizes {
+            control: CONTROL,
+            min_control: MIN_CONTROL,
+            buttons: BUTTONS,
+            gap: COLUMN_GAP,
+        },
+    )?;
+    let group = space_attack(group, area, play);
+    let (walk_pad, walk_hint) = mirror_pad(
+        area,
+        play,
+        group.attack,
+        CONTROL,
+        left,
+        (HINT_HEIGHT, COLUMN_GAP),
+    );
+    if walk_hint.y < title.bottom() + COLUMN_GAP - EPSILON || walk_pad.right() > play.x {
         return None;
     }
-    let health = Rect::new(right.x, right.y, side, blocks::HEALTH_HEIGHT);
-    let attack = Rect::new(
-        right.x + (side - CONTROL) / 2.0,
-        right.bottom() - CONTROL,
-        CONTROL,
-        CONTROL,
-    );
-    let buttons_y = attack.y - COLUMN_GAP - BUTTONS;
-    let map = Rect::new(attack.x, buttons_y, BUTTONS, BUTTONS);
-    let journal = Rect::new(attack.right() - BUTTONS, buttons_y, BUTTONS, BUTTONS);
     let inventory_y = health.bottom() + COLUMN_GAP;
     let inventory = Rect::new(
         right.x,
         inventory_y,
         side,
-        buttons_y - COLUMN_GAP - inventory_y,
+        group.top - COLUMN_GAP - inventory_y,
     );
     if inventory.h < blocks::INVENTORY_MIN_HEIGHT {
         return None;
@@ -928,17 +1304,20 @@ fn tablet_landscape(tile_pt: f64, space: Space) -> Option<Parts> {
     regions.inventory = Some(inventory);
     regions.walk_hint = Some(walk_hint);
     regions.walk_pad = Some(walk_pad);
-    regions.attack = Some(attack);
-    regions.map_button = Some(map);
-    regions.journal_button = Some(journal);
+    regions.attack = Some(group.attack);
+    regions.map_button = Some(group.map);
+    regions.journal_button = Some(group.journal);
     Some(parts)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass over the parts, top to bottom"
+)]
 fn phone_landscape(tile_pt: f64, space: Space) -> Option<Parts> {
     use phone_landscape::{
         BUTTONS, COLUMN_GAP, CONTROL_INSET, EDGE, GAP, HEALTH_HEIGHT, HINT_GAP, HINT_HEIGHT,
-        MAX_CONTROL, MIN_CONTROL, MIN_SIDE, NARROW_BELOW, NARROW_TITLE_HEIGHT, SAFE_EDGE,
-        THREE_ITEM_COLUMNS_FROM, TITLE_HEIGHT,
+        MAX_CONTROL, MIN_CONTROL, MIN_SIDE, SAFE_EDGE, THREE_ITEM_COLUMNS_FROM,
     };
     let area = space.content;
     let (width, height) = (space.width, space.height);
@@ -983,12 +1362,7 @@ fn phone_landscape(tile_pt: f64, space: Space) -> Option<Parts> {
     }
     let left = Rect::new(left_edge, top, side, bottom - top);
     let right = Rect::new(width - right_edge - side, top, side, bottom - top);
-    let title_height = if side < NARROW_BELOW {
-        NARROW_TITLE_HEIGHT
-    } else {
-        TITLE_HEIGHT
-    };
-    let title = Rect::new(left.x, top, side, title_height);
+    let title = Rect::new(left.x, top, side, TitleLook::Medium.height(side));
     let health = Rect::new(left.x, title.bottom() + COLUMN_GAP, side, HEALTH_HEIGHT);
     let control = min_of(&[
         MAX_CONTROL,
@@ -998,17 +1372,30 @@ fn phone_landscape(tile_pt: f64, space: Space) -> Option<Parts> {
     if control < MIN_CONTROL - EPSILON {
         return None;
     }
-    let (walk_pad, walk_hint) = pad_at_bottom(left, control, HINT_HEIGHT, HINT_GAP);
-    let attack = Rect::new(
-        right.x + (side - control) / 2.0,
-        right.bottom() - control,
+    let group = attack_group(
+        right,
+        right.bottom(),
+        area.right() - SAFE_EDGE,
+        AttackSizes {
+            control,
+            min_control: MIN_CONTROL,
+            buttons: BUTTONS,
+            gap: COLUMN_GAP,
+        },
+    )?;
+    let group = space_attack(group, area, play);
+    let (walk_pad, walk_hint) = mirror_pad(
+        area,
+        play,
+        group.attack,
         control,
-        control,
+        left,
+        (HINT_HEIGHT, HINT_GAP),
     );
-    let buttons_y = attack.y - COLUMN_GAP - BUTTONS;
-    let map = Rect::new(attack.x, buttons_y, BUTTONS, BUTTONS);
-    let journal = Rect::new(attack.right() - BUTTONS, buttons_y, BUTTONS, BUTTONS);
-    let inventory = Rect::new(right.x, top, side, buttons_y - COLUMN_GAP - top);
+    if walk_hint.y < health.bottom() + COLUMN_GAP - EPSILON || walk_pad.right() > play.x {
+        return None;
+    }
+    let inventory = Rect::new(right.x, top, side, group.top - COLUMN_GAP - top);
     if inventory.h < blocks::INVENTORY_MIN_HEIGHT {
         return None;
     }
@@ -1025,9 +1412,9 @@ fn phone_landscape(tile_pt: f64, space: Space) -> Option<Parts> {
     regions.inventory = Some(inventory);
     regions.walk_hint = Some(walk_hint);
     regions.walk_pad = Some(walk_pad);
-    regions.attack = Some(attack);
-    regions.map_button = Some(map);
-    regions.journal_button = Some(journal);
+    regions.attack = Some(group.attack);
+    regions.map_button = Some(group.map);
+    regions.journal_button = Some(group.journal);
     Some(parts)
 }
 
@@ -1069,32 +1456,39 @@ fn controls_bottom(space: Space, bottom: f64) -> f64 {
     space.height - bottom.max(space.height - space.content.bottom())
 }
 
+/// The tablet portrait (820 × 1180). Under the play area: the title and the health block on
+/// the left, the inventory on the right; with touch, the touch controls at the bottom.
 fn tablet_portrait(tile_pt: f64, space: Space) -> Option<Parts> {
     use tablet_portrait::{
         BOTTOM, BUTTON_GAP, BUTTONS, BUTTONS_TO_ATTACK, CONTROL, EDGE, GAP, HINT_HEIGHT,
-        HINT_WIDTH, INVENTORY_HEIGHT, ROW_HEIGHT, TITLE_WIDTH, TOP,
+        HINT_WIDTH, ROW_HEIGHT, TITLE_WIDTH, TOP,
     };
+    use tablet_portrait_keys::ITEM_COLUMNS;
+    if !space.touch {
+        return tablet_portrait_keys(tile_pt, space);
+    }
     let area = space.content;
     let controls_bottom = controls_bottom(space, BOTTOM);
-    let below = GAP + ROW_HEIGHT + GAP + INVENTORY_HEIGHT + GAP + CONTROL;
+    let rows = ROW_HEIGHT + GAP + blocks::HEALTH_HEIGHT;
+    let below = GAP + rows + GAP + CONTROL;
     let (fog, play, view) = portrait_play(tile_pt, space, TOP, controls_bottom - below)?;
     let row_y = play.bottom() + GAP;
     let title = Rect::new(area.x + EDGE, row_y, TITLE_WIDTH, ROW_HEIGHT);
     let health = Rect::new(
+        title.x,
+        title.bottom() + GAP,
+        TITLE_WIDTH,
+        blocks::HEALTH_HEIGHT,
+    );
+    let inventory = Rect::new(
         title.right() + GAP,
         row_y,
         area.right() - EDGE - title.right() - GAP,
-        ROW_HEIGHT,
+        rows,
     );
-    if health.w <= 0.0 {
+    if inventory.w <= 0.0 {
         return None;
     }
-    let inventory = Rect::new(
-        area.x + EDGE,
-        row_y + ROW_HEIGHT + GAP,
-        area.w - 2.0 * EDGE,
-        INVENTORY_HEIGHT,
-    );
     let walk_pad = Rect::new(area.x + EDGE, controls_bottom - CONTROL, CONTROL, CONTROL);
     let walk_hint = Rect::new(
         walk_pad.right() + GAP,
@@ -1115,6 +1509,7 @@ fn tablet_portrait(tile_pt: f64, space: Space) -> Option<Parts> {
         return None;
     }
     let mut parts = Parts::new(LayoutKind::TabletPortrait, fog, play, view);
+    parts.inventory_columns = Some(ITEM_COLUMNS);
     let regions = &mut parts.rects;
     regions.title = Some(title);
     regions.health = Some(health);
@@ -1127,33 +1522,110 @@ fn tablet_portrait(tile_pt: f64, space: Space) -> Option<Parts> {
     Some(parts)
 }
 
+/// The tablet portrait for keyboard, mouse and gamepad (820 × 1180). Under the play area: on
+/// the left the title, the health and weapon block (two rows) and the legend, on the right
+/// the inventory with its prompt line. The Map and Journal buttons are on the corners of the
+/// fog.
+fn tablet_portrait_keys(tile_pt: f64, space: Space) -> Option<Parts> {
+    use tablet_portrait::{BOTTOM, EDGE, GAP, TOP};
+    use tablet_portrait_keys::{ITEM_COLUMNS, LEFT, LEGEND_MIN_HEIGHT, MIN_INVENTORY_PART};
+    let area = space.content;
+    let bottom = controls_bottom(space, BOTTOM);
+    let content_w = area.w - 2.0 * EDGE;
+    let left_w = LEFT.min(content_w - GAP - MIN_INVENTORY_PART * space.width);
+    let title_h = column_title_height(left_w);
+    let below = GAP + title_h + GAP + blocks::HEALTH_HEIGHT + GAP + LEGEND_MIN_HEIGHT;
+    let (fog, play, view) = portrait_play(tile_pt, space, TOP, bottom - below)?;
+    let row_y = play.bottom() + GAP;
+    let title = Rect::new(area.x + EDGE, row_y, left_w, title_h);
+    let health = Rect::new(title.x, title.bottom() + GAP, left_w, blocks::HEALTH_HEIGHT);
+    let legend_y = health.bottom() + GAP;
+    let legend = Rect::new(title.x, legend_y, left_w, bottom - legend_y);
+    let inventory_x = title.right() + GAP;
+    let inventory = Rect::new(
+        inventory_x,
+        row_y,
+        area.right() - EDGE - inventory_x,
+        bottom - row_y,
+    );
+    let (map, journal) = corner_buttons(view, tile_pt, fog, area);
+    let mut parts = Parts::new(LayoutKind::TabletPortrait, fog, play, view);
+    parts.inventory_columns = Some(ITEM_COLUMNS);
+    let regions = &mut parts.rects;
+    regions.title = Some(title);
+    regions.health = Some(health);
+    regions.inventory = Some(inventory);
+    regions.legend = Some(legend);
+    regions.map_button = Some(map);
+    regions.journal_button = Some(journal);
+    Some(parts)
+}
+
+/// The phone portrait for keyboard, mouse and gamepad: the title, the health and weapon
+/// line (as high as the title), an inventory of named items in columns with its prompt line,
+/// and a short legend at the bottom. The Map button is at the bottom-left corner of the fog,
+/// the Journal button at the bottom-right corner.
+fn portrait_keys(tile_pt: f64, space: Space) -> Option<Parts> {
+    use portrait::{BOTTOM, CONTROLS_EDGE, EDGE, GAP, MIN_GAP, ROW_GAP, TOP};
+    use portrait_keys::{INVENTORY_MAX, ITEM_COLUMNS, LEGEND_HEIGHT};
+    let area = space.content;
+    let bottom = controls_bottom(space, BOTTOM);
+    let width = area.w - 2.0 * EDGE;
+    let title_h = TitleLook::Bar.height(width);
+    let rows = 2.0 * title_h + blocks::INVENTORY_MIN_HEIGHT;
+    let below = GAP + rows + 2.0 * ROW_GAP + MIN_GAP + LEGEND_HEIGHT;
+    let (fog, play, view) = portrait_play(tile_pt, space, TOP, bottom - below)?;
+    let title = Rect::new(area.x + EDGE, play.bottom() + GAP, width, title_h);
+    let health = Rect::new(title.x, title.bottom() + ROW_GAP, width, title_h);
+    let legend = Rect::new(
+        area.x + CONTROLS_EDGE,
+        bottom - LEGEND_HEIGHT,
+        area.w - 2.0 * CONTROLS_EDGE,
+        LEGEND_HEIGHT,
+    );
+    let inventory_y = health.bottom() + ROW_GAP;
+    let inventory_h = INVENTORY_MAX.min(legend.y - MIN_GAP - inventory_y);
+    let inventory = Rect::new(title.x, inventory_y, width, inventory_h);
+    let (_, journal) = corner_buttons(view, tile_pt, fog, area);
+    let map_side = journal.w.min(view.x - area.x);
+    let map = Rect::new(view.x - map_side, journal.y, map_side, map_side);
+    let mut parts = Parts::new(LayoutKind::Portrait, fog, play, view);
+    parts.inventory_columns = Some(ITEM_COLUMNS);
+    let regions = &mut parts.rects;
+    regions.title = Some(title);
+    regions.health = Some(health);
+    regions.inventory = Some(inventory);
+    regions.legend = Some(legend);
+    regions.map_button = Some(map);
+    regions.journal_button = Some(journal);
+    Some(parts)
+}
+
 /// The phone portrait (390 × 844). Health and weapon have their own block between the title
-/// and the inventory (answer 45). With touch, the selected-item prompt is on its own line
-/// above the walk hint, and the two lines are as high as the Map and Journal buttons.
+/// and the inventory (answer 45), as high as the title. With touch, the selected-item prompt
+/// is on its own line above the walk hint, and the two lines are as high as the Map and
+/// Journal buttons.
 fn portrait(tile_pt: f64, space: Space) -> Option<Parts> {
     use portrait::{
-        BOTTOM, BUTTONS, BUTTONS_GAP, CONTROL, CONTROLS_EDGE, EDGE, GAP, HEALTH_HEIGHT,
-        INVENTORY_HEIGHT, MIN_GAP, PROMPT_HEIGHT, ROW_GAP, TITLE_HEIGHT, TOP,
+        BOTTOM, BUTTONS, BUTTONS_GAP, CONTROL, CONTROLS_EDGE, EDGE, GAP, INVENTORY_HEIGHT, MIN_GAP,
+        TOP, TOUCH_ROW_GAP,
     };
+    if !space.touch {
+        return portrait_keys(tile_pt, space);
+    }
     let area = space.content;
     let controls_bottom = controls_bottom(space, BOTTOM);
     let controls_height = BUTTONS + BUTTONS_GAP + CONTROL;
-    let rows = TITLE_HEIGHT + HEALTH_HEIGHT + INVENTORY_HEIGHT;
-    let below = GAP + rows + 2.0 * ROW_GAP + MIN_GAP + controls_height;
+    let width = area.w - 2.0 * EDGE;
+    let title_h = TitleLook::Bar.height(width);
+    let rows = 2.0 * title_h + INVENTORY_HEIGHT;
+    let below = GAP + rows + 2.0 * TOUCH_ROW_GAP + MIN_GAP + controls_height;
     let (fog, play, view) = portrait_play(tile_pt, space, TOP, controls_bottom - below)?;
-    let title = Rect::new(
-        area.x + EDGE,
-        play.bottom() + GAP,
-        area.w - 2.0 * EDGE,
-        TITLE_HEIGHT,
-    );
-    let health = Rect::new(title.x, title.bottom() + ROW_GAP, title.w, HEALTH_HEIGHT);
-    let inventory = Rect::new(
-        title.x,
-        health.bottom() + ROW_GAP,
-        title.w,
-        INVENTORY_HEIGHT,
-    );
+    // The free space is shared out: the four gaps from the play area to the controls are equal.
+    let gap = (controls_bottom - controls_height - play.bottom() - rows) / 4.0;
+    let title = Rect::new(area.x + EDGE, play.bottom() + gap, width, title_h);
+    let health = Rect::new(title.x, title.bottom() + gap, title.w, title_h);
+    let inventory = Rect::new(title.x, health.bottom() + gap, title.w, INVENTORY_HEIGHT);
     let controls = Rect::new(
         area.x + CONTROLS_EDGE,
         controls_bottom - controls_height,
@@ -1161,33 +1633,22 @@ fn portrait(tile_pt: f64, space: Space) -> Option<Parts> {
         controls_height,
     );
     let mut parts = Parts::new(LayoutKind::Portrait, fog, play, view);
-    if space.touch && 2.0 * CONTROL > controls.w + EPSILON {
+    if 2.0 * CONTROL > controls.w + EPSILON {
         return None;
     }
     let regions = &mut parts.rects;
     regions.title = Some(title);
     regions.health = Some(health);
     regions.inventory = Some(inventory);
-    if !space.touch {
-        let item_prompt = Rect::new(controls.x, controls.y, controls.w, PROMPT_HEIGHT);
-        let legend_y = item_prompt.bottom() + ROW_GAP;
-        let (map, journal) = corner_buttons(view, tile_pt, fog, area);
-        regions.item_prompt = Some(item_prompt);
-        regions.legend = Some(Rect::new(
-            controls.x,
-            legend_y,
-            controls.w,
-            controls.bottom() - legend_y,
-        ));
-        regions.map_button = Some(map);
-        regions.journal_button = Some(journal);
-        return Some(parts);
-    }
     let walk_pad = Rect::new(controls.x, controls_bottom - CONTROL, CONTROL, CONTROL);
     let attack = Rect::new(controls.right() - CONTROL, walk_pad.y, CONTROL, CONTROL);
-    let map = Rect::new(attack.x, controls.y, BUTTONS, BUTTONS);
-    let lines_width = map.x - ROW_GAP - controls.x;
-    let item_prompt = Rect::new(controls.x, controls.y, lines_width, BUTTONS / 2.0);
+    // Map and Journal, and the two hint lines on their left, are in the middle of the free
+    // space between the inventory and Attack.
+    let buttons_y = inventory.bottom() + (attack.y - inventory.bottom() - BUTTONS) / 2.0;
+    let map = Rect::new(attack.x, buttons_y, BUTTONS, BUTTONS);
+    // The Map picture has room around it in its rect: the lines go up to the rect.
+    let lines_width = map.x - controls.x;
+    let item_prompt = Rect::new(controls.x, buttons_y, lines_width, BUTTONS / 2.0);
     regions.item_prompt = Some(item_prompt);
     regions.walk_hint = Some(Rect::new(
         controls.x,
@@ -1200,7 +1661,7 @@ fn portrait(tile_pt: f64, space: Space) -> Option<Parts> {
     regions.map_button = Some(map);
     regions.journal_button = Some(Rect::new(
         attack.right() - BUTTONS,
-        controls.y,
+        buttons_y,
         BUTTONS,
         BUTTONS,
     ));
@@ -1210,21 +1671,22 @@ fn portrait(tile_pt: f64, space: Space) -> Option<Parts> {
 fn compact_portrait(tile_pt: f64, space: Space) -> Option<Parts> {
     use compact_portrait::{
         BOTTOM, BUTTON_GAP, BUTTONS, CONTROLS_EDGE, EDGE, GAP, INVENTORY_HEIGHT, MAX_CONTROL,
-        MIN_CONTROL, MIN_GAP, TITLE_HEIGHT, TOP,
+        MIN_CONTROL, MIN_GAP, TOP,
     };
     let area = space.content;
+    let title_h = TitleLook::Bar.height(area.w - 2.0 * EDGE);
     let controls_bottom = controls_bottom(space, BOTTOM);
     let control = MAX_CONTROL.min((area.w - 2.0 * CONTROLS_EDGE - BUTTONS - 2.0 * MIN_GAP) / 2.0);
     if control < MIN_CONTROL - EPSILON {
         return None;
     }
-    let below = GAP + TITLE_HEIGHT + GAP + INVENTORY_HEIGHT + MIN_GAP + control;
+    let below = GAP + title_h + GAP + INVENTORY_HEIGHT + MIN_GAP + control;
     let (fog, play, view) = portrait_play(tile_pt, space, TOP, controls_bottom - below)?;
     let title = Rect::new(
         area.x + EDGE,
         play.bottom() + GAP,
         area.w - 2.0 * EDGE,
-        TITLE_HEIGHT,
+        title_h,
     );
     let inventory = Rect::new(title.x, title.bottom() + GAP, title.w, INVENTORY_HEIGHT);
     let walk_pad = Rect::new(
@@ -1316,7 +1778,8 @@ enum Builder {
     DesktopLandscape,
     TouchLandscape,
     TabletLandscape,
-    PhoneLandscape,
+    /// Short touch landscape screens: the tablet layout when it fits, else the phone layout.
+    ShortTouchLandscape,
     TabletPortrait,
     Portrait,
     PortraitScaled,
@@ -1331,6 +1794,9 @@ fn choose_builder(width: f64, height: f64, touch: bool) -> Option<Builder> {
     };
     let (w, h) = (width, height);
     if !touch && w > h {
+        if w < SMALLEST_LANDSCAPE.w || h < SMALLEST_LANDSCAPE.h {
+            return None;
+        }
         return Some(Builder::DesktopLandscape);
     }
     if touch && w > h {
@@ -1340,14 +1806,18 @@ fn choose_builder(width: f64, height: f64, touch: bool) -> Option<Builder> {
         return Some(if h >= TABLET_LANDSCAPE_HEIGHT {
             Builder::TabletLandscape
         } else {
-            Builder::PhoneLandscape
+            Builder::ShortTouchLandscape
         });
     }
     if touch && w >= TABLET_PORTRAIT_WIDTH {
         return Some(Builder::TabletPortrait);
     }
     if w >= PORTRAIT_WIDTH && h >= PORTRAIT_HEIGHT {
-        return Some(Builder::Portrait);
+        return Some(if w >= TABLET_PORTRAIT_WIDTH {
+            Builder::TabletPortrait
+        } else {
+            Builder::Portrait
+        });
     }
     if !touch {
         return None;
@@ -1438,7 +1908,9 @@ pub fn compute_layout(viewport: Viewport) -> Layout {
             Builder::DesktopLandscape => desktop_landscape(tile, space),
             Builder::TouchLandscape => touch_landscape(tile, space),
             Builder::TabletLandscape => tablet_landscape(tile, space),
-            Builder::PhoneLandscape => phone_landscape(tile, space),
+            Builder::ShortTouchLandscape => {
+                tablet_landscape(tile, space).or_else(|| phone_landscape(tile, space))
+            }
             Builder::TabletPortrait => tablet_portrait(tile, space),
             Builder::Portrait => portrait(tile, space),
             Builder::PortraitScaled => portrait_scaled(tile, &viewport),

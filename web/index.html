@@ -23,10 +23,25 @@
   #classic kbd { border: 1px solid #8886; border-radius: 3px; padding: 0 .25rem; }
   .keys { font-size: .85rem; line-height: 1.6; margin: 0; }
   .loader { max-width: 40rem; margin: 10vh auto 0; padding: 1rem; }
+  /* The Rust UI (app/ui-host.js): one canvas over all the window. */
+  body[data-view="ui"] { margin: 0; overflow: hidden; background: #000; }
+  #ui { position: fixed; inset: 0; overflow: hidden; }
+  #ui canvas { position: absolute; left: 0; top: 0; display: block; outline: none;
+               touch-action: none; user-select: none; -webkit-user-select: none;
+               -webkit-touch-callout: none; }
+  /* The accessibility mirror (app/a11y-mirror.js): transparent elements at the node bounds;
+     the pointer goes through them to the canvas. */
+  #a11y { position: absolute; inset: 0; pointer-events: none; }
+  #a11y * { position: absolute; box-sizing: border-box; margin: 0; padding: 0; border: 0;
+            background: none; color: transparent; opacity: 0; overflow: hidden;
+            pointer-events: none; }
+  /* The debug switch (only with ?debug). */
+  #debug { position: fixed; right: .5rem; bottom: .5rem; z-index: 1; font: 12px system-ui;
+           background: #000c; color: #fff; padding: .25rem .5rem; border-radius: 4px; }
   [hidden] { display: none !important; }
 </style>
 </head>
-<body data-view="classic">
+<body data-view="ui">
 
 <form id="load" class="loader" hidden>
   <p>Select the two files of the original game. They stay on your computer: this page
@@ -44,7 +59,18 @@
   <output id="load-error"></output>
 </form>
 
-<!-- The classic view (classic.js). -->
+<!-- The Rust UI (app/ui-host.js): the default view. The host puts the canvas first. -->
+<div id="ui" hidden>
+  <div id="a11y"></div>
+</div>
+
+<!-- The debug switch between the views (main.js), only with ?debug. -->
+<div id="debug" hidden>
+  <span id="renderer"></span>
+  <button type="button" id="switch-view">Classic view</button>
+</div>
+
+<!-- The classic view (classic.js): a debug view, only with ?debug. -->
 <div id="classic" hidden>
 <header>
   <h1>Desktop Adventures</h1>

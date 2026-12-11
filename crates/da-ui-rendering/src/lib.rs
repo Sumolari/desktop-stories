@@ -12,6 +12,7 @@ pub mod cpu;
 pub mod draw;
 pub mod fog;
 pub mod gpu;
+pub mod hud;
 pub mod icons;
 pub mod path;
 pub mod select;

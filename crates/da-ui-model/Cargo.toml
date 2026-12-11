@@ -13,5 +13,8 @@ da-formats = { path = "../da-formats" }
 da-frontend = { path = "../da-frontend", default-features = false }
 da-input = { path = "../da-input" }
 
+[dev-dependencies]
+da-engine = { path = "../da-engine", features = ["test-support"] }
+
 [lints]
 workspace = true

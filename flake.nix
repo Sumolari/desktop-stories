@@ -153,6 +153,9 @@
               pkgs.dosbox-x
               pkgs.qemu
               pkgs.socat
+              # Runs the web page in real browsers (Chromium, Firefox, WebKit) for checks.
+              # PLAYWRIGHT_BROWSERS_PATH (below) points it to the browsers of nixpkgs.
+              pkgs.playwright-test
               da-cli
               da-web
               da-qemu
@@ -162,6 +165,8 @@
               pkgs.xcodegen
               da-apple
             ];
+            PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers}";
+            PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
             shellHook = ''
               export PROJECT_ROOT="$PWD"
               lefthook install

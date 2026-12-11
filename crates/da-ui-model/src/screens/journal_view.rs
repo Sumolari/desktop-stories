@@ -1,0 +1,840 @@
+//! The journal screen (`docs/ui-rework/decisions/journal.md`; boards `JournalFull` and
+//! `JournalSections`, option A): the leather book with two pages (book form) or one page
+//! (page form), the section tabs with their fasteners, the decorations that a seed picks
+//! once for each game, the People section with its pages, the prompts of the input, and the
+//! frame for the Hints and Map sections. A port of
+//! `web/ui/screens/journal/{journal.js,journal.css}` (read them with
+//! `git show 43f7f98:<file>`). The logic without drawing is in [`crate::journal`].
+//!
+//! # Parts
+//!
+//! - [`book`]: the forms, the geometry, the leather, the pages, the tabs, the fasteners and
+//!   the seeded decorations.
+//! - [`people`]: the People section (entries, pages, mini maps, faces, page buttons).
+//! - [`hints`] and [`map_sheet`]: the Hints section and the Map sheet. Each is a
+//!   [`SectionBody`].
+//!
+//! # Section API (for the Hints section and the Map sheet)
+//!
+//! A section body is a type that implements [`SectionBody`], `Default` and `Debug`.
+//! [`JournalScreen`] keeps one [`hints::HintsSection`] and one [`map_sheet::MapSheet`].
+//!
+//! - [`SectionBody::build`] gets a [`SectionView`]: the data of the journal
+//!   ([`JournalView`]), a drawing context with the scale of the book (`ctx.s` is device px
+//!   for each journal px: give journal px to `ctx.px` and `ctx.style`), the form, the
+//!   content rect of each page in device px (book form: left page, then right page; page
+//!   form: one page) and the widget with the focus. It gives a [`SectionOut`]: the items
+//!   (drawn over the paper, under the tabs), the hit regions, the accessibility nodes of
+//!   each page (they go into the group of that page), the caption under the book, the item
+//!   tiles and the zones of the real zone pictures to upload, the focus, and `scrolls`
+//!   (page form: the frame draws the fade and the Scroll prompt at the bottom).
+//! - In the page form, the content rect of the page goes down to the bottom of the page
+//!   (there is no footer); the body scrolls in it (JS `.jr-page-body.is-scroll`, with
+//!   110 px free at the bottom under the fade).
+//! - Input: the screen gives each input to the body of the open section first, and uses
+//!   it only when the body gives [`JournalInput::Unused`]. Keys: [`SectionBody::key`] (the
+//!   digits 1 to 3 select a section before the body sees them); Esc, the close key and
+//!   the gamepad B: [`SectionBody::back`] (for example to close the details), then the
+//!   screen closes; the scroll actions: [`SectionBody::scroll`]. The gamepad:
+//!   [`SectionBody::pad_down`] and [`SectionBody::pad_up`]; the time:
+//!   [`SectionBody::tick`]. The pointer: [`SectionBody::pointer_move`],
+//!   [`SectionBody::click`] (all ids that are not ids of the frame) and
+//!   [`SectionBody::wheel`]. Accessibility: [`SectionBody::a11y_action`].
+//! - [`JournalInput::ReadInPeople`] from a body opens People at the talks of that zone
+//!   ([`JournalScreen::open_at`]).
+//! - Ids: the frame and People use the widget ids 9000 to 9499; Hints uses
+//!   [`ids::HINTS_FIRST`] to 9699, the Map sheet [`ids::MAP_FIRST`] to 9999. All parts
+//!   draw into the one scene part [`PART`] (290).
+//! - Colors: [`crate::theme`] (`ink`, `paper`, `gold`). Paper texts: Alegreya
+//!   ([`crate::theme::FontRole::Paper`]), at 19 px in the book form and 16 px in the page
+//!   form ([`crate::journal::PeopleMetrics`]).
+//!
+//! # Wiring API (for `Ui`, a later step)
+//!
+//! - Open: push [`crate::screens::ScreenId::Journal`] (the stack pauses the game) and call
+//!   [`JournalScreen::reset`]. "Read in People" of the map screen
+//!   ([`crate::screens::map_view::MapInput::ReadInPeople`]): close the map, open the
+//!   journal and call [`JournalScreen::open_at`] with the zone after `reset`.
+//! - New game or open file: [`JournalScreen::set_seed`] with a new seed (the decorations
+//!   change). The screen also picks new decorations when the journal gets shorter.
+//! - Each frame, while the journal is the top screen: make the prompts with
+//!   [`journal_prompts`] for the current input, and call [`JournalScreen::build`] with a
+//!   [`JournalView`]: `lines` is `Play::journal`, `requests` is `Play::journal_requests`,
+//!   `map` is `Play::world_map`, `has_map` is `Play::has_map`, `terrain` is
+//!   `Play::zone_terrain`, `item_name` is `Play::item_name`, `face` is [`speaker_tile`]
+//!   and `miniatures` is [`crate::map::MapSettings::real_miniatures`]. Give
+//!   [`JournalScreen::tick`] the time of each frame.
+//! - [`JournalOut`]: put `part` in the scene, `hits` in the hit regions, `node` as the
+//!   only child of the window node, and `focus` as the AccessKit focus.
+//! - Textures: [`JournalOut::tiles`] has the item tiles of the faces (and of the bodies):
+//!   add them to the [`crate::TextureId::Tiles`] atlas, as with
+//!   [`crate::screens::map_view::MapOut::tiles`]. [`JournalOut::miniatures`]: as
+//!   [`crate::screens::map_view::MapOut::miniatures`].
+//! - A key down: [`JournalScreen::key`] with the binding table (`Play::binding_table`).
+//!   The journal key of the core toggles the journal; on [`JournalInput::Unused`] give the
+//!   key to the next step.
+//! - Gamepad: [`JournalScreen::pad_down`] and [`JournalScreen::pad_up`] with the binding
+//!   table. LB / RB (the page actions) turn the pages, LT / RT (the section actions) select
+//!   a section (around), B closes.
+//! - Pointer: [`JournalScreen::pointer_move`], [`JournalScreen::click`] with the hit
+//!   region of a press and release, [`JournalScreen::wheel`].
+//! - Accessibility: [`JournalScreen::a11y_action`].
+//! - [`JournalInput::Close`]: close the journal screen.
+//!
+//! # Ids
+//!
+//! The journal uses the widget ids 9000 to 9999 ([`ids`]) and the part id [`PART`] (290).
+
+pub mod book;
+pub mod hints;
+pub mod map_sheet;
+pub mod people;
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use da_frontend::{
+    BindingTable, Chord, JournalEntry, JournalRequest, KeyModifiers, KeyStyle, MapOverview,
+    Speaker, Terrain, UiAction,
+};
+use da_input::{Control, ControlKind, GamepadButton, GamepadStyle, KeyCode};
+
+pub use crate::journal::{Form, Section};
+
+use crate::a11y::{A11yAction, A11yLive, A11yNode, A11yRole};
+use crate::hit::HitRegion;
+use crate::hud::HudPainter;
+use crate::hud::draw::Ctx;
+use crate::input::WheelUnit;
+use crate::input::detect::InputKind;
+use crate::input::gamepad_ids::PadFamily;
+use crate::input::prompts::PromptSymbol;
+use crate::input::symbols::{KeyCap, gamepad_glyph};
+use crate::layout::Layout;
+use crate::screens::ScreenKey;
+use crate::{DrawItem, PartId, PointF, RectF, WidgetId};
+
+/// The scene part of the journal screen.
+pub const PART: PartId = PartId(290);
+
+/// The tile of the hero picture (`HERO_TILE` of `journal.js`).
+pub const HERO_TILE: u16 = 93;
+
+/// The widget ids of the journal screen.
+pub mod ids {
+    use crate::WidgetId;
+    /// The screen: a modal dialog "Journal".
+    pub const SCREEN: WidgetId = WidgetId(9000);
+    pub const CLOSE: WidgetId = WidgetId(9001);
+    pub const TITLE: WidgetId = WidgetId(9002);
+    pub const PAUSED: WidgetId = WidgetId(9003);
+    /// The tab list "Journal sections".
+    pub const TABS: WidgetId = WidgetId(9004);
+    /// The panel of the open section.
+    pub const PANEL: WidgetId = WidgetId(9005);
+    pub const NEWER: WidgetId = WidgetId(9006);
+    pub const OLDER: WidgetId = WidgetId(9007);
+    /// The page numbers under the book (a live status).
+    pub const CAPTION: WidgetId = WidgetId(9008);
+    /// The Scroll prompt of the page form.
+    pub const SCROLL: WidgetId = WidgetId(9009);
+    /// The tabs: `TAB_FIRST + index` in the order of [`crate::journal::Section::ALL`].
+    pub const TAB_FIRST: u64 = 9010;
+    /// The page groups: `PAGE_FIRST + index` (0: left or only page, 1: right page).
+    pub const PAGE_FIRST: u64 = 9020;
+    /// The People entry parts: `ENTRY_FIRST + 100 × page index + part index`.
+    pub const ENTRY_FIRST: u64 = 9100;
+    /// The first id of the Hints section (up to 9699).
+    pub const HINTS_FIRST: u64 = 9500;
+    /// The first id of the Map sheet (up to 9999).
+    pub const MAP_FIRST: u64 = 9700;
+}
+
+/// The widget id of the tab of `section`.
+#[must_use]
+pub fn tab_id(section: Section) -> WidgetId {
+    let index = Section::ALL
+        .iter()
+        .position(|&one| one == section)
+        .unwrap_or(0);
+    WidgetId(ids::TAB_FIRST + u64::try_from(index).unwrap_or(0))
+}
+
+/// The section of the tab id `id`, if it is a tab.
+#[must_use]
+pub fn tab_of(id: WidgetId) -> Option<Section> {
+    let index = usize::try_from(id.0.checked_sub(ids::TAB_FIRST)?).ok()?;
+    Section::ALL.get(index).copied()
+}
+
+/// The widget id of the page group `index`.
+#[must_use]
+pub fn page_id(index: usize) -> WidgetId {
+    WidgetId(ids::PAGE_FIRST + u64::try_from(index).unwrap_or(0))
+}
+
+/// What an input did on the journal screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JournalInput {
+    /// The screen did not use the input: give it to the next step.
+    Unused,
+    /// The screen used the input: draw a new frame.
+    Used,
+    /// Close the journal screen.
+    Close,
+    /// From a section body: open People at the talks of the people of `zone`. The screen
+    /// does it itself; `Ui` never gets it.
+    ReadInPeople { zone: u16 },
+}
+
+/// The tile of the face of `speaker` (`face` of `journal.js`): the hero tile for the hero,
+/// the object tile for a tile speaker, and no tile ("?") for the others.
+#[must_use]
+pub const fn speaker_tile(speaker: Speaker) -> Option<u16> {
+    match speaker {
+        Speaker::Hero => Some(HERO_TILE),
+        Speaker::Tile(tile) => Some(tile),
+        Speaker::Character(_) | Speaker::Unknown => None,
+    }
+}
+
+/// The prompt symbols of the journal for one input, from [`journal_prompts`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct JournalPrompts {
+    pub input: Option<InputKind>,
+    /// On the Back button (keyboard: the close key; gamepad: B).
+    pub close: Option<PromptSymbol>,
+    /// On "Newer" and "Older" (the page actions).
+    pub newer: Option<PromptSymbol>,
+    pub older: Option<PromptSymbol>,
+    /// On the tabs next to the open one with a gamepad (the section actions: LT / RT).
+    pub previous_section: Option<PromptSymbol>,
+    pub next_section: Option<PromptSymbol>,
+    /// "Scroll" in the page form (keyboard: the scroll keys; gamepad: the scroll down
+    /// control).
+    pub scroll: Option<PromptSymbol>,
+    /// The tabs show the digit keys 1 to 3 (keyboard).
+    pub tab_digits: bool,
+    /// Prompts for the section bodies: "Select a place", "View details", "Read in People".
+    pub select: Option<PromptSymbol>,
+    pub details: Option<PromptSymbol>,
+    pub read: Option<PromptSymbol>,
+}
+
+/// The prompts of the journal for `input`, from the bindings of the player.
+#[must_use]
+pub fn journal_prompts(
+    input: InputKind,
+    table: &BindingTable,
+    family: PadFamily,
+    key_style: KeyStyle,
+) -> JournalPrompts {
+    let caps = |action| {
+        let chord = table.prompt_chord(action, ControlKind::Keyboard)?;
+        Some(
+            chord
+                .key_caps(key_style, GamepadStyle::Generic)
+                .iter()
+                .map(|cap| KeyCap::of(cap))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let keys = |action| caps(action).map(|chord| PromptSymbol::Keys(vec![chord]));
+    let pad = |action| {
+        table
+            .prompt_chord(action, ControlKind::Gamepad)
+            .and_then(|chord| gamepad_glyph(chord.control, family))
+            .map(PromptSymbol::Pad)
+    };
+    let glyph = |button| gamepad_glyph(Control::Gamepad(button), family).map(PromptSymbol::Pad);
+    let map = crate::screens::map_view::map_prompts(input, table, family, key_style);
+    let base = JournalPrompts {
+        input: Some(input),
+        select: map.select,
+        details: map.details,
+        read: map.read,
+        ..JournalPrompts::default()
+    };
+    match input {
+        InputKind::Keyboard => {
+            let scroll: Vec<_> = [UiAction::ScrollUp, UiAction::ScrollDown]
+                .into_iter()
+                .filter_map(caps)
+                .collect();
+            JournalPrompts {
+                close: keys(UiAction::CloseDialog),
+                newer: keys(UiAction::JournalPreviousPage),
+                older: keys(UiAction::JournalNextPage),
+                scroll: (!scroll.is_empty()).then_some(PromptSymbol::Keys(scroll)),
+                tab_digits: true,
+                ..base
+            }
+        }
+        InputKind::Gamepad => JournalPrompts {
+            close: glyph(GamepadButton::East),
+            newer: pad(UiAction::JournalPreviousPage),
+            older: pad(UiAction::JournalNextPage),
+            previous_section: pad(UiAction::JournalPreviousSection),
+            next_section: pad(UiAction::JournalNextSection),
+            scroll: pad(UiAction::ScrollDown),
+            ..base
+        },
+        InputKind::Mouse | InputKind::Touch => base,
+    }
+}
+
+/// What [`JournalScreen::build`] needs.
+pub struct JournalView<'a> {
+    pub layout: &'a Layout,
+    pub painter: &'a dyn HudPainter,
+    pub input: InputKind,
+    pub prompts: &'a JournalPrompts,
+    /// `Play::journal`, oldest first.
+    pub lines: &'a [JournalEntry],
+    /// `Play::journal_requests`.
+    pub requests: &'a [JournalRequest],
+    /// `Play::world_map`.
+    pub map: Option<&'a MapOverview>,
+    /// `Play::has_map`: the hero found the map, so the mini maps show.
+    pub has_map: bool,
+    /// The real zone pictures in place of the terrain colors.
+    pub miniatures: bool,
+    /// `Play::zone_terrain`. The screen keeps each result.
+    pub terrain: &'a dyn Fn(u16) -> Option<Terrain>,
+    /// `Play::item_name`.
+    pub item_name: &'a dyn Fn(u16) -> String,
+    /// The face tile of a speaker: [`speaker_tile`].
+    pub face: &'a dyn Fn(Speaker) -> Option<u16>,
+}
+
+/// What a [`SectionBody`] draws into.
+pub struct SectionView<'a> {
+    pub journal: &'a JournalView<'a>,
+    /// The drawing context of the book: `ctx.s` is device px for each journal px.
+    pub ctx: &'a Ctx<'a>,
+    pub form: Form,
+    /// The content rect of each page, in device px: book form, the left page and the
+    /// right page; page form, the one page (down to the bottom of the page).
+    pub pages: &'a [RectF],
+    /// The widget with the keyboard focus.
+    pub focus: Option<WidgetId>,
+    /// The cached terrains of the zones (`Play::zone_terrain`).
+    pub terrains: &'a BTreeMap<u16, Option<Terrain>>,
+}
+
+/// What a [`SectionBody`] gives.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SectionOut {
+    pub items: Vec<DrawItem>,
+    pub hits: Vec<HitRegion>,
+    /// The accessibility nodes of each page, in the order of [`SectionView::pages`].
+    pub pages: Vec<Vec<A11yNode>>,
+    /// The words under the book (book form), for example "Hints".
+    pub caption: String,
+    /// The item tiles that the section shows.
+    pub tiles: Vec<u16>,
+    /// The zones of the real zone pictures that the section shows.
+    pub miniatures: Vec<u16>,
+    /// The AccessKit focus, if the focus is in the section.
+    pub focus: Option<WidgetId>,
+    /// Page form: the section scrolls, so the frame draws the fade and the Scroll prompt.
+    pub scrolls: bool,
+}
+
+/// A section of the journal other than People: Hints and the Map sheet. See the module doc.
+pub trait SectionBody {
+    /// Forgets the view state; the journal opens.
+    fn reset(&mut self);
+    /// The items, hits and nodes of the section in its pages.
+    fn build(&mut self, view: &SectionView<'_>) -> SectionOut;
+    /// A key down (not the digits 1 to 3).
+    fn key(&mut self, _key: &ScreenKey, _table: &BindingTable) -> JournalInput {
+        JournalInput::Unused
+    }
+    /// Esc, the close key or the gamepad B: close an inner state (for example the details),
+    /// or give [`JournalInput::Unused`] so that the journal closes.
+    fn back(&mut self) -> JournalInput {
+        JournalInput::Unused
+    }
+    /// A scroll action of `delta` journal px (positive: down).
+    fn scroll(&mut self, _delta: f32) -> JournalInput {
+        JournalInput::Unused
+    }
+    fn pad_down(&mut self, _control: Control, _now: Duration) -> JournalInput {
+        JournalInput::Unused
+    }
+    fn pad_up(&mut self, _control: Control, _now: Duration) -> JournalInput {
+        JournalInput::Unused
+    }
+    fn tick(&mut self, _now: Duration) -> JournalInput {
+        JournalInput::Unused
+    }
+    /// A mouse move to `point` (device px).
+    fn pointer_move(&mut self, _point: PointF) -> JournalInput {
+        JournalInput::Unused
+    }
+    /// A click on the hit region `id` (an id of the section, or [`ids::SCREEN`]).
+    fn click(&mut self, _id: WidgetId) -> JournalInput {
+        JournalInput::Unused
+    }
+    fn wheel(&mut self, _point: PointF, _dy: f32, _unit: WheelUnit) -> JournalInput {
+        JournalInput::Unused
+    }
+    fn a11y_action(&mut self, _action: &A11yAction) -> JournalInput {
+        JournalInput::Unused
+    }
+}
+
+/// The result of [`JournalScreen::build`].
+#[derive(Clone, Debug)]
+pub struct JournalOut {
+    pub part: crate::Part,
+    pub hits: Vec<HitRegion>,
+    pub node: A11yNode,
+    pub focus: Option<WidgetId>,
+    /// The item tiles that the screen shows (the faces), sorted.
+    pub tiles: Vec<u16>,
+    /// The zones of the real zone pictures that the screen shows, sorted.
+    pub miniatures: Vec<u16>,
+}
+
+/// The step of one scroll action (`SCROLL_STEP` of `journal.js`), in journal px.
+pub const SCROLL_STEP: f32 = 120.0;
+
+/// The view state of the journal screen.
+#[derive(Debug)]
+pub struct JournalScreen {
+    section: Section,
+    /// The first People page that shows (book form: an even page).
+    page: usize,
+    /// The number of People pages at the last build.
+    page_count: usize,
+    form: Form,
+    seed: u32,
+    decorations: book::Decorations,
+    /// The number of journal lines at the last build.
+    last_len: Option<usize>,
+    /// "Read in People": the zone to show at the next build.
+    pending_zone: Option<u16>,
+    focus: Option<WidgetId>,
+    /// The focusable widgets of the last build, in the order of Tab.
+    focus_order: Vec<WidgetId>,
+    terrains: BTreeMap<u16, Option<Terrain>>,
+    hints: hints::HintsSection,
+    map: map_sheet::MapSheet,
+}
+
+impl Default for JournalScreen {
+    fn default() -> Self {
+        Self {
+            section: Section::People,
+            page: 0,
+            page_count: 0,
+            form: Form::Book,
+            seed: 0,
+            decorations: book::pick_decorations(0),
+            last_len: None,
+            pending_zone: None,
+            focus: None,
+            focus_order: Vec::new(),
+            terrains: BTreeMap::new(),
+            hints: hints::HintsSection::default(),
+            map: map_sheet::MapSheet::default(),
+        }
+    }
+}
+
+impl JournalScreen {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Picks the decorations of a game from `seed` (JS: once for each game).
+    pub fn set_seed(&mut self, seed: u32) {
+        self.seed = seed;
+        self.decorations = book::pick_decorations(seed);
+    }
+
+    /// The seed of the decorations now.
+    #[must_use]
+    pub const fn seed(&self) -> u32 {
+        self.seed
+    }
+
+    /// Forgets the view state; call it when the journal opens. The journal opens on People
+    /// at the newest page; the seed and the terrains stay.
+    pub fn reset(&mut self) {
+        self.section = Section::People;
+        self.page = 0;
+        self.pending_zone = None;
+        self.focus = None;
+        self.hints.reset();
+        self.map.reset();
+    }
+
+    /// Opens People at the first page with talks in `zone` ("Read in People").
+    pub fn open_at(&mut self, zone: u16) {
+        self.section = Section::People;
+        self.pending_zone = Some(zone);
+    }
+
+    /// The open section.
+    #[must_use]
+    pub const fn section(&self) -> Section {
+        self.section
+    }
+
+    /// The first People page that shows.
+    #[must_use]
+    pub const fn page(&self) -> usize {
+        self.page
+    }
+
+    /// The number of People pages at the last build.
+    #[must_use]
+    pub const fn page_count(&self) -> usize {
+        self.page_count
+    }
+
+    /// The form at the last build.
+    #[must_use]
+    pub const fn form(&self) -> Form {
+        self.form
+    }
+
+    /// Opens `section` (the tabs, the digits, LT / RT).
+    pub fn set_section(&mut self, section: Section) -> JournalInput {
+        if section != self.section {
+            self.section = section;
+            self.pending_zone = None;
+            self.hints.reset();
+            self.map.reset();
+        }
+        JournalInput::Used
+    }
+
+    /// Turns the People pages: `delta` −1 is Newer, 1 is Older. The book form turns two
+    /// pages.
+    pub fn turn_page(&mut self, delta: i32) -> JournalInput {
+        if self.section != Section::People || self.page_count == 0 {
+            return JournalInput::Unused;
+        }
+        let step = if self.form == Form::Book { 2 } else { 1 };
+        let next = if delta < 0 {
+            self.page.checked_sub(step)
+        } else {
+            Some(self.page + step).filter(|&next| next < self.page_count)
+        };
+        if let Some(next) = next {
+            self.page = next;
+        }
+        JournalInput::Used
+    }
+
+    fn body(&mut self) -> Option<&mut dyn SectionBody> {
+        match self.section {
+            Section::People => None,
+            Section::Hints => Some(&mut self.hints),
+            Section::Map => Some(&mut self.map),
+        }
+    }
+
+    /// Gives a result of a body to the screen: "Read in People" opens People.
+    fn take_body(&mut self, input: JournalInput) -> JournalInput {
+        match input {
+            JournalInput::ReadInPeople { zone } => {
+                self.open_at(zone);
+                JournalInput::Used
+            }
+            other => other,
+        }
+    }
+
+    fn back(&mut self) -> JournalInput {
+        let used = self.body().map_or(JournalInput::Unused, SectionBody::back);
+        match self.take_body(used) {
+            JournalInput::Unused => JournalInput::Close,
+            other => other,
+        }
+    }
+
+    fn scroll(&mut self, delta: f32) -> JournalInput {
+        let used = self
+            .body()
+            .map_or(JournalInput::Unused, |body| body.scroll(delta));
+        self.take_body(used)
+    }
+
+    /// The actions of the journal for `actions` (from the binding table).
+    fn action(&mut self, actions: &[UiAction]) -> JournalInput {
+        for action in actions {
+            let result = match action {
+                UiAction::CloseDialog => self.back(),
+                UiAction::JournalNextPage => self.turn_page(1),
+                UiAction::JournalPreviousPage => self.turn_page(-1),
+                UiAction::JournalNextSection => self.set_section(self.section.step(1)),
+                UiAction::JournalPreviousSection => self.set_section(self.section.step(-1)),
+                UiAction::ScrollDown => self.scroll(SCROLL_STEP),
+                UiAction::ScrollUp => self.scroll(-SCROLL_STEP),
+                _ => JournalInput::Unused,
+            };
+            if result != JournalInput::Unused {
+                return result;
+            }
+        }
+        JournalInput::Unused
+    }
+
+    // Input.
+
+    /// A key down. See the module doc.
+    pub fn key(&mut self, key: &ScreenKey, table: &BindingTable) -> JournalInput {
+        let Some(code) = key.code.filter(|_| key.down) else {
+            return JournalInput::Unused;
+        };
+        let modifiers = key.modifiers;
+        if modifiers.ctrl {
+            return JournalInput::Unused;
+        }
+        if !modifiers.shift
+            && let Some(section) = digit(code)
+        {
+            return self.set_section(section);
+        }
+        if matches!(code, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space)
+            && !key.repeat
+            && let Some(id) = self.focus.filter(|&id| is_frame_id(id))
+        {
+            return self.click(id);
+        }
+        let used = self
+            .body()
+            .map_or(JournalInput::Unused, |body| body.key(key, table));
+        let used = self.take_body(used);
+        if used != JournalInput::Unused {
+            return used;
+        }
+        if code == KeyCode::Escape {
+            return if key.repeat {
+                JournalInput::Used
+            } else {
+                self.back()
+            };
+        }
+        let actions: Vec<UiAction> = table
+            .actions(Chord {
+                modifiers,
+                control: Control::Key(code),
+            })
+            .collect();
+        if key.repeat && actions.contains(&UiAction::CloseDialog) {
+            return JournalInput::Unused;
+        }
+        self.action(&actions)
+    }
+
+    /// A gamepad control went down at `now`.
+    pub fn pad_down(
+        &mut self,
+        control: Control,
+        table: &BindingTable,
+        now: Duration,
+    ) -> JournalInput {
+        let used = self
+            .body()
+            .map_or(JournalInput::Unused, |body| body.pad_down(control, now));
+        let used = self.take_body(used);
+        if used != JournalInput::Unused {
+            return used;
+        }
+        if control == Control::Gamepad(GamepadButton::East) {
+            return self.back();
+        }
+        let actions: Vec<UiAction> = table
+            .actions(Chord {
+                modifiers: KeyModifiers::NONE,
+                control,
+            })
+            .collect();
+        self.action(&actions)
+    }
+
+    /// A gamepad control went up at `now`.
+    pub fn pad_up(&mut self, control: Control, now: Duration) -> JournalInput {
+        let used = self
+            .body()
+            .map_or(JournalInput::Unused, |body| body.pad_up(control, now));
+        self.take_body(used)
+    }
+
+    /// The time of a frame (the repeat of a held gamepad direction in a body).
+    pub fn tick(&mut self, now: Duration) -> JournalInput {
+        let used = self
+            .body()
+            .map_or(JournalInput::Unused, |body| body.tick(now));
+        self.take_body(used)
+    }
+
+    /// A mouse move to `point` (device px).
+    pub fn pointer_move(&mut self, point: PointF) -> JournalInput {
+        let used = self
+            .body()
+            .map_or(JournalInput::Unused, |body| body.pointer_move(point));
+        self.take_body(used)
+    }
+
+    /// A click (or a tap) on the hit region `id`.
+    pub fn click(&mut self, id: WidgetId) -> JournalInput {
+        if let Some(section) = tab_of(id) {
+            self.focus = Some(id);
+            return self.set_section(section);
+        }
+        match id {
+            ids::CLOSE => JournalInput::Close,
+            ids::NEWER => self.turn_page(-1),
+            ids::OLDER => self.turn_page(1),
+            _ => {
+                let used = self
+                    .body()
+                    .map_or(JournalInput::Unused, |body| body.click(id));
+                self.take_body(used)
+            }
+        }
+    }
+
+    /// A wheel turn at `point` (device px).
+    pub fn wheel(&mut self, point: PointF, dy: f32, unit: WheelUnit) -> JournalInput {
+        let used = self
+            .body()
+            .map_or(JournalInput::Unused, |body| body.wheel(point, dy, unit));
+        self.take_body(used)
+    }
+
+    /// An action of the accessibility layer.
+    pub fn a11y_action(&mut self, action: &A11yAction) -> JournalInput {
+        match *action {
+            A11yAction::Activate(id) if is_frame_id(id) => self.click(id),
+            A11yAction::Focus(id) if is_frame_id(id) => {
+                self.focus = Some(id);
+                JournalInput::Used
+            }
+            _ => {
+                let used = self
+                    .body()
+                    .map_or(JournalInput::Unused, |body| body.a11y_action(action));
+                self.take_body(used)
+            }
+        }
+    }
+
+    /// The screen, its hit regions and its accessibility nodes.
+    #[must_use]
+    pub fn build(&mut self, view: &JournalView<'_>) -> JournalOut {
+        let length = view.lines.len();
+        if let Some(last) = self.last_len {
+            if length < last {
+                self.set_seed(book::next_seed(self.seed));
+            }
+            if length != last {
+                self.page = 0;
+            }
+        }
+        self.last_len = Some(length);
+        if let Some(map) = view.map {
+            for zone in map.cells.iter().filter_map(|cell| cell.zone) {
+                self.terrains
+                    .entry(zone)
+                    .or_insert_with(|| (view.terrain)(zone));
+            }
+        }
+        let frame = book::Frame::new(view.layout, view.input);
+        self.form = frame.form;
+        let state = book::FrameState {
+            section: self.section,
+            input: view.input,
+            prompts: view.prompts,
+            focus: self.focus,
+            decorations: &self.decorations,
+        };
+        let mut built = book::begin(&frame, &state, view);
+
+        let ctx = frame.ctx(view);
+        let pages = frame.content_rects(self.section == Section::People);
+        let body = match self.section {
+            Section::People => {
+                let people = people::build(&people::PeopleView {
+                    journal: view,
+                    ctx: &ctx,
+                    frame: &frame,
+                    page: self.page,
+                    pending_zone: self.pending_zone.take(),
+                    focus: self.focus,
+                    terrains: &self.terrains,
+                });
+                self.page = people.page;
+                self.page_count = people.page_count;
+                people.out
+            }
+            Section::Hints | Section::Map => {
+                let section_view = SectionView {
+                    journal: view,
+                    ctx: &ctx,
+                    form: frame.form,
+                    pages: &pages,
+                    focus: self.focus,
+                    terrains: &self.terrains,
+                };
+                match self.section {
+                    Section::Hints => self.hints.build(&section_view),
+                    _ => self.map.build(&section_view),
+                }
+            }
+        };
+        let out = book::finish(&frame, &state, view, &mut built, body);
+        self.focus_order = out.focus_order;
+        if self
+            .focus
+            .is_some_and(|focus| is_frame_id(focus) && !self.focus_order.contains(&focus))
+        {
+            self.focus = None;
+        }
+        JournalOut {
+            part: crate::Part {
+                id: PART,
+                bounds: out.bounds,
+                items: out.items,
+            },
+            hits: out.hits,
+            node: out.node,
+            focus: out.focus.or(self.focus),
+            tiles: out.tiles,
+            miniatures: out.miniatures,
+        }
+    }
+}
+
+/// The section of a digit key 1 to 3 (`DigitN` of `journal.js`).
+fn digit(code: KeyCode) -> Option<Section> {
+    let index = match code {
+        KeyCode::Digit1 => 0,
+        KeyCode::Digit2 => 1,
+        KeyCode::Digit3 => 2,
+        _ => return None,
+    };
+    Section::ALL.get(index).copied()
+}
+
+/// The id belongs to the frame or to People (not to a section body).
+fn is_frame_id(id: WidgetId) -> bool {
+    (ids::SCREEN.0..ids::HINTS_FIRST).contains(&id.0)
+}
+
+/// The accessibility node of the live page numbers.
+fn caption_node(caption: &str) -> A11yNode {
+    let mut node = A11yNode::new(ids::CAPTION, A11yRole::Status).with_name(caption);
+    node.live = Some(A11yLive::Polite);
+    node
+}

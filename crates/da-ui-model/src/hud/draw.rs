@@ -1,0 +1,307 @@
+//! Shared helpers of the HUD parts: the frame context, panels, text lines, prompts, hit
+//! regions.
+
+use super::{HudPainter, Symbol};
+use crate::hit::{HitRegion, HitShape};
+use crate::input::prompts::PromptSymbol;
+use crate::layout::{Layout, Part as Region, Rect};
+use crate::theme::{CAPS_DROP_EM, FontRole, panel};
+use crate::{
+    DrawItem, IntRect, Paint, PointF, Radii, RectF, Rgba, Shadow, Shape, Stroke, TextLine,
+    TextSpan, TextStyle, WidgetId,
+};
+
+/// The line box height of a [`TextLine`], in em (`da_ui_rendering::text::LINE_HEIGHT_EM`).
+pub const LINE_HEIGHT_EM: f32 = 1.3;
+
+/// The size of the face buttons of gamepad prompts (`.kbd-pad` min width 22 px).
+pub const PAD_SYMBOL: f32 = 22.0;
+
+/// What all parts of one frame need.
+pub struct Ctx<'a> {
+    pub layout: &'a Layout,
+    pub dpr: f64,
+    /// Device px for each CSS px of the HUD parts (the layout scale included).
+    pub s: f32,
+    pub painter: &'a dyn HudPainter,
+}
+
+impl<'a> Ctx<'a> {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a device pixel ratio fits in f32"
+    )]
+    pub fn new(layout: &'a Layout, painter: &'a dyn HudPainter) -> Self {
+        let dpr = layout.viewport.dpr;
+        Self {
+            layout,
+            dpr,
+            s: (dpr * layout.scale) as f32,
+            painter,
+        }
+    }
+
+    /// The region of a part in device px (not rounded).
+    pub fn region(&self, part: Region) -> Option<RectF> {
+        self.layout.rects.get(part).map(|rect| self.device(rect))
+    }
+
+    /// A rect in CSS px as a rect in device px (not rounded).
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "screen coordinates fit in f32"
+    )]
+    pub fn device(&self, rect: Rect) -> RectF {
+        let k = self.dpr;
+        RectF::new(
+            (rect.x * k) as f32,
+            (rect.y * k) as f32,
+            (rect.w * k) as f32,
+            (rect.h * k) as f32,
+        )
+    }
+
+    /// `css` CSS px of the HUD parts, in device px.
+    pub fn px(&self, css: f32) -> f32 {
+        css * self.s
+    }
+
+    /// The text style of a role at `css` px.
+    pub fn style(&self, role: FontRole, css: f32) -> TextStyle {
+        role.style(css * self.s / dpr_f32(self.dpr), self.dpr)
+    }
+
+    /// The width of `text` in `style`.
+    pub fn width(&self, text: &str, style: &TextStyle) -> f32 {
+        self.painter.width(text, style)
+    }
+
+    /// One line of text with its left side at `x` and the middle of its line box at `mid_y`.
+    /// Button labels have the middle of their capitals at `mid_y` ([`CAPS_DROP_EM`]).
+    pub fn text(&self, x: f32, mid_y: f32, text: Text<'_>) -> DrawItem {
+        let caps = text.role == FontRole::Button;
+        self.line(x, mid_y, text, caps)
+    }
+
+    /// One line of capitals or figures in Josefin Sans with the middle of its capitals at
+    /// `mid_y`, as button labels: for badges and round buttons.
+    pub fn caps_text(&self, x: f32, mid_y: f32, text: Text<'_>) -> DrawItem {
+        self.line(x, mid_y, text, true)
+    }
+
+    #[expect(
+        clippy::unused_self,
+        reason = "all drawing helpers are methods of the context"
+    )]
+    fn line(&self, x: f32, mid_y: f32, text: Text<'_>, caps: bool) -> DrawItem {
+        let height = text.style.size_px * LINE_HEIGHT_EM;
+        let mid_y = if caps {
+            mid_y + text.style.size_px * CAPS_DROP_EM
+        } else {
+            mid_y
+        };
+        DrawItem::Text(TextLine {
+            origin: PointF::new(x, mid_y - height / 2.0),
+            spans: vec![TextSpan {
+                text: text.role.case(text.words),
+                style: text.style,
+                color: text.color,
+                band: None,
+            }],
+            max_width: text.max_width,
+        })
+    }
+
+    /// The width of a text as [`Self::text`] draws it (with its case).
+    pub fn text_width(&self, text: &Text<'_>) -> f32 {
+        self.width(&text.role.case(text.words), &text.style)
+    }
+
+    /// The items of a symbol centered in `rect`.
+    pub fn symbol(&self, symbol: &Symbol, rect: RectF) -> Vec<DrawItem> {
+        self.painter.symbol(symbol, rect, self.s)
+    }
+
+    /// The size of a symbol in device px.
+    pub fn symbol_size(&self, symbol: &Symbol) -> (f32, f32) {
+        self.painter.symbol_size(symbol, self.s)
+    }
+
+    /// The symbols of a prompt, in order.
+    pub fn prompt_symbols(prompt: &PromptSymbol) -> Vec<Symbol> {
+        match prompt {
+            PromptSymbol::Keys(chords) => chords
+                .iter()
+                .flatten()
+                .map(|cap| Symbol::KeyCap(cap.clone()))
+                .collect(),
+            PromptSymbol::Pad(glyph) => vec![Symbol::Pad {
+                glyph: *glyph,
+                size: PAD_SYMBOL,
+            }],
+            PromptSymbol::Mouse(button) => vec![Symbol::Mouse(*button)],
+        }
+    }
+
+    /// The width of a row of symbols with `gap` CSS px between them.
+    pub fn symbols_width(&self, symbols: &[Symbol], gap: f32) -> f32 {
+        let widths: f32 = symbols.iter().map(|s| self.symbol_size(s).0).sum();
+        widths + gap_total(symbols.len(), self.px(gap))
+    }
+
+    /// Draws a row of symbols from `x`, centered on `mid_y`; gives the right side.
+    pub fn symbols(
+        &self,
+        items: &mut Vec<DrawItem>,
+        symbols: &[Symbol],
+        x: f32,
+        mid_y: f32,
+        gap: f32,
+    ) -> f32 {
+        let mut x = x;
+        for (index, symbol) in symbols.iter().enumerate() {
+            if index > 0 {
+                x += self.px(gap);
+            }
+            let (w, h) = self.symbol_size(symbol);
+            items.extend(self.symbol(symbol, RectF::new(x, mid_y - h / 2.0, w, h)));
+            x += w;
+        }
+        x
+    }
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a device pixel ratio fits in f32"
+)]
+fn dpr_f32(dpr: f64) -> f32 {
+    dpr as f32
+}
+
+#[expect(clippy::cast_precision_loss, reason = "small counts")]
+fn gap_total(count: usize, gap: f32) -> f32 {
+    count.saturating_sub(1) as f32 * gap
+}
+
+/// A text to draw: words, role, style and color.
+#[derive(Clone, Copy)]
+pub struct Text<'a> {
+    pub words: &'a str,
+    pub role: FontRole,
+    pub style: TextStyle,
+    pub color: Rgba,
+    /// With a width, a longer line ends in "…".
+    pub max_width: Option<f32>,
+}
+
+impl<'a> Text<'a> {
+    pub fn new(ctx: &Ctx<'_>, text: &'a str, role: FontRole, css: f32, color: Rgba) -> Self {
+        Self {
+            words: text,
+            role,
+            style: ctx.style(role, css),
+            color,
+            max_width: None,
+        }
+    }
+
+    pub const fn max(mut self, width: f32) -> Self {
+        self.max_width = Some(width);
+        self
+    }
+}
+
+/// A rounded rect shape.
+pub fn round_rect(rect: RectF, radius: f32) -> Shape {
+    Shape::RoundRect {
+        rect,
+        radii: Radii::all(radius.min(rect.width / 2.0).min(rect.height / 2.0)),
+    }
+}
+
+/// A rect smaller by `by` on each side.
+pub fn inset(rect: RectF, by: f32) -> RectF {
+    RectF::new(
+        rect.x + by,
+        rect.y + by,
+        (rect.width - 2.0 * by).max(0.0),
+        (rect.height - 2.0 * by).max(0.0),
+    )
+}
+
+/// A rect larger by `by` on each side, in whole device px.
+pub fn outset(rect: RectF, by: f32) -> IntRect {
+    inset(rect, -by).round_out()
+}
+
+/// The fill and the 1 px border of a box (`.panel` and others). The border is inside the
+/// rect, as with CSS `box-sizing: border-box`.
+pub fn boxed(rect: RectF, radius: f32, fill: Paint, border: Option<(f32, Rgba)>) -> Vec<DrawItem> {
+    let mut items = vec![DrawItem::Fill {
+        shape: round_rect(rect, radius),
+        paint: fill,
+    }];
+    if let Some((width, color)) = border {
+        let half = width / 2.0;
+        items.push(DrawItem::Stroke {
+            shape: round_rect(inset(rect, half), (radius - half).max(0.0)),
+            stroke: Stroke::new(width, Paint::Solid(color)),
+        });
+    }
+    items
+}
+
+/// A dark panel (`.panel`): `--panel-2`, a 1 px `--line` border, radius 16 px.
+pub fn dark_panel(ctx: &Ctx<'_>, rect: RectF) -> Vec<DrawItem> {
+    boxed(
+        rect,
+        ctx.px(crate::theme::size::RADIUS_PANEL),
+        Paint::Solid(panel::P2),
+        Some((ctx.px(1.0), panel::LINE)),
+    )
+}
+
+/// A blurred shadow (CSS `box-shadow`).
+pub fn shadow(key: u64, shape: Shape, offset_y: f32, blur: f32, color: Rgba) -> DrawItem {
+    DrawItem::Shadow(Shadow {
+        cache: crate::CacheKey(key),
+        shape,
+        offset: PointF::new(0.0, offset_y),
+        blur_px: blur,
+        spread_px: 0.0,
+        color,
+        inset: false,
+    })
+}
+
+/// A rect hit region.
+pub fn hit(id: WidgetId, rect: RectF, z: i32, focus: Option<u32>) -> HitRegion {
+    HitRegion {
+        id,
+        shape: HitShape::Rect(rect.round_out()),
+        z,
+        focus,
+    }
+}
+
+/// A circle hit region.
+pub fn hit_circle(id: WidgetId, rect: RectF, z: i32, focus: Option<u32>) -> HitRegion {
+    HitRegion {
+        id,
+        shape: HitShape::Circle {
+            center: rect.center(),
+            radius: rect.width.min(rect.height) / 2.0,
+        },
+        z,
+        focus,
+    }
+}
+
+/// The focus ring of a focused element (`:focus-visible`: a gold border).
+pub fn focus_ring(ctx: &Ctx<'_>, rect: RectF, radius: f32) -> DrawItem {
+    DrawItem::Stroke {
+        shape: round_rect(inset(rect, -ctx.px(2.0)), radius + ctx.px(2.0)),
+        stroke: Stroke::new(ctx.px(2.0), Paint::Solid(crate::theme::gold::GOLD)),
+    }
+}
