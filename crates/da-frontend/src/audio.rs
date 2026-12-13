@@ -389,12 +389,19 @@ impl Audio {
         }
     }
 
-    /// The synthesizer or its instruments changed: the music is made again at its next play.
-    /// The music that plays now goes on.
-    fn forget_all_music(&mut self) {
+    /// The synthesizer or its instruments changed: the music that plays now is made again at
+    /// once and goes on from the same time; the other music is made at its next play.
+    fn remake_all_music(&mut self) {
         self.failed.clear();
         self.music.clear();
         self.theme_windows_3 = None;
+        for (id, seconds) in self.mixer.music_times() {
+            if let Ok(number) = u16::try_from(id)
+                && let Some(pcm) = self.music_to_play(number)
+            {
+                self.mixer.play_music_from(id, pcm, seconds);
+            }
+        }
     }
 
     #[must_use]
@@ -403,7 +410,7 @@ impl Audio {
     }
 
     /// Selects the synthesizer of the MIDI files. The music that plays now goes on with the
-    /// last synthesizer.
+    /// new synthesizer.
     /// Without a SoundFont (see [`Audio::add_sound_font`]), [`Synthesizer::Modern`] waits for
     /// it, and the last synthesizer plays.
     pub fn set_synthesizer(&mut self, synthesizer: Synthesizer) {
@@ -417,7 +424,7 @@ impl Audio {
         }
         if synthesizer != self.synthesizer {
             self.synthesizer = synthesizer;
-            self.forget_all_music();
+            self.remake_all_music();
         }
     }
 
@@ -463,9 +470,25 @@ impl Audio {
             Bank::from_sb16_vxd(&bytes).map_err(|e| error(&e))?
         });
         if self.synthesizer == synthesizer {
-            self.forget_all_music();
+            self.remake_all_music();
         }
         Ok(())
+    }
+
+    /// The samples of music file `number` as they play: the theme of the Windows 3.11 sound
+    /// set-up in its place, with no lead silence in the quick theme.
+    fn music_to_play(&mut self, number: u16) -> Option<Arc<Pcm>> {
+        let slot = if number == THEME && !self.windows_95 {
+            MusicSlot::ThemeWindows3
+        } else {
+            MusicSlot::Number(number)
+        };
+        let pcm = self.music_pcm(slot)?;
+        Some(if number == THEME && self.quick_theme {
+            without_lead_silence(&pcm)
+        } else {
+            pcm
+        })
     }
 
     /// Plays sound `number`, as the play function of the original does.
@@ -474,17 +497,7 @@ impl Audio {
             if !self.play_music || !self.set_up_done {
                 return;
             }
-            let slot = if number == THEME && !self.windows_95 {
-                MusicSlot::ThemeWindows3
-            } else {
-                MusicSlot::Number(number)
-            };
-            if let Some(pcm) = self.music_pcm(slot) {
-                let pcm = if number == THEME && self.quick_theme {
-                    without_lead_silence(&pcm)
-                } else {
-                    pcm
-                };
+            if let Some(pcm) = self.music_to_play(number) {
                 self.mixer.play_music(usize::from(number), pcm);
             }
         } else if self.play_sound
@@ -710,7 +723,7 @@ mod tests {
     }
 
     #[test]
-    fn music_is_made_at_its_first_play_and_again_after_a_new_synthesizer() {
+    fn music_is_made_at_its_first_play_and_the_playing_music_again_after_a_new_synthesizer() {
         let mut audio = audio();
         audio.add_file("s14.mid", &midi()).unwrap();
         assert!(
@@ -721,10 +734,18 @@ mod tests {
         audio.set_up_done = true;
         audio.sound(FIRST_MUSIC);
         assert!(audio.music.contains_key(&FIRST_MUSIC));
+        let before = Arc::clone(&audio.music[&FIRST_MUSIC]);
         audio.set_synthesizer(Synthesizer::Simple);
+        let after = audio
+            .music
+            .get(&FIRST_MUSIC)
+            .expect("a new synthesizer makes the music that plays again at once");
+        assert!(!Arc::ptr_eq(&before, after));
+        audio.mixer.stop_music();
+        audio.set_synthesizer(Synthesizer::Windows95);
         assert!(
             audio.music.is_empty(),
-            "a new synthesizer makes the music again later"
+            "the music that does not play is made at its next play"
         );
         audio.sound(FIRST_MUSIC);
         assert!(audio.music.contains_key(&FIRST_MUSIC));

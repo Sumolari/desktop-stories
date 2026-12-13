@@ -129,6 +129,25 @@ impl Mixer {
         self.music.push((id, Playing::new(pcm)));
     }
 
+    /// The music files that play, each with the time since its start in seconds.
+    #[must_use]
+    pub fn music_times(&self) -> Vec<(usize, f64)> {
+        self.music
+            .iter()
+            .map(|(id, playing)| (*id, playing.position / f64::from(playing.pcm.rate)))
+            .collect()
+    }
+
+    /// Plays music file `id` with new samples (for example of a new synthesizer) from
+    /// `seconds` after its start; the other music files go on.
+    pub fn play_music_from(&mut self, id: usize, pcm: Arc<Pcm>, seconds: f64) {
+        let position = seconds.max(0.0) * f64::from(pcm.rate);
+        self.play_music(id, pcm);
+        if let Some((_, playing)) = self.music.last_mut() {
+            playing.position = position;
+        }
+    }
+
     /// Stops all music.
     pub fn stop_music(&mut self) {
         self.music.clear();
@@ -260,5 +279,18 @@ mod tests {
         mixer.stop_music();
         mixer.mix(&mut out);
         assert_eq!(out, [0.0]);
+    }
+
+    #[test]
+    fn new_samples_of_a_music_go_on_from_the_same_time() {
+        let mut mixer = Mixer::new(100);
+        mixer.play_music(1, pcm(&[0.1, 0.2, 0.3, 0.4]));
+        let mut out = [0.0; 2];
+        mixer.mix(&mut out);
+        assert_eq!(mixer.music_times(), [(1, 0.02)]);
+        mixer.play_music_from(1, pcm(&[0.5, 0.6, 0.7, 0.8]), 0.02);
+        let mut out = [0.0; 1];
+        mixer.mix(&mut out);
+        assert!((out[0] - 0.7).abs() < 1e-6, "{out:?}");
     }
 }
