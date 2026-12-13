@@ -63,7 +63,7 @@ pub(super) fn hud_state(play: &Play, ui: &Ui) -> HudState {
         paused: play.paused(),
         push_mode: ui.remote_push_mode(),
         bubble,
-        touch: touch_state(ui, play, hud.weapon.is_some()),
+        touch: touch_state(ui, play, hud.weapon.is_some(), hud.found_item.is_some()),
         debug_zone: play.debug_mode().then(|| play.zone()),
         hover: ui.hover.current(),
         focus: ui.focus,
@@ -76,24 +76,20 @@ pub(super) fn hud_state(play: &Play, ui: &Ui) -> HudState {
     }
 }
 
-fn touch_state(ui: &Ui, play: &Play, has_weapon: bool) -> TouchState {
+fn touch_state(ui: &Ui, play: &Play, has_weapon: bool, found_item: bool) -> TouchState {
     let pushes = ui.pointers.attack_action().map_or_else(
         || play.hero_faces_pushable(),
         |action| action == UiAction::Push,
     );
-    let attack = if play.ui_context() == UiContext::Text {
-        AttackMode::Continue
-    } else if pushes {
-        AttackMode::Push
-    } else if has_weapon {
-        AttackMode::Attack
-    } else {
-        AttackMode::Off
-    };
     TouchState {
         walk: ui.pointers.walk_held(),
         attack_held: ui.pointers.attack_held(),
-        attack,
+        attack: AttackMode::first(&[
+            (play.ui_context() == UiContext::Text, AttackMode::Continue),
+            (found_item, AttackMode::Take),
+            (pushes, AttackMode::Push),
+            (has_weapon, AttackMode::Attack),
+        ]),
     }
 }
 

@@ -569,3 +569,23 @@ fn the_item_placeholder_of_the_bubble_shows_the_item_picture_and_name() {
         .unwrap();
     assert_eq!(unknown[at + 1..at + 4], ["?", "ALGO", "?"]);
 }
+
+/// A found item makes the Attack button "Take", also with no weapon (the user,
+/// 2026-12-13); with no weapon and nothing else it is off.
+#[test]
+fn the_attack_button_mode_follows_the_game() {
+    use crate::hud::AttackMode::{self, Attack, Continue, Off, Push, Take};
+    let mode = |text, found_item, pushes, weapon| {
+        AttackMode::first(&[
+            (text, Continue),
+            (found_item, Take),
+            (pushes, Push),
+            (weapon, Attack),
+        ])
+    };
+    assert_eq!(mode(false, true, false, false), Take);
+    assert_eq!(mode(true, true, false, true), Continue);
+    assert_eq!(mode(false, false, true, false), Push);
+    assert_eq!(mode(false, false, false, true), Attack);
+    assert_eq!(mode(false, false, false, false), Off);
+}

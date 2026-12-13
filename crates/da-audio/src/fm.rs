@@ -16,10 +16,12 @@
 //! modulator of an additive voice). Pan and modulation have no effect: the chip has one
 //! output.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 
 use crate::midi::{self, Arrangement, Kind, Role};
 use crate::opl::{self, Opl2};
+use crate::track::{Source, Track};
 use crate::{Error, Pcm};
 
 /// The Freedoom bank in the DMX format.
@@ -1018,70 +1020,168 @@ pub fn render(
     arrangement: Arrangement,
     driver: Driver,
 ) -> Result<Pcm, Error> {
-    let events = midi::timed(bytes)?;
-    let mut player = Player::new(bank, arrangement, driver);
-    let chip_rate = f64::from(opl::RATE);
-    let mut chip_samples: Vec<i32> = Vec::new();
-    for event in &events {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let due = (event.time * chip_rate).round() as usize;
-        while chip_samples.len() < due {
-            chip_samples.push(player.sample());
-        }
-        player.apply(bank, event.kind);
-    }
-    player.note_off(|_| true);
-    player.rhythm_keys = 0;
-    player
-        .chip
-        .write(0xBD, if player.rhythm { 0x20 } else { 0 });
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let tail = (TAIL_SECONDS * chip_rate) as usize;
-    let quiet_run = opl::RATE as usize / 20;
-    let mut quiet = 0;
-    for _ in 0..tail {
-        let sample = player.sample();
-        chip_samples.push(sample);
-        quiet = if sample == 0 { quiet + 1 } else { 0 };
-        if quiet >= quiet_run {
-            break;
-        }
-    }
-    Ok(Pcm {
-        rate,
-        samples: resample(
-            &chip_samples,
-            rate,
-            if player.second.is_some() {
-                TWO_CHIP_SCALE
-            } else {
-                OUTPUT_SCALE
-            },
-        ),
-    })
+    let source = source(bytes, rate, Arc::new(bank.clone()), arrangement, driver)?;
+    Ok(Track::made_while_playing(rate, source).to_pcm())
 }
 
-/// Linear interpolation from the chip rate to `rate`, times `scale`, as [`Pcm`] samples.
-fn resample(chip_samples: &[i32], rate: u32, scale: f32) -> Vec<f32> {
-    let step = f64::from(opl::RATE) / f64::from(rate);
+/// The synthesizer of [`render`], which makes the samples while they play.
+///
+/// # Errors
+/// As [`render`].
+pub fn source(
+    bytes: &[u8],
+    rate: u32,
+    bank: Arc<Bank>,
+    arrangement: Arrangement,
+    driver: Driver,
+) -> Result<Box<dyn Source>, Error> {
+    let events = midi::timed(bytes)?;
+    let player = Player::new(&bank, arrangement, driver);
+    let scale = if player.second.is_some() {
+        TWO_CHIP_SCALE
+    } else {
+        OUTPUT_SCALE
+    };
+    Ok(Box::new(FmSource {
+        player,
+        bank,
+        events,
+        next: 0,
+        phase: Phase::Events,
+        chip: VecDeque::new(),
+        chip_base: 0,
+        chip_made: 0,
+        given: 0,
+        step: f64::from(opl::RATE) / f64::from(rate),
+        scale,
+    }))
+}
+
+/// Where the chip is in the file.
+enum Phase {
+    Events,
+    /// After the last event: the samples of the tail that are left, and the count of zero
+    /// samples in a row.
+    Tail {
+        left: usize,
+        quiet: usize,
+    },
+    Ended,
+}
+
+struct FmSource {
+    player: Player,
+    bank: Arc<Bank>,
+    events: Vec<midi::Timed>,
+    next: usize,
+    phase: Phase,
+    /// The chip samples from `chip_base` on that the output still needs.
+    chip: VecDeque<i32>,
+    chip_base: usize,
+    chip_made: usize,
+    /// The count of output samples.
+    given: usize,
+    /// Chip samples for each output sample.
+    step: f64,
+    scale: f32,
+}
+
+impl FmSource {
+    /// The next chip sample, or `None` at the end of the file and its tail.
+    fn chip_sample(&mut self) -> Option<i32> {
+        loop {
+            match &mut self.phase {
+                Phase::Events => {
+                    let Some(event) = self.events.get(self.next) else {
+                        let player = &mut self.player;
+                        player.note_off(|_| true);
+                        player.rhythm_keys = 0;
+                        let rhythm = if player.rhythm { 0x20 } else { 0 };
+                        player.chip.write(0xBD, rhythm);
+                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                        let left = (TAIL_SECONDS * f64::from(opl::RATE)) as usize;
+                        self.phase = Phase::Tail { left, quiet: 0 };
+                        continue;
+                    };
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let due = (event.time * f64::from(opl::RATE)).round() as usize;
+                    if self.chip_made < due {
+                        return Some(self.player.sample());
+                    }
+                    let kind = event.kind;
+                    self.player.apply(&self.bank, kind);
+                    self.next += 1;
+                }
+                Phase::Tail { left, quiet } => {
+                    if *left == 0 || *quiet >= opl::RATE as usize / 20 {
+                        self.phase = Phase::Ended;
+                        return None;
+                    }
+                    let sample = self.player.sample();
+                    *left -= 1;
+                    *quiet = if sample == 0 { *quiet + 1 } else { 0 };
+                    return Some(sample);
+                }
+                Phase::Ended => return None,
+            }
+        }
+    }
+
+    /// Makes chip samples up to place `index`; gives false when the file ends first.
+    fn chip_to(&mut self, index: usize) -> bool {
+        while self.chip_made <= index {
+            let Some(sample) = self.chip_sample() else {
+                return false;
+            };
+            self.chip.push_back(sample);
+            self.chip_made += 1;
+        }
+        true
+    }
+
     #[allow(clippy::cast_precision_loss)]
-    let count = (chip_samples.len() as f64 / step).floor();
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let count = count as usize;
-    (0..count)
-        .map(|index| {
+    fn chip_value(&self, at: usize) -> f32 {
+        at.checked_sub(self.chip_base)
+            .and_then(|offset| self.chip.get(offset))
+            .copied()
+            .unwrap_or(0) as f32
+    }
+}
+
+impl Source for FmSource {
+    /// Linear interpolation from the chip rate to the output rate, times the scale.
+    fn render(&mut self, out: &mut Vec<f32>, count: usize) -> bool {
+        for _ in 0..count {
             #[allow(clippy::cast_precision_loss)]
-            let place = index as f64 * step;
+            let place = self.given as f64 * self.step;
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let first = place as usize;
+            // Output sample `given` is there only when the chip gave (given + 1) × step samples.
+            #[allow(clippy::cast_precision_loss)]
+            let whole = ((self.given + 1) as f64 * self.step).ceil();
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let whole = whole as usize;
+            self.chip_to((first + 1).max(whole.saturating_sub(1)));
+            if matches!(self.phase, Phase::Ended) {
+                #[allow(clippy::cast_precision_loss)]
+                let total = (self.chip_made as f64 / self.step).floor();
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                if self.given >= total as usize {
+                    return false;
+                }
+            }
             #[allow(clippy::cast_possible_truncation)]
             let part = (place - place.floor()) as f32;
-            #[allow(clippy::cast_precision_loss)]
-            let value = |at: usize| chip_samples.get(at).copied().unwrap_or(0) as f32;
-            let sample = value(first) * (1.0 - part) + value(first + 1) * part;
-            (sample * scale).clamp(-1.0, 1.0)
-        })
-        .collect()
+            let sample = self.chip_value(first) * (1.0 - part) + self.chip_value(first + 1) * part;
+            out.push((sample * self.scale).clamp(-1.0, 1.0));
+            self.given += 1;
+            while self.chip_base < first {
+                self.chip.pop_front();
+                self.chip_base += 1;
+            }
+        }
+        true
+    }
 }
 
 #[cfg(test)]

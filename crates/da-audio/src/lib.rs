@@ -6,7 +6,7 @@
 //! sound card. This crate decodes the WAV files ([`wave`]), makes samples from the MIDI
 //! files ([`midi`]: a small additive synthesizer; [`fm`]: an FM driver on an OPL2 chip
 //! emulator, [`opl`], as the Windows 3.1 and Windows 95 drivers; [`soundfont`]: a SoundFont
-//! synthesizer), and mixes both ([`Mixer`]).
+//! synthesizer), and mixes both ([`Mixer`]). The music is made while it plays ([`Track`]).
 
 pub mod fm;
 pub mod midi;
@@ -14,11 +14,13 @@ mod mixer;
 pub mod opl;
 pub mod sf2_pack;
 pub mod soundfont;
+mod track;
 pub mod wave;
 
 use std::fmt;
 
 pub use mixer::{Gains, Mixer, WAVE_CHANNELS};
+pub use track::{Source, Track};
 
 /// Mono samples from -1 to 1 at `rate` samples a second.
 #[derive(Debug, Clone, PartialEq)]

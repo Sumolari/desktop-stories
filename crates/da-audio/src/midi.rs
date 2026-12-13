@@ -5,6 +5,7 @@
 
 use std::f32::consts::TAU;
 
+use crate::track::{Source, Track};
 use crate::{Error, Pcm};
 
 /// The channels that a player plays from a MIDI file of the Microsoft dual format (the
@@ -134,6 +135,14 @@ pub(crate) fn timed(bytes: &[u8]) -> Result<Vec<Timed>, Error> {
 /// # Errors
 /// Returns an error when the data is not a MIDI file with ticks per quarter note.
 pub fn render(bytes: &[u8], rate: u32, arrangement: Arrangement) -> Result<Pcm, Error> {
+    Ok(Track::made_while_playing(rate, source(bytes, rate, arrangement)?).to_pcm())
+}
+
+/// The synthesizer of [`render`], which makes the samples while they play.
+///
+/// # Errors
+/// As [`render`].
+pub fn source(bytes: &[u8], rate: u32, arrangement: Arrangement) -> Result<Box<dyn Source>, Error> {
     let notes: Vec<Note> = notes(bytes)?
         .into_iter()
         .filter_map(|note| match arrangement.role(note.channel)? {
@@ -149,14 +158,33 @@ pub fn render(bytes: &[u8], rate: u32, arrangement: Arrangement) -> Result<Pcm, 
         .iter()
         .map(|note| note.end + voice(note).release())
         .fold(0.0, f64::max);
-    let mut samples = vec![0.0; seconds_to_samples(end, rate_f) + 1];
-    for note in &notes {
-        add_note(&mut samples, note, rate_f);
+    Ok(Box::new(NotesSource {
+        len: seconds_to_samples(end, rate_f) + 1,
+        notes,
+        rate: rate_f,
+        made: 0,
+    }))
+}
+
+struct NotesSource {
+    notes: Vec<Note>,
+    rate: f64,
+    /// The count of samples of the file.
+    len: usize,
+    made: usize,
+}
+
+impl Source for NotesSource {
+    fn render(&mut self, out: &mut Vec<f32>, count: usize) -> bool {
+        let count = count.min(self.len - self.made);
+        let mut samples = vec![0.0; count];
+        for note in &self.notes {
+            add_note(&mut samples, self.made, note, self.rate);
+        }
+        out.extend(samples.iter().map(|sample| sample.tanh()));
+        self.made += count;
+        self.made < self.len
     }
-    for sample in &mut samples {
-        *sample = sample.tanh();
-    }
-    Ok(Pcm { rate, samples })
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -438,11 +466,15 @@ fn drum(key: u8) -> Drum {
     }
 }
 
-fn add_note(samples: &mut [f32], note: &Note, rate: f64) {
+/// Adds `note` to `samples`, which are the samples of the file from place `from` on.
+fn add_note(samples: &mut [f32], from: usize, note: &Note, rate: f64) {
     let start = seconds_to_samples(note.start, rate);
+    if start >= from + samples.len() {
+        return;
+    }
     let gain = note.loudness * NOTE_GAIN;
     if note.channel == DRUM_CHANNEL {
-        add_drum(samples, start, drum(note.key), gain, rate, note.key);
+        add_drum(samples, from, start, drum(note.key), gain, rate, note.key);
         return;
     }
     let voice = voice(note);
@@ -450,9 +482,16 @@ fn add_note(samples: &mut [f32], note: &Note, rate: f64) {
     let length = seconds_to_samples(held + voice.release, rate);
     let frequency = 440.0 * 2_f64.powf((f64::from(note.key) - 69.0) / 12.0);
     let nyquist = rate / 2.0;
-    for (offset, sample) in samples.iter_mut().skip(start).take(length).enumerate() {
+    let skip = from.saturating_sub(start);
+    let first = start.saturating_sub(from);
+    for (offset, sample) in samples
+        .iter_mut()
+        .skip(first)
+        .take(length.saturating_sub(skip))
+        .enumerate()
+    {
         #[allow(clippy::cast_precision_loss)]
-        let t = offset as f64 / rate;
+        let t = (offset + skip) as f64 / rate;
         let envelope = envelope(&voice, t, held);
         if envelope <= 0.0 {
             continue;
@@ -491,26 +530,64 @@ fn envelope(voice: &Voice, t: f64, held: f64) -> f64 {
     }
 }
 
-fn add_drum(samples: &mut [f32], start: usize, drum: Drum, gain: f32, rate: f64, key: u8) {
+/// Adds a drum that starts at place `start` to `samples`, the samples of the file from
+/// place `from` on. Its noise and its tone go on from its start, so the drum runs from there.
+fn add_drum(
+    samples: &mut [f32],
+    from: usize,
+    start: usize,
+    drum: Drum,
+    gain: f32,
+    rate: f64,
+    key: u8,
+) {
     let length = seconds_to_samples(drum.length, rate);
-    // A fixed noise for each key, so that a file always gives the same samples.
-    let mut noise_state = 0x9E37_79B9_u32 ^ u32::from(key).wrapping_mul(0x85EB_CA6B);
-    let mut last_noise = 0.0_f32;
-    let mut phase = 0.0_f32;
-    for (offset, sample) in samples.iter_mut().skip(start).take(length).enumerate() {
+    let mut voice = DrumVoice::new(key);
+    for offset in 0..length {
+        let value = voice.next(drum, offset, rate);
+        // Before the samples the noise and the tone go on; after them the drum stops.
+        let Some(at) = (start + offset).checked_sub(from) else {
+            continue;
+        };
+        let Some(sample) = samples.get_mut(at) else {
+            break;
+        };
+        *sample += value * gain * 1.5;
+    }
+}
+
+/// The noise and the tone of a drum, from its start.
+struct DrumVoice {
+    noise_state: u32,
+    last_noise: f32,
+    phase: f32,
+}
+
+impl DrumVoice {
+    /// A fixed noise for each key, so that a file always gives the same samples.
+    fn new(key: u8) -> Self {
+        Self {
+            noise_state: 0x9E37_79B9_u32 ^ u32::from(key).wrapping_mul(0x85EB_CA6B),
+            last_noise: 0.0,
+            phase: 0.0,
+        }
+    }
+
+    /// The sample at `offset` from the start of the drum, with its envelope.
+    fn next(&mut self, drum: Drum, offset: usize, rate: f64) -> f32 {
         #[allow(clippy::cast_precision_loss)]
         let t = offset as f64 / rate;
         let fall = t / drum.length;
         #[allow(clippy::cast_possible_truncation)]
         let envelope = ((-5.0 * fall).exp() * (1.0 - fall)) as f32;
-        noise_state ^= noise_state << 13;
-        noise_state ^= noise_state >> 17;
-        noise_state ^= noise_state << 5;
+        self.noise_state ^= self.noise_state << 13;
+        self.noise_state ^= self.noise_state >> 17;
+        self.noise_state ^= self.noise_state << 5;
         #[allow(clippy::cast_precision_loss)]
-        let white = noise_state as f32 / u32::MAX as f32 * 2.0 - 1.0;
+        let white = self.noise_state as f32 / u32::MAX as f32 * 2.0 - 1.0;
         let noise = if drum.bright {
-            let high = white - last_noise;
-            last_noise = white;
+            let high = white - self.last_noise;
+            self.last_noise = white;
             high * 0.5
         } else {
             white
@@ -519,10 +596,9 @@ fn add_drum(samples: &mut [f32], start: usize, drum: Drum, gain: f32, rate: f64,
         let frequency = drum.tone.0 + (drum.tone.1 - drum.tone.0) * fall.min(1.0) as f32;
         #[allow(clippy::cast_possible_truncation)]
         let step = frequency / rate as f32;
-        phase = (phase + step).fract();
-        let tone = (phase * TAU).sin();
-        let value = tone * (1.0 - drum.noise) + noise * drum.noise;
-        *sample += value * envelope * gain * 1.5;
+        self.phase = (self.phase + step).fract();
+        let tone = (self.phase * TAU).sin();
+        (tone * (1.0 - drum.noise) + noise * drum.noise) * envelope
     }
 }
 

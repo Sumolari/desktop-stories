@@ -196,8 +196,10 @@ impl Pointers {
                 } else {
                     UiAction::Attack
                 };
-                // With no weapon the dimmed button takes the press and does nothing.
-                if action != UiAction::Attack || ctx.play.hud().weapon.is_some() {
+                // With no weapon the dimmed button takes the press and does nothing, but a
+                // found item is taken with the attack button also with no weapon.
+                let hud = ctx.play.hud();
+                if action != UiAction::Attack || hud.weapon.is_some() || hud.found_item.is_some() {
                     self.set_attack(ctx.play, Some(action), sample.time);
                 }
                 Capture::Attack

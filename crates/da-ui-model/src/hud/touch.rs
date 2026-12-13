@@ -50,6 +50,7 @@ const fn attack_label(state: &HudState) -> &'static str {
     match state.touch.attack {
         AttackMode::Continue => "Continue",
         AttackMode::Push => "Push",
+        AttackMode::Take => "Take",
         AttackMode::Attack | AttackMode::Off => "Attack",
     }
 }

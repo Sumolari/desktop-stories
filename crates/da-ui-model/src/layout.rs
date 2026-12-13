@@ -294,6 +294,11 @@ pub mod phone_landscape {
     /// The pad is at most the column width less this.
     pub const CONTROL_INSET: f64 = 10.0;
     pub const THREE_ITEM_COLUMNS_FROM: f64 = 170.0;
+    /// The left column with a gamepad or keys: the name on two lines at 16 px over the
+    /// smaller sound and Options buttons (`hud::title`, stacked look).
+    pub const PAD_SIDE: f64 = 160.0;
+    /// The thinnest fog of the play area with a gamepad or keys.
+    pub const PAD_MIN_FOG: f64 = 2.0;
 }
 
 pub mod tablet_portrait {
@@ -671,6 +676,30 @@ pub struct Layout {
 }
 
 impl Layout {
+    /// A touch layout while a gamepad or a key plays: no walk hint, walk pad or Attack. The
+    /// inventory takes their place down to the bottom of its column, and Map and Journal go
+    /// to the corners of the play area, as in the desktop layouts (a tap still opens them).
+    pub fn hide_touch_controls(&mut self) {
+        let regions = &mut self.rects;
+        regions.walk_hint = None;
+        regions.walk_pad = None;
+        regions.attack = None;
+        if let (Some(view), Some(tile), Some(fog)) = (regions.view, self.tile, self.fog) {
+            let (map, journal) =
+                corner_buttons(view, tile.css, fog.width, self.viewport.safe_box());
+            regions.map_button = Some(map);
+            regions.journal_button = Some(journal);
+        }
+        if let Some(inventory) = regions.inventory.as_mut()
+            && let Some(column) = regions
+                .side_columns
+                .iter()
+                .find(|column| (column.x - inventory.x).abs() < EPSILON)
+        {
+            inventory.h = column.bottom() - inventory.y;
+        }
+    }
+
     #[must_use]
     pub fn is_supported(&self) -> bool {
         self.kind != LayoutKind::NotSupported
@@ -1509,6 +1538,71 @@ fn phone_landscape(tile_pt: f64, space: Space) -> Option<Parts> {
     Some(parts)
 }
 
+/// A phone in landscape while a gamepad or keys play (no touch controls; the user,
+/// 2026-12-13): a narrow left column (the title, the health, Map and Journal), the play area
+/// as high as the screen and square (the largest whole tile multiple; the fog fills the rest),
+/// and the inventory in the rest of the width. The play area goes into the safe-area insets;
+/// with no touch controls nothing there takes a tap.
+fn phone_landscape_pad(tile_pt: f64, space: Space) -> Option<Parts> {
+    use phone_landscape::{
+        BUTTONS, COLUMN_GAP, EDGE, GAP, HEALTH_HEIGHT, MIN_SIDE, PAD_MIN_FOG, PAD_SIDE, SAFE_EDGE,
+        THREE_ITEM_COLUMNS_FROM,
+    };
+    let area = space.content;
+    let (width, height) = (space.width, space.height);
+    let left_edge = if area.x > 0.0 {
+        area.x + SAFE_EDGE
+    } else {
+        EDGE
+    };
+    let right_edge = if width - area.right() > 0.0 {
+        width - area.right() + SAFE_EDGE
+    } else {
+        EDGE
+    };
+    let top = EDGE.max(area.y);
+    let bottom = height - EDGE.max(height - area.bottom());
+    let fog = (height - VIEW * tile_pt) / 2.0;
+    if fog < PAD_MIN_FOG - EPSILON {
+        return None;
+    }
+    let left = Rect::new(left_edge, top, PAD_SIDE, bottom - top);
+    let (play, view) = place_play(
+        left.right() + GAP,
+        0.0,
+        tile_pt,
+        fog,
+        space.snap,
+        Rounding::Nearest,
+    );
+    let right_x = play.right() + GAP;
+    let right = Rect::new(right_x, top, width - right_edge - right_x, bottom - top);
+    if right.w < MIN_SIDE - EPSILON || right.h < blocks::INVENTORY_MIN_HEIGHT {
+        return None;
+    }
+    let title = Rect::new(left.x, top, PAD_SIDE, TitleLook::Medium.height(PAD_SIDE));
+    let health = Rect::new(left.x, title.bottom() + COLUMN_GAP, PAD_SIDE, HEALTH_HEIGHT);
+    let map = Rect::new(left.x, bottom - BUTTONS, BUTTONS, BUTTONS);
+    let journal = Rect::new(map.right() + COLUMN_GAP, map.y, BUTTONS, BUTTONS);
+    if health.bottom() + COLUMN_GAP > map.y + EPSILON {
+        return None;
+    }
+    let mut parts = Parts::new(LayoutKind::PhoneLandscape, fog, play, view);
+    parts.inventory_columns = Some(if right.w >= THREE_ITEM_COLUMNS_FROM {
+        3
+    } else {
+        2
+    });
+    let regions = &mut parts.rects;
+    regions.side_columns = vec![left, right];
+    regions.title = Some(title);
+    regions.health = Some(health);
+    regions.inventory = Some(right);
+    regions.map_button = Some(map);
+    regions.journal_button = Some(journal);
+    Some(parts)
+}
+
 /// Portrait layouts put the play area at the top, centered in the full width. The fog may go
 /// into the top inset; the clear view stays below it. `play_bottom` is the lowest place for
 /// the bottom of the play area. Gives (fog, play, view), or `None` when the play area does
@@ -1987,6 +2081,49 @@ pub fn compute_layout(viewport: Viewport) -> Layout {
     else {
         return not_supported(viewport, options_popup);
     };
+    first_fit(viewport, options_popup, |tile, space| match builder {
+        Builder::DesktopLandscape => desktop_landscape(tile, space),
+        Builder::TouchLandscape => touch_landscape(tile, space),
+        Builder::TabletLandscape => tablet_landscape(tile, space),
+        Builder::ShortTouchLandscape => {
+            tablet_landscape(tile, space).or_else(|| phone_landscape(tile, space))
+        }
+        Builder::TabletPortrait => tablet_portrait(tile, space),
+        Builder::Portrait => portrait(tile, space),
+        Builder::PortraitScaled => portrait_scaled(tile, &viewport),
+        Builder::CompactPortrait => compact_portrait(tile, space),
+        Builder::TvRails => tv_rails(tile, space),
+    })
+}
+
+/// The layout of a phone in landscape while a gamepad or keys play
+/// ([`phone_landscape_pad`]); not supported when the viewport is no such phone or the parts
+/// do not fit. The UI then uses the touch layout with no touch controls
+/// ([`Layout::hide_touch_controls`]).
+#[must_use]
+pub fn phone_pad_layout(viewport: Viewport) -> Layout {
+    let options_popup = if viewport.width.min(viewport.height) < OPTIONS_SHEET_BELOW {
+        OptionsPopup::Sheet
+    } else {
+        OptionsPopup::Centered
+    };
+    let phone = viewport.width > viewport.height
+        && viewport.height < kind_rule::TABLET_LANDSCAPE_HEIGHT
+        && [viewport.width, viewport.height, viewport.dpr]
+            .iter()
+            .all(|v| v.is_finite() && *v > 0.0);
+    if !phone {
+        return not_supported(viewport, options_popup);
+    }
+    first_fit(viewport, options_popup, phone_landscape_pad)
+}
+
+/// The layout of the largest tile multiple for which `build` gives the parts.
+fn first_fit(
+    viewport: Viewport,
+    options_popup: OptionsPopup,
+    build: impl Fn(f64, Space) -> Option<Parts>,
+) -> Layout {
     let space = Space {
         content: viewport.safe_box(),
         snap: Snap {
@@ -2001,20 +2138,9 @@ pub fn compute_layout(viewport: Viewport) -> Layout {
     for multiple in (MIN_TILE_MULTIPLE..=largest_multiple(&viewport)).rev() {
         let device = GAME_TILE * multiple;
         let tile = f64::from(device) / viewport.dpr;
-        let parts = match builder {
-            Builder::DesktopLandscape => desktop_landscape(tile, space),
-            Builder::TouchLandscape => touch_landscape(tile, space),
-            Builder::TabletLandscape => tablet_landscape(tile, space),
-            Builder::ShortTouchLandscape => {
-                tablet_landscape(tile, space).or_else(|| phone_landscape(tile, space))
-            }
-            Builder::TabletPortrait => tablet_portrait(tile, space),
-            Builder::Portrait => portrait(tile, space),
-            Builder::PortraitScaled => portrait_scaled(tile, &viewport),
-            Builder::CompactPortrait => compact_portrait(tile, space),
-            Builder::TvRails => tv_rails(tile, space),
+        let Some(parts) = build(tile, space) else {
+            continue;
         };
-        let Some(parts) = parts else { continue };
         let fade = (fog_rule::FADE * tile).min(parts.fog);
         return Layout {
             kind: parts.kind,
@@ -2134,5 +2260,33 @@ pub fn window_layout(viewport: Viewport, continue_smaller: bool) -> WindowLayout
         layout,
         scale: 1.0,
         too_small,
+    }
+}
+
+#[cfg(test)]
+mod phone_pad_tests {
+    use super::*;
+
+    /// An iPhone 16 Pro Max in landscape (956 × 400 points with the bars of Safari; the
+    /// insets are a guess): with a gamepad the play area is square and as high as the screen,
+    /// with the largest whole tile multiple, and the inventory is as high as its column.
+    #[test]
+    fn with_a_gamepad_a_phone_shows_a_square_play_area_of_full_height() {
+        let viewport = Viewport::new(956.0, 400.0, 3.0).with_safe_area(Insets {
+            top: 0.0,
+            right: 62.0,
+            bottom: 21.0,
+            left: 62.0,
+        });
+        let layout = phone_pad_layout(viewport);
+        assert_eq!(layout.tile.map(|tile| tile.device), Some(128));
+        let rects = &layout.rects;
+        let play = rects.play.unwrap();
+        assert_eq!((play.y, play.w, play.h), (0.0, 400.0, 400.0));
+        assert_eq!(rects.side_columns[0].w, phone_landscape::PAD_SIDE);
+        assert_eq!(rects.inventory.unwrap().h, rects.side_columns[1].h);
+        assert!(rects.walk_pad.is_none() && rects.attack.is_none());
+        assert!(rects.map_button.is_some() && rects.journal_button.is_some());
+        assert!(!phone_pad_layout(Viewport::new(400.0, 800.0, 3.0)).is_supported());
     }
 }

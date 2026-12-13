@@ -22,8 +22,6 @@ const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const debug = params.has("debug");
 const forceCpu = params.has("cpu");
-// The music that the game makes now (see prepareMusic), or null.
-let preparing = null;
 
 let game = null;
 let classic = null;
@@ -58,7 +56,10 @@ const served = await Promise.all(["game/desktop.daw", "game/deskadv.exe"].map(fe
 try {
   if (served) {
     await begin(...served);
-    loadServedFiles(game, log).then(loadMusic).then(startProgram);
+    // The music is made while it plays, so the game starts at once. The SoundFont of the
+    // modern synthesizer comes later (see the frame loop): the last synthesizer plays until
+    // then, and the music goes on from the same time with the SoundFont.
+    loadServedFiles(game, log).then(startProgram);
   }
 } catch (error) {
   $("load-error").textContent = `Cannot read the files of the server: ${error.message ?? error}`;
@@ -198,36 +199,25 @@ window.addEventListener("gamepaddisconnected", (event) => {
   log(`gamepad ${event.gamepad.index} disconnected`);
 });
 
-/** The music before the start, behind one loading screen: the SoundFont first when the
- * modern synthesizer waits for it, so that the music is made only one time. */
-async function loadMusic() {
-  $("music-loading").hidden = false;
-  await audio.loadSoundFont(game);
-  await prepareMusic();
-  $("music-loading").hidden = true;
-}
-
-/** Makes all the music of the synthesizer now, behind the loading screen, when some music
- * has no samples yet (at the start, and after a new synthesizer or SoundFont). The page
- * stops while the game makes it, so the screen shows first. */
-function prepareMusic() {
-  if (preparing) return preparing;
-  if (!game.music_pending()) return Promise.resolve();
-  $("music-loading").hidden = false;
-  preparing = new Promise((resolve) => {
-    requestAnimationFrame(() =>
-      setTimeout(() => {
-        game.prepare_music();
-        $("music-loading").hidden = true;
-        preparing = null;
-        resolve();
-      }, 0),
-    );
-  });
-  return preparing;
+/** With ?debug: what the browser gives for each gamepad, to find where its input stops. */
+function showPadState() {
+  const lines = [];
+  for (const pad of navigator.getGamepads()) {
+    if (!pad) continue;
+    const pressed = pad.buttons.flatMap((button, i) => (button.pressed || button.value > 0 ? [i] : []));
+    const axes = Array.from(pad.axes, (axis) => axis.toFixed(1)).join(" ");
+    lines.push(`#${pad.index} ${pad.id} [${pad.mapping || "no mapping"}] buttons ${pad.buttons.length}: ${pressed.join(",") || "-"} axes ${axes}`);
+  }
+  const inset = getComputedStyle($("inset-probe"));
+  const insets = ["Top", "Right", "Bottom", "Left"].map((side) => parseFloat(inset[`padding${side}`])).join(" ");
+  lines.unshift(`viewport ${innerWidth}x${innerHeight} @${devicePixelRatio} insets ${insets}`);
+  const text = lines.join("\n");
+  const state = $("pad-state");
+  if (state.textContent !== text) state.textContent = text;
 }
 
 function frame(time) {
+  if (debug) showPadState();
   if (classicView) {
     pollGamepads(time);
     if (game.frame(time)) classic.draw();
@@ -237,7 +227,6 @@ function frame(time) {
     host.frame(time);
   }
   audio.loadSoundFont(game);
-  prepareMusic();
   serveWorldFiles(game, $("world-file"));
   audio.playAudio(game, time);
   saveProfile();

@@ -212,3 +212,58 @@ fn the_bundled_soundfont_renders_the_theme() {
         write_wav(&Path::new(&folder).join("theme-sf-full.wav"), &pcm);
     }
 }
+
+/// The mixer asks a track for parts of each size: they give the same samples as one render.
+#[test]
+#[ignore = "needs the original game files"]
+fn small_parts_give_the_same_samples_as_one_render() {
+    use da_audio::fm::{self, Bank, Driver};
+    use da_audio::midi::{self, Arrangement};
+    use std::sync::Arc;
+    let pack = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("banks/fluidr3mono-gm-22050.sf2pack"),
+    )
+    .unwrap();
+    let sf = da_audio::soundfont::load(&pack).unwrap();
+    let bank = Arc::new(Bank::freedoom());
+    for name in ["flourish", "eerie"] {
+        let bytes = read(&format!("{name}.mi_"));
+        let sources = || -> Vec<Box<dyn da_audio::Source>> {
+            vec![
+                fm::source(
+                    &bytes,
+                    22050,
+                    Arc::clone(&bank),
+                    Arrangement::Base,
+                    Driver::AdLib,
+                )
+                .unwrap(),
+                fm::source(
+                    &bytes,
+                    22050,
+                    Arc::clone(&bank),
+                    Arrangement::All,
+                    Driver::Sb16,
+                )
+                .unwrap(),
+                midi::source(&bytes, 22050, Arrangement::Extended).unwrap(),
+                da_audio::soundfont::source(&bytes, 22050, &sf).unwrap(),
+            ]
+        };
+        for (mut whole, mut parts) in sources().into_iter().zip(sources()) {
+            let mut a = Vec::new();
+            while whole.render(&mut a, 1 << 20) {}
+            let mut b = Vec::new();
+            let sizes = [1, 37, 735, 4096, 2, 1500];
+            let mut i = 0;
+            while parts.render(&mut b, sizes[i % sizes.len()]) {
+                i += 1;
+            }
+            assert_eq!(a.len(), b.len(), "{name}");
+            assert!(
+                a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()),
+                "{name}"
+            );
+        }
+    }
+}

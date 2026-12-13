@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use da_audio::fm::{Bank, Driver};
 use da_audio::midi::Arrangement;
-use da_audio::{Gains, Mixer, Pcm};
+use da_audio::{Gains, Mixer, Pcm, Source, Track};
 use da_formats::GameData;
 use da_formats::ne::{self, Id};
 
@@ -165,10 +165,10 @@ pub struct Audio {
     /// The file of each sound number, in lowercase without its folder.
     files: Vec<(String, u16)>,
     waves: HashMap<u16, Arc<Pcm>>,
-    /// The samples of the music that played with this synthesizer (see [`Audio::music_pcm`]).
-    music: HashMap<u16, Arc<Pcm>>,
-    theme_windows_3: Option<Arc<Pcm>>,
-    /// The bytes of the MIDI files: their samples are made at their first play.
+    /// The music that played with this synthesizer (see [`Audio::music_track`]).
+    music: HashMap<u16, Arc<Track>>,
+    theme_windows_3: Option<Arc<Track>>,
+    /// The bytes of the MIDI files: their samples are made while they play.
     midi_files: HashMap<MusicSlot, Arc<[u8]>>,
     /// The MIDI files that this synthesizer cannot render.
     failed: HashSet<MusicSlot>,
@@ -297,37 +297,36 @@ impl Audio {
         Ok(())
     }
 
-    fn render(&self, midi: &[u8]) -> Result<Pcm, da_audio::Error> {
+    fn source(&self, midi: &[u8]) -> Result<Box<dyn Source>, da_audio::Error> {
         match self.synthesizer {
-            Synthesizer::Windows3 => da_audio::fm::render(
+            Synthesizer::Windows3 => da_audio::fm::source(
                 midi,
                 AUDIO_RATE,
-                &self.adlib_bank,
+                Arc::clone(&self.adlib_bank),
                 Arrangement::Base,
                 Driver::AdLib,
             ),
-            Synthesizer::Windows95 => da_audio::fm::render(
+            Synthesizer::Windows95 => da_audio::fm::source(
                 midi,
                 AUDIO_RATE,
-                &self.sb16_bank,
+                Arc::clone(&self.sb16_bank),
                 Arrangement::All,
                 Driver::Sb16,
             ),
             Synthesizer::Modern => match &self.sound_font {
                 Some(LoadedSoundFont(sound_font)) => {
-                    da_audio::soundfont::render(midi, AUDIO_RATE, sound_font)
+                    da_audio::soundfont::source(midi, AUDIO_RATE, sound_font)
                 }
                 None => Err(da_audio::Error::Unsupported("no SoundFont".to_owned())),
             },
-            Synthesizer::Simple => da_audio::midi::render(midi, AUDIO_RATE, Arrangement::Extended),
+            Synthesizer::Simple => da_audio::midi::source(midi, AUDIO_RATE, Arrangement::Extended),
         }
     }
 
-    /// The samples of `slot`, made from its MIDI file at its first play with this
-    /// synthesizer and kept. Rendering only the music that plays keeps the program start and a
-    /// new synthesizer quick: in a browser, all the music at once stops the page (and its
-    /// sound) for seconds.
-    fn music_pcm(&mut self, slot: MusicSlot) -> Option<Arc<Pcm>> {
+    /// The track of `slot` with this synthesizer, kept after its first play. The track makes
+    /// its samples while it plays, so the music starts at once: in a browser, all the samples
+    /// of a file at once stop the page (and its sound) for seconds.
+    fn music_track(&mut self, slot: MusicSlot) -> Option<Arc<Track>> {
         let kept = match slot {
             MusicSlot::ThemeWindows3 => self.theme_windows_3.clone(),
             MusicSlot::Number(number) => self.music.get(&number).cloned(),
@@ -335,18 +334,18 @@ impl Audio {
         if kept.is_some() {
             return kept;
         }
-        let Ok(pcm) = self.render(self.midi_files.get(&slot)?) else {
+        let Ok(source) = self.source(self.midi_files.get(&slot)?) else {
             self.failed.insert(slot);
             return None;
         };
-        let pcm = Arc::new(pcm);
+        let track = Arc::new(Track::made_while_playing(AUDIO_RATE, source));
         match slot {
-            MusicSlot::ThemeWindows3 => self.theme_windows_3 = Some(Arc::clone(&pcm)),
+            MusicSlot::ThemeWindows3 => self.theme_windows_3 = Some(Arc::clone(&track)),
             MusicSlot::Number(number) => {
-                self.music.insert(number, Arc::clone(&pcm));
+                self.music.insert(number, Arc::clone(&track));
             }
         }
-        Some(pcm)
+        Some(track)
     }
 
     fn forget_music(&mut self, slot: MusicSlot) {
@@ -359,36 +358,6 @@ impl Audio {
         }
     }
 
-    /// Makes the samples of all MIDI files again, after a change of the synthesizer or of
-    /// its bank. A file that fails keeps its last samples.
-    fn has_music(&self, slot: MusicSlot) -> bool {
-        match slot {
-            MusicSlot::ThemeWindows3 => self.theme_windows_3.is_some(),
-            MusicSlot::Number(number) => self.music.contains_key(&number),
-        }
-    }
-
-    /// Whether a MIDI file has no samples with this synthesizer yet (see
-    /// [`Audio::prepare_music`]). Not while [`Synthesizer::Modern`] waits for its SoundFont:
-    /// the music is made one time, when it comes.
-    #[must_use]
-    pub fn music_pending(&self) -> bool {
-        !self.modern_waits
-            && self
-                .midi_files
-                .keys()
-                .any(|&slot| !self.has_music(slot) && !self.failed.contains(&slot))
-    }
-
-    /// Makes the samples of all the music now, so that no music is made during the play. A
-    /// front end shows a loading screen meanwhile: it takes some time.
-    pub fn prepare_music(&mut self) {
-        let slots: Vec<MusicSlot> = self.midi_files.keys().copied().collect();
-        for slot in slots {
-            self.music_pcm(slot);
-        }
-    }
-
     /// The synthesizer or its instruments changed: the music that plays now is made again at
     /// once and goes on from the same time; the other music is made at its next play.
     fn remake_all_music(&mut self) {
@@ -397,9 +366,9 @@ impl Audio {
         self.theme_windows_3 = None;
         for (id, seconds) in self.mixer.music_times() {
             if let Ok(number) = u16::try_from(id)
-                && let Some(pcm) = self.music_to_play(number)
+                && let Some((track, _)) = self.music_to_play(number)
             {
-                self.mixer.play_music_from(id, pcm, seconds);
+                self.mixer.play_music_from(id, track, seconds);
             }
         }
     }
@@ -477,18 +446,23 @@ impl Audio {
 
     /// The samples of music file `number` as they play: the theme of the Windows 3.11 sound
     /// set-up in its place, with no lead silence in the quick theme.
-    fn music_to_play(&mut self, number: u16) -> Option<Arc<Pcm>> {
+    /// The track of music `number`, and the time in seconds where it starts to play: the
+    /// quick theme starts at its first sound.
+    fn music_to_play(&mut self, number: u16) -> Option<(Arc<Track>, f64)> {
         let slot = if number == THEME && !self.windows_95 {
             MusicSlot::ThemeWindows3
         } else {
             MusicSlot::Number(number)
         };
-        let pcm = self.music_pcm(slot)?;
-        Some(if number == THEME && self.quick_theme {
-            without_lead_silence(&pcm)
+        let track = self.music_track(slot)?;
+        let start = if number == THEME && self.quick_theme {
+            #[allow(clippy::cast_precision_loss)]
+            let first = track.first_sound(SILENCE) as f64;
+            first / f64::from(track.rate())
         } else {
-            pcm
-        })
+            0.0
+        };
+        Some((track, start))
     }
 
     /// Plays sound `number`, as the play function of the original does.
@@ -497,8 +471,9 @@ impl Audio {
             if !self.play_music || !self.set_up_done {
                 return;
             }
-            if let Some(pcm) = self.music_to_play(number) {
-                self.mixer.play_music(usize::from(number), pcm);
+            if let Some((track, start)) = self.music_to_play(number) {
+                self.mixer
+                    .play_music_from(usize::from(number), track, start);
             }
         } else if self.play_sound
             && let Some(pcm) = self.waves.get(&number)
@@ -649,22 +624,6 @@ fn adlib_bank(driver: &[u8]) -> Result<Bank, String> {
         .map_err(|error| error.to_string())
 }
 
-/// `pcm` from its first sound on.
-fn without_lead_silence(pcm: &Arc<Pcm>) -> Arc<Pcm> {
-    let first = pcm
-        .samples
-        .iter()
-        .position(|sample| sample.abs() > SILENCE)
-        .unwrap_or(0);
-    if first == 0 {
-        return Arc::clone(pcm);
-    }
-    Arc::new(Pcm {
-        rate: pcm.rate,
-        samples: pcm.samples[first..].to_vec(),
-    })
-}
-
 /// A sample level that is not heard.
 const SILENCE: f32 = 0.001;
 
@@ -751,11 +710,11 @@ mod tests {
         assert!(audio.music.contains_key(&FIRST_MUSIC));
     }
 
-    fn music(level: f32) -> Arc<Pcm> {
-        Arc::new(Pcm {
+    fn music(level: f32) -> Arc<Track> {
+        Arc::new(Track::whole(Pcm {
             rate: AUDIO_RATE,
             samples: vec![level; 4],
-        })
+        }))
     }
 
     /// Without the bundled SoundFont (the web build), the modern synthesizer waits for the
@@ -842,10 +801,10 @@ mod tests {
     fn the_quick_theme_plays_at_the_set_up_from_its_first_sound() {
         let mut audio = audio();
         audio.quick_theme = true;
-        audio.theme_windows_3 = Some(Arc::new(Pcm {
+        audio.theme_windows_3 = Some(Arc::new(Track::whole(Pcm {
             rate: AUDIO_RATE,
             samples: vec![0.0, 0.0, 0.5, 0.5],
-        }));
+        })));
         let mut out = [0.0; 1];
         audio.game_starts();
         audio.mix(&mut out);
@@ -856,17 +815,27 @@ mod tests {
         assert_eq!(out, [0.0], "it does not play again after the start frames");
     }
 
+    /// The user: the music took seconds to load in the browser, and sometimes never came
+    /// (2026-12-13). A play makes no samples; the mix makes only the samples that it needs.
     #[test]
-    fn prepare_music_makes_the_music_that_has_no_samples() {
-        let mut audio = audio();
-        assert!(!audio.music_pending());
-        audio.add_file("s14.mid", &midi()).unwrap();
-        assert!(audio.music_pending());
-        audio.prepare_music();
-        assert!(!audio.music_pending());
-        assert!(audio.music.contains_key(&FIRST_MUSIC));
-        audio.set_synthesizer(Synthesizer::Simple);
-        assert!(audio.music_pending());
+    fn music_starts_at_once_and_is_made_while_it_plays() {
+        for synthesizer in [
+            Synthesizer::Windows3,
+            Synthesizer::Windows95,
+            Synthesizer::Simple,
+        ] {
+            let mut audio = audio();
+            audio.add_file("s14.mid", &midi()).unwrap();
+            audio.set_synthesizer(synthesizer);
+            audio.set_up_done = true;
+            audio.sound(FIRST_MUSIC);
+            let track = Arc::clone(&audio.music[&FIRST_MUSIC]);
+            assert_eq!(track.made(), 0, "{synthesizer:?}");
+            let mut out = [0.0; 100];
+            audio.mix(&mut out);
+            let made = track.made();
+            assert!((100..=4096).contains(&made), "{synthesizer:?}: {made}");
+        }
     }
 
     #[test]

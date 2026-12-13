@@ -202,15 +202,20 @@ fn draw(viewport: Viewport, input: InputKind) -> Pixmap {
 
 /// Draws the game screen of `viewport` with `state` on the CPU.
 fn draw_state(viewport: Viewport, state: &HudState) -> Pixmap {
-    let layout = compute_layout(viewport);
+    draw_layout(&compute_layout(viewport), state)
+}
+
+/// Draws the game screen of `layout` with `state` on the CPU.
+fn draw_layout(layout: &da_ui_model::layout::Layout, state: &HudState) -> Pixmap {
+    let viewport = layout.viewport;
     assert!(layout.is_supported(), "{viewport:?}");
     #[expect(clippy::cast_possible_truncation, reason = "a device pixel ratio")]
     let dpr = viewport.dpr as f32;
     let text = Rc::new(Text::new());
     text.set_device_pixel_ratio(dpr);
     let painter = Painter::new(Rc::clone(&text));
-    let out = hud::build(state, &layout, &painter);
-    let canvas = PlayCanvas::from_layout(&layout).expect("a play canvas");
+    let out = hud::build(state, layout, &painter);
+    let canvas = PlayCanvas::from_layout(layout).expect("a play canvas");
     let mut renderer = CpuRenderer::new();
     renderer.set_device_pixel_ratio(dpr);
     renderer.set_text(Rc::clone(&text));
@@ -563,4 +568,19 @@ fn hud_bubble_with_an_item_mention_1440x900() {
         "hud-bubble-mention-1440x900",
         &draw_state(Viewport::new(1440.0, 900.0, 1.0), &state),
     );
+}
+
+/// A phone in landscape with a gamepad (`layout::phone_pad_layout`): an iPhone 16 Pro Max with
+/// the bars of Safari; the safe-area insets are a guess.
+#[test]
+fn hud_956x400_phone_gamepad() {
+    let viewport = Viewport::new(956.0, 400.0, 3.0).with_safe_area(Insets {
+        top: 0.0,
+        right: 62.0,
+        bottom: 21.0,
+        left: 62.0,
+    });
+    let layout = da_ui_model::layout::phone_pad_layout(viewport);
+    let pixels = draw_layout(&layout, &state(InputKind::Gamepad));
+    check_golden("hud-956x400-phone-gamepad", &pixels);
 }

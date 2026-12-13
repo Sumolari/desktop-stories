@@ -712,7 +712,23 @@ impl Ui {
                 left: safe.left.max(TV_SAFE_AREA.left),
             });
         }
-        let window = window_layout(viewport, self.continue_smaller);
+        let mut window = window_layout(viewport, self.continue_smaller);
+        let pad_on_touch_screen = self.tracker.touch_screen() && !touch;
+        if pad_on_touch_screen {
+            let phone = crate::layout::phone_pad_layout(viewport);
+            if phone.is_supported() {
+                window = crate::layout::WindowLayout {
+                    layout: phone,
+                    scale: 1.0,
+                    too_small: false,
+                };
+            }
+        }
+        if window.too_small && pad_on_touch_screen {
+            // A gamepad or a key on a phone: the touch layout, with no touch controls.
+            window = window_layout(viewport.with_touch(true), self.continue_smaller);
+            window.layout.hide_touch_controls();
+        }
         if self.window.as_ref() != Some(&window) {
             self.window = Some(window);
             self.upload = true;

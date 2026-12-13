@@ -1,13 +1,14 @@
 //! A SoundFont synthesizer for the MIDI files ([`render`], with `rustysynth`), and the tool
 //! that makes the bundled SoundFont smaller ([`resample_sf2`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 pub use rustysynth::SoundFont;
 use rustysynth::{Synthesizer, SynthesizerSettings};
 
 use crate::midi::{self, Arrangement, Kind};
+use crate::track::{Source, Track};
 use crate::{Error, Pcm};
 
 /// The file name of the SoundFont of the project, in `banks/`: FluidR3Mono GM 2.315 (MIT
@@ -54,43 +55,103 @@ const SILENCE: f32 = 1e-4;
 /// Returns an error when the data is not a MIDI file with ticks per quarter note, or when
 /// the rate is out of range.
 pub fn render(bytes: &[u8], rate: u32, sound_font: &Arc<SoundFont>) -> Result<Pcm, Error> {
+    Ok(Track::made_while_playing(rate, source(bytes, rate, sound_font)?).to_pcm())
+}
+
+/// The synthesizer of [`render`], which makes the samples while they play.
+///
+/// # Errors
+/// As [`render`].
+pub fn source(
+    bytes: &[u8],
+    rate: u32,
+    sound_font: &Arc<SoundFont>,
+) -> Result<Box<dyn Source>, Error> {
     let events = midi::timed(bytes)?;
     let sample_rate =
         i32::try_from(rate).map_err(|_| Error::Unsupported(format!("rate {rate}")))?;
     let settings = SynthesizerSettings::new(sample_rate);
-    let mut synthesizer = Synthesizer::new(sound_font, &settings)
+    let synthesizer = Synthesizer::new(sound_font, &settings)
         .map_err(|error| Error::Unsupported(format!("synthesizer: {error}")))?;
-    let mut samples = Vec::new();
-    let render_to = |synthesizer: &mut Synthesizer, samples: &mut Vec<f32>, end: usize| {
-        if end > samples.len() {
-            let count = end - samples.len();
-            let mut left = vec![0.0; count];
-            let mut right = vec![0.0; count];
-            synthesizer.render(&mut left, &mut right);
-            samples.extend(left.iter().zip(&right).map(|(l, r)| (l + r) / 2.0));
-        }
-    };
-    for event in &events {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let due = (event.time * f64::from(rate)).round() as usize;
-        render_to(&mut synthesizer, &mut samples, due);
-        if let Some((channel, command, first, second)) = message(event.kind) {
-            synthesizer.process_midi_message(channel, command, first, second);
-        }
+    Ok(Box::new(SoundFontSource {
+        synthesizer,
+        events,
+        next: 0,
+        made: 0,
+        rate,
+        tail: None,
+        ready: VecDeque::new(),
+    }))
+}
+
+struct SoundFontSource {
+    synthesizer: Synthesizer,
+    events: Vec<midi::Timed>,
+    /// The next event of `events`.
+    next: usize,
+    /// The count of samples of the synthesizer, in `ready` or given.
+    made: usize,
+    rate: u32,
+    /// After the last event: the place where the tail ends.
+    tail: Option<usize>,
+    /// Samples of the tail, made a step at a time to find its silent end.
+    ready: VecDeque<f32>,
+}
+
+impl SoundFontSource {
+    fn synthesize(&mut self, count: usize, out: &mut impl Extend<f32>) {
+        let mut left = vec![0.0; count];
+        let mut right = vec![0.0; count];
+        self.synthesizer.render(&mut left, &mut right);
+        out.extend(left.iter().zip(&right).map(|(l, r)| (l + r) / 2.0));
+        self.made += count;
     }
-    synthesizer.note_off_all(false);
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let tail = (TAIL_SECONDS * f64::from(rate)) as usize;
-    let step = (rate / 20) as usize;
-    let last_event = samples.len();
-    while samples.len() < last_event + tail {
-        let start = samples.len();
-        render_to(&mut synthesizer, &mut samples, start + step);
-        if samples[start..].iter().all(|sample| sample.abs() < SILENCE) {
-            break;
+}
+
+impl Source for SoundFontSource {
+    fn render(&mut self, out: &mut Vec<f32>, count: usize) -> bool {
+        let goal = out.len() + count;
+        while out.len() < goal {
+            if let Some(event) = self.events.get(self.next) {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let due = (event.time * f64::from(self.rate)).round() as usize;
+                if due <= self.made {
+                    if let Some((channel, command, first, second)) = message(event.kind) {
+                        self.synthesizer
+                            .process_midi_message(channel, command, first, second);
+                    }
+                    self.next += 1;
+                } else {
+                    let count = (due - self.made).min(goal - out.len());
+                    self.synthesize(count, out);
+                }
+                continue;
+            }
+            if let Some(sample) = self.ready.pop_front() {
+                out.push(sample);
+                continue;
+            }
+            let tail_end = *self.tail.get_or_insert_with(|| {
+                self.synthesizer.note_off_all(false);
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let tail = (TAIL_SECONDS * f64::from(self.rate)) as usize;
+                self.made + tail
+            });
+            if self.made >= tail_end {
+                return false;
+            }
+            let step = (self.rate / 20) as usize;
+            let mut ready = std::mem::take(&mut self.ready);
+            self.synthesize(step, &mut ready);
+            let silent = ready.iter().all(|sample| sample.abs() < SILENCE);
+            self.ready = ready;
+            if silent {
+                // The silent step is the last: the original keeps it.
+                self.tail = Some(self.made);
+            }
         }
+        true
     }
-    Ok(Pcm { rate, samples })
 }
 
 /// The MIDI message of an event of the General MIDI arrangement: channel, command, data.

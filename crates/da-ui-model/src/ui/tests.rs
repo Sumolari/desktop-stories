@@ -1148,3 +1148,54 @@ mod siri_remote {
         assert!(ui.remote_push_mode());
     }
 }
+
+/// The user saw "the screen is too small" at each gamepad press on a phone (2026-12-13): the
+/// desktop layout does not fit there, so the phone keeps its touch layout, with no touch
+/// controls, and the next touch shows them again.
+#[test]
+fn a_gamepad_on_a_phone_keeps_the_touch_layout_without_its_controls() {
+    let mut play = play();
+    let mut ui = ui(Viewport::new(844.0, 360.0, 3.0));
+    ui.set_fine_pointer(false);
+    ui.frame(&mut play, ms(1));
+    let shown = |ui: &Ui| {
+        let window = ui.window.as_ref().unwrap();
+        (window.too_small, window.layout.rects.walk_pad.is_some())
+    };
+    assert_eq!(shown(&ui), (false, true), "the touch layout at the start");
+    let pad = |pressed: f32| InputEvent::Gamepad {
+        index: 0,
+        id: "Xbox Wireless Controller".to_owned(),
+        buttons: vec![pressed; 17],
+        axes: vec![0.0; 4],
+    };
+    ui.event(&mut play, pad(0.0), ms(2));
+    ui.event(&mut play, pad(1.0), ms(3));
+    ui.frame(&mut play, ms(4));
+    assert_eq!(
+        shown(&ui),
+        (false, false),
+        "no warning and no touch controls"
+    );
+    assert!(
+        crate::layout::window_layout(Viewport::new(844.0, 360.0, 3.0), false).too_small,
+        "the desktop layout does not fit"
+    );
+    assert_eq!(
+        ui.layout().unwrap().kind,
+        crate::layout::LayoutKind::PhoneLandscape
+    );
+    assert!(ui.layout().unwrap().rects.map_button.is_some());
+    let at = center(&ui, widget_id::INVENTORY);
+    ui.event(
+        &mut play,
+        pointer(PointerKind::Touch, PointerPhase::Down, at),
+        ms(5),
+    );
+    ui.frame(&mut play, ms(6));
+    assert_eq!(
+        shown(&ui),
+        (false, true),
+        "a touch shows the controls again"
+    );
+}

@@ -86,6 +86,14 @@ impl InputTracker {
 
     /// Sets the input before the first event (from what the device has). Returns whether
     /// it changed something.
+    /// The device starts with touch (a phone or a tablet): a key or a gamepad hides its
+    /// touch controls, but its layout stays a touch layout when the desktop layout does not
+    /// fit.
+    #[must_use]
+    pub fn touch_screen(&self) -> bool {
+        self.fallback == InputKind::Touch
+    }
+
     pub fn start_with(&mut self, initial: InputKind) -> bool {
         if self.used || (self.kind == initial && self.touch == (initial == InputKind::Touch)) {
             return false;

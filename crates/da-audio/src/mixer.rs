@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use crate::Pcm;
+use crate::track::Track;
 
 /// The channels that the original opens (`WaveMixOpenChannel(session, 8, WMIX_OPENCOUNT)`,
 /// `seg4:0x4D36`).
@@ -18,7 +19,7 @@ pub const WAVE_CHANNELS: usize = 8;
 pub struct Mixer {
     rate: u32,
     channels: [Channel; WAVE_CHANNELS],
-    music: Vec<(usize, Playing)>,
+    music: Vec<(usize, PlayingTrack)>,
     /// Counts the sounds, for the channel used least recently.
     plays: u64,
     /// False after `WaveMixActivate(FALSE)` (see [`Mixer::activate_waves`]).
@@ -78,6 +79,46 @@ impl Playing {
     }
 }
 
+/// A music file that plays, and its place in the samples of its track.
+#[derive(Debug, Clone)]
+struct PlayingTrack {
+    track: Arc<Track>,
+    position: f64,
+    ended: bool,
+}
+
+impl PlayingTrack {
+    /// Adds the next samples at `rate` to `out`, times `gain`; the track makes the samples
+    /// that it needs now. At the end of the music it marks `ended`.
+    fn add_to(&mut self, out: &mut [f32], rate: u32, gain: f32) {
+        let step = f64::from(self.track.rate()) / f64::from(rate);
+        #[allow(clippy::cast_precision_loss)]
+        let last = self.position + step * out.len() as f64;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let needed = last.ceil() as usize + 2;
+        let mut position = self.position;
+        let ended = self.track.with_samples(needed, |samples, ended| {
+            for sample in out.iter_mut() {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let index = position as usize;
+                let Some(&first) = samples.get(index) else {
+                    return ended;
+                };
+                let second = samples.get(index + 1).copied().unwrap_or(first);
+                #[allow(clippy::cast_possible_truncation)]
+                let part = position.fract() as f32;
+                *sample += (first + (second - first) * part) * gain;
+                position += step;
+            }
+            #[allow(clippy::cast_precision_loss)]
+            let at_end = position >= samples.len() as f64;
+            ended && at_end
+        });
+        self.position = position;
+        self.ended = ended;
+    }
+}
+
 impl Mixer {
     #[must_use]
     pub fn new(rate: u32) -> Self {
@@ -124,9 +165,8 @@ impl Mixer {
     }
 
     /// Plays music file `id` from its start; the other music files go on.
-    pub fn play_music(&mut self, id: usize, pcm: Arc<Pcm>) {
-        self.music.retain(|(playing, _)| *playing != id);
-        self.music.push((id, Playing::new(pcm)));
+    pub fn play_music(&mut self, id: usize, track: Arc<Track>) {
+        self.play_music_from(id, track, 0.0);
     }
 
     /// The music files that play, each with the time since its start in seconds.
@@ -134,18 +174,23 @@ impl Mixer {
     pub fn music_times(&self) -> Vec<(usize, f64)> {
         self.music
             .iter()
-            .map(|(id, playing)| (*id, playing.position / f64::from(playing.pcm.rate)))
+            .map(|(id, playing)| (*id, playing.position / f64::from(playing.track.rate())))
             .collect()
     }
 
     /// Plays music file `id` with new samples (for example of a new synthesizer) from
     /// `seconds` after its start; the other music files go on.
-    pub fn play_music_from(&mut self, id: usize, pcm: Arc<Pcm>, seconds: f64) {
-        let position = seconds.max(0.0) * f64::from(pcm.rate);
-        self.play_music(id, pcm);
-        if let Some((_, playing)) = self.music.last_mut() {
-            playing.position = position;
-        }
+    pub fn play_music_from(&mut self, id: usize, track: Arc<Track>, seconds: f64) {
+        let position = seconds.max(0.0) * f64::from(track.rate());
+        self.music.retain(|(playing, _)| *playing != id);
+        self.music.push((
+            id,
+            PlayingTrack {
+                track,
+                position,
+                ended: false,
+            },
+        ));
     }
 
     /// Stops all music.
@@ -179,24 +224,13 @@ impl Mixer {
             }
         }
         for (_, playing) in &mut self.music {
-            for sample in out.iter_mut() {
-                if !playing.add_to(sample, rate, music) {
-                    break;
-                }
-            }
+            playing.add_to(out, rate, music);
         }
-        self.music
-            .retain(|(_, playing)| playing.position < playing_len(playing));
+        self.music.retain(|(_, playing)| !playing.ended);
         for sample in out.iter_mut() {
             *sample = sample.clamp(-1.0, 1.0);
         }
     }
-}
-
-fn playing_len(playing: &Playing) -> f64 {
-    #[allow(clippy::cast_precision_loss)]
-    let len = playing.pcm.samples.len() as f64;
-    len
 }
 
 #[cfg(test)]
@@ -208,6 +242,13 @@ mod tests {
             rate: 100,
             samples: samples.to_vec(),
         })
+    }
+
+    fn track(samples: &[f32]) -> Arc<Track> {
+        Arc::new(Track::whole(Pcm {
+            rate: 100,
+            samples: samples.to_vec(),
+        }))
     }
 
     #[test]
@@ -234,7 +275,7 @@ mod tests {
         mixer.mix(&mut out);
         mixer.activate_waves(false);
         mixer.play_wave(pcm(&[0.4]));
-        mixer.play_music(1, pcm(&[0.5]));
+        mixer.play_music(1, track(&[0.5]));
         mixer.mix(&mut out);
         assert_eq!(out, [0.5]);
         mixer.activate_waves(true);
@@ -251,7 +292,7 @@ mod tests {
             waves: 0.25,
         });
         mixer.play_wave(pcm(&[0.4]));
-        mixer.play_music(1, pcm(&[0.4]));
+        mixer.play_music(1, track(&[0.4]));
         let mut out = [0.0; 1];
         mixer.mix(&mut out);
         assert!((out[0] - 0.3).abs() < 1e-6, "{out:?}");
@@ -269,11 +310,11 @@ mod tests {
     #[test]
     fn music_starts_again_when_it_plays_again_and_stops_on_request() {
         let mut mixer = Mixer::new(100);
-        mixer.play_music(1, pcm(&[0.1, 0.2, 0.3]));
+        mixer.play_music(1, track(&[0.1, 0.2, 0.3]));
         let mut out = [0.0; 1];
         mixer.mix(&mut out);
-        mixer.play_music(1, pcm(&[0.1, 0.2, 0.3]));
-        mixer.play_music(2, pcm(&[0.5]));
+        mixer.play_music(1, track(&[0.1, 0.2, 0.3]));
+        mixer.play_music(2, track(&[0.5]));
         mixer.mix(&mut out);
         assert!((out[0] - 0.6).abs() < 1e-6);
         mixer.stop_music();
@@ -284,11 +325,11 @@ mod tests {
     #[test]
     fn new_samples_of_a_music_go_on_from_the_same_time() {
         let mut mixer = Mixer::new(100);
-        mixer.play_music(1, pcm(&[0.1, 0.2, 0.3, 0.4]));
+        mixer.play_music(1, track(&[0.1, 0.2, 0.3, 0.4]));
         let mut out = [0.0; 2];
         mixer.mix(&mut out);
         assert_eq!(mixer.music_times(), [(1, 0.02)]);
-        mixer.play_music_from(1, pcm(&[0.5, 0.6, 0.7, 0.8]), 0.02);
+        mixer.play_music_from(1, track(&[0.5, 0.6, 0.7, 0.8]), 0.02);
         let mut out = [0.0; 1];
         mixer.mix(&mut out);
         assert!((out[0] - 0.7).abs() < 1e-6, "{out:?}");

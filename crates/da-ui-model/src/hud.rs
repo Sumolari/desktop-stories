@@ -157,12 +157,26 @@ pub enum AttackMode {
     Attack,
     /// A text shows: the button reads "Continue".
     Continue,
+    /// A found item blinks: the press takes it, also with no weapon (the attack button of
+    /// the original takes it, `da_engine::state`). The button reads "Take".
+    Take,
     /// The button holds the push button, or will on a press: the hero faces a pushable
     /// object (answer E2). It reads "Push".
     Push,
     /// No weapon, no text and no pushable object: a press does nothing (the engine attacks
     /// only with a weapon, `da_engine::attack::start`), so the button is dimmed.
     Off,
+}
+
+impl AttackMode {
+    /// The mode of the first true condition of `rules`; [`Self::Off`] when none is true.
+    #[must_use]
+    pub fn first(rules: &[(bool, Self)]) -> Self {
+        rules
+            .iter()
+            .find(|(condition, _)| *condition)
+            .map_or(Self::Off, |&(_, mode)| mode)
+    }
 }
 
 /// An item that the pointer carries out of the inventory.

@@ -305,18 +305,6 @@ impl WebGame {
         self.play.sound_font_wanted()
     }
 
-    /// Whether a music file has no samples yet: the page shows its loading screen, then
-    /// calls [`WebGame::prepare_music`].
-    #[must_use]
-    pub fn music_pending(&self) -> bool {
-        self.play.music_pending()
-    }
-
-    /// Makes the samples of all the music now; it blocks the page for some time.
-    pub fn prepare_music(&mut self) {
-        self.play.prepare_music();
-    }
-
     /// Takes the SoundFont of the modern synthesizer, packed or not.
     ///
     /// # Errors

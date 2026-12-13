@@ -814,18 +814,6 @@ impl Play {
         self.audio.mix(out);
     }
 
-    /// Whether a music file has no samples with this synthesizer yet: then a front end
-    /// shows a loading screen and calls [`Play::prepare_music`].
-    #[must_use]
-    pub fn music_pending(&self) -> bool {
-        self.audio.music_pending()
-    }
-
-    /// Makes the samples of all the music now (it takes some time).
-    pub fn prepare_music(&mut self) {
-        self.audio.prepare_music();
-    }
-
     /// A number that changes when [`Play::profile_text`] can change, so that a front end
     /// knows when to save the file.
     #[must_use]
