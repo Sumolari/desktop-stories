@@ -1,11 +1,11 @@
 //! The mention of an item in a game text: the item placeholder of the text
 //! (`da_enhancements::ITEM_PLACEHOLDER`) shows as the picture of the item and its name in
-//! the font of the inventory. When the item is not known (a journal of an older save), a
+//! the bold text font on the gold band, as a word in capitals. When the item is not known (a journal of an older save), a
 //! question mark stands for the picture and "Algo" for the name.
 
 use crate::hud::tile_source;
 use crate::hud_geometry::caps_runs;
-use crate::theme::{FontRole, ink};
+use crate::theme::{CAPS_BAND, FontRole, ink};
 use crate::{
     DrawItem, Image, Paint, PointF, Radii, RectF, Shape, Stroke, TextLine, TextMeasure, TextSpan,
     TextStyle, TextureId,
@@ -43,8 +43,8 @@ impl Mention {
     #[must_use]
     pub fn name_style(text: &TextStyle) -> TextStyle {
         TextStyle {
-            size_px: text.size_px,
-            ..FontRole::Item.style(1.0, 1.0)
+            weight: FontRole::PaperBold.style(1.0, 1.0).weight,
+            ..*text
         }
     }
 
@@ -52,12 +52,15 @@ impl Mention {
         (text.size_px * PICTURE_EM).round()
     }
 
+    /// The width of the picture and the gap after it.
+    fn picture_width(text: &TextStyle) -> f32 {
+        Self::picture_side(text) + text.size_px * GAP_EM
+    }
+
     /// The width of the mention next to a text in `text`.
     #[must_use]
     pub fn width(&self, text: &TextStyle, measure: &dyn TextMeasure) -> f32 {
-        Self::picture_side(text)
-            + text.size_px * GAP_EM
-            + measure.width(&self.name, &Self::name_style(text))
+        Self::picture_width(text) + measure.width(&self.name, &Self::name_style(text))
     }
 
     /// Draws the mention from `left` on the line of `text` with the origin y `text_y` (the top
@@ -101,11 +104,14 @@ impl Mention {
             let mark_x = left + (side - measure.width("?", &mark)) / 2.0;
             items.push(DrawItem::Text(TextLine {
                 origin: PointF::new(mark_x, on_baseline(&mark)),
-                spans: vec![span("?", mark)],
+                spans: vec![TextSpan {
+                    band: None,
+                    ..span("?", mark)
+                }],
                 max_width: None,
             }));
         }
-        let name_x = left + side + text.size_px * GAP_EM;
+        let name_x = left + Self::picture_width(text);
         items.push(DrawItem::Text(TextLine {
             origin: PointF::new(name_x, on_baseline(&style)),
             spans: vec![span(&self.name, style)],
@@ -120,7 +126,7 @@ fn span(text: &str, style: TextStyle) -> TextSpan {
         text: text.to_owned(),
         style,
         color: ink::INK,
-        band: None,
+        band: Some(CAPS_BAND),
     }
 }
 

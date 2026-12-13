@@ -691,7 +691,7 @@ fn foot_hints(state: &HudState, mode: InventoryMode) -> Vec<Hint> {
         Some(item) => Hint {
             picture: Some(item.tile),
             name: Some(item.name.clone()),
-            ..Hint::new(use_symbols, "Use")
+            ..Hint::new(use_symbols, item.kind.verb())
         },
         None => Hint {
             dimmed: keys,

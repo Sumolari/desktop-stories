@@ -543,3 +543,24 @@ fn the_whole_use_hint_fits_at_390_by_844_touch() {
         "the item picture"
     );
 }
+
+/// An item mention in the speech bubble: the picture of the item, then its name in the bold
+/// text font on the gold band, as a word in capitals.
+#[test]
+fn hud_bubble_with_an_item_mention_1440x900() {
+    use da_ui_model::mention::{self, Mention};
+    let name_of = |_| "Espejo Azteca".to_owned();
+    let placeholder = Mention::new(Some(510), name_of);
+    let text = format!(
+        "He oído que los nazis han encontrado un viejo {} con poderes mágicos. Busque el \
+         AMULETO antes que ellos.",
+        mention::PLACEHOLDER
+    );
+    let mut state = state(InputKind::Keyboard);
+    state.bubble.as_mut().expect("a bubble").text =
+        mention::mark(&text, Some(&placeholder), &|_| None, &name_of);
+    check_golden(
+        "hud-bubble-mention-1440x900",
+        &draw_state(Viewport::new(1440.0, 900.0, 1.0), &state),
+    );
+}

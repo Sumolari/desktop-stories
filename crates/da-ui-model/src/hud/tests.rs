@@ -336,7 +336,7 @@ fn use_hint(state: &HudState, viewport: Viewport) -> UseHint {
     for part in &out.parts {
         let items = &part.items;
         let Some(index) = items.iter().position(|item| {
-            matches!(item, DrawItem::Text(line) if matches!(line.spans[0].text.as_str(), "Use" | "Use item"))
+            matches!(item, DrawItem::Text(line) if matches!(line.spans[0].text.as_str(), "Use" | "Equip" | "Take" | "Use item"))
         }) else {
             continue;
         };
@@ -398,6 +398,22 @@ fn the_use_hint_names_the_selected_item_when_it_fits() {
         assert!(hint.picture, "{input:?}");
         assert_eq!(hint.name.as_deref(), Some("ROPE"), "{input:?}");
         assert!(!hint.dimmed, "{input:?}");
+    }
+}
+
+/// Answer A9 of the open questions: the use hint names what the use does.
+#[test]
+fn the_use_hint_says_equip_for_a_weapon_and_take_for_a_consumable() {
+    for (kind, verb) in [
+        (ItemKind::Weapon, "Equip"),
+        (ItemKind::Consumable, "Take"),
+        (ItemKind::Other, "Use"),
+    ] {
+        for (input, viewport) in use_hint_viewports() {
+            let mut state = with_selected_name(input, "ROPE");
+            state.items[2].kind = kind;
+            assert_eq!(use_hint(&state, viewport).text, verb, "{input:?}");
+        }
     }
 }
 

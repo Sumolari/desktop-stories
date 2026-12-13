@@ -66,6 +66,17 @@ impl ItemKind {
             Self::Other => "Use it",
         }
     }
+
+    /// The verb of the use action before the item name ("Take BOTIQUÍN", not "Take it
+    /// BOTIQUÍN").
+    #[must_use]
+    pub fn verb(self) -> &'static str {
+        match self {
+            Self::Weapon => "Equip",
+            Self::Consumable => "Take",
+            Self::Other => "Use",
+        }
+    }
 }
 
 /// The selected inventory item.
@@ -406,6 +417,8 @@ mod tests {
         assert_eq!(ItemKind::of(&game, 9999), ItemKind::Other);
         let labels = [ItemKind::Weapon, ItemKind::Consumable, ItemKind::Other].map(ItemKind::label);
         assert_eq!(labels, ["Equip", "Take it", "Use it"]);
+        let verbs = [ItemKind::Weapon, ItemKind::Consumable, ItemKind::Other].map(ItemKind::verb);
+        assert_eq!(verbs, ["Equip", "Take", "Use"]);
     }
 
     #[test]
