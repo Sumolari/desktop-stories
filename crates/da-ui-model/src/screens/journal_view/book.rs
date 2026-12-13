@@ -50,9 +50,6 @@ const fn tab_color(section: Section) -> Rgba {
     }
 }
 
-/// The background of the journal screen (`.journal`).
-const BACKGROUND: Rgba = Rgba::rgb(0x0F, 0x0C, 0x09);
-
 /// The base of the cache keys of the journal shadows.
 const KEY_BASE: u64 = 0x4A52_0000_0000;
 
@@ -423,10 +420,9 @@ pub struct Finished {
 pub fn begin(frame: &Frame, state: &FrameState<'_>, view: &JournalView<'_>) -> Begun {
     let d = frame.dpr;
     let window = frame.window;
-    let mut items = vec![DrawItem::Fill {
-        shape: Shape::Rect(RectF::new(0.0, 0.0, window.width * d, window.height * d)),
-        paint: Paint::Solid(BACKGROUND),
-    }];
+    let screen = RectF::new(0.0, 0.0, window.width * d, window.height * d);
+    // Answer G3: the game behind the journal blurs, as behind the dialogs.
+    let mut items = vec![crate::screens::sheet::backdrop(screen, d)];
     let mut hits = vec![hit(
         ids::SCREEN,
         RectF::new(0.0, 0.0, window.width * d, window.height * d),

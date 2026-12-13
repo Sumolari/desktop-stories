@@ -549,7 +549,6 @@ fn the_item_placeholder_of_the_bubble_shows_the_item_picture_and_name() {
         "Tienes un ¢?",
         Some(&crate::mention::Mention::new(Some(510), |_| "Lata".into())),
         &|_| None,
-        &|_| unreachable!(),
     );
     let known = texts(&state);
     let at = known.iter().position(|text| text == "Tienes un ").unwrap();
@@ -562,7 +561,6 @@ fn the_item_placeholder_of_the_bubble_shows_the_item_picture_and_name() {
         "Tienes un ¢?",
         Some(&crate::mention::Mention::new(None, |_| unreachable!())),
         &|_| None,
-        &|_| unreachable!(),
     );
     let unknown = texts(&state);
     let at = unknown

@@ -962,12 +962,7 @@ fn marked_lines(view: &JournalView<'_>) -> Vec<JournalEntry> {
         .map(|line| {
             let placeholder = crate::mention::Mention::new(line.item, name_of);
             JournalEntry {
-                text: crate::mention::mark(
-                    &line.text,
-                    Some(&placeholder),
-                    view.item_named,
-                    &name_of,
-                ),
+                text: crate::mention::mark(&line.text, Some(&placeholder), view.item_named),
                 ..line.clone()
             }
         })

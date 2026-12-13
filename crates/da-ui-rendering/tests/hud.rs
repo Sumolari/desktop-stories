@@ -558,7 +558,7 @@ fn hud_bubble_with_an_item_mention_1440x900() {
     );
     let mut state = state(InputKind::Keyboard);
     state.bubble.as_mut().expect("a bubble").text =
-        mention::mark(&text, Some(&placeholder), &|_| None, &name_of);
+        mention::mark(&text, Some(&placeholder), &|_| None);
     check_golden(
         "hud-bubble-mention-1440x900",
         &draw_state(Viewport::new(1440.0, 900.0, 1.0), &state),

@@ -40,6 +40,9 @@ const fn is_high(kind: InputKind) -> bool {
 #[derive(Clone, Debug)]
 pub struct InputTracker {
     kind: InputKind,
+    /// The input of the device with no gamepad (the start input): the prompts go back to it
+    /// when the last gamepad goes away (answer G1).
+    fallback: InputKind,
     /// The last pointer was a finger or a pen (the layout shows the touch controls).
     touch: bool,
     /// An input came: [`Self::start_with`] does nothing more.
@@ -59,6 +62,7 @@ impl InputTracker {
     pub fn new(initial: InputKind) -> Self {
         Self {
             kind: initial,
+            fallback: initial,
             touch: initial == InputKind::Touch,
             used: false,
             gamepad_id: String::new(),
@@ -92,6 +96,20 @@ impl InputTracker {
     #[must_use]
     pub fn gamepad_id(&self) -> &str {
         &self.gamepad_id
+    }
+
+    /// With no gamepad left, the gamepad prompts give way to the start input. Returns
+    /// whether the kind changed.
+    fn gamepad_gone(&mut self) -> bool {
+        if self.kind != InputKind::Gamepad
+            || self.fallback == InputKind::Gamepad
+            || !self.gamepad_was_active.is_empty()
+        {
+            return false;
+        }
+        self.kind = self.fallback;
+        self.touch = self.fallback == InputKind::Touch;
+        true
     }
 
     /// Tells of a use of `next`; `gamepad_id` names the gamepad for
@@ -181,7 +199,7 @@ impl InputTracker {
             }
             InputEvent::GamepadRemoved { index } => {
                 self.gamepad_was_active.remove(index);
-                false
+                self.gamepad_gone()
             }
             _ => false,
         }
@@ -282,6 +300,40 @@ mod tests {
         assert_eq!(
             (tracker.kind(), tracker.touch()),
             (InputKind::Keyboard, true)
+        );
+    }
+
+    fn pad(index: u32, pressed: bool) -> InputEvent {
+        InputEvent::Gamepad {
+            index,
+            id: format!("pad {index}"),
+            buttons: vec![if pressed { 1.0 } else { 0.0 }],
+            axes: Vec::new(),
+        }
+    }
+
+    /// Answer G1.
+    #[test]
+    fn with_no_gamepad_left_the_prompts_go_back_to_the_start_input() {
+        for start in [InputKind::Keyboard, InputKind::Touch] {
+            let mut tracker = InputTracker::new(start);
+            assert!(tracker.observe(&pad(0, true), 1.0));
+            tracker.observe(&pad(1, false), 1.0);
+            assert!(!tracker.observe(&InputEvent::GamepadRemoved { index: 0 }, 1.0));
+            assert_eq!(tracker.kind(), InputKind::Gamepad, "a gamepad is left");
+            assert!(tracker.observe(&InputEvent::GamepadRemoved { index: 1 }, 1.0));
+            assert_eq!(
+                (tracker.kind(), tracker.touch()),
+                (start, start == InputKind::Touch)
+            );
+        }
+        let mut deck = InputTracker::new(InputKind::Gamepad);
+        deck.observe(&pad(0, true), 1.0);
+        assert!(!deck.observe(&InputEvent::GamepadRemoved { index: 0 }, 1.0));
+        assert_eq!(
+            deck.kind(),
+            InputKind::Gamepad,
+            "the start input is the gamepad"
         );
     }
 

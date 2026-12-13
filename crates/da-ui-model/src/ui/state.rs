@@ -25,12 +25,9 @@ pub(super) fn hud_state(play: &Play, ui: &Ui) -> HudState {
         BubbleState {
             scroll: text.scroll,
             last_scroll: text.last_scroll,
-            text: crate::mention::mark(
-                &text.text,
-                Some(&placeholder),
-                &|name| play.item_named(name),
-                &name_of,
-            ),
+            text: crate::mention::mark(&text.text, Some(&placeholder), &|name| {
+                play.item_named(name)
+            }),
             anchor_x: text.anchor_x,
             anchor_y: text.anchor_y,
         }

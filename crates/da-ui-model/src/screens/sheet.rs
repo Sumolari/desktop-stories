@@ -54,6 +54,17 @@ pub const BACKDROP: Rgba = Rgba {
 /// The standard deviation of the blur behind a dialog, in CSS px (answer D1, task T1).
 const BACKDROP_BLUR: f32 = 10.0;
 
+/// The blur and the dark layer over `window` (device px) behind a dialog or the journal;
+/// `scale` is the count of device px in a CSS px.
+#[must_use]
+pub fn backdrop(window: RectF, scale: f32) -> DrawItem {
+    DrawItem::Backdrop(Backdrop {
+        rect: window.round_out(),
+        sigma: BACKDROP_BLUR * scale,
+        tint: BACKDROP,
+    })
+}
+
 /// The color of the dialog texts (`#D8CBB2`).
 pub const BODY: Rgba = Rgba::rgb(0xD8, 0xCB, 0xB2);
 
@@ -566,11 +577,7 @@ impl Builder<'_, '_> {
     /// The layer, the shadow and the panel.
     fn frame_items(&mut self, panel: RectF, sheet: bool) {
         let window = self.window();
-        self.out.items.push(DrawItem::Backdrop(Backdrop {
-            rect: window.round_out(),
-            sigma: self.px(BACKDROP_BLUR),
-            tint: BACKDROP,
-        }));
+        self.out.items.push(backdrop(window, self.s()));
         let radius = self.px(20.0);
         let shape = if sheet {
             Shape::RoundRect {

@@ -139,7 +139,8 @@ const END_MARK: char = '\u{10_FFFD}';
 /// `text` with the item mentions marked, for the text functions of the bubble and the
 /// journal: each item placeholder becomes `placeholder` (it stays when `placeholder` is
 /// `None`), and each run of words in capitals ([`caps_runs`]) that is the name of an item
-/// (`item_named`) becomes the mention of that item, with the name that `name_of` gives. A
+/// (`item_named`) becomes the mention of that item, with the words of the text (answer
+/// G2: "CRÁNEO DE CRISTAL" stays, also when the item is "Cráneo Cristal"). A
 /// marked mention is the placeholder, a private use `char` with the tile (none for an
 /// unknown item), the name, and [`END_MARK`].
 #[must_use]
@@ -147,7 +148,6 @@ pub fn mark(
     text: &str,
     placeholder: Option<&Mention>,
     item_named: &dyn Fn(&str) -> Option<u16>,
-    name_of: &dyn Fn(u16) -> String,
 ) -> String {
     let mut marked = String::new();
     let plain = |marked: &mut String, part: &str| {
@@ -167,7 +167,8 @@ pub fn mark(
             continue;
         };
         plain(&mut marked, &text[at..run.start]);
-        push_mention(&mut marked, &Mention::new(Some(tile), name_of));
+        let words = &text[run.clone()];
+        push_mention(&mut marked, &Mention::new(Some(tile), |_| words.to_owned()));
         at = run.end;
     }
     plain(&mut marked, &text[at..]);
@@ -242,22 +243,17 @@ mod tests {
     #[test]
     fn a_marked_text_gives_back_its_mentions_and_its_plain_text() {
         let gas = Mention::new(Some(510), |_| "Lata Gasolina".to_owned());
-        let text = mark(
-            "¿Tienes un ¢? ¡Un ¢!",
-            Some(&gas),
-            &no_item,
-            &|_| unreachable!(),
-        );
+        let text = mark("¿Tienes un ¢? ¡Un ¢!", Some(&gas), &no_item);
         let found = marked(&text);
         assert_eq!(found.len(), 2);
         assert_eq!(found[0].1, gas);
         assert_eq!(plain(&text), "¿Tienes un LATA GASOLINA? ¡Un LATA GASOLINA!");
         let unknown = Mention::new(None, |_| unreachable!());
-        let text = mark("Mi ¢.", Some(&unknown), &no_item, &|_| unreachable!());
+        let text = mark("Mi ¢.", Some(&unknown), &no_item);
         assert_eq!(marked(&text)[0].1, unknown);
         assert_eq!(plain(&text), "Mi ALGO.");
         assert_eq!(plain("Hola."), "Hola.");
-        assert_eq!(mark("Mi ¢.", None, &no_item, &|_| unreachable!()), "Mi ¢.");
+        assert_eq!(mark("Mi ¢.", None, &no_item), "Mi ¢.");
     }
 
     /// W33: an item name in capitals becomes the mention of that item.
@@ -268,11 +264,14 @@ mod tests {
             "un valioso CRÁNEO DE CRISTAL. Y LUCASIO.",
             None,
             &item_named,
-            &|_| "Cráneo de Cristal".to_owned(),
         );
         let found = marked(&text);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].1.tile, Some(700));
+        assert_eq!(
+            found[0].1.name, "CRÁNEO DE CRISTAL",
+            "the words of the text (G2)"
+        );
         assert_eq!(plain(&text), "un valioso CRÁNEO DE CRISTAL. Y LUCASIO.");
     }
 }
