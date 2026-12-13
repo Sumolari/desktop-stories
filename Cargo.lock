@@ -531,6 +531,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "da-enhancements"
+version = "0.1.0"
+dependencies = [
+ "da-formats",
+ "serde",
+ "toml",
+]
+
+[[package]]
 name = "da-ffi"
 version = "0.1.0"
 dependencies = [
@@ -551,6 +560,7 @@ version = "0.1.0"
 dependencies = [
  "da-audio",
  "da-engine",
+ "da-enhancements",
  "da-formats",
  "da-input",
  "da-render",

@@ -1,8 +1,10 @@
 //! Smooth movement ([`crate::Toggle::SmoothMovement`]): the hero and the characters
 //! that moved one cell in the last tick are drawn between their two cells. When the step
-//! moves the view, the view moves with the hero.
+//! moves the view, the view moves with the hero. The edge slide moves on between its steps.
 
-use da_engine::{OBJECT_LAYER, Position, Scene, Sprite, World, view_origin};
+use da_engine::{
+    EDGE_SLIDE_STEP_PIXELS, OBJECT_LAYER, Position, Scene, Sprite, World, view_origin,
+};
 use da_formats::tile::TILE_SIZE;
 use da_render::Shift;
 
@@ -42,6 +44,9 @@ pub(crate) struct Motion {
     view: Shift,
     /// Each moving character, with its cell after the tick.
     characters: Vec<(Position, Shift)>,
+    /// The pixels of the edge slide step that are still to come: the slide moves on between
+    /// its steps.
+    pub(crate) slide_back: usize,
 }
 
 impl Motion {
@@ -81,12 +86,16 @@ impl Motion {
             hero,
             view,
             characters,
+            slide_back: 0,
         }
     }
 
     /// Moves the tiles of the moving characters from the cells of `scene` to its sprites,
     /// below the hero, moves the view, and returns the shift of each sprite.
     pub(crate) fn apply(&self, scene: &mut Scene) -> Vec<Shift> {
+        if let Some(slide) = &mut scene.slide {
+            slide.shift = slide.shift.saturating_sub(self.slide_back);
+        }
         let pixels = |shift: isize| i32::try_from(shift).unwrap_or(0);
         scene.view.x += pixels(self.view.x);
         scene.view.y += pixels(self.view.y);
@@ -109,6 +118,18 @@ impl Motion {
         scene.sprites = sprites;
         shifts
     }
+}
+
+/// The pixels of an edge slide step still to come when `progress` (0 to 1) of its wait went by.
+pub(crate) fn slide_back(progress: f64) -> usize {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        reason = "a part of one step of 16 pixels"
+    )]
+    let done = (progress.clamp(0.0, 1.0) * EDGE_SLIDE_STEP_PIXELS as f64).round() as usize;
+    EDGE_SLIDE_STEP_PIXELS - done
 }
 
 /// The shift back to `before` for a step of one cell from `before` to `now`, also a
@@ -148,6 +169,13 @@ mod tests {
 
     fn at(x: usize, y: usize) -> Position {
         Position { x, y }
+    }
+
+    #[test]
+    fn the_edge_slide_moves_on_between_its_steps() {
+        assert_eq!(slide_back(0.0), EDGE_SLIDE_STEP_PIXELS);
+        assert_eq!(slide_back(0.5), EDGE_SLIDE_STEP_PIXELS / 2);
+        assert_eq!(slide_back(1.0), 0);
     }
 
     fn cells(zone: u16, hero: Position, characters: Vec<Option<Position>>) -> Cells {
@@ -261,6 +289,7 @@ mod tests {
             hero: Shift { x: 0, y: -5 },
             view: Shift::NONE,
             characters: vec![(at(1, 0), Shift { x: -16, y: 0 })],
+            slide_back: 0,
         };
         let shifts = motion.apply(&mut scene);
         assert_eq!(scene.cells[1][OBJECT_LAYER], None);

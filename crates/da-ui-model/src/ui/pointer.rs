@@ -116,6 +116,11 @@ impl Pointers {
         self.attack.is_some()
     }
 
+    /// The action that the Attack button holds now, if a finger holds it.
+    pub const fn attack_action(&self) -> Option<UiAction> {
+        self.attack
+    }
+
     pub const fn drag(&self) -> Option<DragState> {
         self.drag
     }
@@ -185,6 +190,9 @@ impl Pointers {
             Some(HudTarget::Attack) if primary && self.owner(Capture::Attack).is_none() => {
                 let action = if ctx.play.ui_context() == UiContext::Text {
                     UiAction::Interact
+                } else if ctx.play.hero_faces_pushable() {
+                    // Answer E2: hold it and walk to push or pull, with no attack.
+                    UiAction::Push
                 } else {
                     UiAction::Attack
                 };

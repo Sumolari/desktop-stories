@@ -7,8 +7,8 @@ use da_frontend::{BindingTable, KeyStyle, UiAction};
 use da_input::{ControlKind, Direction8, GamepadStyle};
 
 use super::detect::InputKind;
-use super::gamepad_ids::PadFamily;
-use super::symbols::{KeyCap, MouseSymbol, PadGlyph, gamepad_glyph};
+use super::gamepad_ids::{PadFamily, RemoteKind};
+use super::symbols::{KeyCap, MouseSymbol, PadGlyph, RemotePart, gamepad_glyph};
 
 /// The walk actions of the keyboard prompt, in the order of the boards: W A S D.
 const WALK_PROMPT_ORDER: [Direction8; 4] = [
@@ -31,6 +31,8 @@ pub enum PromptSymbol {
     /// Key chords next to each other; each chord is its caps (for example ⇧ W).
     Keys(Vec<Vec<KeyCap>>),
     Pad(PadGlyph),
+    /// Hold this pad button: the glyph and a HOLD tag (push mode of the Siri Remote).
+    Hold(PadGlyph),
     Mouse(MouseSymbol),
 }
 
@@ -53,8 +55,49 @@ fn key_prompt(table: &BindingTable, action: UiAction, key_style: KeyStyle) -> Op
 }
 
 fn pad_prompt(table: &BindingTable, action: UiAction, family: PadFamily) -> Option<PadGlyph> {
+    if let Some(kind) = family.remote() {
+        return remote_prompt(action, kind);
+    }
     let chord = table.prompt_chord(action, ControlKind::Gamepad)?;
     gamepad_glyph(chord.control, family)
+}
+
+/// The part of a Siri Remote for `action` in layout A (`input::remote`): the remote has
+/// fixed controls, not the bindings of the player. Map, Journal, Options and the item
+/// changes are in the pause menu, so they have no prompt.
+const fn remote_prompt(action: UiAction, kind: RemoteKind) -> Option<PadGlyph> {
+    let part = match action {
+        UiAction::Walk(_) => RemotePart::Directions,
+        UiAction::Attack | UiAction::Interact => RemotePart::Press,
+        UiAction::UseItem | UiAction::Push => RemotePart::PlayPause,
+        UiAction::CloseDialog => RemotePart::Back,
+        _ => return None,
+    };
+    Some(PadGlyph::Remote { kind, part })
+}
+
+/// The legend of a Siri Remote (board `TvLayouts`, T1).
+fn remote_items(kind: RemoteKind) -> Vec<LegendItem> {
+    [
+        (RemotePart::Directions, "Walk"),
+        (RemotePart::Press, "Attack"),
+        (RemotePart::PlayPause, "Push"),
+        (RemotePart::Back, "Menu"),
+    ]
+    .into_iter()
+    .map(|(part, text)| {
+        let glyph = PadGlyph::Remote { kind, part };
+        LegendItem {
+            // The item panel tells about a short press of Play/Pause (answer D2).
+            symbol: if part == RemotePart::PlayPause {
+                PromptSymbol::Hold(glyph)
+            } else {
+                PromptSymbol::Pad(glyph)
+            },
+            text,
+        }
+    })
+    .collect()
 }
 
 fn keyboard_items(table: &BindingTable, key_style: KeyStyle) -> Vec<LegendItem> {
@@ -108,7 +151,9 @@ pub fn legend_items(
 ) -> Vec<LegendItem> {
     match input {
         InputKind::Keyboard => keyboard_items(table, key_style),
-        InputKind::Gamepad => gamepad_items(table, family),
+        InputKind::Gamepad => family
+            .remote()
+            .map_or_else(|| gamepad_items(table, family), remote_items),
         InputKind::Mouse => vec![
             LegendItem {
                 symbol: PromptSymbol::Mouse(MouseSymbol::Left),
@@ -208,6 +253,32 @@ mod tests {
             PromptSymbol::Keys(vec![text("W"), text("A"), text("S"), text("D")]),
             "W A S D order"
         );
+    }
+
+    #[test]
+    fn a_siri_remote_has_its_own_legend_and_no_map_or_journal_prompt() {
+        let table = table();
+        let names = KeyStyle::Names;
+        let items = legend_items(InputKind::Gamepad, &table, PadFamily::SiriRemote, names);
+        assert_eq!(texts(&items), ["Walk", "Attack", "Push", "Menu"]);
+        let prompt = |action| {
+            action_prompt(
+                &table,
+                action,
+                InputKind::Gamepad,
+                PadFamily::SiriRemoteTouch,
+                names,
+            )
+        };
+        assert_eq!(
+            prompt(UiAction::UseItem),
+            Some(PromptSymbol::Pad(PadGlyph::Remote {
+                kind: RemoteKind::Touch,
+                part: RemotePart::PlayPause
+            }))
+        );
+        assert_eq!(prompt(UiAction::Map), None);
+        assert_eq!(prompt(UiAction::Journal), None);
     }
 
     #[test]

@@ -872,6 +872,29 @@ fn a_dirty_rect_draw_equals_a_full_draw() {
     check_golden("cpu_rich_scene", &full);
 }
 
+/// The backdrop blurs the bars under it; a change near it (the square moves under its edge)
+/// draws the blurred pixels again, as a full draw does.
+#[test]
+fn a_backdrop_blurs_and_a_dirty_rect_under_it_equals_a_full_draw() {
+    let before = scenes::backdrop(1);
+    let after = scenes::backdrop(2);
+    let damage = after.damage_since(&before);
+    assert!(!damage.is_empty());
+    let mut partial = renderer();
+    render_with(&mut partial, &before);
+    partial.render(&after, &damage).expect("valid");
+    let full = render(&after);
+    let partial = partial.frame().expect("drawn");
+    let differences = full
+        .pixels()
+        .iter()
+        .zip(partial.pixels())
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(differences, 0);
+    check_golden("cpu_backdrop", &full);
+}
+
 #[test]
 fn the_first_frame_and_a_new_size_draw_all() {
     let scene = rich_scene(1);

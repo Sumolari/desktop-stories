@@ -38,17 +38,21 @@ use crate::input::prompts::PromptSymbol;
 use crate::layout::Layout;
 use crate::theme::{FontRole, gold, panel, rgba, text as text_color, tracking};
 use crate::{
-    Dash, DrawItem, FontFamily, IntRect, Layer, LineCap, Paint, PathCmd, PointF, Radii, RectF,
-    Rgba, Shape, Stroke, TextLine, TextSpan, TextStyle, WidgetId,
+    Backdrop, Dash, DrawItem, FontFamily, IntRect, Layer, LineCap, Paint, PathCmd, PointF, Radii,
+    RectF, Rgba, Shape, Stroke, TextLine, TextSpan, TextStyle, WidgetId,
 };
 
-/// The color of the layer behind a dialog (`--backdrop`).
+/// The dark layer over the blurred game behind a dialog: the `--backdrop` color of the JS
+/// UI at 45 % (the JS UI had 62 % and no blur). Answer D1, task T1.
 pub const BACKDROP: Rgba = Rgba {
     r: 10,
     g: 8,
     b: 6,
-    a: 158,
+    a: 115,
 };
+
+/// The standard deviation of the blur behind a dialog, in CSS px (answer D1, task T1).
+const BACKDROP_BLUR: f32 = 10.0;
 
 /// The color of the dialog texts (`#D8CBB2`).
 pub const BODY: Rgba = Rgba::rgb(0xD8, 0xCB, 0xB2);
@@ -75,18 +79,33 @@ pub struct SheetCtx<'a> {
     /// The prompt of Continue (E, Enter, gamepad A) for the primary button; `None` for the
     /// mouse and touch.
     pub continue_prompt: Option<PromptSymbol>,
-    /// With a gamepad only: the prompt of Close. The close button then reads "Back".
+    /// With a gamepad only: the prompt of Close. The close button then reads "Back", and
+    /// a Cancel button ([`PadKey::Back`]) shows it.
     pub back_prompt: Option<PromptSymbol>,
+    /// With a gamepad only: the prompt of the second button ([`PadKey::Second`]): X, or
+    /// Play/Pause on the Siri Remote (answer D3).
+    pub second_prompt: Option<PromptSymbol>,
 }
 
 impl SheetCtx<'_> {
-    fn draw(&self) -> Ctx<'_> {
+    /// The sheet units for each CSS px: the layout scale on tvOS (a screen far from the
+    /// player), else 1.
+    #[expect(clippy::cast_possible_truncation, reason = "a scale fits in f32")]
+    fn units(&self) -> f32 {
+        if self.layout.kind == crate::layout::LayoutKind::TvRails {
+            self.layout.scale as f32
+        } else {
+            1.0
+        }
+    }
+
+    pub(crate) fn draw(&self) -> Ctx<'_> {
         let dpr = self.layout.viewport.dpr;
         #[expect(
             clippy::cast_possible_truncation,
             reason = "a device pixel ratio fits in f32"
         )]
-        let s = dpr as f32;
+        let s = dpr as f32 * self.units();
         Ctx {
             layout: self.layout,
             dpr,
@@ -191,6 +210,17 @@ pub struct Button<'a> {
     /// A secondary button that takes free width too (Story complete, Game over).
     pub grow: bool,
     pub disabled: bool,
+    /// The gamepad button of a secondary button, whose prompt it shows (answer D3).
+    pub pad: Option<PadKey>,
+}
+
+/// The gamepad button of a secondary button (answer D3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PadKey {
+    /// B, or Back on the Siri Remote: Cancel.
+    Back,
+    /// X, or Play/Pause on the Siri Remote: the second answer of a dialog with no Cancel.
+    Second,
 }
 
 impl<'a> Button<'a> {
@@ -202,6 +232,7 @@ impl<'a> Button<'a> {
             kind: ButtonKind::Primary,
             grow: true,
             disabled: false,
+            pad: None,
         }
     }
 
@@ -213,6 +244,7 @@ impl<'a> Button<'a> {
             kind: ButtonKind::Secondary,
             grow: false,
             disabled: false,
+            pad: None,
         }
     }
 
@@ -225,6 +257,12 @@ impl<'a> Button<'a> {
     #[must_use]
     pub const fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn pad(mut self, key: PadKey) -> Self {
+        self.pad = Some(key);
         self
     }
 }
@@ -298,6 +336,20 @@ pub struct SheetOut {
     pub focus_order: Vec<WidgetId>,
     /// The primary button: it gets the focus first for keyboard and gamepad players.
     pub primary: Option<WidgetId>,
+    /// The scroll of a list in the sheet (the Items list).
+    pub list: Option<ListScroll>,
+}
+
+/// The scroll of a list in a sheet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ListScroll {
+    /// The list view in device px.
+    pub view: RectF,
+    /// The scroll and its largest value, in CSS px of the sheet.
+    pub offset: f32,
+    pub max: f32,
+    /// Device px for each CSS px of the sheet.
+    pub px: f32,
 }
 
 impl SheetOut {
@@ -377,7 +429,8 @@ impl Builder<'_, '_> {
     )]
     fn frame(&self) -> Frame {
         let viewport = &self.ctx.layout.viewport;
-        let (vw, vh) = (viewport.width as f32, viewport.height as f32);
+        let z = self.ctx.units();
+        let (vw, vh) = (viewport.width as f32 / z, viewport.height as f32 / z);
         let safe = viewport.safe_area;
         match self.ctx.placement {
             DialogPlacement::Popup => {
@@ -401,7 +454,7 @@ impl Builder<'_, '_> {
                 } else {
                     vw.min(600.0)
                 };
-                let side = 20.0_f32.max(safe.left.max(safe.right) as f32);
+                let side = 20.0_f32.max(safe.left.max(safe.right) as f32 / z);
                 Frame {
                     x: (vw - width) / 2.0,
                     y: 12.0,
@@ -413,7 +466,7 @@ impl Builder<'_, '_> {
                         24.0
                     },
                     pad_side: side,
-                    pad_bottom: 20.0 + safe.bottom as f32,
+                    pad_bottom: 20.0 + safe.bottom as f32 / z,
                     gap: self.sheet.gap.min(16.0),
                     sheet: true,
                 }
@@ -454,7 +507,7 @@ impl Builder<'_, '_> {
                 clippy::cast_possible_truncation,
                 reason = "screen coordinates fit in f32"
             )]
-            let vh = self.ctx.layout.viewport.height as f32;
+            let vh = self.ctx.layout.viewport.height as f32 / self.ctx.units();
             vh - height
         } else {
             frame.y
@@ -496,21 +549,28 @@ impl Builder<'_, '_> {
     /// The window in device px.
     fn window(&self) -> RectF {
         let viewport = &self.ctx.layout.viewport;
+        let z = self.ctx.units();
         #[expect(
             clippy::cast_possible_truncation,
             reason = "screen coordinates fit in f32"
         )]
-        let rect = RectF::new(0.0, 0.0, viewport.width as f32, viewport.height as f32);
+        let rect = RectF::new(
+            0.0,
+            0.0,
+            viewport.width as f32 / z,
+            viewport.height as f32 / z,
+        );
         scale(rect, self.s())
     }
 
     /// The layer, the shadow and the panel.
     fn frame_items(&mut self, panel: RectF, sheet: bool) {
         let window = self.window();
-        self.out.items.push(DrawItem::Fill {
-            shape: Shape::Rect(window),
-            paint: Paint::Solid(BACKDROP),
-        });
+        self.out.items.push(DrawItem::Backdrop(Backdrop {
+            rect: window.round_out(),
+            sigma: self.px(BACKDROP_BLUR),
+            tint: BACKDROP,
+        }));
         let radius = self.px(20.0);
         let shape = if sheet {
             Shape::RoundRect {
@@ -927,7 +987,11 @@ impl Builder<'_, '_> {
             .with_bounds(rect.round_out());
         node.disabled = disabled;
         node.focusable = !disabled;
-        if !disabled {
+        if disabled {
+            // No focus and no press (the screens ignore a disabled control), but the pointer
+            // shows that it is disabled.
+            self.out.hits.push(hit(id, rect, self.sheet.z + 1, None));
+        } else {
             self.out
                 .hits
                 .push(hit(id, rect, self.sheet.z + 1, Some(self.focus_index)));
@@ -1053,20 +1117,23 @@ impl Builder<'_, '_> {
     fn button_width(&self, button: &Button<'_>) -> f32 {
         let (t, pad) = self.button_text(button);
         let mut w = self.draw.text_width(&t) / self.s() + 2.0 * pad;
-        if button.kind == ButtonKind::Primary {
-            let symbols = self.continue_symbols();
-            if !symbols.is_empty() {
-                w += self.draw.symbols_width(&symbols, 6.0) / self.s() + 8.0;
-            }
+        let symbols = self.button_symbols(button);
+        if !symbols.is_empty() {
+            w += self.draw.symbols_width(&symbols, 6.0) / self.s() + 8.0;
         }
         w
     }
 
-    fn continue_symbols(&self) -> Vec<Symbol> {
-        self.ctx
-            .continue_prompt
-            .as_ref()
-            .map_or_else(Vec::new, Ctx::prompt_symbols)
+    /// The prompt before the label of `button`: Continue on the primary button, else the
+    /// prompt of its gamepad button.
+    fn button_symbols(&self, button: &Button<'_>) -> Vec<Symbol> {
+        let prompt = match (button.kind, button.pad) {
+            (ButtonKind::Primary, _) => self.ctx.continue_prompt.as_ref(),
+            (ButtonKind::Secondary, Some(PadKey::Back)) => self.ctx.back_prompt.as_ref(),
+            (ButtonKind::Secondary, Some(PadKey::Second)) => self.ctx.second_prompt.as_ref(),
+            (ButtonKind::Secondary, None) => None,
+        };
+        prompt.map_or_else(Vec::new, Ctx::prompt_symbols)
     }
 
     fn button_text<'w>(&self, button: &Button<'w>) -> (Text<'w>, f32) {
@@ -1173,11 +1240,7 @@ impl Builder<'_, '_> {
             )),
         }
         let (t, _) = self.button_text(button);
-        let symbols = if button.kind == ButtonKind::Primary {
-            self.continue_symbols()
-        } else {
-            Vec::new()
-        };
+        let symbols = self.button_symbols(button);
         let symbols_w = if symbols.is_empty() {
             0.0
         } else {
@@ -1416,6 +1479,7 @@ mod tests {
                 focus: None,
                 continue_prompt: None,
                 back_prompt: None,
+                second_prompt: None,
             };
             let sheet = Sheet::new(WidgetId(900), "Test");
             let out = build(

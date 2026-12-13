@@ -120,6 +120,7 @@ fn build(
         focus: None,
         continue_prompt: None,
         back_prompt: None,
+        second_prompt: None,
     };
     screen.build(&HelpView {
         sheet: &ctx,

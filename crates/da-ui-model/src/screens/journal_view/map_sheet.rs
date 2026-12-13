@@ -20,22 +20,17 @@ use da_input::{Control, GamepadButton, KeyCode};
 
 use super::bubble::{self, BubbleInput, BubblePerson};
 use super::chart::{Chart, draw_chart, draw_sample};
-use super::hints::{
-    PAGE_FORM_BOTTOM, PAGE_GAP, PageScroll, clip, empty_height, empty_text, head_height, page_head,
-    page_metrics, rule,
-};
+use super::hints::{PAGE_FORM_BOTTOM, PAGE_GAP, PageScroll, clip, head_height, page_head};
 use super::map_input::{MapPrompts, arrow, four_way, pad_direction, place_name as cell_name};
-use super::people::face;
 use super::{Form, JournalInput, JournalView, SectionBody, SectionOut, SectionView, ids};
 use crate::a11y::{A11yAction, A11yNode, A11yRole};
 use crate::hud::Symbol;
 use crate::hud::draw::{
-    CLOSE_ICON, CLOSE_ICON_NAME, Ctx, LINE_HEIGHT_EM, Text, boxed, focus_ring, hit, inset,
-    round_rect, shadow,
+    CLOSE_ICON, CLOSE_ICON_NAME, Ctx, LINE_HEIGHT_EM, Text, hit, inset, round_rect, shadow,
 };
 use crate::input::WheelUnit;
 use crate::input::detect::InputKind;
-use crate::journal::{Place, place_name, places_with_people};
+use crate::journal::{Place, places_with_people};
 use crate::map::{
     CellView, Direction, Ground, KeyRepeat, SIDE, bubble_info, cell_view, hero_cell, map_key,
     move_focus,
@@ -59,24 +54,19 @@ pub mod sheet_ids {
     pub const BUBBLE_TEXT: WidgetId = WidgetId(MAP_FIRST + 11);
     pub const BUBBLE_PEOPLE: WidgetId = WidgetId(MAP_FIRST + 12);
     pub const BUBBLE_HERE: WidgetId = WidgetId(MAP_FIRST + 13);
-    pub const PLACES: WidgetId = WidgetId(MAP_FIRST + 20);
     pub const KEY: WidgetId = WidgetId(MAP_FIRST + 21);
     /// The chart: a list of the places.
     pub const CHART: WidgetId = WidgetId(MAP_FIRST + 22);
     pub const PROMPTS: WidgetId = WidgetId(MAP_FIRST + 23);
     pub const NO_MAP: WidgetId = WidgetId(MAP_FIRST + 24);
-    pub const PLACES_HEAD: WidgetId = WidgetId(MAP_FIRST + 25);
     pub const MAP_HEAD: WidgetId = WidgetId(MAP_FIRST + 26);
     pub const KEY_HEAD: WidgetId = WidgetId(MAP_FIRST + 27);
-    pub const PLACES_EMPTY: WidgetId = WidgetId(MAP_FIRST + 28);
     /// The paper of the sheet (a click out of the cells closes the details).
     pub const SHEET: WidgetId = WidgetId(MAP_FIRST + 29);
     /// The entries of the key: `KEY_ITEM + index`.
     pub const KEY_ITEM: u64 = MAP_FIRST + 30;
     /// The cells: `CELL + index` (100 cells).
     pub const CELL: u64 = MAP_FIRST + 100;
-    /// The place rows: `ROW + index` (at most 100).
-    pub const ROW: u64 = MAP_FIRST + 200;
 }
 
 /// The widget id of the cell `index`.
@@ -92,17 +82,6 @@ pub fn cell_of(id: WidgetId) -> Option<usize> {
     (index < SIDE * SIDE).then_some(index)
 }
 
-/// The widget id of the place row `index`.
-#[must_use]
-pub fn row_id(index: usize) -> Option<WidgetId> {
-    (index < 100).then(|| WidgetId(sheet_ids::ROW + u64::try_from(index).unwrap_or(0)))
-}
-
-fn row_of(id: WidgetId) -> Option<usize> {
-    let index = usize::try_from(id.0.checked_sub(sheet_ids::ROW)?).ok()?;
-    (index < 100).then_some(index)
-}
-
 /// The room that the sheet keeps free at its sides, for its tilt and its shadow.
 const SHEET_SLACK: f32 = 12.0;
 /// The content width that the page form needs for the map sheet of the JS
@@ -112,8 +91,6 @@ pub(super) const PAGE_SHEET_ROOM: f32 = 270.0 + 2.0 * 11.0 + SHEET_SLACK;
 
 /// The paper of the sheet (`.jr-sheet-paper`).
 const SHEET_PAPER: Rgba = Rgba::rgb(0xE9, 0xD8, 0xAE);
-/// The ground of a place swatch with no terrain (`terrain.neutral`).
-const NEUTRAL: Rgba = Rgba::rgb(0xA3, 0x9A, 0x86);
 
 /// The sizes of one form, in journal px (`journal.css`, `renderMapBook`, `renderMapPage`).
 struct Metrics {
@@ -123,9 +100,6 @@ struct Metrics {
     pad: f32,
     /// The tilt of the sheet in degrees (`mapSheet(size, rotation)`).
     tilt: f32,
-    /// The face size in the place rows.
-    face: f32,
-    name_size: f32,
     key_size: f32,
 }
 
@@ -136,16 +110,12 @@ impl Metrics {
                 sheet: 470.0,
                 pad: 18.0,
                 tilt: 0.8,
-                face: 30.0,
-                name_size: 17.0,
                 key_size: 14.0,
             },
             Form::Page => Self {
                 sheet: 278.0,
                 pad: 11.0,
                 tilt: 0.6,
-                face: 26.0,
-                name_size: 15.0,
                 key_size: 12.0,
             },
         }
@@ -167,10 +137,11 @@ pub struct MapSheet {
     places: Vec<Place>,
     /// The widget focus of the last build.
     widget_focus: Option<WidgetId>,
-    /// The page and the content range (device px) of the sheet and of each place row at
-    /// the last build, for "reveal".
+    /// The page and the content range (device px) of the sheet at the last build, for
+    /// "reveal".
     sheet_range: Option<(usize, f32, f32)>,
-    rows: Vec<(usize, f32, f32)>,
+    /// [`JournalView::teleports`] of the last build.
+    teleports: Vec<usize>,
 }
 
 impl MapSheet {
@@ -225,7 +196,7 @@ impl MapSheet {
                     .iter()
                     .rev()
                     .find(|line| line.speaker == person.key)
-                    .map_or_else(String::new, |line| line.text.clone()),
+                    .map_or_else(String::new, |line| crate::mention::plain(&line.text)),
             })
             .collect()
     }
@@ -261,7 +232,17 @@ impl MapSheet {
         JournalInput::Used
     }
 
+    /// The details of a teleport target show during a teleport choice: the button of the
+    /// bubble is "Teleport here" in place of "Read in People".
+    fn teleport_target(&self) -> Option<usize> {
+        self.focus
+            .filter(|focus| self.details && self.teleports.contains(focus))
+    }
+
     fn read(&self) -> JournalInput {
+        if let Some(cell) = self.teleport_target() {
+            return JournalInput::Teleport { cell };
+        }
         let cell = self
             .map
             .as_ref()
@@ -275,30 +256,6 @@ impl MapSheet {
                 }),
             _ => JournalInput::Unused,
         }
-    }
-
-    fn click_row(&mut self, index: usize) -> JournalInput {
-        let Some(place) = self.places.get(index) else {
-            return JournalInput::Unused;
-        };
-        if !self.has_map() {
-            return JournalInput::Used;
-        }
-        self.focus = Some(place.cell);
-        self.details = self.has_zone(place.cell);
-        self.reveal();
-        JournalInput::Used
-    }
-}
-
-/// The swatch color of a place (`painter.palette`).
-fn swatch_color(view: Option<&CellView>) -> Rgba {
-    match view.and_then(|view| view.ground) {
-        Some(Ground::Terrain(terrain)) => {
-            let [r, g, b] = terrain.rgb();
-            Rgba::rgb(r, g, b)
-        }
-        Some(Ground::Neutral) | None => NEUTRAL,
     }
 }
 
@@ -491,48 +448,11 @@ fn draw_no_map(out: &mut Vec<DrawItem>, ctx: &Ctx<'_>, rect: RectF) {
 
 /// One part of a page of the Map section, top to bottom.
 enum Part {
-    PlacesHead,
-    Places,
     KeyHead,
     Key,
     MapHead,
     Sheet,
     Hint,
-}
-
-/// The places part: the place rows (book form with rules).
-struct PlaceRows<'a> {
-    places: &'a [Place],
-    compact: bool,
-    /// The height of the empty text.
-    empty: f32,
-}
-
-impl PlaceRows<'_> {
-    fn row_height(k: f32, metrics: &Metrics) -> f32 {
-        let content = metrics
-            .face
-            .max(18.0)
-            .max(metrics.name_size * LINE_HEIGHT_EM);
-        (content + 16.0).max(44.0) * k
-    }
-
-    fn height(&self, k: f32, metrics: &Metrics) -> f32 {
-        if self.places.is_empty() {
-            return self.empty;
-        }
-        let count = self.places.len();
-        #[expect(clippy::cast_precision_loss, reason = "at most 100 rows")]
-        let rows = count as f32 * Self::row_height(k, metrics);
-        let between = if self.compact {
-            2.0 * k
-        } else {
-            2.0 * k + k + 2.0 * k
-        };
-        #[expect(clippy::cast_precision_loss, reason = "at most 100 rows")]
-        let gaps = (count - 1) as f32 * between;
-        rows + gaps
-    }
 }
 
 impl SectionBody for MapSheet {
@@ -561,9 +481,9 @@ impl SectionBody for MapSheet {
         let map = journal.map.filter(|_| journal.has_map);
         self.map = map.cloned();
         self.places = places_with_people(journal.lines);
+        self.teleports = journal.teleports.to_vec();
         self.places.truncate(100);
         let views = map.map_or_else(Vec::new, |map| cell_views(map, view));
-        let paper = page_metrics(view.form, view.pages[0].width, k);
         if let Some(map) = map {
             let cells = map.cells.len();
             let focus = self
@@ -579,12 +499,6 @@ impl SectionBody for MapSheet {
             self.details = false;
         }
         let keyed = matches!(journal.input, InputKind::Keyboard | InputKind::Gamepad);
-        if view.focus != self.widget_focus
-            && let Some(row) = view.focus.and_then(row_of)
-            && let Some(&(page, top, bottom)) = self.rows.get(row)
-        {
-            self.scroll.show(page, top, bottom);
-        }
         self.widget_focus = view.focus;
 
         // The page of each part.
@@ -593,11 +507,6 @@ impl SectionBody for MapSheet {
             Form::Page => (0, 0),
         };
         let sheet_rect_page = view.pages[sheet_page];
-        let rows = PlaceRows {
-            places: &self.places,
-            compact: view.form == Form::Page,
-            empty: empty_height(&paper),
-        };
         let hint = hint_items(journal.prompts, journal.input, self.details);
         let hint_h = if map.is_some() {
             hint_rows_height(ctx, &hint, sheet_rect_page.width)
@@ -627,8 +536,6 @@ impl SectionBody for MapSheet {
         let has_map = map.is_some();
         match view.form {
             Form::Book => {
-                layout[places_page].push((Part::PlacesHead, head_height(k, true)));
-                layout[places_page].push((Part::Places, rows.height(k, &metrics)));
                 if has_map {
                     layout[places_page].push((Part::KeyHead, head_height(k, false)));
                     layout[places_page].push((Part::Key, key_height(k, metrics.key_size)));
@@ -645,8 +552,6 @@ impl SectionBody for MapSheet {
                 if has_map {
                     page.push((Part::Hint, hint_h));
                 }
-                page.push((Part::PlacesHead, head_height(k, false)));
-                page.push((Part::Places, rows.height(k, &metrics)));
                 if has_map {
                     page.push((Part::KeyHead, head_height(k, false)));
                     page.push((Part::Key, key_height(k, metrics.key_size)));
@@ -654,9 +559,8 @@ impl SectionBody for MapSheet {
             }
         }
 
-        let mut focus_order = 0_u32;
+        let focus_order = 0_u32;
         let mut bubble_out = None;
-        self.rows.clear();
         self.sheet_range = None;
         for (page, (parts, &rect)) in layout.iter().zip(view.pages).enumerate() {
             #[expect(clippy::cast_precision_loss, reason = "a few parts")]
@@ -668,145 +572,18 @@ impl SectionBody for MapSheet {
             };
             let content = natural + bottom;
             let offset = self.scroll.fit(page, rect, content, k);
-            // Book form: the key and the prompts go to the bottom of the page (margin-top
-            // auto) when the page has room.
+            // Book form: the prompts go to the bottom of the page (margin-top auto) when the
+            // page has room.
             let free = (rect.height - natural).max(0.0);
             let mut items = vec![DrawItem::PushClip(Shape::Rect(rect))];
             let mut nodes = Vec::new();
             let mut y = 0.0;
             for (part, height) in parts {
-                if view.form == Form::Book && matches!(part, Part::KeyHead | Part::Hint) {
+                if view.form == Form::Book && matches!(part, Part::Hint) {
                     y += free;
                 }
                 let at = PointF::new(rect.x, rect.y + y - offset);
                 match part {
-                    Part::PlacesHead => {
-                        let count = self.places.len();
-                        let sub = match (view.form, count) {
-                            (Form::Page, _) => None,
-                            (Form::Book, 1) => Some("1 place with people".to_owned()),
-                            (Form::Book, _) => Some(format!("{count} places with people")),
-                        };
-                        page_head(&mut items, ctx, at, "Places", sub.as_deref());
-                        nodes.push(
-                            A11yNode::new(sheet_ids::PLACES_HEAD, A11yRole::Heading).with_name(
-                                sub.map_or_else(|| "Places".to_owned(), |s| format!("Places, {s}")),
-                            ),
-                        );
-                    }
-                    Part::Places => {
-                        let mut children = Vec::new();
-                        if self.places.is_empty() {
-                            let words = "No places with people yet.";
-                            empty_text(&mut items, ctx, &paper, at, rect.width, words);
-                            nodes.push(
-                                A11yNode::new(sheet_ids::PLACES_EMPTY, A11yRole::Label)
-                                    .with_name(words),
-                            );
-                        }
-                        let row_h = PlaceRows::row_height(k, &metrics);
-                        let mut row_y = 0.0;
-                        for (index, place) in self.places.iter().enumerate() {
-                            if index > 0 {
-                                row_y += 2.0 * k;
-                                if !rows.compact {
-                                    rule(&mut items, k, at.x, at.y + row_y, rect.width);
-                                    row_y += k + 2.0 * k;
-                                }
-                            }
-                            let row = RectF::new(at.x, at.y + row_y, rect.width, row_h);
-                            self.rows.push((page, y + row_y, y + row_y + row_h));
-                            let cell = map.and_then(|map| map.cells.get(place.cell));
-                            let cell_view = views.get(place.cell);
-                            let terrain = cell_view.and_then(|v| match v.ground {
-                                Some(Ground::Terrain(terrain)) => Some(terrain),
-                                _ => None,
-                            });
-                            let name = place_name(cell, terrain);
-                            let id = row_id(index);
-                            let focused = id.is_some() && view.focus == id;
-                            if focused && has_map {
-                                items.extend(boxed(
-                                    row,
-                                    8.0 * k,
-                                    Paint::Solid(rgba(217, 164, 65, 0.16)),
-                                    None,
-                                ));
-                            }
-                            let mid = row.y + row_h / 2.0;
-                            let swatch =
-                                RectF::new(row.x + 10.0 * k, mid - 9.0 * k, 18.0 * k, 18.0 * k);
-                            items.extend(boxed(
-                                swatch,
-                                0.0,
-                                Paint::Solid(swatch_color(cell_view)),
-                                Some((k, rgba(42, 29, 16, 0.4))),
-                            ));
-                            let face_side = metrics.face * k;
-                            #[expect(clippy::cast_precision_loss, reason = "a few faces")]
-                            let faces_w =
-                                place.people.len() as f32 * (face_side + 4.0 * k) - 4.0 * k;
-                            let mut fx = row.x + row.width - 10.0 * k - faces_w.max(0.0);
-                            for person in &place.people {
-                                let tile = (journal.face)(person.key);
-                                out.tiles.extend(tile);
-                                face(
-                                    &mut items,
-                                    ctx,
-                                    tile,
-                                    RectF::new(fx, mid - face_side / 2.0, face_side, face_side),
-                                    true,
-                                );
-                                fx += face_side + 4.0 * k;
-                            }
-                            let name_x = swatch.x + swatch.width + 12.0 * k;
-                            items.push(
-                                ctx.text(
-                                    name_x,
-                                    mid,
-                                    Text::new(
-                                        ctx,
-                                        name,
-                                        FontRole::Item,
-                                        metrics.name_size,
-                                        ink::RUST,
-                                    )
-                                    .max(
-                                        (row.x + row.width
-                                            - 10.0 * k
-                                            - faces_w
-                                            - 12.0 * k
-                                            - name_x)
-                                            .max(k),
-                                    ),
-                                ),
-                            );
-                            if let Some(id) = id {
-                                if let Some(visible) = clip(row, rect) {
-                                    out.hits.push(hit(id, visible, 2, Some(focus_order)));
-                                }
-                                focus_order += 1;
-                                if focused {
-                                    out.focus = Some(id);
-                                    items.push(focus_ring(ctx, row, 8.0 * k));
-                                }
-                                let people: Vec<&str> =
-                                    place.people.iter().map(|p| p.label.name.as_str()).collect();
-                                let mut node = A11yNode::new(id, A11yRole::Button)
-                                    .with_name(format!("{name}: {}", people.join(", ")))
-                                    .with_bounds(row.round_out());
-                                node.disabled = !has_map;
-                                children.push(node);
-                            }
-                            row_y += row_h;
-                        }
-                        let mut list = A11yNode::new(sheet_ids::PLACES, A11yRole::List)
-                            .with_name("Places with people")
-                            .with_bounds(RectF::new(at.x, at.y, rect.width, *height).round_out())
-                            .with_children(children);
-                        list.scrollable = self.scroll.scrolls(page);
-                        nodes.push(list);
-                    }
                     Part::KeyHead => {
                         page_head(&mut items, ctx, at, "Key", None);
                         nodes.push(
@@ -880,6 +657,7 @@ impl SectionBody for MapSheet {
                             cell,
                             focus: ring,
                             miniatures: journal.miniatures,
+                            marks: true,
                         };
                         draw_chart(&mut items, &chart, ctx);
                         creases(&mut items, paper_rect);
@@ -970,6 +748,7 @@ impl SectionBody for MapSheet {
                     info: &info,
                     item_name: name.as_deref(),
                     people: &people,
+                    teleport: self.teleport_target().is_some(),
                     input: journal.input,
                     prompts: &prompts,
                     anchor,
@@ -1024,11 +803,6 @@ impl SectionBody for MapSheet {
         if key.repeat {
             return JournalInput::Unused;
         }
-        if matches!(code, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space)
-            && let Some(row) = self.widget_focus.and_then(row_of)
-        {
-            return self.click_row(row);
-        }
         if matches!(code, KeyCode::Enter | KeyCode::NumpadEnter)
             || actions.contains(&UiAction::Interact)
         {
@@ -1073,6 +847,13 @@ impl SectionBody for MapSheet {
         }
     }
 
+    fn leaves_at(&self, direction: Direction) -> bool {
+        match (&self.map, self.focus) {
+            (Some(map), Some(focus)) => move_focus(map, focus, direction) == focus,
+            _ => true,
+        }
+    }
+
     fn pad_up(&mut self, control: Control, now: Duration) -> JournalInput {
         match self.held {
             Some((held, _)) if held == control => {
@@ -1104,9 +885,6 @@ impl SectionBody for MapSheet {
                 self.details = true;
             }
             return JournalInput::Used;
-        }
-        if let Some(row) = row_of(id) {
-            return self.click_row(row);
         }
         match id {
             sheet_ids::READ => self.read(),
@@ -1140,19 +918,8 @@ impl SectionBody for MapSheet {
                 }
                 _ => JournalInput::Unused,
             },
-            A11yAction::Scroll {
-                id,
-                direction,
-                page,
-            } if id == sheet_ids::PLACES => self.scroll.a11y(0, direction, page),
-            A11yAction::ScrollIntoView(id) => match row_of(id).and_then(|row| self.rows.get(row)) {
-                Some(&(page, top, bottom)) => {
-                    self.scroll.show(page, top, bottom);
-                    JournalInput::Used
-                }
-                None => JournalInput::Unused,
-            },
             A11yAction::Scroll { .. }
+            | A11yAction::ScrollIntoView(_)
             | A11yAction::Increment(_)
             | A11yAction::Decrement(_)
             | A11yAction::SetValue { .. } => JournalInput::Unused,

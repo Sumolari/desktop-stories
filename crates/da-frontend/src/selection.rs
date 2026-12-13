@@ -93,6 +93,7 @@ impl Play {
 
     /// Sets the user interface. A change of the mode puts the selected item back.
     pub fn set_ui_mode(&mut self, mode: UiMode) {
+        self.audio.quick_theme = mode == UiMode::Modern;
         if mode != self.selection.mode {
             self.selection = ItemSelection {
                 mode,

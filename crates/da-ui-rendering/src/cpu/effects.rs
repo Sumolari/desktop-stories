@@ -1,27 +1,66 @@
-//! Shadows (blurred shape masks) and the sepia filter.
+//! Shadows (blurred shape masks), the backdrop blur and the sepia filter.
 
 use da_ui_model::{Filter, ImageShadow, IntRect, Rgba, Shadow};
 use tiny_skia::{
-    FillRule, FilterQuality, LineJoin, Mask, Paint, Pattern, Pixmap, PremultipliedColorU8,
-    SpreadMode, Stroke, Transform,
+    BlendMode, FillRule, FilterQuality, IntSize, LineJoin, Mask, Paint, Pattern, Pixmap,
+    PixmapPaint, PremultipliedColorU8, Shader, SpreadMode, Stroke, Transform,
 };
 
 use super::geometry;
 use crate::blur;
 
 /// The blurred mask of a shadow, in its own pixels. Pixel `(0, 0)` is at `left`, `top` of the
-/// shape (after the spread) in scene coordinates, minus the margin.
+/// shape (after the spread) in scene coordinates, minus the margin. A large blur keeps the
+/// mask at 1 / `factor` of its size (see [`blur::reduction`]); [`blur::scale_up`] gives the
+/// full size.
 pub struct ShadowMask {
+    /// The coverage at 1 / `factor` of the size, row by row.
     alpha: Vec<u8>,
     width: u32,
     height: u32,
+    factor: u32,
     /// From the shape bounds to the mask origin.
     margin: f32,
-    /// The mask in one color; made again when the color changes.
+    /// The mask in one color at the full size; made again when the color changes.
     colored: Option<(Rgba, Pixmap)>,
 }
 
+/// The coverage of a [`ShadowMask`] as it keeps it.
+pub struct MaskPixels<'a> {
+    /// The coverage at 1 / `factor` of the size, row by row.
+    pub alpha: &'a [u8],
+    /// The width and the height of `alpha`.
+    pub small: (u32, u32),
+    pub factor: u32,
+    /// The width and the height of the mask at the full size.
+    pub size: (u32, u32),
+}
+
 impl ShadowMask {
+    /// The coverage of the mask, as it keeps it.
+    #[must_use]
+    pub fn pixels(&self) -> MaskPixels<'_> {
+        MaskPixels {
+            alpha: &self.alpha,
+            small: (
+                self.width.div_ceil(self.factor),
+                self.height.div_ceil(self.factor),
+            ),
+            factor: self.factor,
+            size: (self.width, self.height),
+        }
+    }
+
+    /// The bytes that the mask keeps: the alpha and the colored copy.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        self.alpha.len()
+            + self
+                .colored
+                .as_ref()
+                .map_or(0, |(_, pixmap)| pixmap.data().len())
+    }
+
     /// Makes the blurred mask of `shadow`. `None` if the shape has no area.
     pub fn new(shadow: &Shadow) -> Option<Self> {
         let sigma = shadow.blur_px.max(0.0) / 2.0;
@@ -47,8 +86,15 @@ impl ShadowMask {
             size
         };
         let (width, height) = (size(bounds.width()), size(bounds.height()));
-        let mut mask = Mask::new(width, height)?;
-        let mut to_local = Transform::from_translate(margin - bounds.left(), margin - bounds.top());
+        // A large blur works on a smaller mask (see `blur::reduction`).
+        let factor = blur::reduction(sigma);
+        let (small_width, small_height) = (width.div_ceil(factor), height.div_ceil(factor));
+        let mut mask = Mask::new(small_width, small_height)?;
+        #[expect(clippy::cast_precision_loss, reason = "a factor from 1 to 8")]
+        let scale = 1.0 / factor as f32;
+        let mut to_local = Transform::from_scale(scale, scale).pre_concat(
+            Transform::from_translate(margin - bounds.left(), margin - bounds.top()),
+        );
         if shadow.inset {
             to_local = to_local.pre_translate(shadow.offset.x, shadow.offset.y);
         }
@@ -60,11 +106,13 @@ impl ShadowMask {
             mask.invert();
         }
         let mut alpha = mask.take();
-        blur::blur_alpha(&mut alpha, width as usize, height as usize, sigma);
+        let small = (small_width as usize, small_height as usize);
+        blur::blur_alpha(&mut alpha, small.0, small.1, sigma * scale);
         Some(Self {
             alpha,
             width,
             height,
+            factor,
             margin,
             colored: None,
         })
@@ -151,6 +199,7 @@ impl ShadowMask {
             alpha,
             width,
             height,
+            factor: 1,
             margin,
             colored: None,
         })
@@ -189,7 +238,15 @@ impl ShadowMask {
     pub fn colored(&mut self, color: Rgba) -> Option<&Pixmap> {
         if self.colored.as_ref().is_none_or(|(old, _)| *old != color) {
             let mut pixmap = Pixmap::new(self.width, self.height)?;
-            for (pixel, &coverage) in pixmap.pixels_mut().iter_mut().zip(&self.alpha) {
+            let pixels = self.pixels();
+            let full = if self.factor > 1 {
+                let small = (pixels.small.0 as usize, pixels.small.1 as usize);
+                let size = (self.width as usize, self.height as usize);
+                std::borrow::Cow::Owned(blur::scale_up(&self.alpha, small, self.factor, size))
+            } else {
+                std::borrow::Cow::Borrowed(&self.alpha[..])
+            };
+            for (pixel, &coverage) in pixmap.pixels_mut().iter_mut().zip(full.iter()) {
                 let alpha = mul(color.a, coverage);
                 *pixel = PremultipliedColorU8::from_rgba(
                     mul(color.r, alpha),
@@ -262,6 +319,85 @@ fn spread_outline(shadow: &Shadow, path: &tiny_skia::Path) -> Option<tiny_skia::
         ..Stroke::default()
     };
     path.stroke(&stroke, 1.0)
+}
+
+/// Blurs the pixels of `rect` (target pixels) with the standard deviation `sigma`, then
+/// fills `tint` over them, where `mask` lets ([`da_ui_model::Backdrop`]). The blur reads the
+/// pixels up to [`blur::reach`] around `rect`; past the target edges the edge pixels repeat.
+pub fn backdrop(target: &mut Pixmap, rect: IntRect, sigma: f32, tint: Rgba, mask: Option<&Mask>) {
+    let bounds = IntRect::new(0, 0, target.width(), target.height());
+    let Some(rect) = rect.intersection(&bounds) else {
+        return;
+    };
+    let reach = i32::try_from(blur::reach(sigma)).unwrap_or(i32::MAX / 4);
+    if reach > 0
+        && let Some(blurred) = blurred(target, rect, sigma, reach)
+    {
+        let paint = PixmapPaint {
+            blend_mode: BlendMode::Source,
+            ..PixmapPaint::default()
+        };
+        target.draw_pixmap(
+            rect.x,
+            rect.y,
+            blurred.as_ref(),
+            &paint,
+            Transform::identity(),
+            mask,
+        );
+    }
+    let paint = Paint {
+        shader: Shader::SolidColor(super::paint::color(tint)),
+        anti_alias: false,
+        ..Paint::default()
+    };
+    if let Some(area) = geometry::to_rect(rect.into()) {
+        target.fill_rect(area, &paint, Transform::identity(), mask);
+    }
+}
+
+/// The pixels of `rect` blurred, in a pixmap of the rect size.
+fn blurred(target: &Pixmap, rect: IntRect, sigma: f32, reach: i32) -> Option<Pixmap> {
+    let index = |value: i32| usize::try_from(value).unwrap_or(0);
+    let (width, height) = (target.width().cast_signed(), target.height().cast_signed());
+    // The plane covers `rect` and `2 × reach` px around it: the pixels in the inner reach are
+    // read, the pixels in the outer reach take the blur that leaks out of the plane.
+    let pad = 2 * reach;
+    let (left, top) = (rect.x - pad, rect.y - pad);
+    let plane_w = index(rect.width.cast_signed() + 2 * pad);
+    let plane_h = index(rect.height.cast_signed() + 2 * pad);
+    let data = target.data();
+    let source = |x: i32, y: i32| {
+        let (x, y) = (x.clamp(0, width - 1), y.clamp(0, height - 1));
+        (index(y) * index(width) + index(x)) * 4
+    };
+    let mut out = vec![0u8; rect.width as usize * rect.height as usize * 4];
+    let mut plane = vec![0u8; plane_w * plane_h];
+    for channel in 0..4 {
+        for (row, line) in plane.chunks_exact_mut(plane_w).enumerate() {
+            let y = top + i32::try_from(row).unwrap_or(0);
+            for (column, value) in line.iter_mut().enumerate() {
+                let x = left + i32::try_from(column).unwrap_or(0);
+                *value = data[source(x, y) + channel];
+            }
+        }
+        blur::blur_alpha(&mut plane, plane_w, plane_h, sigma);
+        let pad = index(pad);
+        for (row, line) in out.chunks_exact_mut(rect.width as usize * 4).enumerate() {
+            let from = &plane[(row + pad) * plane_w + pad..];
+            for (pixel, &value) in line.as_chunks_mut::<4>().0.iter_mut().zip(from) {
+                pixel[channel] = value;
+            }
+        }
+    }
+    // Rounding in each channel can put a color above its alpha.
+    for pixel in out.as_chunks_mut::<4>().0 {
+        let alpha = pixel[3];
+        for value in &mut pixel[..3] {
+            *value = (*value).min(alpha);
+        }
+    }
+    Pixmap::from_vec(out, IntSize::from_wh(rect.width, rect.height)?)
 }
 
 /// Applies `filter` to premultiplied pixels.

@@ -57,7 +57,7 @@ use crate::screens::journal_view::{
     JournalInput, JournalScreen, JournalView, Section, journal_prompts, speaker_tile,
 };
 use crate::screens::options_view::{OptionsInput, OptionsPage, OptionsValues, OptionsView};
-use crate::screens::sheet::SheetCtx;
+use crate::screens::sheet::{ListScroll, SheetCtx};
 use crate::screens::{ActionOutcome, ScreenContext, ScreenId, ScreenKey};
 use crate::{IntRect, Part, PartId, PointF, WidgetId};
 
@@ -126,6 +126,12 @@ pub(super) struct Modal {
     primary: Option<WidgetId>,
     /// A screen opened or closed: the focus goes to the primary button of the new top.
     focus_first: bool,
+    /// The scroll of the Items list after a wheel turn or a drag, in CSS px (answer D4).
+    pub(super) items_scroll: Option<f32>,
+    /// The scroll of the Items list at the last frame.
+    pub(super) items_list: Option<ListScroll>,
+    /// A drag on the Items list: the pointer, its start y in device px and the scroll then.
+    items_drag: Option<(u64, f32, f32)>,
 }
 
 impl Ui {
@@ -245,6 +251,10 @@ impl Ui {
                 self.modal.open_map = true;
             }
         }
+        // A teleport choice lasts while the journal shows (`Play::offer_teleport`).
+        if play.teleport_choice() && self.stack.top() != Some(ScreenId::Journal) {
+            play.cancel_teleport(time);
+        }
         for request in play.take_requests() {
             match request {
                 Request::SaveWorld { name, bytes } => self.requests.push(HostRequest::SaveFile {
@@ -292,6 +302,8 @@ impl Ui {
         if !changes.is_empty() {
             self.modal.focus_first = true;
             self.modal.press = None;
+            self.modal.items_scroll = None;
+            self.modal.items_drag = None;
             self.focus = None;
         }
     }
@@ -341,7 +353,7 @@ impl Ui {
         let input = state.input;
         let table = play.binding_table();
         let pad_id = self.tracker.gamepad_id();
-        let family = self.platform.pad_family(pad_id);
+        let family = self.pad_family(pad_id);
         let connected = (!pad_id.is_empty()).then_some(family);
         let key_style = self.platform.key_style();
         let back_prompt = (input == InputKind::Gamepad)
@@ -355,6 +367,11 @@ impl Ui {
                 )
             })
             .flatten();
+        let second_prompt = (input == InputKind::Gamepad)
+            .then(|| {
+                crate::input::prompts::action_prompt(table, SECOND_ACTION, input, family, key_style)
+            })
+            .flatten();
         let extras = DialogExtras {
             can_save: play.can_save_world(),
             menu_keys: matches!(input, InputKind::Keyboard | InputKind::Mouse),
@@ -363,6 +380,19 @@ impl Ui {
                 KeyStyle::MacSymbols => "⌃",
                 KeyStyle::Names => "Ctrl",
             },
+            has_map: play.has_map(),
+            items: play
+                .hud()
+                .inventory
+                .iter()
+                .map(|&tile| crate::hud::HudItem {
+                    tile,
+                    name: play.item_name(tile).to_owned(),
+                    kind: play.item_kind(tile),
+                })
+                .collect(),
+            selected: play.hud().selected.map(|selected| selected.index),
+            items_scroll: self.modal.items_scroll,
         };
         let (width, height) = super::device_size(&layout.viewport);
         let window = IntRect::new(0, 0, width, height);
@@ -377,6 +407,7 @@ impl Ui {
                 focus: if top { self.focus } else { None },
                 continue_prompt: state.continue_prompt.clone(),
                 back_prompt: back_prompt.clone(),
+                second_prompt: second_prompt.clone(),
             };
             let page = match screen {
                 ScreenId::Journal => {
@@ -391,6 +422,11 @@ impl Ui {
                     let requests = play.journal_requests();
                     let terrain = |zone| play.zone_terrain(zone);
                     let item_name = |tile| play.item_name(tile).to_owned();
+                    let cells = map.as_ref().map_or(0, |map| map.cells.len());
+                    let item_named = |name: &str| play.item_named(name);
+                    let teleports: Vec<usize> = (0..cells)
+                        .filter(|&cell| play.can_teleport_to(cell))
+                        .collect();
                     let face = |speaker| match speaker {
                         Speaker::Character(character) => play.character_face(character),
                         _ => speaker_tile(speaker),
@@ -407,6 +443,8 @@ impl Ui {
                         miniatures: self.modal.map_settings.real_miniatures(play.debug_mode()),
                         terrain: &terrain,
                         item_name: &item_name,
+                        teleports: &teleports,
+                        item_named: &item_named,
                         face: &face,
                     });
                     self.upload_miniatures(&built.miniatures);
@@ -459,6 +497,7 @@ impl Ui {
                         nodes.extend(sheet.node);
                         self.modal.focus_order = sheet.focus_order;
                         self.modal.primary = sheet.primary;
+                        self.modal.items_list = sheet.list;
                     }
                     continue;
                 }
@@ -618,7 +657,7 @@ impl Ui {
             .modal
             .dialogs
             .key(play, &mut self.stack, dialog, &key, time);
-        self.dialog_effect(result.effect, top);
+        self.dialog_effect(play, result.effect, top, time);
         result.used
     }
 
@@ -633,7 +672,7 @@ impl Ui {
                     .modal
                     .dialogs
                     .press(play, &mut self.stack, button, time);
-                self.dialog_effect(effect, top);
+                self.dialog_effect(play, effect, top, time);
             }
             PageInput::Request(request) => self.requests.push(request),
         }
@@ -675,6 +714,10 @@ impl Ui {
                 self.stack.close(play, ScreenId::Journal, time);
             }
             JournalInput::ReadInPeople { zone } => self.modal.journal.open_at(zone),
+            JournalInput::Teleport { cell } => {
+                play.teleport_to(cell, time);
+                self.stack.close(play, ScreenId::Journal, time);
+            }
             JournalInput::Used => {}
         }
         self.modal.pages += 1;
@@ -717,7 +760,7 @@ impl Ui {
                     .modal
                     .dialogs
                     .press(play, &mut self.stack, button, time);
-                self.dialog_effect(effect, None);
+                self.dialog_effect(play, effect, None, time);
                 true
             }
             Some(Top::Options | Top::Journal) | None => false,
@@ -780,14 +823,40 @@ impl Ui {
                 let input = self.modal.journal.wheel(point, dy, unit);
                 self.journal_input(play, input, time);
             }
+            Some(Top::Dialog(DialogId::Items)) => {
+                let delta = match unit {
+                    WheelUnit::Lines => dy * crate::ui::WHEEL_LINE,
+                    WheelUnit::Pixels => dy / self.modal.items_list.map_or(1.0, |list| list.px),
+                };
+                self.scroll_items(point, delta);
+            }
             Some(Top::Dialog(_)) => {}
             None => return false,
         }
         true
     }
 
-    fn dialog_effect(&mut self, effect: Option<DialogEffect>, top: Option<Top>) {
+    /// Scrolls the Items list by `delta` CSS px when `point` is over it.
+    fn scroll_items(&mut self, point: PointF, delta: f32) {
+        if let Some(list) = self.modal.items_list
+            && list.view.contains(point)
+        {
+            let offset = self.modal.items_scroll.unwrap_or(list.offset);
+            self.modal.items_scroll = Some((offset + delta).clamp(0.0, list.max));
+        }
+    }
+
+    fn dialog_effect(
+        &mut self,
+        play: &mut Play,
+        effect: Option<DialogEffect>,
+        top: Option<Top>,
+        time: Duration,
+    ) {
         match effect {
+            Some(DialogEffect::OpenMap) => self.open_map(play, time),
+            Some(DialogEffect::OpenScreen(screen)) => self.open_screen(play, screen, time),
+            Some(DialogEffect::SelectItem(index)) => play.select_item(index),
             Some(DialogEffect::ChooseWorldFile) => self.requests.push(HostRequest::OpenFile),
             Some(DialogEffect::Scroll(scroll)) => {
                 match top {
@@ -903,12 +972,56 @@ impl Ui {
                 }
                 self.answer_top_dialog(play, answer, time)
             }
+            Top::Dialog(DialogId::NoJournal | DialogId::GameMessage)
+                if answer == Some(DialogAnswer::Close) =>
+            {
+                // Answer D3: one button, only A answers; B does nothing.
+                true
+            }
+            Top::Dialog(dialog @ (DialogId::StoryComplete | DialogId::GameOver)) => {
+                // Answer D3: two buttons and no Cancel. A is the first, X (Play/Pause on
+                // the Siri Remote) the second; B does nothing.
+                let second = play
+                    .binding_table()
+                    .actions(Chord::new(control))
+                    .any(|action| action == SECOND_ACTION);
+                if second {
+                    let id = if dialog == DialogId::StoryComplete {
+                        dialog_view::widget_id::REPLAY_STORY
+                    } else {
+                        dialog_view::widget_id::NEW_GAME
+                    };
+                    return self.press_screen(play, id, time);
+                }
+                answer == Some(DialogAnswer::Close) || self.answer_top_dialog(play, answer, time)
+            }
+            Top::Dialog(DialogId::Pause | DialogId::Items | DialogId::NewGame) => {
+                // The menus of the Siri Remote and New game (answer D3, more than two
+                // controls): the directions move the focus, and A uses the focused control.
+                let focused = self.focus.filter(|id| self.modal.focus_order.contains(id));
+                if let Some(direction) = pad_direction(control) {
+                    let backward = matches!(direction, FocusDirection::Up | FocusDirection::Left);
+                    self.move_focus(focused, backward);
+                    // The list shows the focused row again.
+                    self.modal.items_scroll = None;
+                    return true;
+                }
+                if answer == Some(DialogAnswer::Ok)
+                    && let Some(id) = focused
+                {
+                    return self.press_screen(play, id, time);
+                }
+                self.answer_top_dialog(play, answer, time)
+            }
             Top::Dialog(_) => self.answer_top_dialog(play, answer, time),
             Top::Journal => {
-                let input = self
-                    .modal
-                    .journal
-                    .pad_down(control, play.binding_table(), time);
+                let remote = self.pad_family(self.tracker.gamepad_id()).remote();
+                let journal = &mut self.modal.journal;
+                let input = if remote.is_some() {
+                    journal.remote_pad_down(control, play.binding_table(), time)
+                } else {
+                    journal.pad_down(control, play.binding_table(), time)
+                };
                 self.journal_input(play, input, time)
                     || self.screen_action(play, Chord::new(control), time)
             }
@@ -930,7 +1043,7 @@ impl Ui {
             .modal
             .dialogs
             .answer(play, &mut self.stack, dialog, answer, time);
-        self.dialog_effect(result.effect, top);
+        self.dialog_effect(play, result.effect, top, time);
         result.used
     }
 
@@ -951,7 +1064,7 @@ impl Ui {
         let under = self
             .hits
             .hit_test(point)
-            .filter(|&id| self.is_screen_control(id));
+            .filter(|&id| self.is_screen_control(id) && !self.is_disabled(id));
         let pressed = self
             .modal
             .press
@@ -961,11 +1074,22 @@ impl Ui {
         match sample.phase {
             PointerPhase::Down if sample.button == PointerButton::Primary => {
                 self.modal.press = under.map(|id| (sample.id, id));
+                self.modal.items_drag = self
+                    .modal
+                    .items_list
+                    .filter(|list| {
+                        top == Some(Top::Dialog(DialogId::Items)) && list.view.contains(point)
+                    })
+                    .map(|list| {
+                        let offset = self.modal.items_scroll.unwrap_or(list.offset);
+                        (sample.id, point.y, offset)
+                    });
                 if let (Some(Top::Options), Some(id)) = (top, under) {
                     let input = self.modal.options.click(play, id, point);
                     self.options_input(play, input, time);
                 }
             }
+            PointerPhase::Move if self.items_drag(sample.id, point) => {}
             PointerPhase::Move => match (top, pressed) {
                 (Some(Top::Options), Some(id)) => {
                     let input = self.modal.options.drag(play, id, point);
@@ -978,6 +1102,7 @@ impl Ui {
                 _ => {}
             },
             PointerPhase::Up => {
+                self.modal.items_drag = None;
                 if let Some(id) = pressed {
                     self.modal.press = None;
                     if under == Some(id) {
@@ -994,9 +1119,35 @@ impl Ui {
                     }
                 }
             }
-            PointerPhase::Cancel => self.modal.press = None,
+            PointerPhase::Cancel => {
+                self.modal.press = None;
+                self.modal.items_drag = None;
+            }
             PointerPhase::Down | PointerPhase::Leave => {}
         }
+    }
+
+    /// A move of the pointer that drags the Items list (answer D4). Past the tap distance
+    /// the list follows the pointer, and the press selects no item. True when it drags.
+    fn items_drag(&mut self, pointer: u64, point: PointF) -> bool {
+        let (Some((id, start_y, start)), Some(list)) =
+            (self.modal.items_drag, self.modal.items_list)
+        else {
+            return false;
+        };
+        if id != pointer {
+            return false;
+        }
+        let moved = point.y - start_y;
+        // A press on a row is still a click in the tap distance; the drag ends it.
+        if self.modal.press.is_some()
+            && moved.abs() <= crate::input::tap::TAP_MAX_DISTANCE * list.px
+        {
+            return true;
+        }
+        self.modal.press = None;
+        self.modal.items_scroll = Some((start - moved / list.px).clamp(0.0, list.max));
+        true
     }
 
     fn is_screen_control(&self, id: WidgetId) -> bool {
@@ -1016,6 +1167,10 @@ impl Ui {
             .is_some_and(|id| self.is_screen_control(id))
     }
 }
+
+/// The action whose gamepad button presses the second button of a dialog with no Cancel:
+/// X, or Play/Pause on the Siri Remote, with the default bindings (answer D3).
+const SECOND_ACTION: UiAction = UiAction::Attack;
 
 /// The focus direction of a D-pad button or a left stick direction.
 const fn pad_direction(control: Control) -> Option<FocusDirection> {

@@ -17,7 +17,6 @@ pub struct SideZones {
     pub left: Option<Zone>,
     pub right: Option<Zone>,
 }
-
 impl World {
     /// The zones of the next world cells, with their current tiles: the zones where a walk
     /// over the edge of the current zone goes (see `cross_edge`). A side has no zone when
@@ -30,13 +29,38 @@ impl World {
     /// left column.
     #[must_use]
     pub fn side_zones(&self, game: &GameData) -> SideZones {
+        self.side_zones_of(game, self.zone)
+    }
+
+    /// [`World::side_zones`] for the zone `zone`, which need not be the current zone: the
+    /// first frames of a zone change still show the zone that the hero left. The world cell
+    /// of `zone` is the current cell for the current zone or when it has `zone`, else the cell that
+    /// `find_current_cell` would choose. No zones for a zone that is in no world cell.
+    #[must_use]
+    pub fn side_zones_of(&self, game: &GameData, zone: u16) -> SideZones {
         let Some(map) = &self.map else {
             return SideZones::default();
         };
-        if self.current_zone().kind == ROOM_KIND {
+        if game
+            .zones
+            .get(usize::from(zone))
+            .is_none_or(|data| data.kind == ROOM_KIND)
+        {
             return SideZones::default();
         }
-        let generator::Point { x, y } = map.current;
+        let has_zone = |point: generator::Point| map.cells[point.index()].zone == Some(zone);
+        let cell = if zone == self.zone || has_zone(map.current) {
+            Some(map.current)
+        } else {
+            (0..generator::SIDE).rev().find_map(|y| {
+                (0..generator::SIDE)
+                    .map(|x| generator::Point { x, y })
+                    .find(|&point| has_zone(point))
+            })
+        };
+        let Some(generator::Point { x, y }) = cell else {
+            return SideZones::default();
+        };
         let zone_at = |x: Option<usize>, y: Option<usize>| -> Option<Zone> {
             let (x, y) = x
                 .zip(y)
@@ -105,5 +129,23 @@ mod tests {
             ..World::new(&game, 0).unwrap()
         };
         assert_eq!(room.side_zones(&game), SideZones::default(), "a room");
+    }
+
+    #[test]
+    fn the_side_zones_of_another_zone_come_from_its_world_cell() {
+        let game = game();
+        let mut world = World::new(&game, 0).unwrap();
+        let point = |x, y| generator::Point { x, y };
+        world.map = Some(map(&[(point(1, 0), 1), (point(2, 0), 0)]));
+        let sides = world.side_zones_of(&game, 1);
+        assert_eq!(sides.right.as_ref(), Some(world.current_zone()));
+        assert_eq!(sides.down, None, "the current cell has no zone in this map");
+        assert_eq!(sides.up, None);
+        world.map = Some(map(&[(point(2, 0), 0)]));
+        assert_eq!(
+            world.side_zones_of(&game, 1),
+            SideZones::default(),
+            "in no cell"
+        );
     }
 }

@@ -1,7 +1,7 @@
 //! The math of the fog ring of the play area, with no drawing: the late fade, the dissolve
 //! masks, the fake corner tiles, the sepia color matrix, and the regions of the fog, the
-//! walls, the black bars and the border lines for each ring style. `da-ui-rendering` draws
-//! with these values on the CPU and on the GPU. Port of `web/ui/fog/math.js` (git history).
+//! walls, the black bars and the debug border lines for each ring style. `da-ui-rendering`
+//! draws with these values on the CPU and on the GPU. Port of `web/ui/fog/math.js` (git history).
 //!
 //! All sizes are in device pixels of the play-area canvas ([`PlayCanvas`]). A `block` is one
 //! game pixel (device px per game px); a `tile` is one game tile.
@@ -10,7 +10,9 @@
 //! dissolve, walls) and `layout-and-scaling.md` (fog ring of 0.5 to 1 tile, fade over the
 //! outer 0.55 tile). The core makes the ring picture: [`da_frontend::Play::play_area_ring`].
 
-pub use da_frontend::{Edge, Picture, PlayAreaRing, RING_SIZE, RingEdges, RingStyle, RingZone};
+pub use da_frontend::{
+    BlockedTiles, Edge, Picture, PlayAreaRing, RING_SIZE, RingEdges, RingStyle, RingZone,
+};
 
 use crate::layout::{GAME_TILE, Layout, VIEW_TILES, canvas_geometry, fog_rule};
 use crate::{IntRect, Rgba};
@@ -64,7 +66,8 @@ pub mod look {
     pub const BRIGHTNESS: f32 = 1.08;
     /// The opacity of the sepia content over the parchment.
     pub const SEPIA_ALPHA: f32 = 0.62;
-    /// `rgba(74, 53, 32, 0.85)`: the dashed border line of a next zone.
+    /// `rgba(74, 53, 32, 0.85)`: the dashed border line of a next zone (debug toggle
+    /// `zone-border-lines`).
     pub const BORDER_LINE: Rgba = Rgba {
         r: 74,
         g: 53,
@@ -520,6 +523,15 @@ impl RingSide {
             Self::Right => edges.right,
         }
     }
+
+    fn blocked(self, blocked: BlockedTiles) -> u64 {
+        match self {
+            Self::Top => blocked.up,
+            Self::Bottom => blocked.down,
+            Self::Left => blocked.left,
+            Self::Right => blocked.right,
+        }
+    }
 }
 
 /// A wall or a black bar: the canvas part after the zone border on `side`. `border` is the
@@ -538,13 +550,15 @@ pub struct BorderLine {
     pub border: i32,
 }
 
-/// Where the fog, the walls, the black bars and the border lines go.
+/// Where the fog, the walls, the black bars and the border lines go. A next zone has fog, a
+/// border line, and a wall part on each run of its [`BlockedTiles`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RingRegions {
     /// The rectangle that has fog; a wall or a black bar cuts it at the zone border.
     pub fog: IntRect,
     pub walls: Vec<SideRegion>,
     pub closed: Vec<SideRegion>,
+    /// Drawn only with [`PlayAreaRing::border_lines`].
     pub lines: Vec<BorderLine>,
 }
 
@@ -616,7 +630,27 @@ pub fn ring_regions(
                     regions.closed.push(region);
                 }
             }
-            Edge::NextZone => regions.lines.push(BorderLine { side, border: at }),
+            Edge::NextZone => {
+                regions.lines.push(BorderLine { side, border: at });
+                let start = if side.is_vertical() {
+                    border.top
+                } else {
+                    border.left
+                };
+                for (first, count) in tile_runs(side.blocked(zone.blocked)) {
+                    let along = (start + first * TILE * block, count * TILE * block);
+                    let part = if side.is_vertical() {
+                        rect(outside.x, along.0, outside.width.cast_signed(), along.1)
+                    } else {
+                        rect(along.0, outside.y, along.1, outside.height.cast_signed())
+                    };
+                    regions.walls.push(SideRegion {
+                        side,
+                        rect: part,
+                        border: at,
+                    });
+                }
+            }
             Edge::ZoneContinues => {}
         }
     }
@@ -627,6 +661,18 @@ pub fn ring_regions(
         cut.bottom - cut.top,
     );
     regions
+}
+
+/// The runs of set bits in `bits`: the first bit and the count of each run.
+fn tile_runs(mut bits: u64) -> Vec<(i32, i32)> {
+    let mut runs = Vec::new();
+    while bits != 0 {
+        let first = bits.trailing_zeros();
+        let count = (bits >> first).trailing_ones();
+        runs.push((first.cast_signed(), count.cast_signed()));
+        bits &= !(u64::MAX >> (64 - count) << first);
+    }
+    runs
 }
 
 /// What the renderer draws in the ring for a ring style of the core.
@@ -852,8 +898,8 @@ pub fn wall_shadow(wall: &SideRegion, shadow: i32) -> IntRect {
 }
 
 /// The no-entry mark of a wall: its center and its side in device px, in the middle of the
-/// wall band and of the view side. `None` when the band is too thin for a mark (less than 4
-/// px).
+/// wall band and of the part of the wall along the view side. `None` when the band or that
+/// part is too small for a mark (less than 4 px).
 #[must_use]
 pub fn no_entry_mark(
     wall: &SideRegion,
@@ -869,11 +915,20 @@ pub fn no_entry_mark(
     if mark < 4.0 {
         return None;
     }
-    let middle = if wall.side.is_vertical() {
-        f64::from(view.y) + f64::from(view.size) / 2.0
+    let (start, length, view_start) = if wall.side.is_vertical() {
+        (wall.rect.y, wall.rect.height.cast_signed(), view.y)
     } else {
-        f64::from(view.x) + f64::from(view.size) / 2.0
+        (wall.rect.x, wall.rect.width.cast_signed(), view.x)
     };
+    let shown = (
+        start.max(view_start),
+        (start + length).min(view_start + view.size),
+    );
+    if shown.1 - shown.0 < 4 {
+        return None;
+    }
+    let middle = f64::from(shown.0 + shown.1) / 2.0;
+    let mark = mark.min(f64::from(shown.1 - shown.0) * 0.8);
     let border = f64::from(wall.border);
     let across = if wall.side.is_before() {
         border - thickness / 2.0
@@ -1133,6 +1188,7 @@ mod tests {
                 left: Edge::NextZone,
                 right: Edge::ZoneContinues,
             },
+            blocked: BlockedTiles::default(),
         };
         let regions = ring_regions(&zone, (0, 0), 2, 704, 704);
         assert_eq!(regions.fog, IntRect::new(0, 64, 704, 640 - 64));
@@ -1161,6 +1217,39 @@ mod tests {
         );
     }
 
+    #[test]
+    fn blocked_tiles_of_a_next_zone_side_are_wall_parts_with_a_mark_each() {
+        let zone = RingZone {
+            left: 20,
+            top: 32,
+            right: 400,
+            bottom: 320,
+            edges: RingEdges {
+                up: Edge::NextZone,
+                down: Edge::Wall,
+                left: Edge::Wall,
+                right: Edge::Wall,
+            },
+            blocked: BlockedTiles {
+                up: 0b1101,
+                ..BlockedTiles::default()
+            },
+        };
+        let regions = ring_regions(&zone, (0, 0), 2, 704, 704);
+        let parts: Vec<_> = regions
+            .walls
+            .iter()
+            .filter(|wall| wall.side == RingSide::Top)
+            .map(|wall| wall.rect)
+            .collect();
+        assert_eq!(
+            parts,
+            [IntRect::new(40, 0, 64, 64), IntRect::new(168, 0, 128, 64)]
+        );
+        assert_eq!(regions.fog.y, 0, "a partial wall does not cut the fog");
+        assert_eq!(tile_runs(u64::MAX), [(0, 64)]);
+    }
+
     // The tests below are new: they cover the parts of `renderer.js` that moved here.
 
     #[test]
@@ -1176,6 +1265,7 @@ mod tests {
                 left: Edge::Closed,
                 right: Edge::Closed,
             },
+            blocked: BlockedTiles::default(),
         };
         assert_eq!(ring_plan(RingStyle::Fog, Some(zone)), RingPlan::Fog(zone));
         assert_eq!(ring_plan(RingStyle::Fog, None), RingPlan::Opaque);

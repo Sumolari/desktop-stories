@@ -16,15 +16,24 @@ pub(super) fn hud_state(play: &Play, ui: &Ui) -> HudState {
     };
     let input = ui.tracker.kind();
     let table = play.binding_table();
-    let family = ui.platform.pad_family(ui.tracker.gamepad_id());
+    let family = ui.pad_family(ui.tracker.gamepad_id());
     let key_style = ui.platform.key_style();
     let prompt = |action| action_prompt(table, action, input, family, key_style);
-    let bubble = hud.text.map(|text| BubbleState {
-        scroll: text.scroll,
-        last_scroll: text.last_scroll,
-        text: text.text,
-        anchor_x: text.anchor_x,
-        anchor_y: text.anchor_y,
+    let name_of = |tile| play.item_name(tile).to_owned();
+    let bubble = hud.text.map(|text| {
+        let placeholder = crate::mention::Mention::new(text.item, name_of);
+        BubbleState {
+            scroll: text.scroll,
+            last_scroll: text.last_scroll,
+            text: crate::mention::mark(
+                &text.text,
+                Some(&placeholder),
+                &|name| play.item_named(name),
+                &name_of,
+            ),
+            anchor_x: text.anchor_x,
+            anchor_y: text.anchor_y,
+        }
     });
     HudState {
         game_frame: 0,
@@ -35,7 +44,7 @@ pub(super) fn hud_state(play: &Play, ui: &Ui) -> HudState {
         selected: hud.selected.map(|selected| selected.index),
         inventory_scroll: ui.inventory_scroll,
         input,
-        legend: legend_items(input, table, family, key_style),
+        legend: mouse_push(legend_items(input, table, family, key_style), play),
         item_prompts: ItemPrompts {
             previous: prompt(UiAction::PreviousItem),
             next: prompt(UiAction::NextItem),
@@ -55,11 +64,16 @@ pub(super) fn hud_state(play: &Play, ui: &Ui) -> HudState {
             max_volume: MAX_VOLUME,
         },
         paused: play.paused(),
+        push_mode: ui.remote_push_mode(),
         bubble,
         touch: TouchState {
             walk: ui.pointers.walk_held(),
             attack_held: ui.pointers.attack_held(),
             attack_continues: play.ui_context() == UiContext::Text,
+            attack_pushes: ui.pointers.attack_action().map_or_else(
+                || play.hero_faces_pushable(),
+                |action| action == UiAction::Push,
+            ),
         },
         debug_zone: play.debug_mode().then(|| play.zone()),
         hover: ui.hover.current(),
@@ -71,4 +85,24 @@ pub(super) fn hud_state(play: &Play, ui: &Ui) -> HudState {
             .map(|drag| drag.item)
             .or(ui.tooltip.map(|(item, _)| item)),
     }
+}
+
+/// Next to a pushable object the right mouse button pushes (answer E1): its legend item
+/// says so.
+fn mouse_push(
+    mut legend: Vec<crate::input::prompts::LegendItem>,
+    play: &Play,
+) -> Vec<crate::input::prompts::LegendItem> {
+    if play.hero_faces_pushable() {
+        for item in &mut legend {
+            if item.symbol
+                == crate::input::prompts::PromptSymbol::Mouse(
+                    crate::input::symbols::MouseSymbol::Right,
+                )
+            {
+                item.text = "Push";
+            }
+        }
+    }
+    legend
 }

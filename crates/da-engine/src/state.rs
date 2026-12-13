@@ -2083,6 +2083,23 @@ mod tests {
     }
 
     #[test]
+    fn the_hero_faces_a_pushable_object_only_in_its_heading() {
+        let game = game();
+        let mut start = ready(&game, 0, 0);
+        let ahead = Position { x: 0, y: 2 };
+        start.world.hero.position = Position { x: 0, y: 1 };
+        start.world.hero.heading = Heading::new(0, 1);
+        let zone = start.world.zone_state_mut();
+        zone.set_tile(ahead, OBJECT_LAYER, Some(crate::test_game::WALL));
+        assert!(!start.world.faces_pushable(&game), "a wall does not move");
+        let zone = start.world.zone_state_mut();
+        zone.set_tile(ahead, OBJECT_LAYER, Some(crate::test_game::ROCK));
+        assert!(start.world.faces_pushable(&game));
+        start.world.hero.heading = Heading::new(0, -1);
+        assert!(!start.world.faces_pushable(&game), "the hero looks away");
+    }
+
+    #[test]
     fn shift_pulls_an_object_behind_the_hero() {
         let mut game = game();
         game.tiles[usize::from(crate::test_game::ROCK)].flags |= da_formats::tile::flags::PUSHABLE;

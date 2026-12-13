@@ -1,5 +1,6 @@
 //! The look of the dialogs: New game, Save this game, Open a game file, the no-journal note,
-//! Story complete, Game over and the dialogs of the core. Each one is a [`sheet`] with the
+//! Story complete, Game over, the dialogs of the core, and the pause menu and the Items list
+//! of the Siri Remote. Each one is a [`sheet`] with the
 //! texts of [`crate::dialogs::text`]. Port of the builders of the deleted
 //! `web/ui/screens/dialogs/dialogs.js` (read it with
 //! `git show 43f7f98:web/ui/screens/dialogs/dialogs.js`).
@@ -9,12 +10,17 @@
 //! [`DialogButton`] for [`crate::dialogs::Dialogs::press`]. Help and About are not here
 //! (their own screen code draws them).
 
-use super::sheet::{self, Block, Button, Choice, Close, Link, Run, Sheet, SheetCtx, SheetOut};
-use crate::WidgetId;
+use super::sheet::{
+    self, Block, Button, Choice, Close, Link, ListScroll, PadKey, Run, Sheet, SheetCtx, SheetOut,
+};
+use crate::a11y::{A11yNode, A11yRole};
 use crate::dialogs::{DialogButton, DialogId, Dialogs, WORLD_SIZES, text};
-use crate::hud::Symbol;
+use crate::hud::draw::{hit, inset, round_rect};
+use crate::hud::inventory::{LIST_BAR_ROOM, ListPlan, item_box, named_item, scroll_marks};
+use crate::hud::{HudItem, Symbol};
 use crate::input::symbols::KeyCap;
-use crate::theme::{ink, text as text_color};
+use crate::theme::{gold, ink, panel, size, text as text_color};
+use crate::{DrawItem, GradientStop, Paint, PointF, RectF, Rgba, Shape, Stroke, WidgetId};
 
 /// The ids of the dialog controls and nodes. The dialogs use 3000 to 3199. The ids are the
 /// same in all dialogs, because only the top dialog has hit regions and nodes.
@@ -32,13 +38,34 @@ pub mod widget_id {
     pub const OPEN_LINK: WidgetId = WidgetId(3005);
     /// World size `n` (1 to 3) is `WORLD_SIZE_FIRST + n`.
     pub const WORLD_SIZE_FIRST: WidgetId = WidgetId(3010);
+    /// The rows of the pause menu after Resume (Resume is [`CONTINUE`]).
+    pub const PAUSE_ITEMS: WidgetId = WidgetId(3020);
+    pub const PAUSE_MAP: WidgetId = WidgetId(3021);
+    pub const PAUSE_JOURNAL: WidgetId = WidgetId(3022);
+    pub const PAUSE_OPTIONS: WidgetId = WidgetId(3023);
+    /// The item at index `n` of the Items list is `ITEM_FIRST + n`, for at most
+    /// [`super::MAX_LISTED_ITEMS`] items.
+    pub const ITEM_FIRST: WidgetId = WidgetId(3030);
     /// The dialog node of the dialog with the index `n` in [`super::DIALOG_ORDER`] is
     /// `DIALOG_FIRST + n`.
     pub const DIALOG_FIRST: WidgetId = WidgetId(3100);
 }
 
+/// The most items that the Items list shows (the ids up to the dialog nodes).
+pub const MAX_LISTED_ITEMS: usize = 70;
+
+/// The rows of the Items list: the named rows of the HUD inventory (CSS px).
+const ITEM_ROW_HEIGHT: f32 = 52.0;
+const ITEM_ROW_GAP: f32 = 6.0;
+/// The slot key of the Items list in its sheet.
+const ITEMS_SLOT: u32 = 1;
+/// The room under the row in view for the fade of the inventory list (36 px) and the focus
+/// ring, and the height of the fade at the top of a list that has scrolled (CSS px).
+const ITEMS_FADE_ROOM: f32 = 40.0;
+const ITEMS_TOP_FADE: f32 = 24.0;
+
 /// The dialogs, for their node ids.
-pub const DIALOG_ORDER: [DialogId; 9] = [
+pub const DIALOG_ORDER: [DialogId; 11] = [
     DialogId::NewGame,
     DialogId::SaveGame,
     DialogId::OpenGame,
@@ -48,6 +75,8 @@ pub const DIALOG_ORDER: [DialogId; 9] = [
     DialogId::GameOver,
     DialogId::NoJournal,
     DialogId::GameMessage,
+    DialogId::Pause,
+    DialogId::Items,
 ];
 
 /// The id of the node of `dialog`.
@@ -71,6 +100,15 @@ pub fn button(id: WidgetId) -> Option<DialogButton> {
         w::REPLAY_STORY => DialogButton::ReplayStory,
         w::SAVE_LINK => DialogButton::SaveLink,
         w::OPEN_LINK => DialogButton::OpenLink,
+        w::PAUSE_ITEMS => DialogButton::PauseItems,
+        w::PAUSE_MAP => DialogButton::PauseMap,
+        w::PAUSE_JOURNAL => DialogButton::PauseJournal,
+        w::PAUSE_OPTIONS => DialogButton::PauseOptions,
+        WidgetId(n)
+            if (w::ITEM_FIRST.0..w::ITEM_FIRST.0 + MAX_LISTED_ITEMS as u64).contains(&n) =>
+        {
+            DialogButton::Item(usize::try_from(n - w::ITEM_FIRST.0).ok()?)
+        }
         WidgetId(n) if (w::WORLD_SIZE_FIRST.0 + 1..=w::WORLD_SIZE_FIRST.0 + 3).contains(&n) => {
             DialogButton::WorldSize(u16::try_from(n - w::WORLD_SIZE_FIRST.0).ok()?)
         }
@@ -79,7 +117,11 @@ pub fn button(id: WidgetId) -> Option<DialogButton> {
 }
 
 /// What the dialogs show beyond the state of [`Dialogs`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag turns on one separate part of a dialog"
+)]
 pub struct DialogExtras {
     /// The game can save now (`Play::can_save_world`): the Save link of New game is on.
     pub can_save: bool,
@@ -90,6 +132,14 @@ pub struct DialogExtras {
     /// The ✕ of the dialogs with a Continue button shows (mouse and touch input). With the
     /// keyboard and the gamepad, the Continue prompt is enough (answer A55).
     pub close_button: bool,
+    /// The pause menu: the player has the map item, so Map is on.
+    pub has_map: bool,
+    /// The Items list: the inventory items, and the index of the selected one.
+    pub items: Vec<HudItem>,
+    pub selected: Option<usize>,
+    /// The scroll of the Items list in CSS px, after a wheel turn or a drag (answer D4);
+    /// `None`: the list shows the focused row, else the selected row.
+    pub items_scroll: Option<f32>,
 }
 
 /// The sheet of `dialog`, or `None` for Help and About.
@@ -114,7 +164,7 @@ pub fn build(
         id: widget_id::CLOSE,
         label: "Close",
     };
-    let cancel = Button::secondary(widget_id::CLOSE, text::CANCEL);
+    let cancel = Button::secondary(widget_id::CLOSE, text::CANCEL).pad(PadKey::Back);
     let save_body: Vec<&str> = text::SAVE_BODY.splitn(2, "{file}").collect();
     let file = Dialogs::world_file_name();
     let score = dialogs.score().map(|score| score.to_string());
@@ -217,7 +267,9 @@ pub fn build(
             }
             blocks.push(Block::Buttons(vec![
                 Button::primary(widget_id::CONTINUE, text::NEW_GAME),
-                Button::secondary(widget_id::REPLAY_STORY, text::REPLAY_STORY).grow(),
+                Button::secondary(widget_id::REPLAY_STORY, text::REPLAY_STORY)
+                    .grow()
+                    .pad(PadKey::Second),
             ]));
             blocks
         }
@@ -230,7 +282,9 @@ pub fn build(
             sheet::text(text::GAME_OVER_BODY),
             Block::Buttons(vec![
                 Button::primary(widget_id::CONTINUE, text::REPLAY_STORY),
-                Button::secondary(widget_id::NEW_GAME, text::NEW_GAME).grow(),
+                Button::secondary(widget_id::NEW_GAME, text::NEW_GAME)
+                    .grow()
+                    .pad(PadKey::Second),
             ]),
         ],
         DialogId::GameMessage => {
@@ -246,9 +300,174 @@ pub fn build(
                 Block::Buttons(vec![Button::primary(widget_id::CONTINUE, text::CONTINUE)]),
             ]
         }
+        DialogId::Pause => {
+            spec.width = 360.0;
+            let row = |id, label, disabled| {
+                Block::Buttons(vec![Button::secondary(id, label).grow().disabled(disabled)])
+            };
+            vec![
+                title(text::PAUSED),
+                Block::Buttons(vec![Button::primary(widget_id::CONTINUE, text::RESUME)]),
+                row(widget_id::PAUSE_ITEMS, text::ITEMS, false),
+                row(widget_id::PAUSE_MAP, text::MAP, !extras.has_map),
+                row(widget_id::PAUSE_JOURNAL, text::JOURNAL, false),
+                row(widget_id::PAUSE_OPTIONS, text::OPTIONS, false),
+            ]
+        }
+        DialogId::Items => {
+            spec.width = 420.0;
+            if extras.items.is_empty() {
+                vec![
+                    title(text::ITEMS),
+                    sheet::text(text::NO_ITEMS),
+                    Block::Buttons(vec![Button::primary(widget_id::CLOSE, text::BACK_TO_MENU)]),
+                ]
+            } else {
+                let rows = extras.items.len().min(MAX_LISTED_ITEMS);
+                #[expect(clippy::cast_precision_loss, reason = "at most 70 rows")]
+                let list = rows as f32 * ITEM_ROW_HEIGHT + (rows - 1) as f32 * ITEM_ROW_GAP;
+                spec.height = Some(2.0 * spec.padding + 23.0 * 1.2 + spec.gap + list);
+                vec![title(text::ITEMS), Block::Fill { key: ITEMS_SLOT }]
+            }
+        }
         DialogId::Help | DialogId::About => return None,
     };
-    Some(sheet::build(ctx, &spec, &blocks))
+    let mut out = sheet::build(ctx, &spec, &blocks);
+    if dialog == DialogId::Items {
+        items_list(ctx, &mut out, extras, spec.z + 1);
+    }
+    Some(out)
+}
+
+/// The id of the row of item `index` in the Items list.
+fn item_row_id(index: usize) -> WidgetId {
+    WidgetId(widget_id::ITEM_FIRST.0 + u64::try_from(index).unwrap_or(u64::MAX))
+}
+
+/// The rows of the Items list in its slot: the look of the named rows of the HUD inventory
+/// (picture, name in the item font, gold selection), clipped to the slot, with the fade and
+/// the scroll bar of the inventory when the list is taller than the slot. The scroll keeps the
+/// focused row (else the selected row) in view.
+fn items_list(ctx: &SheetCtx<'_>, out: &mut SheetOut, extras: &DialogExtras, z: i32) {
+    let Some(slot) = out.slot(ITEMS_SLOT) else {
+        return;
+    };
+    let draw = ctx.draw();
+    let count = extras.items.len().min(MAX_LISTED_ITEMS);
+    let row_h = draw.px(ITEM_ROW_HEIGHT);
+    let gap = draw.px(ITEM_ROW_GAP);
+    let width = slot.width - draw.px(LIST_BAR_ROOM);
+    #[expect(clippy::cast_precision_loss, reason = "at most 70 rows")]
+    let content = count as f32 * row_h + count.saturating_sub(1) as f32 * gap;
+    let max_scroll = (content - slot.height).max(0.0);
+    let focused = ctx
+        .focus
+        .and_then(|id| (0..count).find(|&index| item_row_id(index) == id));
+    let shown = focused
+        .or(extras.selected)
+        .unwrap_or(0)
+        .min(count.saturating_sub(1));
+    #[expect(clippy::cast_precision_loss, reason = "at most 70 rows")]
+    let shown_bottom = shown as f32 * (row_h + gap) + row_h + draw.px(ITEMS_FADE_ROOM);
+    let scroll = extras.items_scroll.map_or_else(
+        || (shown_bottom - slot.height).clamp(0.0, max_scroll),
+        |css| draw.px(css).clamp(0.0, max_scroll),
+    );
+    let px = draw.px(1.0);
+    out.list = Some(ListScroll {
+        view: slot,
+        offset: scroll / px,
+        max: max_scroll / px,
+        px,
+    });
+    #[expect(clippy::cast_precision_loss, reason = "at most 70 rows")]
+    let rows: Vec<RectF> = (0..count)
+        .map(|index| {
+            RectF::new(
+                slot.x,
+                slot.y + index as f32 * (row_h + gap) - scroll,
+                width,
+                row_h,
+            )
+        })
+        .collect();
+    // The focus ring is 3 px out of the row: the clip leaves room for it at the sides.
+    let room = draw.px(4.0);
+    let clip = RectF::new(slot.x - room, slot.y, slot.width + 2.0 * room, slot.height);
+    out.items.push(DrawItem::PushClip(Shape::Rect(clip)));
+    let mut children = Vec::with_capacity(count);
+    for (index, (item, &row)) in extras.items.iter().zip(&rows).enumerate() {
+        let id = item_row_id(index);
+        let selected = extras.selected == Some(index);
+        let visible = row.y + row.height > slot.y && row.y < slot.y + slot.height;
+        if visible {
+            item_box(&mut out.items, &draw, row, selected, false);
+            named_item(&mut out.items, &draw, item, row, None, false);
+            if focused == Some(index) {
+                let radius = draw.px(size::RADIUS_ROW);
+                out.items.push(DrawItem::Stroke {
+                    shape: round_rect(inset(row, -draw.px(3.0)), radius + draw.px(3.0)),
+                    stroke: Stroke::new(draw.px(2.0), Paint::Solid(gold::LIGHT)),
+                });
+            }
+            let top = row.y.max(slot.y);
+            let bottom = (row.y + row.height).min(slot.y + slot.height);
+            let place = RectF::new(row.x, top, row.width, bottom - top);
+            out.hits.push(hit(id, place, z, u32::try_from(index).ok()));
+        }
+        out.focus_order.push(id);
+        let mut node = A11yNode::new(id, A11yRole::Button)
+            .with_name(&item.name)
+            .with_bounds(row.round_out());
+        node.focusable = true;
+        node.toggled = Some(selected);
+        children.push(node);
+    }
+    out.items.push(DrawItem::PopClip);
+    let plan = ListPlan {
+        view: slot,
+        items: rows,
+        scroll,
+        max_scroll,
+        content,
+        row: false,
+    };
+    scroll_marks(&mut out.items, &draw, &plan, out.panel);
+    if scroll > 0.0 {
+        out.items.push(top_fade(RectF::new(
+            slot.x,
+            slot.y,
+            width,
+            draw.px(ITEMS_TOP_FADE),
+        )));
+    }
+    if out.primary.is_none() && count > 0 {
+        out.primary = Some(item_row_id(extras.selected.unwrap_or(0).min(count - 1)));
+    }
+    if let Some(dialog) = out.node.as_mut() {
+        dialog.children.extend(children);
+    }
+}
+
+/// The fade at the top of a list that scrolled: from the panel color to clear.
+fn top_fade(fade: RectF) -> DrawItem {
+    DrawItem::Fill {
+        shape: Shape::Rect(fade),
+        paint: Paint::Linear {
+            start: PointF::new(fade.x, fade.y),
+            end: PointF::new(fade.x, fade.y + fade.height),
+            stops: vec![
+                GradientStop {
+                    offset: 0.0,
+                    color: panel::P2,
+                },
+                GradientStop {
+                    offset: 1.0,
+                    color: Rgba { a: 0, ..panel::P2 },
+                },
+            ],
+        },
+    }
 }
 
 /// Ctrl and `letter` as key caps, when the menu keys show.
@@ -277,6 +496,14 @@ mod tests {
         );
         assert_eq!(button(widget_id::WORLD_SIZE_FIRST), None);
         assert_eq!(button(widget_id::DIALOG_FIRST), None);
+        assert_eq!(button(widget_id::PAUSE_MAP), Some(DialogButton::PauseMap));
+        assert_eq!(
+            button(crate::WidgetId(widget_id::ITEM_FIRST.0 + 4)),
+            Some(DialogButton::Item(4))
+        );
+        assert!(
+            widget_id::ITEM_FIRST.0 + super::MAX_LISTED_ITEMS as u64 <= widget_id::DIALOG_FIRST.0
+        );
     }
 
     #[test]

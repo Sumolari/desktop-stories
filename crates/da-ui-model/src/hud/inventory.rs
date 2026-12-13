@@ -23,7 +23,11 @@ const NUMBERED_ITEMS: usize = 9;
 /// The tap hand and mouse symbols of the prompt line.
 const HINT_SYMBOL: f32 = 18.0;
 /// The room on the right of a list that scrolls down, for the scroll bar.
-const LIST_BAR_ROOM: f32 = 12.0;
+pub(crate) const LIST_BAR_ROOM: f32 = 12.0;
+/// tvOS: the padding of the block (as the health block) and the gaps around the rule under
+/// the selected-item row (CSS px).
+const TV_PAD: f32 = 16.0;
+const TV_RULE_GAP: f32 = 10.0;
 /// Named rows narrower than this (CSS px) have a smaller picture and name.
 const NARROW_ROW_BELOW: f32 = 200.0;
 
@@ -32,17 +36,17 @@ fn item_id(index: usize) -> WidgetId {
 }
 
 /// The place of each item and the scroll, in device px.
-struct ListPlan {
+pub(crate) struct ListPlan {
     /// The box that clips the list.
-    view: RectF,
+    pub(crate) view: RectF,
     /// The rect of each item at the scroll.
-    items: Vec<RectF>,
+    pub(crate) items: Vec<RectF>,
     /// The scroll after the clamp, and the largest scroll.
-    scroll: f32,
-    max_scroll: f32,
+    pub(crate) scroll: f32,
+    pub(crate) max_scroll: f32,
     /// The length of the content and of the view along the scroll.
-    content: f32,
-    row: bool,
+    pub(crate) content: f32,
+    pub(crate) row: bool,
 }
 
 #[expect(clippy::cast_precision_loss, reason = "small counts")]
@@ -121,20 +125,45 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     let mode = ctx.layout.inventory_mode();
     let compact = rect.height / ctx.s < COMPACT_BELOW;
     let compact_portrait = ctx.layout.kind == LayoutKind::CompactPortrait;
-    let pad = ctx.px(if compact { 8.0 } else { 12.0 });
+    // tvOS: the block starts with the selected item, as the weapon row (answer D7).
+    let tv = ctx.layout.kind == LayoutKind::TvRails;
+    let pad = ctx.px(if compact {
+        8.0
+    } else if tv {
+        TV_PAD
+    } else {
+        12.0
+    });
     let mut items = dark_panel(ctx, rect);
     let inner = inset(rect, pad);
-    // Head: the label, the selected name (icon modes), the health line (compact portrait).
-    let head_h = ctx.px(18.0);
+    let selected_item = state.selected.and_then(|index| state.items.get(index));
+    // Head: the label, the selected name (icon modes), the health line (compact portrait); on
+    // tvOS the selected-item row and a rule.
+    let head_h = if tv {
+        let row_h = ctx.px(super::health::ITEM_ROW_HEIGHT);
+        let row = RectF::new(inner.x, inner.y, inner.width, row_h);
+        super::health::item_row(&mut items, ctx, row, "Item", selected_item);
+        let rule_y = inner.y + row_h + ctx.px(TV_RULE_GAP);
+        items.push(DrawItem::FillRect {
+            rect: RectF::new(inner.x, rule_y, inner.width, ctx.px(1.0)).round_out(),
+            color: panel::LINE,
+        });
+        row_h + ctx.px(TV_RULE_GAP + 1.0 + TV_RULE_GAP) - ctx.px(8.0)
+    } else {
+        ctx.px(18.0)
+    };
     let head_mid = inner.y + head_h / 2.0;
     let label = Text::new(ctx, "Inventory", FontRole::Label, 11.0, text::MUTED);
-    items.push(ctx.text(inner.x, head_mid, label));
+    if !tv {
+        items.push(ctx.text(inner.x, head_mid, label));
+    }
     let mut head_right = inner.x + inner.width;
     if compact_portrait {
         head_right = status_line(&mut items, state, ctx, head_right, head_mid);
     }
     if !mode.named
-        && let Some(item) = state.selected.and_then(|index| state.items.get(index))
+        && !tv
+        && let Some(item) = selected_item
     {
         let left = inner.x + ctx.text_width(&label) + ctx.px(10.0);
         let name = Text::new(ctx, &item.name, FontRole::Item, 12.0, text::MUTED)
@@ -275,7 +304,13 @@ fn a11y(state: &HudState, rect: RectF, plan: &ListPlan) -> A11yNode {
 }
 
 /// One item box (`.inv-item`), with the gold look when it is selected.
-fn item_box(items: &mut Vec<DrawItem>, ctx: &Ctx<'_>, place: RectF, selected: bool, hover: bool) {
+pub(crate) fn item_box(
+    items: &mut Vec<DrawItem>,
+    ctx: &Ctx<'_>,
+    place: RectF,
+    selected: bool,
+    hover: bool,
+) {
     let radius = ctx.px(size::RADIUS_ROW);
     if selected {
         items.push(shadow(
@@ -328,7 +363,7 @@ fn item_box(items: &mut Vec<DrawItem>, ctx: &Ctx<'_>, place: RectF, selected: bo
 
 /// The picture, the name and the key number of an item in a named row. Narrow rows have a
 /// smaller picture and name; in a grid (`wrap`), a name that does not fit takes two lines.
-fn named_item(
+pub(crate) fn named_item(
     items: &mut Vec<DrawItem>,
     ctx: &Ctx<'_>,
     item: &super::HudItem,
@@ -418,7 +453,12 @@ fn number_badge(
 /// list that scrolls down is in the middle between the items and the right side of `panel`.
 /// The bar of the one row of the phone portrait is in the middle of the double pad under the
 /// items.
-fn scroll_marks(items: &mut Vec<DrawItem>, ctx: &Ctx<'_>, plan: &ListPlan, panel: RectF) {
+pub(crate) fn scroll_marks(
+    items: &mut Vec<DrawItem>,
+    ctx: &Ctx<'_>,
+    plan: &ListPlan,
+    panel: RectF,
+) {
     if plan.max_scroll <= 0.0 {
         return;
     }
@@ -570,6 +610,8 @@ struct Hint {
     name: Option<String>,
     /// The action cannot be done now (no item is selected).
     dimmed: bool,
+    /// Push mode of the Siri Remote is on: the hint is gold (answer D9).
+    gold: bool,
 }
 
 impl Hint {
@@ -623,9 +665,10 @@ fn foot_hints(state: &HudState, mode: InventoryMode) -> Vec<Hint> {
     let mut hints = Vec::new();
     let use_symbols = match state.input {
         InputKind::Keyboard | InputKind::Gamepad => {
-            if !mode.row {
-                let mut symbols = to_symbols(&state.item_prompts.previous);
-                symbols.extend(to_symbols(&state.item_prompts.next));
+            let mut symbols = to_symbols(&state.item_prompts.previous);
+            symbols.extend(to_symbols(&state.item_prompts.next));
+            // The Siri Remote has no select keys: it selects in the pause menu.
+            if !mode.row && !symbols.is_empty() {
                 hints.push(Hint::new(symbols, "Select"));
             }
             to_symbols(&state.item_prompts.use_item)
@@ -637,6 +680,13 @@ fn foot_hints(state: &HudState, mode: InventoryMode) -> Vec<Hint> {
         InputKind::Mouse => vec![Symbol::Mouse(crate::input::symbols::MouseSymbol::Left)],
     };
     let keys = matches!(state.input, InputKind::Keyboard | InputKind::Gamepad);
+    if state.push_mode {
+        hints.push(Hint {
+            gold: true,
+            ..Hint::new(use_symbols, "Pushing · stop to end")
+        });
+        return hints;
+    }
     hints.push(match selected {
         Some(item) => Hint {
             picture: Some(item.tile),
@@ -791,6 +841,7 @@ fn draw_hint_lines(
             if !hint.symbols.is_empty() {
                 pen += gap;
             }
+            let color = if hint.gold { gold::GOLD } else { color };
             let text = hint_text(ctx, &hint.text, color);
             let text_w = ctx.text_width(&text);
             items.push(ctx.text(pen, mid, text));

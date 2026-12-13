@@ -24,7 +24,7 @@
 //! - "Música Activada" off stops all music (`seg3:0xC140`, `seg4:0x6E34`); on, it starts
 //!   none. "Sonido Activado" changes only the next sounds (`seg3:0xC0B2`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use da_audio::fm::{Bank, Driver};
@@ -165,10 +165,13 @@ pub struct Audio {
     /// The file of each sound number, in lowercase without its folder.
     files: Vec<(String, u16)>,
     waves: HashMap<u16, Arc<Pcm>>,
+    /// The samples of the music that played with this synthesizer (see [`Audio::music_pcm`]).
     music: HashMap<u16, Arc<Pcm>>,
     theme_windows_3: Option<Arc<Pcm>>,
-    /// The bytes of the MIDI files, to make their samples again with another synthesizer.
+    /// The bytes of the MIDI files: their samples are made at their first play.
     midi_files: HashMap<MusicSlot, Arc<[u8]>>,
+    /// The MIDI files that this synthesizer cannot render.
+    failed: HashSet<MusicSlot>,
     synthesizer: Synthesizer,
     /// The instrument bank of [`Synthesizer::Windows3`].
     adlib_bank: Arc<Bank>,
@@ -192,6 +195,9 @@ pub struct Audio {
     volumes: [u8; 3],
     /// The sound button of the new UI: all output is silent, and the volumes stay.
     muted: bool,
+    /// An addition of the new UI: the theme plays at the sound set-up, with no silence at
+    /// its start, on Windows 3.x too (the original plays it there after the start frames).
+    pub quick_theme: bool,
 }
 
 /// The theme plays once, after the start frames of the first game.
@@ -218,6 +224,7 @@ impl Audio {
             music: HashMap::new(),
             theme_windows_3: None,
             midi_files: HashMap::new(),
+            failed: HashSet::new(),
             synthesizer: Synthesizer::Windows3,
             adlib_bank: Arc::new(Bank::freedoom()),
             sb16_bank: Arc::new(Bank::freedoom()),
@@ -232,6 +239,7 @@ impl Audio {
             set_up_done: false,
             volumes: [MAX_VOLUME; 3],
             muted: false,
+            quick_theme: false,
         }
     }
 
@@ -277,12 +285,9 @@ impl Audio {
                 } else {
                     MusicSlot::Number(number)
                 };
-                let bytes: Arc<[u8]> = Arc::from(&*bytes);
-                let pcm = self
-                    .render(&bytes)
-                    .map_err(|error| format!("{name}: {error}"))?;
-                self.midi_files.insert(slot, bytes);
-                self.store_music(slot, pcm);
+                da_audio::midi::notes(&bytes).map_err(|error| format!("{name}: {error}"))?;
+                self.midi_files.insert(slot, Arc::from(&*bytes));
+                self.forget_music(slot);
             } else {
                 let pcm =
                     da_audio::wave::decode(&bytes).map_err(|error| format!("{name}: {error}"))?;
@@ -318,29 +323,78 @@ impl Audio {
         }
     }
 
-    fn store_music(&mut self, slot: MusicSlot, pcm: Pcm) {
+    /// The samples of `slot`, made from its MIDI file at its first play with this
+    /// synthesizer and kept. Rendering only the music that plays keeps the program start and a
+    /// new synthesizer quick: in a browser, all the music at once stops the page (and its
+    /// sound) for seconds.
+    fn music_pcm(&mut self, slot: MusicSlot) -> Option<Arc<Pcm>> {
+        let kept = match slot {
+            MusicSlot::ThemeWindows3 => self.theme_windows_3.clone(),
+            MusicSlot::Number(number) => self.music.get(&number).cloned(),
+        };
+        if kept.is_some() {
+            return kept;
+        }
+        let Ok(pcm) = self.render(self.midi_files.get(&slot)?) else {
+            self.failed.insert(slot);
+            return None;
+        };
         let pcm = Arc::new(pcm);
         match slot {
-            MusicSlot::ThemeWindows3 => self.theme_windows_3 = Some(pcm),
+            MusicSlot::ThemeWindows3 => self.theme_windows_3 = Some(Arc::clone(&pcm)),
             MusicSlot::Number(number) => {
-                self.music.insert(number, pcm);
+                self.music.insert(number, Arc::clone(&pcm));
+            }
+        }
+        Some(pcm)
+    }
+
+    fn forget_music(&mut self, slot: MusicSlot) {
+        self.failed.remove(&slot);
+        match slot {
+            MusicSlot::ThemeWindows3 => self.theme_windows_3 = None,
+            MusicSlot::Number(number) => {
+                self.music.remove(&number);
             }
         }
     }
 
     /// Makes the samples of all MIDI files again, after a change of the synthesizer or of
     /// its bank. A file that fails keeps its last samples.
-    fn render_all(&mut self) {
-        let files: Vec<(MusicSlot, Arc<[u8]>)> = self
-            .midi_files
-            .iter()
-            .map(|(slot, bytes)| (*slot, Arc::clone(bytes)))
-            .collect();
-        for (slot, bytes) in files {
-            if let Ok(pcm) = self.render(&bytes) {
-                self.store_music(slot, pcm);
-            }
+    fn has_music(&self, slot: MusicSlot) -> bool {
+        match slot {
+            MusicSlot::ThemeWindows3 => self.theme_windows_3.is_some(),
+            MusicSlot::Number(number) => self.music.contains_key(&number),
         }
+    }
+
+    /// Whether a MIDI file has no samples with this synthesizer yet (see
+    /// [`Audio::prepare_music`]). Not while [`Synthesizer::Modern`] waits for its SoundFont:
+    /// the music is made one time, when it comes.
+    #[must_use]
+    pub fn music_pending(&self) -> bool {
+        !self.modern_waits
+            && self
+                .midi_files
+                .keys()
+                .any(|&slot| !self.has_music(slot) && !self.failed.contains(&slot))
+    }
+
+    /// Makes the samples of all the music now, so that no music is made during the play. A
+    /// front end shows a loading screen meanwhile: it takes some time.
+    pub fn prepare_music(&mut self) {
+        let slots: Vec<MusicSlot> = self.midi_files.keys().copied().collect();
+        for slot in slots {
+            self.music_pcm(slot);
+        }
+    }
+
+    /// The synthesizer or its instruments changed: the music is made again at its next play.
+    /// The music that plays now goes on.
+    fn forget_all_music(&mut self) {
+        self.failed.clear();
+        self.music.clear();
+        self.theme_windows_3 = None;
     }
 
     #[must_use]
@@ -363,7 +417,7 @@ impl Audio {
         }
         if synthesizer != self.synthesizer {
             self.synthesizer = synthesizer;
-            self.render_all();
+            self.forget_all_music();
         }
     }
 
@@ -409,7 +463,7 @@ impl Audio {
             Bank::from_sb16_vxd(&bytes).map_err(|e| error(&e))?
         });
         if self.synthesizer == synthesizer {
-            self.render_all();
+            self.forget_all_music();
         }
         Ok(())
     }
@@ -417,16 +471,21 @@ impl Audio {
     /// Plays sound `number`, as the play function of the original does.
     pub fn sound(&mut self, number: u16) {
         if is_music(number) {
-            let pcm = if number == THEME {
-                self.theme_file()
+            if !self.play_music || !self.set_up_done {
+                return;
+            }
+            let slot = if number == THEME && !self.windows_95 {
+                MusicSlot::ThemeWindows3
             } else {
-                self.music.get(&number)
+                MusicSlot::Number(number)
             };
-            if self.play_music
-                && self.set_up_done
-                && let Some(pcm) = pcm
-            {
-                self.mixer.play_music(usize::from(number), Arc::clone(pcm));
+            if let Some(pcm) = self.music_pcm(slot) {
+                let pcm = if number == THEME && self.quick_theme {
+                    without_lead_silence(&pcm)
+                } else {
+                    pcm
+                };
+                self.mixer.play_music(usize::from(number), pcm);
             }
         } else if self.play_sound
             && let Some(pcm) = self.waves.get(&number)
@@ -450,6 +509,16 @@ impl Audio {
         }
     }
 
+    /// A saved world opens. The original starts a game when the program starts, so the
+    /// theme and the sound set-up are done before any world opens. The front ends can open
+    /// a world first: then the theme does not play.
+    pub fn world_opens(&mut self) {
+        self.set_up_done = true;
+        if self.theme == Theme::NoGame {
+            self.theme = Theme::Played;
+        }
+    }
+
     /// A tick ended outside the frames of a game start or a zone change: at the end of
     /// the start of the first game in a run of the program, the theme plays on Windows
     /// 3.x.
@@ -458,7 +527,7 @@ impl Audio {
             return;
         }
         self.theme = Theme::Played;
-        if !self.windows_95 {
+        if !self.windows_95 && !self.quick_theme {
             self.sound(THEME);
         }
     }
@@ -471,16 +540,8 @@ impl Audio {
             return;
         }
         self.set_up_done = true;
-        if self.windows_95 {
+        if self.windows_95 || self.quick_theme {
             self.sound(THEME);
-        }
-    }
-
-    fn theme_file(&self) -> Option<&Arc<Pcm>> {
-        if self.windows_95 {
-            self.music.get(&THEME)
-        } else {
-            self.theme_windows_3.as_ref()
         }
     }
 
@@ -575,6 +636,25 @@ fn adlib_bank(driver: &[u8]) -> Result<Bank, String> {
         .map_err(|error| error.to_string())
 }
 
+/// `pcm` from its first sound on.
+fn without_lead_silence(pcm: &Arc<Pcm>) -> Arc<Pcm> {
+    let first = pcm
+        .samples
+        .iter()
+        .position(|sample| sample.abs() > SILENCE)
+        .unwrap_or(0);
+    if first == 0 {
+        return Arc::clone(pcm);
+    }
+    Arc::new(Pcm {
+        rate: pcm.rate,
+        samples: pcm.samples[first..].to_vec(),
+    })
+}
+
+/// A sample level that is not heard.
+const SILENCE: f32 = 0.001;
+
 fn is_music(number: u16) -> bool {
     (FIRST_MUSIC..=EERIE).contains(&number)
 }
@@ -614,6 +694,40 @@ mod tests {
             })
             .collect();
         Audio::new(&game)
+    }
+
+    /// A MIDI file with one note.
+    fn midi() -> Vec<u8> {
+        let track = [
+            0x00, 0x90, 0x3C, 0x40, 0x60, 0x80, 0x3C, 0x00, 0x00, 0xFF, 0x2F, 0x00,
+        ];
+        let mut bytes = b"MThd".to_vec();
+        bytes.extend([0, 0, 0, 6, 0, 0, 0, 1, 0, 0x60]);
+        bytes.extend(b"MTrk");
+        bytes.extend(u32::try_from(track.len()).unwrap().to_be_bytes());
+        bytes.extend(track);
+        bytes
+    }
+
+    #[test]
+    fn music_is_made_at_its_first_play_and_again_after_a_new_synthesizer() {
+        let mut audio = audio();
+        audio.add_file("s14.mid", &midi()).unwrap();
+        assert!(
+            audio.music.is_empty(),
+            "no music is made when its file comes"
+        );
+        assert!(audio.add_file("s16.mid", b"not a MIDI file").is_err());
+        audio.set_up_done = true;
+        audio.sound(FIRST_MUSIC);
+        assert!(audio.music.contains_key(&FIRST_MUSIC));
+        audio.set_synthesizer(Synthesizer::Simple);
+        assert!(
+            audio.music.is_empty(),
+            "a new synthesizer makes the music again later"
+        );
+        audio.sound(FIRST_MUSIC);
+        assert!(audio.music.contains_key(&FIRST_MUSIC));
     }
 
     fn music(level: f32) -> Arc<Pcm> {
@@ -704,6 +818,37 @@ mod tests {
     }
 
     #[test]
+    fn the_quick_theme_plays_at_the_set_up_from_its_first_sound() {
+        let mut audio = audio();
+        audio.quick_theme = true;
+        audio.theme_windows_3 = Some(Arc::new(Pcm {
+            rate: AUDIO_RATE,
+            samples: vec![0.0, 0.0, 0.5, 0.5],
+        }));
+        let mut out = [0.0; 1];
+        audio.game_starts();
+        audio.mix(&mut out);
+        assert_eq!(out, [0.5], "the theme at the set-up, with no silence first");
+        audio.mix(&mut out);
+        audio.start_frames_ended();
+        audio.mix(&mut out);
+        assert_eq!(out, [0.0], "it does not play again after the start frames");
+    }
+
+    #[test]
+    fn prepare_music_makes_the_music_that_has_no_samples() {
+        let mut audio = audio();
+        assert!(!audio.music_pending());
+        audio.add_file("s14.mid", &midi()).unwrap();
+        assert!(audio.music_pending());
+        audio.prepare_music();
+        assert!(!audio.music_pending());
+        assert!(audio.music.contains_key(&FIRST_MUSIC));
+        audio.set_synthesizer(Synthesizer::Simple);
+        assert!(audio.music_pending());
+    }
+
+    #[test]
     fn the_theme_plays_once_after_the_start_of_the_first_game() {
         let mut audio = audio();
         audio.music.insert(THEME, music(0.25));
@@ -722,6 +867,22 @@ mod tests {
         audio.start_frames_ended();
         audio.mix(&mut out);
         assert_eq!(out, [0.0], "only once");
+    }
+
+    #[test]
+    fn a_world_that_opens_before_the_first_game_does_not_play_the_theme() {
+        for windows_95 in [false, true] {
+            let mut audio = audio();
+            audio.windows_95 = windows_95;
+            audio.music.insert(THEME, music(0.25));
+            audio.theme_windows_3 = Some(music(0.5));
+            let mut out = [0.0; 1];
+            audio.world_opens();
+            audio.game_starts();
+            audio.start_frames_ended();
+            audio.mix(&mut out);
+            assert_eq!(out, [0.0]);
+        }
     }
 
     #[test]

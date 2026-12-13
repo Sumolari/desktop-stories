@@ -9,6 +9,7 @@ mod help;
 mod hud;
 pub mod input;
 mod journal;
+mod lock_thoughts;
 mod motion;
 mod ring;
 mod selection;
@@ -45,7 +46,7 @@ use crate::help::{HelpKey, HelpView};
 pub use crate::hud::{CarriedItem, Hud, TextBubble};
 pub use crate::input::{Action, MENU_KEYS, default_bindings, gamepad_help, help_lines, key_help};
 pub use crate::journal::{JournalEntry, JournalRequest, Speaker};
-use crate::motion::{Cells, Motion};
+use crate::motion::{Cells, Motion, slide_back};
 pub use crate::ring::PlayAreaRing;
 pub use crate::selection::{ItemKind, SelectedItem, UiMode};
 pub use crate::speakers::speaker_name;
@@ -57,8 +58,9 @@ pub use crate::ui_bindings::{
 pub use crate::world_map::Terrain;
 pub use da_audio::soundfont::FLUID_FILE_NAME as SOUND_FONT_FILE;
 pub use da_engine::map_overview::{CellMark, MapCell, MapOverview};
+pub use da_enhancements::ITEM_PLACEHOLDER;
 use da_formats::help::Help as HelpFile;
-pub use da_render::{Edge, RING_SIZE, RingEdges, RingStyle, RingZone};
+pub use da_render::{BlockedTiles, Edge, RING_SIZE, RingEdges, RingStyle, RingZone};
 
 /// The timer of the text dialog (`SetTimer`, `seg4:0xC5DC`). At each tick it scrolls the
 /// text by one line while a scroll button of the bubble shows as pushed (`seg4:0xD380`).
@@ -263,6 +265,9 @@ pub struct Play {
     audio: audio::Audio,
     selection: selection::ItemSelection,
     journal: journal::Journal,
+    lock_thoughts: lock_thoughts::LockThoughts,
+    /// The item tiles by their names in capitals, for [`Play::item_named`].
+    items_by_name: std::collections::HashMap<String, u16>,
     ui_input: ui_bindings::UiInput,
 }
 
@@ -446,6 +451,7 @@ impl Play {
     pub fn new(game: GameData, first_zone: u16) -> Self {
         let zone_memory = generator::ZoneMemory::new(&game);
         let audio = audio::Audio::new(&game);
+        let items_by_name = items_by_name(&game);
         Self {
             game,
             session: None,
@@ -487,6 +493,8 @@ impl Play {
             audio,
             selection: selection::ItemSelection::default(),
             journal: journal::Journal::default(),
+            lock_thoughts: lock_thoughts::LockThoughts::default(),
+            items_by_name,
             ui_input: ui_bindings::UiInput::default(),
         }
     }
@@ -801,6 +809,18 @@ impl Play {
     /// at [`AUDIO_RATE`]. A front end asks for them as its audio output needs them.
     pub fn mix_audio(&mut self, out: &mut [f32]) {
         self.audio.mix(out);
+    }
+
+    /// Whether a music file has no samples with this synthesizer yet: then a front end
+    /// shows a loading screen and calls [`Play::prepare_music`].
+    #[must_use]
+    pub fn music_pending(&self) -> bool {
+        self.audio.music_pending()
+    }
+
+    /// Makes the samples of all the music now (it takes some time).
+    pub fn prepare_music(&mut self) {
+        self.audio.prepare_music();
     }
 
     /// A number that changes when [`Play::profile_text`] can change, so that a front end
@@ -1550,6 +1570,7 @@ impl Play {
                     "Abrir Mundo: zone {}, difficulty {}",
                     state.world.zone, self.difficulty
                 ));
+                self.audio.world_opens();
                 self.begin_world(state);
                 self.open_extension(file.extension);
             }
@@ -1919,16 +1940,21 @@ impl Play {
     }
 
     /// With [`Toggle::SmoothMovement`], the motion of the hero and the characters for the
-    /// part of the tick that went by.
+    /// part of the tick that went by, and the edge slide for the part of its step.
     fn current_motion(&self) -> Motion {
-        match (&self.session, &self.cells_before, &self.cells_now) {
-            (Some(session), Some(before), Some(now))
-                if self.toggles.is_on(Toggle::SmoothMovement) =>
-            {
-                Motion::between(before, now, session.tick_progress())
-            }
+        let Some(session) = self
+            .session
+            .as_ref()
+            .filter(|_| self.toggles.is_on(Toggle::SmoothMovement))
+        else {
+            return Motion::default();
+        };
+        let mut motion = match (&self.cells_before, &self.cells_now) {
+            (Some(before), Some(now)) => Motion::between(before, now, session.tick_progress()),
             _ => Motion::default(),
-        }
+        };
+        motion.slide_back = session.wait_progress().map_or(0, slide_back);
+        motion
     }
 
     /// Gives a pointer event, with the pointer at a pixel of [`Play::picture`]. The game
@@ -2023,6 +2049,12 @@ impl Play {
     #[must_use]
     pub fn item_name(&self, item: u16) -> &str {
         self.game.tile_names.get(&item).map_or("", String::as_str)
+    }
+
+    /// The item tile with the name `name`, in any case: for the item mentions of the texts.
+    #[must_use]
+    pub fn item_named(&self, name: &str) -> Option<u16> {
+        self.items_by_name.get(&name.to_uppercase()).copied()
     }
 
     /// One line about the game: zone, hero cell, health, weapon and tick length.
@@ -2149,6 +2181,9 @@ impl Play {
             .map_or_default(|(scene, _, _)| Hud::new(&scene, self.text_scroll()));
         hud.dialog = self.dialog.as_ref().map(|dialog| dialog.lines.clone());
         hud.selected = self.selected_item();
+        if let (Some(text), Some(session)) = (hud.text.as_mut(), self.session.as_ref()) {
+            text.item = journal::mentioned_item(&session.state().world, &text.text);
+        }
         hud
     }
 
@@ -2367,6 +2402,12 @@ impl Play {
                 }
             }
         }
+        if let Some(text) = self.lock_thoughts.thought(outcomes, self.journal.entries())
+            && let Some(session) = self.session.as_mut()
+        {
+            lock_thoughts::think(session.state_mut(), text);
+        }
+        self.offer_teleport();
     }
 
     /// The count of won games, which the next world uses (`DESKADV.INI`, `OPTIONS`,
@@ -2399,6 +2440,25 @@ fn equip_next_weapon(game: &GameData, state: &mut GameState) -> String {
         state.world.weapon = None;
         "weapon: none".to_owned()
     }
+}
+
+/// The item tiles of `game` by their names in capitals. Of two items with one name, the
+/// first tile counts.
+fn items_by_name(game: &GameData) -> std::collections::HashMap<String, u16> {
+    let mut items = std::collections::HashMap::new();
+    for (&tile, name) in &game.tile_names {
+        let is_item = game
+            .tiles
+            .get(usize::from(tile))
+            .is_some_and(|data| data.flags & da_formats::tile::flags::ITEM != 0);
+        if is_item && !name.is_empty() {
+            items.entry(name.to_uppercase()).or_insert(tile);
+        }
+    }
+    for item in &da_enhancements::original().item_names {
+        items.entry(item.name.clone()).or_insert(item.tile);
+    }
+    items
 }
 
 #[cfg(test)]

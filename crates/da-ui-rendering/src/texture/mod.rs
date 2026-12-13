@@ -113,15 +113,52 @@ pub const LEATHER_MOTTLE: NoiseLayer = leather_layer(
 /// the color under them is a separate fill. A size of zero becomes one.
 ///
 /// [`NoiseKind::Leather`]: [`LEATHER_MOTTLE`], then [`LEATHER_CREASES`], then
-/// [`LEATHER_GRAIN`] on top, as the CSS `background-image` list. The CSS repeated its
-/// 1400 × 1000 tile; this function makes noise for the full size and does not repeat.
+/// [`LEATHER_GRAIN`] on top, as the CSS `background-image` list. This function makes noise
+/// for the full size and does not repeat; the back ends use [`noise_tile`].
 #[must_use]
 pub fn noise(kind: NoiseKind, width: u32, height: u32, scale: f32) -> Pixmap {
+    noise_layers(kind, width, height, scale, None)
+}
+
+/// The side of the tile of [`noise_tile`], in CSS px. The CSS repeated a 1400 × 1000 tile; a
+/// smaller tile is fast to make, and the cover shows only a small part of it.
+pub const NOISE_TILE_CSS: f32 = 400.0;
+
+/// Makes the noise texture `kind` as a square tile that repeats with no seam
+/// (`stitchTiles="stitch"`): [`NOISE_TILE_CSS`] CSS px, with `scale` device pixels for each
+/// CSS pixel. It does not depend on the scene size, so a resize does not make it again.
+#[must_use]
+pub fn noise_tile(kind: NoiseKind, scale: f32) -> Pixmap {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a small positive size"
+    )]
+    let side = (NOISE_TILE_CSS * scale).round().max(1.0) as u32;
+    let css = f64::from(side) / f64::from(scale);
+    let tile = StitchTile {
+        x: SAMPLE_OFFSET,
+        y: SAMPLE_OFFSET,
+        width: css,
+        height: css,
+    };
+    noise_layers(kind, side, side, scale, Some(tile))
+}
+
+fn noise_layers(
+    kind: NoiseKind,
+    width: u32,
+    height: u32,
+    scale: f32,
+    stitch: Option<StitchTile>,
+) -> Pixmap {
     let mut pixmap = new_pixmap(width, height);
     match kind {
         NoiseKind::Leather => {
             for layer in [&LEATHER_MOTTLE, &LEATHER_CREASES, &LEATHER_GRAIN] {
-                let top = render_layer(layer, width, height, scale);
+                let mut layer = *layer;
+                layer.turbulence.stitch = stitch;
+                let top = render_layer(&layer, width, height, scale);
                 pixmap.draw_pixmap(
                     0,
                     0,
@@ -163,7 +200,7 @@ pub fn render_layer(layer: &NoiseLayer, width: u32, height: u32, scale: f32) -> 
         }
         if layer.linear_rgb {
             for value in &mut rgba[..3] {
-                *value = linear_to_srgb(*value);
+                *value = SRGB.at(*value);
             }
         }
         *pixel = premultiply(rgba);
@@ -200,6 +237,38 @@ fn apply_matrix(matrix: &[f64; 20], rgba: [f64; 4]) -> [f64; 4] {
     }
     out
 }
+
+/// The steps of [`SrgbTable`].
+const SRGB_STEPS: usize = 4096;
+
+/// [`linear_to_srgb`] in a table, with a line between two entries: `powf` is slow, mostly in
+/// WebAssembly. The largest error is much less than one step of 8 bits.
+struct SrgbTable(Box<[f64]>);
+
+impl SrgbTable {
+    fn new() -> Self {
+        let mut table = vec![0.0; SRGB_STEPS + 1].into_boxed_slice();
+        for (index, value) in table.iter_mut().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let linear = index as f64 / SRGB_STEPS as f64;
+            *value = linear_to_srgb(linear);
+        }
+        Self(table)
+    }
+
+    /// The sRGB value of `linear`, clamped to 0..1.
+    fn at(&self, linear: f64) -> f64 {
+        #[allow(clippy::cast_precision_loss)]
+        let place = linear.clamp(0.0, 1.0) * SRGB_STEPS as f64;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let low = (place as usize).min(SRGB_STEPS - 1);
+        #[allow(clippy::cast_precision_loss)]
+        let part = place - low as f64;
+        self.0[low] + (self.0[low + 1] - self.0[low]) * part
+    }
+}
+
+static SRGB: std::sync::LazyLock<SrgbTable> = std::sync::LazyLock::new(SrgbTable::new);
 
 /// The sRGB transfer function (IEC 61966-2-1).
 fn linear_to_srgb(value: f64) -> f64 {

@@ -13,12 +13,14 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use da_frontend::{BindingTable, ItemKind, KeyStyle, UiAction};
-use da_ui_model::fog::{Edge, Picture, PlayAreaRing, PlayCanvas, RingEdges, RingStyle, RingZone};
+use da_ui_model::fog::{
+    BlockedTiles, Edge, Picture, PlayAreaRing, PlayCanvas, RingEdges, RingStyle, RingZone,
+};
 use da_ui_model::hud::{self, BubbleState, HudItem, HudState, TILES_PER_ROW};
 use da_ui_model::input::detect::InputKind;
 use da_ui_model::input::gamepad_ids::PadFamily;
 use da_ui_model::input::prompts::{action_prompt, legend_items};
-use da_ui_model::layout::{Viewport, compute_layout, title_rule};
+use da_ui_model::layout::{Insets, LayoutKind, Viewport, compute_layout, title_rule};
 use da_ui_model::theme::FontRole;
 use da_ui_model::{Damage, DrawItem, Scene, TextMeasure, TextureId};
 use da_ui_rendering::fog::FogRenderer;
@@ -70,8 +72,10 @@ fn ring() -> PlayAreaRing {
                 left: Edge::ZoneContinues,
                 right: Edge::ZoneContinues,
             },
+            blocked: BlockedTiles::default(),
         }),
         style: RingStyle::Fog,
+        border_lines: false,
     }
 }
 
@@ -129,13 +133,18 @@ fn journal_art() -> Texture {
 /// The HUD state of the fixture, with the real prompts of `input` for the default controls
 /// (key names, Xbox gamepad symbols).
 fn state(input: InputKind) -> HudState {
+    state_for(input, PadFamily::Xbox)
+}
+
+/// The fixed state with the prompts of a pad of `family`.
+fn state_for(input: InputKind, family: PadFamily) -> HudState {
     let item = |tile, name: &str, kind| HudItem {
         tile,
         name: name.to_owned(),
         kind,
     };
     let table = BindingTable::default();
-    let (family, key_style) = (PadFamily::Xbox, KeyStyle::Names);
+    let key_style = KeyStyle::Names;
     let prompt = |action| action_prompt(&table, action, input, family, key_style);
     let names = [
         "Whip",
@@ -188,6 +197,11 @@ fn state(input: InputKind) -> HudState {
 
 /// Draws the game screen of `viewport` on the CPU.
 fn draw(viewport: Viewport, input: InputKind) -> Pixmap {
+    draw_state(viewport, &state(input))
+}
+
+/// Draws the game screen of `viewport` with `state` on the CPU.
+fn draw_state(viewport: Viewport, state: &HudState) -> Pixmap {
     let layout = compute_layout(viewport);
     assert!(layout.is_supported(), "{viewport:?}");
     #[expect(clippy::cast_possible_truncation, reason = "a device pixel ratio")]
@@ -195,7 +209,7 @@ fn draw(viewport: Viewport, input: InputKind) -> Pixmap {
     let text = Rc::new(Text::new());
     text.set_device_pixel_ratio(dpr);
     let painter = Painter::new(Rc::clone(&text));
-    let out = hud::build(&state(input), &layout, &painter);
+    let out = hud::build(state, &layout, &painter);
     let canvas = PlayCanvas::from_layout(&layout).expect("a play canvas");
     let mut renderer = CpuRenderer::new();
     renderer.set_device_pixel_ratio(dpr);
@@ -321,6 +335,72 @@ hud_goldens! {
     hud_692x384_mouse: 692.0 x 384.0 @ 1.0, Mouse => "hud-692x384", "1366x638.png";
     hud_692x384_gamepad: 692.0 x 384.0 @ 1.0, Gamepad => "hud-692x384-gamepad";
     hud_692x384_touch: 692.0 x 384.0 @ 1.0, Touch => "hud-692x384-touch";
+}
+
+/// An Apple TV at 1080p with the tvOS safe area (60 points at the top and bottom, 80 at the
+/// sides; Apple layout guidelines).
+fn apple_tv() -> Viewport {
+    Viewport::new(1920.0, 1080.0, 1.0)
+        .with_tv(true)
+        .with_safe_area(Insets {
+            top: 60.0,
+            right: 80.0,
+            bottom: 60.0,
+            left: 80.0,
+        })
+}
+
+#[test]
+fn the_tv_layout_has_one_sidebar_and_96_point_tiles() {
+    let layout = compute_layout(apple_tv());
+    assert_eq!(layout.kind, LayoutKind::TvRails);
+    assert_eq!(layout.tile.map(|tile| tile.device), Some(96));
+    let rects = &layout.rects;
+    assert!(rects.title.is_none());
+    assert!(rects.map_button.is_none() && rects.journal_button.is_none());
+    let (health, inventory, legend, view) = (
+        rects.health.expect("health"),
+        rects.inventory.expect("inventory"),
+        rects.legend.expect("legend"),
+        rects.view.expect("view"),
+    );
+    assert!(health.x > view.right() && (inventory.x - health.x).abs() < 0.5);
+    assert!((health.y - view.y).abs() < 0.5 && inventory.y > health.bottom());
+    assert!(legend.y > inventory.bottom());
+    assert!(
+        (legend.bottom() - view.bottom()).abs() < 0.5,
+        "the legend is at the bottom"
+    );
+    let safe = apple_tv().safe_box();
+    for part in [health, inventory, legend] {
+        assert!(part.is_inside(safe), "{part:?} in the safe area");
+    }
+}
+
+#[test]
+fn hud_tv_siri_remote() {
+    let state = state_for(InputKind::Gamepad, PadFamily::SiriRemote);
+    check_golden("hud-tv-1920x1080-remote", &draw_state(apple_tv(), &state));
+}
+
+/// Push mode of the remote is on: the selected-item panel says so.
+#[test]
+fn hud_tv_push_mode() {
+    let state = HudState {
+        push_mode: true,
+        bubble: None,
+        ..state_for(InputKind::Gamepad, PadFamily::SiriRemote)
+    };
+    check_golden("hud-tv-1920x1080-push", &draw_state(apple_tv(), &state));
+}
+
+#[test]
+fn hud_tv_siri_remote_first_generation() {
+    let state = state_for(InputKind::Gamepad, PadFamily::SiriRemoteTouch);
+    check_golden(
+        "hud-tv-1920x1080-remote-touch",
+        &draw_state(apple_tv(), &state),
+    );
 }
 
 /// The review sizes: width, height and DPR.

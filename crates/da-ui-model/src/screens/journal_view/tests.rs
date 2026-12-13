@@ -40,6 +40,7 @@ fn line(sequence: u32, talk: u32, zone: u16, speaker: Speaker, text: &str) -> Jo
         name: None,
         text: text.to_owned(),
         request: false,
+        item: None,
     }
 }
 
@@ -98,6 +99,8 @@ impl Fixture {
             miniatures: false,
             terrain: &|_| None,
             item_name: &|_| String::new(),
+            teleports: &[],
+            item_named: &|_| None,
             face: &speaker_tile,
         };
         screen.build(&view)
@@ -238,6 +241,50 @@ fn sections_change_with_tabs_digits_and_triggers() {
     assert_eq!(screen.turn_page(1), JournalInput::Unused);
 }
 
+/// J2: on a Siri Remote, up from the top of a page moves the focus to the tabs; up and down
+/// choose a tab there, and right goes back to the page.
+#[test]
+fn a_remote_moves_the_focus_to_the_tabs_and_back() {
+    let fixture = Fixture::new(1920.0, 1080.0, many_talks(3));
+    let table = BindingTable::default();
+    let mut screen = JournalScreen::new();
+    let press = |screen: &mut JournalScreen, button| {
+        screen.remote_pad_down(Control::Gamepad(button), &table, Duration::ZERO)
+    };
+    fixture.build(&mut screen);
+    assert!(!screen.on_tabs());
+    assert_eq!(
+        press(&mut screen, GamepadButton::DPadUp),
+        JournalInput::Used
+    );
+    assert!(screen.on_tabs());
+    let out = fixture.build(&mut screen);
+    assert_eq!(
+        out.focus,
+        Some(tab_id(Section::People)),
+        "the tab shows the focus"
+    );
+    press(&mut screen, GamepadButton::DPadDown);
+    assert_eq!(screen.section(), Section::Hints);
+    assert_eq!(screen.focus(), Some(tab_id(Section::Hints)));
+    press(&mut screen, GamepadButton::DPadDown);
+    assert_eq!(screen.section(), Section::Map);
+    press(&mut screen, GamepadButton::DPadRight);
+    assert!(!screen.on_tabs(), "right goes back to the page");
+    press(&mut screen, GamepadButton::DPadUp);
+    press(&mut screen, GamepadButton::DPadUp);
+    assert_eq!(
+        screen.section(),
+        Section::Hints,
+        "up on the tabs chooses the tab above"
+    );
+    assert_eq!(
+        press(&mut screen, GamepadButton::East),
+        JournalInput::Close,
+        "Back on the tabs closes the journal"
+    );
+}
+
 #[test]
 fn read_in_people_opens_the_page_of_the_zone() {
     let fixture = Fixture::new(1440.0, 900.0, many_talks(20));
@@ -296,8 +343,8 @@ fn people_entries_are_readable_and_faces_are_tiles() {
         .filter(|node| node.role == A11yRole::Group)
         .collect();
     assert_eq!(entries.len(), 2);
-    assert_eq!(entries[0].name.as_deref(), Some("Someone, Talked to"));
-    assert_eq!(entries[1].name.as_deref(), Some("Indy, You"));
+    assert_eq!(entries[0].name.as_deref(), Some("Someone"));
+    assert_eq!(entries[1].name.as_deref(), Some("Indy"));
     let texts: Vec<_> = entries[0]
         .children
         .iter()

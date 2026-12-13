@@ -6,7 +6,7 @@
 
 use da_input::{Control, GamepadButton, Stick};
 
-use super::gamepad_ids::PadFamily;
+use super::gamepad_ids::{PadFamily, RemoteKind};
 use crate::Rgba;
 
 /// A macOS menu symbol that a style D key cap draws as a line icon, because Josefin Sans
@@ -228,7 +228,7 @@ impl PadFamily {
                 view: center(CenterShape::Round, "◀", "Back"),
                 menu: center(CenterShape::Round, "▶", "Start"),
             },
-            Self::Generic => {
+            Self::SiriRemote | Self::SiriRemoteTouch | Self::Generic => {
                 let diamond = |name| FaceSymbol {
                     glyph: FaceGlyph::Diamond,
                     color: None,
@@ -272,6 +272,24 @@ pub enum PadGlyph {
     /// The D-pad (✚ on all pads).
     DPad,
     Stick(Stick),
+    /// A part of a Siri Remote (`remote-glyphs.js`).
+    Remote {
+        kind: RemoteKind,
+        part: RemotePart,
+    },
+}
+
+/// The parts of a Siri Remote that the game uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RemotePart {
+    /// The directions: the edges of the clickpad, or a thumb near an edge of the touch
+    /// surface.
+    Directions,
+    /// A press of the clickpad center, or of the whole touch surface.
+    Press,
+    /// Back (2nd generation) or MENU (1st generation).
+    Back,
+    PlayPause,
 }
 
 impl PadGlyph {
@@ -285,6 +303,16 @@ impl PadGlyph {
             Self::DPad => "D-pad".to_owned(),
             Self::Stick(Stick::Left) => "Left stick".to_owned(),
             Self::Stick(Stick::Right) => "Right stick".to_owned(),
+            Self::Remote { kind, part } => match (kind, part) {
+                (RemoteKind::Clickpad, RemotePart::Directions) => "Clickpad edges",
+                (RemoteKind::Touch, RemotePart::Directions) => "Thumb near an edge",
+                (RemoteKind::Clickpad, RemotePart::Press) => "Clickpad press",
+                (RemoteKind::Touch, RemotePart::Press) => "Touch surface press",
+                (RemoteKind::Clickpad, RemotePart::Back) => "Back",
+                (RemoteKind::Touch, RemotePart::Back) => "Menu",
+                (_, RemotePart::PlayPause) => "Play/Pause",
+            }
+            .to_owned(),
         }
     }
 
@@ -309,7 +337,8 @@ impl PadGlyph {
                     ..
                 },
             )
-            | Self::DPad => None,
+            | Self::DPad
+            | Self::Remote { .. } => None,
             Self::Center(key) => Some(key.text.to_uppercase()),
             Self::Stick(Stick::Left) => Some("L".to_owned()),
             Self::Stick(Stick::Right) => Some("R".to_owned()),
@@ -328,10 +357,22 @@ pub fn gamepad_glyph(control: Control, family: PadFamily) -> Option<PadGlyph> {
     };
     let key = |shape, text| PadGlyph::Key { shape, text };
     let button = match control {
-        Control::Stick(stick, _) => return Some(PadGlyph::Stick(stick)),
+        Control::Stick(stick, _) => {
+            return match family.remote() {
+                // The host gives the thumb position on the touch area as the left stick.
+                Some(kind) => (stick == Stick::Left).then_some(PadGlyph::Remote {
+                    kind,
+                    part: RemotePart::Directions,
+                }),
+                None => Some(PadGlyph::Stick(stick)),
+            };
+        }
         Control::Gamepad(button) => button,
         Control::Key(_) | Control::Char(_) => return None,
     };
+    if let Some(kind) = family.remote() {
+        return remote_glyph(button, kind);
+    }
     Some(match button {
         GamepadButton::South => face(FaceSpot::South, 0),
         GamepadButton::East => face(FaceSpot::East, 1),
@@ -351,6 +392,23 @@ pub fn gamepad_glyph(control: Control, family: PadFamily) -> Option<PadGlyph> {
         GamepadButton::RightStick => PadGlyph::Stick(Stick::Right),
         GamepadButton::Guide => key(PadKeyShape::Shoulder, "guide"),
     })
+}
+
+/// The part of a Siri Remote at the button slot `button`. The host gives the press as
+/// South, Play/Pause as West, Back or MENU as Start and the directions as the D-pad (the
+/// extended mapping of `GCMicroGamepad`); the remote has no other buttons.
+fn remote_glyph(button: GamepadButton, kind: RemoteKind) -> Option<PadGlyph> {
+    let part = match button {
+        GamepadButton::South => RemotePart::Press,
+        GamepadButton::West => RemotePart::PlayPause,
+        GamepadButton::Start => RemotePart::Back,
+        GamepadButton::DPadUp
+        | GamepadButton::DPadDown
+        | GamepadButton::DPadLeft
+        | GamepadButton::DPadRight => RemotePart::Directions,
+        _ => return None,
+    };
+    Some(PadGlyph::Remote { kind, part })
 }
 
 /// A mouse symbol of the prompts.
@@ -425,6 +483,38 @@ mod tests {
             "Left stick"
         );
         assert_eq!(glyph("key/KeyW", PadFamily::Xbox), None);
+    }
+
+    #[test]
+    fn siri_remotes_show_their_own_parts_and_no_gamepad_keys() {
+        let clickpad = |part| {
+            Some(PadGlyph::Remote {
+                kind: RemoteKind::Clickpad,
+                part,
+            })
+        };
+        assert_eq!(
+            glyph("gamepad/south", PadFamily::SiriRemote),
+            clickpad(RemotePart::Press)
+        );
+        assert_eq!(
+            glyph("gamepad/west", PadFamily::SiriRemote),
+            clickpad(RemotePart::PlayPause)
+        );
+        assert_eq!(
+            glyph("gamepad/dpad-up", PadFamily::SiriRemote),
+            clickpad(RemotePart::Directions)
+        );
+        assert_eq!(
+            glyph("stick/left/up", PadFamily::SiriRemote),
+            clickpad(RemotePart::Directions)
+        );
+        assert_eq!(glyph("gamepad/north", PadFamily::SiriRemote), None);
+        assert_eq!(glyph("stick/right/up", PadFamily::SiriRemoteTouch), None);
+        let menu = glyph("gamepad/start", PadFamily::SiriRemoteTouch).unwrap();
+        assert_eq!((menu.label().as_str(), menu.cap_text()), ("Menu", None));
+        let back = glyph("gamepad/start", PadFamily::SiriRemote).unwrap();
+        assert_eq!(back.label(), "Back");
     }
 
     #[test]

@@ -172,6 +172,8 @@ pub(super) fn mini_map(
                 cell: cell_css * k,
                 focus: None,
                 miniatures: data.miniatures,
+                // No marks in the mini map of a person (W27).
+                marks: false,
             },
             ctx,
         );
@@ -354,6 +356,29 @@ pub(super) fn face(
     }
 }
 
+/// The styles of a journal text whose words in capitals are bold on the gold band.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RichLines {
+    pub line: TextStyle,
+    pub caps: TextStyle,
+    pub line_height: f32,
+}
+
+impl RichLines {
+    pub(super) fn of(metrics: &PeopleMetrics) -> Self {
+        Self {
+            line: metrics.line,
+            caps: metrics.line_caps,
+            line_height: metrics.line_height,
+        }
+    }
+
+    /// The count of lines of `text` in `width`.
+    pub(super) fn count(&self, text: &str, width: f32, measure: &dyn crate::TextMeasure) -> usize {
+        wrap_text(text, width, &self.line, &self.caps, measure).len()
+    }
+}
+
 /// One paragraph of a journal text from `top` (device px): the lines of `text` in
 /// `width`, with the words in capitals in bold on the gold band (`richText`). Gives the
 /// height of the lines.
@@ -363,36 +388,51 @@ pub(super) fn rich_text(
     left: f32,
     top: f32,
     width: f32,
-    metrics: &PeopleMetrics,
+    metrics: &RichLines,
     measure: &dyn crate::TextMeasure,
 ) -> f32 {
     let runs = text_runs(text);
-    let lines = wrap_text(text, width, &metrics.line, &metrics.line_caps, measure);
+    let lines = wrap_text(text, width, &metrics.line, &metrics.caps, measure);
     let mut y = top;
     let offset = (metrics.line_height - metrics.line.size_px * LINE_HEIGHT_EM) / 2.0;
     for line in &lines {
-        let spans: Vec<TextSpan> = runs
-            .iter()
-            .filter_map(|run| {
-                let start = run.bytes.start.max(line.start);
-                let end = run.bytes.end.min(line.end);
-                (start < end).then(|| TextSpan {
-                    text: text[start..end].to_owned(),
-                    style: if run.caps {
-                        metrics.line_caps
-                    } else {
-                        metrics.line
-                    },
-                    color: ink::INK,
-                    band: run.caps.then_some(JOURNAL_BAND),
-                })
-            })
-            .collect();
-        items.push(DrawItem::Text(TextLine {
-            origin: PointF::new(left, y + offset),
-            spans,
-            max_width: None,
-        }));
+        let text_y = y + offset;
+        let mut x = left;
+        let mut spans: Vec<TextSpan> = Vec::new();
+        let flush = |items: &mut Vec<DrawItem>, spans: &mut Vec<TextSpan>, x: &mut f32| {
+            if spans.is_empty() {
+                return;
+            }
+            let width: f32 = spans
+                .iter()
+                .map(|span| measure.width(&span.text, &span.style))
+                .sum();
+            items.push(DrawItem::Text(TextLine {
+                origin: PointF::new(*x, text_y),
+                spans: std::mem::take(spans),
+                max_width: None,
+            }));
+            *x += width;
+        };
+        for run in &runs {
+            let start = run.bytes.start.max(line.start);
+            let end = run.bytes.end.min(line.end);
+            if start >= end {
+                continue;
+            }
+            if let Some(mention) = &run.mention {
+                flush(items, &mut spans, &mut x);
+                x += mention.draw(items, x, text_y, &metrics.line, measure);
+                continue;
+            }
+            spans.push(TextSpan {
+                text: text[start..end].to_owned(),
+                style: if run.caps { metrics.caps } else { metrics.line },
+                color: ink::INK,
+                band: run.caps.then_some(JOURNAL_BAND),
+            });
+        }
+        flush(items, &mut spans, &mut x);
         y += metrics.line_height;
     }
     #[expect(clippy::cast_precision_loss, reason = "a text has few lines")]
@@ -669,20 +709,27 @@ fn draw_entry(
         metrics.name_line_height,
         width,
     ));
-    y += metrics.name_line_height + metrics.head_gap;
-    let subtitle = head_subtitle(entry, continued);
-    items.push(line(
-        subtitle.clone(),
-        metrics.subtitle,
-        ink::TEXT,
-        left,
-        y,
-        metrics.subtitle_line_height,
-        width,
-    ));
-    y += metrics.subtitle_line_height + metrics.head_padding_bottom;
-    let mut group = A11yNode::new(ids.take(), A11yRole::Group)
-        .with_name(format!("{}, {subtitle}", entry.label.name));
+    y += metrics.name_line_height;
+    let subtitle = head_subtitle(continued);
+    if let Some(subtitle) = subtitle {
+        y += metrics.head_gap;
+        items.push(line(
+            subtitle.to_owned(),
+            metrics.subtitle,
+            ink::TEXT,
+            left,
+            y,
+            metrics.subtitle_line_height,
+            width,
+        ));
+        y += metrics.subtitle_line_height;
+    }
+    y += metrics.head_padding_bottom;
+    let group_name = match subtitle {
+        Some(subtitle) => format!("{}, {subtitle}", entry.label.name),
+        None => entry.label.name.clone(),
+    };
+    let mut group = A11yNode::new(ids.take(), A11yRole::Group).with_name(group_name);
     group
         .children
         .push(A11yNode::new(ids.take(), A11yRole::Image).with_name(map_name));
@@ -705,11 +752,20 @@ fn draw_entry(
                     .push(A11yNode::new(ids.take(), A11yRole::Heading).with_name(label));
             }
             EntryItem::Line(text) => {
-                y += rich_text(items, text, left, y, width, metrics, ctx.painter);
+                y += rich_text(
+                    items,
+                    text,
+                    left,
+                    y,
+                    width,
+                    &RichLines::of(metrics),
+                    ctx.painter,
+                );
                 y += metrics.line_padding_bottom;
-                group
-                    .children
-                    .push(A11yNode::new(ids.take(), A11yRole::Label).with_name(text));
+                group.children.push(
+                    A11yNode::new(ids.take(), A11yRole::Label)
+                        .with_name(crate::mention::plain(text)),
+                );
             }
         }
         y += k;

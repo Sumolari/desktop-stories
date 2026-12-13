@@ -23,8 +23,10 @@ use crate::Play;
 use crate::speakers::{goal_speaker, shown_speaker, speaker_name};
 
 /// The first line of [`Play::journal_text`], with the version of the format.
-const HEADER: &str = "DA-JOURNAL 1";
-const FIELD_COUNT: usize = 8;
+const HEADER: &str = "DA-JOURNAL 2";
+/// The first line of a journal of version 1, which has no item field.
+const HEADER_1: &str = "DA-JOURNAL 1";
+const FIELD_COUNT: usize = 9;
 /// The frame of a character that faces down.
 const FACING_DOWN: usize = 1;
 
@@ -61,9 +63,23 @@ pub struct JournalEntry {
     /// hero and the characters have none.
     pub name: Option<String>,
     pub text: String,
-    /// The text is the request of the gate puzzle of `map_cell`: a person of a gate cell
-    /// says it while the cell is not solved.
+    /// The text is a request for the item of `map_cell` while the cell is not solved: of
+    /// the person of a gate cell, of the hero at a lock, or a text with the item
+    /// placeholder.
     pub request: bool,
+    /// The item that the placeholder of `text` stands for (the item that the world cell needs), if the
+    /// text has the placeholder and the item is known.
+    pub item: Option<u16>,
+}
+
+/// The item that the item placeholder of `text` stands for in `world`: the item that the
+/// world cell of the hero needs. `None` when `text` has no placeholder.
+#[must_use]
+pub(crate) fn mentioned_item(world: &World, text: &str) -> Option<u16> {
+    if !text.contains(da_enhancements::ITEM_PLACEHOLDER) {
+        return None;
+    }
+    world.map.as_ref()?.current_cell().needed_item
 }
 
 /// A request of a gate puzzle that the journal has (see [`Play::journal_requests`]).
@@ -118,7 +134,9 @@ impl Journal {
 
     fn add(&mut self, game: &GameData, state: &GameState, message: &da_engine::Message) {
         let world = &state.world;
-        let speaker = shown_speaker(game, speaker(game, state, message));
+        let said_by = speaker(game, state, message);
+        let request = is_request(world, message, said_by);
+        let speaker = shown_speaker(game, said_by);
         let name = speaker_name(game, speaker);
         let talk = match self.entries.last() {
             Some(last) if self.talk_open => last.talk,
@@ -134,7 +152,8 @@ impl Journal {
             speaker,
             name,
             text: message.text.clone(),
-            request: is_request(world, message, speaker),
+            request,
+            item: mentioned_item(world, &message.text),
         });
     }
 
@@ -182,6 +201,7 @@ impl Journal {
                 speaker,
                 u8::from(entry.request).to_string(),
                 entry.name.as_deref().map_or_else(String::new, escape),
+                entry.item.map_or_else(String::new, |item| item.to_string()),
                 escape(&entry.text),
             ];
             text.push_str(&fields.join("\t"));
@@ -192,13 +212,17 @@ impl Journal {
 
     fn load(&mut self, text: &str) -> Result<(), String> {
         let mut lines = text.lines();
-        if lines.next() != Some(HEADER) {
-            return Err(format!("the journal does not start with {HEADER:?}"));
-        }
+        let has_item = match lines.next() {
+            Some(HEADER) => true,
+            Some(HEADER_1) => false,
+            _ => return Err(format!("the journal does not start with {HEADER:?}")),
+        };
         let entries = lines
             .enumerate()
             .filter(|(_, line)| !line.is_empty())
-            .map(|(index, line)| parse_entry(line).ok_or(format!("bad journal line {}", index + 2)))
+            .map(|(index, line)| {
+                parse_entry(line, has_item).ok_or(format!("bad journal line {}", index + 2))
+            })
             .collect::<Result<_, _>>()?;
         self.entries = entries;
         self.talk_open = false;
@@ -321,12 +345,21 @@ fn is_object_layer(layer: i16) -> bool {
     usize::try_from(layer).ok() == Some(OBJECT_LAYER)
 }
 
-/// The same conditions as the talk of a gate cell in `da_engine` (`talk.rs`): the person
-/// of the gate cell speaks in the text dialog of the game while the cell is not solved.
+/// A request of a gate cell: the same conditions as the talk of a gate cell in `da_engine`
+/// (`talk.rs`), where the person of the gate cell (`speaker`: the tile that says the text,
+/// before [`shown_speaker`]) speaks in the text dialog of the game while the cell is not
+/// solved; the thought of the hero at the lock of a lock cell (see
+/// [`crate::lock_thoughts`]); or a text with the item placeholder (a person or the hero
+/// asks for the item that the cell needs) while the cell is not solved.
 fn is_request(world: &World, message: &da_engine::Message, speaker: Speaker) -> bool {
     let Some(cell) = world.map.as_ref().map(WorldMap::current_cell) else {
         return false;
     };
+    if crate::lock_thoughts::is_lock_request(world, &message.text)
+        || message.text.contains(da_enhancements::ITEM_PLACEHOLDER)
+    {
+        return !cell.solved;
+    }
     message.game_dialog
         && cell.gate.is_some()
         && !cell.solved
@@ -368,10 +401,22 @@ fn unescape(text: &str) -> Option<String> {
     Some(plain)
 }
 
-fn parse_entry(line: &str) -> Option<JournalEntry> {
-    let fields: Vec<&str> = line.split('\t').collect();
-    let [sequence, talk, zone, map_cell, speaker, request, name, text] =
-        <[&str; FIELD_COUNT]>::try_from(fields).ok()?;
+fn parse_entry(line: &str, has_item: bool) -> Option<JournalEntry> {
+    let mut fields: Vec<&str> = line.split('\t').collect();
+    if !has_item && fields.len() == FIELD_COUNT - 1 {
+        fields.insert(FIELD_COUNT - 2, "");
+    }
+    let [
+        sequence,
+        talk,
+        zone,
+        map_cell,
+        speaker,
+        request,
+        name,
+        item,
+        text,
+    ] = <[&str; FIELD_COUNT]>::try_from(fields).ok()?;
     let speaker = match speaker.split_once(':') {
         None if speaker == "hero" => Speaker::Hero,
         None if speaker == "unknown" => Speaker::Unknown,
@@ -399,6 +444,11 @@ fn parse_entry(line: &str) -> Option<JournalEntry> {
             "0" => false,
             "1" => true,
             _ => return None,
+        },
+        item: if item.is_empty() {
+            None
+        } else {
+            Some(item.parse().ok()?)
         },
     })
 }
@@ -443,10 +493,11 @@ impl Play {
     }
 
     /// The journal as text: the payload of the journal chunk of a world file. The first
-    /// line is `DA-JOURNAL 1`; then each entry is one line of 8 fields with a tab between
+    /// line is `DA-JOURNAL 2`; then each entry is one line of 9 fields with a tab between
     /// them: sequence, talk, zone, world map cell (empty for none), speaker (`hero`,
-    /// `character:N`, `tile:N` or `unknown`), request (`0` or `1`), name (empty for none)
-    /// and text. In the name and the text, a backslash, a tab, a line feed and a carriage return are `\\`, `\t`, `\n` and `\r`.
+    /// `character:N`, `tile:N` or `unknown`), request (`0` or `1`), name (empty for none),
+    /// item of the placeholder (empty for none) and text. A journal of version 1 (`DA-JOURNAL 1`)
+    /// has no item field. In the name and the text, a backslash, a tab, a line feed and a carriage return are `\\`, `\t`, `\n` and `\r`.
     #[must_use]
     pub fn journal_text(&self) -> String {
         self.journal.text()
@@ -741,6 +792,109 @@ mod tests {
     }
 
     #[test]
+    fn the_hero_thinks_the_lock_request_once_then_the_thanks_when_it_opens() {
+        const GAS_LOCK: u16 = 2;
+        let texts = da_enhancements::original().lock(GAS_LOCK).unwrap();
+        let mut state = state();
+        let mut cells = [Cell::default(); CELLS];
+        cells[0] = Cell {
+            kind: Some(15),
+            gate: Some(0),
+            ..Cell::default()
+        };
+        state.world.map = Some(WorldMap {
+            seed: 0,
+            cells,
+            current: generator::Point { x: 0, y: 0 },
+            goal: 0,
+            goal_item: None,
+            gate_puzzles: vec![Some(GAS_LOCK)],
+            score_weight: 0,
+        });
+        state
+            .world
+            .zone_state_mut()
+            .hotspots
+            .push(da_formats::zone_extras::Hotspot {
+                kind: 12,
+                x: 1,
+                y: 0,
+                enabled: 1,
+                argument: None,
+            });
+        let mut journal = Journal::default();
+        let mut thoughts = crate::lock_thoughts::LockThoughts::default();
+        // `Heading::NONE`: a frame with no bump.
+        let mut thought = |state: &GameState, journal: &Journal, heading: da_engine::Heading| {
+            let events = if heading == da_engine::Heading::NONE {
+                Vec::new()
+            } else {
+                vec![Event::Blocked { heading }]
+            };
+            let outcome = Outcome {
+                command: Command::Tick(Buttons::NONE),
+                events,
+                state: state.clone(),
+            };
+            thoughts.thought(&[outcome], journal.entries())
+        };
+        // The checks of the zone entry are a script.
+        let entry_checks = state.script.take();
+        assert!(entry_checks.is_some());
+        assert_eq!(thought(&state, &journal, da_engine::Heading::LEFT), None);
+        assert_eq!(thought(&state, &journal, da_engine::Heading::NONE), None);
+        // A bump while a script runs: the request waits for the end of the script.
+        state.script = entry_checks;
+        assert_eq!(thought(&state, &journal, da_engine::Heading::UP), None);
+        state.script = None;
+        let request = thought(&state, &journal, da_engine::Heading::NONE).unwrap();
+        assert_eq!(request, texts.request);
+        crate::lock_thoughts::think(&mut state, request);
+        journal.record(&game(), &outcome(&state, true));
+        let entry = &journal.entries()[0];
+        assert!(entry.request);
+        assert_eq!(entry.speaker, Speaker::Hero);
+        state.message = None;
+        journal.record(&game(), &outcome(&state, false));
+        assert_eq!(thought(&state, &journal, da_engine::Heading::UP), None);
+        state.world.map.as_mut().unwrap().cells[0].solved = true;
+        assert_eq!(
+            thought(&state, &journal, da_engine::Heading::NONE).as_deref(),
+            Some(texts.thanks.as_str())
+        );
+    }
+
+    #[test]
+    fn a_script_text_with_the_item_placeholder_is_a_request_while_the_cell_is_not_solved() {
+        let mut state = state();
+        state.world.map = Some(WorldMap {
+            seed: 0,
+            cells: [Cell::default(); CELLS],
+            current: generator::Point { x: 0, y: 0 },
+            goal: 0,
+            goal_item: None,
+            gate_puzzles: Vec::new(),
+            score_weight: 0,
+        });
+        let mut journal = Journal::default();
+        say(&mut state, Some(Position { x: 0, y: 0 }), "¿Tienes un ¢?");
+        journal.record(&game(), &outcome(&state, true));
+        say(&mut state, None, "¿Dónde está mi ¢?");
+        journal.record(&game(), &outcome(&state, true));
+        say(&mut state, None, "Hola.");
+        journal.record(&game(), &outcome(&state, true));
+        state.world.map.as_mut().unwrap().cells[0].solved = true;
+        say(&mut state, Some(Position { x: 0, y: 0 }), "¿Tienes un ¢?");
+        journal.record(&game(), &outcome(&state, true));
+        let requests: Vec<bool> = journal
+            .entries()
+            .iter()
+            .map(|entry| entry.request)
+            .collect();
+        assert_eq!(requests, [true, true, false, false]);
+    }
+
+    #[test]
     fn a_gate_request_stays_in_the_requests_and_is_done_when_solved() {
         let mut state = state();
         let mut cells = [Cell::default(); CELLS];
@@ -847,8 +1001,9 @@ mod tests {
                 map_cell: Some(45),
                 speaker: Speaker::Tile(447),
                 name: Some("Bonifacio".into()),
-                text: "¡Hola!\tUno\\dos\r\ntres".into(),
+                text: "¡Hola!\tUno\\dos\r\ntres ¢".into(),
                 request: true,
+                item: Some(510),
             },
             JournalEntry {
                 sequence: 1,
@@ -859,6 +1014,7 @@ mod tests {
                 name: None,
                 text: String::new(),
                 request: false,
+                item: None,
             },
             JournalEntry {
                 sequence: 2,
@@ -869,6 +1025,7 @@ mod tests {
                 name: None,
                 text: "x".into(),
                 request: false,
+                item: None,
             },
         ];
         let journal = Journal {
@@ -886,5 +1043,16 @@ mod tests {
             journal.entries(),
             "an error keeps the journal"
         );
+    }
+
+    #[test]
+    fn a_journal_of_version_1_loads_with_no_items() {
+        let mut loaded = Journal::default();
+        loaded
+            .load("DA-JOURNAL 1\n0\t0\t12\t45\ttile:447\t1\tBonifacio\t¿Tienes un ¢?\n")
+            .unwrap();
+        let entry = &loaded.entries()[0];
+        assert_eq!((entry.item, entry.text.as_str()), (None, "¿Tienes un ¢?"));
+        assert!(entry.request);
     }
 }

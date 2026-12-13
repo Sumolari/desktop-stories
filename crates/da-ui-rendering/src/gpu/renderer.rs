@@ -10,7 +10,9 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 
-use da_ui_model::{CacheKey, Damage, DrawItem, IntRect, Layer, Scene, Shape, TextureId};
+use da_ui_model::{Backdrop, CacheKey, Damage, DrawItem, IntRect, Layer, Scene, Shape, TextureId};
+
+use super::backdrop::{BlurDraw, BlurStep, SHRINK};
 
 use super::context::{GpuContext, GpuDraw, SAMPLE_COUNT, STENCIL_FORMAT, TARGET_FORMAT};
 use super::glyphs::GlyphDraw;
@@ -48,6 +50,14 @@ struct Target {
     depth: u32,
 }
 
+/// One step of the frame in the order of the GPU work.
+enum Step {
+    /// The render pass of a target.
+    Draw(Target),
+    /// The blur of a backdrop, between two passes of its target.
+    Blur(BlurStep),
+}
+
 struct Frame {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -64,6 +74,7 @@ pub struct GpuRenderer {
     images: ImageDraw,
     layers: LayerDraw,
     shadows: ShadowDraw,
+    blur: BlurDraw,
     paths: PathDraw,
     glyphs: GlyphDraw,
     text: Option<Rc<Text>>,
@@ -77,12 +88,14 @@ impl GpuRenderer {
         let images = ImageDraw::new(&ctx);
         let layers = LayerDraw::new(&ctx);
         let shadows = ShadowDraw::new(&ctx);
+        let blur = BlurDraw::new(&ctx);
         let glyphs = GlyphDraw::new(&ctx);
         Self {
             ctx,
             images,
             layers,
             shadows,
+            blur,
             paths: PathDraw::default(),
             glyphs,
             text: None,
@@ -101,6 +114,9 @@ impl GpuRenderer {
     pub fn set_device_pixel_ratio(&mut self, ratio: f32) {
         self.device_pixel_ratio = ratio;
         self.glyphs.set_device_pixel_ratio(ratio);
+        // The noise is slow to make: make it now, not in the first frame that shows it.
+        self.paths.set_css_scale(ratio);
+        self.paths.prepare_noise(&self.ctx);
     }
 
     #[must_use]
@@ -216,7 +232,7 @@ impl GpuRenderer {
     }
 
     /// Walks the scene: gives the targets in the order to draw them (the frame last).
-    fn record(&mut self, scene: &Scene, root: Target) -> Vec<Target> {
+    fn record(&mut self, scene: &Scene, root: Target) -> Vec<Step> {
         let full = scene.rect();
         let text = self.text.clone();
         let mut done = Vec::new();
@@ -311,24 +327,101 @@ impl GpuRenderer {
                     DrawItem::PopLayer => {
                         self.close_layer(scene, &mut layers, &mut open, &mut done);
                     }
+                    DrawItem::Backdrop(backdrop) => {
+                        self.split_at_backdrop(scene, backdrop, scissor, &mut open, &mut done);
+                    }
                 }
             }
         }
         // `Scene::check` makes sure that each layer has its pop, so only the frame is open.
-        done.extend(open.into_iter().rev());
+        done.extend(open.into_iter().rev().map(Step::Draw));
         self.shadows.keep_only(&shadow_keys);
         done
+    }
+
+    /// Ends the pass of the inner open target at `backdrop`: the target so far draws into a
+    /// new texture, which the blur reads. A new pass of the target starts with that texture,
+    /// the blurred texture in the rect of the backdrop, and the tint. Path clips that are
+    /// open at the backdrop do not clip the items after it (their stencil is in the first
+    /// pass); the scissor of rect clips stays.
+    fn split_at_backdrop(
+        &mut self,
+        scene: &Scene,
+        backdrop: &Backdrop,
+        scissor: IntRect,
+        open: &mut Vec<Target>,
+        done: &mut Vec<Step>,
+    ) {
+        let Some(mut first) = open.pop() else {
+            return;
+        };
+        let (width, height) = (scene.width, scene.height);
+        let source = target_texture(&self.ctx, width, height);
+        let view = std::mem::replace(&mut first.view, source.clone());
+        let mut next = Target {
+            view,
+            samples: first.samples.clone(),
+            clear: first.clear,
+            commands: Vec::new(),
+            depth: 0,
+        };
+        done.push(Step::Draw(first));
+        let size = (width.div_ceil(SHRINK), height.div_ceil(SHRINK));
+        let result = target_texture(&self.ctx, size.0, size.1);
+        #[expect(clippy::cast_precision_loss, reason = "a small constant")]
+        let sigma = backdrop.sigma / SHRINK as f32;
+        done.push(Step::Blur(BlurStep {
+            source: source.clone(),
+            across: target_texture(&self.ctx, size.0, size.1),
+            result: result.clone(),
+            size,
+            sigma,
+        }));
+        let layer = Layer {
+            opacity: u8::MAX,
+            filter: None,
+            cache: None,
+            rotation: None,
+        };
+        let range = self.layers.push(&self.ctx, &source, width, height, &layer);
+        next.commands.push(Command {
+            kind: Kind::Layer,
+            range,
+            scissor: scene.rect(),
+            stencil: 0,
+        });
+        let inside = backdrop
+            .rect
+            .intersection(&scissor)
+            .unwrap_or(IntRect::new(scissor.x, scissor.y, 0, 0));
+        let range = self
+            .layers
+            .push_stretched(&self.ctx, &result, width, height);
+        next.commands.push(Command {
+            kind: Kind::Layer,
+            range,
+            scissor: inside,
+            stencil: 0,
+        });
+        let range = self.images.push_rect(backdrop.rect, backdrop.tint);
+        next.commands.push(Command {
+            kind: Kind::Image,
+            range,
+            scissor: inside,
+            stencil: 0,
+        });
+        open.push(next);
     }
 
     /// Adds a [`DrawItem::Shadow`] or a [`DrawItem::ImageShadow`] and keeps its key.
     fn push_shadow(&mut self, item: &DrawItem, keys: &mut HashSet<CacheKey>) -> Range<u32> {
         match item {
             DrawItem::Shadow(shadow) => {
-                keys.insert(shadow.cache);
+                keys.insert(shadow.mask_key());
                 self.shadows.push(&self.ctx, shadow)
             }
             DrawItem::ImageShadow(shadow) => {
-                keys.insert(shadow.cache);
+                keys.insert(shadow.mask_key());
                 self.shadows.push_image(&self.ctx, shadow)
             }
             _ => 0..0,
@@ -343,7 +436,7 @@ impl GpuRenderer {
         scene: &Scene,
         layers: &mut Vec<Layer>,
         open: &mut Vec<Target>,
-        done: &mut Vec<Target>,
+        done: &mut Vec<Step>,
     ) {
         let (Some(layer), Some(target)) = (layers.pop(), open.pop()) else {
             return;
@@ -351,7 +444,7 @@ impl GpuRenderer {
         let range = self
             .layers
             .push(&self.ctx, &target.view, scene.width, scene.height, &layer);
-        done.push(target);
+        done.push(Step::Draw(target));
         if let Some(below) = open.last_mut() {
             below.commands.push(Command {
                 kind: Kind::Layer,
@@ -362,9 +455,17 @@ impl GpuRenderer {
         }
     }
 
-    fn encode(&self, encoder: &mut wgpu::CommandEncoder, targets: &[Target], frame: &Frame) {
+    fn encode(&self, encoder: &mut wgpu::CommandEncoder, steps: &[Step], frame: &Frame) {
         let viewport = self.ctx.viewport(frame.width, frame.height);
-        for target in targets {
+        for step in steps {
+            let target = match step {
+                Step::Draw(target) => target,
+                Step::Blur(blur) => {
+                    self.blur
+                        .encode(&self.ctx, encoder, &viewport.bind_group, blur);
+                    continue;
+                }
+            };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ui"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -454,8 +555,7 @@ impl Renderer for GpuRenderer {
         self.shadows.begin_frame();
         self.paths.begin_frame();
         self.glyphs.begin_frame();
-        self.paths
-            .set_scene(scene.width, scene.height, self.device_pixel_ratio);
+        self.paths.set_css_scale(self.device_pixel_ratio);
         let root = Target {
             view: frame.view.clone(),
             samples: frame.samples.clone(),
@@ -584,6 +684,7 @@ mod tests {
         for shader in [
             include_str!("shaders/image.wgsl"),
             include_str!("shaders/layer.wgsl"),
+            include_str!("shaders/blur.wgsl"),
         ] {
             let source = format!("{}\n{shader}", crate::gpu::context::VIEWPORT_WGSL);
             let module = naga::front::wgsl::parse_str(&source).expect("the WGSL parses");

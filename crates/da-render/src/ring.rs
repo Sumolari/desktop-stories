@@ -8,7 +8,7 @@
 //! at (current width, 0), and the zone above at (0, −its height). The ring shows the plane
 //! around the view origin of the scene.
 
-use da_engine::{Heading, Point, ROOM_KIND, Scene, SideZones, SlideScene};
+use da_engine::{Heading, OBJECT_LAYER, Point, ROOM_KIND, Scene, SideZones, SlideScene};
 use da_formats::GameData;
 use da_formats::image::IndexedImage;
 use da_formats::tile::{TILE_SIZE, Tile};
@@ -69,6 +69,21 @@ pub struct RingZone {
     pub right: i32,
     pub bottom: i32,
     pub edges: RingEdges,
+    /// The border tiles where the next zone is, but the hero cannot go over the border.
+    pub blocked: BlockedTiles,
+}
+
+/// For each side of the current zone, the border tiles where a walk over the edge does not
+/// go to the next zone: the arrival cell in the next zone has a tile in its object layer
+/// (`cross_edge` of the engine), or the next zone has no such cell. Bit `i` is tile `i` of the
+/// side, from the left or from the top of the current zone. Only for the sides with
+/// [`Edge::NextZone`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BlockedTiles {
+    pub up: u64,
+    pub down: u64,
+    pub left: u64,
+    pub right: u64,
 }
 
 /// The zone kinds of the start-up scene (9), the won screen (13, zone `YouWin`) and the
@@ -168,6 +183,15 @@ enum Pixels<'a> {
 }
 
 /// A zone in the plane, with its top left pixel at (`left`, `top`).
+/// A rectangle of the plane.
+#[derive(Clone, Copy)]
+struct Area {
+    left: i32,
+    top: i32,
+    width: i32,
+    height: i32,
+}
+
 struct Placed<'a> {
     left: i32,
     top: i32,
@@ -236,7 +260,8 @@ fn black_ring_style(game: &GameData, scene: &Scene) -> Option<RingStyle> {
 /// Its borders in the ring are [`Edge::Closed`], with black bars after them.
 ///
 /// In the edge slide, the plane also has the zone that the hero left, where the slide
-/// shows it, and the ring moves with the slide. The slide of the original puts the new
+/// shows it, with the zones next to it ([`SlideScene::sides`]), and the ring moves with the
+/// slide. The edges are the edges of the new zone. The slide of the original puts the new
 /// zone 1 pixel too far (see `slide_view`), and the view keeps that; the ring does not,
 /// so at the border between the view and the ring the new zone can be 1 pixel off.
 ///
@@ -280,13 +305,30 @@ pub fn play_area_ring_frame(
         .get(usize::from(scene.zone))
         .is_some_and(|zone| zone.kind == ROOM_KIND);
     let mut camera = scene.view;
+    let mut old_zone = None;
     if let Some(slide) = &scene.slide {
         let (old, slide_camera) = slide_parts(game, slide, scene.view, width, height)?;
+        old_zone = Some(Area {
+            left: old.left,
+            top: old.top,
+            width: old.width,
+            height: old.height,
+        });
         placed.push(old);
         camera = slide_camera;
     }
     if !room {
-        placed.extend(side_parts(sides, width, height));
+        placed.extend(side_parts(sides, (0, 0), width, height, true));
+    }
+    if let Some((slide, old)) = scene.slide.as_ref().zip(old_zone).filter(|_| !room) {
+        // The zones next to the old zone, also the new zone again, after the new zone.
+        placed.extend(side_parts(
+            &slide.sides,
+            (old.left, old.top),
+            old.width,
+            old.height,
+            false,
+        ));
     }
     for (index, pixel) in ring.image.pixels.iter_mut().enumerate() {
         if ring.shown[index] {
@@ -314,24 +356,63 @@ pub fn play_area_ring_frame(
         }
     };
     let (left, top) = (BAND - camera.x, BAND - camera.y);
+    let edges = RingEdges {
+        up: edge(Side::Up, camera.y - BAND, height),
+        down: edge(Side::Down, camera.y + VIEW, height),
+        left: edge(Side::Left, camera.x - BAND, width),
+        right: edge(Side::Right, camera.x + VIEW, width),
+    };
     ring.zone = Some(RingZone {
         left,
         top,
         right: left + width,
         bottom: top + height,
-        edges: RingEdges {
-            up: edge(Side::Up, camera.y - BAND, height),
-            down: edge(Side::Down, camera.y + VIEW, height),
-            left: edge(Side::Left, camera.x - BAND, width),
-            right: edge(Side::Right, camera.x + VIEW, width),
-        },
+        edges,
+        blocked: blocked_tiles(sides, scene.width, scene.height, edges),
     });
     ring.style = RingStyle::Fog;
     Ok(ring)
 }
 
 /// The zones of `sides` in the plane of a current zone of `width` × `height` pixels.
-fn side_parts(sides: &SideZones, width: i32, height: i32) -> impl Iterator<Item = Placed<'_>> {
+/// The [`BlockedTiles`] of a zone of `columns` × `rows` tiles with the next zones `sides`.
+fn blocked_tiles(sides: &SideZones, columns: usize, rows: usize, edges: RingEdges) -> BlockedTiles {
+    let mask = |next: Option<&Zone>,
+                edge: Edge,
+                count: usize,
+                arrival: &dyn Fn(&Zone, usize) -> (usize, usize)| {
+        let Some(next) = next.filter(|_| edge == Edge::NextZone) else {
+            return 0;
+        };
+        (0..count.min(64))
+            .filter(|&tile| {
+                let (x, y) = arrival(next, tile);
+                next.cell(x, y)
+                    .is_none_or(|cell| cell[OBJECT_LAYER].is_some())
+            })
+            .fold(0, |bits, tile| bits | 1 << tile)
+    };
+    BlockedTiles {
+        up: mask(sides.up.as_ref(), edges.up, columns, &|next, x| {
+            (x, next.height.saturating_sub(1))
+        }),
+        down: mask(sides.down.as_ref(), edges.down, columns, &|_, x| (x, 0)),
+        left: mask(sides.left.as_ref(), edges.left, rows, &|next, y| {
+            (next.width.saturating_sub(1), y)
+        }),
+        right: mask(sides.right.as_ref(), edges.right, rows, &|_, y| (0, y)),
+    }
+}
+
+/// The zones of `sides` around a zone of `width` × `height` pixels at (`left`, `top`) of the plane.
+/// With `of_current` they are the next zones of the current zone, and say on which side.
+fn side_parts(
+    sides: &SideZones,
+    (left, top): (i32, i32),
+    width: i32,
+    height: i32,
+    of_current: bool,
+) -> impl Iterator<Item = Placed<'_>> {
     let side_zones = [
         (Side::Up, &sides.up),
         (Side::Down, &sides.down),
@@ -341,19 +422,19 @@ fn side_parts(sides: &SideZones, width: i32, height: i32) -> impl Iterator<Item 
     side_zones.into_iter().filter_map(move |(side, zone)| {
         let zone = zone.as_ref()?;
         let (zone_width, zone_height) = (pixels(zone.width), pixels(zone.height));
-        let (left, top) = match side {
+        let (x, y) = match side {
             Side::Up => (0, -zone_height),
             Side::Down => (0, height),
             Side::Left => (-zone_width, 0),
             Side::Right => (width, 0),
         };
         Some(Placed {
-            left,
-            top,
+            left: left + x,
+            top: top + y,
             width: zone_width,
             height: zone_height,
             pixels: Pixels::Cells(zone),
-            side: Some(side),
+            side: of_current.then_some(side),
         })
     })
 }
@@ -474,6 +555,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn blocked_tiles_are_the_arrival_cells_with_an_object_or_outside_the_next_zone() {
+        let mut right = zone(3, RIGHT);
+        right.cells[3][OBJECT_LAYER] = Some(u16::from(RIGHT));
+        let mut up = zone(2, UP);
+        up.cells[2 + 1][OBJECT_LAYER] = Some(u16::from(UP));
+        let sides = SideZones {
+            right: Some(right),
+            up: Some(up),
+            down: Some(zone(4, DOWN_LEFT)),
+            ..SideZones::default()
+        };
+        let edges = RingEdges {
+            up: Edge::NextZone,
+            down: Edge::ZoneContinues,
+            left: Edge::Wall,
+            right: Edge::NextZone,
+        };
+        let blocked = blocked_tiles(&sides, 4, 4, edges);
+        assert_eq!(
+            blocked.right, 0b1010,
+            "row 1 has an object, row 3 is out of the zone"
+        );
+        assert_eq!(blocked.up, 0b1110, "the bottom row of the zone above");
+        assert_eq!((blocked.down, blocked.left), (0, 0), "no next-zone edge");
+    }
+
     fn at(ring: &RingFrame, x: usize, y: usize) -> Option<u8> {
         let index = y * RING_SIZE + x;
         ring.shown[index].then(|| ring.image.pixels[index])
@@ -586,6 +694,7 @@ mod tests {
             sprites: Vec::new(),
             heading: Heading { dx: 1, dy: 0 },
             shift,
+            sides: SideZones::default(),
         };
         let sides = SideZones {
             left: Some(zone(9, DOWN_LEFT)),
@@ -600,10 +709,10 @@ mod tests {
             Some(CURRENT),
             "the new zone comes in"
         );
-        let zone = ring.zone.unwrap();
-        assert_eq!(zone.left, 320, "the border between the zones");
-        assert_eq!(zone.edges.left, Edge::NextZone);
-        assert_eq!(zone.edges.right, Edge::ZoneContinues);
+        let ring_zone = ring.zone.unwrap();
+        assert_eq!(ring_zone.left, 320, "the border between the zones");
+        assert_eq!(ring_zone.edges.left, Edge::NextZone);
+        assert_eq!(ring_zone.edges.right, Edge::ZoneContinues);
         scene.slide = Some(slide(144));
         let ring = play_area_ring_frame(&game, &scene, &[], None, &sides).unwrap();
         assert_eq!(
@@ -613,6 +722,15 @@ mod tests {
         );
         assert_eq!(at(&ring, LAST, MIDDLE), Some(CURRENT));
         assert_eq!(ring.zone.unwrap().left, 32 + 144);
+        scene.slide = Some(SlideScene {
+            sides: SideZones {
+                up: Some(zone(9, UP)),
+                ..SideZones::default()
+            },
+            ..slide(144)
+        });
+        let ring = play_area_ring_frame(&game, &scene, &[], None, &sides).unwrap();
+        assert_eq!(at(&ring, 0, 0), Some(UP), "the zone above the old zone");
         scene.slide = Some(slide(VIEW_SIZE));
         let ring = play_area_ring_frame(&game, &scene, &[], None, &sides).unwrap();
         assert_eq!(at(&ring, 0, MIDDLE), Some(OLD));

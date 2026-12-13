@@ -10,9 +10,10 @@
 )]
 
 use da_ui_model::{
-    CacheKey, Dash, DrawItem, Filter, FontFamily, GradientStop, Image, ImageShadow, IntRect, Layer,
-    LineCap, LineJoin, LinePattern, NoiseKind, Paint, Part, PartId, PathCmd, PointF, Radii, RectF,
-    Rgba, Rotation, Scene, Shadow, Shape, Stroke, TextBand, TextLine, TextSpan, TextStyle, TextureId,
+    Backdrop, CacheKey, Dash, DrawItem, Filter, FontFamily, GradientStop, Image, ImageShadow,
+    IntRect, Layer, LineCap, LineJoin, LinePattern, NoiseKind, Paint, Part, PartId, PathCmd,
+    PointF, Radii, RectF, Rgba, Rotation, Scene, Shadow, Shape, Stroke, TextBand, TextLine,
+    TextSpan, TextStyle, TextureId,
 };
 use da_ui_rendering::Texture;
 
@@ -800,4 +801,52 @@ pub fn turned_layers() -> Scene {
     items.push(text_line(PointF::new(44.0, 30.0)));
     items.push(DrawItem::PopLayer);
     small(items)
+}
+
+/// Colored bars, a square that moves with `step`, and over them a backdrop (blur and tint)
+/// with a panel in a second part.
+pub fn backdrop(step: u32) -> Scene {
+    let (width, height) = (160, 120);
+    let colors = [RED, BLUE, GOLD, INK];
+    let mut items = vec![DrawItem::FillRect {
+        rect: IntRect::new(0, 0, width, height),
+        color: PAPER,
+    }];
+    for (bar, &color) in (0..20).zip(colors.iter().cycle()) {
+        items.push(DrawItem::FillRect {
+            rect: IntRect::new(bar * 8, 10 + bar % 3 * 4, 4, 90),
+            color,
+        });
+    }
+    items.push(fill(
+        Shape::Rect(rect(14.0 + 6.0 * step as f32, 60.0, 12.0, 12.0)),
+        RED,
+    ));
+    Scene {
+        parts: vec![
+            Part {
+                id: PartId(1),
+                bounds: IntRect::new(0, 0, width, height),
+                items,
+            },
+            Part {
+                id: PartId(2),
+                bounds: IntRect::new(0, 0, width, height),
+                items: vec![
+                    DrawItem::Backdrop(Backdrop {
+                        rect: IntRect::new(30, 20, 100, 80),
+                        sigma: 4.0,
+                        tint: Rgba {
+                            r: 10,
+                            g: 8,
+                            b: 6,
+                            a: 115,
+                        },
+                    }),
+                    fill(Shape::Rect(rect(55.0, 45.0, 50.0, 30.0)), INK),
+                ],
+            },
+        ],
+        ..Scene::new(width, height)
+    }
 }

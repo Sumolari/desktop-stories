@@ -49,6 +49,7 @@ fn draw(viewport: Viewport, tab: OptionsTab, debug: bool) -> Pixmap {
         focus: None,
         continue_prompt: None,
         back_prompt: None,
+        second_prompt: None,
     };
     let values = values(debug);
     let table = BindingTable::default();

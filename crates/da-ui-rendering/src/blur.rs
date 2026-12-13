@@ -40,22 +40,18 @@ pub fn blur_alpha(alpha: &mut [u8], width: usize, height: usize, sigma: f32) {
     if size <= 1 || width == 0 || height == 0 {
         return;
     }
-    let windows = windows(size);
-    let mut line = Vec::new();
+    let passes = windows(size).map(|(before, after)| Pass::new(before, after));
     let mut out = Vec::new();
     for row in alpha.chunks_exact_mut(width) {
-        line.clear();
-        line.extend_from_slice(row);
-        three_boxes(&mut line, &mut out, &windows);
-        row.copy_from_slice(&line);
-    }
-    for x in 0..width {
-        line.clear();
-        line.extend((0..height).map(|y| alpha[y * width + x]));
-        three_boxes(&mut line, &mut out, &windows);
-        for (y, value) in line.iter().enumerate() {
-            alpha[y * width + x] = *value;
+        for pass in &passes {
+            pass.run(row, &mut out);
+            row.copy_from_slice(&out);
         }
+    }
+    let mut other = vec![0; alpha.len()];
+    for pass in &passes {
+        pass.run_columns(alpha, &mut other, width);
+        alpha.copy_from_slice(&other);
     }
 }
 
@@ -70,27 +66,177 @@ fn windows(size: usize) -> [(usize, usize); 3] {
     }
 }
 
-fn three_boxes(line: &mut [u8], out: &mut Vec<u8>, windows: &[(usize, usize); 3]) {
-    for &(before, after) in windows {
-        box_pass(line, out, before, after);
-        line.copy_from_slice(out);
+/// One box pass: the window, and the rounded mean of a sum, `(sum + count / 2) / count`. A
+/// division for each pixel is slow, so the mean is a multiplication by `magic` =
+/// ⌈2³² / count⌉ and a shift. It is exact when `n × count < 2³²` for each `n = sum + count / 2`
+/// (Granlund and Montgomery, "Division by invariant integers using multiplication", 1994):
+/// `n < 256 × count`, so for `count` < [`MAGIC_COUNT_LIMIT`].
+struct Pass {
+    before: usize,
+    after: usize,
+    count: usize,
+    magic: u64,
+}
+
+/// The largest window + 1 for which [`Pass`] multiplies; a larger window divides.
+const MAGIC_COUNT_LIMIT: usize = 4096;
+
+impl Pass {
+    fn new(before: usize, after: usize) -> Self {
+        let count = before + after + 1;
+        let divisor = count as u64;
+        Self {
+            before,
+            after,
+            count,
+            magic: (1u64 << 32).div_ceil(divisor),
+        }
+    }
+
+    fn mean(&self, sum: usize) -> u8 {
+        let rounded = sum + self.count / 2;
+        let mean = if self.count < MAGIC_COUNT_LIMIT {
+            ((rounded as u64 * self.magic) >> 32) as usize
+        } else {
+            rounded / self.count
+        };
+        u8::try_from(mean).unwrap_or(u8::MAX)
+    }
+
+    /// The pass along one line.
+    fn run(&self, line: &[u8], out: &mut Vec<u8>) {
+        let len = line.len();
+        out.clear();
+        let mut sum: usize = line
+            .iter()
+            .take(self.after + 1)
+            .map(|&v| usize::from(v))
+            .sum();
+        for x in 0..len {
+            out.push(self.mean(sum));
+            if let Some(&entering) = line.get(x + self.after + 1) {
+                sum += usize::from(entering);
+            }
+            if x >= self.before {
+                sum -= usize::from(line[x - self.before]);
+            }
+        }
+    }
+
+    /// The pass along each column of `source` (rows of `width`), into `out`: one sum for each
+    /// column, row after row, so the memory is read in order.
+    fn run_columns(&self, source: &[u8], out: &mut [u8], width: usize) {
+        let height = source.len() / width;
+        let row = |y: usize| &source[y * width..(y + 1) * width];
+        let mut sums = vec![0usize; width];
+        for y in 0..=self.after.min(height - 1) {
+            for (sum, &value) in sums.iter_mut().zip(row(y)) {
+                *sum += usize::from(value);
+            }
+        }
+        for y in 0..height {
+            for (target, &sum) in out[y * width..(y + 1) * width].iter_mut().zip(&sums) {
+                *target = self.mean(sum);
+            }
+            if y + self.after + 1 < height {
+                for (sum, &value) in sums.iter_mut().zip(row(y + self.after + 1)) {
+                    *sum += usize::from(value);
+                }
+            }
+            if y >= self.before {
+                for (sum, &value) in sums.iter_mut().zip(row(y - self.before)) {
+                    *sum -= usize::from(value);
+                }
+            }
+        }
     }
 }
 
-fn box_pass(line: &[u8], out: &mut Vec<u8>, before: usize, after: usize) {
-    let count = u32::try_from(before + after + 1).unwrap_or(u32::MAX);
-    let len = line.len();
-    out.clear();
-    let mut sum: u32 = line.iter().take(after + 1).map(|&v| u32::from(v)).sum();
-    for x in 0..len {
-        out.push(u8::try_from((sum + count / 2) / count).unwrap_or(u8::MAX));
-        if let Some(&entering) = line.get(x + after + 1) {
-            sum += u32::from(entering);
-        }
-        if x >= before {
-            sum -= u32::from(line[x - before]);
+/// The factor by which a mask with a blur of `sigma` can be smaller: a large blur removes
+/// the detail anyway, so the mask is made at 1 / factor of the size, blurred with
+/// `sigma / factor`, and scaled up with [`scale_up`]. The blur of the small mask has a
+/// standard deviation of 3 px or more. The cost goes down by the square of the factor.
+#[must_use]
+pub fn reduction(sigma: f32) -> u32 {
+    if sigma.is_nan() {
+        return 1;
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped to 1..=8"
+    )]
+    let factor = (sigma / 3.0).floor().clamp(1.0, 8.0) as u32;
+    factor
+}
+
+/// Scales `small` (`small_width × small_height`, row by row) up by `factor` to `width ×
+/// height`, with a line between the centers of the small pixels (bilinear). Pixel `x` of the
+/// result has its center at `(x + 0.5) / factor − 0.5` in the small mask.
+///
+/// # Panics
+///
+/// If `small.len()` is not `small_width × small_height`, or a size is 0.
+#[must_use]
+pub fn scale_up(
+    small: &[u8],
+    (small_width, small_height): (usize, usize),
+    factor: u32,
+    (width, height): (usize, usize),
+) -> Vec<u8> {
+    assert_eq!(
+        small.len(),
+        small_width * small_height,
+        "the mask size is not correct"
+    );
+    let steps = |length: usize, small_length: usize| -> Vec<(usize, usize, u32)> {
+        (0..length)
+            .map(|index| {
+                #[expect(clippy::cast_precision_loss, reason = "mask sizes are small")]
+                let at = ((index as f32 + 0.5) / factor as f32 - 0.5).max(0.0);
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "`at` is positive"
+                )]
+                let low = (at as usize).min(small_length - 1);
+                let high = (low + 1).min(small_length - 1);
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    clippy::cast_precision_loss,
+                    reason = "a part from 0 to 256"
+                )]
+                let part = ((at - low as f32).clamp(0.0, 1.0) * 256.0) as u32;
+                (low, high, part)
+            })
+            .collect()
+    };
+    let mix = |a: u8, b: u8, part: u32| -> u8 {
+        let value = (u32::from(a) * (256 - part) + u32::from(b) * part + 128) >> 8;
+        u8::try_from(value).unwrap_or(u8::MAX)
+    };
+    let columns = steps(width, small_width);
+    let mut wide = vec![0u8; width * small_height];
+    for (small_row, row) in small
+        .chunks_exact(small_width)
+        .zip(wide.chunks_exact_mut(width))
+    {
+        for (target, &(low, high, part)) in row.iter_mut().zip(&columns) {
+            *target = mix(small_row[low], small_row[high], part);
         }
     }
+    let mut out = vec![0u8; width * height];
+    for (row, (low, high, part)) in out.chunks_exact_mut(width).zip(steps(height, small_height)) {
+        let (top, bottom) = (
+            &wide[low * width..(low + 1) * width],
+            &wide[high * width..(high + 1) * width],
+        );
+        for ((target, &a), &b) in row.iter_mut().zip(top).zip(bottom) {
+            *target = mix(a, b, part);
+        }
+    }
+    out
 }
 
 #[cfg(test)]

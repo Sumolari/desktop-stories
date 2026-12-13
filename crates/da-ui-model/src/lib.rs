@@ -22,8 +22,10 @@ pub mod input;
 pub mod journal;
 pub mod layout;
 pub mod map;
+pub mod mention;
 pub mod options;
 pub mod screens;
+mod shadow_key;
 pub mod theme;
 pub mod ui;
 
@@ -189,6 +191,15 @@ impl RectF {
         PointF::new(self.x + self.width / 2.0, self.y + self.height / 2.0)
     }
 
+    /// Whether `point` is in the rect (the right and bottom edges are out).
+    #[must_use]
+    pub fn contains(&self, point: PointF) -> bool {
+        point.x >= self.x
+            && point.y >= self.y
+            && point.x < self.x + self.width
+            && point.y < self.y + self.height
+    }
+
     /// The smallest whole-pixel rect that holds this rect.
     #[must_use]
     pub fn round_out(&self) -> IntRect {
@@ -265,6 +276,16 @@ pub struct TextStyle {
 pub trait TextMeasure {
     /// The width in device pixels of `text` on one line in `style`.
     fn width(&self, text: &str, style: &TextStyle) -> f32;
+    /// From the top of the line box of a one-style line in `style` down to its baseline, in
+    /// device pixels. The default is for measures with no fonts.
+    fn baseline(&self, style: &TextStyle) -> f32 {
+        style.size_px * 0.95
+    }
+    /// From the baseline up to the top of the capitals in `style`, in device pixels. The
+    /// default is for measures with no fonts.
+    fn cap_height(&self, style: &TextStyle) -> f32 {
+        style.size_px * 0.7
+    }
 }
 
 /// The radius of each corner of a rounded rect, in device pixels.
@@ -352,8 +373,8 @@ pub struct LinePattern {
     pub background: Option<Rgba>,
 }
 
-/// The noise textures (port of the SVG `feTurbulence` filters, answer 51). The back end
-/// makes each texture once for each size and keeps it.
+/// The noise textures (port of the SVG `feTurbulence` filters, answer 51). The back end makes
+/// each one once as a tile that repeats, for each device pixel ratio, and keeps it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NoiseKind {
     /// The leather of the journal cover. The deleted CSS has no other noise.
@@ -514,8 +535,8 @@ pub struct TextLine {
 /// The blurred shadow or glow of a shape (CSS `box-shadow` and `drop-shadow`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shadow {
-    /// The blurred mask, made once. Equal keys must mean equal shape size, spread and blur;
-    /// the position of the shape can change.
+    /// The blurred mask, made once for this key and the form of the shape, the spread and the
+    /// blur ([`Shadow::mask_key`]): a shadow follows the size of its element.
     pub cache: CacheKey,
     pub shape: Shape,
     pub offset: PointF,
@@ -535,8 +556,8 @@ pub struct Shadow {
 /// opaque pixels of `image` cast it, so a sprite casts a shadow of its own outline.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImageShadow {
-    /// The blurred mask, made once. Equal keys must mean an equal picture, size, rotation and
-    /// blur; the position can change. A new texture in the slot of the picture makes the mask
+    /// The blurred mask, made once for this key and the picture, its size, rotation and blur
+    /// ([`ImageShadow::mask_key`]). A new texture in the slot of the picture makes the mask
     /// again.
     pub cache: CacheKey,
     /// The picture as [`DrawItem::Image`] draws it; its opacity scales the shadow.
@@ -545,6 +566,33 @@ pub struct ImageShadow {
     /// The CSS blur radius: two times the length in `drop-shadow()`, as for [`Shadow`].
     pub blur_px: f32,
     pub color: Rgba,
+}
+
+/// The pixels drawn before it in `rect` blur, then `tint` covers them (CSS
+/// `backdrop-filter: blur()` with a color layer over it). In a layer it blurs the items of
+/// the layer only. A back end must draw the pixels in `rect` again when pixels near them
+/// change: [`Backdrop::reach`] gives how near.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Backdrop {
+    pub rect: IntRect,
+    /// The standard deviation of the Gaussian blur in device px.
+    pub sigma: f32,
+    pub tint: Rgba,
+}
+
+impl Backdrop {
+    /// How far a change moves the blurred pixels, in device px (three standard deviations,
+    /// and one more pixel).
+    #[must_use]
+    pub fn reach(&self) -> u32 {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a blur is small and `as` saturates"
+        )]
+        let reach = (self.sigma.max(0.0) * 3.0).ceil() as u32;
+        reach + 1
+    }
 }
 
 /// A color effect on a layer.
@@ -601,6 +649,7 @@ pub enum DrawItem {
     /// The items up to the next [`DrawItem::PopLayer`] go into the layer.
     PushLayer(Layer),
     PopLayer,
+    Backdrop(Backdrop),
 }
 
 /// The id of a [`Part`], stable from frame to frame.

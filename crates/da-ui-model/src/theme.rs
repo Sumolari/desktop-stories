@@ -98,7 +98,6 @@ pub mod paper {
     use super::{Rgba, rgb};
     pub const MAP: Rgba = rgb(0xE6, 0xD2, 0xA4);
     pub const JOURNAL: Rgba = rgb(0xEF, 0xE0, 0xBC);
-    pub const CHEVRON: Rgba = rgb(0xD2, 0xB6, 0x80);
     pub const KEY: Rgba = rgb(0xF2, 0xE3, 0xBE);
 }
 

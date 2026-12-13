@@ -49,6 +49,8 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
 const fn attack_label(state: &HudState) -> &'static str {
     if state.touch.attack_continues {
         "Continue"
+    } else if state.touch.attack_pushes {
+        "Push"
     } else {
         "Attack"
     }

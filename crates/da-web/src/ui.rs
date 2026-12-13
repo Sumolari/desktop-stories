@@ -1,7 +1,7 @@
 //! The host API of the Rust UI on the web (section 8.1 of `docs/ui-rework/rust-ui-plan.md`).
 //!
 //! The page (`web/app/ui-host.js`) calls these functions in this order:
-//! 1. [`WebGame::ui_start`] with the platform name of the browser and the debug mode (`?debug`).
+//! 1. [`WebGame::ui_start`] with the platform name of the browser, whether it has a fine pointer, and the debug mode (`?debug`).
 //! 2. The renderer: [`WebGame::connect_gpu`] on a canvas (WebGPU, then WebGL2) and
 //!    [`WebGame::ui_use_gpu`]; if that fails, [`WebGame::ui_use_cpu`] for a 2D canvas.
 //! 3. [`WebGame::ui_set_viewport`] at the start and at each change of size, DPR or safe area.
@@ -24,6 +24,7 @@ use std::rc::Rc;
 use accesskit::TreeUpdate;
 use accesskit::{Action, ActionData, ActionRequest, Live, Node, NodeId, Role, Toggled, TreeId};
 use da_frontend::Play;
+use da_ui_model::input::gamepad_ids::RemoteKind;
 use da_ui_model::input::{
     InputEvent, Mods, PointerButton, PointerButtons, PointerKind, PointerPhase, WheelUnit,
 };
@@ -190,8 +191,9 @@ impl WebUi {
 #[wasm_bindgen]
 impl WebGame {
     /// Starts the Rust UI. `platform` is `navigator.userAgentData.platform` or
-    /// `navigator.platform` (it gives the key style of the prompts).
-    pub fn ui_start(&mut self, platform: &str, debug: bool) {
+    /// `navigator.platform` (it gives the key style of the prompts). `fine_pointer` is
+    /// `matchMedia("(any-pointer: fine)").matches`: the device has a mouse or a trackpad.
+    pub fn ui_start(&mut self, platform: &str, fine_pointer: bool, debug: bool) {
         let text = Rc::new(Text::new());
         let mut ui = Ui::new(
             Platform::Web {
@@ -199,6 +201,7 @@ impl WebGame {
             },
             Box::new(Painter::new(Rc::clone(&text))),
         );
+        ui.set_fine_pointer(fine_pointer);
         // The page has the classic view: the Debug tab of Options shows its switch.
         ui.set_classic_switch(Some(false));
         self.ui = Some(WebUi {
@@ -217,6 +220,21 @@ impl WebGame {
             log: Vec::new(),
             debug,
         });
+    }
+
+    /// Debug (`?tv`): the page acts as tvOS and a gamepad stands in for a Siri Remote.
+    /// `remote` is `""` (off), `"touch"` (1st generation) or any other word (2nd
+    /// generation, the clickpad).
+    pub fn ui_set_tv_stand_in(&mut self, remote: &str) {
+        let Some(web) = self.ui.as_mut() else {
+            return;
+        };
+        let kind = match remote {
+            "" => None,
+            "touch" => Some(RemoteKind::Touch),
+            _ => Some(RemoteKind::Clickpad),
+        };
+        web.ui.set_tv_stand_in(kind);
     }
 
     /// Draws with the CPU back end; the page shows the pixels in a 2D canvas. `reason` goes
@@ -529,6 +547,7 @@ impl WebGame {
         match self.ui.as_ref().map_or(Cursor::Arrow, |web| web.cursor) {
             Cursor::Arrow => "default",
             Cursor::Hand => "pointer",
+            Cursor::NotAllowed => "not-allowed",
             Cursor::Hidden => "none",
         }
         .to_owned()

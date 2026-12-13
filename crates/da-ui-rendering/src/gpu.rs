@@ -1,5 +1,6 @@
 //! The `wgpu` back end. Start at [`context`]: it tells how a kind of item plugs in.
 
+pub mod backdrop;
 pub mod context;
 pub mod glyphs;
 pub mod images;

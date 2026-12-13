@@ -10,7 +10,7 @@ use da_frontend::{
 };
 use da_input::KeyCode;
 
-use super::super::map_sheet::{cell_id, row_id, sheet_ids};
+use super::super::map_sheet::{cell_id, sheet_ids};
 use super::super::{
     JournalInput, JournalOut, JournalPrompts, JournalScreen, JournalView, Section, journal_prompts,
     speaker_tile,
@@ -97,6 +97,7 @@ fn line(sequence: u32, talk: u32, cell: usize, speaker: Speaker, text: &str) -> 
         name: Some(format!("Person {sequence}")),
         text: text.to_owned(),
         request: true,
+        item: None,
     }
 }
 
@@ -130,6 +131,7 @@ struct Fixture {
     lines: Vec<JournalEntry>,
     requests: Vec<JournalRequest>,
     map: Option<MapOverview>,
+    teleports: Vec<usize>,
 }
 
 impl Fixture {
@@ -147,6 +149,7 @@ impl Fixture {
             lines: Vec::new(),
             requests: Vec::new(),
             map: None,
+            teleports: Vec::new(),
         }
     }
 
@@ -177,6 +180,8 @@ impl Fixture {
                 })
             },
             item_name: &|tile| format!("Item {tile}"),
+            teleports: &self.teleports,
+            item_named: &|_| None,
             face: &speaker_tile,
         })
     }
@@ -324,20 +329,6 @@ fn arrows_move_the_selection_and_esc_closes_the_details_first() {
 }
 
 #[test]
-fn a_place_row_selects_its_cell_and_opens_the_details() {
-    let mut fixture = Fixture::phone();
-    fixture.map = Some(fake_map());
-    (fixture.lines, fixture.requests) = requests(1, |_| false);
-    let (mut screen, out) = fixture.open(Section::Map);
-    let row = find(&out.node, row_id(0).unwrap()).unwrap();
-    assert_eq!(row.role, A11yRole::Button);
-    assert!(row.name.as_deref().unwrap().starts_with("Sand: Person 0"));
-    screen.click(row_id(0).unwrap());
-    assert_eq!(screen.map.selected(), Some(23));
-    assert!(screen.map.details_open());
-}
-
-#[test]
 fn the_bubble_shows_each_person_with_the_last_line_of_that_person() {
     let mut fixture = Fixture::book();
     fixture.map = Some(fake_map());
@@ -351,10 +342,10 @@ fn the_bubble_shows_each_person_with_the_last_line_of_that_person() {
     screen.click(cell_id(23));
     let out = fixture.build(&mut screen);
     let bubble = find(&out.node, sheet_ids::BUBBLE).expect("the bubble");
-    assert_eq!(bubble.name.as_deref(), Some("Something to do"));
+    assert_eq!(bubble.name.as_deref(), Some("Necesita"));
     assert_eq!(
         find(bubble, sheet_ids::BUBBLE_TEXT).and_then(|node| node.name.as_deref()),
-        Some("necesita Item 441")
+        Some("Item 441")
     );
     assert_eq!(
         find(bubble, sheet_ids::BUBBLE_PEOPLE).and_then(|node| node.name.as_deref()),
@@ -379,32 +370,27 @@ fn a_place_with_no_talks_has_no_people_and_no_read_in_people() {
     assert_eq!(screen.click(sheet_ids::READ), JournalInput::Unused);
 }
 
-/// A46 and A53: in the Map section, Tab goes over the frame, then the places, then the
-/// buttons of the open bubble; it does not close the journal.
+/// A46 and A53: in the Map section, Tab goes over the frame, then the buttons of the open
+/// bubble; it does not close the journal.
 #[test]
-fn tab_goes_over_the_frame_then_the_places_then_the_bubble() {
+fn tab_goes_over_the_frame_then_the_bubble() {
     let mut fixture = Fixture::book();
     fixture.map = Some(fake_map());
     (fixture.lines, fixture.requests) = requests(1, |_| false);
     let (mut screen, _) = fixture.open(Section::Map);
-    screen.click(row_id(0).unwrap());
+    screen.click(cell_id(23));
     fixture.build(&mut screen);
     let order = screen.focus_order.clone();
-    let row = order
-        .iter()
-        .position(|&id| id == row_id(0).unwrap())
-        .expect("the place row");
     let read = order
         .iter()
         .position(|&id| id == WidgetId(super::ids::MAP_FIRST + 6))
         .expect("Read in People");
     assert_eq!(order[0], super::ids::CLOSE);
     assert!(
-        order[..row]
+        order[..read]
             .iter()
-            .all(|&id| crate::screens::journal_view::is_frame_id(id))
+            .all(|&id| crate::screens::journal_view::is_frame_id(id) || id.0 >= sheet_ids::CELL)
     );
-    assert!(row < read, "{order:?}");
     let table = BindingTable::default();
     for _ in 0..order.len() {
         assert_eq!(
@@ -429,4 +415,26 @@ fn the_phone_map_sheet_keeps_its_js_size() {
             .unwrap();
         assert_eq!(cell.width, cell_px * 3, "at {width} px");
     }
+}
+
+/// W34: during a teleport choice, the bubble of a teleport target has "Teleport here" in
+/// place of "Read in People", and the button asks for the teleport.
+#[test]
+fn the_bubble_of_a_teleport_target_teleports() {
+    let mut fixture = Fixture::book();
+    fixture.map = Some(fake_map());
+    fixture.lines = vec![line(0, 0, 23, Speaker::Tile(800), "Words.")];
+    fixture.teleports = vec![23];
+    let (mut screen, _) = fixture.open(Section::Map);
+    screen.click(cell_id(23));
+    let out = fixture.build(&mut screen);
+    let bubble = find(&out.node, sheet_ids::BUBBLE).expect("the bubble");
+    assert_eq!(
+        find(bubble, sheet_ids::READ).and_then(|node| node.name.as_deref()),
+        Some("Teleport here")
+    );
+    assert_eq!(
+        screen.click(sheet_ids::READ),
+        JournalInput::Teleport { cell: 23 }
+    );
 }

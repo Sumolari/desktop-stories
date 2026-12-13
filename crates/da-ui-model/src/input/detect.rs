@@ -1,5 +1,8 @@
-//! Which input the player uses now. The last device that the player used wins: a key, a
-//! mouse click or a clear mouse move, a touch or a pen, or a gamepad button or stick.
+//! Which input the prompts show (answer F1, 2026-12-13). The keyboard and the gamepad (the
+//! Siri Remote too) are high inputs: the last used of them wins. The mouse and touch are
+//! fallbacks: they show only while no high input is known. Apart from the prompts, the
+//! tracker keeps whether the last pointer was a finger, for the touch controls of the
+//! layout.
 
 use std::collections::HashMap;
 
@@ -28,10 +31,19 @@ pub fn gamepad_active(buttons: &[f32], axes: &[f32], threshold: f32) -> bool {
     buttons.iter().any(|&value| value > 0.0) || axes.iter().any(|axis| axis.abs() > threshold)
 }
 
+/// Whether `kind` is a high input, which mouse and touch inputs do not replace.
+const fn is_high(kind: InputKind) -> bool {
+    matches!(kind, InputKind::Keyboard | InputKind::Gamepad)
+}
+
 /// The state of the input choice.
 #[derive(Clone, Debug)]
 pub struct InputTracker {
     kind: InputKind,
+    /// The last pointer was a finger or a pen (the layout shows the touch controls).
+    touch: bool,
+    /// An input came: [`Self::start_with`] does nothing more.
+    used: bool,
     /// The id of the gamepad that the player used last; empty before the first one.
     gamepad_id: String,
     /// The mouse move since the last use of another device, in CSS px.
@@ -47,6 +59,8 @@ impl InputTracker {
     pub fn new(initial: InputKind) -> Self {
         Self {
             kind: initial,
+            touch: initial == InputKind::Touch,
+            used: false,
             gamepad_id: String::new(),
             mouse_distance: 0.0,
             mouse_at: None,
@@ -59,6 +73,22 @@ impl InputTracker {
         self.kind
     }
 
+    /// Whether the layout shows the touch controls: the last pointer was a finger or a pen.
+    #[must_use]
+    pub const fn touch(&self) -> bool {
+        self.touch
+    }
+
+    /// Sets the input before the first event (from what the device has). Returns whether
+    /// it changed something.
+    pub fn start_with(&mut self, initial: InputKind) -> bool {
+        if self.used || (self.kind == initial && self.touch == (initial == InputKind::Touch)) {
+            return false;
+        }
+        *self = Self::new(initial);
+        true
+    }
+
     #[must_use]
     pub fn gamepad_id(&self) -> &str {
         &self.gamepad_id
@@ -67,13 +97,24 @@ impl InputTracker {
     /// Tells of a use of `next`; `gamepad_id` names the gamepad for
     /// [`InputKind::Gamepad`]. Returns whether the kind or the gamepad changed.
     pub fn use_input(&mut self, next: InputKind, gamepad_id: Option<&str>) -> bool {
+        self.used = true;
+        if next != InputKind::Mouse {
+            self.mouse_distance = 0.0;
+        }
+        if !is_high(next) {
+            let touch = next == InputKind::Touch;
+            let touch_changed = touch != self.touch;
+            self.touch = touch;
+            if is_high(self.kind) || next == self.kind {
+                return touch_changed;
+            }
+            self.kind = next;
+            return true;
+        }
         let pad_changed =
             next == InputKind::Gamepad && gamepad_id.is_some_and(|id| id != self.gamepad_id);
         if pad_changed && let Some(id) = gamepad_id {
             id.clone_into(&mut self.gamepad_id);
-        }
-        if next != InputKind::Mouse {
-            self.mouse_distance = 0.0;
         }
         if next == self.kind && !pad_changed {
             return false;
@@ -85,7 +126,7 @@ impl InputTracker {
     /// A mouse move of (`dx`, `dy`) device px, with `dpr` device px for each CSS px. The
     /// moves add up until [`MOUSE_MOVE_DISTANCE`]. Returns whether the kind changed.
     pub fn mouse_move(&mut self, dx: f32, dy: f32, dpr: f32) -> bool {
-        if self.kind == InputKind::Mouse {
+        if !self.touch && self.kind != InputKind::Touch {
             return false;
         }
         self.mouse_distance += dx.hypot(dy) / dpr.max(f32::MIN_POSITIVE);
@@ -132,9 +173,11 @@ impl InputTracker {
                 buttons,
                 axes,
             } => {
+                // A new gamepad counts as a use: its prompts show until another input.
                 let now = gamepad_active(buttons, axes, STICK_THRESHOLD);
-                let before = self.gamepad_was_active.insert(*index, now).unwrap_or(false);
-                now && !before && self.use_input(InputKind::Gamepad, Some(id))
+                let before = self.gamepad_was_active.insert(*index, now);
+                let used = before.is_none() || (now && before == Some(false));
+                used && self.use_input(InputKind::Gamepad, Some(id))
             }
             InputEvent::GamepadRemoved { index } => {
                 self.gamepad_was_active.remove(index);
@@ -185,46 +228,81 @@ mod tests {
     }
 
     #[test]
-    fn the_last_used_device_wins_and_the_tracker_tells_only_of_changes() {
+    fn the_last_high_input_wins_and_the_tracker_tells_only_of_changes() {
         let mut tracker = InputTracker::new(InputKind::Keyboard);
-        let mut changes = Vec::new();
-        let mut step = |tracker: &mut InputTracker, kind, id: Option<&str>| {
-            let is_new = tracker.use_input(kind, id);
-            if is_new {
-                changes.push((tracker.kind(), tracker.gamepad_id().to_owned()));
-            }
-            is_new
-        };
-        assert!(!step(&mut tracker, InputKind::Keyboard, None));
-        assert!(step(&mut tracker, InputKind::Touch, None));
-        assert!(step(&mut tracker, InputKind::Gamepad, Some("pad 1")));
-        assert!(!step(&mut tracker, InputKind::Gamepad, Some("pad 1")));
+        assert!(!tracker.use_input(InputKind::Keyboard, None));
+        assert!(tracker.use_input(InputKind::Gamepad, Some("pad 1")));
+        assert!(!tracker.use_input(InputKind::Gamepad, Some("pad 1")));
         assert!(
-            step(&mut tracker, InputKind::Gamepad, Some("pad 2")),
+            tracker.use_input(InputKind::Gamepad, Some("pad 2")),
             "another pad changes the symbols"
         );
-        assert!(step(&mut tracker, InputKind::Keyboard, None));
-        let expected = [
-            (InputKind::Touch, ""),
-            (InputKind::Gamepad, "pad 1"),
-            (InputKind::Gamepad, "pad 2"),
-            (InputKind::Keyboard, "pad 2"),
-        ];
-        let expected: Vec<_> = expected
-            .iter()
-            .map(|(kind, id)| (*kind, (*id).to_owned()))
-            .collect();
-        assert_eq!(changes, expected);
+        assert!(tracker.use_input(InputKind::Keyboard, None));
+        assert_eq!(
+            (tracker.kind(), tracker.gamepad_id()),
+            (InputKind::Keyboard, "pad 2")
+        );
+    }
+
+    #[test]
+    fn mouse_and_touch_do_not_replace_a_high_input() {
+        let mut tracker = InputTracker::new(InputKind::Keyboard);
+        assert!(!tracker.use_input(InputKind::Mouse, None));
+        assert!(
+            tracker.use_input(InputKind::Touch, None),
+            "the touch controls show"
+        );
+        assert_eq!(
+            (tracker.kind(), tracker.touch()),
+            (InputKind::Keyboard, true)
+        );
+        assert!(tracker.use_input(InputKind::Mouse, None));
+        assert_eq!(
+            (tracker.kind(), tracker.touch()),
+            (InputKind::Keyboard, false)
+        );
+    }
+
+    #[test]
+    fn with_no_high_input_mouse_and_touch_show() {
+        let mut tracker = InputTracker::new(InputKind::Touch);
+        assert!(tracker.use_input(InputKind::Mouse, None));
+        assert_eq!((tracker.kind(), tracker.touch()), (InputKind::Mouse, false));
+        assert!(tracker.use_input(InputKind::Touch, None));
+        assert!(tracker.use_input(InputKind::Keyboard, None));
+        assert!(
+            !tracker.use_input(InputKind::Touch, None),
+            "the touch controls show already"
+        );
+        assert!(
+            tracker.use_input(InputKind::Mouse, None),
+            "the touch controls hide"
+        );
+        assert!(tracker.use_input(InputKind::Touch, None));
+        assert_eq!(
+            (tracker.kind(), tracker.touch()),
+            (InputKind::Keyboard, true)
+        );
+    }
+
+    #[test]
+    fn the_start_input_changes_only_before_the_first_input() {
+        let mut tracker = InputTracker::new(InputKind::Keyboard);
+        assert!(tracker.start_with(InputKind::Touch));
+        assert_eq!((tracker.kind(), tracker.touch()), (InputKind::Touch, true));
+        assert!(!tracker.start_with(InputKind::Touch));
+        tracker.use_input(InputKind::Touch, None);
+        assert!(!tracker.start_with(InputKind::Keyboard));
     }
 
     #[test]
     fn small_mouse_moves_add_up_before_the_mouse_wins() {
-        let mut tracker = InputTracker::new(InputKind::Keyboard);
+        let mut tracker = InputTracker::new(InputKind::Touch);
         assert!(!tracker.mouse_move(MOUSE_MOVE_DISTANCE / 2.0 - 1.0, 0.0, 1.0));
-        assert_eq!(tracker.kind(), InputKind::Keyboard);
+        assert_eq!(tracker.kind(), InputKind::Touch);
         assert!(tracker.mouse_move(0.0, MOUSE_MOVE_DISTANCE / 2.0 + 1.0, 1.0));
         assert_eq!(tracker.kind(), InputKind::Mouse);
-        tracker.use_input(InputKind::Keyboard, None);
+        tracker.use_input(InputKind::Touch, None);
         assert!(
             !tracker.mouse_move(1.0, 0.0, 1.0),
             "the distance starts again after another device"
@@ -233,7 +311,7 @@ mod tests {
 
     #[test]
     fn the_mouse_move_distance_is_in_css_px() {
-        let mut tracker = InputTracker::new(InputKind::Keyboard);
+        let mut tracker = InputTracker::new(InputKind::Touch);
         assert!(!tracker.mouse_move(MOUSE_MOVE_DISTANCE * 2.0 - 1.0, 0.0, 2.0));
         assert!(tracker.mouse_move(1.0, 0.0, 2.0));
     }
@@ -250,30 +328,27 @@ mod tests {
         };
         assert!(tracker.observe(&key(true, false), 1.0));
         assert_eq!(tracker.kind(), InputKind::Keyboard);
-        // A mouse move needs a first position.
-        assert!(!tracker.observe(
-            &pointer(PointerKind::Mouse, PointerPhase::Move, 0.0, 0.0),
-            1.0
-        ));
-        assert!(!tracker.observe(
-            &pointer(PointerKind::Mouse, PointerPhase::Move, 5.0, 0.0),
-            1.0
-        ));
-        assert!(tracker.observe(
-            &pointer(PointerKind::Mouse, PointerPhase::Move, 10.0, 0.0),
-            1.0
-        ));
+        assert!(
+            !tracker.observe(
+                &pointer(PointerKind::Mouse, PointerPhase::Move, 90.0, 0.0),
+                1.0
+            ),
+            "the mouse does not replace the keyboard"
+        );
         assert!(tracker.observe(
             &pointer(PointerKind::Pen, PointerPhase::Down, 0.0, 0.0),
             1.0
         ));
-        assert_eq!(tracker.kind(), InputKind::Touch);
+        assert_eq!(
+            (tracker.kind(), tracker.touch()),
+            (InputKind::Keyboard, true)
+        );
         assert!(
             !tracker.observe(
                 &pointer(PointerKind::Pen, PointerPhase::Move, 90.0, 0.0),
                 1.0
             ),
-            "a pen that hovers does not change the prompts"
+            "a pen that hovers changes nothing"
         );
         let pad = |buttons: Vec<f32>| InputEvent::Gamepad {
             index: 0,
@@ -281,12 +356,20 @@ mod tests {
             buttons,
             axes: vec![0.0; 4],
         };
-        assert!(!tracker.observe(&pad(vec![0.0]), 1.0));
-        assert!(tracker.observe(&pad(vec![1.0]), 1.0));
+        assert!(
+            tracker.observe(&pad(vec![0.0]), 1.0),
+            "a new gamepad shows its prompts"
+        );
         assert_eq!(
             (tracker.kind(), tracker.gamepad_id()),
             (InputKind::Gamepad, "Xbox")
         );
+        assert!(tracker.observe(&key(true, false), 1.0));
+        assert!(
+            !tracker.observe(&pad(vec![0.0]), 1.0),
+            "an idle pad is no use"
+        );
+        assert!(tracker.observe(&pad(vec![1.0]), 1.0));
         assert!(tracker.observe(&key(true, false), 1.0));
         assert!(
             !tracker.observe(&pad(vec![1.0]), 1.0),

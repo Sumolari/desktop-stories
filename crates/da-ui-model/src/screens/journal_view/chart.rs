@@ -71,6 +71,8 @@ pub struct Chart<'a> {
     pub focus: Option<usize>,
     /// The real zone pictures in place of the terrain colors.
     pub miniatures: bool,
+    /// The marks of the cells: symbols, ways and seals.
+    pub marks: bool,
 }
 
 impl Chart<'_> {
@@ -93,7 +95,7 @@ pub fn cell_rect(origin: PointF, cell: f32, index: usize) -> RectF {
     )
 }
 
-/// The chart: the grid, the zones with their marks, the hero pin and the selection ring.
+/// The chart: the grid, the zones, the selection ring, the marks and the hero pin.
 pub fn draw_chart(items: &mut Vec<DrawItem>, chart: &Chart<'_>, ctx: &Ctx<'_>) {
     let k = ctx.s;
     #[expect(clippy::cast_precision_loss, reason = "the map has 10 cells on a side")]
@@ -130,14 +132,19 @@ pub fn draw_chart(items: &mut Vec<DrawItem>, chart: &Chart<'_>, ctx: &Ctx<'_>) {
         let rect = chart.cell_rect(index);
         let picture = cell.zone.filter(|_| chart.miniatures);
         ground(items, rect, *view, picture, k);
-        marks(items, rect, *view, ctx);
+    }
+    // The selection ring goes under the marks and the pin (W15).
+    if let Some(focus) = chart.focus.filter(|&focus| focus < chart.map.cells.len()) {
+        focus_ring(items, chart.cell_rect(focus), k);
+    }
+    for (index, view) in chart.views.iter().enumerate().take(chart.map.cells.len()) {
+        if chart.marks && view.zone {
+            marks(items, chart.cell_rect(index), *view, ctx);
+        }
     }
     let hero = crate::map::hero_cell(chart.map);
     if hero < chart.map.cells.len() {
         hero_pin(items, chart.cell_rect(hero), k);
-    }
-    if let Some(focus) = chart.focus.filter(|&focus| focus < chart.map.cells.len()) {
-        focus_ring(items, chart.cell_rect(focus), k);
     }
 }
 

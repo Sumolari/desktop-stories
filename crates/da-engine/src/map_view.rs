@@ -290,12 +290,47 @@ fn tile_flags(game: &GameData, tile: u16) -> u32 {
         .map_or(0, |tile| tile.flags)
 }
 
+/// The play area starts at 12 pixels in the window of the original.
+const WINDOW_OFFSET: i32 = 12;
+
+/// The point in the middle of the world cell `cell` on the map: a click there is a click on
+/// that cell (see [`cell_at`]).
+#[must_use]
+pub fn cell_point(cell: generator::Point) -> Point {
+    let step = i32::try_from(ICON_SIZE).unwrap_or(i32::MAX);
+    let pixel = |cell: usize| {
+        i32::try_from(cell).unwrap_or(i32::MAX).saturating_add(1) * step - 2 * WINDOW_OFFSET
+            + step / 2
+    };
+    Point {
+        x: pixel(cell.x),
+        y: pixel(cell.y),
+    }
+}
+
+/// A click on the world cell `index` of a map that a teleporter opened would teleport the
+/// hero (see [`click`]).
+#[must_use]
+pub fn can_teleport_to(game: &GameData, world: &World, index: usize) -> bool {
+    let Some(cell) = world.map.as_ref().and_then(|map| map.cells.get(index)) else {
+        return false;
+    };
+    let point = generator::Point {
+        x: index % generator::SIDE,
+        y: index / generator::SIDE,
+    };
+    cell.visited
+        && matches!(
+            visited_cell_click(game, world, point, cell, true),
+            MapClick::Teleport { .. }
+        )
+}
+
 /// The world cell of a click at `at` (`seg4:0x518E`): the original computes it from the
 /// window point, and the play area starts at 12 pixels in the window. `None` out of the
 /// map.
 #[must_use]
 pub fn cell_at(at: Point) -> Option<generator::Point> {
-    const WINDOW_OFFSET: i32 = 12;
     let step = i32::try_from(ICON_SIZE).unwrap_or(i32::MAX);
     let cell = |pixel: i32| {
         usize::try_from((pixel + 2 * WINDOW_OFFSET) / step - 1)
@@ -317,6 +352,16 @@ mod tests {
     use crate::state::{Event, GameState, ready};
     use crate::test_game::game;
     use crate::world::WorldMap;
+
+    #[test]
+    fn the_point_of_each_cell_is_in_that_cell() {
+        for y in 0..generator::SIDE {
+            for x in 0..generator::SIDE {
+                let cell = generator::Point { x, y };
+                assert_eq!(cell_at(cell_point(cell)), Some(cell));
+            }
+        }
+    }
 
     const VISITED_KIND_2: usize = 1;
     const UNVISITED_KIND_2: usize = 2;

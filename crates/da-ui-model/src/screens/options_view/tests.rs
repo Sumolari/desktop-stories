@@ -145,6 +145,7 @@ fn build_at(page: &mut OptionsPage, core: &FakeCore, layout: &Layout) -> PageOut
         focus: None,
         continue_prompt: None,
         back_prompt: None,
+        second_prompt: None,
     };
     let values = OptionsValues::read(core);
     page.build(&OptionsView {
@@ -531,6 +532,7 @@ fn the_debug_tab_has_the_debug_panel_switches_and_tools() {
         [
             "Frame statistics",
             "Windows 95 music",
+            "Zone border lines",
             "Classic Windows 3.1 window"
         ]
     );

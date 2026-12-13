@@ -159,16 +159,34 @@ pub fn place_title(view: &CellView) -> &'static str {
     }
 }
 
+/// A text of the original as a title: with no dots and spaces at its start and no spaces at
+/// its end ("...¡resuelto! " is "¡Resuelto!"), and with its first letter in capitals.
+#[must_use]
+pub fn text_title(text: &str) -> String {
+    let text = text
+        .trim_start_matches(|c: char| c == '.' || c.is_whitespace())
+        .trim_end();
+    let mut title = String::with_capacity(text.len());
+    let mut first = true;
+    for c in text.chars() {
+        if first && c.is_alphabetic() {
+            title.extend(c.to_uppercase());
+            first = false;
+        } else {
+            title.push(c);
+        }
+    }
+    title
+}
+
 /// The content of the zone bubble.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BubbleInfo {
-    pub title: &'static str,
+    /// The original text as a title ([`text_title`]): for a cell that needs a known item (kind
+    /// 16) its first word ("Necesita"), and the bubble shows the item under it. The state of
+    /// the place ([`place_title`]) when the original shows no text.
+    pub title: String,
     pub view: CellView,
-    /// The original text word for word; `None` when the original shows no text.
-    pub text: Option<String>,
-    /// For a cell that needs a known item (kind 16): the first word of the text
-    /// ("necesita"). The bubble shows the item after it, in place of the rest of the text.
-    pub verb: Option<String>,
     pub needed_item: Option<u16>,
     /// The character tiles of the zone; only for a visited zone (the core gives them also
     /// before a visit).
@@ -194,15 +212,20 @@ pub fn bubble_info(
         .filter(|text| view.visited && !text.is_empty())
         .cloned();
     let needed_item = cell.needed_item.filter(|_| view.visited);
-    let verb = match (&text, needed_item) {
-        (Some(text), Some(_)) => Some(text.split_whitespace().next().unwrap_or("").to_owned()),
-        _ => None,
+    // The original text is the title (W22); for a cell that needs an item, its first word is.
+    let title = match (&text, needed_item) {
+        (Some(text), Some(_)) => text_title(text.split_whitespace().next().unwrap_or("")),
+        (Some(text), None) => text_title(text),
+        (None, _) => String::new(),
+    };
+    let title = if title.is_empty() {
+        place_title(&view).to_owned()
+    } else {
+        title
     };
     Some(BubbleInfo {
-        title: place_title(&view),
+        title,
         view,
-        text,
-        verb,
         needed_item,
         people: if view.visited {
             cell.people.clone()
@@ -727,15 +750,22 @@ mod tests {
     }
 
     #[test]
-    fn the_bubble_keeps_the_original_text_and_shows_the_item_in_place_of_its_name() {
+    fn a_text_title_has_no_leading_dots_and_a_capital_first_letter() {
+        assert_eq!(text_title("...¡resuelto! "), "¡Resuelto!");
+        assert_eq!(text_title("necesita"), "Necesita");
+        assert_eq!(text_title("desconocido.."), "Desconocido..");
+        assert_eq!(text_title(" ... "), "");
+    }
+
+    #[test]
+    fn the_bubble_title_is_the_original_text_and_the_item_shows_under_its_verb() {
         let town = MapCell {
             text: Some("Lucasio".to_owned()),
             people: vec![790],
             ..with_mark(CellMark::Town)
         };
         let plain = bubble_info(&town, None, true).unwrap();
-        assert_eq!(plain.text.as_deref(), Some("Lucasio"));
-        assert_eq!(plain.verb, None);
+        assert_eq!(plain.title, "Lucasio");
         assert_eq!(plain.people, vec![790]);
         assert!(plain.here);
 
@@ -746,7 +776,7 @@ mod tests {
             ..with_mark(CellMark::Puzzle { solved: false })
         };
         let needs = bubble_info(&needs, None, false).unwrap();
-        assert_eq!(needs.verb.as_deref(), Some("necesita"));
+        assert_eq!(needs.title, "Necesita");
         assert_eq!(needs.needed_item, Some(441));
 
         let not_visited = MapCell {
@@ -755,7 +785,7 @@ mod tests {
             ..unvisited()
         };
         let not_visited = bubble_info(&not_visited, None, false).unwrap();
-        assert_eq!(not_visited.text, None);
+        assert_eq!(not_visited.title, "Not visited yet");
         assert_eq!(not_visited.people, Vec::<u16>::new());
         assert_eq!(
             bubble_info(

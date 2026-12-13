@@ -22,6 +22,8 @@ pub struct PlayAreaRing {
     /// What the ring shows and what the shell draws over it: the fog only with
     /// [`RingStyle::Fog`]; no fog and no walls with [`RingStyle::BlackBars`].
     pub style: RingStyle,
+    /// Draw the dashed border lines of the next zones ([`crate::Toggle::ZoneBorderLines`]).
+    pub border_lines: bool,
 }
 
 impl Play {
@@ -34,13 +36,12 @@ impl Play {
         let (ring, palette) = match self.shown_scene() {
             Some((scene, shifts, text)) => {
                 // Until frame 5 of a zone change the scene shows the zone that the hero
-                // left, and the zones next to the current zone are not next to it.
+                // left: its ring shows the zones next to it, not next to the current zone.
                 let sides = self
                     .session
                     .as_ref()
                     .map(da_session::Session::state)
-                    .filter(|state| state.world.zone == scene.zone)
-                    .map_or_default(|state| state.world.side_zones(&self.game));
+                    .map_or_default(|state| state.world.side_zones_of(&self.game, scene.zone));
                 let text = with_text.then_some(text);
                 (
                     da_render::play_area_ring_frame(&self.game, &scene, &shifts, text, &sides)?,
@@ -74,6 +75,7 @@ impl Play {
             },
             zone: ring.zone,
             style: ring.style,
+            border_lines: self.toggles.is_on(crate::Toggle::ZoneBorderLines),
         })
     }
 }
@@ -166,5 +168,96 @@ mod tests {
                 right: Edge::Wall,
             }
         );
+    }
+}
+
+#[cfg(test)]
+mod original_data {
+    use std::path::Path;
+    use std::time::Duration;
+
+    use da_engine::{OBJECT_LAYER, Position};
+    use da_formats::GameData;
+    use da_input::{Change, Device, KeyCode};
+    use da_render::RingEdges;
+
+    use crate::Play;
+
+    /// The rings from a walk to the right from the cell of row `y` on the right border of
+    /// the start zone, from the first frame in another zone; `None` when the hero does not
+    /// slide into the next zone.
+    fn rings_of_a_walk_over_the_right_edge(game: &GameData, y: usize) -> Option<Vec<RingEdges>> {
+        let mut play = Play::new(game.clone(), 0);
+        play.start_world().unwrap();
+        let mut time = Duration::ZERO;
+        for _ in 0..800 {
+            time += Duration::from_millis(10);
+            play.advance_to(time);
+        }
+        play.advance_to(time);
+        let world = &mut play.session.as_mut()?.state_mut().world;
+        let x = world.current_zone().width - 1;
+        world.hero.position = Position { x, y };
+        let zone = |play: &Play| {
+            play.session
+                .as_ref()
+                .map(|session| session.state().world.zone)
+        };
+        let start = zone(&play);
+        play.key(
+            Device::KEYBOARD,
+            Some(KeyCode::ArrowRight),
+            None,
+            Change::Down,
+            time,
+        );
+        let mut rings = Vec::new();
+        for _ in 0..300 {
+            time += Duration::from_millis(10);
+            play.advance_to(time);
+            if zone(&play) != start {
+                play.key(
+                    Device::KEYBOARD,
+                    Some(KeyCode::ArrowRight),
+                    None,
+                    Change::Up,
+                    time,
+                );
+                let ring = play.play_area_ring(false).ok()?;
+                rings.push(ring.zone?.edges);
+            }
+        }
+        (!rings.is_empty()).then_some(rings)
+    }
+
+    /// In the edge slide, the sides of the new zone that do not touch the old zone have the
+    /// edges that they have after the slide.
+    #[test]
+    #[ignore = "needs the original game files in binary/"]
+    fn the_ring_edges_in_the_edge_slide_are_the_edges_after_it() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+        let read = |name: &str| std::fs::read(root.join(name)).expect("original game file");
+        let game = GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
+        let mut probe = Play::new(game.clone(), 0);
+        probe.start_world().unwrap();
+        let world = &probe.session.as_ref().unwrap().state().world;
+        let right = world.side_zones(&game).right.expect("a zone on the right");
+        let zone = world.current_zone();
+        let x = zone.width - 1;
+        let free = |zone: &da_formats::zone::Zone, x, y| {
+            zone.cell(x, y)
+                .is_some_and(|cell| cell[OBJECT_LAYER].is_none())
+        };
+        let rings = (0..zone.height.min(right.height))
+            .filter(|&y| free(zone, x, y) && free(&right, 0, y))
+            .find_map(|y| rings_of_a_walk_over_the_right_edge(&game, y))
+            .expect("a row where the hero slides into the next zone");
+        let after = *rings.last().unwrap();
+        for edges in &rings {
+            assert_eq!(
+                (edges.up, edges.down, edges.right),
+                (after.up, after.down, after.right)
+            );
+        }
     }
 }

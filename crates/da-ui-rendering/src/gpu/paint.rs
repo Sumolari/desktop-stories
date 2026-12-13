@@ -2,8 +2,8 @@
 //!
 //! Each item has its paint in a slot of one uniform buffer (a dynamic offset in group 1) and a
 //! picture in group 2: the line pattern tile or the noise texture of the CPU back end
-//! ([`crate::texture::line_pattern`] at scale 1, [`crate::texture::noise`] of the scene size),
-//! read with `textureLoad` at the scene pixel, as `FilterQuality::Nearest`. Both start at the
+//! ([`crate::texture::line_pattern`] at scale 1, [`crate::texture::noise_tile`]),
+//! read with `textureLoad` at the scene pixel, as `FilterQuality::Nearest`. Both repeat from the
 //! scene origin, as on the CPU.
 //!
 //! Anti-aliasing: none. [`GpuContext::pipeline`] makes pipelines with one sample, so the edges
@@ -98,8 +98,8 @@ pub struct PathDraw {
     /// Device pixels for each scene pixel, and the device position of the scene origin.
     scale: f32,
     offset: [f32; 2],
-    /// The scene size in device pixels and the CSS scale, for the noise textures.
-    scene: (u32, u32, f32),
+    /// Device pixels for each CSS pixel, for the noise tiles.
+    css_scale: f32,
     noise: HashMap<NoiseKind, Picture>,
     lines: Vec<(LinePattern, Picture)>,
     pipelines: Option<Pipelines>,
@@ -122,7 +122,7 @@ impl PathDraw {
             paints: Vec::new(),
             scale: 1.0,
             offset: [0.0, 0.0],
-            scene: (0, 0, 1.0),
+            css_scale: 1.0,
             noise: HashMap::new(),
             lines: Vec::new(),
             pipelines: None,
@@ -130,15 +130,11 @@ impl PathDraw {
         }
     }
 
-    /// The scene size in device pixels and the device pixels for each CSS pixel. A change
-    /// makes the noise textures again, as [`crate::cpu`] does.
-    pub fn set_scene(&mut self, width: u32, height: u32, css_scale: f32) {
-        let scene = (width, height, css_scale);
-        if scene.0 != self.scene.0
-            || scene.1 != self.scene.1
-            || scene.2.to_bits() != self.scene.2.to_bits()
-        {
-            self.scene = scene;
+    /// The device pixels for each CSS pixel. A change makes the noise tiles again, as
+    /// [`crate::cpu`] does.
+    pub fn set_css_scale(&mut self, css_scale: f32) {
+        if css_scale.to_bits() != self.css_scale.to_bits() {
+            self.css_scale = css_scale;
             self.noise.clear();
         }
     }
@@ -311,10 +307,15 @@ impl PathDraw {
         PictureId::Lines(self.lines.len() - 1)
     }
 
+    /// Makes the noise tiles of the CSS scale now.
+    pub fn prepare_noise(&mut self, ctx: &GpuContext) {
+        self.noise_picture(ctx, NoiseKind::Leather);
+    }
+
     fn noise_picture(&mut self, ctx: &GpuContext, kind: NoiseKind) -> PictureId {
-        let (width, height, scale) = self.scene;
+        let scale = self.css_scale;
         self.noise.entry(kind).or_insert_with(|| {
-            let pixmap = texture::noise(kind, width, height, scale);
+            let pixmap = texture::noise_tile(kind, scale);
             picture(
                 ctx,
                 "path noise",

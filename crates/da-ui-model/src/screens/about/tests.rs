@@ -42,6 +42,7 @@ fn build(screen: &mut AboutScreen, notices: &str) -> PageOut {
         focus: None,
         continue_prompt: None,
         back_prompt: None,
+        second_prompt: None,
     };
     screen.build(&AboutView {
         sheet: &ctx,

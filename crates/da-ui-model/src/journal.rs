@@ -12,8 +12,9 @@
 
 use std::ops::Range;
 
-use da_frontend::{CellMark, JournalEntry, JournalRequest, MapCell, Speaker, Terrain};
+use da_frontend::{JournalEntry, JournalRequest, Speaker};
 
+use crate::mention::{self, Mention};
 use crate::{FontFamily, TextMeasure, TextStyle};
 
 /// A section of the journal, in the order of the tabs.
@@ -55,17 +56,15 @@ impl Section {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpeakerLabel {
     pub name: String,
-    pub subtitle: &'static str,
 }
 
-/// The words for the speaker of `line`. The hero is "Indy", "You"; the other speakers are
-/// "Talked to". The core has the name of some tiles only; the others are "Someone".
+/// The words for the speaker of `line`. The hero is "Indy". The core has the name of some
+/// tiles only; the others are "Someone".
 #[must_use]
 pub fn speaker_label(line: &JournalEntry) -> SpeakerLabel {
     if line.speaker == Speaker::Hero {
         return SpeakerLabel {
             name: "Indy".to_owned(),
-            subtitle: "You",
         };
     }
     SpeakerLabel {
@@ -74,11 +73,11 @@ pub fn speaker_label(line: &JournalEntry) -> SpeakerLabel {
             .clone()
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| "Someone".to_owned()),
-        subtitle: "Talked to",
     }
 }
 
-/// One part of a text: a word of 3 or more capitals (`caps`) or the text between them.
+/// One part of a text: a word of 3 or more capitals (`caps`), the marked mention of an item
+/// (`mention`, see [`crate::mention::mark`]) or the text between them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextRun {
     /// The part as a byte range of the text.
@@ -86,73 +85,70 @@ pub struct TextRun {
     /// The part as a range of `char`s of the text.
     pub chars: Range<usize>,
     pub caps: bool,
+    pub mention: Option<Mention>,
 }
 
 /// The parts of `text`. The words of 3 or more capitals (names, places, things) show in
 /// bold on a gold band (`decisions/journal.md`, from option D). A word is a run of letters
-/// with no letter before or after it.
+/// with no letter before or after it. A marked mention of an item is one part.
 #[must_use]
 pub fn text_runs(text: &str) -> Vec<TextRun> {
+    let chars_to = |byte: usize| text[..byte].chars().count();
     let mut runs = Vec::new();
-    let mut at = (0, 0);
-    for (bytes, chars) in caps_words(text) {
-        if bytes.start > at.0 {
-            runs.push(TextRun {
-                bytes: at.0..bytes.start,
-                chars: at.1..chars.start,
-                caps: false,
-            });
-        }
-        at = (bytes.end, chars.end);
+    let mut at = 0;
+    for (bytes, mention) in mention::marked(text) {
+        plain_runs(text, at..bytes.start, &mut runs);
         runs.push(TextRun {
-            bytes,
-            chars,
-            caps: true,
-        });
-    }
-    if at.0 < text.len() {
-        runs.push(TextRun {
-            bytes: at.0..text.len(),
-            chars: at.1..text.chars().count(),
+            chars: chars_to(bytes.start)..chars_to(bytes.end),
+            bytes: bytes.clone(),
             caps: false,
+            mention: Some(mention),
         });
+        at = bytes.end;
     }
+    plain_runs(text, at..text.len(), &mut runs);
     runs
 }
 
-/// The byte ranges and the `char` ranges of the words of 3 or more capitals.
-fn caps_words(text: &str) -> Vec<(Range<usize>, Range<usize>)> {
-    struct Word {
-        byte: usize,
-        char: usize,
-        all_upper: bool,
+/// The runs of the part `span` of `text`, which has no mention.
+fn plain_runs(text: &str, span: Range<usize>, runs: &mut Vec<TextRun>) {
+    if span.is_empty() {
+        return;
     }
-    let mut words = Vec::new();
-    let mut word: Option<Word> = None;
-    let mut end = |word: Option<Word>, byte: usize, char: usize| {
-        if let Some(word) = word
-            && word.all_upper
-            && char - word.char >= 3
-        {
-            words.push((word.byte..byte, word.char..char));
-        }
+    let part = &text[span.clone()];
+    let first_char = text[..span.start].chars().count();
+    let mut push = |bytes: Range<usize>, chars: Range<usize>, caps: bool| {
+        runs.push(TextRun {
+            bytes: span.start + bytes.start..span.start + bytes.end,
+            chars: first_char + chars.start..first_char + chars.end,
+            caps,
+            mention: None,
+        });
     };
-    let mut count = 0;
-    for (byte, letter) in text.char_indices() {
-        if letter.is_alphabetic() {
-            let word = word.get_or_insert(Word {
-                byte,
-                char: count,
-                all_upper: true,
-            });
-            word.all_upper &= letter.is_uppercase();
-        } else {
-            end(word.take(), byte, count);
+    let mut at = (0, 0);
+    for (bytes, chars) in caps_words(part) {
+        if bytes.start > at.0 {
+            push(at.0..bytes.start, at.1..chars.start, false);
         }
-        count += 1;
+        at = (bytes.end, chars.end);
+        push(bytes, chars, true);
     }
-    end(word, text.len(), count);
-    words
+    if at.0 < part.len() {
+        push(at.0..part.len(), at.1..part.chars().count(), false);
+    }
+}
+
+/// The byte ranges and the `char` ranges of the runs of words in capitals
+/// ([`crate::hud_geometry::caps_runs`]).
+fn caps_words(text: &str) -> Vec<(Range<usize>, Range<usize>)> {
+    let chars_to = |byte: usize| text[..byte].chars().count();
+    crate::hud_geometry::caps_runs(text)
+        .into_iter()
+        .map(|run| {
+            let chars = chars_to(run.start)..chars_to(run.end);
+            (run, chars)
+        })
+        .collect()
 }
 
 /// One line of a talk.
@@ -200,10 +196,25 @@ fn speaker_runs(lines: &[JournalEntry]) -> Vec<(Speaker, u32, Vec<&JournalEntry>
 
 /// The People entries, newest first. Next talks of the same person make one entry, with a
 /// "Talk N" label on each talk when that person has 2 or more talks in the whole journal
-/// (`decisions/journal.md`, option A with the additions).
+/// (`decisions/journal.md`, option A with the additions). A talk with the same texts as a later
+/// talk of the same person is not shown.
 #[must_use]
 pub fn people_entries(lines: &[JournalEntry]) -> Vec<PersonEntry> {
-    let runs = speaker_runs(lines);
+    let mut runs = speaker_runs(lines);
+    let texts =
+        |run: &[&JournalEntry]| run.iter().map(|line| line.text.clone()).collect::<Vec<_>>();
+    let mut index = 0;
+    while index < runs.len() {
+        let (key, _, run) = &runs[index];
+        let repeated = runs[index + 1..]
+            .iter()
+            .any(|(other, _, later)| other == key && texts(later) == texts(run));
+        if repeated {
+            runs.remove(index);
+        } else {
+            index += 1;
+        }
+    }
     let mut talks_of: Vec<(Speaker, Vec<u32>)> = Vec::new();
     for (key, talk, _) in &runs {
         let index = talks_of
@@ -334,22 +345,6 @@ pub fn hint_requests(lines: &[JournalEntry], requests: &[JournalRequest]) -> Hin
         }
     }
     result
-}
-
-/// The name of a place on the maps. Zones have no names, so a place is "Start town" or the
-/// name of its terrain (board `JournalSections`, M2).
-#[must_use]
-pub fn place_name(cell: Option<&MapCell>, terrain: Option<Terrain>) -> &'static str {
-    if cell.is_some_and(|cell| cell.mark == Some(CellMark::Town)) {
-        return "Start town";
-    }
-    match terrain {
-        Some(Terrain::Forest) => "Forest",
-        Some(Terrain::Scrub) => "Scrub",
-        Some(Terrain::Sand) => "Sand",
-        Some(Terrain::Water) => "Water",
-        None => "Place",
-    }
 }
 
 /// A person of a place in the Map section.
@@ -522,14 +517,10 @@ pub fn entry_items(entry: &PersonEntry) -> Vec<EntryItem<'_>> {
     items
 }
 
-/// The subtitle of the head of an entry part; a part after a page break is "continued".
+/// The subtitle of the head of an entry part: only a part after a page break has one (W25).
 #[must_use]
-pub fn head_subtitle(entry: &PersonEntry, continued: bool) -> String {
-    if continued {
-        format!("{} · continued", entry.label.subtitle)
-    } else {
-        entry.label.subtitle.to_owned()
-    }
+pub fn head_subtitle(continued: bool) -> Option<&'static str> {
+    continued.then_some("continued")
 }
 
 /// The two forms of the journal.
@@ -636,7 +627,8 @@ impl PeopleMetrics {
 }
 
 /// The lines of `text` in `max_width` px, as byte ranges of `text` without the spaces at
-/// the line breaks. A line breaks at white space only; a word that is wider than
+/// the line breaks. A line breaks at white space only, and always at a line end of the
+/// text (an empty line gives no line); a word that is wider than
 /// `max_width` goes alone on its line. The words of 3 or more capitals are measured in
 /// `caps`, the rest in `regular`.
 #[must_use]
@@ -654,6 +646,9 @@ pub fn wrap_text(
                 let start = run.bytes.start.max(range.start);
                 let end = run.bytes.end.min(range.end);
                 (start < end).then(|| {
+                    if let Some(mention) = &run.mention {
+                        return mention.width(regular, measure);
+                    }
                     let style = if run.caps { caps } else { regular };
                     measure.width(&text[start..end], style)
                 })
@@ -665,7 +660,14 @@ pub fn wrap_text(
     let mut line: Option<(Range<usize>, f32)> = None;
     for word in words(text) {
         let width = width_of(word.clone());
+        let new_paragraph = line
+            .as_ref()
+            .is_some_and(|(current, _)| text[current.end..word.start].contains('\n'));
         line = match line {
+            Some((current, _)) if new_paragraph => {
+                lines.push(current);
+                Some((word, width))
+            }
             Some((current, used)) if used + space + width <= max_width => {
                 Some((current.start..word.end, used + space + width))
             }
@@ -680,12 +682,18 @@ pub fn wrap_text(
     lines
 }
 
-/// The byte ranges of the words of `text`: the parts between white space.
+/// The byte ranges of the words of `text`: the parts between white space. The white space
+/// in the name of a marked mention does not break a word.
 fn words(text: &str) -> Vec<Range<usize>> {
+    let mentions: Vec<Range<usize>> = mention::marked(text)
+        .into_iter()
+        .map(|(range, _)| range)
+        .collect();
     let mut words = Vec::new();
     let mut start = None;
     for (byte, letter) in text.char_indices() {
-        match (letter.is_whitespace(), start) {
+        let space = letter.is_whitespace() && !mentions.iter().any(|range| range.contains(&byte));
+        match (space, start) {
             (true, Some(from)) => {
                 words.push(from..byte);
                 start = None;
@@ -716,10 +724,10 @@ fn line_count(text: &str, max_width: f32, style: &TextStyle, measure: &dyn TextM
 #[must_use]
 pub fn head_height(entry: &PersonEntry, metrics: &PeopleMetrics, measure: &dyn TextMeasure) -> f32 {
     let name = entry.label.name.to_uppercase();
-    let subtitle = head_subtitle(entry, true);
+    let subtitle = head_subtitle(true).unwrap_or_default();
     line_count(&name, metrics.body_width, &metrics.name, measure) * metrics.name_line_height
         + metrics.head_gap
-        + line_count(&subtitle, metrics.body_width, &metrics.subtitle, measure)
+        + line_count(subtitle, metrics.body_width, &metrics.subtitle, measure)
             * metrics.subtitle_line_height
         + metrics.head_padding_bottom
 }
@@ -811,6 +819,7 @@ mod tests {
             name: (speaker == Speaker::Tile(447)).then(|| "Bonifacio".to_owned()),
             text: text.to_owned(),
             request: false,
+            item: None,
         }
     }
 
@@ -837,27 +846,24 @@ mod tests {
             label(Speaker::Hero),
             SpeakerLabel {
                 name: "Indy".to_owned(),
-                subtitle: "You"
             }
         );
         assert_eq!(
             label(BONIFACIO),
             SpeakerLabel {
                 name: "Bonifacio".to_owned(),
-                subtitle: "Talked to"
             }
         );
         assert_eq!(
             label(Speaker::Character(7)),
             SpeakerLabel {
                 name: "Someone".to_owned(),
-                subtitle: "Talked to"
             }
         );
     }
 
     #[test]
-    fn words_of_3_or_more_capitals_are_marked_also_with_accents() {
+    fn words_of_capitals_are_marked_also_short_and_with_accents() {
         let text = "Habla con JOSÉ y MARCUS, no con EL.";
         let runs: Vec<(&str, bool)> = text_runs(text)
             .into_iter()
@@ -870,7 +876,9 @@ mod tests {
                 ("JOSÉ", true),
                 (" y ", false),
                 ("MARCUS", true),
-                (", no con EL.", false),
+                (", no con ", false),
+                ("EL", true),
+                (".", false),
             ]
         );
         assert_eq!(text_runs(""), Vec::new());
@@ -934,6 +942,30 @@ mod tests {
                             Some("Talk 1".to_owned()),
                             owned(&["¡Bienvenido!", "Habla conmigo de nuevo."])
                         ),
+                    ]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_talk_with_the_same_text_as_a_later_talk_of_the_person_is_not_shown() {
+        let toll = "Paga peaje.";
+        let lines = [
+            line(0, 0, BONIFACIO, toll),
+            line(1, 1, BONIFACIO, "Cuidado."),
+            line(2, 2, BONIFACIO, toll),
+            line(3, 3, Speaker::Hero, toll),
+        ];
+        assert_eq!(
+            summary(&people_entries(&lines)),
+            [
+                ("Indy".to_owned(), vec![(None, owned(&[toll]))]),
+                (
+                    "Bonifacio".to_owned(),
+                    vec![
+                        (Some("Talk 2".to_owned()), owned(&[toll])),
+                        (Some("Talk 1".to_owned()), owned(&["Cuidado."])),
                     ]
                 ),
             ]
@@ -1067,28 +1099,6 @@ mod tests {
                 (12, vec![Speaker::Tile(500)]),
             ]
         );
-        let cell = |mark| MapCell {
-            zone: Some(1),
-            kind: None,
-            visited: true,
-            mark: Some(mark),
-            locator_tile: None,
-            text: None,
-            needed_item: None,
-            people: Vec::new(),
-        };
-        assert_eq!(
-            place_name(Some(&cell(CellMark::Town)), Some(Terrain::Sand)),
-            "Start town"
-        );
-        assert_eq!(
-            place_name(
-                Some(&cell(CellMark::Puzzle { solved: false })),
-                Some(Terrain::Forest)
-            ),
-            "Forest"
-        );
-        assert_eq!(place_name(None, None), "Place");
     }
 
     fn block(head: f32, heights: &[f32], min_height: f32, keep: &[usize]) -> Block {
@@ -1217,6 +1227,16 @@ mod tests {
     }
 
     #[test]
+    fn a_line_end_of_the_text_starts_a_new_line() {
+        let text = "aaa\r\n\r\nbbb ccc\nddd";
+        let lines: Vec<&str> = wrap_text(text, 400.0, &style(400), &style(700), &FixedWidth)
+            .into_iter()
+            .map(|range| &text[range])
+            .collect();
+        assert_eq!(lines, ["aaa", "bbb ccc", "ddd"]);
+    }
+
+    #[test]
     fn words_of_capitals_are_measured_in_bold() {
         let regular = style(400);
         let wrap =
@@ -1245,10 +1265,10 @@ mod tests {
         assert!((first.items[0].height - label).abs() < 1e-3);
         let four_lines = 4.0 * metrics.line_height + metrics.line_padding_bottom + 1.0;
         assert!((first.items[1].height - four_lines).abs() < 1e-3);
-        // "Talked to · continued" at 6.5 px a letter: 2 lines in 100 px.
+        // "continued" at 6.5 px a letter: 1 line in 100 px.
         let head = metrics.name_line_height
             + metrics.head_gap
-            + 2.0 * metrics.subtitle_line_height
+            + metrics.subtitle_line_height
             + metrics.head_padding_bottom;
         assert!((first.head - head).abs() < 1e-3);
         assert!((first.min_height - 101.0).abs() < 1e-4);
@@ -1266,7 +1286,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(head_subtitle(&entries[0], true), "Talked to · continued");
-        assert_eq!(head_subtitle(&entries[1], false), "You");
+        assert_eq!(head_subtitle(true), Some("continued"));
+        assert_eq!(head_subtitle(false), None);
     }
 }

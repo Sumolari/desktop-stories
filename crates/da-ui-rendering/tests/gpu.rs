@@ -409,10 +409,21 @@ fn the_gpu_game_view_image_alone_equals_the_picture_at_the_integer_scale() {
 #[test]
 /// Known gap, checked only with `DA_UI_GPU_STRICT=1`: 69 of 6144 pixels (1.1 %) off: the GPU turns the layer quad with MSAA edges and its own bilinear filter.
 fn compare_turned_layers() {
-    compare_known_gap("turned_layers", &scenes::turned_layers(), &standard_textures());
+    compare_known_gap(
+        "turned_layers",
+        &scenes::turned_layers(),
+        &standard_textures(),
+    );
 }
 
 /// The shadows of the alpha of pictures, straight, turned and half clear.
+/// The GPU blurs a texture of half the size with sampled weights; the CPU blurs at the full
+/// size with three boxes. The pixels stay in the tolerance.
+#[test]
+fn compare_backdrop() {
+    compare("backdrop", &scenes::backdrop(1), &standard_textures());
+}
+
 #[test]
 fn compare_image_shadows() {
     compare(

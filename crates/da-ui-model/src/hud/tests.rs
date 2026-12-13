@@ -118,10 +118,7 @@ fn rect_of(shape: &HitShape) -> crate::IntRect {
 
 /// The regions that may lie on the clear view: the view, and the bubble that points into it.
 fn over_view_allowed(id: WidgetId) -> bool {
-    matches!(
-        id,
-        widget_id::VIEW | widget_id::BUBBLE | widget_id::BUBBLE_CLOSE
-    )
+    matches!(id, widget_id::VIEW | widget_id::BUBBLE)
 }
 
 #[test]
@@ -135,7 +132,7 @@ fn hits_stay_in_the_safe_area_and_off_the_clear_view() {
         assert!(out.hits.len() > 1, "hits at {viewport:?}");
         for hit in &out.hits {
             let rect = rect_of(&hit.shape);
-            if hit.id != widget_id::BUBBLE && hit.id != widget_id::BUBBLE_CLOSE {
+            if hit.id != widget_id::BUBBLE {
                 assert_eq!(
                     rect.intersection(&safe),
                     Some(rect),
@@ -234,10 +231,6 @@ fn targets_of_items_and_volumes() {
     assert_eq!(
         target(WidgetId(widget_id::VOLUME_FIRST.0 + 1)),
         Some(HudTarget::Volume(1))
-    );
-    assert_eq!(
-        target(widget_id::BUBBLE_CLOSE),
-        Some(HudTarget::BubbleClose)
     );
     assert_eq!(target(widget_id::TITLE), None);
 }
@@ -437,11 +430,11 @@ fn the_use_hint_with_no_selection_is_use_item_dimmed_for_keys_only() {
     }
 }
 
-/// The ✕ of the speech bubble shows for the mouse and touch only; the keyboard and the
+/// The ✕ of the speech bubble shows for touch only; the keyboard and the
 /// gamepad have the Continue prompt (answer A55). The hit region and the accessibility node
 /// follow the button.
 #[test]
-fn the_bubble_close_button_is_only_for_pointers() {
+fn the_bubble_has_no_close_button_for_any_input() {
     fn has_node(node: &A11yNode, id: WidgetId) -> bool {
         node.id == id || node.children.iter().any(|child| has_node(child, id))
     }
@@ -460,14 +453,12 @@ fn the_bubble_close_button_is_only_for_pointers() {
             &layout,
             &FakePainter,
         );
-        let pointer = matches!(input, InputKind::Mouse | InputKind::Touch);
-        let hit = out.hits.iter().any(|hit| hit.id == widget_id::BUBBLE_CLOSE);
-        let node = out
-            .a11y
+        let bubble_hits = out
+            .hits
             .iter()
-            .any(|node| has_node(node, widget_id::BUBBLE_CLOSE));
-        assert_eq!(hit, pointer, "{input:?}: hit region");
-        assert_eq!(node, pointer, "{input:?}: accessibility node");
+            .filter(|hit| hit.id == widget_id::BUBBLE)
+            .count();
+        assert_eq!(bubble_hits, 1, "{input:?}: only the bubble itself");
         assert!(
             out.a11y
                 .iter()
@@ -515,4 +506,52 @@ fn the_close_icon_is_drawn_inline_in_a_text() {
         .count();
     assert_eq!(icons, 1);
     assert!((end - 10.0 - ctx.icon_text_width(&text)).abs() < 0.01);
+}
+
+#[test]
+fn the_item_placeholder_of_the_bubble_shows_the_item_picture_and_name() {
+    let layout = compute_layout(Viewport::new(1440.0, 900.0, 1.0));
+    let mut state = sample_state();
+    let texts = |state: &HudState| -> Vec<String> {
+        build(state, &layout, &FakePainter)
+            .parts
+            .iter()
+            .flat_map(|part| &part.items)
+            .filter_map(|item| match item {
+                DrawItem::Text(line) => {
+                    Some(line.spans.iter().map(|span| span.text.as_str()).collect())
+                }
+                DrawItem::Image(image) if image.texture == crate::TextureId::Tiles => {
+                    Some(format!("[{:?}]", image.source))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let bubble = state.bubble.as_mut().unwrap();
+    bubble.text = crate::mention::mark(
+        "Tienes un ¢?",
+        Some(&crate::mention::Mention::new(Some(510), |_| "Lata".into())),
+        &|_| None,
+        &|_| unreachable!(),
+    );
+    let known = texts(&state);
+    let at = known.iter().position(|text| text == "Tienes un ").unwrap();
+    assert_eq!(known[at + 1], format!("[{:?}]", tile_source(510)));
+    assert_eq!(known[at + 2], "LATA");
+    assert_eq!(known[at + 3], "?");
+
+    let bubble = state.bubble.as_mut().unwrap();
+    bubble.text = crate::mention::mark(
+        "Tienes un ¢?",
+        Some(&crate::mention::Mention::new(None, |_| unreachable!())),
+        &|_| None,
+        &|_| unreachable!(),
+    );
+    let unknown = texts(&state);
+    let at = unknown
+        .iter()
+        .position(|text| text == "Tienes un ")
+        .unwrap();
+    assert_eq!(unknown[at + 1..at + 4], ["?", "ALGO", "?"]);
 }

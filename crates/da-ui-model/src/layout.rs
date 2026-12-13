@@ -29,6 +29,8 @@ pub enum LayoutKind {
     Portrait,
     PortraitScaled,
     CompactPortrait,
+    /// tvOS, T1: two slim rails beside the play area (decisions/input-siri-remote.md).
+    TvRails,
     NotSupported,
 }
 
@@ -46,6 +48,7 @@ impl LayoutKind {
             Self::Portrait => "portrait",
             Self::PortraitScaled => "portrait-scaled",
             Self::CompactPortrait => "compact-portrait",
+            Self::TvRails => "tv-rails",
             Self::NotSupported => "not-supported",
         }
     }
@@ -164,6 +167,25 @@ pub mod blocks {
     pub const INVENTORY_MIN_HEIGHT: f64 = 96.0;
     /// The space between the side columns and the top and bottom of the screen.
     pub const SIDE_EDGE: f64 = 16.0;
+}
+
+/// tvOS, T1 (board `TvLayouts`): the left rail has the health and the weapon, the right
+/// rail the selected item and the legend. Both rails start at the top of the clear view.
+/// tvOS: the play area and one sidebar on its right with health and weapon, the inventory
+/// (icons, with the use line of the selected item) and the legend in two rows at the bottom
+/// (answer D7, 2026-12-13).
+pub mod tv_rails {
+    /// The HUD parts of the sidebar, the text bubble and the dialogs draw this much larger
+    /// than on a computer screen, for a screen that is far from the player. The sizes below
+    /// are before this scale.
+    pub const SCALE: f64 = 1.6;
+    pub const SIDE: f64 = 440.0;
+    pub const GAP: f64 = 24.0;
+    pub const INVENTORY_MIN: f64 = 120.0;
+    /// The legend: two rows of two items.
+    pub const LEGEND_HEIGHT: f64 = 70.0;
+    /// The icon columns of the inventory.
+    pub const INVENTORY_COLUMNS: u32 = 7;
 }
 
 pub mod two_columns {
@@ -432,6 +454,8 @@ pub struct Viewport {
     pub touch: bool,
     /// Debug mode. The layout does not use it now; the JS layout did not use it either.
     pub debug: bool,
+    /// The screen is a TV (tvOS): a landscape screen gets the layout [`LayoutKind::TvRails`].
+    pub tv: bool,
 }
 
 impl Viewport {
@@ -445,6 +469,7 @@ impl Viewport {
             safe_area: Insets::default(),
             touch: false,
             debug: false,
+            tv: false,
         }
     }
 
@@ -465,12 +490,18 @@ impl Viewport {
             safe_area: safe_area_px.divided_by(dpr),
             touch,
             debug,
+            tv: false,
         }
     }
 
     #[must_use]
     pub fn with_touch(self, touch: bool) -> Self {
         Self { touch, ..self }
+    }
+
+    #[must_use]
+    pub fn with_tv(self, tv: bool) -> Self {
+        Self { tv, ..self }
     }
 
     #[must_use]
@@ -537,7 +568,7 @@ pub enum Part {
     JournalButton,
 }
 
-/// All parts, in the order of `PART_NAMES` in `layout.js`.
+/// All parts, in the order of `PART_NAMES` in `layout.js`, then the parts of this port.
 pub const PARTS: [Part; 12] = [
     Part::Play,
     Part::View,
@@ -822,6 +853,66 @@ fn landscape_fog(tile_pt: f64, height: f64, width_limit: f64) -> Option<f64> {
         fog_limit(height, tile_pt).min(width_limit),
         fog_limit(height + MAX_VERTICAL_OVERFLOW, tile_pt).min(width_limit),
     )
+}
+
+fn tv_rails(tile_pt: f64, space: Space) -> Option<Parts> {
+    let [side, gap, inventory_min, legend_height] = [
+        tv_rails::SIDE,
+        tv_rails::GAP,
+        tv_rails::INVENTORY_MIN,
+        tv_rails::LEGEND_HEIGHT,
+    ]
+    .map(|size| size * tv_rails::SCALE);
+    let health_height = blocks::HEALTH_HEIGHT * tv_rails::SCALE;
+    let column_gap = blocks::COLUMN_GAP * tv_rails::SCALE;
+    let area = space.content;
+    let width_limit = fog_limit(area.w - side - gap - blocks::SIDE_EDGE, tile_pt);
+    let fog = landscape_fog(tile_pt, area.h, width_limit)?;
+    let play_size = VIEW * tile_pt + 2.0 * fog;
+    let (play, view) = place_play(
+        area.x + (area.w - play_size - gap - side) / 2.0,
+        area.y + (area.h - play_size) / 2.0,
+        tile_pt,
+        fog,
+        space.snap,
+        Rounding::Nearest,
+    );
+    // The sidebar has the height of the view; when its parts do not fit, the height of the
+    // area (small tiles).
+    let need = health_height + inventory_min + legend_height + 2.0 * column_gap;
+    let (top, height) = if need <= view.h + EPSILON {
+        (view.y, view.h)
+    } else {
+        (area.y + blocks::SIDE_EDGE, area.h - 2.0 * blocks::SIDE_EDGE)
+    };
+    let right = clamp_to_box(
+        Rect::new(play.right() + gap, top, side, height),
+        area,
+        blocks::SIDE_EDGE,
+    );
+    if right.x < play.right() - EPSILON {
+        return None;
+    }
+    let health = Rect::new(right.x, right.y, side, health_height);
+    let legend = Rect::new(right.x, right.bottom() - legend_height, side, legend_height);
+    let inventory_y = health.bottom() + column_gap;
+    let inventory = Rect::new(
+        right.x,
+        inventory_y,
+        side,
+        legend.y - column_gap - inventory_y,
+    );
+    if inventory.h < inventory_min - EPSILON {
+        return None;
+    }
+    let mut parts = Parts::new(LayoutKind::TvRails, fog, play, view);
+    parts.scale = Some(tv_rails::SCALE);
+    let regions = &mut parts.rects;
+    regions.side_columns = vec![right];
+    regions.health = Some(health);
+    regions.inventory = Some(inventory);
+    regions.legend = Some(legend);
+    Some(parts)
 }
 
 fn two_columns(tile_pt: f64, space: Space) -> Option<Parts> {
@@ -1784,15 +1875,19 @@ enum Builder {
     Portrait,
     PortraitScaled,
     CompactPortrait,
+    TvRails,
 }
 
 /// Which builder to use. Desktop landscape picks two or three columns for each tile size.
-fn choose_builder(width: f64, height: f64, touch: bool) -> Option<Builder> {
+fn choose_builder(width: f64, height: f64, touch: bool, tv: bool) -> Option<Builder> {
     use kind_rule::{
         PORTRAIT_HEIGHT, PORTRAIT_SCALED_FROM, PORTRAIT_WIDTH, TABLET_LANDSCAPE_HEIGHT,
         TABLET_PORTRAIT_WIDTH, TOUCH_LANDSCAPE_HEIGHT, TOUCH_LANDSCAPE_WIDTH,
     };
     let (w, h) = (width, height);
+    if tv && w > h {
+        return Some(Builder::TvRails);
+    }
     if !touch && w > h {
         if w < SMALLEST_LANDSCAPE.w || h < SMALLEST_LANDSCAPE.h {
             return None;
@@ -1887,7 +1982,9 @@ pub fn compute_layout(viewport: Viewport) -> Layout {
     if !valid {
         return not_supported(viewport, options_popup);
     }
-    let Some(builder) = choose_builder(viewport.width, viewport.height, viewport.touch) else {
+    let Some(builder) =
+        choose_builder(viewport.width, viewport.height, viewport.touch, viewport.tv)
+    else {
         return not_supported(viewport, options_popup);
     };
     let space = Space {
@@ -1915,6 +2012,7 @@ pub fn compute_layout(viewport: Viewport) -> Layout {
             Builder::Portrait => portrait(tile, space),
             Builder::PortraitScaled => portrait_scaled(tile, &viewport),
             Builder::CompactPortrait => compact_portrait(tile, space),
+            Builder::TvRails => tv_rails(tile, space),
         };
         let Some(parts) = parts else { continue };
         let fade = (fog_rule::FADE * tile).min(parts.fog);

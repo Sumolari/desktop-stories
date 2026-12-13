@@ -2,8 +2,9 @@
 //! `createKey`, `dpad`, `stick`; `gamepads.js` `styles.dark`). The text of the JS used
 //! `system-ui`; here it is Josefin Sans, the font of all key text.
 
+use da_ui_model::input::gamepad_ids::RemoteKind;
 use da_ui_model::input::symbols::{
-    CenterKey, CenterShape, FaceGlyph, FaceSpot, FaceSymbol, PadGlyph, PadKeyShape,
+    CenterKey, CenterShape, FaceGlyph, FaceSpot, FaceSymbol, PadGlyph, PadKeyShape, RemotePart,
 };
 use da_ui_model::{GradientStop, Paint, Rgba, Shape};
 
@@ -23,6 +24,8 @@ const KEY_MIN_WIDTH: f32 = 40.0;
 const KEY_PADDING: f32 = 6.0;
 const ROUND_SIZE: f32 = 26.0;
 const BOTTOM: f32 = 3.0;
+/// The dot on a pressed touch surface (`C.ink` of `remote-glyphs.js`).
+const INK: Rgba = rgb(0x002A_1D10);
 
 /// The kinds of key boxes of `padKey` and `createKey`.
 #[derive(Clone, Copy)]
@@ -84,7 +87,9 @@ fn key_of(glyph: PadGlyph, size: f32) -> Option<(KeyKind, KeyFace<'static>)> {
             CenterShape::Round => (KeyKind::Round(size), KeyFace::Text(text.to_uppercase())),
             CenterShape::Pill => (KeyKind::Shoulder, KeyFace::Text(text.to_uppercase())),
         }),
-        PadGlyph::Face { .. } | PadGlyph::DPad | PadGlyph::Stick(_) => None,
+        PadGlyph::Face { .. } | PadGlyph::DPad | PadGlyph::Stick(_) | PadGlyph::Remote { .. } => {
+            None
+        }
     }
 }
 
@@ -121,6 +126,7 @@ pub(super) fn glyph(pen: &mut Pen<'_>, glyph: PadGlyph, size: f32) {
         PadGlyph::Face { spot, symbol } => face_button(pen, spot, symbol, size),
         PadGlyph::DPad => dpad(pen, size),
         PadGlyph::Stick(_) => stick(pen, &glyph.cap_text().unwrap_or_default(), size),
+        PadGlyph::Remote { kind, part } => remote(pen, kind, part, size),
         PadGlyph::Key { .. } | PadGlyph::Center(_) => {}
     }
 }
@@ -284,4 +290,91 @@ fn stick(pen: &mut Pen<'_>, letter: &str, size: f32) {
     pen.stroke(shape, KEY_LINE, 2.0, Ends::Plain);
     let style = pen.style(KEY_WEIGHT, KEY_FONT, 0.0);
     pen.label(letter, style, LIGHT, (half, half), 0.0);
+}
+
+/// A part of a Siri Remote on a round face (`glyph` of `remote-glyphs.js`, a 24-unit
+/// view box). Clickpad icons are round; touch surface icons are square.
+fn remote(pen: &mut Pen<'_>, kind: RemoteKind, part: RemotePart, size: f32) {
+    let half = size / 2.0;
+    let shape = pen.circle(half, half, half);
+    pen.fill(shape, KEY_LINE);
+    let shape = pen.circle(half, half, half - 1.0);
+    pen.fill(shape, FACE_BG);
+    pen.view_box(0.0, 0.0, (size, size), (24.0, 24.0));
+    match (kind, part) {
+        (RemoteKind::Clickpad, RemotePart::Directions | RemotePart::Press) => {
+            clickpad(pen, part == RemotePart::Press);
+        }
+        (RemoteKind::Touch, RemotePart::Directions | RemotePart::Press) => {
+            touch_surface(pen, part == RemotePart::Press);
+        }
+        (RemoteKind::Clickpad, RemotePart::Back) => {
+            let shape = pen.circle(12.0, 12.0, 9.5);
+            pen.stroke(shape, LIGHT, 1.4, Ends::Plain);
+            let shape = pen.path("M13.6 7.6L9.2 12L13.6 16.4");
+            pen.stroke(shape, LIGHT, 2.0, Ends::Round);
+        }
+        (RemoteKind::Touch, RemotePart::Back) => {
+            let shape = pen.circle(12.0, 12.0, 9.5);
+            pen.stroke(shape, LIGHT, 1.4, Ends::Plain);
+            pen.css_units();
+            let style = pen.style(KEY_WEIGHT, 5.6 * size / 24.0, 0.2 / 5.6);
+            pen.label("MENU", style, LIGHT, (half, half), 0.0);
+        }
+        (_, RemotePart::PlayPause) => {
+            let shape = pen.circle(12.0, 12.0, 9.5);
+            pen.stroke(shape, LIGHT, 1.4, Ends::Plain);
+            for part in [
+                "M7.4 8.6L12 12L7.4 15.4Z",
+                "M13.4 8.6H15V15.4H13.4Z",
+                "M16.2 8.6H17.8V15.4H16.2Z",
+            ] {
+                let shape = pen.path(part);
+                pen.fill(shape, LIGHT);
+            }
+        }
+    }
+    pen.css_units();
+}
+
+/// The clickpad: a ring in four parts round a center disc. `press` lights the disc, else
+/// the whole ring is lit (the edges walk).
+fn clickpad(pen: &mut Pen<'_>, press: bool) {
+    for quarter in [
+        "M5.6 5.6A9 9 0 0 1 18.4 5.6L15.2 8.8A4.5 4.5 0 0 0 8.8 8.8Z",
+        "M18.4 5.6A9 9 0 0 1 18.4 18.4L15.2 15.2A4.5 4.5 0 0 0 15.2 8.8Z",
+        "M18.4 18.4A9 9 0 0 1 5.6 18.4L8.8 15.2A4.5 4.5 0 0 0 15.2 15.2Z",
+        "M5.6 18.4A9 9 0 0 1 5.6 5.6L8.8 8.8A4.5 4.5 0 0 0 8.8 15.2Z",
+    ] {
+        let shape = pen.path(quarter);
+        pen.stroke(shape, LIGHT, 1.4, Ends::Plain);
+    }
+    if !press {
+        let shape = pen.circle(12.0, 12.0, 9.0);
+        pen.stroke(shape, GOLD, 2.4, Ends::Plain);
+    }
+    let shape = pen.circle(12.0, 12.0, 3.4);
+    if press {
+        pen.fill(shape.clone(), GOLD);
+    }
+    pen.stroke(shape, if press { GOLD } else { LIGHT }, 1.4, Ends::Plain);
+}
+
+/// The flat touch surface. `press` fills it, else its edges are lit with a thumb near one.
+fn touch_surface(pen: &mut Pen<'_>, press: bool) {
+    let frame = pen.path(
+        "M7 3.5H17A3.5 3.5 0 0 1 20.5 7V17A3.5 3.5 0 0 1 17 20.5H7A3.5 3.5 0 0 1 3.5 17V7A3.5 3.5 0 0 1 7 3.5Z",
+    );
+    if press {
+        pen.fill(frame.clone(), GOLD);
+        pen.stroke(frame, GOLD, 1.4, Ends::Plain);
+        let shape = pen.circle(12.0, 12.0, 2.6);
+        pen.fill(shape, INK);
+    } else {
+        pen.stroke(frame, LIGHT, 1.4, Ends::Plain);
+        let shape = pen.path("M8 6H16M18 8V16M8 18H16M6 8V16");
+        pen.stroke(shape, GOLD, 2.2, Ends::RoundCaps);
+        let shape = pen.circle(16.0, 9.0, 2.0);
+        pen.fill(shape, LIGHT);
+    }
 }

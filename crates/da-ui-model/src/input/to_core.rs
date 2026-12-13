@@ -55,6 +55,10 @@ pub trait GameCore {
     /// Whether an item is selected.
     fn selected(&self) -> bool;
     fn ui_context(&self) -> UiContext;
+    /// `Play::hero_faces_pushable`.
+    fn faces_pushable(&self) -> bool;
+    /// Holds (`down`) or lets go of the push button for the right mouse button.
+    fn hold_push(&mut self, down: bool, time: Duration);
 }
 
 impl GameCore for Play {
@@ -116,7 +120,23 @@ impl GameCore for Play {
     fn ui_context(&self) -> UiContext {
         Play::ui_context(self)
     }
+
+    fn faces_pushable(&self) -> bool {
+        self.hero_faces_pushable()
+    }
+
+    fn hold_push(&mut self, down: bool, time: Duration) {
+        self.input(da_input::Transition {
+            device: MOUSE_PUSH_DEVICE,
+            action: da_frontend::UiAction::Push.play_action(),
+            change: if down { Change::Down } else { Change::Up },
+            time,
+        });
+    }
 }
+
+/// The device of the push button that the right mouse button holds (answer E1).
+const MOUSE_PUSH_DEVICE: Device = Device::program(4);
 
 /// The geometry of the play area on the surface.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -191,6 +211,8 @@ pub struct PlayAreaPointers {
     taken: HashSet<u64>,
     /// Presses that can still be taps, by pointer id.
     taps: HashMap<u64, PendingTap>,
+    /// Right-button presses that hold the push button (answer E1), by pointer id.
+    pushes: HashSet<u64>,
 }
 
 impl PlayAreaPointers {
@@ -240,6 +262,7 @@ impl PlayAreaPointers {
     pub fn forget(&mut self) {
         self.taken.clear();
         self.taps.clear();
+        self.pushes.clear();
     }
 
     fn start_hold(&mut self, core: &mut impl GameCore, id: u64, time: Duration) {
@@ -281,6 +304,16 @@ impl PlayAreaPointers {
                 self.taps.insert(sample.id, tap);
                 core.walk_to(x, y, sample.time);
             }
+            PressRoute::Core
+                if sample.button == PointerButton::Secondary
+                    && context == UiContext::Game
+                    && core.faces_pushable() =>
+            {
+                // Answer E1: next to a pushable object the right button holds the push
+                // button until its release, with no attack.
+                self.pushes.insert(sample.id);
+                core.hold_push(true, sample.time);
+            }
             PressRoute::Core => core.play_area_pointer(action, x, y, sample.time),
         }
     }
@@ -313,6 +346,10 @@ impl PlayAreaPointers {
         cancel: bool,
     ) {
         if self.taken.remove(&sample.id) {
+            return;
+        }
+        if self.pushes.remove(&sample.id) {
+            core.hold_push(false, sample.time);
             return;
         }
         if let Some(tap) = self.taps.get(&sample.id).copied() {
@@ -450,12 +487,14 @@ mod tests {
         WalkTo(i32, i32),
         CancelWalk,
         Pointer(PointerAction, i32, i32),
+        Push(bool),
     }
 
     struct Recorder {
         calls: Vec<Call>,
         selected: bool,
         context: UiContext,
+        faces_pushable: bool,
     }
 
     impl Recorder {
@@ -464,6 +503,7 @@ mod tests {
                 calls: Vec::new(),
                 selected: false,
                 context: UiContext::Game,
+                faces_pushable: false,
             }
         }
 
@@ -506,6 +546,12 @@ mod tests {
         }
         fn play_area_pointer(&mut self, action: PointerAction, x: i32, y: i32, _: Duration) {
             self.calls.push(Call::Pointer(action, x, y));
+        }
+        fn faces_pushable(&self) -> bool {
+            self.faces_pushable
+        }
+        fn hold_push(&mut self, down: bool, _: Duration) {
+            self.calls.push(Call::Push(down));
         }
         fn selected(&self) -> bool {
             self.selected
@@ -694,6 +740,35 @@ mod tests {
         };
         pointers.pointer(&mut core, right, AREA);
         assert_eq!(core.take(), [Call::UseAt(5, 6), Call::Deselect]);
+    }
+
+    #[test]
+    fn next_to_a_pushable_object_the_right_button_holds_the_push_button() {
+        let mut core = Recorder::new();
+        let mut pointers = PlayAreaPointers::default();
+        let right = |phase, time| PointerSample {
+            button: PointerButton::Secondary,
+            ..sample(PointerKind::Mouse, phase, 5.0, 6.0, time)
+        };
+        pointers.pointer(&mut core, right(PointerPhase::Down, ms(0)), AREA);
+        pointers.pointer(&mut core, right(PointerPhase::Up, ms(10)), AREA);
+        assert_eq!(
+            core.take(),
+            [
+                Call::Pointer(PointerAction::SecondaryDown, 5, 6),
+                Call::Pointer(PointerAction::SecondaryUp, 5, 6),
+            ],
+            "else it attacks"
+        );
+        core.faces_pushable = true;
+        pointers.pointer(&mut core, right(PointerPhase::Down, ms(20)), AREA);
+        core.faces_pushable = false;
+        pointers.pointer(&mut core, right(PointerPhase::Up, ms(30)), AREA);
+        assert_eq!(
+            core.take(),
+            [Call::Push(true), Call::Push(false)],
+            "the hold ends at the release, also when the hero turns away (a pull)"
+        );
     }
 
     #[test]

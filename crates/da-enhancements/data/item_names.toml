@@ -1,0 +1,75 @@
+# The other names of items in the texts. The texts write an item name in capitals. When it is
+# not the tile name of the item (the tile names are short, some are cut), the journal and
+# the bubbles find the item here, and show the name as an item mention.
+
+[[item]]
+name = "MEDALLA DE SERPIENTE" # Medalla Serpie.
+tile = 100
+
+[[item]]
+name = "MEDALLA DEL JAGUAR" # Medalla Jaguar
+tile = 528
+
+[[item]]
+name = "CRÁNEO DE CRISTAL" # Cráneo Cristal
+tile = 451
+
+[[item]]
+name = "MÁSCARA DE DEMONIO" # Máscara Demonio
+tile = 441
+
+[[item]]
+name = "MÁSCARA FUNERARIA" # Másc. Funeraria
+tile = 526
+
+[[item]]
+name = "DAGA ÁGUILA" # Daga de Águila
+tile = 444
+
+[[item]]
+name = "LATA DE GASOLINA" # Lata Gasolina
+tile = 510
+
+[[item]]
+name = "LLAVE DE OBSIDIANA" # Llave Obsidiana
+tile = 512
+
+[[item]]
+name = "LLAVE DE ALEACIÓN" # Llave Aleación
+tile = 1043
+
+[[item]]
+name = "OJO DE OBSIDIANA" # Ojo Obsidiana
+tile = 695
+
+[[item]]
+name = "PLUMA DE QUETZAL" # Pluma Quetzal
+tile = 525
+
+[[item]]
+name = "PLUMAS DE QUETZAL" # Pluma Quetzal
+tile = 525
+
+[[item]]
+name = "CUENCOS DE BARRO" # Cuenco de Barro
+tile = 524
+
+[[item]]
+name = "TROZO DE CALENDARIO" # Trozo Calendar.
+tile = 708
+
+[[item]]
+name = "BARRIL DE PÓLVORA" # Barril Pólvora
+tile = 1083
+
+[[item]]
+name = "BOTELLA DE NITROGLICERINA" # Botella Nitrog.
+tile = 1086
+
+[[item]]
+name = "TALADRO DE ROCAS" # Taladro de Roca
+tile = 1124
+
+[[item]]
+name = "GANZÚA" # Ganzúa Tosca
+tile = 1126

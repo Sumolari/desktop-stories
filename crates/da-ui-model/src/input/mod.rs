@@ -28,6 +28,7 @@ pub mod key_style;
 pub mod pad_math;
 pub mod play_point;
 pub mod prompts;
+pub mod remote;
 pub mod route;
 pub mod swallow;
 pub mod symbols;

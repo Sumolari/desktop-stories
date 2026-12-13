@@ -5,6 +5,8 @@
 //! A port of the deleted `web/ui/hud-geometry.js` (read it with
 //! `git show 43f7f98:web/ui/hud-geometry.js`).
 
+use std::ops::Range;
+
 use crate::Rgba;
 use crate::layout::{GAME_TILE, Layout, LayoutKind, Rect, VIEW_TILES, js_round};
 
@@ -122,6 +124,7 @@ pub fn inventory_mode(kind: LayoutKind, inventory_columns: Option<u32>) -> Inven
     };
     match kind {
         TwoColumns | TouchLandscape | TabletLandscape | ThreeColumns => named(1),
+        LayoutKind::TvRails => icons(crate::layout::tv_rails::INVENTORY_COLUMNS),
         TabletPortrait => named(inventory_columns.unwrap_or(3)),
         Portrait => inventory_columns.map_or(row, named),
         PortraitScaled | CompactPortrait => row,
@@ -265,46 +268,70 @@ pub fn place_bubble(request: BubbleRequest) -> BubblePlace {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CapsPart {
     pub text: String,
-    /// A whole word of 3 or more capital letters.
+    /// A run of words in capitals (see [`caps_runs`]).
     pub caps: bool,
 }
 
-/// The text split into parts, where words of 3 or more capital letters are marked (`caps`)
-/// for the highlight of the journal and the bubbles. A word is a run of capital letters with
-/// no letter before it and no letter after it.
+/// The byte ranges of the runs of words in capitals of `text`, for the highlight of the
+/// journal and the bubbles (names, places, things). A word is a run of letters with no
+/// letter before or after it. Words in capitals with only spaces between them are one run
+/// ("CRÁNEO DE CRISTAL", "SI A LA"). A run of one letter only ("A veces") is not a run.
+#[must_use]
+pub fn caps_runs(text: &str) -> Vec<Range<usize>> {
+    // The words of capitals: their byte ranges and their letter counts.
+    let mut words: Vec<(Range<usize>, usize)> = Vec::new();
+    let mut word: Option<(usize, usize, bool)> = None;
+    let mut end = |word: Option<(usize, usize, bool)>, byte: usize| {
+        if let Some((start, letters, true)) = word {
+            words.push((start..byte, letters));
+        }
+    };
+    for (byte, letter) in text.char_indices() {
+        if is_letter(letter) {
+            let current = word.get_or_insert((byte, 0, true));
+            current.1 += 1;
+            current.2 &= is_capital(letter);
+        } else {
+            end(word.take(), byte);
+        }
+    }
+    end(word, text.len());
+    // Only spaces, at least one.
+    let spaces =
+        |range: Range<usize>| !range.is_empty() && text[range].chars().all(|letter| letter == ' ');
+    let mut runs: Vec<(Range<usize>, usize)> = Vec::new();
+    for (range, letters) in words {
+        match runs.last_mut() {
+            Some((run, run_letters)) if spaces(run.end..range.start) => {
+                run.end = range.end;
+                *run_letters += letters;
+            }
+            _ => runs.push((range, letters)),
+        }
+    }
+    runs.into_iter()
+        .filter(|(_, letters)| *letters > 1)
+        .map(|(run, _)| run)
+        .collect()
+}
+
+/// The text split into parts, where the runs of [`caps_runs`] are marked (`caps`).
 #[must_use]
 pub fn split_caps(text: &str) -> Vec<CapsPart> {
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
     let mut parts = Vec::new();
     let mut last = 0;
-    let mut i = 0;
-    while i < chars.len() {
-        let previous_is_letter = i > 0 && is_letter(chars[i - 1].1);
-        if previous_is_letter || !is_capital(chars[i].1) {
-            i += 1;
-            continue;
-        }
-        let mut end = i;
-        while end < chars.len() && is_capital(chars[end].1) {
-            end += 1;
-        }
-        let next_is_letter = end < chars.len() && is_letter(chars[end].1);
-        if end - i >= 3 && !next_is_letter {
-            let start_byte = chars[i].0;
-            let end_byte = chars.get(end).map_or(text.len(), |&(byte, _)| byte);
-            if start_byte > last {
-                parts.push(CapsPart {
-                    text: text[last..start_byte].to_owned(),
-                    caps: false,
-                });
-            }
+    for run in caps_runs(text) {
+        if run.start > last {
             parts.push(CapsPart {
-                text: text[start_byte..end_byte].to_owned(),
-                caps: true,
+                text: text[last..run.start].to_owned(),
+                caps: false,
             });
-            last = end_byte;
         }
-        i = end;
+        parts.push(CapsPart {
+            text: text[run.clone()].to_owned(),
+            caps: true,
+        });
+        last = run.end;
     }
     if last < text.len() {
         parts.push(CapsPart {
@@ -340,7 +367,7 @@ pub fn scroll_from_lines(scroll: f64, last_scroll: f64, max_scroll: f64) -> f64 
 mod tests {
     use super::{
         BubblePlace, BubbleRequest, CapsPart, GamePixel, InventoryMode, PLAY_AREA_PIXELS, Point,
-        client_to_game, game_to_stage, health_state, inventory_mode, place_bubble,
+        caps_runs, client_to_game, game_to_stage, health_state, inventory_mode, place_bubble,
         scroll_from_lines, scroll_to_show, split_caps, tile_side,
     };
     use crate::Rgba;
@@ -567,14 +594,23 @@ mod tests {
     }
 
     #[test]
-    fn split_caps_marks_whole_words_of_3_or_more_capitals() {
+    fn split_caps_marks_whole_words_of_capitals_also_short_ones() {
         assert_eq!(
             split_caps("¡Bienvenido a LUCASIO, señor Jones! OK ÁGUILA"),
             [
                 part("¡Bienvenido a ", false),
                 part("LUCASIO", true),
-                part(", señor Jones! OK ", false),
-                part("ÁGUILA", true),
+                part(", señor Jones! ", false),
+                part("OK ÁGUILA", true),
+            ]
+        );
+        assert_eq!(
+            split_caps("A veces SI. Y LA"),
+            [
+                part("A veces ", false),
+                part("SI", true),
+                part(". ", false),
+                part("Y LA", true)
             ]
         );
         assert_eq!(split_caps("ABCdef"), [part("ABCdef", false)]);
@@ -588,6 +624,23 @@ mod tests {
             [part("xABC ", false), part("DEF", true)]
         );
         assert_eq!(split_caps("ÑANDÚ"), [part("ÑANDÚ", true)]);
+    }
+
+    #[test]
+    fn caps_runs_join_words_with_only_spaces_between() {
+        let runs = |text: &str| -> Vec<String> {
+            caps_runs(text)
+                .into_iter()
+                .map(|run| text[run].to_owned())
+                .collect()
+        };
+        assert_eq!(runs("un valioso CRÁNEO DE CRISTAL."), ["CRÁNEO DE CRISTAL"]);
+        assert_eq!(runs("una LATA GASOLINA"), ["LATA GASOLINA"]);
+        assert_eq!(runs("ARCO Y FLECHA"), ["ARCO Y FLECHA"]);
+        assert_eq!(runs("LUCASIO y JONES"), ["LUCASIO", "JONES"]);
+        assert_eq!(runs("LUCASIO, JONES"), ["LUCASIO", "JONES"]);
+        assert_eq!(runs("ABC DE xyz"), ["ABC DE"]);
+        assert_eq!(runs("ABC DE FG HIJ"), ["ABC DE FG HIJ"]);
     }
 
     #[test]

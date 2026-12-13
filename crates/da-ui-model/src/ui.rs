@@ -36,16 +36,18 @@ mod tests;
 use std::time::Duration;
 
 use accesskit::{ActionRequest, TreeUpdate};
-use da_frontend::{Play, UiAction, UiContext, UiMode};
+use da_frontend::{Play, Toggles, UiAction, UiContext, UiMode};
 use da_input::{Change, Device, KeyCode, Transition, w3c_key};
 
 use crate::a11y::{A11yAction, A11yNode, A11yRole, A11yTree, ScrollDirection};
+use crate::dialogs::DialogId;
 use crate::fog::PlayCanvas;
 use crate::hit::{HitMap, Hover};
 use crate::hud::{self, HudOut, HudPainter, HudState, HudTarget};
 use crate::input::detect::{InputKind, InputTracker};
-use crate::input::gamepad_ids::{PadFamily, gamepad_family};
+use crate::input::gamepad_ids::{PadFamily, RemoteKind, gamepad_family};
 use crate::input::key_style::{KeyStyle, key_style};
+use crate::input::remote::{RemoteCommand, RemoteContext, RemoteInput};
 use crate::input::to_core::CoreInput;
 use crate::input::{InputEvent, Mods};
 use crate::layout::{Layout, Viewport, WindowLayout, window_layout};
@@ -59,7 +61,7 @@ use pointer::Pointers;
 const BUTTON_DEVICE: Device = Device::program(3);
 
 /// The scroll of the inventory for one wheel line, in CSS px.
-const WHEEL_LINE: f32 = 40.0;
+pub(crate) const WHEEL_LINE: f32 = 40.0;
 
 /// How long the name of an icon tile shows after a click (`TOOLTIP_MS`).
 const TOOLTIP_TIME: Duration = Duration::from_millis(1500);
@@ -127,6 +129,8 @@ pub enum Cursor {
     Arrow,
     /// Over an element that does something on a press.
     Hand,
+    /// Over a control that is disabled now (its accessibility node is disabled).
+    NotAllowed,
     /// The game hides the cursor (`Play::hides_cursor`).
     Hidden,
 }
@@ -206,6 +210,10 @@ pub struct Ui {
     continue_smaller: bool,
     tracker: InputTracker,
     core_input: CoreInput,
+    /// The Siri Remote: layout A and push mode (decisions/input-siri-remote.md).
+    remote: RemoteInput,
+    /// Debug: the UI acts as on tvOS, and each gamepad stands in for this Siri Remote.
+    tv_stand_in: Option<RemoteKind>,
     stack: ScreenStack,
     modal: modal::Modal,
     pointers: Pointers,
@@ -221,6 +229,9 @@ pub struct Ui {
     game_frame: u64,
     /// The host must upload the game picture at the next frame.
     upload: bool,
+    /// The toggles of the last frame: a change (for example the border lines of the fog)
+    /// changes the play-area picture also while the game is paused.
+    toggles: Toggles,
     /// The mute that the host knows: it starts unmuted, and each change of
     /// [`Play::muted`] gives [`HostRequest::Mute`].
     host_muted: bool,
@@ -230,7 +241,20 @@ pub struct Ui {
     tooltip: Option<(usize, Duration)>,
     /// The tiles in the atlas that the host has.
     atlas_tiles: Vec<u16>,
+    /// The modifier keys of the last key event (Ctrl for answer E4).
+    mods: Mods,
+    /// Mouse presses in the game that Ctrl made right-button presses, by pointer id.
+    ctrl_clicks: std::collections::HashSet<u64>,
 }
+
+/// The safe area of tvOS in points (the margins that the TV may cut off), for the TV debug
+/// switch.
+const TV_SAFE_AREA: crate::layout::Insets = crate::layout::Insets {
+    top: 60.0,
+    right: 80.0,
+    bottom: 60.0,
+    left: 80.0,
+};
 
 impl Ui {
     #[must_use]
@@ -244,6 +268,8 @@ impl Ui {
             continue_smaller: false,
             tracker: InputTracker::new(first),
             core_input: CoreInput::default(),
+            remote: RemoteInput::default(),
+            tv_stand_in: None,
             stack: ScreenStack::new(),
             modal: modal::Modal::default(),
             pointers: Pointers::default(),
@@ -255,11 +281,14 @@ impl Ui {
             last_root: None,
             game_frame: 0,
             upload: true,
+            toggles: Toggles::default(),
             host_muted: false,
             requests: Vec::new(),
             inventory_scroll: 0.0,
             tooltip: None,
             atlas_tiles: Vec::new(),
+            mods: Mods::default(),
+            ctrl_clicks: std::collections::HashSet::new(),
         }
     }
 
@@ -281,7 +310,26 @@ impl Ui {
         self.window.as_ref().map(|window| &window.layout)
     }
 
-    /// The input that the prompts show now (the last used device).
+    /// Tells whether the device has a fine pointer (a mouse or a trackpad). The UI then
+    /// thinks a keyboard is there (a laptop, a desktop, a tablet with a keyboard); with only
+    /// coarse pointers (touch) it shows the touch prompts and controls. It has an effect
+    /// only before the first input, and not on tvOS (answer F1).
+    pub fn set_fine_pointer(&mut self, fine: bool) {
+        if self.platform == Platform::TvOs {
+            return;
+        }
+        let first = if fine {
+            InputKind::Keyboard
+        } else {
+            InputKind::Touch
+        };
+        if self.tracker.start_with(first) {
+            self.lay_out();
+        }
+    }
+
+    /// The input that the prompts show now (answer F1: the last used keyboard or gamepad,
+    /// else the last mouse or touch).
     #[must_use]
     pub const fn input(&self) -> InputKind {
         self.tracker.kind()
@@ -309,7 +357,10 @@ impl Ui {
                 down,
                 repeat,
                 mods,
-            } => self.key(play, &code, &key, down, repeat, mods, time),
+            } => {
+                self.mods = mods;
+                self.key(play, &code, &key, down, repeat, mods, time);
+            }
             InputEvent::Pointer { .. } => {
                 let scale = self.scale();
                 let view = self.view_rect();
@@ -326,6 +377,7 @@ impl Ui {
                         x: sample.x,
                         y: sample.y,
                     };
+                    let sample = self.ctrl_click(sample, point);
                     let ends = matches!(
                         sample.phase,
                         crate::input::PointerPhase::Up | crate::input::PointerPhase::Cancel
@@ -373,16 +425,13 @@ impl Ui {
             }
             InputEvent::Gamepad {
                 index,
+                ref id,
                 ref buttons,
                 ref axes,
-                ..
-            } => {
-                let poll = self.core_input.poll_gamepad(index, buttons, axes, time);
-                let poll = self.screen_pad(play, poll, buttons, axes, time);
-                self.core_input.gamepad_to_core(play, &poll);
-            }
+            } => self.gamepad(play, index, id, buttons, axes, time),
             InputEvent::GamepadRemoved { .. } | InputEvent::Focus { .. } => {
                 if matches!(event, InputEvent::Focus { active: false }) {
+                    self.mods = Mods::default();
                     self.pointers.release_all(play, time);
                 }
                 self.core_input.to_core(play, &event, time);
@@ -393,6 +442,86 @@ impl Ui {
                 }
             }
         }
+    }
+
+    /// Answer E4: a mouse press with Ctrl in the game (not on a part of the HUD, with no
+    /// screen open) is a right-button press, until its release. No prompt shows it.
+    fn ctrl_click(
+        &mut self,
+        mut sample: crate::input::to_core::PointerSample,
+        point: PointF,
+    ) -> crate::input::to_core::PointerSample {
+        use crate::input::{PointerButton, PointerKind, PointerPhase};
+        let id = sample.id;
+        let right = match sample.phase {
+            PointerPhase::Down => {
+                let take = self.mods.ctrl
+                    && sample.kind == PointerKind::Mouse
+                    && sample.button == PointerButton::Primary
+                    && self.stack.screens().is_empty()
+                    && matches!(
+                        self.hits.hit_test(point).map(crate::hud::target),
+                        None | Some(Some(crate::hud::HudTarget::View))
+                    );
+                if take {
+                    self.ctrl_clicks.insert(id);
+                }
+                take
+            }
+            PointerPhase::Up | PointerPhase::Cancel => self.ctrl_clicks.remove(&id),
+            _ => self.ctrl_clicks.contains(&id),
+        };
+        if right {
+            sample.button = PointerButton::Secondary;
+            sample.buttons.secondary = sample.buttons.primary;
+            sample.buttons.primary = false;
+        }
+        sample
+    }
+
+    /// One poll of a gamepad: a Siri Remote goes through its translator first, then the
+    /// screens and the core get the controls.
+    fn gamepad(
+        &mut self,
+        play: &mut Play,
+        index: u32,
+        id: &str,
+        buttons: &[f32],
+        axes: &[f32],
+        time: Duration,
+    ) {
+        let mut poll = self.core_input.poll_gamepad(index, buttons, axes, time);
+        if self.pad_family(id).remote().is_some() {
+            let context = self.remote_context(play);
+            let (events, commands) = self
+                .remote
+                .translate(std::mem::take(&mut poll.events), context);
+            poll.events = events;
+            for command in commands {
+                match command {
+                    RemoteCommand::PauseMenu => self.open_dialog(play, DialogId::Pause, time),
+                }
+            }
+        }
+        let poll = self.screen_pad(play, poll, buttons, axes, time);
+        self.core_input.gamepad_to_core(play, &poll);
+    }
+
+    /// Where the input of a Siri Remote goes now.
+    fn remote_context(&self, play: &Play) -> RemoteContext {
+        if !self.stack.screens().is_empty() {
+            RemoteContext::Screen
+        } else if play.ui_context() == UiContext::Text {
+            RemoteContext::Text
+        } else {
+            RemoteContext::Game
+        }
+    }
+
+    /// Whether push mode of the Siri Remote is on.
+    #[must_use]
+    pub const fn remote_push_mode(&self) -> bool {
+        self.remote.push_mode()
     }
 
     /// An action of the accessibility adapter: the same as
@@ -406,8 +535,15 @@ impl Ui {
         modern(play);
         play.count_frame(time);
         self.core_input.play_area.tick(play, time);
+        for event in self.remote.tick(time) {
+            play.control(event);
+        }
         if play.advance_to(time) {
             self.game_frame += 1;
+            self.upload = true;
+        }
+        if play.toggles() != self.toggles {
+            self.toggles = play.toggles();
             self.upload = true;
         }
         self.follow_screens(play, time);
@@ -545,12 +681,38 @@ impl Ui {
         })
     }
 
+    /// Debug (web): with `Some(kind)`, the UI acts as on tvOS (layout T1) and each gamepad
+    /// stands in for a Siri Remote of `kind`: A is the press, X is Play/Pause, Start is
+    /// Back or MENU, and the D-pad and the left stick are the directions.
+    pub fn set_tv_stand_in(&mut self, remote: Option<RemoteKind>) {
+        self.tv_stand_in = remote;
+        self.lay_out();
+    }
+
+    /// The symbols and the translation of the gamepad with the id `pad_id`.
+    fn pad_family(&self, pad_id: &str) -> PadFamily {
+        self.tv_stand_in
+            .map_or_else(|| self.platform.pad_family(pad_id), RemoteKind::family)
+    }
+
     fn lay_out(&mut self) {
         let Some(viewport) = self.viewport else {
             return;
         };
-        let touch = self.tracker.kind() == InputKind::Touch;
-        let window = window_layout(viewport.with_touch(touch), self.continue_smaller);
+        let touch = self.tracker.touch();
+        let tv = self.platform == Platform::TvOs || self.tv_stand_in.is_some();
+        let mut viewport = viewport.with_touch(touch).with_tv(tv);
+        if self.tv_stand_in.is_some() {
+            // The TV debug switch keeps the tvOS safe area free, as an Apple TV (answer D13).
+            let safe = viewport.safe_area;
+            viewport = viewport.with_safe_area(crate::layout::Insets {
+                top: safe.top.max(TV_SAFE_AREA.top),
+                right: safe.right.max(TV_SAFE_AREA.right),
+                bottom: safe.bottom.max(TV_SAFE_AREA.bottom),
+                left: safe.left.max(TV_SAFE_AREA.left),
+            });
+        }
+        let window = window_layout(viewport, self.continue_smaller);
         if self.window.as_ref() != Some(&window) {
             self.window = Some(window);
             self.upload = true;
@@ -670,7 +832,6 @@ impl Ui {
                 play.set_muted(!play.muted());
             }
             HudTarget::BubbleContinue => press(play, UiAction::Interact, time),
-            HudTarget::BubbleClose => press(play, UiAction::CloseDialog, time),
             HudTarget::Attack => {
                 let action = if play.ui_context() == UiContext::Text {
                     UiAction::Interact
@@ -750,9 +911,20 @@ impl Ui {
         update
     }
 
+    /// The control `id` is disabled in the last accessibility tree.
+    fn is_disabled(&self, id: WidgetId) -> bool {
+        self.last_root
+            .as_ref()
+            .and_then(|root| find(root, id))
+            .is_some_and(|node| node.disabled)
+    }
+
     fn cursor(&self, play: &Play) -> Cursor {
         if play.hides_cursor() {
             return Cursor::Hidden;
+        }
+        if self.hover.current().is_some_and(|id| self.is_disabled(id)) {
+            return Cursor::NotAllowed;
         }
         if !self.stack.screens().is_empty() {
             return if self.hovers_screen_control() {
@@ -764,7 +936,7 @@ impl Ui {
         let map_available = play.has_map();
         match self.hover.current().and_then(hud::target) {
             Some(HudTarget::View | HudTarget::Weapon) | None => Cursor::Arrow,
-            Some(HudTarget::MapButton) if !map_available => Cursor::Arrow,
+            Some(HudTarget::MapButton) if !map_available => Cursor::NotAllowed,
             Some(_) => Cursor::Hand,
         }
     }
@@ -816,6 +988,13 @@ fn contains(node: &A11yNode, id: WidgetId) -> bool {
     node.id == id || node.children.iter().any(|child| contains(child, id))
 }
 
+fn find(node: &A11yNode, id: WidgetId) -> Option<&A11yNode> {
+    if node.id == id {
+        return Some(node);
+    }
+    node.children.iter().find_map(|child| find(child, id))
+}
+
 /// The item tiles that the HUD of `state` shows, sorted: the inventory, the weapon and the
 /// map tile of the map button.
 fn atlas_tiles(state: &HudState) -> Vec<u16> {
@@ -825,6 +1004,13 @@ fn atlas_tiles(state: &HudState) -> Vec<u16> {
         .chain(&state.weapon)
         .map(|item| item.tile)
         .chain([hud::MAP_TILE])
+        .chain(
+            state
+                .bubble
+                .iter()
+                .flat_map(|bubble| crate::mention::marked(&bubble.text))
+                .filter_map(|(_, mention)| mention.tile),
+        )
         .collect();
     tiles.sort_unstable();
     tiles.dedup();

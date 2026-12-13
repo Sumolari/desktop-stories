@@ -148,6 +148,7 @@ fn fake_journal() -> (Vec<JournalEntry>, Vec<JournalRequest>) {
                 name: None,
                 text: text.to_owned(),
                 request,
+                item: None,
             },
         )
         .collect();
@@ -246,6 +247,8 @@ fn draw(shot: &Shot) -> Pixmap {
         miniatures: false,
         terrain: &fake_terrain,
         item_name: &item_name,
+        teleports: &[],
+        item_named: &|_| None,
         face: &speaker_tile,
     };
     let mut screen = JournalScreen::new();

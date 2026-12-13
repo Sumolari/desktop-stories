@@ -43,7 +43,6 @@ impl LayerDraw {
     }
 
     /// Blends `view` (a texture of `width × height`, the size of the target) with `layer`.
-    #[expect(clippy::cast_precision_loss, reason = "UI sizes are far below 2^24")]
     pub fn push(
         &mut self,
         ctx: &GpuContext,
@@ -52,12 +51,38 @@ impl LayerDraw {
         height: u32,
         layer: &Layer,
     ) -> Range<u32> {
-        let start = u32::try_from(self.floats.len() / FLOATS).unwrap_or(u32::MAX);
-        let sampler = if layer.rotation.is_some() {
-            &ctx.linear
-        } else {
-            &ctx.nearest
+        self.push_with(ctx, view, (width, height), layer, layer.rotation.is_some())
+    }
+
+    /// Draws `view`, of any size, over the target of `width × height` with bilinear
+    /// filtering (the blurred texture of a backdrop).
+    pub fn push_stretched(
+        &mut self,
+        ctx: &GpuContext,
+        view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+    ) -> Range<u32> {
+        let layer = Layer {
+            opacity: u8::MAX,
+            filter: None,
+            cache: None,
+            rotation: None,
         };
+        self.push_with(ctx, view, (width, height), &layer, true)
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "UI sizes are far below 2^24")]
+    fn push_with(
+        &mut self,
+        ctx: &GpuContext,
+        view: &wgpu::TextureView,
+        (width, height): (u32, u32),
+        layer: &Layer,
+        linear: bool,
+    ) -> Range<u32> {
+        let start = u32::try_from(self.floats.len() / FLOATS).unwrap_or(u32::MAX);
+        let sampler = if linear { &ctx.linear } else { &ctx.nearest };
         let opacity = f32::from(layer.opacity) / 255.0;
         let sepia = match layer.filter {
             Some(Filter::Sepia { amount }) => amount.clamp(0.0, 1.0),

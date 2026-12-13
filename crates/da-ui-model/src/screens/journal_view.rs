@@ -121,6 +121,7 @@ use crate::input::gamepad_ids::PadFamily;
 use crate::input::prompts::PromptSymbol;
 use crate::input::symbols::{KeyCap, gamepad_glyph};
 use crate::layout::Layout;
+use crate::map::Direction;
 use crate::screens::ScreenKey;
 use crate::{DrawItem, PartId, PointF, RectF, WidgetId};
 
@@ -195,6 +196,9 @@ pub enum JournalInput {
     /// From a section body: open People at the talks of the people of `zone`. The screen
     /// does it itself; `Ui` never gets it.
     ReadInPeople { zone: u16 },
+    /// From the Map section during a teleport choice: teleport the hero to the world cell
+    /// `cell` and close the journal.
+    Teleport { cell: usize },
 }
 
 /// The tile of the face of `speaker` (`face` of `journal.js`): the hero tile for the hero,
@@ -312,8 +316,13 @@ pub struct JournalView<'a> {
     pub miniatures: bool,
     /// `Play::zone_terrain`. The screen keeps each result.
     pub terrain: &'a dyn Fn(u16) -> Option<Terrain>,
+    /// The world cells that a teleport can reach now (`Play::can_teleport_to`); empty when
+    /// no teleporter opened the map (`Play::teleport_choice`).
+    pub teleports: &'a [usize],
     /// `Play::item_name`.
     pub item_name: &'a dyn Fn(u16) -> String,
+    /// `Play::item_named`: the item tile of a name, for the item mentions.
+    pub item_named: &'a dyn Fn(&str) -> Option<u16>,
     /// The face tile of a speaker: [`speaker_tile`], with `Play::character_face` for a
     /// character.
     pub face: &'a dyn Fn(Speaker) -> Option<u16>,
@@ -372,6 +381,11 @@ pub trait SectionBody {
     fn scroll(&mut self, _delta: f32) -> JournalInput {
         JournalInput::Unused
     }
+    /// Siri Remote (J2): a step in `direction` leaves the content of the section, so the
+    /// focus goes to the tabs.
+    fn leaves_at(&self, _direction: Direction) -> bool {
+        true
+    }
     fn pad_down(&mut self, _control: Control, _now: Duration) -> JournalInput {
         JournalInput::Unused
     }
@@ -429,6 +443,8 @@ pub struct JournalScreen {
     /// "Read in People": the zone to show at the next build.
     pending_zone: Option<u16>,
     focus: Option<WidgetId>,
+    /// Siri Remote (J2): the focus is on the tabs.
+    on_tabs: bool,
     /// The focusable widgets of the last build, in the order of Tab.
     focus_order: Vec<WidgetId>,
     terrains: BTreeMap<u16, Option<Terrain>>,
@@ -448,6 +464,7 @@ impl Default for JournalScreen {
             last_len: None,
             pending_zone: None,
             focus: None,
+            on_tabs: false,
             focus_order: Vec::new(),
             terrains: BTreeMap::new(),
             hints: hints::HintsSection::default(),
@@ -481,6 +498,7 @@ impl JournalScreen {
         self.page = 0;
         self.pending_zone = None;
         self.focus = None;
+        self.on_tabs = false;
         self.hints.reset();
         self.map.reset();
     }
@@ -708,6 +726,69 @@ impl JournalScreen {
         self.action(&actions)
     }
 
+    /// A control of a Siri Remote went down at `now` (J2, decisions/input-siri-remote.md).
+    /// Up from the top of the content, or left from its left side, moves the focus to the
+    /// tabs. On the tabs, up and down choose a tab, and right or the press go back to the
+    /// page. Other controls go to [`Self::pad_down`].
+    pub fn remote_pad_down(
+        &mut self,
+        control: Control,
+        table: &BindingTable,
+        now: Duration,
+    ) -> JournalInput {
+        let direction = map_input::pad_direction(control);
+        if self.on_tabs {
+            return match (direction, control) {
+                (Some(Direction::Up), _) => self.choose_tab(-1),
+                (Some(Direction::Down), _) => self.choose_tab(1),
+                (Some(Direction::Right), _) | (_, Control::Gamepad(GamepadButton::South)) => {
+                    self.on_tabs = false;
+                    self.focus = None;
+                    JournalInput::Used
+                }
+                (Some(Direction::Left), _) => JournalInput::Used,
+                _ => self.pad_down(control, table, now),
+            };
+        }
+        let Some(direction) = direction else {
+            return self.pad_down(control, table, now);
+        };
+        if matches!(direction, Direction::Up | Direction::Left) && self.leaves_at(direction) {
+            self.on_tabs = true;
+            self.focus = Some(tab_id(self.section));
+            return JournalInput::Used;
+        }
+        match (self.section, direction) {
+            (Section::People, Direction::Left) => self.turn_page(-1),
+            (Section::People, Direction::Right) => self.turn_page(1),
+            (Section::Hints, Direction::Up) => self.scroll(-SCROLL_STEP),
+            (Section::Hints, Direction::Down) => self.scroll(SCROLL_STEP),
+            (Section::People | Section::Hints, _) => JournalInput::Used,
+            (Section::Map, _) => self.pad_down(control, table, now),
+        }
+    }
+
+    /// Siri Remote (J2): the focus is on the tabs.
+    #[must_use]
+    pub const fn on_tabs(&self) -> bool {
+        self.on_tabs
+    }
+
+    fn leaves_at(&mut self, direction: Direction) -> bool {
+        match self.section {
+            Section::People => direction == Direction::Up || self.page == 0,
+            Section::Hints | Section::Map => {
+                self.body().is_none_or(|body| body.leaves_at(direction))
+            }
+        }
+    }
+
+    fn choose_tab(&mut self, delta: i32) -> JournalInput {
+        let used = self.set_section(self.section.step(delta));
+        self.focus = Some(tab_id(self.section));
+        used
+    }
+
     /// A gamepad control went up at `now`.
     pub fn pad_up(&mut self, control: Control, now: Duration) -> JournalInput {
         let used = self
@@ -779,6 +860,16 @@ impl JournalScreen {
     /// The screen, its hit regions and its accessibility nodes.
     #[must_use]
     pub fn build(&mut self, view: &JournalView<'_>) -> JournalOut {
+        let marked = marked_lines(view);
+        let mentioned: Vec<u16> = marked
+            .iter()
+            .flat_map(|line| crate::mention::marked(&line.text))
+            .filter_map(|(_, mention)| mention.tile)
+            .collect();
+        let view = &JournalView {
+            lines: &marked,
+            ..*view
+        };
         let length = view.lines.len();
         if let Some(last) = self.last_len {
             if length < last {
@@ -856,10 +947,31 @@ impl JournalScreen {
             hits: out.hits,
             node: out.node,
             focus: out.focus.or(self.focus),
-            tiles: out.tiles,
+            tiles: out.tiles.into_iter().chain(mentioned).collect(),
             miniatures: out.miniatures,
         }
     }
+}
+
+/// The lines of `view` with their item mentions marked (see [`crate::mention::mark`]): the
+/// item placeholder becomes the item of the line, and each item name in capitals its item.
+fn marked_lines(view: &JournalView<'_>) -> Vec<JournalEntry> {
+    let name_of = |tile| (view.item_name)(tile);
+    view.lines
+        .iter()
+        .map(|line| {
+            let placeholder = crate::mention::Mention::new(line.item, name_of);
+            JournalEntry {
+                text: crate::mention::mark(
+                    &line.text,
+                    Some(&placeholder),
+                    view.item_named,
+                    &name_of,
+                ),
+                ..line.clone()
+            }
+        })
+        .collect()
 }
 
 /// The section of a digit key 1 to 3 (`DigitN` of `journal.js`).

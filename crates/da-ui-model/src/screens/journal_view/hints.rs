@@ -12,12 +12,13 @@
 //! This file also has the parts that the Map sheet uses: the page head, the rules and the
 //! scroll of the pages.
 
-use super::people::{MiniMaps, device_metrics, mini_map, mini_size, rich_text};
+use super::people::{MiniMaps, RichLines, device_metrics, mini_map, mini_size, rich_text};
 use super::{Form, JournalInput, SectionBody, SectionOut, SectionView, ids};
 use crate::a11y::{A11yAction, A11yNode, A11yRole, ScrollDirection};
 use crate::hud::draw::{Ctx, LINE_HEIGHT_EM, Text, focus_ring, hit, inset, round_rect};
 use crate::input::WheelUnit;
 use crate::journal::{HintRequest, PeopleMetrics, hint_requests};
+use crate::map::Direction;
 use crate::theme::{FontRole, ink, rgba};
 use crate::{
     DrawItem, Layer, Paint, PathCmd, PointF, RectF, Rgba, Rotation, Shape, Stroke, TextMeasure,
@@ -47,6 +48,14 @@ pub(super) struct Measure<'a>(pub &'a Ctx<'a>);
 impl TextMeasure for Measure<'_> {
     fn width(&self, text: &str, style: &TextStyle) -> f32 {
         self.0.width(text, style)
+    }
+
+    fn baseline(&self, style: &TextStyle) -> f32 {
+        self.0.painter.baseline(style)
+    }
+
+    fn cap_height(&self, style: &TextStyle) -> f32 {
+        self.0.painter.cap_height(style)
     }
 }
 
@@ -384,7 +393,15 @@ fn paragraphs(
     let measure = Measure(ctx);
     let mut y = top;
     for text in texts {
-        y += rich_text(items, text, left, y, metrics.body_width, metrics, &measure);
+        y += rich_text(
+            items,
+            text,
+            left,
+            y,
+            metrics.body_width,
+            &RichLines::of(metrics),
+            &measure,
+        );
         y += metrics.line_padding_bottom;
     }
     y - top
@@ -421,18 +438,28 @@ impl<'a> Card<'a> {
         }
     }
 
+    /// The head of the card: the name of the person, or "Note to self" for a thought of the
+    /// hero (a request of Indy).
+    fn who(&self) -> String {
+        if self.request.key == da_frontend::Speaker::Hero {
+            "Note to self".to_owned()
+        } else {
+            self.request.label.name.clone()
+        }
+    }
+
     /// The accessible name: the person, the request and, for a done request, the answer.
     fn name(&self) -> String {
         let mut name = format!(
             "{}: {}",
-            self.request.label.name,
-            self.request.ask.join(" ")
+            self.who(),
+            crate::mention::plain(&self.request.ask.join(" "))
         );
         if self.done {
             name.push_str(" Done.");
             if !self.request.then.is_empty() {
                 name.push_str(" Then: ");
-                name.push_str(&self.request.then.join(" "));
+                name.push_str(&crate::mention::plain(&self.request.then.join(" ")));
             }
         }
         name
@@ -466,8 +493,9 @@ impl<'a> Card<'a> {
             &self.request.label.name,
         );
         let x = at.x + width - metrics.body_width;
+        let who = self.who();
         let name = Text {
-            words: &self.request.label.name,
+            words: &who,
             role: FontRole::Item,
             style: metrics.name,
             color: ink::RUST,
@@ -804,6 +832,10 @@ impl SectionBody for HintsSection {
 
     fn scroll(&mut self, delta: f32) -> JournalInput {
         self.scroll.action(delta)
+    }
+
+    fn leaves_at(&self, direction: Direction) -> bool {
+        direction == Direction::Left || self.scroll.offset(0) <= 0.0
     }
 
     fn wheel(&mut self, point: PointF, dy: f32, unit: WheelUnit) -> JournalInput {

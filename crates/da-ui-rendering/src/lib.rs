@@ -15,6 +15,7 @@ pub mod gpu;
 pub mod hud;
 pub mod icons;
 pub mod path;
+pub mod recent;
 pub mod select;
 pub mod text;
 pub mod texture;

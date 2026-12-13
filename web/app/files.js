@@ -37,18 +37,22 @@ export function addFile(game, fileName, bytes, log) {
  * game has no sound or no help.
  */
 export async function loadServedFiles(game, log) {
-  for (const name of [
+  const names = [
     ...WebGame.driver_file_names(),
     ...game.sound_files(),
     WebGame.help_file_name(),
-  ]) {
-    if (name === "deskadv.exe") continue;
-    const packed = `${name.slice(0, -1)}_`;
-    const bytes = await fetchBytes(`game/${packed}`)
-      .catch(() => fetchBytes(`game/${name}`))
-      .catch(() => null);
-    if (bytes) addFile(game, name, bytes, log);
-  }
+  ].filter((name) => name !== "deskadv.exe");
+  // All requests at once; the files go to the game in the order of `names`.
+  const files = await Promise.all(
+    names.map((name) =>
+      fetchBytes(`game/${name.slice(0, -1)}_`)
+        .catch(() => fetchBytes(`game/${name}`))
+        .catch(() => null),
+    ),
+  );
+  names.forEach((name, index) => {
+    if (files[index]) addFile(game, name, files[index], log);
+  });
 }
 
 /**
@@ -58,21 +62,26 @@ export async function loadServedFiles(game, log) {
  */
 export function serveWorldFiles(game, fileInput) {
   const bytes = game.take_world_file();
-  if (bytes) {
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
-    link.download = WebGame.world_file_name();
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-  }
+  if (bytes) downloadFile(bytes, WebGame.world_file_name());
   if (game.take_open_world()) fileInput.click();
 }
 
-/** Downloads `bytes` as a file with the name `name` (the Save dialog of the new UI). */
+/** How long the file of a download stays readable. */
+const DOWNLOAD_MS = 60_000;
+
+/**
+ * Downloads `bytes` as a file with the name `name`. The link is in the page during the
+ * click, and its file stays readable for `DOWNLOAD_MS`: a browser can read the file after
+ * the click, and a download stops if the file goes before that.
+ */
 export function downloadFile(bytes, name) {
+  const url = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
   const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
+  link.href = url;
   link.download = name;
+  link.hidden = true;
+  document.body.append(link);
   link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), DOWNLOAD_MS);
 }

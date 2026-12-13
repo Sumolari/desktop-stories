@@ -34,6 +34,8 @@ pub struct Session {
     /// The script waits of the last tick that have not ended, in order: the time at
     /// which each ends, and the state that the screen shows.
     waits: VecDeque<(Duration, GameState)>,
+    /// The time at which the first wait of [`Self::waits`] started.
+    wait_start: Duration,
     /// The walk of [`Session::walk_to`] that goes on.
     walk: Option<Walk>,
     /// The left button went up during a text, which keeps the walk of the button: the
@@ -68,6 +70,7 @@ impl Session {
             last_tick: now,
             time: None,
             waits: VecDeque::new(),
+            wait_start: now,
             walk: None,
             release_after_text: false,
         }
@@ -272,6 +275,7 @@ impl Session {
                 if *end > self.now {
                     return outcomes;
                 }
+                self.wait_start = *end;
                 self.waits.pop_front();
             }
             for command in std::mem::take(&mut self.queued) {
@@ -290,6 +294,7 @@ impl Session {
             self.waits = waits(&outcome);
             let waited: Duration = self.waits.iter().map(|(time, _)| *time).sum();
             self.last_tick = timer::time_of(outcome.state.timer.free).saturating_sub(waited);
+            self.wait_start = self.last_tick;
             let mut end = self.last_tick;
             for (time, _) in &mut self.waits {
                 end += *time;
@@ -332,6 +337,20 @@ impl Session {
             return end.saturating_sub(self.now);
         }
         self.next_tick().saturating_sub(self.now)
+    }
+
+    /// The part of the first script wait that went by, from 0 up to (not including) 1; `None`
+    /// when no wait goes on. For a front end that draws the edge slide between its steps.
+    #[must_use]
+    pub fn wait_progress(&self) -> Option<f64> {
+        let (end, _) = self.waits.front()?;
+        let length = end.saturating_sub(self.wait_start).as_secs_f64();
+        let gone = self.now.saturating_sub(self.wait_start).as_secs_f64();
+        Some(if length == 0.0 {
+            0.0
+        } else {
+            (gone / length).min(1.0)
+        })
     }
 
     /// The part of the time between the last tick and the next one that went by, from 0
@@ -551,14 +570,20 @@ mod tests {
         assert!(wall_shown(&session));
         let wait = timer::BIOS_TICK * 4;
         assert_eq!(session.until_next_tick(), wait, "200 ms in BIOS ticks");
+        assert_eq!(session.wait_progress(), Some(0.0));
         assert_eq!(
             session.advance(&game, wait.saturating_sub(Duration::from_nanos(1))),
             []
+        );
+        assert!(
+            session.wait_progress().is_some_and(|part| part > 0.99),
+            "the wait ends"
         );
         assert!(wall_shown(&session));
         let after = session.advance(&game, Duration::from_nanos(1));
         assert_eq!(after.len(), 1, "the tick that fell due during the wait");
         assert!(!wall_shown(&session));
+        assert_eq!(session.wait_progress(), None);
         assert_eq!(
             session.until_next_tick(),
             timer::BIOS_TICK * 2,

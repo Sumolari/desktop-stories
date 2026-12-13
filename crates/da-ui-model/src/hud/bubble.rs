@@ -1,6 +1,6 @@
 //! The speech bubble: torn parchment over the play area, the chevron tip on the anchor pixel,
 //! up to 7 lines that scroll with a fade, words in capitals on a gold band, one "Continue"
-//! prompt, and a close button for the mouse and touch. Port of `parts/bubble.js` and its CSS.
+//! prompt. Port of `parts/bubble.js` and its CSS.
 
 use super::draw::{Ctx, LINE_HEIGHT_EM, Text, hit, outset, shadow};
 use super::{BubbleState, HudOut, HudState, Symbol, part_id, widget_id};
@@ -11,10 +11,10 @@ use crate::hud_geometry::{
 use crate::input::detect::InputKind;
 use crate::input::symbols::MouseSymbol;
 use crate::layout::Rect;
+use crate::mention::{self, Mention};
 use crate::theme::{CAPS_BAND, FontRole, ink, paper, rgba};
 use crate::{
-    DrawItem, GradientStop, Paint, PointF, RectF, Rgba, Shape, Stroke, TextLine, TextSpan,
-    TextStyle,
+    DrawItem, GradientStop, Layer, Paint, PointF, RectF, Rgba, Shape, TextLine, TextSpan, TextStyle,
 };
 
 const MAX_LINES: usize = 7;
@@ -65,20 +65,34 @@ const CHEVRON_SHAPE: [(f32, f32); 7] = [
     (0.07, 0.30),
 ];
 
-/// One line of the bubble: its spans, and the gap above it (a new paragraph).
+/// One line of the bubble: its parts, and the gap above it (a new paragraph).
 struct Line {
-    spans: Vec<TextSpan>,
+    parts: Vec<LinePart>,
     paragraph_start: bool,
 }
 
-/// The text in lines of at most `width`: paragraphs at the line ends of the text, words in
-/// capitals in bold on the gold band.
-fn wrap(ctx: &Ctx<'_>, text: &str, width: f32, regular: TextStyle, bold: TextStyle) -> Vec<Line> {
-    let mut lines = Vec::new();
-    for paragraph in text.lines().filter(|line| !line.trim().is_empty()) {
-        // Words with their style; a word can have parts in two styles ("NAME's").
-        let mut words: Vec<Vec<(String, bool)>> = vec![Vec::new()];
-        for part in split_caps(paragraph) {
+/// A part of a line: text, or an item mention.
+#[derive(Clone)]
+enum LinePart {
+    Text(TextSpan),
+    Mention(Mention),
+}
+
+/// A piece of a word: plain text, a word in capitals, or an item mention.
+#[derive(Clone, PartialEq, Eq)]
+enum Piece {
+    Plain(String),
+    Caps(String),
+    Mention(Mention),
+}
+
+/// The pieces of the words of `paragraph`, a text with marked mentions
+/// ([`mention::mark`]). A word can have pieces in two styles ("NAME's", a mention and "?");
+/// a mention is never split.
+fn words_of(paragraph: &str) -> Vec<Vec<Piece>> {
+    let mut words: Vec<Vec<Piece>> = vec![Vec::new()];
+    let plain = |words: &mut Vec<Vec<Piece>>, text: &str| {
+        for part in split_caps(text) {
             for (index, piece) in part.text.split(' ').enumerate() {
                 if index > 0 {
                     words.push(Vec::new());
@@ -86,21 +100,49 @@ fn wrap(ctx: &Ctx<'_>, text: &str, width: f32, regular: TextStyle, bold: TextSty
                 if !piece.is_empty()
                     && let Some(word) = words.last_mut()
                 {
-                    word.push((piece.to_owned(), part.caps));
+                    word.push(if part.caps {
+                        Piece::Caps(piece.to_owned())
+                    } else {
+                        Piece::Plain(piece.to_owned())
+                    });
                 }
             }
         }
-        let word_width = |word: &[(String, bool)]| -> f32 {
-            word.iter()
-                .map(|(piece, caps)| ctx.width(piece, if *caps { &bold } else { &regular }))
-                .sum()
-        };
-        let space = ctx.width(" ", &regular);
-        let mut current: Vec<(String, bool)> = Vec::new();
+    };
+    let mut at = 0;
+    for (range, found) in mention::marked(paragraph) {
+        plain(&mut words, &paragraph[at..range.start]);
+        if let Some(word) = words.last_mut() {
+            word.push(Piece::Mention(found));
+        }
+        at = range.end;
+    }
+    plain(&mut words, &paragraph[at..]);
+    words.retain(|word| !word.is_empty());
+    words
+}
+
+/// The text (with marked mentions) in lines of at most `width`: paragraphs at the line ends
+/// of the text, words in capitals in bold on the gold band.
+fn wrap(
+    ctx: &Ctx<'_>,
+    text: &str,
+    width: f32,
+    (regular, bold): (TextStyle, TextStyle),
+) -> Vec<Line> {
+    let mut lines = Vec::new();
+    let piece_width = |piece: &Piece| match piece {
+        Piece::Plain(text) => ctx.width(text, &regular),
+        Piece::Caps(text) => ctx.width(text, &bold),
+        Piece::Mention(mention) => mention.width(&regular, ctx.painter),
+    };
+    let space = ctx.width(" ", &regular);
+    for paragraph in text.lines().filter(|line| !line.trim().is_empty()) {
+        let mut current: Vec<Piece> = Vec::new();
         let mut used = 0.0;
         let mut first = true;
-        for word in words.into_iter().filter(|word| !word.is_empty()) {
-            let w = word_width(&word);
+        for word in words_of(paragraph) {
+            let w: f32 = word.iter().map(piece_width).sum();
             if !current.is_empty() && used + space + w > width {
                 lines.push(make_line(&current, first, regular, bold));
                 first = false;
@@ -108,7 +150,7 @@ fn wrap(ctx: &Ctx<'_>, text: &str, width: f32, regular: TextStyle, bold: TextSty
                 used = 0.0;
             }
             if !current.is_empty() {
-                current.push((" ".to_owned(), false));
+                current.push(Piece::Plain(" ".to_owned()));
                 used += space;
             }
             current.extend(word);
@@ -121,26 +163,66 @@ fn wrap(ctx: &Ctx<'_>, text: &str, width: f32, regular: TextStyle, bold: TextSty
     lines
 }
 
-fn make_line(
-    pieces: &[(String, bool)],
-    paragraph_start: bool,
+/// Draws `line` from `origin` (the text origin of its first part).
+fn draw_line(
+    items: &mut Vec<DrawItem>,
+    ctx: &Ctx<'_>,
+    line: &Line,
+    origin: PointF,
     regular: TextStyle,
-    bold: TextStyle,
-) -> Line {
+) {
+    let mut x = origin.x;
     let mut spans: Vec<TextSpan> = Vec::new();
-    for (text, caps) in pieces {
-        match spans.last_mut() {
-            Some(span) if span.band.is_some() == *caps => span.text.push_str(text),
-            _ => spans.push(TextSpan {
+    let flush = |items: &mut Vec<DrawItem>, spans: &mut Vec<TextSpan>, x: &mut f32| {
+        if spans.is_empty() {
+            return;
+        }
+        let width: f32 = spans
+            .iter()
+            .map(|span| ctx.width(&span.text, &span.style))
+            .sum();
+        items.push(DrawItem::Text(TextLine {
+            origin: PointF::new(*x, origin.y),
+            spans: std::mem::take(spans),
+            max_width: None,
+        }));
+        *x += width;
+    };
+    for part in &line.parts {
+        match part {
+            LinePart::Text(span) => spans.push(span.clone()),
+            LinePart::Mention(mention) => {
+                flush(items, &mut spans, &mut x);
+                x += mention.draw(items, x, origin.y, &regular, ctx.painter);
+            }
+        }
+    }
+    flush(items, &mut spans, &mut x);
+}
+
+fn make_line(pieces: &[Piece], paragraph_start: bool, regular: TextStyle, bold: TextStyle) -> Line {
+    let mut parts: Vec<LinePart> = Vec::new();
+    for piece in pieces {
+        let (text, caps) = match piece {
+            Piece::Mention(mention) => {
+                parts.push(LinePart::Mention(mention.clone()));
+                continue;
+            }
+            Piece::Plain(text) => (text, false),
+            Piece::Caps(text) => (text, true),
+        };
+        match parts.last_mut() {
+            Some(LinePart::Text(span)) if span.band.is_some() == caps => span.text.push_str(text),
+            _ => parts.push(LinePart::Text(TextSpan {
                 text: text.clone(),
-                style: if *caps { bold } else { regular },
+                style: if caps { bold } else { regular },
                 color: ink::INK,
                 band: caps.then_some(CAPS_BAND),
-            }),
+            })),
         }
     }
     Line {
-        spans,
+        parts,
         paragraph_start,
     }
 }
@@ -159,18 +241,22 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     else {
         return;
     };
-    let k = ctx.dpr as f32;
-    let width_css = MAX_WIDTH.min(play.w - 2.0 * EDGE);
+    // `k`: device px for each unit of size (the layout scale included, as the HUD parts);
+    // `at`: device px for each CSS px of a place on the screen.
+    let k = ctx.s;
+    let at = ctx.dpr as f32;
+    let z = ctx.layout.scale;
+    let width_css = MAX_WIDTH.min((play.w - 2.0 * EDGE) / z);
     let font = if view.w >= LARGE_FONT_FROM_VIEW {
         17.0
     } else {
         15.0
     };
-    let regular = FontRole::Paper.style(font, ctx.dpr);
-    let bold = FontRole::PaperBold.style(font, ctx.dpr);
+    let regular = FontRole::Paper.style(font, ctx.dpr * z);
+    let bold = FontRole::PaperBold.style(font, ctx.dpr * z);
     let width = width_css as f32 * k;
     let text_width = width - (2.0 * PAD_SIDE + 8.0) * k;
-    let lines = wrap(ctx, &bubble.text, text_width, regular, bold);
+    let lines = wrap(ctx, &bubble.text, text_width, (regular, bold));
     out.bubble_lines = lines.len();
     let line_h = font * LINE_HEIGHT * k;
     let gap = PARAGRAPH_GAP * k;
@@ -198,16 +284,16 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     let height = (PAD_TOP + PROMPT_GAP + PROMPT_HEIGHT + PAD_BOTTOM) * k + box_h;
     let place = place_bubble(BubbleRequest {
         anchor: anchor(bubble, view),
-        size: (width_css, f64::from(height / k)),
+        size: (width_css * z, f64::from(height / at)),
         bounds: Rect::new(play.x + EDGE, play.y.max(0.0), play.w - 2.0 * EDGE, play.h),
-        chevron: CHEVRON,
-        tip_inset: TIP_INSET,
-        tip_from_left: TIP_FROM_LEFT,
+        chevron: CHEVRON * z,
+        tip_inset: TIP_INSET * z,
+        tip_from_left: TIP_FROM_LEFT * z,
     });
-    let paper_rect = RectF::new(place.left as f32 * k, place.top as f32 * k, width, height);
+    let paper_rect = RectF::new(place.left as f32 * at, place.top as f32 * at, width, height);
     let mut items = Vec::new();
     // The paper and the chevron are one shape: one outline, one paper fill (answer A15b).
-    let points = torn_with_tail(paper_rect, place.tip_x as f32 * k, place.below, k);
+    let points = torn_with_tail(paper_rect, place.tip_x as f32 * at, place.below, k);
     let cover = bounds_of(&points);
     let paper = Shape::Polygon(points);
     torn_edge(&mut items, &paper, 0xB0_B1_00, k);
@@ -221,44 +307,43 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     );
     items.push(DrawItem::PushClip(Shape::Rect(text_box)));
     let size = regular.size_px;
+    // More text below: the lines in the fade band at the bottom fade out; the paper stays.
+    let fade_h = (scroll < max_scroll - 1.0).then_some(2.2 * size);
     for (line, top) in lines.iter().zip(&tops) {
         let y = text_box.y + top - scroll;
         if y + line_h < text_box.y || y > text_box.y + box_h {
             continue;
         }
-        items.push(DrawItem::Text(TextLine {
-            origin: PointF::new(text_box.x, y + (line_h - size * LINE_HEIGHT_EM) / 2.0),
-            spans: line.spans.clone(),
-            max_width: None,
-        }));
+        let opacity = fade_h.map_or(1.0, |fade_h| {
+            ((text_box.y + box_h - (y + line_h / 2.0)) / fade_h).clamp(0.0, 1.0)
+        });
+        let faded = opacity < 1.0;
+        if faded {
+            items.push(DrawItem::PushLayer(Layer {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "0 to 255"
+                )]
+                opacity: (opacity * 255.0).round() as u8,
+                filter: None,
+                cache: None,
+                rotation: None,
+            }));
+        }
+        let text_y = y + (line_h - size * LINE_HEIGHT_EM) / 2.0;
+        draw_line(
+            &mut items,
+            ctx,
+            line,
+            PointF::new(text_box.x, text_y),
+            regular,
+        );
+        if faded {
+            items.push(DrawItem::PopLayer);
+        }
     }
     items.push(DrawItem::PopClip);
-    if scroll < max_scroll - 1.0 {
-        let fade_h = 2.2 * size;
-        let fade = RectF::new(
-            text_box.x,
-            text_box.y + box_h - fade_h,
-            text_box.width,
-            fade_h,
-        );
-        items.push(DrawItem::Fill {
-            shape: Shape::Rect(fade),
-            paint: Paint::Linear {
-                start: PointF::new(fade.x, fade.y),
-                end: PointF::new(fade.x, fade.y + fade.height),
-                stops: vec![
-                    GradientStop {
-                        offset: 0.0,
-                        color: Rgba { a: 0, ..paper::MAP },
-                    },
-                    GradientStop {
-                        offset: 1.0,
-                        color: paper::MAP,
-                    },
-                ],
-            },
-        });
-    }
     if max_scroll > 0.0 {
         scroll_bar(&mut items, paper_rect, scroll, max_scroll, box_h, k);
     }
@@ -270,43 +355,20 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
         paper_rect.x + width - PAD_SIDE * k,
         prompt_mid,
     );
-    // The close button "✕" at the top right corner, for the mouse and touch only: the
-    // keyboard and the gamepad have the Continue prompt (answer A55).
-    let close = has_close_button(state.input).then(|| {
-        RectF::new(
-            paper_rect.x + width - (8.0 + 24.0) * k,
-            paper_rect.y + 6.0 * k,
-            24.0 * k,
-            24.0 * k,
-        )
-    });
-    if let Some(close) = close {
-        close_button(&mut items, state, close, k);
-    }
     let bounds = outset(paper_rect, 40.0 * k);
     out.push_part(part_id::BUBBLE, bounds, items);
     out.hits
         .push(hit(widget_id::BUBBLE, paper_rect, 5, Some(1)));
-    if let Some(close) = close {
-        out.hits
-            .push(hit(widget_id::BUBBLE_CLOSE, close, 6, Some(2)));
-    }
     let mut text = A11yNode::new(widget_id::BUBBLE_TEXT, A11yRole::Status)
-        .with_name(bubble.text.clone())
+        .with_name(mention::plain(&bubble.text))
         .with_bounds(text_box.round_out());
     text.live = Some(A11yLive::Polite);
     text.scrollable = max_scroll > 0.0;
-    let mut children = vec![
+    // No close button (W4): a click, a tap or the Continue prompt advances the text.
+    let children = vec![
         text,
         A11yNode::new(widget_id::BUBBLE_CONTINUE, A11yRole::Button).with_name("Continue"),
     ];
-    if let Some(close) = close {
-        children.push(
-            A11yNode::new(widget_id::BUBBLE_CLOSE, A11yRole::Button)
-                .with_name("Close")
-                .with_bounds(close.round_out()),
-        );
-    }
     // A modal dialog for screen readers (A16): they keep the reading in the bubble until it
     // closes. Only the accessibility tree changes: the game keys still go to the game, which
     // advances and closes the text.
@@ -315,36 +377,6 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
         .with_bounds(paper_rect.round_out())
         .with_children(children);
     out.a11y.push(node);
-}
-
-/// The ✕ of the bubble shows for the mouse and touch only.
-const fn has_close_button(input: InputKind) -> bool {
-    matches!(input, InputKind::Mouse | InputKind::Touch)
-}
-
-/// The round ✕ button in `close`, with a light disc under the pointer or the focus.
-fn close_button(items: &mut Vec<DrawItem>, state: &HudState, close: RectF, k: f32) {
-    if state.hover == Some(widget_id::BUBBLE_CLOSE) || state.focus == Some(widget_id::BUBBLE_CLOSE)
-    {
-        items.push(DrawItem::Fill {
-            shape: Shape::Ellipse(close),
-            paint: Paint::Solid(rgba(74, 53, 32, 0.15)),
-        });
-    }
-    let cross = 4.5 * k;
-    let c = close.center();
-    items.push(DrawItem::Stroke {
-        shape: Shape::Path(vec![
-            crate::PathCmd::MoveTo(PointF::new(c.x - cross, c.y - cross)),
-            crate::PathCmd::LineTo(PointF::new(c.x + cross, c.y + cross)),
-            crate::PathCmd::MoveTo(PointF::new(c.x + cross, c.y - cross)),
-            crate::PathCmd::LineTo(PointF::new(c.x - cross, c.y + cross)),
-        ]),
-        stroke: Stroke {
-            cap: crate::LineCap::Round,
-            ..Stroke::new(1.5 * k, Paint::Solid(ink::TEXT))
-        },
-    });
 }
 
 /// The anchor pixel of the core on the screen, in CSS px.
@@ -527,7 +559,7 @@ fn segments_cross(
 }
 
 /// The smallest rect around the points.
-fn bounds_of(points: &[PointF]) -> RectF {
+pub(crate) fn bounds_of(points: &[PointF]) -> RectF {
     let (mut left, mut top) = (f32::INFINITY, f32::INFINITY);
     let (mut right, mut bottom) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
     for point in points {
@@ -546,7 +578,13 @@ pub(crate) fn paper_fill(items: &mut Vec<DrawItem>, torn: &Shape, rect: RectF, k
 
 /// [`paper_fill`] for a shape that goes out of `rect` (the chevron): the spots are placed
 /// on `rect`, the lines fill `cover`.
-fn paper_fill_cover(items: &mut Vec<DrawItem>, torn: &Shape, rect: RectF, cover: RectF, k: f32) {
+pub(crate) fn paper_fill_cover(
+    items: &mut Vec<DrawItem>,
+    torn: &Shape,
+    rect: RectF,
+    cover: RectF,
+    k: f32,
+) {
     items.push(DrawItem::Fill {
         shape: torn.clone(),
         paint: Paint::Solid(paper::MAP),

@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use da_ui_model::fog::{
-    Edge, Picture, PlayAreaRing, PlayCanvas, RingEdges, RingStyle, RingZone, outside_view,
-    ring_regions,
+    BlockedTiles, Edge, Picture, PlayAreaRing, PlayCanvas, RingEdges, RingStyle, RingZone,
+    outside_view, ring_regions,
 };
 use da_ui_rendering::fog::FogRenderer;
 use tiny_skia::Pixmap;
@@ -78,6 +78,7 @@ fn zone(left: i32, top: i32, right: i32, bottom: i32, edges: RingEdges) -> RingZ
         right,
         bottom,
         edges,
+        blocked: BlockedTiles::default(),
     }
 }
 
@@ -134,11 +135,12 @@ fn zone_continues() -> PlayAreaRing {
         picture: picture(|_, _| true, |_, _| false),
         zone: Some(zone(-100, -100, 500, 500, all_continue())),
         style: RingStyle::Fog,
+        border_lines: false,
     }
 }
 
-/// A wall on top, a next zone on the left (with its border line), and the zone goes on to
-/// the right and down. The top-left corner of the ring is a fake corner tile.
+/// A wall on top, a next zone on the left, and the zone goes on to the right and down. The
+/// top-left corner of the ring is a fake corner tile.
 fn walls_and_next_zone() -> PlayAreaRing {
     PlayAreaRing {
         picture: picture(|_, y| y >= TILE, |_, _| false),
@@ -155,6 +157,7 @@ fn walls_and_next_zone() -> PlayAreaRing {
             ),
         )),
         style: RingStyle::Fog,
+        border_lines: false,
     }
 }
 
@@ -170,6 +173,7 @@ fn small_room() -> PlayAreaRing {
             edges(Edge::Closed, Edge::Closed, Edge::Closed, Edge::Closed),
         )),
         style: RingStyle::Fog,
+        border_lines: false,
     }
 }
 
@@ -192,6 +196,7 @@ fn large_room() -> PlayAreaRing {
             ),
         )),
         style: RingStyle::Fog,
+        border_lines: false,
     }
 }
 
@@ -201,6 +206,7 @@ fn black_bars() -> PlayAreaRing {
         picture: picture(in_view, |x, y| !in_view(x, y)),
         zone: None,
         style: RingStyle::BlackBars,
+        border_lines: false,
     }
 }
 
@@ -214,6 +220,7 @@ fn door_change() -> PlayAreaRing {
         picture: picture(inner, move |x, y| !inner(x, y)),
         zone: None,
         style: RingStyle::ZoneChange,
+        border_lines: false,
     }
 }
 
@@ -223,6 +230,7 @@ fn empty() -> PlayAreaRing {
         picture: picture(in_view, |_, _| false),
         zone: None,
         style: RingStyle::Empty,
+        border_lines: false,
     }
 }
 
@@ -240,6 +248,18 @@ fn fog_with_a_wall_a_next_zone_and_a_cut_ring() {
     check_golden(
         "fog-walls-next-zone",
         &draw(canvas(45, 2), &walls_and_next_zone()),
+    );
+}
+
+#[test]
+fn the_debug_border_line_dashes_the_fog_of_a_next_zone() {
+    let ring = PlayAreaRing {
+        border_lines: true,
+        ..walls_and_next_zone()
+    };
+    check_golden(
+        "fog-walls-next-zone-border-line",
+        &draw(canvas(45, 2), &ring),
     );
 }
 

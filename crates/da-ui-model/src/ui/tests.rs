@@ -181,6 +181,47 @@ fn a_right_click_in_the_view_puts_the_selected_item_back() {
 }
 
 #[test]
+fn a_ctrl_click_in_the_view_is_a_right_click_until_its_release() {
+    let (mut ui, _, _) = desktop();
+    let view = center(&ui, widget_id::VIEW);
+    let item = center(&ui, widget_id::ITEM_FIRST);
+    let sample = |phase, at: PointF| {
+        crate::input::to_core::PointerSample::of(&pointer(PointerKind::Mouse, phase, at), ms(1))
+            .expect("a pointer")
+    };
+    let button = |ui: &mut Ui, phase, at| ui.ctrl_click(sample(phase, at), at).button;
+    assert_eq!(
+        button(&mut ui, PointerPhase::Down, view),
+        PointerButton::Primary
+    );
+    button(&mut ui, PointerPhase::Up, view);
+    ui.mods.ctrl = true;
+    assert_eq!(
+        button(&mut ui, PointerPhase::Down, item),
+        PointerButton::Primary,
+        "not on a part of the HUD"
+    );
+    button(&mut ui, PointerPhase::Up, item);
+    assert_eq!(
+        button(&mut ui, PointerPhase::Down, view),
+        PointerButton::Secondary
+    );
+    ui.mods.ctrl = false;
+    assert_eq!(
+        button(&mut ui, PointerPhase::Move, view),
+        PointerButton::Secondary
+    );
+    assert_eq!(
+        button(&mut ui, PointerPhase::Up, view),
+        PointerButton::Secondary
+    );
+    assert_eq!(
+        button(&mut ui, PointerPhase::Down, view),
+        PointerButton::Primary
+    );
+}
+
+#[test]
 fn the_journal_opens_the_game_gets_no_action_and_esc_closes_it() {
     let (mut ui, mut play, _) = desktop();
     ui.event(&mut play, key("KeyJ", true), ms(5));
@@ -331,6 +372,21 @@ fn the_accessibility_tree_names_each_action_has_one_focus_and_stays_in_the_viewp
 }
 
 #[test]
+fn the_cursor_is_not_allowed_over_a_disabled_control() {
+    let mut play = play();
+    assert!(!play.has_map());
+    let mut ui = ui(Viewport::new(1440.0, 900.0, 1.0));
+    ui.frame(&mut play, Duration::ZERO);
+    let map = center(&ui, widget_id::MAP_BUTTON);
+    ui.event(
+        &mut play,
+        pointer(PointerKind::Mouse, PointerPhase::Move, map),
+        ms(1),
+    );
+    assert_eq!(ui.frame(&mut play, ms(2)).cursor, Cursor::NotAllowed);
+}
+
+#[test]
 fn the_cursor_is_a_hand_over_an_item_and_an_arrow_over_the_view() {
     let (mut ui, mut play, _) = desktop();
     let item = center(&ui, widget_id::ITEM_FIRST);
@@ -454,6 +510,84 @@ mod screens {
         ui.event(&mut play, pad(&[1]), ms(6));
         ui.event(&mut play, pad(&[]), ms(7));
         assert_eq!(ui.screens(), []);
+    }
+
+    #[test]
+    fn gamepad_b_does_nothing_in_a_dialog_with_no_cancel() {
+        // Answer D3. (The end dialogs close in a test: no game ended.)
+        let (mut ui, mut play) = opened(DialogId::NoJournal);
+        ui.event(&mut play, pad(&[1]), ms(3));
+        ui.event(&mut play, pad(&[]), ms(4));
+        assert_eq!(ui.screens(), [ScreenId::Dialog(DialogId::NoJournal)]);
+        ui.event(&mut play, pad(&[0]), ms(5));
+        assert_eq!(ui.screens(), []);
+    }
+
+    #[test]
+    fn in_new_game_the_d_pad_moves_the_focus_and_a_presses_it() {
+        // Answer D3: more than two controls.
+        let (mut ui, mut play) = opened(DialogId::NewGame);
+        assert_eq!(ui.focus, Some(dialog::CONTINUE));
+        ui.event(&mut play, pad(&[13]), ms(3));
+        ui.event(&mut play, pad(&[]), ms(4));
+        assert_eq!(ui.focus, Some(dialog::CLOSE));
+        ui.event(&mut play, pad(&[0]), ms(5));
+        assert_eq!(ui.screens(), [], "A pressed Cancel");
+    }
+
+    #[test]
+    fn the_wheel_and_a_drag_scroll_the_items_list() {
+        // Answer D4. The test inventory is short: the list gets a made-up height.
+        let (mut ui, mut play) = opened(DialogId::Items);
+        let view = crate::RectF::new(400.0, 300.0, 400.0, 300.0);
+        ui.modal.items_list = Some(crate::screens::sheet::ListScroll {
+            view,
+            offset: 0.0,
+            max: 100.0,
+            px: 1.0,
+        });
+        let wheel = |dy| InputEvent::Wheel {
+            x: 500.0,
+            y: 400.0,
+            dx: 0.0,
+            dy,
+            unit: crate::input::WheelUnit::Lines,
+        };
+        ui.event(&mut play, wheel(1.0), ms(3));
+        assert_eq!(ui.modal.items_scroll, Some(crate::ui::WHEEL_LINE));
+        ui.event(&mut play, wheel(9.0), ms(4));
+        assert_eq!(
+            ui.modal.items_scroll,
+            Some(100.0),
+            "no further than the end"
+        );
+
+        let at = |y| PointF::new(500.0, y);
+        ui.event(
+            &mut play,
+            pointer(PointerKind::Touch, PointerPhase::Down, at(400.0)),
+            ms(5),
+        );
+        ui.event(
+            &mut play,
+            pointer(PointerKind::Touch, PointerPhase::Move, at(430.0)),
+            ms(6),
+        );
+        assert_eq!(
+            ui.modal.items_scroll,
+            Some(70.0),
+            "the list follows the finger"
+        );
+        ui.event(
+            &mut play,
+            pointer(PointerKind::Touch, PointerPhase::Up, at(430.0)),
+            ms(7),
+        );
+        assert_eq!(
+            ui.screens(),
+            [ScreenId::Dialog(DialogId::Items)],
+            "no item chosen"
+        );
     }
 
     #[test]
@@ -759,4 +893,169 @@ fn the_sound_button_mutes_the_core_and_tells_the_host() {
             .iter()
             .any(|r| matches!(r, HostRequest::Mute(_)))
     );
+}
+
+/// W11: a held S key (with the repeats of the system) walks on, as a held Down arrow does.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn a_held_walk_letter_walks_on_as_a_held_arrow() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+    let read = |name: &str| std::fs::read(root.join(name)).unwrap();
+    let game =
+        da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
+    for (code, ch) in [("ArrowDown", "ArrowDown"), ("KeyS", "s")] {
+        let mut play = Play::new(game.clone(), 0);
+        play.start_world().unwrap();
+        let mut ui = ui(Viewport::new(1440.0, 900.0, 1.0));
+        let mut time = Duration::ZERO;
+        for _ in 0..100 {
+            time += ms(30);
+            ui.frame(&mut play, time);
+        }
+        let hero_row = |play: &Play| {
+            let status = play.status();
+            let cell = status
+                .split(" · ")
+                .find_map(|part| part.strip_prefix("hero at "))
+                .unwrap();
+            cell.split_once(", ").unwrap().1.parse::<usize>().unwrap()
+        };
+        let before = hero_row(&play);
+        for index in 0..30 {
+            let event = InputEvent::Key {
+                code: code.to_owned(),
+                key: ch.to_owned(),
+                down: true,
+                repeat: index > 0,
+                mods: Mods::default(),
+            };
+            ui.event(&mut play, event, time);
+            time += ms(33);
+            ui.frame(&mut play, time);
+        }
+        assert!(hero_row(&play) >= before + 4, "{code}: {}", play.status());
+    }
+}
+
+mod siri_remote {
+    use super::*;
+    use crate::dialogs::DialogId;
+    use crate::input::gamepad_ids::SIRI_REMOTE_ID;
+    use crate::screens::ScreenId;
+    use crate::screens::dialog_view::widget_id as dialog;
+
+    /// W3C standard slots of the remote: the press, Play/Pause, Back, D-pad down.
+    const PRESS: usize = 0;
+    const PLAY_PAUSE: usize = 2;
+    const BACK: usize = 9;
+    const DOWN: usize = 13;
+
+    fn remote(buttons: &[usize]) -> InputEvent {
+        let mut pressed = vec![0.0; 17];
+        for &button in buttons {
+            pressed[button] = 1.0;
+        }
+        InputEvent::Gamepad {
+            index: 0,
+            id: SIRI_REMOTE_ID.to_owned(),
+            buttons: pressed,
+            axes: vec![0.0; 4],
+        }
+    }
+
+    fn press(ui: &mut Ui, play: &mut Play, button: usize, time: u64) {
+        ui.event(play, remote(&[button]), ms(time));
+        ui.event(play, remote(&[]), ms(time + 1));
+        ui.frame(play, ms(time + 2));
+    }
+
+    #[test]
+    fn back_opens_the_pause_menu_and_back_again_resumes() {
+        let (mut ui, mut play, _) = desktop();
+        press(&mut ui, &mut play, BACK, 10);
+        assert_eq!(ui.screens(), [ScreenId::Dialog(DialogId::Pause)]);
+        assert_eq!(
+            ui.focus,
+            Some(dialog::CONTINUE),
+            "Resume has the focus first"
+        );
+        press(&mut ui, &mut play, BACK, 20);
+        assert_eq!(ui.screens(), []);
+    }
+
+    #[test]
+    fn the_items_list_of_the_pause_menu_selects_an_item() {
+        let (mut ui, mut play, _) = desktop();
+        assert_eq!(play.selected_item(), None);
+        press(&mut ui, &mut play, BACK, 10);
+        press(&mut ui, &mut play, DOWN, 20);
+        assert_eq!(ui.focus, Some(dialog::PAUSE_ITEMS));
+        press(&mut ui, &mut play, PRESS, 30);
+        assert_eq!(
+            ui.screens(),
+            [
+                ScreenId::Dialog(DialogId::Pause),
+                ScreenId::Dialog(DialogId::Items)
+            ]
+        );
+        assert_eq!(
+            ui.focus,
+            Some(dialog::ITEM_FIRST),
+            "with no item selected, the first item has the focus first"
+        );
+        press(&mut ui, &mut play, DOWN, 40);
+        assert_eq!(ui.focus, Some(WidgetId(dialog::ITEM_FIRST.0 + 1)));
+        press(&mut ui, &mut play, PRESS, 50);
+        assert_eq!(ui.screens(), [], "the menus close");
+        assert_eq!(play.selected_item().map(|item| item.index), Some(1));
+    }
+
+    /// The web debug switch `?tv`: tvOS layout, and an Xbox pad acts as the remote.
+    #[test]
+    fn a_gamepad_stands_in_for_the_remote_in_tv_debug_mode() {
+        use crate::input::gamepad_ids::RemoteKind;
+        use crate::layout::LayoutKind;
+        let (mut ui, mut play, _) = desktop();
+        assert_ne!(
+            ui.layout().map(|layout| layout.kind),
+            Some(LayoutKind::TvRails)
+        );
+        ui.set_tv_stand_in(Some(RemoteKind::Clickpad));
+        assert_eq!(
+            ui.layout().map(|layout| layout.kind),
+            Some(LayoutKind::TvRails)
+        );
+        let xbox = |buttons: &[usize]| {
+            let InputEvent::Gamepad {
+                index,
+                buttons,
+                axes,
+                ..
+            } = remote(buttons)
+            else {
+                unreachable!()
+            };
+            InputEvent::Gamepad {
+                index,
+                id: "Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e Product: 0b13)"
+                    .to_owned(),
+                buttons,
+                axes,
+            }
+        };
+        ui.event(&mut play, xbox(&[BACK]), ms(10));
+        ui.event(&mut play, xbox(&[]), ms(11));
+        ui.frame(&mut play, ms(12));
+        assert_eq!(ui.screens(), [ScreenId::Dialog(DialogId::Pause)]);
+    }
+
+    #[test]
+    fn a_held_play_pause_turns_push_mode_on() {
+        let (mut ui, mut play, _) = desktop();
+        ui.event(&mut play, remote(&[PLAY_PAUSE]), ms(10));
+        ui.frame(&mut play, ms(300));
+        assert!(!ui.remote_push_mode());
+        ui.frame(&mut play, ms(520));
+        assert!(ui.remote_push_mode());
+    }
 }

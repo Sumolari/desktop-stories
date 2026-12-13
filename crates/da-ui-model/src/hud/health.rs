@@ -1,5 +1,7 @@
 //! The health and weapon block, in three looks by region height: "rows" (ring, word, rule,
 //! weapon), "small" (two rows in short regions) and "line" (one line). Port of `parts/health.js`.
+//! Also the selected-item panel of the tvOS layout (T1): the item slot and name, a rule,
+//! and the Use prompt, in the "rows" look.
 
 use super::draw::{Ctx, Text, boxed, dark_panel, hit, outset, shadow};
 use super::{DragState, HudItem, HudOut, HudState, part_id, tile_source, widget_id};
@@ -232,6 +234,39 @@ fn is_weapon(state: &HudState, drag: &DragState) -> bool {
         .items
         .get(drag.item)
         .is_some_and(|item| item.kind == super::ItemKind::Weapon)
+}
+
+/// The height of [`item_row`] in CSS px (the weapon slot of the rows look).
+pub(crate) const ITEM_ROW_HEIGHT: f32 = sizes(Look::Rows).ring;
+
+/// A row as the weapon row of the rows look, for the selected item: the gold slot with the
+/// picture, then `label` over the name ("None", faded, with no item). `row` is in device px.
+pub(crate) fn item_row(
+    items: &mut Vec<DrawItem>,
+    ctx: &Ctx<'_>,
+    row: RectF,
+    label: &str,
+    item: Option<&HudItem>,
+) {
+    let z = sizes(Look::Rows);
+    let side = ctx.px(z.ring);
+    let slot = RectF::new(row.x, row.center().y - side / 2.0, side, side);
+    weapon_slot(items, ctx, slot, &z, item, None);
+    let (name, color) = item.map_or(("None", faded(text::LIGHT, 0.4)), |item| {
+        (item.name.as_str(), text::LIGHT)
+    });
+    let text_x = slot.x + side + ctx.px(z.row_gap);
+    label_value(
+        items,
+        ctx,
+        (
+            text_x,
+            (row.x + row.width - text_x).max(0.0),
+            row.center().y,
+        ),
+        Some((label_text(ctx, label, z.label, Look::Rows), text::MUTED)),
+        Text::new(ctx, name, FontRole::Item, z.value, color),
+    );
 }
 
 fn label_text<'a>(ctx: &Ctx<'_>, label: &'a str, css: f32, look: Look) -> Text<'a> {

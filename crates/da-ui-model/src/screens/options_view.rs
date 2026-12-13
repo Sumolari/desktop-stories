@@ -446,6 +446,7 @@ impl OptionsPage {
             focus: self.focus,
             continue_prompt: None,
             back_prompt: view.sheet.back_prompt.clone(),
+            second_prompt: view.sheet.second_prompt.clone(),
         };
         let tab_h = if short { 34.0 } else { 40.0 };
         let frame = |height: f32| Sheet {
@@ -1237,6 +1238,7 @@ fn debug_tab(body: &mut Body<'_>, view: &OptionsView<'_>) {
             Toggle::SmoothMovement => continue,
             Toggle::FrameStats => "Frame statistics",
             Toggle::Windows95Music => "Windows 95 music",
+            Toggle::ZoneBorderLines => "Zone border lines",
         };
         body.switch(
             WidgetId(ids::TOGGLE_FIRST + index as u64),

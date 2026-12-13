@@ -7,7 +7,7 @@ use crate::map_view;
 use crate::script::Message;
 use crate::state::{EDGE_SLIDE_STEP_PIXELS, GameState};
 use crate::window;
-use crate::world::{GameEnd, Health, Neighbors, Position};
+use crate::world::{GameEnd, Health, Neighbors, Position, SideZones};
 
 /// A tile drawn on a cell above the objects and below the roofs, for example the hero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +84,9 @@ pub struct SlideScene {
     pub heading: Heading,
     /// The pixels that the new zone has come in.
     pub shift: usize,
+    /// The zones next to the zone that the hero left (see [`crate::World::side_zones_of`]), for a
+    /// ring around the play area.
+    pub sides: SideZones,
 }
 
 impl SlideScene {
@@ -97,6 +100,7 @@ impl SlideScene {
             sprites,
             heading: slide.heading,
             shift: usize::from(slide.step) * EDGE_SLIDE_STEP_PIXELS,
+            sides: state.world.side_zones_of(game, slide.from),
         })
     }
 }

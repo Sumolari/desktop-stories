@@ -14,8 +14,10 @@ let master = null;
 let muted = false;
 let audioTime = 0;
 let lastFrameTime = null;
+let audioRan = false;
 
 let soundFont = "none";
+let soundFontLoad = Promise.resolve();
 const soundFontListeners = new Set();
 let soundFontText = "";
 
@@ -42,10 +44,13 @@ export function playAudio(game, time) {
   const elapsed = lastFrameTime === null ? 0 : (time - lastFrameTime) / 1000;
   lastFrameTime = time;
   if (audio?.state !== "running") {
-    // Without Web Audio, the sounds of this time go by unheard.
-    game.mix_audio(Math.min(rate, Math.round(elapsed * rate)));
+    // Before Web Audio first runs, the game sound waits, so the first music starts from its
+    // beginning at the first key or click. After that (a hidden tab), the sounds of this
+    // time go by unheard.
+    if (audioRan) game.mix_audio(Math.min(rate, Math.round(elapsed * rate)));
     return;
   }
+  audioRan = true;
   audioTime = Math.max(audioTime, audio.currentTime);
   const count = Math.round((audio.currentTime + AUDIO_AHEAD_SECONDS - audioTime) * rate);
   if (count <= 0) return;
@@ -76,11 +81,13 @@ export function retrySoundFont() {
   if (soundFont === "failed") soundFont = "none";
 }
 
+/** Starts the SoundFont load when the game wants it. Gives a promise that ends with the load
+ * (also when it fails). */
 export function loadSoundFont(game) {
-  if (soundFont !== "none" || !game.sound_font_wanted()) return;
+  if (soundFont !== "none" || !game.sound_font_wanted()) return soundFontLoad;
   soundFont = "loading";
   note("Loading the SoundFont…");
-  fetchBytes(`pkg/${WebGame.sound_font_file_name()}`)
+  soundFontLoad = fetchBytes(`pkg/${WebGame.sound_font_file_name()}`)
     .then((bytes) => {
       game.add_sound_font(bytes);
       soundFont = "done";
@@ -90,4 +97,5 @@ export function loadSoundFont(game) {
       soundFont = "failed";
       note(`Cannot load the SoundFont: ${error.message ?? error}`);
     });
+  return soundFontLoad;
 }

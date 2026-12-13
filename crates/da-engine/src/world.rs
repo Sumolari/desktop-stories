@@ -1271,6 +1271,18 @@ impl World {
         Some(item)
     }
 
+    /// Whether the cell ahead of the hero (in its heading) has a pushable object. It does
+    /// not check that the push can go on (the cell behind the object).
+    #[must_use]
+    pub fn faces_pushable(&self, game: &GameData) -> bool {
+        self.hero
+            .heading
+            .from(self.hero.position)
+            .and_then(|ahead| self.zone_state().tile(ahead, OBJECT_LAYER))
+            .and_then(|tile| game.tiles.get(usize::from(tile)))
+            .is_some_and(|tile| tile.has(flags::PUSHABLE))
+    }
+
     /// Pushes the object ahead of the hero one cell further, as the original game does:
     /// the object must be pushable, the cell behind it must have a floor tile and no
     /// object. The result tells whether the hero follows the object; the caller moves it.

@@ -42,6 +42,9 @@ fn rows(state: &HudState) -> Vec<Row<'static>> {
         .collect()
 }
 
+/// The space between the two cells of a line of the tvOS legend (CSS px).
+const GRID_GAP: f32 = 16.0;
+
 #[expect(
     clippy::too_many_lines,
     reason = "one pass over the legend, top to bottom"
@@ -54,10 +57,13 @@ fn legend(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     if rows.is_empty() {
         return;
     }
-    let column = matches!(
-        ctx.layout.kind,
-        LayoutKind::ThreeColumns | LayoutKind::TabletPortrait
-    );
+    // tvOS: a grid of two items in each line (answer D7).
+    let grid = ctx.layout.kind == LayoutKind::TvRails;
+    let column = grid
+        || matches!(
+            ctx.layout.kind,
+            LayoutKind::ThreeColumns | LayoutKind::TabletPortrait
+        );
     let (pad_x, pad_y, css, gap_x, gap_y) = if column {
         (12.0, 10.0, 14.0, 0.0, 6.0)
     } else {
@@ -69,6 +75,13 @@ fn legend(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
         (16.0, 12.0, 15.0, gap_x, 10.0)
     };
     let inner_w = rect.width - ctx.px(2.0 * pad_x);
+    let grid_gap = ctx.px(GRID_GAP);
+    // The room of one item: a cell of the grid, else the line.
+    let cell_w = if grid {
+        (inner_w - grid_gap) / 2.0
+    } else {
+        inner_w
+    };
     let line_h = ctx.px(css * super::draw::LINE_HEIGHT_EM);
     // The walk keys are in an inverted T in a column or when the legend takes more lines,
     // else in one row.
@@ -84,13 +97,13 @@ fn legend(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
                 // In a column, a long text takes more lines, under the symbols when a word does
                 // not fit after them.
                 let longest_word = item.text.split(' ').map(text_width).fold(0.0, f32::max);
-                let below = column && inner_w - symbols_w < longest_word;
+                let below = column && cell_w - symbols_w < longest_word;
                 let lines = if !column {
                     vec![item.text.to_owned()]
                 } else if below {
-                    wrap_words(ctx, item.text, inner_w, css)
+                    wrap_words(ctx, item.text, cell_w, css)
                 } else {
-                    wrap_words(ctx, item.text, inner_w - symbols_w, css)
+                    wrap_words(ctx, item.text, cell_w - symbols_w, css)
                 };
                 let text_w = lines
                     .iter()
@@ -124,6 +137,10 @@ fn legend(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     };
     // Lines: one item for each line in a column, else wrapped and centered.
     let break_lines = |entries: &[Entry]| -> Vec<Vec<usize>> {
+        if grid {
+            let indices: Vec<usize> = (0..entries.len()).collect();
+            return indices.chunks(2).map(<[usize]>::to_vec).collect();
+        }
         let mut lines: Vec<Vec<usize>> = Vec::new();
         let mut used = 0.0;
         for (index, entry) in entries.iter().enumerate() {
@@ -159,7 +176,8 @@ fn legend(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     // In a side column the box is only as high as its rows, at the bottom of its region.
     let frame = if column {
         let height = (total + ctx.px(2.0 * pad_y)).min(rect.height);
-        RectF::new(rect.x, rect.y + rect.height - height, rect.width, height)
+        let y = rect.y + rect.height - height;
+        RectF::new(rect.x, y, rect.width, height)
     } else {
         rect
     };
@@ -185,8 +203,17 @@ fn legend(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
         } else {
             inner.x + (inner.width - width) / 2.0
         };
-        for &index in line {
+        for (place, &index) in line.iter().enumerate() {
             let entry = &entries[index];
+            #[expect(clippy::cast_precision_loss, reason = "two cells")]
+            if grid {
+                x = inner.x + place as f32 * (cell_w + grid_gap);
+            }
+            let cell_right = if grid {
+                x + cell_w
+            } else {
+                inner.x + inner.width
+            };
             let top = y + (height - entry.height) / 2.0;
             let symbols_mid = top + entry.symbols_h / 2.0;
             let after = draw_group(
@@ -205,7 +232,7 @@ fn legend(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
             for (row, text) in entry.lines.iter().enumerate() {
                 #[expect(clippy::cast_precision_loss, reason = "a few lines")]
                 let mid = first_mid + row as f32 * line_h;
-                let room = (inner.x + inner.width - text_x).max(0.0);
+                let room = (cell_right - text_x).max(0.0);
                 items.push(ctx.text(text_x, mid, words(ctx, text, css).max(room)));
             }
             x += entry.width + ctx.px(gap_x);
@@ -353,6 +380,7 @@ fn legend_label(item: &LegendItem) -> String {
             .collect::<Vec<_>>()
             .join(", "),
         PromptSymbol::Pad(glyph) => glyph.label(),
+        PromptSymbol::Hold(glyph) => format!("hold {}", glyph.label()),
         PromptSymbol::Mouse(button) => button.label().to_owned(),
     };
     format!("{symbol}: {}", item.text)

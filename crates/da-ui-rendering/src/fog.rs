@@ -92,7 +92,7 @@ impl FogRenderer {
         let picture = Picture::of(ring);
         match ring_plan(ring.style, ring.zone) {
             RingPlan::Fog(zone) => {
-                self.draw_fog(&mut out, &picture, &zone);
+                self.draw_fog(&mut out, &picture, &zone, ring.border_lines);
                 let regions = ring_regions(
                     &zone,
                     self.canvas.ring_origin(),
@@ -137,8 +137,9 @@ impl FogRenderer {
         Texture::new(pixmap.width(), pixmap.height(), rgba)
     }
 
-    /// The fog over the ring, made in blocks and put at the scale of the canvas.
-    fn draw_fog(&self, out: &mut Pixmap, picture: &Picture, zone: &RingZone) {
+    /// The fog over the ring, made in blocks and put at the scale of the canvas. With
+    /// `border_lines`, the dashed border lines of the next zones go over the fog.
+    fn draw_fog(&self, out: &mut Pixmap, picture: &Picture, zone: &RingZone, border_lines: bool) {
         let FogMasks { grid, fog, color } = &self.masks;
         let filled = fill_corners(picture.rgba);
         let sepia: Vec<[f32; 4]> = filled
@@ -151,11 +152,13 @@ impl FogRenderer {
         let ring_at = grid.ring_origin();
         let regions = ring_regions(zone, ring_at, 1, grid.columns, grid.rows);
         let mut lines = vec![false; grid.len()];
-        for dash in border_dashes(&self.canvas, grid, &regions.lines) {
-            for_each_in(dash, grid, |index, _, _| lines[index] = true);
+        if border_lines {
+            for dash in border_dashes(&self.canvas, grid, &regions.lines) {
+                for_each_in(dash, grid, |index, _, _| lines[index] = true);
+            }
         }
-        let parchment = to_floats(look::PARCHMENT);
         let line = to_floats(look::BORDER_LINE);
+        let parchment = to_floats(look::PARCHMENT);
         let sample = |layer: &[[f32; 4]], column: i32, row: i32| {
             let (x, y) = (column - ring_at.0, row - ring_at.1);
             let inside = (0..RING_PICTURE).contains(&x) && (0..RING_PICTURE).contains(&y);

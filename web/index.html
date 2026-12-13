@@ -38,6 +38,8 @@
   /* The debug switch (only with ?debug). */
   #debug { position: fixed; right: .5rem; bottom: .5rem; z-index: 1; font: 12px system-ui;
            background: #000c; color: #fff; padding: .25rem .5rem; border-radius: 4px; }
+  #music-loading { position: fixed; inset: 0; z-index: 10; display: grid; place-items: center;
+                   background: rgba(0, 0, 0, 0.8); color: #f2e6c9; font: 1.25rem sans-serif; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -60,6 +62,7 @@
 </form>
 
 <!-- The Rust UI (app/ui-host.js): the default view. The host puts the canvas first. -->
+<div id="music-loading" role="status" hidden>Loading the music…</div>
 <div id="ui" hidden>
   <div id="a11y"></div>
 </div>

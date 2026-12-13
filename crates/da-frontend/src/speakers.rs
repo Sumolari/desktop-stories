@@ -1,59 +1,18 @@
 //! The names of the speakers of the journal and its bubbles (answer A50). The game data
-//! has a name for some tiles only, and some of those names are of a place or a thing.
-//! The user chose these names; they are Spanish, as the texts of the game.
+//! has a name for some tiles only, and some of those names are of a place or a thing. The
+//! tables are additions to the original data: see `speakers.toml` in `da-enhancements`.
 
 use da_engine::World;
+use da_enhancements::{DeskSpeaker, Speakers};
 use da_formats::GameData;
 
 use crate::Speaker;
 
-/// The tiles that show the hero while the hero is hidden (the hero thinks, or a tile
-/// stands in for the hero): their texts are of the hero.
-const HERO_TILES: [u16; 3] = [93, 96, 226];
+fn tables() -> &'static Speakers {
+    &da_enhancements::original().speakers
+}
 
-/// A tile that speaks as another tile, with its name and its face: Marcus Brody (791) and his
-/// desk (794) as Marcus (462), the bar of Gabriela as Gabriela; all bandits as 493, all
-/// soldiers as 688, all outlaws as 900, all officers as 1102.
-const SPEAKS_AS: [(u16, u16); 10] = [
-    (495, 493),
-    (689, 688),
-    (691, 688),
-    (758, 485),
-    (791, 462),
-    (794, 462),
-    (898, 900),
-    (1050, 900),
-    (1103, 1102),
-    (1105, 1102),
-];
-
-/// A character (`CHAR`, by its name in the data) that speaks as a tile, with its name and
-/// its face. No other character speaks.
-const CHARACTER_SPEAKS_AS: [(&str, u16); 2] = [("BanditoHard", 493), ("NaziSSit", 1102)];
-
-/// The names of tiles that have no name in the data, or a name that is not of the speaker.
-const TILE_NAMES: [(u16, &str); 12] = [
-    (180, "Xorzxees"),
-    (462, "Marcus Brody"),
-    (493, "Bandido"),
-    (537, "Bandido a caballo"),
-    (585, "José"),
-    (688, "Soldado"),
-    (900, "Forajido"),
-    (1005, "Estatua"),
-    (1062, "Esqueleto"),
-    (1101, "Viajero espacial"),
-    (1102, "Oficial"),
-    (1120, "Amigo de padre"),
-];
-
-/// The speakers of the desk texts of Marcus (the "extra" text, then the "offer" text of the
-/// goal puzzle) for a goal puzzle where Marcus is away. In puzzle 111 `MarcusGO` the hero
-/// says the "extra" text and Schlossberg the "offer" text. The bubble keeps its place (it
-/// points at the hero, as in the original).
-const GOAL_SPEAKERS: [(u16, Speaker, Speaker); 1] = [(111, Speaker::Hero, Speaker::Tile(484))];
-
-/// The speaker of `text` when it is a desk text of a goal puzzle of [`GOAL_SPEAKERS`].
+/// The speaker of `text` when it is a desk text of a goal puzzle of the `goal_desk` table.
 #[must_use]
 pub(crate) fn goal_speaker(game: &GameData, world: &World, text: &str) -> Option<Speaker> {
     let goal = world.map.as_ref()?.gate_puzzles.last().copied().flatten()?;
@@ -61,40 +20,45 @@ pub(crate) fn goal_speaker(game: &GameData, world: &World, text: &str) -> Option
 }
 
 fn desk_speaker(game: &GameData, goal: u16, text: &str) -> Option<Speaker> {
-    let &(_, extra, offer) = GOAL_SPEAKERS
-        .iter()
-        .find(|&&(puzzle, _, _)| puzzle == goal)?;
+    let desk = tables().goal_desk.iter().find(|desk| desk.puzzle == goal)?;
+    let speaker = |who: DeskSpeaker| match who {
+        DeskSpeaker::Tile(tile) => Speaker::Tile(tile),
+        DeskSpeaker::Hero(_) => Speaker::Hero,
+    };
     let puzzle = game.puzzles.get(&goal)?;
     if text == puzzle.extra {
-        Some(extra)
+        Some(speaker(desk.extra))
     } else {
-        (text == puzzle.offer).then_some(offer)
+        (text == puzzle.offer).then(|| speaker(desk.offer))
     }
 }
 
 /// The speaker that the journal shows for a text that `speaker` says.
 #[must_use]
 pub(crate) fn shown_speaker(game: &GameData, speaker: Speaker) -> Speaker {
+    let tables = tables();
     let tile = match speaker {
         Speaker::Tile(tile) => tile,
         Speaker::Character(character) => {
             let Some(data) = game.characters.get(&character) else {
                 return speaker;
             };
-            return CHARACTER_SPEAKS_AS
+            return tables
+                .character_speaks_as
                 .iter()
-                .find(|&&(name, _)| name == data.name)
-                .map_or(speaker, |&(_, tile)| Speaker::Tile(tile));
+                .find(|alias| alias.character == data.name)
+                .map_or(speaker, |alias| Speaker::Tile(alias.speaks_as));
         }
         Speaker::Hero | Speaker::Unknown => return speaker,
     };
-    if HERO_TILES.contains(&tile) {
+    if tables.hero_tiles.contains(&tile) {
         return Speaker::Hero;
     }
-    SPEAKS_AS
+    tables
+        .speaks_as
         .iter()
-        .find(|&&(from, _)| from == tile)
-        .map_or(speaker, |&(_, to)| Speaker::Tile(to))
+        .find(|alias| alias.tile == tile)
+        .map_or(speaker, |alias| Speaker::Tile(alias.speaks_as))
 }
 
 /// The name of `speaker` as the journal shows it (see [`shown_speaker`]), if the table or the
@@ -102,10 +66,11 @@ pub(crate) fn shown_speaker(game: &GameData, speaker: Speaker) -> Speaker {
 #[must_use]
 pub fn speaker_name(game: &GameData, speaker: Speaker) -> Option<String> {
     let name = match shown_speaker(game, speaker) {
-        Speaker::Tile(tile) => TILE_NAMES
+        Speaker::Tile(tile) => tables()
+            .tile_names
             .iter()
-            .find(|&&(named, _)| named == tile)
-            .map(|&(_, name)| name)
+            .find(|named| named.tile == tile)
+            .map(|named| named.name.as_str())
             .or_else(|| game.tile_names.get(&tile).map(String::as_str)),
         Speaker::Character(_) | Speaker::Hero | Speaker::Unknown => None,
     };
@@ -115,18 +80,6 @@ pub fn speaker_name(game: &GameData, speaker: Speaker) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_tables_have_no_double_keys() {
-        for (index, (tile, _)) in TILE_NAMES.iter().enumerate() {
-            assert!(
-                !TILE_NAMES[index + 1..]
-                    .iter()
-                    .any(|(other, _)| other == tile)
-            );
-            assert!(!HERO_TILES.contains(tile));
-        }
-    }
 
     #[test]
     fn hero_tiles_and_the_desk_speak_as_others() {

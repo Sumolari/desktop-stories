@@ -11,7 +11,7 @@
 
 use std::time::Duration;
 
-use da_engine::Buttons;
+use da_engine::{Buttons, Command, MouseAction, MouseEvent};
 use da_formats::profile::Profile;
 use da_input::{
     Bindings, Change, Control, ControlKind, Device, Direction8, GamepadButton, GamepadStyle,
@@ -653,6 +653,9 @@ pub(crate) struct UiInput {
     actions: Vec<UiAction>,
     /// The keys of chords with modifiers that are down (see [`Play::modern_key`]).
     chord_keys: Vec<ChordKey>,
+    /// The journal map was asked for the teleport choice now open (see
+    /// [`Play::offer_teleport`]).
+    teleport_offered: bool,
 }
 
 /// A key of a chord with modifiers that is down, and the actions that it started. The
@@ -951,6 +954,17 @@ impl Play {
         self.ui_input.overlay_open || self.ui_input.journal_open
     }
 
+    /// Whether the hero faces a pushable object in a game that goes on: the Attack button
+    /// and the right mouse button then hold the push button (answers E1 and E2).
+    #[must_use]
+    pub fn hero_faces_pushable(&self) -> bool {
+        self.ui_context() == UiContext::Game
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.state().world.faces_pushable(&self.game))
+    }
+
     /// Where the actions of [`UiMode::Modern`] have an effect now.
     #[must_use]
     pub fn ui_context(&self) -> UiContext {
@@ -989,6 +1003,71 @@ impl Play {
     /// are in the list.
     pub fn take_ui_actions(&mut self) -> Vec<UiAction> {
         std::mem::take(&mut self.ui_input.actions)
+    }
+
+    /// In [`UiMode::Modern`], a step onto a teleporter opens the Map section of the journal
+    /// in place of the map of the original: the map of the engine stays open, and the player
+    /// picks the target there ([`Play::teleport_to`]) or closes the journal
+    /// ([`Play::cancel_teleport`]).
+    pub(crate) fn offer_teleport(&mut self) {
+        let choice = self.teleport_choice();
+        if choice && !self.ui_input.teleport_offered {
+            self.ui_input.actions.push(UiAction::Map);
+        }
+        self.ui_input.teleport_offered = choice;
+    }
+
+    /// In [`UiMode::Modern`], a teleporter opened the map of the engine and the player has
+    /// not picked a target yet.
+    #[must_use]
+    pub fn teleport_choice(&self) -> bool {
+        self.ui_mode() == UiMode::Modern
+            && self.session.as_ref().is_some_and(|session| {
+                let controls = &session.state().controls;
+                controls.map_open && controls.map_teleport
+            })
+    }
+
+    /// A teleport to the world cell `cell` is possible now.
+    #[must_use]
+    pub fn can_teleport_to(&self, cell: usize) -> bool {
+        self.teleport_choice()
+            && self.session.as_ref().is_some_and(|session| {
+                da_engine::map_view::can_teleport_to(&self.game, &session.state().world, cell)
+            })
+    }
+
+    /// Teleports the hero to the world cell `cell`, as a click on that cell of the map of
+    /// the original. Returns false when [`Play::can_teleport_to`] is false.
+    pub fn teleport_to(&mut self, cell: usize, time: Duration) -> bool {
+        if !self.can_teleport_to(cell) {
+            return false;
+        }
+        let at = da_engine::map_view::cell_point(da_engine::generator::Point {
+            x: cell % da_engine::generator::SIDE,
+            y: cell / da_engine::generator::SIDE,
+        });
+        if let Some(session) = &mut self.session {
+            let outcomes = session.advance_to(&self.game, time);
+            for action in [MouseAction::LeftDown, MouseAction::LeftUp] {
+                session.mouse(MouseEvent { action, at });
+            }
+            self.report(&outcomes);
+        }
+        true
+    }
+
+    /// Closes the map of the engine of [`Play::teleport_choice`], as the map key does.
+    pub fn cancel_teleport(&mut self, time: Duration) {
+        if !self.teleport_choice() {
+            return;
+        }
+        if let Some(session) = &mut self.session {
+            let outcomes = session.advance_to(&self.game, time);
+            session.queue(Command::Press(Buttons::MAP));
+            session.queue(Command::Release(Buttons::MAP));
+            self.report(&outcomes);
+        }
     }
 
     /// Gives the mixer the bindings of the user interface mode, when they changed. The
@@ -1532,6 +1611,30 @@ mod tests {
             play.advance_to(time);
         }
         (play, start)
+    }
+
+    /// A teleporter opens the Map section of the journal in the new UI; closing the journal
+    /// closes the map of the engine.
+    #[test]
+    fn a_teleporter_asks_for_the_journal_map_and_its_close_closes_the_engine_map() {
+        let (mut play, start) = modern_playing();
+        play.take_ui_actions();
+        let controls = &mut play.session.as_mut().unwrap().state_mut().controls;
+        controls.map_open = true;
+        controls.map_teleport = true;
+        let mut time = start + Duration::from_millis(20);
+        play.advance_to(time);
+        assert!(play.teleport_choice());
+        assert_eq!(play.take_ui_actions(), [UiAction::Map]);
+        time += Duration::from_millis(20);
+        play.advance_to(time);
+        assert_eq!(play.take_ui_actions(), [], "one request for each choice");
+        assert!(!play.teleport_to(0, time), "no visited teleporter cell");
+        play.cancel_teleport(time);
+        time += Duration::from_millis(60);
+        play.advance_to(time);
+        assert!(!play.teleport_choice());
+        assert!(!play.session.as_ref().unwrap().state().controls.map_open);
     }
 
     /// The mission text of Marcus gives the first item only when it closes with OK (see

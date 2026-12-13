@@ -39,7 +39,7 @@ pub(crate) mod bubble;
 mod corner;
 pub(crate) mod draw;
 mod health;
-mod inventory;
+pub(crate) mod inventory;
 mod legend;
 mod play;
 mod title;
@@ -117,6 +117,7 @@ pub struct SoundState {
 /// The speech bubble.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BubbleState {
+    /// The text, with its item mentions marked ([`crate::mention::mark`]).
     pub text: String,
     /// The play-area pixel (game px, 0 to 287) where the chevron points.
     pub anchor_x: i32,
@@ -148,6 +149,9 @@ pub struct TouchState {
     pub attack_held: bool,
     /// A text shows: the Attack button reads "Continue".
     pub attack_continues: bool,
+    /// The Attack button holds the push button, or will on a press: the hero faces a
+    /// pushable object (answer E2). It reads "Push".
+    pub attack_pushes: bool,
 }
 
 /// An item that the pointer carries out of the inventory.
@@ -192,6 +196,8 @@ pub struct HudState {
     pub map_available: bool,
     pub sound: SoundState,
     pub paused: bool,
+    /// Push mode of the Siri Remote is on (a held Play/Pause): the selected-item panel says so.
+    pub push_mode: bool,
     pub bubble: Option<BubbleState>,
     pub touch: TouchState,
     /// Debug mode: the badge shows this zone number.
@@ -232,6 +238,7 @@ impl Default for HudState {
             map_available: false,
             sound: SoundState::default(),
             paused: false,
+            push_mode: false,
             bubble: None,
             touch: TouchState::default(),
             debug_zone: None,
@@ -253,6 +260,9 @@ pub enum Symbol {
         size: f32,
     },
     Mouse(MouseSymbol),
+    /// The HOLD tag after a pad glyph: an outlined cap with "HOLD" (answer D2). The HUD
+    /// draws it, not the renderer.
+    HoldTag,
     /// The tap hand, `height` high. `dark`: on a dark panel (gold surface), else on paper.
     Tap {
         height: f32,
@@ -318,7 +328,6 @@ pub mod widget_id {
     pub const BUBBLE: WidgetId = WidgetId(1017);
     pub const BUBBLE_TEXT: WidgetId = WidgetId(1018);
     pub const BUBBLE_CONTINUE: WidgetId = WidgetId(1019);
-    pub const BUBBLE_CLOSE: WidgetId = WidgetId(1020);
     pub const TOO_SMALL: WidgetId = WidgetId(1021);
     pub const CONTINUE_SMALLER: WidgetId = WidgetId(1022);
     pub const TITLE_BLOCK: WidgetId = WidgetId(1023);
@@ -353,7 +362,6 @@ pub enum HudTarget {
     Attack,
     /// The bubble text: continue (a click on the bubble continues).
     BubbleContinue,
-    BubbleClose,
     /// The too-small screen: "Continue with smaller tiles".
     ContinueSmaller,
 }
@@ -372,7 +380,6 @@ pub fn target(id: WidgetId) -> Option<HudTarget> {
         w::WALK_PAD => HudTarget::WalkPad,
         w::ATTACK => HudTarget::Attack,
         w::BUBBLE | w::BUBBLE_TEXT | w::BUBBLE_CONTINUE => HudTarget::BubbleContinue,
-        w::BUBBLE_CLOSE => HudTarget::BubbleClose,
         w::CONTINUE_SMALLER => HudTarget::ContinueSmaller,
         WidgetId(n) if (w::VOLUME_FIRST.0..w::VOLUME_FIRST.0 + 16).contains(&n) => {
             HudTarget::Volume(usize::try_from(n - w::VOLUME_FIRST.0).ok()?)

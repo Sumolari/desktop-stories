@@ -7,7 +7,10 @@
 // Rust draws. The classic view (classic.js), with the picture of the Windows 3.1 window and
 // the side panel, is a debug view: only with `?debug` (for example
 // http://localhost:8000/?debug), and then a button switches the views. `?cpu` makes the
-// Rust UI draw with the CPU.
+// Rust UI draw with the CPU. `?tv` makes the Rust UI act as on tvOS (Siri Remote, layout
+// T1) and a gamepad stands in for the remote: A is the press, X is Play/Pause, Start is
+// Back, the D-pad and the left stick are the directions. `?tv=touch` is the 1st
+// generation remote.
 
 import { WebGame } from "./app/wasm.js";
 import { addFile, fetchBytes, loadServedFiles, serveWorldFiles } from "./app/files.js";
@@ -19,6 +22,8 @@ const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const debug = params.has("debug");
 const forceCpu = params.has("cpu");
+// The music that the game makes now (see prepareMusic), or null.
+let preparing = null;
 
 let game = null;
 let classic = null;
@@ -53,7 +58,7 @@ const served = await Promise.all(["game/desktop.daw", "game/deskadv.exe"].map(fe
 try {
   if (served) {
     await begin(...served);
-    loadServedFiles(game, log).then(startProgram);
+    loadServedFiles(game, log).then(loadMusic).then(startProgram);
   }
 } catch (error) {
   $("load-error").textContent = `Cannot read the files of the server: ${error.message ?? error}`;
@@ -79,7 +84,8 @@ async function begin(daw, exe) {
   savedProfileChanges = game.profile_changes();
   classic = createClassic(game);
   $("load").hidden = true;
-  game.ui_start(platformName(), debug);
+  game.ui_start(platformName(), matchMedia("(any-pointer: fine)").matches, debug);
+  if (params.has("tv")) game.ui_set_tv_stand_in(params.get("tv") || "clickpad");
   showView(false);
   host = await createUiHost(game, {
     container: $("ui"),
@@ -111,6 +117,9 @@ function showView(on) {
   classic.show(on);
   $("switch-view").textContent = on ? "Rust UI" : "Classic view";
 }
+
+// Any key or press on the page lets Web Audio start, also on the buttons around the game.
+window.addEventListener("pointerdown", () => audio.startAudio(), { capture: true });
 
 window.addEventListener("keydown", (event) => {
   if (!host || event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return;
@@ -189,6 +198,35 @@ window.addEventListener("gamepaddisconnected", (event) => {
   log(`gamepad ${event.gamepad.index} disconnected`);
 });
 
+/** The music before the start, behind one loading screen: the SoundFont first when the
+ * modern synthesizer waits for it, so that the music is made only one time. */
+async function loadMusic() {
+  $("music-loading").hidden = false;
+  await audio.loadSoundFont(game);
+  await prepareMusic();
+  $("music-loading").hidden = true;
+}
+
+/** Makes all the music of the synthesizer now, behind the loading screen, when some music
+ * has no samples yet (at the start, and after a new synthesizer or SoundFont). The page
+ * stops while the game makes it, so the screen shows first. */
+function prepareMusic() {
+  if (preparing) return preparing;
+  if (!game.music_pending()) return Promise.resolve();
+  $("music-loading").hidden = false;
+  preparing = new Promise((resolve) => {
+    requestAnimationFrame(() =>
+      setTimeout(() => {
+        game.prepare_music();
+        $("music-loading").hidden = true;
+        preparing = null;
+        resolve();
+      }, 0),
+    );
+  });
+  return preparing;
+}
+
 function frame(time) {
   if (classicView) {
     pollGamepads(time);
@@ -199,6 +237,7 @@ function frame(time) {
     host.frame(time);
   }
   audio.loadSoundFont(game);
+  prepareMusic();
   serveWorldFiles(game, $("world-file"));
   audio.playAudio(game, time);
   saveProfile();

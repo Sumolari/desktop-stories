@@ -7,7 +7,8 @@
 //!
 //! Use: [`ShadowDraw::push`] for each shadow item (it gives the range to draw), then
 //! [`GpuDraw::upload`] and [`GpuDraw::draw`] as for each [`GpuDraw`]. Call
-//! [`ShadowDraw::keep_only`] with the keys of the scene to drop old masks.
+//! [`ShadowDraw::keep_only`] with the keys of the scene: it drops the masks that were not used
+//! for the longest time when the masks do not fit in the budget of [`Recent`].
 
 use std::collections::hash_map::Entry as Slot;
 use std::collections::{HashMap, HashSet};
@@ -18,6 +19,7 @@ use tiny_skia::{Pixmap, PremultipliedColorU8};
 
 use super::context::{GpuContext, GpuDraw, f32_bytes};
 use crate::cpu::effects::ShadowMask;
+use crate::recent::{MASK_BUDGET_BYTES, Recent};
 use crate::{Texture, TextureSlot};
 
 /// Group 0 is the viewport of [`GpuContext::shader`]; group 1 is one shadow.
@@ -29,7 +31,7 @@ struct Params {
     clip: vec4<f32>,
     // straight color, 0..1
     color: vec4<f32>,
-    // x: clip on (1) or off (0)
+    // x: clip on (1) or off (0); y, z: the factor of the mask and of the clip
     flags: vec4<f32>,
 }
 
@@ -44,19 +46,32 @@ fn vs(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
     return to_clip(params.mask.xy + corners[index] * params.mask.zw);
 }
 
-fn coverage(t: texture_2d<f32>, at: vec2<i32>, size: vec2<f32>) -> f32 {
+// The coverage at `at` (pixels from the mask origin) of a mask of `size` pixels, kept at
+// 1 / `factor` of the size: a line between the centers of the small pixels, as
+// `blur::scale_up` does on the CPU.
+fn coverage(t: texture_2d<f32>, at: vec2<i32>, size: vec2<f32>, factor: f32) -> f32 {
     if at.x < 0 || at.y < 0 || at.x >= i32(size.x) || at.y >= i32(size.y) {
         return 0.0;
     }
-    return textureLoad(t, at, 0).r;
+    if factor <= 1.0 {
+        return textureLoad(t, at, 0).r;
+    }
+    let last = vec2<i32>(textureDimensions(t)) - vec2<i32>(1, 1);
+    let place = max((vec2<f32>(at) + 0.5) / factor - 0.5, vec2<f32>(0.0, 0.0));
+    let low = min(vec2<i32>(floor(place)), last);
+    let high = min(low + vec2<i32>(1, 1), last);
+    let part = clamp(place - vec2<f32>(low), vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
+    let top = mix(textureLoad(t, low, 0).r, textureLoad(t, vec2<i32>(high.x, low.y), 0).r, part.x);
+    let bottom = mix(textureLoad(t, vec2<i32>(low.x, high.y), 0).r, textureLoad(t, high, 0).r, part.x);
+    return mix(top, bottom, part.y);
 }
 
 @fragment
 fn fs(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let pixel = vec2<i32>(floor(position.xy));
-    var cover = coverage(mask, pixel - vec2<i32>(params.mask.xy), params.mask.zw);
+    var cover = coverage(mask, pixel - vec2<i32>(params.mask.xy), params.mask.zw, params.flags.y);
     if params.flags.x > 0.5 {
-        cover = cover * coverage(clip, pixel - vec2<i32>(params.clip.xy), params.clip.zw);
+        cover = cover * coverage(clip, pixel - vec2<i32>(params.clip.xy), params.clip.zw, params.flags.z);
     }
     let alpha = params.color.a * cover;
     return vec4<f32>(params.color.rgb * alpha, alpha);
@@ -66,11 +81,22 @@ fn fs(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 /// The byte size of `Params` in [`SHADER`]: four `vec4<f32>`.
 const PARAMS_SIZE: u64 = 64;
 
-/// One alpha mask on the GPU.
+/// One alpha mask on the GPU: an `R8` texture at 1 / `factor` of the mask size (see
+/// [`ShadowMask`]); the shader scales it up as `crate::blur::scale_up` does.
 struct GpuMask {
     view: wgpu::TextureView,
+    /// The mask size, in scene pixels.
     width: u32,
     height: u32,
+    factor: u32,
+    /// The bytes of the texture.
+    bytes: usize,
+}
+
+impl GpuMask {
+    fn bytes(&self) -> usize {
+        self.bytes
+    }
 }
 
 struct Entry {
@@ -78,6 +104,17 @@ struct Entry {
     texture: GpuMask,
     /// For an inner shadow: the coverage of the shape and its mask.
     clip: Option<(ShadowMask, GpuMask)>,
+}
+
+impl Entry {
+    /// The bytes that the entry keeps, on the CPU and on the GPU.
+    fn bytes(&self) -> usize {
+        let clip = self
+            .clip
+            .as_ref()
+            .map_or(0, |(mask, texture)| mask.bytes() + texture.bytes());
+        self.mask.bytes() + self.texture.bytes() + clip
+    }
 }
 
 /// The shadows of the GPU back end: the pipeline, the masks by [`CacheKey`], and the bind
@@ -93,6 +130,8 @@ pub struct ShadowDraw {
     /// The alpha of each texture (white, premultiplied) that an [`ImageShadow`] can use. The
     /// game view changes at each frame and casts no shadow, so it is not kept.
     alphas: HashMap<TextureSlot, Pixmap>,
+    /// The frames that used each kept mask.
+    recent: Recent,
     /// One bind group for each shadow of the frame, in push order.
     items: Vec<wgpu::BindGroup>,
 }
@@ -138,6 +177,7 @@ impl ShadowDraw {
             no_clip,
             entries: HashMap::new(),
             image_entries: HashMap::new(),
+            recent: Recent::new(),
             alphas: HashMap::new(),
             items: Vec::new(),
         }
@@ -169,7 +209,7 @@ impl ShadowDraw {
     }
 
     fn bind_group(&mut self, ctx: &GpuContext, shadow: &Shadow) -> Option<wgpu::BindGroup> {
-        let entry = match self.entries.entry(shadow.cache) {
+        let entry = match self.entries.entry(shadow.mask_key()) {
             Slot::Occupied(slot) => slot.into_mut(),
             Slot::Vacant(slot) => slot.insert(Entry::new(ctx, shadow)?),
         };
@@ -194,11 +234,11 @@ impl ShadowDraw {
         shadow: &ImageShadow,
     ) -> Option<wgpu::BindGroup> {
         let slot = TextureSlot::from(shadow.image.texture);
-        let (_, mask, texture) = match self.image_entries.entry(shadow.cache) {
+        let (_, mask, texture) = match self.image_entries.entry(shadow.mask_key()) {
             Slot::Occupied(entry) => entry.into_mut(),
             Slot::Vacant(entry) => {
-                let mut mask = ShadowMask::of_image(self.alphas.get(&slot)?, shadow)?;
-                let texture = upload_mask(ctx, &mut mask)?;
+                let mask = ShadowMask::of_image(self.alphas.get(&slot)?, shadow)?;
+                let texture = upload_mask(ctx, &mask);
                 entry.insert((slot, mask, texture))
             }
         };
@@ -240,10 +280,21 @@ impl ShadowDraw {
         self.alphas.remove(&slot);
     }
 
-    /// Drops the masks whose keys are not in `used`.
+    /// The frame used the masks of `used`. Drops the masks that were not used for the longest
+    /// time, when the masks do not fit in the budget.
     pub fn keep_only(&mut self, used: &HashSet<CacheKey>) {
-        self.entries.retain(|key, _| used.contains(key));
-        self.image_entries.retain(|key, _| used.contains(key));
+        let kept = self
+            .entries
+            .iter()
+            .map(|(key, entry)| (*key, entry.bytes()))
+            .chain(
+                self.image_entries
+                    .iter()
+                    .map(|(key, (_, mask, texture))| (*key, mask.bytes() + texture.bytes())),
+            );
+        let drop = self.recent.end_frame(used, kept, MASK_BUDGET_BYTES);
+        self.entries.retain(|key, _| !drop.contains(key));
+        self.image_entries.retain(|key, _| !drop.contains(key));
     }
 
     /// The number of masks kept.
@@ -281,8 +332,8 @@ fn params_group(
         unit(color.b),
         unit(color.a),
         if clip_on { 1.0 } else { 0.0 },
-        0.0,
-        0.0,
+        mask.factor as f32,
+        clip.factor as f32,
         0.0,
     ];
     let buffer = ctx.device.create_buffer(&wgpu::BufferDescriptor {
@@ -337,11 +388,11 @@ impl GpuDraw for ShadowDraw {
 
 impl Entry {
     fn new(ctx: &GpuContext, shadow: &Shadow) -> Option<Self> {
-        let mut mask = ShadowMask::new(shadow)?;
-        let texture = upload_mask(ctx, &mut mask)?;
+        let mask = ShadowMask::new(shadow)?;
+        let texture = upload_mask(ctx, &mask);
         let clip = if shadow.inset {
-            let mut clip = ShadowMask::new(&coverage_of(shadow))?;
-            let texture = upload_mask(ctx, &mut clip)?;
+            let clip = ShadowMask::new(&coverage_of(shadow))?;
+            let texture = upload_mask(ctx, &clip);
             Some((clip, texture))
         } else {
             None
@@ -368,11 +419,16 @@ fn coverage_of(shadow: &Shadow) -> Shadow {
     }
 }
 
-/// The mask in white has the coverage in its alpha channel.
-fn upload_mask(ctx: &GpuContext, mask: &mut ShadowMask) -> Option<GpuMask> {
-    let pixmap = mask.colored(Rgba::rgb(0xff, 0xff, 0xff))?;
-    let alpha: Vec<u8> = pixmap.pixels().iter().map(|pixel| pixel.alpha()).collect();
-    Some(upload(ctx, &alpha, pixmap.width(), pixmap.height()))
+/// The coverage of the mask as an `R8` texture.
+fn upload_mask(ctx: &GpuContext, mask: &ShadowMask) -> GpuMask {
+    let pixels = mask.pixels();
+    let (width, height) = pixels.small;
+    GpuMask {
+        width: pixels.size.0,
+        height: pixels.size.1,
+        factor: pixels.factor,
+        ..upload(ctx, pixels.alpha, width, height)
+    }
 }
 
 fn upload(ctx: &GpuContext, alpha: &[u8], width: u32, height: u32) -> GpuMask {
@@ -406,6 +462,8 @@ fn upload(ctx: &GpuContext, alpha: &[u8], width: u32, height: u32) -> GpuMask {
         view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
         width,
         height,
+        factor: 1,
+        bytes: alpha.len(),
     }
 }
 

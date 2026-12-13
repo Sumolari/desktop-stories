@@ -401,6 +401,8 @@ pub struct Begun {
     items: Vec<DrawItem>,
     hits: Vec<HitRegion>,
     bar: Vec<A11yNode>,
+    /// Where the closed tabs go in [`Self::items`]: on the cover, under the pages.
+    tabs_at: usize,
 }
 
 /// The whole screen.
@@ -433,6 +435,12 @@ pub fn begin(frame: &Frame, state: &FrameState<'_>, view: &JournalView<'_>) -> B
     )];
     let bar = top_bar(&mut items, &mut hits, frame, state, view);
     cover(&mut items, frame);
+    // The brass corners hold the cover: under the pages and the tabs.
+    brass_corners(&mut items, frame);
+    let tabs_at = items.len();
+    for (rect, left) in stack_rects(frame) {
+        stack(&mut items, frame, rect, left);
+    }
     for (index, page) in frame.pages().iter().enumerate() {
         let left = frame.form == Form::Book && index == 0;
         paper_page(&mut items, frame, *page, left);
@@ -451,10 +459,15 @@ pub fn begin(frame: &Frame, state: &FrameState<'_>, view: &JournalView<'_>) -> B
             page_clips(&mut items, frame, *page, deco, left);
         }
     }
-    Begun { items, hits, bar }
+    Begun {
+        items,
+        hits,
+        bar,
+        tabs_at,
+    }
 }
 
-/// The section content, the tabs, the brass corners, the caption, the fade and the
+/// The section content, the tabs, the caption, the fade and the
 /// accessibility tree.
 pub fn finish(
     frame: &Frame,
@@ -468,8 +481,9 @@ pub fn finish(
     items.extend(body.items);
     hits.extend(body.hits);
     let ctx = frame.ctx(view);
-    let tabs = draw_tabs(&mut items, &mut hits, frame, state, &ctx);
-    brass_corners(&mut items, frame);
+    let mut closed_tabs = Vec::new();
+    let tabs = draw_tabs(&mut closed_tabs, &mut items, &mut hits, frame, state, &ctx);
+    items.splice(begun.tabs_at..begun.tabs_at, closed_tabs);
     if frame.form == Form::Book && !body.caption.is_empty() {
         let caption = Text::new(&ctx, &body.caption, FontRole::Ui, 15.0, text::MUTED);
         let width = ctx.text_width(&caption);
@@ -829,32 +843,33 @@ fn cover(items: &mut Vec<DrawItem>, frame: &Frame) {
         },
         stroke: stitches,
     });
+}
+
+/// The page blocks (`.jr-stack`) beside the pages, in journal px, and whether each one is
+/// on the left.
+fn stack_rects(frame: &Frame) -> Vec<(RectF, bool)> {
     let pages = frame.pages();
     match frame.form {
         Form::Book => {
             let first = pages[0];
             let last = pages[pages.len() - 1];
-            stack(
-                items,
-                frame,
-                RectF::new(first.x - 14.0, first.y, 14.0, first.height),
-                true,
-            );
-            stack(
-                items,
-                frame,
-                RectF::new(last.x + last.width, last.y, 14.0, last.height),
-                false,
-            );
+            vec![
+                (
+                    RectF::new(first.x - 14.0, first.y, 14.0, first.height),
+                    true,
+                ),
+                (
+                    RectF::new(last.x + last.width, last.y, 14.0, last.height),
+                    false,
+                ),
+            ]
         }
         Form::Page => {
             let page = pages[0];
-            stack(
-                items,
-                frame,
+            vec![(
                 RectF::new(page.x + page.width, page.y, 8.0, page.height),
                 false,
-            );
+            )]
         }
     }
 }
@@ -1066,7 +1081,7 @@ fn edge_items(items: &mut Vec<DrawItem>, frame: &Frame, decorations: &Decoration
         items.push(shadow(
             key,
             polygon.clone(),
-            PointF::new(k, 2.0 * k),
+            PointF::new(0.0, 2.0 * k),
             3.0 * k,
             0.0,
             rgba(0, 0, 0, 0.45),
@@ -1162,6 +1177,18 @@ fn page_clips(
     }
     if let Some(at) = deco.outer {
         let size = 0.8;
+        let y = page.y + (80.0 + at * 480.0).round();
+        // The clip lies across the page edge, about 20 px high: not over a side tab.
+        let middle = y + 30.0 * size;
+        let book = frame.book();
+        let on_tab = left
+            && (0..Section::ALL.len()).any(|index| {
+                let tab = side_tab(book, index);
+                middle + 10.0 > tab.y && middle - 10.0 < tab.y + tab.height
+            });
+        if on_tab {
+            return;
+        }
         let x = if left {
             page.x - 10.0
         } else {
@@ -1172,7 +1199,7 @@ fn page_clips(
             frame,
             Clip {
                 x,
-                y: page.y + (80.0 + at * 480.0).round(),
+                y,
                 rotation: if left { -88.0 } else { 92.0 },
                 size,
                 tone: Tone::Steel,
@@ -1442,7 +1469,7 @@ fn brass_corners(items: &mut Vec<DrawItem>, frame: &Frame) {
         items.push(shadow(
             20,
             shape.clone(),
-            PointF::new(frame.k, 2.0 * frame.k),
+            PointF::new(0.0, 2.0 * frame.k),
             4.0 * frame.k,
             0.0,
             rgba(0, 0, 0, 0.5),
@@ -1511,6 +1538,7 @@ fn tab_symbols(state: &FrameState<'_>, section: Section, index: usize) -> Vec<Sy
     reason = "one pass over the parts of each tab keeps their order clear"
 )]
 fn draw_tabs(
+    under: &mut Vec<DrawItem>,
     items: &mut Vec<DrawItem>,
     hits: &mut Vec<HitRegion>,
     frame: &Frame,
@@ -1522,6 +1550,9 @@ fn draw_tabs(
     let side = frame.form == Form::Book;
     let label_size = if side { 14.0 } else { 13.0 };
     let mut nodes = Vec::new();
+    let mut fasteners = Vec::new();
+    let mut closed_fasteners = Vec::new();
+    let mut closed = Vec::new();
     let mut x = book.x + 24.0;
     for (index, &section) in Section::ALL.iter().enumerate() {
         let on = section == state.section;
@@ -1551,13 +1582,7 @@ fn draw_tabs(
         };
         let label_w = ctx.text_width(&label) / k;
         let rect = if side {
-            #[expect(clippy::cast_precision_loss, reason = "three tabs")]
-            let y = book.y + 70.0 + index as f32 * (118.0 + 14.0);
-            if on {
-                RectF::new(book.x - 44.0 - 6.0, y, 104.0, 118.0)
-            } else {
-                RectF::new(book.x - 44.0, y, 70.0, 118.0)
-            }
+            side_tab(book, index)
         } else {
             let keyboard_row = state.input == InputKind::Keyboard;
             let content_w = if keyboard_row {
@@ -1570,18 +1595,25 @@ fn draw_tabs(
             } else {
                 label_w.max(symbols_w)
             };
-            let width = 14.0 + content_w + if on { 32.0 } else { 14.0 };
-            let (top, height) = match (frame.lifted, on) {
-                (false, false) => (0.0, 40.0),
-                (false, true) => (-4.0, 56.0),
-                (true, false) => (-14.0, 54.0),
-                (true, true) => (-18.0, 70.0),
+            // The open tab keeps the size and the place of the others (W8).
+            let width = 14.0 + content_w + 14.0;
+            let (top, height) = if frame.lifted {
+                (-14.0, 54.0)
+            } else {
+                (0.0, 40.0)
             };
             let rect = RectF::new(x, book.y - 30.0 + top, width, height);
             x += width + 12.0;
             rect
         };
         let device = frame.rect(rect);
+        // The open tab reaches onto its page, where its fastener holds it.
+        let reach = if on { tab_reach(section, side) } else { 0.0 };
+        let body = if side {
+            RectF::new(rect.x, rect.y, rect.width + reach, rect.height)
+        } else {
+            RectF::new(rect.x, rect.y, rect.width, rect.height + reach)
+        };
         let radii = if side {
             Radii {
                 top_left: 10.0 * k,
@@ -1598,21 +1630,22 @@ fn draw_tabs(
             }
         };
         let shape = Shape::RoundRect {
-            rect: device,
+            rect: frame.rect(body),
             radii,
         };
+        let layer: &mut Vec<DrawItem> = if on { &mut *items } else { &mut *under };
         if on {
-            items.push(shadow(
+            layer.push(shadow(
                 30,
                 shape.clone(),
-                PointF::new(-k, k),
+                PointF::new(0.0, k),
                 3.0 * k,
                 0.0,
                 rgba(0, 0, 0, 0.14),
                 false,
             ));
         } else {
-            items.push(shadow(
+            layer.push(shadow(
                 31,
                 shape.clone(),
                 PointF::new(0.0, 2.0 * k),
@@ -1622,46 +1655,23 @@ fn draw_tabs(
                 false,
             ));
         }
-        items.push(DrawItem::Fill {
+        layer.push(DrawItem::Fill {
             shape: shape.clone(),
             paint: Paint::Solid(tab_color(section)),
         });
         if !on {
-            items.push(DrawItem::Fill {
-                shape: shape.clone(),
-                paint: Paint::Solid(rgba(110, 72, 30, 0.12)),
-            });
+            closed.push(shape.clone());
         }
-        items.push(DrawItem::Fill {
-            shape: shape.clone(),
-            paint: radial(
-                PointF::new(
-                    device.x + device.width * 0.3,
-                    device.y + device.height * 0.2,
-                ),
-                device.width.max(device.height) * 0.6,
-                &[
-                    (0.0, rgba(255, 250, 230, 0.45)),
-                    (1.0, rgba(255, 250, 230, 0.0)),
-                ],
-            ),
-        });
-        if !on {
-            items.push(shadow(
-                32,
-                shape.clone(),
-                PointF::new(0.0, 0.0),
-                8.0 * k,
-                0.0,
-                rgba(110, 72, 30, 0.35),
-                true,
-            ));
-        }
-        fastener(items, frame, section, on, side, rect);
+        let held = if on {
+            &mut fasteners
+        } else {
+            &mut closed_fasteners
+        };
+        fastener(held, frame, section, side, rect);
         if side {
             // `writing-mode: vertical-rl; transform: rotate(180deg)`: the label reads from the
             // bottom up, a line turned −90° (answer A48).
-            let area_w = rect.width - if on { 54.0 } else { 26.0 };
+            let area_w = rect.width - 26.0;
             let upper = section.title().to_uppercase();
             let word = Text {
                 words: &upper,
@@ -1673,7 +1683,7 @@ fn draw_tabs(
             let top = rect.y + (rect.height - total) / 2.0;
             let cx = rect.x + area_w / 2.0;
             let center = frame.pt(cx, top + word_w / 2.0);
-            items.push(DrawItem::PushLayer(Layer {
+            layer.push(DrawItem::PushLayer(Layer {
                 opacity: 255,
                 filter: None,
                 cache: None,
@@ -1682,19 +1692,14 @@ fn draw_tabs(
                     degrees: -90.0,
                 }),
             }));
-            items.push(ctx.text(center.x - word_w * k / 2.0, center.y, word));
-            items.push(DrawItem::PopLayer);
+            layer.push(ctx.text(center.x - word_w * k / 2.0, center.y, word));
+            layer.push(DrawItem::PopLayer);
             if !symbols.is_empty() {
                 let at = frame.pt(cx - symbols_w / 2.0, top + word_w + gap + symbols_h / 2.0);
-                small.symbols(items, &symbols, at.x, at.y, 4.0);
+                small.symbols(layer, &symbols, at.x, at.y, 4.0);
             }
         } else {
-            let pad_top = match (frame.lifted, on) {
-                (true, false) => 6.0,
-                (true, true) => 10.0,
-                _ => 0.0,
-            };
-            let pad_bottom = if on && !frame.lifted { 24.0 } else { 0.0 };
+            let pad_top = if frame.lifted { 6.0 } else { 0.0 };
             let keyboard_row = state.input == InputKind::Keyboard;
             let content_h = if keyboard_row || symbols.is_empty() {
                 (label_size * 1.2).max(symbols_h)
@@ -1704,31 +1709,33 @@ fn draw_tabs(
             let top = if frame.lifted {
                 rect.y + pad_top
             } else {
-                rect.y + (rect.height - pad_bottom - content_h) / 2.0
+                rect.y + (rect.height - content_h) / 2.0
             };
             if keyboard_row {
                 let mid = top + content_h / 2.0;
                 let at = frame.pt(rect.x + 14.0, mid);
-                items.push(ctx.text(at.x, at.y, label));
+                layer.push(ctx.text(at.x, at.y, label));
                 if !symbols.is_empty() {
-                    small.symbols(items, &symbols, at.x + (label_w + 4.0) * k, at.y, 4.0);
+                    small.symbols(layer, &symbols, at.x + (label_w + 4.0) * k, at.y, 4.0);
                 }
             } else {
                 let content_w = label_w.max(symbols_w);
                 let cx = rect.x + 14.0 + content_w / 2.0;
                 let at = frame.pt(cx - label_w / 2.0, top + label_size * 0.6);
-                items.push(ctx.text(at.x, at.y, label));
+                layer.push(ctx.text(at.x, at.y, label));
                 if !symbols.is_empty() {
                     let at = frame.pt(
                         cx - symbols_w / 2.0,
                         top + label_size * 1.2 + 4.0 + symbols_h / 2.0,
                     );
-                    small.symbols(items, &symbols, at.x, at.y, 4.0);
+                    small.symbols(layer, &symbols, at.x, at.y, 4.0);
                 }
             }
         }
         let id = tab_id(section);
-        if state.focus == Some(id) {
+        // A click or a tap selects the tab: no ring for the pointer (W6).
+        let keyed = matches!(state.input, InputKind::Keyboard | InputKind::Gamepad);
+        if keyed && state.focus == Some(id) {
             items.push(focus_ring(ctx, device, 10.0 * k));
         }
         #[expect(clippy::cast_possible_truncation, reason = "three tabs")]
@@ -1740,85 +1747,118 @@ fn draw_tabs(
         node.bounds = Some(device.round_out());
         nodes.push(node);
     }
+    // The pages lie on the closed tabs: their shadow falls on them, only there.
+    for tab in closed {
+        under.push(DrawItem::PushClip(tab));
+        let paper = frame
+            .pages()
+            .into_iter()
+            .chain(stack_rects(frame).into_iter().map(|(rect, _)| rect));
+        for page in paper {
+            under.push(shadow(
+                32,
+                Shape::Rect(frame.rect(page)),
+                PointF::new(0.0, 0.0),
+                12.0 * k,
+                2.0 * k,
+                rgba(40, 24, 8, 0.6),
+                false,
+            ));
+        }
+        under.push(DrawItem::PopClip);
+    }
+    // The fasteners of the closed tabs hold them on pages under the open page.
+    under.extend(closed_fasteners);
+    // The fastener of the open tab holds it on the open page: over the tab and the page.
+    items.extend(fasteners);
     nodes
 }
 
+/// The side tab `index` of the book form, in journal px, without the part that reaches
+/// onto the page.
+fn side_tab(book: RectF, index: usize) -> RectF {
+    #[expect(clippy::cast_precision_loss, reason = "three tabs")]
+    let y = book.y + 70.0 + index as f32 * (118.0 + 14.0);
+    RectF::new(book.x - 44.0, y, 70.0, 118.0)
+}
+
+/// How far the open tab reaches onto its page, in journal px: under the clip or the
+/// thread, or a little under the tape.
+const fn tab_reach(section: Section, side: bool) -> f32 {
+    match section {
+        Section::Hints if side => 25.0,
+        Section::Hints => 15.0,
+        Section::People | Section::Map => 30.0,
+    }
+}
+
 /// The fastener of a tab (`tabFastener`): a clip on People, tape on Hints, red thread on
-/// Map (only on the open tab). `tab` is the tab box in journal px.
-fn fastener(
-    items: &mut Vec<DrawItem>,
-    frame: &Frame,
-    section: Section,
-    on: bool,
-    side: bool,
-    tab: RectF,
-) {
+/// Map. It holds the part of the open tab that reaches onto the page ([`tab_reach`]); a
+/// closed tab has no such part, so the open page covers its fastener. `tab` is the tab box
+/// in journal px, without that part.
+fn fastener(items: &mut Vec<DrawItem>, frame: &Frame, section: Section, side: bool, tab: RectF) {
+    let reach = tab_reach(section, side);
+    // The clip box is 24 × 60 at size 1, turned around its middle.
+    let clip_at = |center: (f32, f32), rotation: f32, size: f32| Clip {
+        x: center.0 - 12.0 * size,
+        y: center.1 - 30.0 * size,
+        rotation,
+        size,
+        tone: Tone::Steel,
+    };
     if side {
+        let edge = tab.x + tab.width;
         match section {
             Section::People => clip(
                 items,
                 frame,
-                Clip {
-                    x: tab.x + if on { 88.0 } else { 68.0 },
-                    y: tab.y - 22.0,
-                    rotation: -45.0,
-                    size: 0.9,
-                    tone: Tone::Steel,
-                },
+                clip_at((edge + reach / 2.0, tab.y + 6.0), -45.0, 0.9),
             ),
             Section::Hints => tape(
                 items,
                 frame,
-                RectF::new(
-                    tab.x + if on { 74.0 } else { 50.0 },
-                    tab.y + 46.0,
-                    40.0,
-                    24.0,
-                ),
+                RectF::new(edge + reach - 14.0, tab.y + 46.0, 36.0, 24.0),
                 -4.0,
             ),
-            Section::Map if on => sewn(items, frame, tab.x + 88.0, tab.y + 12.0, 94.0, 16.0, false),
-            Section::Map => {}
+            Section::Map => sewn(
+                items,
+                frame,
+                edge + (reach - 16.0) / 2.0,
+                tab.y + 12.0,
+                94.0,
+                16.0,
+                false,
+            ),
         }
         return;
     }
-    let lift = if frame.lifted { 14.0 } else { 0.0 };
+    let edge = tab.y + tab.height;
     match section {
-        Section::People => {
-            let clip_size = 0.8;
-            clip(
-                items,
-                frame,
-                Clip {
-                    x: tab.x + tab.width + 5.0 - 24.0 * clip_size,
-                    y: tab.y + if on { 29.0 } else { 25.0 } + lift,
-                    rotation: 45.0,
-                    size: clip_size,
-                    tone: Tone::Steel,
-                },
-            );
-        }
+        Section::People => clip(
+            items,
+            frame,
+            clip_at((tab.x + tab.width - 5.0, edge + reach / 2.0), 45.0, 0.8),
+        ),
         Section::Hints => tape(
             items,
             frame,
             RectF::new(
-                tab.x + tab.width - 12.0 - 22.0,
-                tab.y + if on { 36.0 } else { 26.0 } + lift,
+                tab.x + tab.width / 2.0 - 20.0,
+                edge + reach - 10.0,
+                40.0,
                 22.0,
-                30.0,
             ),
             3.0,
         ),
-        Section::Map if on => sewn(
+        Section::Map => sewn(
             items,
             frame,
             tab.x + 10.0,
-            tab.y + 44.0 + lift,
-            56.0,
+            edge + (reach - 12.0) / 2.0,
+            (tab.width - 20.0).min(56.0),
             12.0,
             true,
         ),
-        Section::Map => {}
     }
 }
 

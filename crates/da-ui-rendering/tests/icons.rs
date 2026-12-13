@@ -7,8 +7,10 @@ mod common;
 use std::rc::Rc;
 
 use da_input::Control;
-use da_ui_model::input::gamepad_ids::PadFamily;
-use da_ui_model::input::symbols::{KeyCap, MacIcon, MouseSymbol, gamepad_glyph};
+use da_ui_model::input::gamepad_ids::{PadFamily, RemoteKind};
+use da_ui_model::input::symbols::{
+    KeyCap, MacIcon, MouseSymbol, PadGlyph, RemotePart, gamepad_glyph,
+};
 use da_ui_model::{
     Damage, DrawItem, IntRect, Part, PartId, PathCmd, PointF, RectF, Rgba, Scene, Shape,
 };
@@ -50,6 +52,25 @@ fn pad_icons(family: PadFamily) -> Vec<Icon> {
                 glyph,
                 size: PAD_SIZE,
             }
+        })
+        .collect()
+}
+
+/// All parts of both Siri Remotes: the 2nd generation, then the 1st.
+fn remote_icons() -> Vec<Icon> {
+    [RemoteKind::Clickpad, RemoteKind::Touch]
+        .into_iter()
+        .flat_map(|kind| {
+            [
+                RemotePart::Directions,
+                RemotePart::Press,
+                RemotePart::Back,
+                RemotePart::PlayPause,
+            ]
+            .map(|part| Icon::Pad {
+                glyph: PadGlyph::Remote { kind, part },
+                size: PAD_SIZE,
+            })
         })
         .collect()
 }
@@ -276,6 +297,7 @@ fn every_icon_draws_inside_its_rect_at_each_scale() {
     ] {
         icons.extend(pad_icons(family));
     }
+    icons.extend(remote_icons());
     for scale in [1.0, 1.5, 2.0, 3.0] {
         let (scene, drawn) = sheet(&icons, scale, &services);
         scene.check().expect("a valid scene");
@@ -394,4 +416,5 @@ fn golden_pad_families() {
     ] {
         golden(&format!("icons-pad-{name}-2x"), &pad_icons(family), 2.0);
     }
+    golden("icons-pad-siri-remotes-2x", &remote_icons(), 2.0);
 }

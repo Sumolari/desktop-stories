@@ -15,7 +15,48 @@ pub enum PadFamily {
     Nintendo,
     SteamDeck,
     SteamController,
+    /// The Siri Remote of the 2nd generation and later: a clickpad, Back and Play/Pause.
+    SiriRemote,
+    /// The Siri Remote of the 1st generation: a touch surface, MENU and Play/Pause.
+    SiriRemoteTouch,
     Generic,
+}
+
+/// The ids that an Apple TV host gives for the two kinds of Siri Remote. These ids are a
+/// convention of this program: the host maps `GCController.productCategory` to them.
+pub const SIRI_REMOTE_ID: &str = "Siri Remote (2nd generation)";
+pub const SIRI_REMOTE_TOUCH_ID: &str = "Siri Remote (1st generation)";
+
+/// The touch area of a Siri Remote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RemoteKind {
+    /// The clickpad of the 2nd generation: edge clicks and swipes.
+    Clickpad,
+    /// The flat touch surface of the 1st generation: it clicks as one button.
+    Touch,
+}
+
+impl PadFamily {
+    /// The kind of Siri Remote, or `None` for a gamepad.
+    #[must_use]
+    pub const fn remote(self) -> Option<RemoteKind> {
+        match self {
+            Self::SiriRemote => Some(RemoteKind::Clickpad),
+            Self::SiriRemoteTouch => Some(RemoteKind::Touch),
+            _ => None,
+        }
+    }
+}
+
+impl RemoteKind {
+    /// The pad family of this kind of Siri Remote.
+    #[must_use]
+    pub const fn family(self) -> PadFamily {
+        match self {
+            Self::Clickpad => PadFamily::SiriRemote,
+            Self::Touch => PadFamily::SiriRemoteTouch,
+        }
+    }
 }
 
 const SONY: u16 = 0x054c;
@@ -91,7 +132,13 @@ pub fn gamepad_family(id: &str) -> PadFamily {
     };
     let vendor_is = |vendor: u16| usb.is_some_and(|usb| usb.vendor == vendor);
     let has = |words: &[&str]| words.iter().any(|word| name.contains(word));
-    if is(VALVE, &STEAM_DECK_PRODUCTS) || has(&["steam deck"]) {
+    if has(&["siri remote"]) {
+        if has(&["1st generation"]) {
+            PadFamily::SiriRemoteTouch
+        } else {
+            PadFamily::SiriRemote
+        }
+    } else if is(VALVE, &STEAM_DECK_PRODUCTS) || has(&["steam deck"]) {
         PadFamily::SteamDeck
     } else if is(VALVE, &STEAM_CONTROLLER_PRODUCTS) || has(&["steam controller"]) {
         PadFamily::SteamController
@@ -169,6 +216,8 @@ mod tests {
                 PadFamily::Generic,
             ),
             ("", PadFamily::Generic),
+            (SIRI_REMOTE_ID, PadFamily::SiriRemote),
+            (SIRI_REMOTE_TOUCH_ID, PadFamily::SiriRemoteTouch),
         ];
         for (id, family) in cases {
             assert_eq!(gamepad_family(id), family, "{id}");

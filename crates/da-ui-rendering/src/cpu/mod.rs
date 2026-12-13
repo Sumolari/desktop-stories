@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use da_ui_model::{
-    CacheKey, Damage, DrawItem, Image, ImageShadow, IntRect, Layer, LineCap, LineJoin,
+    CacheKey, Damage, DrawItem, Image, ImageShadow, IntRect, Layer, LineCap, LineJoin, NoiseKind,
     Paint as ScenePaint, Part, PointF, RectF, Scene, Shadow, Shape, TextLine, TextureId,
 };
 use tiny_skia::{
@@ -23,6 +23,7 @@ use tiny_skia::{
 };
 
 use crate::draw::{RenderError, Renderer, Texture, TextureSlot};
+use crate::recent::{MASK_BUDGET_BYTES, Recent};
 use crate::text::Text;
 use effects::ShadowMask;
 use paint::PaintTextures;
@@ -42,6 +43,8 @@ pub struct CpuRenderer {
     image_shadows: HashMap<CacheKey, (TextureSlot, ShadowMask)>,
     layers: HashMap<CacheKey, CachedLayer>,
     scaled: HashMap<ScaledKey, Pixmap>,
+    /// The frames that used each kept shadow mask.
+    recent: Recent,
 }
 
 /// A drawn layer: the pixels of the part bounds, filter applied, opacity not applied.
@@ -96,6 +99,7 @@ impl CpuRenderer {
             image_shadows: HashMap::new(),
             layers: HashMap::new(),
             scaled: HashMap::new(),
+            recent: Recent::new(),
         }
     }
 
@@ -107,6 +111,11 @@ impl CpuRenderer {
     /// Device pixels for each CSS pixel. The noise textures use it for their frequencies.
     pub fn set_device_pixel_ratio(&mut self, ratio: f32) {
         self.paints.set_scale(ratio);
+        // The noise is slow to make: make it now, not in the first frame that shows it.
+        self.paints.prepare(&ScenePaint::Noise {
+            kind: NoiseKind::Leather,
+            opacity: u8::MAX,
+        });
     }
 
     /// The last frame: opaque RGBA8 pixels, row by row (premultiplied and straight alpha are
@@ -225,6 +234,15 @@ impl CpuRenderer {
                     } else if let Some(pixmap) = Pixmap::new(target.width(), target.height()) {
                         layers.push((pixmap, *layer));
                     }
+                }
+                DrawItem::Backdrop(backdrop) => {
+                    let rect = IntRect::new(
+                        backdrop.rect.x - surface.origin.0,
+                        backdrop.rect.y - surface.origin.1,
+                        backdrop.rect.width,
+                        backdrop.rect.height,
+                    );
+                    effects::backdrop(target, rect, backdrop.sigma, backdrop.tint, mask);
                 }
                 DrawItem::PopLayer => {
                     if let Some((mut pixmap, layer)) = layers.pop() {
@@ -445,7 +463,7 @@ impl CpuRenderer {
         surface: Surface,
         mask: Option<&Mask>,
     ) {
-        let cached = match self.shadows.entry(shadow.cache) {
+        let cached = match self.shadows.entry(shadow.mask_key()) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
                 let Some(made) = ShadowMask::new(shadow) else {
@@ -490,7 +508,7 @@ impl CpuRenderer {
         mask: Option<&Mask>,
     ) {
         let slot = TextureSlot::from(shadow.image.texture);
-        let cached = match self.image_shadows.entry(shadow.cache) {
+        let cached = match self.image_shadows.entry(shadow.mask_key()) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
                 let Some(made) = self
@@ -516,10 +534,10 @@ impl CpuRenderer {
         }
     }
 
-    /// Drops the cached pictures that `scene` does not name.
+    /// Drops the cached pictures that `scene` does not name; the shadow masks stay while they
+    /// fit in the budget of [`Recent`].
     fn keep_only_used(&mut self, scene: &Scene) {
         let mut shadows = HashSet::new();
-        let mut image_shadows = HashSet::new();
         let mut layers = HashSet::new();
         let mut scaled = HashSet::new();
         let mut lines = Vec::new();
@@ -535,10 +553,10 @@ impl CpuRenderer {
                     }
                 }
                 DrawItem::Shadow(shadow) => {
-                    shadows.insert(shadow.cache);
+                    shadows.insert(shadow.mask_key());
                 }
                 DrawItem::ImageShadow(shadow) => {
-                    image_shadows.insert(shadow.cache);
+                    shadows.insert(shadow.mask_key());
                 }
                 DrawItem::PushLayer(Layer {
                     cache: Some(key), ..
@@ -556,9 +574,18 @@ impl CpuRenderer {
                 _ => {}
             }
         }
-        self.shadows.retain(|key, _| shadows.contains(key));
-        self.image_shadows
-            .retain(|key, _| image_shadows.contains(key));
+        let kept = self
+            .shadows
+            .iter()
+            .map(|(key, mask)| (*key, mask.bytes()))
+            .chain(
+                self.image_shadows
+                    .iter()
+                    .map(|(key, (_, mask))| (*key, mask.bytes())),
+            );
+        let drop = self.recent.end_frame(&shadows, kept, MASK_BUDGET_BYTES);
+        self.shadows.retain(|key, _| !drop.contains(key));
+        self.image_shadows.retain(|key, _| !drop.contains(key));
         self.layers.retain(|key, _| layers.contains(key));
         self.scaled.retain(|key, _| scaled.contains(key));
         self.paints.keep_lines(&lines);
@@ -613,10 +640,10 @@ impl Renderer for CpuRenderer {
             damage = Damage::full(scene.width, scene.height);
         }
         damage.clip(scene.rect());
+        let (damage, margin) = backdrop_damage(scene, &damage);
         self.keep_only_used(scene);
-        self.paints.set_size(scene.width, scene.height);
         for &rect in damage.rects() {
-            let work = with_margin(rect, scene.rect());
+            let work = with_margin(rect, margin, scene.rect());
             let drawn = self.draw_rect(scene, work).ok_or(size_error)?;
             let frame = self.frame.as_mut().ok_or(size_error)?;
             copy_into(frame, &drawn, work, rect);
@@ -693,17 +720,49 @@ fn matching_pop(items: &[DrawItem]) -> usize {
     items.len()
 }
 
-/// `rect` with [`WORK_MARGIN`] px more on each side, inside `scene`.
-fn with_margin(rect: IntRect, scene: IntRect) -> IntRect {
-    let margin = WORK_MARGIN.cast_signed();
+/// The damage and the work margin with the backdrops of `scene`: a change near a backdrop
+/// changes its blurred pixels up to its reach, and the blur of a pixel reads the pixels up
+/// to its reach.
+fn backdrop_damage(scene: &Scene, damage: &Damage) -> (Damage, u32) {
+    let backdrops: Vec<_> = scene
+        .items()
+        .filter_map(|item| match item {
+            DrawItem::Backdrop(backdrop) => Some(backdrop),
+            _ => None,
+        })
+        .collect();
+    let reach = backdrops
+        .iter()
+        .map(|backdrop| backdrop.reach())
+        .max()
+        .unwrap_or(0);
+    let mut grown = Damage::default();
+    for &rect in damage.rects() {
+        grown.add(rect);
+        for backdrop in &backdrops {
+            if let Some(near) = outset(rect, backdrop.reach()).intersection(&backdrop.rect) {
+                grown.add(near);
+            }
+        }
+    }
+    grown.clip(scene.rect());
+    (grown, WORK_MARGIN + reach)
+}
+
+/// `rect` with `margin` px more on each side.
+fn outset(rect: IntRect, margin: u32) -> IntRect {
+    let shift = margin.cast_signed();
     IntRect::new(
-        rect.x - margin,
-        rect.y - margin,
-        rect.width + 2 * WORK_MARGIN,
-        rect.height + 2 * WORK_MARGIN,
+        rect.x - shift,
+        rect.y - shift,
+        rect.width + 2 * margin,
+        rect.height + 2 * margin,
     )
-    .intersection(&scene)
-    .unwrap_or(rect)
+}
+
+/// `rect` with `margin` px more on each side, inside `scene`.
+fn with_margin(rect: IntRect, margin: u32, scene: IntRect) -> IntRect {
+    outset(rect, margin).intersection(&scene).unwrap_or(rect)
 }
 
 /// Copies the pixels of `rect` from `drawn` (which covers `drawn_rect`) into `frame`.

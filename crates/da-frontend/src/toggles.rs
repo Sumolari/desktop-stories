@@ -10,6 +10,7 @@ pub enum Toggle {
     SmoothMovement,
     FrameStats,
     Windows95Music,
+    ZoneBorderLines,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,7 +25,7 @@ pub struct ToggleInfo {
 }
 
 /// All toggles, in the order of the [`Toggle`] values.
-pub const TOGGLES: [ToggleInfo; 3] = [
+pub const TOGGLES: [ToggleInfo; 4] = [
     ToggleInfo {
         toggle: Toggle::SmoothMovement,
         name: "smooth-movement",
@@ -53,6 +54,14 @@ pub const TOGGLES: [ToggleInfo; 3] = [
                       theme changes at once; the start changes at the next start.",
         default: false,
         key: 'k',
+    },
+    ToggleInfo {
+        toggle: Toggle::ZoneBorderLines,
+        name: "zone-border-lines",
+        description: "Debug: show a dashed line on the border of the current zone where \
+                      the next zone shows in the fog of the new UI.",
+        default: false,
+        key: 'z',
     },
 ];
 

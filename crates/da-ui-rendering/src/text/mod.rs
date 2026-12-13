@@ -408,6 +408,14 @@ impl TextMeasure for Text {
             .line(&RunKey::new([(text, style)], None))
             .width
     }
+
+    fn baseline(&self, style: &TextStyle) -> f32 {
+        self.font_metrics(style).baseline
+    }
+
+    fn cap_height(&self, style: &TextStyle) -> f32 {
+        self.font_metrics(style).cap_height
+    }
 }
 
 fn line_key(line: &TextLine) -> RunKey {

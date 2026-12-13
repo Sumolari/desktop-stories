@@ -157,7 +157,7 @@ pub enum MeshKind<'a> {
 }
 
 /// The meshes of the last frames, by shape, stroke and scale. When it has more than
-/// `capacity` meshes, it removes the mesh that was not used for the longest time.
+/// `capacity` meshes, it removes the quarter of the meshes that were not used for the longest time.
 pub struct MeshCache {
     capacity: usize,
     clock: u64,
@@ -196,14 +196,12 @@ impl MeshCache {
         .filter(|mesh| !mesh.indices.is_empty())
         .map(Arc::new);
         if self.meshes.len() >= self.capacity {
-            let oldest = self
-                .meshes
-                .iter()
-                .min_by_key(|(_, (used, _))| *used)
-                .map(|(key, _)| key.clone());
-            if let Some(oldest) = oldest {
-                self.meshes.remove(&oldest);
-            }
+            // Drop the oldest quarter at once: a search of the oldest mesh for each new mesh
+            // is slow when a new screen makes many meshes.
+            let mut used: Vec<u64> = self.meshes.values().map(|(used, _)| *used).collect();
+            let cut = used.len() / 4;
+            let (_, &mut last_dropped, _) = used.select_nth_unstable(cut);
+            self.meshes.retain(|_, (used, _)| *used > last_dropped);
         }
         self.meshes.insert(key, (self.clock, mesh.clone()));
         mesh

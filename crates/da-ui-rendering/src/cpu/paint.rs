@@ -15,12 +15,11 @@ pub fn color(rgba: Rgba) -> Color {
     Color::from_rgba8(rgba.r, rgba.g, rgba.b, rgba.a)
 }
 
-/// The pictures that paints need: noise textures of the scene size and line pattern tiles.
-/// Both start at the scene origin, so they stay in place when only a dirty rect draws.
+/// The pictures that paints need: noise tiles and line pattern tiles. Both repeat from the
+/// scene origin, so they stay in place when only a dirty rect draws.
 pub struct PaintTextures {
     /// Device pixels for each CSS pixel, for the noise frequencies.
     scale: f32,
-    size: (u32, u32),
     noise: HashMap<NoiseKind, Pixmap>,
     lines: Vec<(LinePattern, Pixmap)>,
 }
@@ -29,7 +28,6 @@ impl PaintTextures {
     pub fn new() -> Self {
         Self {
             scale: 1.0,
-            size: (0, 0),
             noise: HashMap::new(),
             lines: Vec::new(),
         }
@@ -42,22 +40,14 @@ impl PaintTextures {
         }
     }
 
-    pub fn set_size(&mut self, width: u32, height: u32) {
-        if (width, height) != self.size {
-            self.size = (width, height);
-            self.noise.clear();
-        }
-    }
-
     /// Makes the picture that `paint` needs, if it is not made yet.
     pub fn prepare(&mut self, paint: &Paint) {
         match paint {
             Paint::Noise { kind, .. } => {
-                let (width, height) = self.size;
                 let scale = self.scale;
                 self.noise
                     .entry(*kind)
-                    .or_insert_with(|| texture::noise(*kind, width, height, scale));
+                    .or_insert_with(|| texture::noise_tile(*kind, scale));
             }
             // The pattern is in device pixels already, so the scale is 1.
             Paint::Lines(pattern) if !self.lines.iter().any(|(known, _)| known == pattern) => {
@@ -123,7 +113,7 @@ impl PaintTextures {
             Paint::Noise { kind, opacity } => self.noise.get(kind).map(|noise| {
                 Pattern::new(
                     noise.as_ref(),
-                    SpreadMode::Pad,
+                    SpreadMode::Repeat,
                     FilterQuality::Nearest,
                     f32::from(*opacity) / 255.0,
                     Transform::identity(),

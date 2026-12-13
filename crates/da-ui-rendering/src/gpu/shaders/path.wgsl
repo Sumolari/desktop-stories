@@ -66,15 +66,11 @@ fn gradient(t: f32) -> vec4<f32> {
     return paint.colors[count - 1u];
 }
 
-// The texel under `local` (scene pixels from the scene origin), as `FilterQuality::Nearest`.
-fn texel(local: vec2<f32>, repeat: bool) -> vec4<f32> {
+// The texel under `local` (scene pixels from the scene origin) of the picture repeated from
+// the scene origin, as `FilterQuality::Nearest`.
+fn texel(local: vec2<f32>) -> vec4<f32> {
     let size = vec2<i32>(textureDimensions(picture));
-    var at = vec2<i32>(floor(local));
-    if repeat {
-        at = ((at % size) + size) % size;
-    } else {
-        at = clamp(at, vec2<i32>(0, 0), size - vec2<i32>(1, 1));
-    }
+    let at = ((vec2<i32>(floor(local)) % size) + size) % size;
     return textureLoad(picture, at, 0);
 }
 
@@ -99,10 +95,10 @@ fn fs(in: VertexOut) -> @location(0) vec4<f32> {
         return premultiply(gradient(t));
     }
     if kind == LINES {
-        return texel(in.local, true);
+        return texel(in.local);
     }
     if kind == NOISE {
-        return texel(in.local, false) * paint.extra.x;
+        return texel(in.local) * paint.extra.x;
     }
     return premultiply(paint.colors[0]);
 }

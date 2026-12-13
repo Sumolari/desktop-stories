@@ -554,7 +554,7 @@ fn the_world_file_keeps_the_journal() {
     use da_formats::save_extension::{self, ChunkId, ExtensionError};
     let mut run = Run::new();
     run.wait(3000);
-    let journal = "DA-JOURNAL 1\n0\t0\t120\t\thero\t0\t\tHola\n";
+    let journal = "DA-JOURNAL 2\n0\t0\t120\t\thero\t0\t\t\tHola\n";
     run.play.load_journal(journal).unwrap();
     assert!(!run.play.opened_without_journal(), "a new game");
     run.key(KeyCode::ControlLeft, Change::Down);
@@ -589,7 +589,7 @@ fn the_world_file_keeps_the_journal() {
 
     let (log, text, no_journal) = open(&mut run, file.original);
     assert_eq!(log.len(), 1, "{log:?}");
-    assert_eq!(text, "DA-JOURNAL 1\n", "a new world clears the journal");
+    assert_eq!(text, "DA-JOURNAL 2\n", "a new world clears the journal");
     assert!(no_journal, "a file of the original has no journal");
 
     let mut damaged = bytes.clone();
@@ -604,7 +604,7 @@ fn the_world_file_keeps_the_journal() {
             "Abrir Mundo: only the original data loads: {error}"
         )]
     );
-    assert_eq!(text, "DA-JOURNAL 1\n");
+    assert_eq!(text, "DA-JOURNAL 2\n");
 }
 
 /// Ctrl+C opens the box of dialog 100; while it is open, the keys go to the box, and Enter

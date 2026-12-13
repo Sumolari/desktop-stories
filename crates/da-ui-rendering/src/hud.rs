@@ -29,6 +29,10 @@ fn icon(symbol: &Symbol) -> Icon {
             size: *size,
         },
         Symbol::Mouse(button) => Icon::Mouse(*button),
+        // `Ctx` draws the HOLD tag itself; a direct call gets a key cap with the word.
+        Symbol::HoldTag => {
+            Icon::KeyCap(da_ui_model::input::symbols::KeyCap::Text("HOLD".to_owned()))
+        }
         Symbol::Tap { height, dark } => Icon::Tap {
             height: *height,
             surface: if *dark {
@@ -56,6 +60,14 @@ const fn quarters(held: WalkHeld) -> WalkQuarters {
 impl TextMeasure for Painter {
     fn width(&self, text: &str, style: &TextStyle) -> f32 {
         self.text.width(text, style)
+    }
+
+    fn baseline(&self, style: &TextStyle) -> f32 {
+        self.text.baseline(style)
+    }
+
+    fn cap_height(&self, style: &TextStyle) -> f32 {
+        self.text.cap_height(style)
     }
 }
 

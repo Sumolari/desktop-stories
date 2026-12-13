@@ -1,6 +1,7 @@
 //! The dialogs and pages of the new UI: New game, Save this game, Open a game file, the
 //! no-journal note (answer 39), Story complete, Game over, the dialogs of the core
-//! (`Hud::dialog`), Help (answer 19) and About (answer 23). Each one is a screen of the
+//! (`Hud::dialog`), Help (answer 19), About (answer 23), and the pause menu and the Items
+//! list of the Siri Remote (decisions/input-siri-remote.md, layout A). Each one is a screen of the
 //! [`ScreenStack`], so the game pauses while it shows.
 //!
 //! Continue (E, Enter, gamepad A) is OK; Close (Q, Esc, gamepad B) is cancel (answers 8,
@@ -34,6 +35,10 @@ pub enum DialogId {
     NoJournal,
     /// A dialog of the core (`Hud::dialog`).
     GameMessage,
+    /// The pause menu of the Siri Remote: Resume, Items, Map, Journal, Options.
+    Pause,
+    /// The item list of the pause menu: a press selects the item and goes back to the game.
+    Items,
 }
 
 impl DialogId {
@@ -50,6 +55,8 @@ impl DialogId {
             Self::GameOver => "Game over",
             Self::NoJournal => "No journal in this file",
             Self::GameMessage => "Message of the game",
+            Self::Pause => "Paused",
+            Self::Items => "Items",
         }
     }
 
@@ -94,6 +101,14 @@ pub mod text {
     pub const NOTICES_TITLE: &str = "Notices";
     pub const NOTICES_NOTE: &str =
         "This program uses the data and fonts of these other projects, under their licenses.";
+    pub const PAUSED: &str = "Paused";
+    pub const RESUME: &str = "Resume";
+    pub const ITEMS: &str = "Items";
+    pub const MAP: &str = "Map";
+    pub const JOURNAL: &str = "Journal";
+    pub const OPTIONS: &str = "Options";
+    pub const NO_ITEMS: &str = "The hero carries no items yet.";
+    pub const BACK_TO_MENU: &str = "Back to the menu";
 }
 
 /// One world size of the New game dialog; the core takes 1 (smallest) to 3 (largest).
@@ -575,6 +590,14 @@ pub enum DialogButton {
     },
     /// ✕ of the note of a popup link.
     CloseHelpNote,
+    /// The pause menu: opens the Items list over it.
+    PauseItems,
+    /// The pause menu: closes and opens the journal on its Map section.
+    PauseMap,
+    PauseJournal,
+    PauseOptions,
+    /// The Items list: selects the item at this index of the inventory.
+    Item(usize),
 }
 
 /// A scroll of the page that shows (Help).
@@ -593,6 +616,12 @@ pub enum DialogEffect {
     /// [`Dialogs::world_file_chosen`].
     ChooseWorldFile,
     Scroll(PageScroll),
+    /// The pause menu closed: open the journal on its Map section.
+    OpenMap,
+    /// The pause menu closed: open this screen (the journal or Options).
+    OpenScreen(ScreenId),
+    /// The Items list and the pause menu closed: select the item at this index.
+    SelectItem(usize),
 }
 
 /// The result of a key in a dialog.
@@ -704,7 +733,9 @@ impl Dialogs {
             | DialogId::StoryComplete
             | DialogId::GameOver
             | DialogId::NoJournal
-            | DialogId::GameMessage => {}
+            | DialogId::GameMessage
+            | DialogId::Pause
+            | DialogId::Items => {}
         }
         stack.open(core, dialog.screen(), time);
     }
@@ -815,7 +846,7 @@ impl Dialogs {
                 }
                 DialogId::SaveGame => self.save(core, stack, time),
                 DialogId::OpenGame => return used(Some(DialogEffect::ChooseWorldFile)),
-                DialogId::NoJournal => {
+                DialogId::NoJournal | DialogId::Pause => {
                     stack.close(core, dialog.screen(), time);
                 }
                 DialogId::StoryComplete => Self::start_new_game(core, stack, time),
@@ -824,7 +855,9 @@ impl Dialogs {
                     core.answer_dialog(true, time);
                     stack.close(core, dialog.screen(), time);
                 }
-                DialogId::Help | DialogId::About => return DialogKeyResult::UNUSED,
+                DialogId::Help | DialogId::About | DialogId::Items => {
+                    return DialogKeyResult::UNUSED;
+                }
             },
             DialogAnswer::Close => match dialog {
                 DialogId::GameMessage => {
@@ -891,6 +924,24 @@ impl Dialogs {
                 self.help_move(|help| help.go(topic));
             }
             DialogButton::CloseHelpNote => self.help_note = None,
+            DialogButton::PauseItems => self.open(core, stack, DialogId::Items, time),
+            DialogButton::PauseMap => {
+                stack.close(core, DialogId::Pause.screen(), time);
+                return Some(DialogEffect::OpenMap);
+            }
+            DialogButton::PauseJournal => {
+                stack.close(core, DialogId::Pause.screen(), time);
+                return Some(DialogEffect::OpenScreen(ScreenId::Journal));
+            }
+            DialogButton::PauseOptions => {
+                stack.close(core, DialogId::Pause.screen(), time);
+                return Some(DialogEffect::OpenScreen(ScreenId::Options));
+            }
+            DialogButton::Item(index) => {
+                stack.close(core, DialogId::Items.screen(), time);
+                stack.close(core, DialogId::Pause.screen(), time);
+                return Some(DialogEffect::SelectItem(index));
+            }
         }
         None
     }

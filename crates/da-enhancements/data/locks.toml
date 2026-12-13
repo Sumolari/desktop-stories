@@ -1,0 +1,250 @@
+# The texts of the lock puzzles (gate zones of kind 15). The original has no text for
+# them. The hero thinks the request when he first bumps into the lock without the item, and
+# the thanks text when the lock opens; the journal shows both in Hints. One item opens
+# different locks in different zones, so the texts name only the item.
+
+[[lock]]
+puzzle = 2 # GasKL, item Lata Gasolina (510)
+request = "Por aquí no puedo pasar. Me haría falta una LATA DE GASOLINA."
+thanks = "¡Perfecto! Con la LATA DE GASOLINA el camino está abierto."
+
+[[lock]]
+puzzle = 4 # CogStoneKL, item Engranaje (69)
+request = "Esto no se abre sin un ENGRANAJE."
+thanks = "El ENGRANAJE era justo lo que necesitaba."
+
+[[lock]]
+puzzle = 6 # BucketKL, item Cubo (357)
+request = "Necesito un CUBO para seguir por aquí."
+thanks = "El CUBO ha funcionado. Puedo seguir."
+
+[[lock]]
+puzzle = 8 # LumberKL, item Tronco (359)
+request = "Por aquí no puedo pasar. Me haría falta un TRONCO."
+thanks = "¡Perfecto! Con el TRONCO el camino está abierto."
+
+[[lock]]
+puzzle = 11 # DynamiteKL, item Dinamita (72)
+request = "Esto no se abre sin algo de DINAMITA."
+thanks = "La DINAMITA era justo lo que necesitaba."
+
+[[lock]]
+puzzle = 23 # GearKL, item Rueda Dentada (68)
+request = "Necesito una RUEDA DENTADA para seguir por aquí."
+thanks = "La RUEDA DENTADA ha funcionado. Puedo seguir."
+
+[[lock]]
+puzzle = 25 # ShovelKL, item Pala (442)
+request = "Por aquí no puedo pasar. Me haría falta una PALA."
+thanks = "¡Perfecto! Con la PALA el camino está abierto."
+
+[[lock]]
+puzzle = 28 # ObsidKeyKL, item Llave Obsidiana (512)
+request = "Esto no se abre sin una LLAVE DE OBSIDIANA."
+thanks = "La LLAVE DE OBSIDIANA era justo lo que necesitaba."
+
+[[lock]]
+puzzle = 30 # IronKeyKL, item Llave de Hierro (445)
+request = "Necesito una LLAVE DE HIERRO para seguir por aquí."
+thanks = "La LLAVE DE HIERRO ha funcionado. Puedo seguir."
+
+[[lock]]
+puzzle = 31 # JadeKeyKL, item Llave de Jade (644)
+request = "Por aquí no puedo pasar. Me haría falta una LLAVE DE JADE."
+thanks = "¡Perfecto! Con la LLAVE DE JADE el camino está abierto."
+
+[[lock]]
+puzzle = 32 # GoldKeyKL, item Llave de Oro (883)
+request = "Esto no se abre sin una LLAVE DE ORO."
+thanks = "La LLAVE DE ORO era justo lo que necesitaba."
+
+[[lock]]
+puzzle = 33 # StoneKeyKL, item Llave de Piedra (897)
+request = "Necesito una LLAVE DE PIEDRA para seguir por aquí."
+thanks = "La LLAVE DE PIEDRA ha funcionado. Puedo seguir."
+
+[[lock]]
+puzzle = 34 # BambooPoleKL, item Caña de Bambú (531)
+request = "Por aquí no puedo pasar. Me haría falta una CAÑA DE BAMBÚ."
+thanks = "¡Perfecto! Con la CAÑA DE BAMBÚ el camino está abierto."
+
+[[lock]]
+puzzle = 35 # HammerKL, item Maza (693)
+request = "Esto no se abre sin una MAZA."
+thanks = "La MAZA era justo lo que necesitaba."
+
+[[lock]]
+puzzle = 36 # RopeKL, item Cuerda (748)
+request = "Necesito una CUERDA para seguir por aquí."
+thanks = "La CUERDA ha funcionado. Puedo seguir."
+
+[[lock]]
+puzzle = 37 # PaddleKL, item Remo (1075)
+request = "Por aquí no puedo pasar. Me haría falta un REMO."
+thanks = "¡Perfecto! Con el REMO el camino está abierto."
+
+[[lock]]
+puzzle = 38 # MWrenchKL, item Llave Inglesa (886)
+request = "Esto no se abre sin una LLAVE INGLESA."
+thanks = "La LLAVE INGLESA era justo lo que necesitaba."
+
+[[lock]]
+puzzle = 39 # ScrewdriverKL, item Destornillador (887)
+request = "Necesito un DESTORNILLADOR para seguir por aquí."
+thanks = "El DESTORNILLADOR ha funcionado. Puedo seguir."
+
+[[lock]]
+puzzle = 40 # HatchetKL, item Hacha (888)
+request = "Por aquí no puedo pasar. Me haría falta un HACHA."
+thanks = "¡Perfecto! Con el HACHA el camino está abierto."
+
+[[lock]]
+puzzle = 41 # CrowbarKL, item Palanca (889)
+request = "Esto no se abre sin una PALANCA."
+thanks = "La PALANCA era justo lo que necesitaba."
+
+[[lock]]
+puzzle = 42 # PlankKL, item Tablón (645)
+request = "Necesito un TABLÓN para seguir por aquí."
+thanks = "El TABLÓN ha funcionado. Puedo seguir."
+
+[[lock]]
+puzzle = 44 # ObsidianEyeKL, item Ojo Obsidiana (695)
+request = "Por aquí no puedo pasar. Me haría falta un OJO DE OBSIDIANA."
+thanks = "¡Perfecto! Con el OJO DE OBSIDIANA el camino está abierto."
+
+[[lock]]
+puzzle = 45 # LadderKL, item Escalera (702)
+request = "Esto no se abre sin una ESCALERA."
+thanks = "La ESCALERA era justo lo que necesitaba."
+
+[[lock]]
+puzzle = 46 # CalendarPieceKL, item Trozo Calendar. (708)
+request = "Necesito un TROZO DE CALENDARIO para seguir por aquí."
+thanks = "El TROZO DE CALENDARIO ha funcionado. Puedo seguir."
+
+[[lock]]
+puzzle = 69 # KegOfPowderKL, item Barril Pólvora (1083)
+request = "Por aquí no puedo pasar. Me haría falta un BARRIL DE PÓLVORA."
+thanks = "¡Perfecto! Con el BARRIL DE PÓLVORA el camino está abierto."
+
+[[lock]]
+puzzle = 71 # ClawHammerKL, item Martillo (884)
+request = "Esto no se abre sin un MARTILLO."
+thanks = "El MARTILLO era justo lo que necesitaba."
+
+[[lock]]
+puzzle = 72 # BoneKeyKL, item Llave de Hueso (1008)
+request = "Necesito una LLAVE DE HUESO para seguir por aquí."
+thanks = "La LLAVE DE HUESO ha funcionado. Puedo seguir."
+
+[[lock]]
+puzzle = 74 # OldKeyKL, item Llave Vieja (1009)
+request = "Por aquí no puedo pasar. Me haría falta una LLAVE VIEJA."
+thanks = "¡Perfecto! Con la LLAVE VIEJA el camino está abierto."
+
+[[lock]]
+puzzle = 76 # SkeletonKeyKL, item Llave Maestra (1010)
+request = "Esto no se abre sin una LLAVE MAESTRA."
+thanks = "La LLAVE MAESTRA era justo lo que necesitaba."
+
+[[lock]]
+puzzle = 78 # CopperKeyKL, item Llave de Cobre (1011)
+request = "Necesito una LLAVE DE COBRE para seguir por aquí."
+thanks = "La LLAVE DE COBRE ha funcionado. Puedo seguir."
+
+[[lock]]
+puzzle = 80 # SteelKeyKL, item Llave de Acero (1012)
+request = "Por aquí no puedo pasar. Me haría falta una LLAVE DE ACERO."
+thanks = "¡Perfecto! Con la LLAVE DE ACERO el camino está abierto."
+
+[[lock]]
+puzzle = 82 # SparkPlugKL, item Bujía (1014)
+request = "Esto no se abre sin una BUJÍA."
+thanks = "La BUJÍA era justo lo que necesitaba."
+
+[[lock]]
+puzzle = 92 # NitroKL, item Botella Nitrog. (1086)
+request = "Necesito una BOTELLA DE NITROGLICERINA para seguir por aquí."
+thanks = "La BOTELLA DE NITROGLICERINA ha funcionado. Puedo seguir."
+
+[[lock]]
+puzzle = 112 # PickaxeKL, item Piqueta (532)
+request = "Por aquí no puedo pasar. Me haría falta una PIQUETA."
+thanks = "¡Perfecto! Con la PIQUETA el camino está abierto."
+
+[[lock]]
+puzzle = 114 # OrnateKeyKL, item Llave Vistosa (1039)
+request = "Esto no se abre sin una LLAVE VISTOSA."
+thanks = "La LLAVE VISTOSA era justo lo que necesitaba."
+
+[[lock]]
+puzzle = 115 # SpanishKeyKL, item Llave Española (1040)
+request = "Necesito una LLAVE ESPAÑOLA para seguir por aquí."
+thanks = "La LLAVE ESPAÑOLA ha funcionado. Puedo seguir."
+
+[[lock]]
+puzzle = 117 # BronzeKeyKL, item Llave de Bronce (1041)
+request = "Por aquí no puedo pasar. Me haría falta una LLAVE DE BRONCE."
+thanks = "¡Perfecto! Con la LLAVE DE BRONCE el camino está abierto."
+
+[[lock]]
+puzzle = 118 # MetalKeyKL, item Llave de Metal (1042)
+request = "Esto no se abre sin una LLAVE DE METAL."
+thanks = "La LLAVE DE METAL era justo lo que necesitaba."
+
+[[lock]]
+puzzle = 119 # AlloyKeyKL, item Llave Aleación (1043)
+request = "Necesito una LLAVE DE ALEACIÓN para seguir por aquí."
+thanks = "La LLAVE DE ALEACIÓN ha funcionado. Puedo seguir."
+
+[[lock]]
+puzzle = 120 # PewterKeyKL, item Llave de Peltre (1044)
+request = "Por aquí no puedo pasar. Me haría falta una LLAVE DE PELTRE."
+thanks = "¡Perfecto! Con la LLAVE DE PELTRE el camino está abierto."
+
+[[lock]]
+puzzle = 121 # SilverKeyKL, item Llave de Plata (1045)
+request = "Esto no se abre sin una LLAVE DE PLATA."
+thanks = "La LLAVE DE PLATA era justo lo que necesitaba."
+
+[[lock]]
+puzzle = 122 # PickaxeKL, item Piqueta (532)
+request = "Necesito una PIQUETA para seguir por aquí."
+thanks = "La PIQUETA ha funcionado. Puedo seguir."
+
+[[lock]]
+puzzle = 124 # RockKL, item Roca (1056)
+request = "Por aquí no puedo pasar. Me haría falta una ROCA."
+thanks = "¡Perfecto! Con la ROCA el camino está abierto."
+
+[[lock]]
+puzzle = 141 # BlastingCapKL, item Detonador (1088)
+request = "Esto no se abre sin un DETONADOR."
+thanks = "El DETONADOR era justo lo que necesitaba."
+
+[[lock]]
+puzzle = 147 # MetalFileKL, item Lima de Metales (1122)
+request = "Necesito una LIMA DE METALES para seguir por aquí."
+thanks = "La LIMA DE METALES ha funcionado. Puedo seguir."
+
+[[lock]]
+puzzle = 149 # BoltCutterKL, item Tenazas (1123)
+request = "Por aquí no puedo pasar. Me haría falta unas TENAZAS."
+thanks = "¡Perfecto! Con las TENAZAS el camino está abierto."
+
+[[lock]]
+puzzle = 151 # RockDrillKL, item Taladro de Roca (1124)
+request = "Esto no se abre sin un TALADRO DE ROCA."
+thanks = "El TALADRO DE ROCA era justo lo que necesitaba."
+
+[[lock]]
+puzzle = 153 # ChiselKL, item Cincel (1125)
+request = "Necesito un CINCEL para seguir por aquí."
+thanks = "El CINCEL ha funcionado. Puedo seguir."
+
+[[lock]]
+puzzle = 155 # LockpickKL, item Ganzúa Tosca (1126)
+request = "Por aquí no puedo pasar. Me haría falta una GANZÚA."
+thanks = "¡Perfecto! Con la GANZÚA el camino está abierto."
+

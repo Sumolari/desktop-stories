@@ -18,6 +18,9 @@ pub struct TextBubble {
     pub scroll: usize,
     /// The largest `scroll`: the close button works only when the last line shows.
     pub last_scroll: usize,
+    /// The item that the item placeholder of `text` stands for, if the text has it and the
+    /// item is known.
+    pub item: Option<u16>,
 }
 
 /// The item that the pointer carries out of the inventory.
@@ -75,6 +78,7 @@ impl Hud {
                 anchor_y: message.anchor.y,
                 scroll: text_scroll,
                 last_scroll: da_render::last_scroll(&message.text),
+                item: None,
             }),
             found_item: scene.found_item.map(|(item, _)| item),
             carried: scene.carried.map(|(carried, at)| CarriedItem {

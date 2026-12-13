@@ -13,16 +13,22 @@ use std::time::Duration;
 
 use da_engine::GameEnd;
 use da_formats::help::Help;
+use da_frontend::ItemKind;
+use da_input::{Control, GamepadButton};
 use da_ui_model::dialogs::{DialogCore, DialogId, Dialogs, GameView, dialog_placement};
+use da_ui_model::hud::{HudItem, TILES_PER_ROW};
+use da_ui_model::input::gamepad_ids::PadFamily;
 use da_ui_model::input::prompts::PromptSymbol;
-use da_ui_model::input::symbols::KeyCap;
-use da_ui_model::layout::{Viewport, compute_layout};
+use da_ui_model::input::symbols::{KeyCap, gamepad_glyph};
+use da_ui_model::layout::{Insets, Viewport, compute_layout};
 use da_ui_model::screens::dialog_view::{self, DialogExtras, widget_id};
 use da_ui_model::screens::sheet::SheetCtx;
 use da_ui_model::screens::{ScreenCore, ScreenStack};
-use da_ui_model::{Damage, DrawItem, IntRect, Part, PartId, Scene, theme};
+use da_ui_model::{
+    Damage, DrawItem, Image, IntRect, Part, PartId, Scene, TextureId, WidgetId, theme,
+};
 use da_ui_rendering::hud::Painter;
-use da_ui_rendering::{CpuRenderer, Renderer, Text};
+use da_ui_rendering::{CpuRenderer, Renderer, Text, Texture};
 use tiny_skia::{IntSize, Pixmap, PixmapPaint, Transform};
 
 use common::check_golden;
@@ -91,11 +97,118 @@ fn dialogs(dialog: DialogId, can_save: bool) -> Dialogs {
     dialogs
 }
 
+/// The side of a tile in the atlas of [`tiles`].
+const TILE: usize = 32;
+
+/// A tile atlas with a diamond in each tile, a shade for each tile number (as `tests/hud.rs`).
+fn tiles() -> Texture {
+    let columns = TILES_PER_ROW as usize;
+    let rows = 9;
+    let (width, height) = (columns * TILE, rows * TILE);
+    let mut rgba = vec![0; width * height * 4];
+    for tile in 0..columns * rows {
+        #[expect(clippy::cast_possible_truncation, reason = "tile numbers are small")]
+        let shade = (tile * 37 % 200) as u8;
+        let (left, top) = ((tile % columns) * TILE, (tile / columns) * TILE);
+        for y in 0..TILE {
+            for x in 0..TILE {
+                if x.abs_diff(16) + y.abs_diff(16) > 13 {
+                    continue;
+                }
+                let at = ((top + y) * width + left + x) * 4;
+                let edge = x.abs_diff(16) + y.abs_diff(16) > 11;
+                let pixel = if edge {
+                    [0x2A, 0x1D, 0x10, 255]
+                } else {
+                    [255 - shade, 80 + shade / 2, shade, 255]
+                };
+                rgba[at..at + 4].copy_from_slice(&pixel);
+            }
+        }
+    }
+    Texture::new(
+        u32::try_from(width).unwrap(),
+        u32::try_from(height).unwrap(),
+        rgba,
+    )
+    .expect("the atlas size")
+}
+
+/// The first `count` items of a long inventory.
+fn items(count: usize) -> Vec<HudItem> {
+    const NAMES: [&str; 24] = [
+        "Whip",
+        "Locket",
+        "Map fragment",
+        "Torch",
+        "Rope",
+        "Shovel",
+        "Gold coin",
+        "Ancient key",
+        "Lantern",
+        "Compass",
+        "Idol",
+        "Rusty sword",
+        "Medicine",
+        "Bread",
+        "Water skin",
+        "Old letter",
+        "Crowbar",
+        "Dynamite",
+        "Gem",
+        "Scroll",
+        "Mirror",
+        "Bell",
+        "Feather",
+        "Skull",
+    ];
+    NAMES
+        .iter()
+        .take(count)
+        .zip(500..)
+        .map(|(name, tile)| HudItem {
+            tile,
+            name: (*name).to_owned(),
+            kind: ItemKind::Other,
+        })
+        .collect()
+}
+
 /// Draws `dialog` on a plain page with the keyboard prompts, the focus on the primary
 /// button.
 fn draw(dialog: DialogId, can_save: bool) -> Pixmap {
-    let viewport = Viewport::new(1440.0, 900.0, 1.0);
+    draw_items(dialog, can_save, 5, widget_id::CONTINUE)
+}
+
+/// [`draw`] with `count` items in the Items list and the focus on `focus`.
+fn draw_items(dialog: DialogId, can_save: bool, count: usize, focus: WidgetId) -> Pixmap {
+    draw_on(
+        Viewport::new(1440.0, 900.0, 1.0),
+        dialog,
+        can_save,
+        count,
+        focus,
+        false,
+        false,
+    )
+}
+
+/// [`draw_items`] on `viewport`.
+fn draw_on(
+    viewport: Viewport,
+    dialog: DialogId,
+    can_save: bool,
+    count: usize,
+    focus: WidgetId,
+    xbox: bool,
+    over_the_hud: bool,
+) -> Pixmap {
     let layout = compute_layout(viewport);
+    let pad = |button| {
+        gamepad_glyph(Control::Gamepad(button), PadFamily::Xbox)
+            .map(PromptSymbol::Pad)
+            .filter(|_| xbox)
+    };
     let text = Rc::new(Text::new());
     text.set_device_pixel_ratio(1.0);
     let painter = Painter::new(Rc::clone(&text));
@@ -103,19 +216,37 @@ fn draw(dialog: DialogId, can_save: bool) -> Pixmap {
         layout: &layout,
         painter: &painter,
         placement: dialog_placement(Some(layout.options_popup)),
-        focus: Some(widget_id::CONTINUE),
-        continue_prompt: Some(PromptSymbol::Keys(vec![vec![KeyCap::Text("E".to_owned())]])),
-        back_prompt: None,
+        focus: Some(focus),
+        continue_prompt: if xbox {
+            pad(GamepadButton::South)
+        } else {
+            Some(PromptSymbol::Keys(vec![vec![KeyCap::Text("E".to_owned())]]))
+        },
+        back_prompt: pad(GamepadButton::East),
+        second_prompt: pad(GamepadButton::West),
     };
     let extras = DialogExtras {
         can_save,
         menu_keys: true,
         ctrl: "⌃",
         close_button: false,
+        has_map: true,
+        items: if dialog == DialogId::Items {
+            items(count)
+        } else {
+            Vec::new()
+        },
+        selected: (dialog == DialogId::Items).then_some(2),
+        items_scroll: None,
     };
     let sheet = dialog_view::build(&ctx, &dialogs(dialog, can_save), dialog, &extras)
         .expect("a dialog sheet");
-    let (width, height) = (1440, 900);
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "test screen sizes"
+    )]
+    let (width, height) = (viewport.width as u32, viewport.height as u32);
     let window = IntRect::new(0, 0, width, height);
     let scene = Scene {
         width,
@@ -124,9 +255,19 @@ fn draw(dialog: DialogId, can_save: bool) -> Pixmap {
             Part {
                 id: PartId(1),
                 bounds: window,
-                items: vec![DrawItem::FillRect {
-                    rect: window,
-                    color: theme::PAGE,
+                items: vec![if over_the_hud {
+                    DrawItem::Image(Image {
+                        texture: TextureId::Art,
+                        source: window,
+                        dest: window,
+                        rotation_deg: 0.0,
+                        opacity: u8::MAX,
+                    })
+                } else {
+                    DrawItem::FillRect {
+                        rect: window,
+                        color: theme::PAGE,
+                    }
                 }],
             },
             Part {
@@ -139,6 +280,10 @@ fn draw(dialog: DialogId, can_save: bool) -> Pixmap {
     let mut renderer = CpuRenderer::new();
     renderer.set_device_pixel_ratio(1.0);
     renderer.set_text(Rc::clone(&text));
+    renderer.set_texture(TextureId::Tiles, tiles());
+    if over_the_hud {
+        renderer.set_texture(TextureId::Art, hud_picture());
+    }
     renderer
         .render(&scene, &Damage::full(width, height))
         .expect("the scene is valid");
@@ -240,4 +385,98 @@ fn game_over() {
 #[test]
 fn game_message() {
     check(DialogId::GameMessage, true, "game-message");
+}
+
+#[test]
+fn pause_menu() {
+    check(DialogId::Pause, true, "pause");
+}
+
+#[test]
+fn pause_menu_items() {
+    check(DialogId::Items, true, "pause-items");
+}
+
+/// A long Items list: it scrolls to keep the focused row in view, with the fade and the
+/// scroll bar.
+#[test]
+fn pause_menu_items_scroll() {
+    let focus = WidgetId(widget_id::ITEM_FIRST.0 + 16);
+    check_golden(
+        "dialog-pause-items-many-1440x900",
+        &draw_items(DialogId::Items, true, 24, focus),
+    );
+}
+
+/// tvOS: the dialogs use the scale of the sidebar (answer D7).
+#[test]
+fn pause_menu_on_tv() {
+    let tv = Viewport::new(1920.0, 1080.0, 1.0)
+        .with_tv(true)
+        .with_safe_area(Insets {
+            top: 60.0,
+            right: 80.0,
+            bottom: 60.0,
+            left: 80.0,
+        });
+    check_golden(
+        "dialog-pause-tv-1920x1080",
+        &draw_on(
+            tv,
+            DialogId::Pause,
+            true,
+            5,
+            widget_id::CONTINUE,
+            false,
+            false,
+        ),
+    );
+}
+
+/// Task T1: the game under a dialog blurs, and a dark layer covers it. The HUD golden
+/// picture stands for the game.
+#[test]
+fn a_dialog_blurs_the_game_under_it() {
+    check_golden(
+        "dialog-pause-over-the-hud-1440x900",
+        &draw_on(
+            Viewport::new(1440.0, 900.0, 1.0),
+            DialogId::Pause,
+            true,
+            5,
+            widget_id::CONTINUE,
+            false,
+            true,
+        ),
+    );
+}
+
+/// The golden picture of the HUD at 1440 × 900, as a texture.
+fn hud_picture() -> Texture {
+    let path: PathBuf = [
+        env!("CARGO_MANIFEST_DIR"),
+        "tests",
+        "golden",
+        "hud-1440x900.png",
+    ]
+    .iter()
+    .collect();
+    let picture = Pixmap::load_png(&path).expect("the HUD golden picture loads");
+    Texture::new(picture.width(), picture.height(), picture.data().to_vec())
+        .expect("a valid texture")
+}
+
+/// Answer D3 with a gamepad: Cancel shows B, the second button of Game over shows X.
+#[test]
+fn gamepad_prompts_on_the_buttons() {
+    let viewport = Viewport::new(1440.0, 900.0, 1.0);
+    for (dialog, name) in [
+        (DialogId::SaveGame, "save"),
+        (DialogId::GameOver, "game-over"),
+    ] {
+        check_golden(
+            &format!("dialog-{name}-xbox-1440x900"),
+            &draw_on(viewport, dialog, true, 5, widget_id::CONTINUE, true, false),
+        );
+    }
 }

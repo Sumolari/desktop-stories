@@ -143,6 +143,7 @@ fn fake_lines() -> Vec<JournalEntry> {
             name: None,
             text: text.to_owned(),
             request: false,
+            item: None,
         })
         .collect()
 }
@@ -225,6 +226,8 @@ fn draw(shot: &Shot<'_>, textures: Textures<'_>) -> Pixmap {
         miniatures: false,
         terrain: shot.terrain,
         item_name: &|_| String::new(),
+        teleports: &[],
+        item_named: &|_| None,
         face: &speaker_tile,
     };
     let mut screen = JournalScreen::new();

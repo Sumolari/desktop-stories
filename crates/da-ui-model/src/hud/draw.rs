@@ -24,6 +24,14 @@ const ICON_EM: f32 = 0.7;
 /// The size of the face buttons of gamepad prompts (`.kbd-pad` min width 22 px).
 pub const PAD_SYMBOL: f32 = 22.0;
 
+/// The HOLD tag ([`Symbol::HoldTag`]), CSS px: text size, side padding, height, radius and
+/// border width.
+const HOLD_TEXT: f32 = 11.0;
+const HOLD_PAD: f32 = 6.0;
+const HOLD_HEIGHT: f32 = 18.0;
+const HOLD_RADIUS: f32 = 4.0;
+const HOLD_BORDER: f32 = 1.2;
+
 /// What all parts of one frame need.
 pub struct Ctx<'a> {
     pub layout: &'a Layout,
@@ -187,12 +195,44 @@ impl<'a> Ctx<'a> {
 
     /// The items of a symbol centered in `rect`.
     pub fn symbol(&self, symbol: &Symbol, rect: RectF) -> Vec<DrawItem> {
+        if *symbol == Symbol::HoldTag {
+            return self.hold_tag(rect);
+        }
         self.painter.symbol(symbol, rect, self.s)
     }
 
     /// The size of a symbol in device px.
     pub fn symbol_size(&self, symbol: &Symbol) -> (f32, f32) {
+        if *symbol == Symbol::HoldTag {
+            let width = self.text_width(&self.hold_text()) + self.px(2.0 * HOLD_PAD);
+            return (width, self.px(HOLD_HEIGHT));
+        }
         self.painter.symbol_size(symbol, self.s)
+    }
+
+    fn hold_text(&self) -> Text<'static> {
+        Text::new(
+            self,
+            "HOLD",
+            FontRole::UiBold,
+            HOLD_TEXT,
+            crate::theme::text::LIGHT,
+        )
+    }
+
+    /// The HOLD tag in `rect`: a light outline, the word centered on its capitals.
+    fn hold_tag(&self, rect: RectF) -> Vec<DrawItem> {
+        let border = self.px(HOLD_BORDER);
+        let words = self.hold_text();
+        let width = self.text_width(&words);
+        let mid = rect.y + rect.height / 2.0;
+        vec![
+            DrawItem::Stroke {
+                shape: round_rect(inset(rect, border / 2.0), self.px(HOLD_RADIUS)),
+                stroke: Stroke::new(border, Paint::Solid(crate::theme::text::LIGHT)),
+            },
+            self.caps_text(rect.x + (rect.width - width) / 2.0, mid, words),
+        ]
     }
 
     /// The symbols of a prompt, in order.
@@ -207,6 +247,13 @@ impl<'a> Ctx<'a> {
                 glyph: *glyph,
                 size: PAD_SYMBOL,
             }],
+            PromptSymbol::Hold(glyph) => vec![
+                Symbol::Pad {
+                    glyph: *glyph,
+                    size: PAD_SYMBOL,
+                },
+                Symbol::HoldTag,
+            ],
             PromptSymbol::Mouse(button) => vec![Symbol::Mouse(*button)],
         }
     }
