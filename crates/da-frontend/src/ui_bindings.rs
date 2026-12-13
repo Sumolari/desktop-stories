@@ -394,10 +394,12 @@ impl UiAction {
                         &[KeyCode::KeyD, KeyCode::ArrowRight],
                         Some(GamepadButton::DPadRight),
                     ),
-                    Direction8::UpLeft => (&[KeyCode::Home], None),
-                    Direction8::UpRight => (&[KeyCode::PageUp], None),
-                    Direction8::DownLeft => (&[KeyCode::End], None),
-                    Direction8::DownRight => (&[KeyCode::PageDown], None),
+                    Direction8::UpLeft => (&[KeyCode::Home], Some(GamepadButton::DPadUpLeft)),
+                    Direction8::UpRight => (&[KeyCode::PageUp], Some(GamepadButton::DPadUpRight)),
+                    Direction8::DownLeft => (&[KeyCode::End], Some(GamepadButton::DPadDownLeft)),
+                    Direction8::DownRight => {
+                        (&[KeyCode::PageDown], Some(GamepadButton::DPadDownRight))
+                    }
                 };
                 let mut chords = keys(codes);
                 chords.push(stick(Stick::Left, direction));
@@ -1383,11 +1385,18 @@ mod tests {
         let table = play.binding_table().clone();
         for (direction, code, button) in diagonals {
             let walk = UiAction::Walk(direction);
+            let d_pad = match direction {
+                Direction8::UpLeft => GamepadButton::DPadUpLeft,
+                Direction8::UpRight => GamepadButton::DPadUpRight,
+                Direction8::DownLeft => GamepadButton::DPadDownLeft,
+                _ => GamepadButton::DPadDownRight,
+            };
             assert_eq!(
                 table.chords(walk),
                 [
                     key(code),
-                    Chord::new(Control::Stick(Stick::Left, direction))
+                    Chord::new(Control::Stick(Stick::Left, direction)),
+                    Chord::new(Control::Gamepad(d_pad)),
                 ]
             );
             for kind in [ControlKind::Keyboard, ControlKind::Gamepad] {
@@ -1882,6 +1891,21 @@ mod tests {
             change,
             time,
         });
+    }
+
+    /// Two neighbor D-pad arrows walk diagonally (the user, 2026-12-13): the game gets the
+    /// diagonal button, not the last arrow.
+    #[test]
+    fn two_neighbor_d_pad_arrows_hold_the_diagonal_walk() {
+        let (mut play, start) = modern_playing();
+        pad_button(&mut play, GamepadButton::DPadUp, Change::Down, start);
+        assert_eq!(held(&play), Buttons::UP);
+        pad_button(&mut play, GamepadButton::DPadLeft, Change::Down, start);
+        assert_eq!(held(&play), Buttons::UP_LEFT);
+        pad_button(&mut play, GamepadButton::DPadUp, Change::Up, start);
+        assert_eq!(held(&play), Buttons::LEFT);
+        pad_button(&mut play, GamepadButton::DPadLeft, Change::Up, start);
+        assert_eq!(held(&play), Buttons::NONE);
     }
 
     /// The journal, the options, the map and a text stop the game actions of the controls

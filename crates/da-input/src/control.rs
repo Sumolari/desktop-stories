@@ -123,10 +123,15 @@ pub enum GamepadButton {
     DPadDown,
     DPadLeft,
     DPadRight,
+    /// Two neighbor arrows held together (see [`crate::DPadDiagonals`]).
+    DPadUpLeft,
+    DPadUpRight,
+    DPadDownLeft,
+    DPadDownRight,
 }
 
 impl GamepadButton {
-    const NAMES: [(Self, &'static str); 17] = [
+    const NAMES: [(Self, &'static str); 21] = [
         (Self::South, "south"),
         (Self::East, "east"),
         (Self::West, "west"),
@@ -144,6 +149,10 @@ impl GamepadButton {
         (Self::DPadDown, "dpad-down"),
         (Self::DPadLeft, "dpad-left"),
         (Self::DPadRight, "dpad-right"),
+        (Self::DPadUpLeft, "dpad-up-left"),
+        (Self::DPadUpRight, "dpad-up-right"),
+        (Self::DPadDownLeft, "dpad-down-left"),
+        (Self::DPadDownRight, "dpad-down-right"),
     ];
 
     /// A stable name, for symbol names and settings.
@@ -191,6 +200,10 @@ impl GamepadButton {
             Self::DPadDown => "D-pad ↓",
             Self::DPadLeft => "D-pad ←",
             Self::DPadRight => "D-pad →",
+            Self::DPadUpLeft => "D-pad ↖",
+            Self::DPadUpRight => "D-pad ↗",
+            Self::DPadDownLeft => "D-pad ↙",
+            Self::DPadDownRight => "D-pad ↘",
         }
     }
 }

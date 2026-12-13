@@ -196,7 +196,10 @@ impl Pointers {
                 } else {
                     UiAction::Attack
                 };
-                self.set_attack(ctx.play, Some(action), sample.time);
+                // With no weapon the dimmed button takes the press and does nothing.
+                if action != UiAction::Attack || ctx.play.hud().weapon.is_some() {
+                    self.set_attack(ctx.play, Some(action), sample.time);
+                }
                 Capture::Attack
             }
             Some(HudTarget::Volume(index)) if primary => {

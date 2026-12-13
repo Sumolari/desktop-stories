@@ -43,7 +43,8 @@ pub struct InputTracker {
     /// The input of the device with no gamepad (the start input): the prompts go back to it
     /// when the last gamepad goes away (answer G1).
     fallback: InputKind,
-    /// The last pointer was a finger or a pen (the layout shows the touch controls).
+    /// The last pointer was a finger or a pen, and no key or gamepad came after it: the
+    /// layout shows the touch controls.
     touch: bool,
     /// An input came: [`Self::start_with`] does nothing more.
     used: bool,
@@ -129,13 +130,15 @@ impl InputTracker {
             self.kind = next;
             return true;
         }
+        // A gamepad or a key hides the touch controls; the next touch shows them again.
+        let touch_changed = std::mem::take(&mut self.touch);
         let pad_changed =
             next == InputKind::Gamepad && gamepad_id.is_some_and(|id| id != self.gamepad_id);
         if pad_changed && let Some(id) = gamepad_id {
             id.clone_into(&mut self.gamepad_id);
         }
         if next == self.kind && !pad_changed {
-            return false;
+            return touch_changed;
         }
         self.kind = next;
         true
@@ -288,6 +291,11 @@ mod tests {
         assert_eq!((tracker.kind(), tracker.touch()), (InputKind::Mouse, false));
         assert!(tracker.use_input(InputKind::Touch, None));
         assert!(tracker.use_input(InputKind::Keyboard, None));
+        assert!(!tracker.touch(), "a key hides the touch controls");
+        assert!(
+            tracker.use_input(InputKind::Touch, None),
+            "the touch controls show again"
+        );
         assert!(
             !tracker.use_input(InputKind::Touch, None),
             "the touch controls show already"
@@ -310,6 +318,32 @@ mod tests {
             buttons: vec![if pressed { 1.0 } else { 0.0 }],
             axes: Vec::new(),
         }
+    }
+
+    /// The user saw the touch controls with the gamepad prompts (2026-12-13).
+    #[test]
+    fn a_gamepad_or_a_key_hides_the_touch_controls_until_the_next_touch() {
+        let mut tracker = InputTracker::new(InputKind::Touch);
+        assert!(tracker.touch());
+        assert!(tracker.observe(&pad(0, true), 1.0));
+        assert_eq!(
+            (tracker.kind(), tracker.touch()),
+            (InputKind::Gamepad, false)
+        );
+        assert!(
+            tracker.use_input(InputKind::Touch, None),
+            "the touch controls show"
+        );
+        assert_eq!(
+            (tracker.kind(), tracker.touch()),
+            (InputKind::Gamepad, true)
+        );
+        tracker.observe(&pad(0, false), 1.0);
+        assert!(
+            tracker.observe(&pad(0, true), 1.0),
+            "the next press hides them"
+        );
+        assert!(!tracker.touch());
     }
 
     /// Answer G1.

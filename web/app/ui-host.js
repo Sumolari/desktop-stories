@@ -209,6 +209,15 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
     frameNow();
   });
   container.addEventListener("pointercancel", (event) => pointer("cancel", event));
+  // A long press of a finger must not start a gesture of the browser (text selection,
+  // a callout), which cancels the pointer: the walk pad and Attack are held.
+  container.addEventListener(
+    "touchstart",
+    (event) => {
+      if (!a11yLayer.contains(event.target)) event.preventDefault();
+    },
+    { passive: false },
+  );
   container.addEventListener("pointerleave", (event) => pointer("leave", event));
   container.addEventListener(
     "wheel",

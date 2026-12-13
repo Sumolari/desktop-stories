@@ -3,7 +3,7 @@
 use da_frontend::{MAX_VOLUME, Play, UiAction, UiContext, Volume};
 
 use super::Ui;
-use crate::hud::{BubbleState, HudItem, HudState, ItemPrompts, SoundState, TouchState};
+use crate::hud::{AttackMode, BubbleState, HudItem, HudState, ItemPrompts, SoundState, TouchState};
 use crate::input::prompts::{action_prompt, legend_items};
 
 /// The HUD of this frame. `game_frame` is left at 0: the caller sets it.
@@ -63,15 +63,7 @@ pub(super) fn hud_state(play: &Play, ui: &Ui) -> HudState {
         paused: play.paused(),
         push_mode: ui.remote_push_mode(),
         bubble,
-        touch: TouchState {
-            walk: ui.pointers.walk_held(),
-            attack_held: ui.pointers.attack_held(),
-            attack_continues: play.ui_context() == UiContext::Text,
-            attack_pushes: ui.pointers.attack_action().map_or_else(
-                || play.hero_faces_pushable(),
-                |action| action == UiAction::Push,
-            ),
-        },
+        touch: touch_state(ui, play, hud.weapon.is_some()),
         debug_zone: play.debug_mode().then(|| play.zone()),
         hover: ui.hover.current(),
         focus: ui.focus,
@@ -81,6 +73,27 @@ pub(super) fn hud_state(play: &Play, ui: &Ui) -> HudState {
             .drag()
             .map(|drag| drag.item)
             .or(ui.tooltip.map(|(item, _)| item)),
+    }
+}
+
+fn touch_state(ui: &Ui, play: &Play, has_weapon: bool) -> TouchState {
+    let pushes = ui.pointers.attack_action().map_or_else(
+        || play.hero_faces_pushable(),
+        |action| action == UiAction::Push,
+    );
+    let attack = if play.ui_context() == UiContext::Text {
+        AttackMode::Continue
+    } else if pushes {
+        AttackMode::Push
+    } else if has_weapon {
+        AttackMode::Attack
+    } else {
+        AttackMode::Off
+    };
+    TouchState {
+        walk: ui.pointers.walk_held(),
+        attack_held: ui.pointers.attack_held(),
+        attack,
     }
 }
 

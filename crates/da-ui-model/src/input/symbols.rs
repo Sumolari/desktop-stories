@@ -381,7 +381,11 @@ pub fn gamepad_glyph(control: Control, family: PadFamily) -> Option<PadGlyph> {
         GamepadButton::DPadUp
         | GamepadButton::DPadDown
         | GamepadButton::DPadLeft
-        | GamepadButton::DPadRight => PadGlyph::DPad,
+        | GamepadButton::DPadRight
+        | GamepadButton::DPadUpLeft
+        | GamepadButton::DPadUpRight
+        | GamepadButton::DPadDownLeft
+        | GamepadButton::DPadDownRight => PadGlyph::DPad,
         GamepadButton::LeftShoulder => key(PadKeyShape::Shoulder, symbols.left_shoulder),
         GamepadButton::RightShoulder => key(PadKeyShape::Shoulder, symbols.right_shoulder),
         GamepadButton::LeftTrigger => key(PadKeyShape::Trigger, symbols.left_trigger),
@@ -405,7 +409,11 @@ fn remote_glyph(button: GamepadButton, kind: RemoteKind) -> Option<PadGlyph> {
         GamepadButton::DPadUp
         | GamepadButton::DPadDown
         | GamepadButton::DPadLeft
-        | GamepadButton::DPadRight => RemotePart::Directions,
+        | GamepadButton::DPadRight
+        | GamepadButton::DPadUpLeft
+        | GamepadButton::DPadUpRight
+        | GamepadButton::DPadDownLeft
+        | GamepadButton::DPadDownRight => RemotePart::Directions,
         _ => return None,
     };
     Some(PadGlyph::Remote { kind, part })

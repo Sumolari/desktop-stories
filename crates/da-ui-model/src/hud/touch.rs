@@ -3,11 +3,11 @@
 //! a text shows. Port of `parts/touch-controls.js` and `.attack-button` of `input/input.css`.
 
 use super::draw::{Ctx, Text, hit_circle, outset};
-use super::{HudOut, HudState, Symbol, part_id, widget_id};
+use super::{AttackMode, HudOut, HudState, Symbol, part_id, widget_id};
 use crate::a11y::{A11yNode, A11yRole};
 use crate::layout::Part as Region;
 use crate::theme::{FontRole, text};
-use crate::{DrawItem, Paint, RectF, Rgba, Shape};
+use crate::{DrawItem, Layer, Paint, RectF, Rgba, Shape};
 
 const ATTACK_FACE: Rgba = Rgba::rgb(0x3A, 0x31, 0x26);
 const ATTACK_FACE_DOWN: Rgba = Rgba::rgb(0x4A, 0x3F, 0x31);
@@ -35,11 +35,11 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
         let rect_bounds = outset(rect, ctx.px(2.0));
         bounds = Some(bounds.map_or(rect_bounds, |b| b.union(&rect_bounds)));
         out.hits.push(hit_circle(widget_id::ATTACK, rect, 2, None));
-        out.a11y.push(
-            A11yNode::new(widget_id::ATTACK, A11yRole::Button)
-                .with_name(attack_label(state))
-                .with_bounds(rect.round_out()),
-        );
+        let mut node = A11yNode::new(widget_id::ATTACK, A11yRole::Button)
+            .with_name(attack_label(state))
+            .with_bounds(rect.round_out());
+        node.disabled = state.touch.attack == AttackMode::Off;
+        out.a11y.push(node);
     }
     if let Some(bounds) = bounds {
         out.push_part(part_id::TOUCH, bounds, items);
@@ -47,17 +47,25 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
 }
 
 const fn attack_label(state: &HudState) -> &'static str {
-    if state.touch.attack_continues {
-        "Continue"
-    } else if state.touch.attack_pushes {
-        "Push"
-    } else {
-        "Attack"
+    match state.touch.attack {
+        AttackMode::Continue => "Continue",
+        AttackMode::Push => "Push",
+        AttackMode::Attack | AttackMode::Off => "Attack",
     }
 }
 
 /// The round Attack key: a 1 px edge, 4 px at the bottom; pressed: 1 px and 3 px lower text.
 fn attack(items: &mut Vec<DrawItem>, state: &HudState, ctx: &Ctx<'_>, rect: RectF) {
+    // Dimmed as the Map button before the map item: 40 % opacity.
+    let dimmed = state.touch.attack == AttackMode::Off;
+    if dimmed {
+        items.push(DrawItem::PushLayer(Layer {
+            opacity: 102,
+            filter: None,
+            cache: None,
+            rotation: None,
+        }));
+    }
     let side = rect.width.min(rect.height);
     let circle = RectF::new(
         rect.center().x - side / 2.0,
@@ -97,4 +105,7 @@ fn attack(items: &mut Vec<DrawItem>, state: &HudState, ctx: &Ctx<'_>, rect: Rect
         face.center().y + shift / 2.0,
         line,
     ));
+    if dimmed {
+        items.push(DrawItem::PopLayer);
+    }
 }

@@ -147,11 +147,22 @@ pub struct WalkHeld {
 pub struct TouchState {
     pub walk: WalkHeld,
     pub attack_held: bool,
-    /// A text shows: the Attack button reads "Continue".
-    pub attack_continues: bool,
-    /// The Attack button holds the push button, or will on a press: the hero faces a
-    /// pushable object (answer E2). It reads "Push".
-    pub attack_pushes: bool,
+    pub attack: AttackMode,
+}
+
+/// What the Attack button of the touch controls does now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AttackMode {
+    #[default]
+    Attack,
+    /// A text shows: the button reads "Continue".
+    Continue,
+    /// The button holds the push button, or will on a press: the hero faces a pushable
+    /// object (answer E2). It reads "Push".
+    Push,
+    /// No weapon, no text and no pushable object: a press does nothing (the engine attacks
+    /// only with a weapon, `da_engine::attack::start`), so the button is dimmed.
+    Off,
 }
 
 /// An item that the pointer carries out of the inventory.

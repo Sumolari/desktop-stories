@@ -33,8 +33,8 @@ use da_formats::save_extension::{self, ChunkId, Extension, ExtensionError};
 use da_formats::tile::TILE_SIZE;
 use da_formats::{GameData, ne};
 use da_input::{
-    Bindings, Change, Control, ControlEvent, Device, KeyCode, Mixer, PointerAction, PointerEvent,
-    Transition,
+    Bindings, Change, Control, ControlEvent, DPadDiagonals, Device, KeyCode, Mixer, PointerAction,
+    PointerEvent, Transition,
 };
 use da_render::{BubbleButton, MissingTile, TextView};
 use da_session::Session;
@@ -233,6 +233,8 @@ pub struct Play {
     frame_stats_time: Option<Duration>,
     /// The held controls of all devices.
     mixer: Mixer<Action>,
+    /// Two neighbor D-pad arrows walk diagonally (the user, 2026-12-13).
+    d_pad: DPadDiagonals,
     /// The zone changes of the generator in the current world.
     world_options: generator::Options,
     zone_memory: generator::ZoneMemory,
@@ -472,6 +474,7 @@ impl Play {
             frame_stats_text: String::new(),
             frame_stats_time: None,
             mixer: Mixer::new(default_bindings()),
+            d_pad: DPadDiagonals::default(),
             world_options: generator::Options {
                 world_size: WORLD_SIZE,
                 ..generator::Options::default()
@@ -1647,8 +1650,10 @@ impl Play {
     /// Gives a control of a device that went down or up, for example a gamepad button.
     pub fn control(&mut self, event: ControlEvent) {
         self.sync_bindings(event.time);
-        let transitions = self.mixer.control(event);
-        self.run(&transitions);
+        for event in self.d_pad.control(event) {
+            let transitions = self.mixer.control(event);
+            self.run(&transitions);
+        }
     }
 
     /// Starts or ends an action without a control: the input of a program, for example an
@@ -1661,6 +1666,7 @@ impl Play {
     /// Ends all that `device` holds, for example when a gamepad goes away or the window
     /// loses the keyboard focus.
     pub fn release_device(&mut self, device: Device, time: Duration) {
+        self.d_pad.release(device);
         self.end_chord_keys(device, |_| true, time);
         let transitions = self.mixer.release_device(device, time);
         self.run(&transitions);

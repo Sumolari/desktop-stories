@@ -306,14 +306,47 @@ fn a_loss_of_the_focus_ends_the_held_controls() {
     ui.tracker.use_input(InputKind::Touch, None);
     ui.lay_out();
     ui.frame(&mut play, ms(1));
+    let Some(HitShape::Circle { center, radius }) = ui
+        .hits
+        .region(widget_id::WALK_PAD)
+        .map(|region| region.shape)
+    else {
+        panic!("the touch layout has a round walk pad");
+    };
+    let up = PointF {
+        x: center.x,
+        y: center.y - radius * 0.8,
+    };
+    ui.event(
+        &mut play,
+        pointer(PointerKind::Touch, PointerPhase::Down, up),
+        ms(2),
+    );
+    assert!(ui.pointers.walk_held().up);
+    ui.event(&mut play, InputEvent::Focus { active: false }, ms(3));
+    assert_eq!(ui.pointers.walk_held(), crate::hud::WalkHeld::default());
+}
+
+/// With no weapon the Attack button is dimmed and a press holds nothing: the engine
+/// attacks only with a weapon (the user, 2026-12-13).
+#[test]
+fn with_no_weapon_the_attack_button_is_dimmed_and_does_nothing() {
+    let mut play = play();
+    let mut ui = ui(Viewport::new(844.0, 390.0, 3.0));
+    ui.tracker.use_input(InputKind::Touch, None);
+    ui.lay_out();
+    ui.frame(&mut play, ms(1));
+    assert!(play.hud().weapon.is_none());
+    assert_eq!(
+        super::state::hud_state(&play, &ui).touch.attack,
+        crate::hud::AttackMode::Off
+    );
     let attack = center(&ui, widget_id::ATTACK);
     ui.event(
         &mut play,
         pointer(PointerKind::Touch, PointerPhase::Down, attack),
         ms(2),
     );
-    assert!(ui.pointers.attack_held());
-    ui.event(&mut play, InputEvent::Focus { active: false }, ms(3));
     assert!(!ui.pointers.attack_held());
 }
 
@@ -935,6 +968,62 @@ fn a_held_walk_letter_walks_on_as_a_held_arrow() {
         }
         assert!(hero_row(&play) >= before + 4, "{code}: {}", play.status());
     }
+}
+
+/// The user saw that the touch walk pad did not walk (2026-12-13): a held finger on the
+/// lower part of the pad walks the hero down, as a held Down arrow does.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn a_held_finger_on_the_walk_pad_walks_the_hero() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+    let read = |name: &str| std::fs::read(root.join(name)).unwrap();
+    let game =
+        da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
+    let mut play = Play::new(game, 0);
+    play.start_world().unwrap();
+    let mut ui = ui(Viewport::new(844.0, 390.0, 3.0).with_touch(true));
+    ui.set_fine_pointer(false);
+    let mut time = Duration::ZERO;
+    for _ in 0..100 {
+        time += ms(30);
+        ui.frame(&mut play, time);
+    }
+    let hero_row = |play: &Play| {
+        let status = play.status();
+        let cell = status
+            .split(" · ")
+            .find_map(|part| part.strip_prefix("hero at "))
+            .unwrap();
+        cell.split_once(", ").unwrap().1.parse::<usize>().unwrap()
+    };
+    let before = hero_row(&play);
+    let Some(HitShape::Circle { center, radius }) = ui
+        .hits
+        .region(widget_id::WALK_PAD)
+        .map(|region| region.shape)
+    else {
+        panic!("the touch layout has a round walk pad");
+    };
+    let down = PointF {
+        x: center.x,
+        y: center.y + radius * 0.8,
+    };
+    ui.event(
+        &mut play,
+        pointer(PointerKind::Touch, PointerPhase::Down, down),
+        time,
+    );
+    for _ in 0..30 {
+        time += ms(33);
+        ui.event(
+            &mut play,
+            pointer(PointerKind::Touch, PointerPhase::Move, down),
+            time,
+        );
+        ui.frame(&mut play, time);
+    }
+    assert!(ui.pointers.walk_held().down);
+    assert!(hero_row(&play) >= before + 4, "{}", play.status());
 }
 
 mod siri_remote {

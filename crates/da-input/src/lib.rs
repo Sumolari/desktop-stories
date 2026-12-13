@@ -5,6 +5,7 @@
 //!   agent) changes its raw events into [`ControlEvent`]s: a [`Control`] of a
 //!   [`Device`] goes down or up. Analog sticks go through a [`StickReader`], and
 //!   gamepads that the platform only lets you poll go through a [`GamepadPoller`].
+//!   [`DPadDiagonals`] makes two neighbor D-pad arrows one diagonal control.
 //! - [`Bindings`] give the actions of each control. The front end chooses the action
 //!   type, so this crate does not know the game.
 //! - A [`Mixer`] keeps the controls that each device holds. An action is active while
@@ -22,6 +23,7 @@
 mod binding;
 mod control;
 mod device;
+mod dpad;
 mod gamepad;
 mod mixer;
 mod pointer;
@@ -31,6 +33,7 @@ mod w3c_key;
 pub use binding::{Binding, Bindings, HelpLine};
 pub use control::{Control, ControlKind, Direction8, GamepadButton, GamepadStyle, KeyCode, Stick};
 pub use device::{Device, DeviceKind};
+pub use dpad::DPadDiagonals;
 pub use gamepad::{GamepadPoller, STANDARD_AXES, STANDARD_BUTTONS};
 pub use mixer::{Change, ControlEvent, Mixer, Transition};
 pub use pointer::{PointerAction, PointerEvent};
