@@ -321,8 +321,9 @@ pub struct JournalView<'a> {
     pub teleports: &'a [usize],
     /// `Play::item_name`.
     pub item_name: &'a dyn Fn(u16) -> String,
-    /// `Play::item_named`: the item tile of a name, for the item mentions.
-    pub item_named: &'a dyn Fn(&str) -> Option<u16>,
+    /// `Play::mention_named`: the tile of a name (an item or the face of a person), for the
+    /// mentions.
+    pub mention_named: &'a dyn Fn(&str) -> Option<u16>,
     /// The face tile of a speaker: [`speaker_tile`], with `Play::character_face` for a
     /// character.
     pub face: &'a dyn Fn(Speaker) -> Option<u16>,
@@ -962,7 +963,7 @@ fn marked_lines(view: &JournalView<'_>) -> Vec<JournalEntry> {
         .map(|line| {
             let placeholder = crate::mention::Mention::new(line.item, name_of);
             JournalEntry {
-                text: crate::mention::mark(&line.text, Some(&placeholder), view.item_named),
+                text: crate::mention::mark(&line.text, Some(&placeholder), view.mention_named),
                 ..line.clone()
             }
         })

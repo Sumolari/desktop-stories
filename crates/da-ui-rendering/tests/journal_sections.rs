@@ -248,7 +248,7 @@ fn draw(shot: &Shot) -> Pixmap {
         terrain: &fake_terrain,
         item_name: &item_name,
         teleports: &[],
-        item_named: &|_| None,
+        mention_named: &|_| None,
         face: &speaker_tile,
     };
     let mut screen = JournalScreen::new();

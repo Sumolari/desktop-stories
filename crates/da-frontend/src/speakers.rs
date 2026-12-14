@@ -77,6 +77,37 @@ pub fn speaker_name(game: &GameData, speaker: Speaker) -> Option<String> {
     name.filter(|name| !name.is_empty()).map(str::to_owned)
 }
 
+/// The people that a text can name, for the mentions: each name with the tile of the face
+/// of that person ([`shown_speaker`]). The names are the names of the `tile_names` table,
+/// then the data names of the character tiles that speak as themselves (not "Bar de
+/// Gabriela", which speaks as Gabriela). The hero is not in the list.
+pub(crate) fn people(game: &GameData) -> Vec<(String, u16)> {
+    let face = |tile: u16| match shown_speaker(game, Speaker::Tile(tile)) {
+        Speaker::Tile(face) => Some(face),
+        _ => None,
+    };
+    let table = tables()
+        .tile_names
+        .iter()
+        .filter_map(|named| Some((named.name.clone(), face(named.tile)?)));
+    let mut data: Vec<(String, u16)> = game
+        .tile_names
+        .iter()
+        .filter(|&(&tile, _)| {
+            game.tiles
+                .get(usize::from(tile))
+                .is_some_and(|data| data.flags & da_formats::tile::flags::CHARACTER != 0)
+                && face(tile) == Some(tile)
+        })
+        .map(|(&tile, name)| (name.clone(), tile))
+        .collect();
+    data.sort_by_key(|&(_, tile)| tile);
+    table
+        .chain(data)
+        .filter(|(name, _)| !name.is_empty())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,5 +179,21 @@ mod tests {
         );
         assert_eq!(speaker_name(&game, Speaker::Tile(1)), None);
         assert_eq!(speaker_name(&game, Speaker::Hero), None);
+    }
+
+    /// A name of a person in capitals is a mention with the face of that person, also when
+    /// an item has the same name.
+    #[test]
+    #[ignore = "needs the original game files in binary/"]
+    fn people_are_mentions_with_their_faces() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+        let read = |name: &str| std::fs::read(root.join(name)).expect("original game file");
+        let game = GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
+        let play = crate::Play::new(game, 0);
+        assert_eq!(play.mention_named("JOSÉ"), Some(585), "a name of the table");
+        assert_eq!(play.mention_named("MARKO"), Some(585), "the name of the data");
+        assert_eq!(play.mention_named("MARCUS BRODY"), Some(462));
+        assert_eq!(play.mention_named("GABRIELA"), Some(485), "not item 1047");
+        assert_eq!(play.mention_named("BAR DE GABRIELA"), None, "a place, not a person");
     }
 }

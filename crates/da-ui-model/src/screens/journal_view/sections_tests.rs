@@ -181,7 +181,7 @@ impl Fixture {
             },
             item_name: &|tile| format!("Item {tile}"),
             teleports: &self.teleports,
-            item_named: &|_| None,
+            mention_named: &|_| None,
             face: &speaker_tile,
         })
     }

@@ -423,7 +423,7 @@ impl Ui {
                     let terrain = |zone| play.zone_terrain(zone);
                     let item_name = |tile| play.item_name(tile).to_owned();
                     let cells = map.as_ref().map_or(0, |map| map.cells.len());
-                    let item_named = |name: &str| play.item_named(name);
+                    let mention_named = |name: &str| play.mention_named(name);
                     let teleports: Vec<usize> = (0..cells)
                         .filter(|&cell| play.can_teleport_to(cell))
                         .collect();
@@ -444,7 +444,7 @@ impl Ui {
                         terrain: &terrain,
                         item_name: &item_name,
                         teleports: &teleports,
-                        item_named: &item_named,
+                        mention_named: &mention_named,
                         face: &face,
                     });
                     self.upload_miniatures(&built.miniatures);

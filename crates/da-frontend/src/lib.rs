@@ -273,8 +273,8 @@ pub struct Play {
     selection: selection::ItemSelection,
     journal: journal::Journal,
     lock_thoughts: lock_thoughts::LockThoughts,
-    /// The item tiles by their names in capitals, for [`Play::item_named`].
-    items_by_name: std::collections::HashMap<String, u16>,
+    /// The tiles of the mentions by their names in capitals, for [`Play::mention_named`].
+    mentions_by_name: std::collections::HashMap<String, u16>,
     ui_input: ui_bindings::UiInput,
 }
 
@@ -458,7 +458,7 @@ impl Play {
     pub fn new(game: GameData, first_zone: u16) -> Self {
         let zone_memory = generator::ZoneMemory::new(&game);
         let audio = audio::Audio::new(&game);
-        let items_by_name = items_by_name(&game);
+        let mentions_by_name = mentions_by_name(&game);
         Self {
             game,
             session: None,
@@ -502,7 +502,7 @@ impl Play {
             selection: selection::ItemSelection::default(),
             journal: journal::Journal::default(),
             lock_thoughts: lock_thoughts::LockThoughts::default(),
-            items_by_name,
+            mentions_by_name,
             ui_input: ui_bindings::UiInput::default(),
         }
     }
@@ -2056,10 +2056,11 @@ impl Play {
         self.game.tile_names.get(&item).map_or("", String::as_str)
     }
 
-    /// The item tile with the name `name`, in any case: for the item mentions of the texts.
+    /// The tile of the mention with the name `name`, in any case: the face of a person or
+    /// the tile of an item, for the mentions of the texts.
     #[must_use]
-    pub fn item_named(&self, name: &str) -> Option<u16> {
-        self.items_by_name.get(&name.to_uppercase()).copied()
+    pub fn mention_named(&self, name: &str) -> Option<u16> {
+        self.mentions_by_name.get(&name.to_uppercase()).copied()
     }
 
     /// One line about the game: zone, hero cell, health, weapon and tick length.
@@ -2447,10 +2448,15 @@ fn equip_next_weapon(game: &GameData, state: &mut GameState) -> String {
     }
 }
 
-/// The item tiles of `game` by their names in capitals. Of two items with one name, the
-/// first tile counts.
-fn items_by_name(game: &GameData) -> std::collections::HashMap<String, u16> {
+/// The tiles of the mentions of `game` by their names in capitals: the faces of the people
+/// ([`speakers::people`]), then the item tiles. A person comes before an item of the same
+/// name (the item "Gabriela" is not Gabriela), and of two items with one name the first
+/// tile counts.
+fn mentions_by_name(game: &GameData) -> std::collections::HashMap<String, u16> {
     let mut items = std::collections::HashMap::new();
+    for (name, face) in speakers::people(game) {
+        items.entry(name.to_uppercase()).or_insert(face);
+    }
     for (&tile, name) in &game.tile_names {
         let is_item = game
             .tiles

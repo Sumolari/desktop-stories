@@ -100,7 +100,7 @@ impl Fixture {
             terrain: &|_| None,
             item_name: &|_| String::new(),
             teleports: &[],
-            item_named: &|_| None,
+            mention_named: &|_| None,
             face: &speaker_tile,
         };
         screen.build(&view)

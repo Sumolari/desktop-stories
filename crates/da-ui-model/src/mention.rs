@@ -1,7 +1,8 @@
 //! The mention of an item in a game text: the item placeholder of the text
 //! (`da_enhancements::ITEM_PLACEHOLDER`) shows as the picture of the item and its name in
 //! the bold text font on the gold band, as a word in capitals. When the item is not known (a journal of an older save), a
-//! question mark stands for the picture and "Algo" for the name.
+//! question mark stands for the picture and "Algo" for the name. A name of a person in
+//! capitals ("JOSÉ") is a mention too, with the face of that person.
 
 use crate::hud::tile_source;
 use crate::hud_geometry::caps_runs;
@@ -138,8 +139,8 @@ const END_MARK: char = '\u{10_FFFD}';
 
 /// `text` with the item mentions marked, for the text functions of the bubble and the
 /// journal: each item placeholder becomes `placeholder` (it stays when `placeholder` is
-/// `None`), and each run of words in capitals ([`caps_runs`]) that is the name of an item
-/// (`item_named`) becomes the mention of that item, with the words of the text (answer
+/// `None`), and each run of words in capitals ([`caps_runs`]) that is the name of an item or
+/// a person (`mention_named`) becomes the mention of that item or person, with the words of the text (answer
 /// G2: "CRÁNEO DE CRISTAL" stays, also when the item is "Cráneo Cristal"). A
 /// marked mention is the placeholder, a private use `char` with the tile (none for an
 /// unknown item), the name, and [`END_MARK`].
@@ -147,7 +148,7 @@ const END_MARK: char = '\u{10_FFFD}';
 pub fn mark(
     text: &str,
     placeholder: Option<&Mention>,
-    item_named: &dyn Fn(&str) -> Option<u16>,
+    mention_named: &dyn Fn(&str) -> Option<u16>,
 ) -> String {
     let mut marked = String::new();
     let plain = |marked: &mut String, part: &str| {
@@ -163,7 +164,7 @@ pub fn mark(
     };
     let mut at = 0;
     for run in caps_runs(text) {
-        let Some(tile) = item_named(&text[run.clone()]) else {
+        let Some(tile) = mention_named(&text[run.clone()]) else {
             continue;
         };
         plain(&mut marked, &text[at..run.start]);
@@ -259,11 +260,11 @@ mod tests {
     /// W33: an item name in capitals becomes the mention of that item.
     #[test]
     fn an_item_name_in_capitals_is_a_mention() {
-        let item_named = |name: &str| (name == "CRÁNEO DE CRISTAL").then_some(700);
+        let mention_named = |name: &str| (name == "CRÁNEO DE CRISTAL").then_some(700);
         let text = mark(
             "un valioso CRÁNEO DE CRISTAL. Y LUCASIO.",
             None,
-            &item_named,
+            &mention_named,
         );
         let found = marked(&text);
         assert_eq!(found.len(), 1);

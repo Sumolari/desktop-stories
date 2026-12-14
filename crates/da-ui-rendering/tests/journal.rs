@@ -227,7 +227,7 @@ fn draw(shot: &Shot<'_>, textures: Textures<'_>) -> Pixmap {
         terrain: shot.terrain,
         item_name: &|_| String::new(),
         teleports: &[],
-        item_named: &|_| None,
+        mention_named: &|_| None,
         face: &speaker_tile,
     };
     let mut screen = JournalScreen::new();
