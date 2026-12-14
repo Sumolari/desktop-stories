@@ -63,7 +63,7 @@ pub use da_engine::map_overview::{CellMark, MapCell, MapOverview};
 pub use da_enhancements::ITEM_PLACEHOLDER;
 use da_formats::help::Help as HelpFile;
 pub use da_render::{
-    BlockedTiles, Edge, RING_SIZE, RingEdges, RingFrame, RingPicture, RingRect, RingStep,
+    BlockedTiles, Edge, OldZone, RING_SIZE, RingEdges, RingFrame, RingPicture, RingRect, RingStep,
     RingStyle, RingTiles, RingZone, TRANSPARENT_INDEX,
 };
 

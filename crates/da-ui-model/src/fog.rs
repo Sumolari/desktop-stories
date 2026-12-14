@@ -11,8 +11,8 @@
 //! outer 0.55 tile). The core makes the ring picture: [`da_frontend::Play::play_area_ring`].
 
 pub use da_frontend::{
-    BlockedTiles, Edge, Picture, PlayAreaRing, PlayAreaTiles, RING_SIZE, RingEdges, RingPicture,
-    RingRect, RingStep, RingStyle, RingZone,
+    BlockedTiles, Edge, OldZone, Picture, PlayAreaRing, PlayAreaTiles, RING_SIZE, RingEdges,
+    RingPicture, RingRect, RingStep, RingStyle, RingZone,
 };
 
 use crate::layout::{GAME_TILE, Layout, VIEW_TILES, canvas_geometry, fog_rule};
@@ -504,6 +504,17 @@ impl RingSide {
     /// The sides in the order of the JS version.
     pub const ALL: [Self; 4] = [Self::Top, Self::Bottom, Self::Left, Self::Right];
 
+    /// The side across the zone.
+    #[must_use]
+    pub fn opposite(self) -> Self {
+        match self {
+            Self::Top => Self::Bottom,
+            Self::Bottom => Self::Top,
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+        }
+    }
+
     /// Left and right are vertical sides.
     #[must_use]
     pub fn is_vertical(self) -> bool {
@@ -565,7 +576,9 @@ pub struct RingRegions {
 
 /// The regions of the ring of `zone` (in pixels of the ring picture) in a canvas of `width` ×
 /// `height`. `ring` is the canvas position of the top-left pixel of the ring picture, and
-/// `block` its scale.
+/// `block` its scale. In the edge slide ([`RingZone::old`]) the border between the two
+/// zones cuts the canvas in two halves: each zone has the regions of its own edges in its
+/// half only, and none on its side toward the other zone.
 #[must_use]
 pub fn ring_regions(
     zone: &RingZone,
@@ -574,19 +587,11 @@ pub fn ring_regions(
     width: i32,
     height: i32,
 ) -> RingRegions {
-    let border = Sides {
-        left: ring.0 + zone.left * block,
-        right: ring.0 + zone.right * block,
-        top: ring.1 + zone.top * block,
-        bottom: ring.1 + zone.bottom * block,
-    };
-    let clamp_x = |x: i32| x.clamp(0, width.max(0));
-    let clamp_y = |y: i32| y.clamp(0, height.max(0));
-    let mut cut = Sides {
-        left: 0,
-        top: 0,
-        right: width,
-        bottom: height,
+    let to_canvas = |left: i32, top: i32, right: i32, bottom: i32| Sides {
+        left: ring.0 + left * block,
+        right: ring.0 + right * block,
+        top: ring.1 + top * block,
+        bottom: ring.1 + bottom * block,
     };
     let mut regions = RingRegions {
         fog: IntRect::new(0, 0, 0, 0),
@@ -594,65 +599,53 @@ pub fn ring_regions(
         closed: Vec::new(),
         lines: Vec::new(),
     };
-    for side in RingSide::ALL {
-        let (at, outside) = match side {
-            RingSide::Left => (border.left, rect(0, 0, clamp_x(border.left), height)),
-            RingSide::Right => {
-                let x = clamp_x(border.right);
-                (border.right, rect(x, 0, width - x, height))
+    let mut cut = Sides {
+        left: 0,
+        top: 0,
+        right: width,
+        bottom: height,
+    };
+    let canvas = Canvas { width, height };
+    let current = to_canvas(zone.left, zone.top, zone.right, zone.bottom);
+    match zone.old {
+        None => {
+            let part = ZonePart {
+                border: current,
+                edges: zone.edges,
+                blocked: zone.blocked,
+                half: rect(0, 0, width, height),
+                toward_other: None,
+            };
+            part.add_regions(&mut regions, &mut cut, canvas, block);
+        }
+        Some(old) => {
+            let old_border = to_canvas(old.left, old.top, old.right, old.bottom);
+            let toward_old = if old.bottom <= zone.top {
+                RingSide::Top
+            } else if old.top >= zone.bottom {
+                RingSide::Bottom
+            } else if old.right <= zone.left {
+                RingSide::Left
+            } else {
+                RingSide::Right
+            };
+            let (current_half, old_half) = canvas.split(toward_old, &current);
+            ZonePart {
+                border: current,
+                edges: zone.edges,
+                blocked: zone.blocked,
+                half: current_half,
+                toward_other: Some(toward_old),
             }
-            RingSide::Top => (border.top, rect(0, 0, width, clamp_y(border.top))),
-            RingSide::Bottom => {
-                let y = clamp_y(border.bottom);
-                (border.bottom, rect(0, y, width, height - y))
+            .add_regions(&mut regions, &mut cut, canvas, block);
+            ZonePart {
+                border: old_border,
+                edges: old.edges,
+                blocked: old.blocked,
+                half: old_half,
+                toward_other: Some(toward_old.opposite()),
             }
-        };
-        match side.edge(zone.edges) {
-            edge @ (Edge::Wall | Edge::Closed) => {
-                let clamped = if side.is_vertical() {
-                    clamp_x(at)
-                } else {
-                    clamp_y(at)
-                };
-                match side {
-                    RingSide::Left => cut.left = clamped,
-                    RingSide::Right => cut.right = clamped,
-                    RingSide::Top => cut.top = clamped,
-                    RingSide::Bottom => cut.bottom = clamped,
-                }
-                let region = SideRegion {
-                    side,
-                    rect: outside,
-                    border: at,
-                };
-                if edge == Edge::Wall {
-                    regions.walls.push(region);
-                } else {
-                    regions.closed.push(region);
-                }
-            }
-            Edge::NextZone => {
-                regions.lines.push(BorderLine { side, border: at });
-                let start = if side.is_vertical() {
-                    border.top
-                } else {
-                    border.left
-                };
-                for (first, count) in tile_runs(side.blocked(zone.blocked)) {
-                    let along = (start + first * TILE * block, count * TILE * block);
-                    let part = if side.is_vertical() {
-                        rect(outside.x, along.0, outside.width.cast_signed(), along.1)
-                    } else {
-                        rect(along.0, outside.y, along.1, outside.height.cast_signed())
-                    };
-                    regions.walls.push(SideRegion {
-                        side,
-                        rect: part,
-                        border: at,
-                    });
-                }
-            }
-            Edge::ZoneContinues => {}
+            .add_regions(&mut regions, &mut cut, canvas, block);
         }
     }
     regions.fog = rect(
@@ -662,6 +655,149 @@ pub fn ring_regions(
         cut.bottom - cut.top,
     );
     regions
+}
+
+#[derive(Clone, Copy)]
+struct Canvas {
+    width: i32,
+    height: i32,
+}
+
+impl Canvas {
+    fn clamp_x(self, x: i32) -> i32 {
+        x.clamp(0, self.width.max(0))
+    }
+
+    fn clamp_y(self, y: i32) -> i32 {
+        y.clamp(0, self.height.max(0))
+    }
+
+    /// The two halves of the canvas at the border on side `side` of `border`: the half of
+    /// the zone of `border`, then the half after that side.
+    fn split(self, side: RingSide, border: &Sides<i32>) -> (IntRect, IntRect) {
+        let (width, height) = (self.width, self.height);
+        match side {
+            RingSide::Top => {
+                let y = self.clamp_y(border.top);
+                (rect(0, y, width, height - y), rect(0, 0, width, y))
+            }
+            RingSide::Bottom => {
+                let y = self.clamp_y(border.bottom);
+                (rect(0, 0, width, y), rect(0, y, width, height - y))
+            }
+            RingSide::Left => {
+                let x = self.clamp_x(border.left);
+                (rect(x, 0, width - x, height), rect(0, 0, x, height))
+            }
+            RingSide::Right => {
+                let x = self.clamp_x(border.right);
+                (rect(0, 0, x, height), rect(x, 0, width - x, height))
+            }
+        }
+    }
+}
+
+/// A zone of the ring for [`ring_regions`]: its borders on the canvas, its edges, and the
+/// half of the canvas that it has (all of it, but in the edge slide).
+struct ZonePart {
+    border: Sides<i32>,
+    edges: RingEdges,
+    blocked: BlockedTiles,
+    half: IntRect,
+    /// In the edge slide: the side toward the other zone, which has no region.
+    toward_other: Option<RingSide>,
+}
+
+impl ZonePart {
+    fn add_regions(
+        &self,
+        regions: &mut RingRegions,
+        cut: &mut Sides<i32>,
+        canvas: Canvas,
+        block: i32,
+    ) {
+        let border = self.border;
+        let (width, height) = (canvas.width, canvas.height);
+        for side in RingSide::ALL {
+            if Some(side) == self.toward_other {
+                continue;
+            }
+            // A side across the border between the two zones: its regions stop at that
+            // border, so they do not cut the fog, which goes on in the other half.
+            let across = self
+                .toward_other
+                .is_some_and(|other| other.is_vertical() != side.is_vertical());
+            let (at, outside) = match side {
+                RingSide::Left => (border.left, rect(0, 0, canvas.clamp_x(border.left), height)),
+                RingSide::Right => {
+                    let x = canvas.clamp_x(border.right);
+                    (border.right, rect(x, 0, width - x, height))
+                }
+                RingSide::Top => (border.top, rect(0, 0, width, canvas.clamp_y(border.top))),
+                RingSide::Bottom => {
+                    let y = canvas.clamp_y(border.bottom);
+                    (border.bottom, rect(0, y, width, height - y))
+                }
+            };
+            let in_half = |part: IntRect| part.intersection(&self.half).filter(|p| !p.is_empty());
+            match side.edge(self.edges) {
+                edge @ (Edge::Wall | Edge::Closed) => {
+                    if !across {
+                        let clamped = if side.is_vertical() {
+                            canvas.clamp_x(at)
+                        } else {
+                            canvas.clamp_y(at)
+                        };
+                        match side {
+                            RingSide::Left => cut.left = clamped,
+                            RingSide::Right => cut.right = clamped,
+                            RingSide::Top => cut.top = clamped,
+                            RingSide::Bottom => cut.bottom = clamped,
+                        }
+                    }
+                    let Some(rect) = in_half(outside) else {
+                        continue;
+                    };
+                    let region = SideRegion {
+                        side,
+                        rect,
+                        border: at,
+                    };
+                    if edge == Edge::Wall {
+                        regions.walls.push(region);
+                    } else {
+                        regions.closed.push(region);
+                    }
+                }
+                Edge::NextZone => {
+                    if !across {
+                        regions.lines.push(BorderLine { side, border: at });
+                    }
+                    let start = if side.is_vertical() {
+                        border.top
+                    } else {
+                        border.left
+                    };
+                    for (first, count) in tile_runs(side.blocked(self.blocked)) {
+                        let along = (start + first * TILE * block, count * TILE * block);
+                        let part = if side.is_vertical() {
+                            rect(outside.x, along.0, outside.width.cast_signed(), along.1)
+                        } else {
+                            rect(along.0, outside.y, along.1, outside.height.cast_signed())
+                        };
+                        if let Some(rect) = in_half(part) {
+                            regions.walls.push(SideRegion {
+                                side,
+                                rect,
+                                border: at,
+                            });
+                        }
+                    }
+                }
+                Edge::ZoneContinues => {}
+            }
+        }
+    }
 }
 
 /// The runs of set bits in `bits`: the first bit and the count of each run.
@@ -1198,6 +1334,60 @@ mod tests {
         assert_eq!(outside_view(IntRect::new(12, 12, 5, 5), view), []);
     }
 
+    /// In the edge slide down from a zone with a wall on the right into a zone with a next
+    /// zone on the right: each zone has its walls in its half of the canvas only, the
+    /// walls across the border between the zones do not cut the fog, and the side of the
+    /// new zone toward the old zone has no wall (its blocked tiles are in the old zone).
+    #[test]
+    fn in_the_edge_slide_each_zone_has_its_regions_in_its_half() {
+        let zone = RingZone {
+            left: 32,
+            top: 176,
+            right: 320,
+            bottom: 464,
+            edges: RingEdges {
+                up: Edge::NextZone,
+                down: Edge::ZoneContinues,
+                left: Edge::Wall,
+                right: Edge::NextZone,
+            },
+            blocked: BlockedTiles {
+                up: 0b1,
+                ..BlockedTiles::default()
+            },
+            old: Some(OldZone {
+                left: 32,
+                top: -112,
+                right: 320,
+                bottom: 176,
+                edges: RingEdges {
+                    up: Edge::Wall,
+                    down: Edge::ZoneContinues,
+                    left: Edge::Wall,
+                    right: Edge::Wall,
+                },
+                blocked: BlockedTiles::default(),
+            }),
+        };
+        // One canvas px for each ring px.
+        let regions = ring_regions(&zone, (0, 0), 1, 352, 352);
+        assert_eq!(regions.fog, rect(0, 0, 352, 352));
+        let walls: Vec<(RingSide, IntRect)> = regions
+            .walls
+            .iter()
+            .map(|wall| (wall.side, wall.rect))
+            .collect();
+        assert_eq!(
+            walls,
+            [
+                (RingSide::Left, rect(0, 176, 32, 176)),
+                (RingSide::Left, rect(0, 0, 32, 176)),
+                (RingSide::Right, rect(320, 0, 32, 176)),
+            ]
+        );
+        assert_eq!(regions.lines, [], "no border line crosses the other zone");
+    }
+
     #[test]
     fn ring_regions_cut_the_fog_at_walls_and_black_bars_and_give_next_zones_a_line() {
         // The view at 64, 64 of the canvas, 2 device px per game px: the ring picture at 0, 0.
@@ -1213,6 +1403,7 @@ mod tests {
                 right: Edge::ZoneContinues,
             },
             blocked: BlockedTiles::default(),
+            old: None,
         };
         let regions = ring_regions(&zone, (0, 0), 2, 704, 704);
         assert_eq!(regions.fog, IntRect::new(0, 64, 704, 640 - 64));
@@ -1258,6 +1449,7 @@ mod tests {
                 up: 0b1101,
                 ..BlockedTiles::default()
             },
+            old: None,
         };
         let regions = ring_regions(&zone, (0, 0), 2, 704, 704);
         let parts: Vec<_> = regions
@@ -1290,6 +1482,7 @@ mod tests {
                 right: Edge::Closed,
             },
             blocked: BlockedTiles::default(),
+            old: None,
         };
         assert_eq!(ring_plan(RingStyle::Fog, Some(zone)), RingPlan::Fog(zone));
         assert_eq!(ring_plan(RingStyle::Fog, None), RingPlan::Opaque);

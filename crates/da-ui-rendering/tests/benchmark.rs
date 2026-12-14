@@ -13,7 +13,10 @@
 //!
 //! `BENCH_SECONDS` sets the play time of each seed (default 60); `BENCH_FILTER` keeps only
 //! the cases whose name has the text (for example `gpu-portrait`). `BENCH_SLOW` prints what each
-//! frame with a draw over 4 ms has in its scene. Each case prints one line and
+//! frame with a draw over 4 ms has in its scene. `BENCH_SHOTS` (for example `11:3455,11:3471`)
+//! saves the GPU frames of those seeds and frame numbers as
+//! `target/benchmark/<case>-<seed>-<frame>.png`, to look at a frame. `BENCH_SEEDS` (for example
+//! `2,13`) plays other seeds. Each case prints one line and
 //! writes `target/benchmark/<case>.json`. The times are of this machine: a phone in Safari
 //! is many times slower, so compare runs on one machine, before and after a change.
 //!
@@ -223,6 +226,44 @@ fn renderer(gpu: bool, text: &Rc<Text>, play: &da_frontend::Play) -> Option<AnyR
 }
 
 /// With `BENCH_SLOW`: what a frame with a draw over 4 ms has in its scene.
+/// Saves the frame of `renderer` as a PNG file when `BENCH_SHOTS` names `seed` and `frame`.
+fn save_shot(case: &str, seed: i32, frame: u32, renderer: &AnyRenderer, size: (u32, u32)) {
+    let Ok(shots) = std::env::var("BENCH_SHOTS") else {
+        return;
+    };
+    if !shots
+        .split(',')
+        .any(|shot| shot.trim() == format!("{seed}:{frame}"))
+    {
+        return;
+    }
+    let AnyRenderer::Gpu(gpu) = renderer else {
+        return;
+    };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../../target/benchmark/{case}-{seed}-{frame}.png"));
+    let saved = gpu
+        .read_pixels()
+        .and_then(|rgba| {
+            tiny_skia::Pixmap::from_vec(rgba, tiny_skia::IntSize::from_wh(size.0, size.1)?)
+        })
+        .map(|pixmap| pixmap.save_png(&path));
+    println!("shot {}: {saved:?}", path.display());
+}
+
+/// The seeds of `BENCH_SEEDS`, else `da_frontend::BENCHMARK_SEEDS`.
+fn seeds() -> Vec<i32> {
+    std::env::var("BENCH_SEEDS").map_or_else(
+        |_| da_frontend::BENCHMARK_SEEDS.to_vec(),
+        |seeds| {
+            seeds
+                .split(',')
+                .filter_map(|seed| seed.trim().parse().ok())
+                .collect()
+        },
+    )
+}
+
 fn print_slow(seed: i32, frame: u32, draw: Option<Duration>, out: &da_ui_model::ui::FrameOut) {
     if !draw.is_some_and(|draw| draw.as_secs_f64() > 0.004) {
         return;
@@ -257,6 +298,7 @@ fn run(
     frames: u32,
     report: &mut Report,
 ) -> Option<da_frontend::AutoplayStats> {
+    let case = format!("{}-{}", if gpu { "gpu" } else { "cpu" }, screen.name);
     let mut play = da_frontend::Play::new(game.clone(), 0);
     play.set_world_seed(seed);
     play.start_world().ok()?;
@@ -303,6 +345,15 @@ fn run(
             let _: Option<Damage> = host.renderer.render(scene, &out.damage).ok();
             draw_start.elapsed()
         });
+        if let Some(scene) = &out.scene {
+            save_shot(
+                &case,
+                seed,
+                frame,
+                &host.renderer,
+                (scene.width, scene.height),
+            );
+        }
         let all = start.elapsed();
         if frame < WARM_FRAMES {
             continue;
@@ -368,7 +419,7 @@ fn benchmark() {
             }
             let mut report = Report::default();
             let mut played = Vec::new();
-            for seed in da_frontend::BENCHMARK_SEEDS {
+            for seed in seeds() {
                 match run(&game, gpu, &screen, seed, frames, &mut report) {
                     Some(stats) => played.push((seed, stats)),
                     None => println!("{name}: no GPU adapter or no world of seed {seed}"),

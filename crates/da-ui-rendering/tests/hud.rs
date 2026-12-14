@@ -73,6 +73,7 @@ fn ring() -> PlayAreaRing {
                 right: Edge::ZoneContinues,
             },
             blocked: BlockedTiles::default(),
+            old: None,
         }),
         style: RingStyle::Fog,
         border_lines: false,

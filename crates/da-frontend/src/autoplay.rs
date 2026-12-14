@@ -189,7 +189,11 @@ impl Play {
         let Some(session) = &mut self.session else {
             return;
         };
+        // As `Play::advance_to`: the end of a wait (a step of the edge slide) shows the next
+        // picture, so the UI frame after this one draws it.
+        let waits = session.waits_left();
         let outcomes = session.advance_to(&self.game, time);
+        self.redraw |= session.waits_left() != waits;
         for event in outcomes.iter().flat_map(|outcome| &outcome.events) {
             let stats = &mut player.stats;
             match event {

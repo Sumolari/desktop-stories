@@ -60,8 +60,8 @@ pub struct RingEdges {
 ///
 /// In the edge slide, the current zone is the zone that the hero goes to, and the
 /// rectangle moves with the slide: its border with the zone that the hero left crosses the
-/// view. The edges tell only about the borders of the current zone, not about the borders
-/// of the zone that the hero left.
+/// view. The edges tell only about the borders of the current zone; [`Self::old`] tells
+/// about the zone that the hero left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RingZone {
     pub left: i32,
@@ -70,6 +70,22 @@ pub struct RingZone {
     pub bottom: i32,
     pub edges: RingEdges,
     /// The border tiles where the next zone is, but the hero cannot go over the border.
+    pub blocked: BlockedTiles,
+    /// In the edge slide: the zone that the hero left, on its side of the border between
+    /// the two zones. The front end draws the ring of each zone on its side of that border.
+    pub old: Option<OldZone>,
+}
+
+/// The zone that the hero left in the edge slide, as [`RingZone`]: its rectangle in the
+/// ring, and its edges as they were before the slide. Its side toward the current zone is
+/// [`Edge::ZoneContinues`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OldZone {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+    pub edges: RingEdges,
     pub blocked: BlockedTiles,
 }
 
@@ -380,6 +396,10 @@ fn zone_in_ring(
         }
     };
     let (left, top) = (BAND - camera.x, BAND - camera.y);
+    let old = scene.slide.as_ref().map(|slide| {
+        let (area, _, side) = slide_placement(slide, scene.view, width, height);
+        old_in_ring(camera, slide, area, side)
+    });
     let edges = RingEdges {
         up: edge(Side::Up, camera.y - BAND, height),
         down: edge(Side::Down, camera.y + VIEW, height),
@@ -393,6 +413,52 @@ fn zone_in_ring(
         bottom: top + height,
         edges,
         blocked: blocked_tiles(sides, scene.width, scene.height, edges),
+        old,
+    }
+}
+
+/// The zone that the hero left (`area` of the plane, on `old_side` of the current zone) in a
+/// ring around `camera`, with the edges that its ring has around the same camera.
+fn old_in_ring(camera: Point, slide: &SlideScene, area: Area, old_side: Side) -> OldZone {
+    let toward_current = match old_side {
+        Side::Up => Side::Down,
+        Side::Down => Side::Up,
+        Side::Left => Side::Right,
+        Side::Right => Side::Left,
+    };
+    let sides = &slide.sides;
+    let has = |side: Side| match side {
+        Side::Up => sides.up.is_some(),
+        Side::Down => sides.down.is_some(),
+        Side::Left => sides.left.is_some(),
+        Side::Right => sides.right.is_some(),
+    };
+    // The camera in the plane of the old zone.
+    let (x, y) = (camera.x - area.left, camera.y - area.top);
+    let edge = |side: Side, band_start: i32, zone_end: i32| {
+        if side == toward_current || (band_start >= 0 && band_start + BAND <= zone_end) {
+            Edge::ZoneContinues
+        } else if has(side) {
+            Edge::NextZone
+        } else {
+            Edge::Wall
+        }
+    };
+    let edges = RingEdges {
+        up: edge(Side::Up, y - BAND, area.height),
+        down: edge(Side::Down, y + VIEW, area.height),
+        left: edge(Side::Left, x - BAND, area.width),
+        right: edge(Side::Right, x + VIEW, area.width),
+    };
+    let rows = slide.cells.len().checked_div(slide.width).unwrap_or(0);
+    let (left, top) = (BAND - x, BAND - y);
+    OldZone {
+        left,
+        top,
+        right: left + area.width,
+        bottom: top + area.height,
+        edges,
+        blocked: blocked_tiles(sides, slide.width, rows, edges),
     }
 }
 
@@ -1192,6 +1258,55 @@ mod tests {
         assert_eq!(at(&ring, 0, MIDDLE), Some(OLD));
         assert_eq!(at(&ring, LAST, MIDDLE), None, "a wall after the new zone");
         assert_eq!(ring.zone.unwrap().edges.right, Edge::Wall);
+    }
+
+    /// The user's case: the hero walks down from a zone with nothing on the right into a
+    /// zone with a zone on the right. In the slide, the old zone keeps its wall on the
+    /// right, and the new zone has its next zone on the right.
+    #[test]
+    fn in_the_edge_slide_the_old_zone_keeps_its_edges() {
+        let game = game();
+        let old = zone(9, OLD);
+        let mut scene = scene(&game, 9, Point::default());
+        let sides = SideZones {
+            right: Some(zone(9, RIGHT)),
+            up: Some(old.clone()),
+            ..SideZones::default()
+        };
+        scene.slide = Some(SlideScene {
+            width: old.width,
+            cells: old.cells.clone(),
+            view: Point::default(),
+            sprites: Vec::new(),
+            heading: Heading { dx: 0, dy: 1 },
+            shift: 144,
+            sides: SideZones {
+                down: Some(zone(9, CURRENT)),
+                ..SideZones::default()
+            },
+        });
+        let tiles = ring_tiles(&game, &scene, &[], &sides).unwrap();
+        let frame = play_area_ring_frame(&game, &scene, &[], None, &sides).unwrap();
+        assert_eq!(tiles.zone, frame.zone, "the steps and the picture agree");
+        let ring = tiles.zone.unwrap();
+        assert_eq!(ring.top, 32 + 144, "the border between the zones");
+        assert_eq!(ring.edges.right, Edge::NextZone);
+        assert_eq!(ring.edges.down, Edge::ZoneContinues, "the new zone goes on");
+        let old = ring.old.expect("the old zone in the slide");
+        assert_eq!((old.top, old.bottom), (32 + 144 - 288, 32 + 144));
+        assert_eq!(
+            old.edges.right,
+            Edge::Wall,
+            "nothing on the right of the old zone"
+        );
+        assert_eq!(old.edges.down, Edge::ZoneContinues, "toward the new zone");
+        assert_eq!(old.edges.left, Edge::Wall);
+        scene.slide = None;
+        let ring = ring_tiles(&game, &scene, &[], &sides)
+            .unwrap()
+            .zone
+            .unwrap();
+        assert_eq!(ring.old, None, "no old zone after the slide");
     }
 
     #[test]

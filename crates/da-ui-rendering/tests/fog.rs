@@ -79,6 +79,7 @@ fn zone(left: i32, top: i32, right: i32, bottom: i32, edges: RingEdges) -> RingZ
         bottom,
         edges,
         blocked: BlockedTiles::default(),
+        old: None,
     }
 }
 
