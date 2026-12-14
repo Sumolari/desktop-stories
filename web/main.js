@@ -109,7 +109,12 @@ async function begin(daw, exe) {
   savedProfileChanges = game.profile_changes();
   classic = createClassic(game);
   $("load").hidden = true;
-  game.ui_start(platformName(), matchMedia("(any-pointer: fine)").matches, debug);
+  game.ui_start(
+    platformName(),
+    matchMedia("(pointer: coarse)").matches,
+    matchMedia("(any-pointer: fine)").matches,
+    debug,
+  );
   if (params.has("tv")) game.ui_set_tv_stand_in(params.get("tv") || "clickpad");
   showView(false);
   host = await createUiHost(game, {
@@ -161,7 +166,9 @@ function showView(on) {
 window.addEventListener("pointerdown", () => audio.startAudio(), { capture: true });
 
 window.addEventListener("keydown", (event) => {
-  if (!host || event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return;
+  // The keys of a form input stay with it, except the paste field of the seed (ui-host.js).
+  const input = event.target instanceof HTMLInputElement && !("gameKeys" in event.target.dataset);
+  if (!host || input || event.target instanceof HTMLSelectElement) return;
   audio.startAudio();
   const used = classicView
     ? game.key(event.code, event.key, true, event.timeStamp)

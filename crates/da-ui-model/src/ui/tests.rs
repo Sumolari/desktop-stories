@@ -1477,6 +1477,37 @@ mod siri_remote {
 /// The user saw "the screen is too small" at each gamepad press on a phone (2026-12-13): the
 /// desktop layout does not fit there, so the phone keeps its touch layout, with no touch
 /// controls, and the next touch shows them again.
+/// The start input from the pointers of the device: a phone whose Safari also says that it
+/// has a fine pointer (after a focused text input, on the next page load) starts with
+/// touch and its touch layout; a computer with a mouse starts with the keyboard.
+#[test]
+fn a_touch_screen_starts_with_touch_also_when_it_reports_a_fine_pointer() {
+    let mut play = play();
+    let mut start = |primary_coarse: bool, any_fine: bool, viewport: Viewport| {
+        let mut ui = ui(viewport);
+        ui.set_pointers(primary_coarse, any_fine);
+        ui.frame(&mut play, ms(1));
+        let window = ui.window.as_ref().unwrap();
+        (
+            ui.input(),
+            window.too_small,
+            window.layout.rects.walk_pad.is_some(),
+        )
+    };
+    let phone = Viewport::new(440.0, 796.0, 3.0);
+    assert_eq!(
+        start(true, true, phone),
+        (InputKind::Touch, false, true),
+        "a phone that says it has a fine pointer"
+    );
+    assert_eq!(start(true, false, phone), (InputKind::Touch, false, true));
+    let desk = Viewport::new(1440.0, 900.0, 1.0);
+    assert_eq!(
+        start(false, true, desk),
+        (InputKind::Keyboard, false, false)
+    );
+}
+
 #[test]
 fn a_gamepad_on_a_phone_keeps_the_touch_layout_without_its_controls() {
     let mut play = play();

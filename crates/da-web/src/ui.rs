@@ -1,7 +1,7 @@
 //! The host API of the Rust UI on the web (section 8.1 of `docs/ui-rework/rust-ui-plan.md`).
 //!
 //! The page (`web/app/ui-host.js`) calls these functions in this order:
-//! 1. [`WebGame::ui_start`] with the platform name of the browser, whether it has a fine pointer, and the debug mode (`?debug`).
+//! 1. [`WebGame::ui_start`] with the platform name of the browser, its pointers, and the debug mode (`?debug`).
 //! 2. The renderer: [`WebGame::connect_gpu`] on a canvas (WebGPU, then WebGL2) and
 //!    [`WebGame::ui_use_gpu`]; if that fails, [`WebGame::ui_use_cpu`] for a 2D canvas.
 //! 3. [`WebGame::ui_set_viewport`] at the start and at each change of size, DPR or safe area.
@@ -306,9 +306,11 @@ impl WebUi {
 #[wasm_bindgen]
 impl WebGame {
     /// Starts the Rust UI. `platform` is `navigator.userAgentData.platform` or
-    /// `navigator.platform` (it gives the key style of the prompts). `fine_pointer` is
-    /// `matchMedia("(any-pointer: fine)").matches`: the device has a mouse or a trackpad.
-    pub fn ui_start(&mut self, platform: &str, fine_pointer: bool, debug: bool) {
+    /// `navigator.platform` (it gives the key style of the prompts). `primary_coarse` is
+    /// `matchMedia("(pointer: coarse)").matches` (the main pointer is a touch screen) and
+    /// `any_fine` is `matchMedia("(any-pointer: fine)").matches` (the device has a mouse
+    /// or a trackpad); [`Ui::set_pointers`] chooses the start input from them.
+    pub fn ui_start(&mut self, platform: &str, primary_coarse: bool, any_fine: bool, debug: bool) {
         let text = Rc::new(Text::new());
         let mut ui = Ui::new(
             Platform::Web {
@@ -316,7 +318,7 @@ impl WebGame {
             },
             Box::new(Painter::new(Rc::clone(&text))),
         );
-        ui.set_fine_pointer(fine_pointer);
+        ui.set_pointers(primary_coarse, any_fine);
         // The page has the classic view: the Debug tab of Options shows its switch.
         ui.set_classic_switch(Some(false));
         self.ui = Some(WebUi {

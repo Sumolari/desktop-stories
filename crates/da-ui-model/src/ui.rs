@@ -354,6 +354,15 @@ impl Ui {
         self.window.as_ref().map(|window| &window.layout)
     }
 
+    /// Tells the pointers of the device: whether its primary pointer is coarse (a touch
+    /// screen), and whether it has any fine pointer (a mouse or a trackpad). A coarse
+    /// primary pointer starts the touch input, also with a fine pointer: iOS Safari says
+    /// that it has a fine pointer after a text input had the focus, on the next page loads
+    /// of the tab. Else a fine pointer starts the keyboard input (see [`Self::set_fine_pointer`]).
+    pub fn set_pointers(&mut self, primary_coarse: bool, any_fine: bool) {
+        self.set_fine_pointer(any_fine && !primary_coarse);
+    }
+
     /// Tells whether the device has a fine pointer (a mouse or a trackpad). The UI then
     /// thinks a keyboard is there (a laptop, a desktop, a tablet with a keyboard); with only
     /// coarse pointers (touch) it shows the touch prompts and controls. It has an effect

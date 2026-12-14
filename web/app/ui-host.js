@@ -191,6 +191,8 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
   pasteField.setAttribute("autocapitalize", "off");
   pasteField.setAttribute("autocorrect", "off");
   pasteField.setAttribute("aria-hidden", "true");
+  // Its keys are keys of the game (main.js gives the keys of other inputs to them).
+  pasteField.dataset.gameKeys = "";
   pasteField.style.cssText =
     "position:absolute;display:none;box-sizing:border-box;margin:0;padding:0;border:0;" +
     "outline:none;background:transparent;color:transparent;caret-color:transparent;" +
