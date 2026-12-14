@@ -32,7 +32,9 @@
 use crate::a11y::{A11yNode, A11yRole};
 use crate::dialogs::DialogPlacement;
 use crate::hit::HitRegion;
-use crate::hud::draw::{Ctx, LINE_HEIGHT_EM, Text, boxed, hit, inset, round_rect, shadow};
+use crate::hud::draw::{
+    Ctx, LINE_HEIGHT_EM, PAD_SYMBOL, Text, boxed, hit, inset, round_rect, shadow,
+};
 use crate::hud::{HudPainter, Symbol};
 use crate::input::prompts::PromptSymbol;
 use crate::layout::Layout;
@@ -307,7 +309,8 @@ impl<'a> Button<'a> {
     }
 }
 
-/// A gold text link, with key caps under it (the menu keys of a command).
+/// A gold text link, with its keys after it on the same line (the menu keys of a command,
+/// or a gamepad button).
 #[derive(Clone, Debug)]
 pub struct Link<'a> {
     pub id: WidgetId,
@@ -797,15 +800,7 @@ impl Builder<'_, '_> {
                 let rows = self.button_rows(buttons, width).len();
                 48.0 * count_f32(rows) + 10.0 * gaps(rows)
             }
-            Block::Links(links) => {
-                let keys = links.iter().any(|link| !link.keys.is_empty());
-                let key_h = links
-                    .iter()
-                    .flat_map(|link| &link.keys)
-                    .map(|symbol| self.draw.symbol_size(symbol).1 / self.s())
-                    .fold(0.0, f32::max);
-                1.0 + 16.0 + 8.0 + 15.0 * NORMAL_EM + if keys { 8.0 + key_h } else { 0.0 } + 8.0
-            }
+            Block::Links(links) => 1.0 + 16.0 + self.link_row(links) + 2.0 * 8.0,
             Block::Score { .. } => 64.0 + 2.0 + 14.0 * NORMAL_EM,
             Block::Slot { height, .. } => *height,
             Block::Fill { .. } => 0.0,
@@ -1567,6 +1562,24 @@ impl Builder<'_, '_> {
         );
     }
 
+    /// The height of the line of links: the same with all inputs, so the sheet keeps its
+    /// size when the keys change.
+    fn link_row(&self, links: &[Link<'_>]) -> f32 {
+        links
+            .iter()
+            .flat_map(|link| &link.keys)
+            .map(|symbol| self.draw.symbol_size(symbol).1 / self.s())
+            .fold(self.link_key_room(), f32::max)
+    }
+
+    /// The tallest key of a link with any input: a key cap or a gamepad button.
+    fn link_key_room(&self) -> f32 {
+        let cap = Symbol::KeyCap(crate::input::symbols::KeyCap::of("G"));
+        (self.draw.symbol_size(&cap).1 / self.s())
+            .max(PAD_SYMBOL)
+            .max(15.0 * NORMAL_EM)
+    }
+
     fn links(&mut self, links: &[Link<'_>], rect: RectF) {
         let device = scale(rect, self.s());
         self.out.items.push(DrawItem::FillRect {
@@ -1577,29 +1590,19 @@ impl Builder<'_, '_> {
         let column = (rect.width - 16.0 * gaps(links.len())) / count;
         let mut x = rect.x;
         let top = rect.y + 1.0 + 16.0;
+        let row = self.link_row(links);
+        let mid = top + 8.0 + row / 2.0;
         for link in links {
-            let t = Text::new(self.draw, link.label, FontRole::Ui, 15.0, gold::GOLD)
-                .max(self.px(column));
-            let label_w = self.draw.text_width(&t).min(self.px(column)) / self.s();
-            let keys_w = if link.keys.is_empty() {
-                0.0
+            let (keys_w, gap) = if link.keys.is_empty() {
+                (0.0, 0.0)
             } else {
-                self.draw.symbols_width(&link.keys, 4.0) / self.s()
+                (self.draw.symbols_width(&link.keys, 4.0) / self.s(), 8.0)
             };
-            let key_h = link
-                .keys
-                .iter()
-                .map(|symbol| self.draw.symbol_size(symbol).1 / self.s())
-                .fold(0.0, f32::max);
-            let height = 8.0
-                + 15.0
-                + if link.keys.is_empty() {
-                    0.0
-                } else {
-                    8.0 + key_h
-                }
-                + 8.0;
-            let area = RectF::new(x, top, label_w.max(keys_w), height);
+            let label_max = (column - keys_w - gap).max(0.0);
+            let t = Text::new(self.draw, link.label, FontRole::Ui, 15.0, gold::GOLD)
+                .max(self.px(label_max));
+            let label_w = self.draw.text_width(&t).min(self.px(label_max)) / self.s();
+            let area = RectF::new(x, top, label_w + gap + keys_w, row + 2.0 * 8.0);
             if link.disabled {
                 self.out.items.push(DrawItem::PushLayer(Layer {
                     opacity: DISABLED_OPACITY,
@@ -1609,13 +1612,17 @@ impl Builder<'_, '_> {
                     fade: None,
                 }));
             }
-            let item = self.draw.text(self.px(x), self.px(top + 8.0 + 7.5), t);
+            let item = self.draw.text(self.px(x), self.px(mid), t);
             self.out.items.push(item);
             if !link.keys.is_empty() {
                 let mut items = Vec::new();
-                let mid = self.px(top + 8.0 + 15.0 + 8.0 + key_h / 2.0);
-                self.draw
-                    .symbols(&mut items, &link.keys, self.px(x + 2.0), mid, 4.0);
+                self.draw.symbols(
+                    &mut items,
+                    &link.keys,
+                    self.px(x + label_w + gap),
+                    self.px(mid),
+                    4.0,
+                );
                 self.out.items.extend(items);
             }
             if link.disabled {

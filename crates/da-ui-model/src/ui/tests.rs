@@ -831,6 +831,36 @@ mod screens {
     }
 
     #[test]
+    fn in_new_game_y_opens_a_game_file_and_x_saves_only_when_it_can() {
+        // The gamepad buttons of the two links of New game (X: West, Y: North).
+        let (mut ui, mut play) = opened(DialogId::NewGame);
+        let press = |ui: &mut Ui, play: &mut Play, button: usize, time: u64| {
+            ui.event(play, pad(&[button]), ms(time));
+            ui.event(play, pad(&[]), ms(time + 1));
+            ui.frame(play, ms(time + 2));
+        };
+        press(&mut ui, &mut play, 3, 3);
+        assert_eq!(
+            ui.screens(),
+            [
+                ScreenId::Dialog(DialogId::NewGame),
+                ScreenId::Dialog(DialogId::OpenGame)
+            ],
+            "Y opens a game file"
+        );
+        let (mut ui, mut play) = opened(DialogId::NewGame);
+        press(&mut ui, &mut play, 2, 3);
+        // The test game cannot save: the Save link is off, so X does nothing. Y above
+        // takes the same press path as an X on a Save link that is on.
+        assert!(!play.can_save_world());
+        assert_eq!(
+            ui.screens(),
+            [ScreenId::Dialog(DialogId::NewGame)],
+            "X does nothing while the game cannot save"
+        );
+    }
+
+    #[test]
     fn the_wheel_and_a_drag_scroll_the_items_list() {
         // Answer D4. The test inventory is short: the list gets a made-up height.
         let (mut ui, mut play) = opened(DialogId::Items);

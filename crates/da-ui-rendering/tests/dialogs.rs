@@ -272,7 +272,8 @@ fn draw_picture(picture: &Picture, state: &Dialogs) -> Pixmap {
     };
     let extras = DialogExtras {
         can_save,
-        menu_keys: true,
+        menu_keys: !xbox,
+        link_pads: xbox.then_some(PadFamily::Xbox),
         ctrl: "⌃",
         close_button: false,
         has_map: true,

@@ -427,6 +427,7 @@ impl Ui {
         let extras = DialogExtras {
             can_save: play.can_save_world(),
             menu_keys: matches!(input, InputKind::Keyboard | InputKind::Mouse),
+            link_pads: (input == InputKind::Gamepad && family.remote().is_none()).then_some(family),
             close_button: matches!(input, InputKind::Mouse | InputKind::Touch),
             ctrl: match key_style {
                 KeyStyle::MacSymbols => "⌃",
@@ -1077,6 +1078,27 @@ impl Ui {
         poll
     }
 
+    /// New game: the link that the gamepad button `control` presses (X saves, Y opens a
+    /// game file). None on a Siri Remote, whose Play/Pause is X.
+    fn new_game_link_of(&self, control: Control) -> Option<WidgetId> {
+        if self
+            .pad_family(self.tracker.gamepad_id())
+            .remote()
+            .is_some()
+        {
+            return None;
+        }
+        match control {
+            Control::Gamepad(button) if button == dialog_view::SAVE_PAD => {
+                Some(dialog_view::widget_id::SAVE_LINK)
+            }
+            Control::Gamepad(button) if button == dialog_view::OPEN_PAD => {
+                Some(dialog_view::widget_id::OPEN_LINK)
+            }
+            _ => None,
+        }
+    }
+
     /// A gamepad press while the digit pad of the seed shows: the directions move over its
     /// keys, A presses the key with the focus, and B hides the pad.
     fn seed_pad_button(&mut self, control: Control, answer: Option<DialogAnswer>) {
@@ -1165,6 +1187,12 @@ impl Ui {
             }
             Top::Dialog(DialogId::NewGame) if self.modal.dialogs.seed_pad().is_some() => {
                 self.seed_pad_button(control, answer);
+                true
+            }
+            Top::Dialog(DialogId::NewGame) if let Some(id) = self.new_game_link_of(control) => {
+                if !self.is_disabled(id) {
+                    self.press_screen(play, id, time);
+                }
                 true
             }
             Top::Dialog(DialogId::Pause | DialogId::Items | DialogId::NewGame) => {

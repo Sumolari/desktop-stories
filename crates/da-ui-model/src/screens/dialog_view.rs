@@ -16,7 +16,7 @@ use super::sheet::{
 };
 use crate::a11y::{A11yNode, A11yRole};
 use crate::dialogs::{DialogButton, DialogId, Dialogs, WORLD_SIZES, text};
-use crate::hud::draw::{hit, inset, round_rect};
+use crate::hud::draw::{PAD_SYMBOL, hit, inset, round_rect};
 use crate::hud::inventory::{LIST_BAR_ROOM, ListPlan, item_box, named_item, scroll_marks};
 use crate::hud::{HudItem, Symbol};
 use crate::input::gamepad_ids::PadFamily;
@@ -147,6 +147,9 @@ pub struct DialogExtras {
     pub can_save: bool,
     /// The menu keys of the links show (keyboard and mouse input).
     pub menu_keys: bool,
+    /// The gamepad (not a Siri Remote) whose buttons of the links show: X saves and Y
+    /// opens a game file in New game ([`SAVE_PAD`], [`OPEN_PAD`]).
+    pub link_pads: Option<PadFamily>,
     /// The caps of the Ctrl key in the key style of the platform ("Ctrl" or "⌃").
     pub ctrl: &'static str,
     /// The ✕ of the dialogs with a Continue button shows (mouse and touch input). With the
@@ -303,13 +306,13 @@ pub fn build(
                     Link {
                         id: widget_id::SAVE_LINK,
                         label: text::SAVE_LINK,
-                        keys: menu_keys(extras, "G"),
+                        keys: link_keys(extras, "G", SAVE_PAD),
                         disabled: !extras.can_save,
                     },
                     Link {
                         id: widget_id::OPEN_LINK,
                         label: text::OPEN_LINK,
-                        keys: menu_keys(extras, "A"),
+                        keys: link_keys(extras, "A", OPEN_PAD),
                         disabled: false,
                     },
                 ]),
@@ -571,7 +574,7 @@ fn items_list(ctx: &SheetCtx<'_>, out: &mut SheetOut, extras: &DialogExtras, z: 
 }
 
 /// Ctrl and `letter` as key caps, when the menu keys show.
-/// `block` with a key cap under each link that has none (the tallest form of the links).
+/// `block` with a key cap after each link that has none (the widest form of the links).
 fn with_menu_keys<'a>(block: &Block<'a>) -> Block<'a> {
     match block {
         Block::Links(links) => Block::Links(
@@ -595,14 +598,29 @@ fn with_menu_keys<'a>(block: &Block<'a>) -> Block<'a> {
     }
 }
 
-fn menu_keys(extras: &DialogExtras, letter: &str) -> Vec<Symbol> {
-    if !extras.menu_keys {
-        return Vec::new();
+/// The gamepad button of the Save link of New game.
+pub const SAVE_PAD: GamepadButton = GamepadButton::West;
+/// The gamepad button of the Open link of New game.
+pub const OPEN_PAD: GamepadButton = GamepadButton::North;
+
+/// The keys of a link: Ctrl and `letter` as key caps when the menu keys show, or the glyph
+/// of the gamepad button `pad`.
+fn link_keys(extras: &DialogExtras, letter: &str, pad: GamepadButton) -> Vec<Symbol> {
+    if extras.menu_keys {
+        return vec![
+            Symbol::KeyCap(KeyCap::of(extras.ctrl)),
+            Symbol::KeyCap(KeyCap::of(letter)),
+        ];
     }
-    vec![
-        Symbol::KeyCap(KeyCap::of(extras.ctrl)),
-        Symbol::KeyCap(KeyCap::of(letter)),
-    ]
+    extras
+        .link_pads
+        .and_then(|family| gamepad_glyph(Control::Gamepad(pad), family))
+        .map(|glyph| Symbol::Pad {
+            glyph,
+            size: PAD_SYMBOL,
+        })
+        .into_iter()
+        .collect()
 }
 
 #[cfg(test)]

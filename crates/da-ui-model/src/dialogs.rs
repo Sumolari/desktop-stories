@@ -77,8 +77,8 @@ pub mod text {
     pub const SEED_EMPTY: &str = "None";
     pub const START_NEW_GAME: &str = "Start new game";
     pub const CANCEL: &str = "Cancel";
-    pub const SAVE_LINK: &str = "Save this game…";
-    pub const OPEN_LINK: &str = "Open a game file…";
+    pub const SAVE_LINK: &str = "Save game…";
+    pub const OPEN_LINK: &str = "Load game…";
     pub const SAVE_TITLE: &str = "Save this game";
     pub const SAVE_BODY: &str = "The game goes into the file {file} in the downloads of your browser. The original game can open it too.";
     pub const SAVE: &str = "Save";
