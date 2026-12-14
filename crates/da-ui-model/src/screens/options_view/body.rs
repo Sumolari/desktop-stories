@@ -15,7 +15,9 @@ use crate::hud::draw::{
 };
 use crate::screens::sheet::BODY;
 use crate::theme::{FontRole, faded, gold, ink, panel, rgba, text as text_color};
-use crate::{Dash, DrawItem, Paint, PointF, RectF, Rgba, Shape, Stroke, TextStyle, WidgetId};
+use crate::{
+    Dash, DrawItem, FontFamily, Paint, PointF, RectF, Rgba, Shape, Stroke, TextStyle, WidgetId,
+};
 
 /// The opacity of a disabled control (`opacity: 0.45`).
 const DISABLED: f32 = 0.45;
@@ -600,6 +602,64 @@ impl<'c> Body<'c> {
             mid += line_h;
         }
         self.label_node(words, rect);
+        self.y += height;
+    }
+
+    /// The world seed in a read-only field: the seed field of New game in monospaced digits,
+    /// with a dashed line and no fill. The `copy` button (if any) is beside it, as tall.
+    pub fn seed_field(&mut self, seed: &str, copy: Option<&ButtonSpec<'_>>) {
+        self.item();
+        let height = self.px(44.0);
+        let gap = self.px(CHOICE.gap * 2.0);
+        // The button keeps the width of "✓ Seed copied" (a 20 px check and the words), its
+        // label after a copy, so the row does not move.
+        let button_w = copy.map_or(0.0, |button| {
+            let label = self.text_width(button.label, CHOICE.role, CHOICE.font);
+            let copied = self.text_width("Seed copied", CHOICE.role, CHOICE.font) + self.px(20.0);
+            (label.max(copied) + self.px(2.0 * 20.0 + 2.0)).min(self.width / 2.0)
+        });
+        let field_w = self.width - button_w - if copy.is_some() { gap } else { 0.0 };
+        let rect = RectF::new(self.left, self.abs(self.y), field_w, height);
+        let half = self.px(0.5);
+        self.items.push(DrawItem::Stroke {
+            shape: round_rect(inset(rect, half), self.px(12.0) - half),
+            stroke: Stroke {
+                dash: Some(Dash {
+                    on: self.px(4.0),
+                    off: self.px(3.0),
+                    offset: 0.0,
+                }),
+                ..Stroke::new(self.px(1.0), Paint::Solid(panel::LINE_DASHED))
+            },
+        });
+        // Each digit in the middle of its own slot; the slots share the width of the field.
+        let pad = self.px(16.0);
+        let slot = (field_w - 2.0 * pad) / count(seed.len().max(1));
+        for (index, digit) in seed.char_indices() {
+            let base = Text::new(
+                &self.ctx,
+                &seed[index..index + digit.len_utf8()],
+                FontRole::Ui,
+                20.0,
+                text_color::LIGHT,
+            );
+            let digit = Text {
+                style: TextStyle {
+                    family: FontFamily::Mono,
+                    weight: 600,
+                    ..base.style
+                },
+                ..base
+            };
+            let width = self.ctx.text_width(&digit);
+            let x = rect.x + pad + slot * count(index) + (slot - width) / 2.0;
+            self.items.push(self.ctx.text(x, rect.center().y, digit));
+        }
+        self.label_node(&format!("Seed of this world: {seed}"), rect);
+        if let Some(button) = copy {
+            let at = RectF::new(rect.x + field_w + gap, rect.y, button_w, height);
+            self.button(button, at, CHOICE);
+        }
         self.y += height;
     }
 

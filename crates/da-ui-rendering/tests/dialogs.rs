@@ -15,7 +15,9 @@ use da_engine::GameEnd;
 use da_formats::help::Help;
 use da_frontend::ItemKind;
 use da_input::{Control, GamepadButton};
-use da_ui_model::dialogs::{DialogCore, DialogId, Dialogs, GameView, dialog_placement};
+use da_ui_model::dialogs::{
+    DialogCore, DialogId, Dialogs, GameView, SeedKey, SeedPad, dialog_placement,
+};
 use da_ui_model::hud::{HudItem, TILES_PER_ROW};
 use da_ui_model::input::gamepad_ids::PadFamily;
 use da_ui_model::input::prompts::PromptSymbol;
@@ -207,6 +209,45 @@ fn draw_on(
     xbox: bool,
     over_the_hud: bool,
 ) -> Pixmap {
+    let state = dialogs(dialog, can_save);
+    let picture = Picture {
+        viewport,
+        dialog,
+        can_save,
+        count,
+        focus,
+        xbox,
+        over_the_hud,
+        seed_spotlight: false,
+    };
+    draw_picture(&picture, &state)
+}
+
+/// What a dialog picture shows.
+#[expect(clippy::struct_excessive_bools, reason = "test switches")]
+struct Picture {
+    viewport: Viewport,
+    dialog: DialogId,
+    can_save: bool,
+    count: usize,
+    focus: WidgetId,
+    xbox: bool,
+    over_the_hud: bool,
+    seed_spotlight: bool,
+}
+
+/// `picture` of the dialogs in `state`.
+fn draw_picture(picture: &Picture, state: &Dialogs) -> Pixmap {
+    let Picture {
+        viewport,
+        dialog,
+        can_save,
+        count,
+        focus,
+        xbox,
+        over_the_hud,
+        seed_spotlight,
+    } = *picture;
     let layout = compute_layout(viewport);
     let pad = |button| {
         gamepad_glyph(Control::Gamepad(button), PadFamily::Xbox)
@@ -242,9 +283,9 @@ fn draw_on(
         },
         selected: (dialog == DialogId::Items).then_some(2),
         items_scroll: None,
+        seed_spotlight,
     };
-    let sheet = dialog_view::build(&ctx, &dialogs(dialog, can_save), dialog, &extras)
-        .expect("a dialog sheet");
+    let sheet = dialog_view::build(&ctx, state, dialog, &extras).expect("a dialog sheet");
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -435,6 +476,106 @@ fn pause_menu_on_tv() {
             false,
         ),
     );
+}
+
+/// New game where one column does not fit: two columns on the TV, and two columns with the
+/// world sizes in one row on a phone in landscape.
+#[test]
+fn new_game_in_two_columns_on_short_screens() {
+    let tv = Viewport::new(1920.0, 1080.0, 1.0)
+        .with_tv(true)
+        .with_safe_area(Insets {
+            top: 60.0,
+            right: 80.0,
+            bottom: 60.0,
+            left: 80.0,
+        });
+    let phone = Viewport::new(956.0, 330.0, 1.0);
+    for (viewport, name) in [(tv, "tv-1920x1080"), (phone, "956x330")] {
+        check_golden(
+            &format!("dialog-new-game-{name}"),
+            &draw_on(
+                viewport,
+                DialogId::NewGame,
+                true,
+                5,
+                widget_id::CONTINUE,
+                true,
+                false,
+            ),
+        );
+    }
+}
+
+/// The seed field with the focus: a dark layer covers the dialog, and the legend, the
+/// field and the digit pad show over it. The pad is under the field on a wide window, and
+/// at the bottom of a narrow one; the gamepad picture has the focus on a key, and a
+/// complete field turns Done on. A seed over the largest one shows red.
+#[test]
+fn the_seed_field_in_the_spotlight_with_its_pad() {
+    let wide = Viewport::new(1440.0, 900.0, 1.0);
+    let phone = Viewport::new(440.0, 796.0, 1.0);
+    let cases = [
+        ("desktop-keyboard", wide, "038190", None, false),
+        (
+            "desktop-pad",
+            wide,
+            "0381",
+            Some(SeedPad { focus: None }),
+            false,
+        ),
+        (
+            "desktop-gamepad-full",
+            wide,
+            "0381904275",
+            Some(SeedPad {
+                focus: Some(SeedKey::Done),
+            }),
+            true,
+        ),
+        (
+            "phone-pad",
+            phone,
+            "038190",
+            Some(SeedPad { focus: None }),
+            false,
+        ),
+        (
+            "phone-too-large",
+            phone,
+            "9999999999",
+            Some(SeedPad { focus: None }),
+            false,
+        ),
+    ];
+    for (name, viewport, digits, pad, xbox) in cases {
+        let mut state = dialogs(DialogId::NewGame, true);
+        state.set_seed_text(digits);
+        if let Some(pad) = pad {
+            state.open_seed_pad(pad.focus.is_some());
+            if let Some(key) = pad.focus {
+                for _ in 0..4 {
+                    state.move_seed_pad(da_ui_model::hit::FocusDirection::Down);
+                    state.move_seed_pad(da_ui_model::hit::FocusDirection::Right);
+                }
+                assert_eq!(state.seed_pad().and_then(|pad| pad.focus), Some(key));
+            }
+        }
+        let picture = Picture {
+            viewport,
+            dialog: DialogId::NewGame,
+            can_save: true,
+            count: 5,
+            focus: widget_id::SEED,
+            xbox,
+            over_the_hud: false,
+            seed_spotlight: true,
+        };
+        check_golden(
+            &format!("dialog-new-game-seed-{name}"),
+            &draw_picture(&picture, &state),
+        );
+    }
 }
 
 /// Task T1: the game under a dialog blurs, and a dark layer covers it. The HUD golden

@@ -634,6 +634,11 @@ pub enum DialogButton {
     WorldSize(u16),
     /// New game: the seed field.
     Seed,
+    /// New game: a key of the digit pad of the seed field.
+    SeedKey(SeedKey),
+    /// New game: a press outside the seed field and its pad, while they are over the
+    /// dark layer.
+    SeedOutside,
     /// New game: the link to Save. Story complete and Game over: "New game".
     NewGame,
     ReplayStory,
@@ -682,9 +687,12 @@ pub enum DialogEffect {
     OpenScreen(ScreenId),
     /// The Items list and the pause menu closed: select the item at this index.
     SelectItem(usize),
-    /// New game: the player pressed the seed field. The UI asks the host for the system
-    /// keyboard or starts the digit picker, by the platform and the input.
+    /// New game: the player pressed the seed field. The UI shows the digit pad, or only
+    /// gives the field the focus for a keyboard.
     EditSeed,
+    /// New game: the player pressed outside the seed field and its pad: the field loses
+    /// the focus.
+    LeaveSeed,
 }
 
 /// The result of a key in a dialog.
@@ -702,6 +710,80 @@ impl DialogKeyResult {
     };
 }
 
+/// A key of the digit pad of the seed field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeedKey {
+    /// A digit, 0 to 9.
+    Digit(u8),
+    /// ⌫: takes the last digit away.
+    Delete,
+    /// Hides the pad; on only when the field is complete.
+    Done,
+}
+
+impl SeedKey {
+    /// The keys in the order of the pad: 1 to 5, 6 to 0, then ⌫ and Done.
+    pub const ALL: [Self; 12] = [
+        Self::Digit(1),
+        Self::Digit(2),
+        Self::Digit(3),
+        Self::Digit(4),
+        Self::Digit(5),
+        Self::Digit(6),
+        Self::Digit(7),
+        Self::Digit(8),
+        Self::Digit(9),
+        Self::Digit(0),
+        Self::Delete,
+        Self::Done,
+    ];
+
+    /// The row and column of the key: two rows of five digits, then ⌫ under the first
+    /// two columns and Done under the last three.
+    const fn place(self) -> (u8, u8) {
+        match self {
+            Self::Digit(0) => (1, 4),
+            Self::Digit(digit) => ((digit - 1) / 5, (digit - 1) % 5),
+            Self::Delete => (2, 1),
+            Self::Done => (2, 3),
+        }
+    }
+
+    /// The key at a row and column of the pad.
+    const fn at(row: u8, column: u8) -> Self {
+        match row {
+            0 => Self::Digit(column + 1),
+            1 if column == 4 => Self::Digit(0),
+            1 => Self::Digit(column + 6),
+            _ if column < 2 => Self::Delete,
+            _ => Self::Done,
+        }
+    }
+
+    /// The key next to this one in `direction`; the same key at an edge.
+    #[must_use]
+    pub const fn moved(self, direction: FocusDirection) -> Self {
+        let (row, column) = self.place();
+        match direction {
+            FocusDirection::Up if row > 0 => Self::at(row - 1, column),
+            FocusDirection::Down if row < 2 => Self::at(row + 1, column),
+            FocusDirection::Left if row == 2 => Self::Delete,
+            FocusDirection::Right if row == 2 => Self::Done,
+            FocusDirection::Left if column > 0 => Self::at(row, column - 1),
+            FocusDirection::Right if column < 4 => Self::at(row, column + 1),
+            _ => self,
+        }
+    }
+}
+
+/// The digit pad of the seed field of New game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeedPad {
+    /// The key with the focus (a gamepad, a remote or the arrow keys); `None` for a mouse
+    /// or a finger.
+    pub focus: Option<SeedKey>,
+}
+
 /// The state of the dialogs and pages.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Dialogs {
@@ -709,9 +791,8 @@ pub struct Dialogs {
     world_size: u16,
     /// New game: the digits of the seed field (empty: a world as the original makes it).
     seed: String,
-    /// New game: the digit that the digit picker changes (gamepad without a system
-    /// keyboard), or `None` when the picker is off.
-    seed_digit: Option<usize>,
+    /// New game: the digit pad of the seed field, while it shows.
+    seed_pad: Option<SeedPad>,
     /// The count of seeds that New game made, so that two opens at the same time differ.
     seeds_made: u64,
     /// New game: the seed of [`Self::prefill_seed`].
@@ -747,9 +828,25 @@ impl Dialogs {
     }
 
     /// New game: the digit that the digit picker changes, if the picker is on.
+    /// New game: the digit pad of the seed field, while it shows.
     #[must_use]
-    pub const fn seed_digit(&self) -> Option<usize> {
-        self.seed_digit
+    pub const fn seed_pad(&self) -> Option<SeedPad> {
+        self.seed_pad
+    }
+
+    /// New game: the seed field has all its digits, and the seed is not larger than the
+    /// largest seed. Done of the pad is on only then.
+    #[must_use]
+    pub fn seed_complete(&self) -> bool {
+        self.seed.len() == SEED_DIGITS && !self.seed_too_large()
+    }
+
+    /// New game: the digits make a number larger than the largest seed (`i32::MAX`).
+    #[must_use]
+    pub fn seed_too_large(&self) -> bool {
+        self.seed
+            .parse::<u64>()
+            .is_ok_and(|value| i32::try_from(value).is_err())
     }
 
     /// New game: the seed of the field, or `None` when the field is empty. A value above
@@ -771,8 +868,8 @@ impl Dialogs {
                 break;
             }
         }
-        self.seed = seed.to_string();
-        self.seed_digit = None;
+        self.seed = format!("{seed:0SEED_DIGITS$}");
+        self.seed_pad = None;
         self.prefilled_seed.clone_from(&self.seed);
     }
 
@@ -784,7 +881,6 @@ impl Dialogs {
             .filter(char::is_ascii_digit)
             .take(SEED_DIGITS)
             .collect();
-        self.seed_digit = None;
     }
 
     /// New game: a key while the seed field has the focus. Digits go at the end, Backspace
@@ -801,45 +897,49 @@ impl Dialogs {
         } else {
             return false;
         }
-        self.seed_digit = None;
         true
     }
 
-    /// New game: starts the digit picker on the last digit (an empty field gets a 0).
-    pub fn start_seed_picker(&mut self) {
-        if self.seed.is_empty() {
-            self.seed.push('0');
+    /// New game: shows the digit pad of the seed field. With `focus` (a gamepad or a
+    /// remote), the focus is on its first key.
+    pub fn open_seed_pad(&mut self, focus: bool) {
+        self.seed_pad = Some(SeedPad {
+            focus: focus.then_some(SeedKey::Digit(1)),
+        });
+    }
+
+    /// New game: hides the digit pad of the seed field.
+    pub fn close_seed_pad(&mut self) {
+        self.seed_pad = None;
+    }
+
+    /// New game: a key of the digit pad. A digit goes at the end, ⌫ takes the last digit
+    /// away, and Done hides the pad when the field is complete. False when the key did
+    /// nothing.
+    pub fn press_seed_key(&mut self, key: SeedKey) -> bool {
+        match key {
+            SeedKey::Digit(digit) if self.seed.len() < SEED_DIGITS => {
+                self.seed.push(char::from(b'0' + digit % 10));
+            }
+            SeedKey::Delete if !self.seed.is_empty() => {
+                self.seed.pop();
+            }
+            SeedKey::Done if self.seed_complete() => self.seed_pad = None,
+            _ => return false,
         }
-        self.seed_digit = Some(self.seed.len() - 1);
+        true
     }
 
-    /// New game: stops the digit picker.
-    pub fn end_seed_picker(&mut self) {
-        self.seed_digit = None;
-    }
-
-    /// New game: a direction while the digit picker is on. Up and down turn the digit;
-    /// left and right choose the digit, and right after the last digit adds a 0.
-    pub fn seed_pad(&mut self, direction: FocusDirection) {
-        let Some(at) = self.seed_digit else {
+    /// New game: a direction on the digit pad moves its focus over the keys (the keys of
+    /// the pad, not the digits of the field). A pad with no focus gets it on its first key.
+    pub fn move_seed_pad(&mut self, direction: FocusDirection) {
+        let Some(pad) = self.seed_pad.as_mut() else {
             return;
         };
-        let mut digits: Vec<u8> = self.seed.bytes().map(|byte| byte - b'0').collect();
-        match direction {
-            FocusDirection::Up => digits[at] = (digits[at] + 1) % 10,
-            FocusDirection::Down => digits[at] = (digits[at] + 9) % 10,
-            FocusDirection::Left => self.seed_digit = Some(at.saturating_sub(1)),
-            FocusDirection::Right if at + 1 < digits.len() => self.seed_digit = Some(at + 1),
-            FocusDirection::Right if digits.len() < SEED_DIGITS => {
-                digits.push(0);
-                self.seed_digit = Some(at + 1);
-            }
-            FocusDirection::Right => {}
-        }
-        self.seed = digits
-            .iter()
-            .map(|digit| char::from(b'0' + digit))
-            .collect();
+        pad.focus = Some(
+            pad.focus
+                .map_or(SeedKey::Digit(1), |key| key.moved(direction)),
+        );
     }
 
     /// Save this game shows the note "You cannot save now" and its Save button is off.
@@ -1019,7 +1119,7 @@ impl Dialogs {
             DialogAnswer::Ok => match dialog {
                 DialogId::NewGame => {
                     core.set_world_size(self.world_size);
-                    self.seed_digit = None;
+                    self.seed_pad = None;
                     match self.chosen_seed() {
                         Some(seed) => {
                             stack.close_all(core, time);
@@ -1091,6 +1191,16 @@ impl Dialogs {
                 }
             }
             DialogButton::Seed => return Some(DialogEffect::EditSeed),
+            DialogButton::SeedKey(key) => {
+                // Done of a click or a tap: the field is ready, so it leaves the spotlight.
+                if self.press_seed_key(key) && key == SeedKey::Done {
+                    return Some(DialogEffect::LeaveSeed);
+                }
+            }
+            DialogButton::SeedOutside => {
+                self.seed_pad = None;
+                return Some(DialogEffect::LeaveSeed);
+            }
             DialogButton::NewGame => Self::start_new_game(core, stack, time),
             DialogButton::ReplayStory => Self::replay_story(core, stack, time),
             DialogButton::SaveLink => self.open(core, stack, DialogId::SaveGame, time),

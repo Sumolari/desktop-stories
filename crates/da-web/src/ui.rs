@@ -781,7 +781,8 @@ impl WebGame {
         }
     }
 
-    /// The player gave a new text after an `editText` request (the seed of New game).
+    /// The text of a paste (Ctrl V or ⌘ V): the seed field of New game takes its digits
+    /// when it has the focus.
     pub fn ui_text_entered(&mut self, text: &str) {
         if let Some(web) = self.ui.as_mut() {
             web.ui.text_entered(text);
@@ -974,9 +975,7 @@ mod request {
     /// A request of the UI to the page. `kind` is `openFile`, `saveFile` (with `name` and
     /// `bytes`), `openUrl` (with `url`), `fullscreen` (with `on`), `mute` (with `on`),
     /// `classic` (with `on`: change to the classic view), `retrySoundFont`, `quit`,
-    /// `copyText` (with `text`: put it on the clipboard) or `editText` (with `name`, the
-    /// name of the field, and `text`, its text: ask the player for a new text, digits
-    /// only, and give it to `WebGame::ui_text_entered`).
+    /// or `copyText` (with `text`: put it on the clipboard).
     #[wasm_bindgen(getter_with_clone)]
     pub struct UiRequest {
         pub kind: String,
@@ -1028,11 +1027,6 @@ mod request {
                 HostRequest::CopyText(text) => {
                     out.text = text;
                     "copyText"
-                }
-                HostRequest::EditText { label, value } => {
-                    out.name = label;
-                    out.text = value;
-                    "editText"
                 }
                 HostRequest::Quit => "quit",
             }

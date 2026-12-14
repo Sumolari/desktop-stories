@@ -291,10 +291,7 @@ fn the_accessibility_tree_names_the_sliders_and_switches() {
     let names: Vec<_> = switches.iter().filter_map(|s| s.name.clone()).collect();
     assert_eq!(
         names,
-        [
-            "Smooth movement",
-            "Debug mode: show the world and zone numbers"
-        ]
+        ["Smooth movement", "Show the world and zone numbers"]
     );
     assert_eq!(switches[1].toggled, Some(false));
     let speed = find(&out.node, ids::SPEED).expect("the speed slider");
@@ -612,7 +609,8 @@ fn the_button_symbols_are_a_radio_group() {
     assert_eq!(checked, 1);
 }
 
-/// The Game tab shows the world seed with a Copy button, which asks the host to copy it.
+/// The Game tab shows the world seed with all 10 digits (leading zeros too) and a Copy
+/// button, which asks the host to copy the same digits.
 #[test]
 fn the_game_tab_shows_the_world_seed_with_a_copy_button() {
     let mut core = FakeCore::default();
@@ -626,11 +624,11 @@ fn the_game_tab_shows_the_world_seed_with_a_copy_button() {
         labels
             .iter()
             .filter_map(|label| label.name.as_deref())
-            .any(|name| name.contains("123456789")),
+            .any(|name| name.contains("0123456789")),
         "the seed shows"
     );
     assert_eq!(
         page.click(&mut core, ids::COPY_SEED, PointF::new(0.0, 0.0)),
-        OptionsInput::Copy("123456789".to_owned())
+        OptionsInput::Copy("0123456789".to_owned())
     );
 }

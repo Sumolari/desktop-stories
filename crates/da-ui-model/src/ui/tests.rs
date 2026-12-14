@@ -605,8 +605,9 @@ fn the_tile_atlas_has_the_tiles_of_the_hud_at_their_places() {
 mod screens {
     use super::*;
     use crate::dialogs::{DialogId, Dialogs};
+    use crate::dialogs::{SeedKey, SeedPad};
     use crate::screens::ScreenId;
-    use crate::screens::dialog_view::{dialog_widget, widget_id as dialog};
+    use crate::screens::dialog_view::{dialog_widget, seed_key_id as key_id, widget_id as dialog};
     use crate::screens::journal_view::Section;
 
     fn pad(buttons: &[usize]) -> InputEvent {
@@ -652,85 +653,140 @@ mod screens {
         assert!(play.selected_item().is_some());
     }
 
-    /// New game: a mouse click gives the seed field the focus and the digit keys type;
-    /// a tap asks the host for its keyboard, and its text goes in the field.
+    /// New game with a keyboard: the seed field with the focus is in the spotlight with no
+    /// pad; the digit keys type, Backspace and Delete remove, and a paste puts the digits
+    /// of its text in the field. Tab takes the focus and the spotlight away.
     #[test]
-    fn the_seed_field_takes_digit_keys_and_the_text_of_the_system_keyboard() {
+    fn the_keyboard_types_and_pastes_in_the_seed_field() {
         let (mut ui, mut play) = opened(DialogId::NewGame);
-        let (seed, digit) = ui.seed_field();
-        assert!(!seed.is_empty() && seed.bytes().all(|byte| byte.is_ascii_digit()));
-        assert_eq!(digit, None);
-        let field = center(&ui, dialog::SEED);
-        click(&mut ui, &mut play, field, ms(3));
-        assert_eq!(ui.focus, Some(dialog::SEED));
+        let (seed, pad) = ui.seed_field();
+        let seed = seed.to_owned();
+        assert_eq!(
+            seed.len(),
+            10,
+            "the prefilled seed has all the digits: {seed}"
+        );
+        assert!(seed.bytes().all(|byte| byte.is_ascii_digit()));
+        assert_eq!(pad, None);
+        ui.text_entered("5");
+        assert_eq!(
+            ui.seed_field().0,
+            seed.as_str(),
+            "no paste without the focus"
+        );
+        tap_key(&mut ui, &mut play, "ShiftLeft", ms(3));
+        ui.focus = Some(dialog::SEED);
+        assert!(ui.seed_spotlight());
         for code in ["Delete", "Digit4", "Numpad2", "Digit7", "Backspace"] {
             tap_key(&mut ui, &mut play, code, ms(4));
         }
-        assert_eq!(ui.seed_field().0, "42");
+        assert_eq!(ui.seed_field(), ("42", None), "no pad for the keyboard");
+        ui.text_entered(" 7 a 8 ");
+        assert_eq!(ui.seed_field().0, "78");
+        tap_key(&mut ui, &mut play, "Tab", ms(5));
+        assert!(!ui.seed_spotlight());
         assert_eq!(ui.screens(), [ScreenId::Dialog(DialogId::NewGame)]);
-        assert!(
-            !ui.take_requests()
-                .iter()
-                .any(|request| matches!(request, HostRequest::EditText { .. }))
-        );
+    }
 
+    /// New game with a mouse or a finger: a press of the seed field shows the pad with no
+    /// focus on a key; its keys type, and a press outside the field and the pad hides
+    /// them and takes the focus away.
+    #[test]
+    fn a_press_of_the_seed_field_shows_the_digit_pad() {
+        let (mut ui, mut play) = opened(DialogId::NewGame);
+        ui.text_entered("1");
+        let field = center(&ui, dialog::SEED);
+        click(&mut ui, &mut play, field, ms(3));
+        ui.frame(&mut play, ms(3));
+        assert_eq!(ui.focus, Some(dialog::SEED));
+        assert_eq!(ui.seed_field().1, Some(SeedPad { focus: None }));
+        assert!(ui.seed_spotlight());
+        ui.text_entered("123");
+        let at = center(&ui, key_id(SeedKey::Digit(5)));
+        click(&mut ui, &mut play, at, ms(4));
+        let at = center(&ui, key_id(SeedKey::Digit(0)));
+        click(&mut ui, &mut play, at, ms(5));
+        let at = center(&ui, key_id(SeedKey::Delete));
+        click(&mut ui, &mut play, at, ms(6));
+        assert_eq!(ui.seed_field().0, "1235");
+        let at = center(&ui, key_id(SeedKey::Done));
+        click(&mut ui, &mut play, at, ms(7));
+        assert!(
+            ui.seed_field().1.is_some(),
+            "Done is off until the field is complete"
+        );
+        ui.text_entered("1234567890");
+        let at = center(&ui, key_id(SeedKey::Done));
+        click(&mut ui, &mut play, at, ms(8));
+        assert_eq!(ui.seed_field().1, None, "Done hides the complete field");
+        assert_eq!(ui.focus, None, "and the field leaves the spotlight");
+        let field = center(&ui, dialog::SEED);
+        click(&mut ui, &mut play, field, ms(8));
+        ui.frame(&mut play, ms(8));
+        ui.text_entered("1235");
+        click(&mut ui, &mut play, PointF::new(2.0, 2.0), ms(8));
+        ui.frame(&mut play, ms(8));
+        assert_eq!(ui.seed_field(), ("1235", None));
+        assert_eq!(ui.focus, None);
+        assert!(!ui.seed_spotlight());
+        assert_eq!(ui.screens(), [ScreenId::Dialog(DialogId::NewGame)]);
+
+        let field = center(&ui, dialog::SEED);
         ui.event(
             &mut play,
             pointer(PointerKind::Touch, PointerPhase::Down, field),
-            ms(5),
+            ms(9),
         );
         ui.event(
             &mut play,
             pointer(PointerKind::Touch, PointerPhase::Up, field),
-            ms(5),
+            ms(9),
         );
-        let requests = ui.take_requests();
-        assert!(
-            requests.contains(&HostRequest::EditText {
-                label: "World seed".to_owned(),
-                value: "42".to_owned(),
-            }),
-            "{requests:?}"
+        assert_eq!(
+            ui.seed_field().1,
+            Some(SeedPad { focus: None }),
+            "a tap too"
         );
-        ui.text_entered(" 7 a 8 ");
-        assert_eq!(ui.seed_field().0, "78");
     }
 
-    /// New game with a gamepad where the host has no system keyboard (Linux, Steam Deck):
-    /// A on the seed field starts the digit picker; up and down turn the digit, left and
-    /// right choose it, and B ends the picker but not the dialog.
+    /// New game with a gamepad: A on the seed field shows the pad with the focus on 1. The
+    /// directions move over the keys, A presses one, Done hides the pad when the field is
+    /// complete, and B hides it but keeps the dialog.
     #[test]
-    fn a_gamepad_changes_the_seed_with_the_digit_picker() {
+    fn a_gamepad_types_the_seed_with_the_digit_pad() {
         let mut play = play();
         let mut ui = Ui::new(Platform::Linux, Box::new(FakePainter));
         ui.set_viewport(Viewport::new(1440.0, 900.0, 1.0));
         ui.frame(&mut play, ms(0));
         ui.open_dialog(&mut play, DialogId::NewGame, ms(1));
         ui.frame(&mut play, ms(2));
-        ui.text_entered("10");
         ui.focus = Some(dialog::SEED);
+        ui.text_entered("12345678");
         let press = |ui: &mut Ui, play: &mut Play, button: usize, at: u64| {
             ui.event(play, pad(&[button]), ms(at));
             ui.event(play, pad(&[]), ms(at + 1));
         };
+        let focus = |ui: &Ui| ui.seed_field().1.and_then(|pad| pad.focus);
         press(&mut ui, &mut play, 0, 3);
-        assert_eq!(ui.seed_field(), ("10", Some(1)));
-        press(&mut ui, &mut play, 12, 5);
-        assert_eq!(ui.seed_field(), ("11", Some(1)));
-        press(&mut ui, &mut play, 14, 7);
-        press(&mut ui, &mut play, 13, 9);
-        assert_eq!(ui.seed_field(), ("01", Some(0)));
-        press(&mut ui, &mut play, 15, 11);
-        press(&mut ui, &mut play, 15, 13);
-        assert_eq!(ui.seed_field(), ("010", Some(2)));
-        press(&mut ui, &mut play, 1, 15);
-        assert_eq!(ui.seed_field(), ("010", None));
+        assert_eq!(focus(&ui), Some(SeedKey::Digit(1)));
+        press(&mut ui, &mut play, 0, 5);
+        assert_eq!(ui.seed_field().0, "123456781");
+        press(&mut ui, &mut play, 13, 7);
+        for at in [9, 11, 13, 15] {
+            press(&mut ui, &mut play, 15, at);
+        }
+        assert_eq!(focus(&ui), Some(SeedKey::Digit(0)));
+        press(&mut ui, &mut play, 0, 17);
+        assert_eq!(ui.seed_field().0, "1234567810");
+        press(&mut ui, &mut play, 13, 19);
+        assert_eq!(focus(&ui), Some(SeedKey::Done));
+        press(&mut ui, &mut play, 0, 21);
+        assert_eq!(ui.seed_field(), ("1234567810", None), "Done hides the pad");
+        press(&mut ui, &mut play, 0, 23);
+        assert!(ui.seed_field().1.is_some());
+        press(&mut ui, &mut play, 1, 25);
+        assert_eq!(ui.seed_field().1, None, "B hides the pad");
         assert_eq!(ui.screens(), [ScreenId::Dialog(DialogId::NewGame)]);
-        assert!(
-            !ui.take_requests()
-                .iter()
-                .any(|request| matches!(request, HostRequest::EditText { .. }))
-        );
     }
 
     #[test]

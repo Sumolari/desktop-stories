@@ -19,9 +19,12 @@ use crate::dialogs::{DialogButton, DialogId, Dialogs, WORLD_SIZES, text};
 use crate::hud::draw::{hit, inset, round_rect};
 use crate::hud::inventory::{LIST_BAR_ROOM, ListPlan, item_box, named_item, scroll_marks};
 use crate::hud::{HudItem, Symbol};
-use crate::input::symbols::KeyCap;
-use crate::theme::{gold, ink, panel, size, text as text_color};
-use crate::{DrawItem, GradientStop, Paint, PointF, RectF, Rgba, Shape, Stroke, WidgetId};
+use crate::input::gamepad_ids::PadFamily;
+use crate::input::prompts::PromptSymbol;
+use crate::input::symbols::{KeyCap, gamepad_glyph};
+use crate::theme::{gold, ink, size, text as text_color};
+use crate::{DrawItem, Paint, RectF, Shape, Stroke, WidgetId};
+use da_input::{Control, GamepadButton};
 
 /// The ids of the dialog controls and nodes. The dialogs use 3000 to 3199. The ids are the
 /// same in all dialogs, because only the top dialog has hit regions and nodes.
@@ -52,7 +55,19 @@ pub mod widget_id {
     /// The dialog node of the dialog with the index `n` in [`super::DIALOG_ORDER`] is
     /// `DIALOG_FIRST + n`.
     pub const DIALOG_FIRST: WidgetId = WidgetId(3100);
+    /// New game: the key of digit `n` of the seed pad is `SEED_DIGIT_FIRST + n`.
+    pub const SEED_DIGIT_FIRST: WidgetId = WidgetId(3150);
+    /// New game: ⌫ and Done of the seed pad.
+    pub const SEED_DELETE: WidgetId = WidgetId(3160);
+    pub const SEED_DONE: WidgetId = WidgetId(3161);
+    /// New game: the window under the dark layer of the seed field.
+    pub const SEED_OUTSIDE: WidgetId = WidgetId(3162);
+    /// New game: the node of the seed pad.
+    pub const SEED_PAD: WidgetId = WidgetId(3163);
 }
+
+mod seed_pad;
+pub use seed_pad::key_id as seed_key_id;
 
 /// The most items that the Items list shows (the ids up to the dialog nodes).
 pub const MAX_LISTED_ITEMS: usize = 70;
@@ -104,6 +119,7 @@ pub fn button(id: WidgetId) -> Option<DialogButton> {
         w::SAVE_LINK => DialogButton::SaveLink,
         w::OPEN_LINK => DialogButton::OpenLink,
         w::SEED => DialogButton::Seed,
+        w::SEED_OUTSIDE => DialogButton::SeedOutside,
         w::PAUSE_ITEMS => DialogButton::PauseItems,
         w::PAUSE_MAP => DialogButton::PauseMap,
         w::PAUSE_JOURNAL => DialogButton::PauseJournal,
@@ -116,7 +132,7 @@ pub fn button(id: WidgetId) -> Option<DialogButton> {
         WidgetId(n) if (w::WORLD_SIZE_FIRST.0 + 1..=w::WORLD_SIZE_FIRST.0 + 3).contains(&n) => {
             DialogButton::WorldSize(u16::try_from(n - w::WORLD_SIZE_FIRST.0).ok()?)
         }
-        _ => return None,
+        id => DialogButton::SeedKey(seed_pad::key_of(id)?),
     })
 }
 
@@ -144,6 +160,82 @@ pub struct DialogExtras {
     /// The scroll of the Items list in CSS px, after a wheel turn or a drag (answer D4);
     /// `None`: the list shows the focused row, else the selected row.
     pub items_scroll: Option<f32>,
+    /// New game: the seed field is in the spotlight (it has the focus of the keyboard, or
+    /// its pad shows).
+    pub seed_spotlight: bool,
+}
+
+/// The width of New game in two columns, in CSS px.
+const NEW_GAME_WIDE: f32 = 960.0;
+/// The panel width under which New game keeps one column (two columns would be too narrow).
+const NEW_GAME_TWO_COLUMNS_MIN: f32 = 760.0;
+
+/// The blocks of New game (title, text, sizes, seed, buttons, links) in the first form that
+/// fits the window: one column; two columns (title, text and sizes at the left); two columns
+/// with the sizes in one row. With no fit, the last form (its end is cut). One column is wide
+/// enough for Start and Cancel in one row. A window too
+/// narrow for two columns keeps one column. The fit is
+/// measured with the menu keys under the links and gamepad glyphs on the buttons (the
+/// tallest form of each input), so that a change of the input does not change the form.
+fn new_game_blocks<'a>(
+    ctx: &SheetCtx<'_>,
+    spec: &mut Sheet<'_>,
+    blocks: [Block<'a>; 6],
+) -> Vec<Block<'a>> {
+    let glyph =
+        |button| gamepad_glyph(Control::Gamepad(button), PadFamily::Xbox).map(PromptSymbol::Pad);
+    let tallest = SheetCtx {
+        layout: ctx.layout,
+        painter: ctx.painter,
+        placement: ctx.placement,
+        focus: None,
+        continue_prompt: ctx
+            .continue_prompt
+            .clone()
+            .or_else(|| glyph(GamepadButton::South)),
+        back_prompt: ctx
+            .back_prompt
+            .clone()
+            .or_else(|| glyph(GamepadButton::East)),
+        second_prompt: ctx.second_prompt.clone(),
+    };
+    let measured = |spec: &Sheet<'_>, blocks: &[Block<'_>]| {
+        let with_keys: Vec<Block<'_>> = blocks.iter().map(with_menu_keys).collect();
+        sheet::fits(&tallest, spec, &with_keys)
+    };
+    if let Block::Buttons(buttons) = &blocks[4] {
+        // Start and Cancel stay in one row, with the prompts of each input.
+        let row = sheet::buttons_width(ctx, spec, buttons)
+            .max(sheet::buttons_width(&tallest, spec, buttons));
+        // Rounded up to 8 px: the prompts of the inputs differ by a few px.
+        let needed = ((row + 2.0 * spec.padding) / 8.0).ceil() * 8.0;
+        spec.width = spec.width.max(needed);
+    }
+    let column = blocks.to_vec();
+    if measured(spec, &column) {
+        return column;
+    }
+    let one_column_width = spec.width;
+    spec.width = NEW_GAME_WIDE;
+    if sheet::panel_width(ctx, spec) < NEW_GAME_TWO_COLUMNS_MIN {
+        spec.width = one_column_width;
+        return column;
+    }
+    let [title, body, mut choices, field, buttons, links] = blocks;
+    let two = |choices| {
+        vec![Block::Columns(
+            vec![title.clone(), body.clone(), choices],
+            vec![field.clone(), buttons.clone(), links.clone()],
+        )]
+    };
+    let wide = two(choices.clone());
+    if measured(spec, &wide) {
+        return wide;
+    }
+    if let Block::Choices { row, .. } = &mut choices {
+        *row = true;
+    }
+    two(choices)
 }
 
 /// The sheet of `dialog`, or `None` for Help and About.
@@ -174,48 +266,55 @@ pub fn build(
     let score = dialogs.score().map(|score| score.to_string());
     let message = dialogs.message_paragraphs();
     let blocks = match dialog {
-        DialogId::NewGame => vec![
-            title(text::NEW_GAME_TITLE),
-            sheet::text(text::NEW_GAME_BODY),
-            Block::Choices {
-                legend: text::WORLD_SIZE,
-                choices: WORLD_SIZES
-                    .iter()
-                    .map(|size| Choice {
-                        id: WidgetId(widget_id::WORLD_SIZE_FIRST.0 + u64::from(size.size)),
-                        name: size.name,
-                        note: size.note,
-                        checked: size.size == dialogs.world_size(),
-                    })
-                    .collect(),
-            },
-            Block::Field(Field {
-                id: widget_id::SEED,
-                legend: text::SEED,
-                value: dialogs.seed_text(),
-                empty: text::SEED_EMPTY,
-                note: text::SEED_NOTE,
-                digit: dialogs.seed_digit(),
-            }),
-            Block::Buttons(vec![
-                Button::primary(widget_id::CONTINUE, text::START_NEW_GAME),
-                cancel,
-            ]),
-            Block::Links(vec![
-                Link {
-                    id: widget_id::SAVE_LINK,
-                    label: text::SAVE_LINK,
-                    keys: menu_keys(extras, "G"),
-                    disabled: !extras.can_save,
+        DialogId::NewGame => new_game_blocks(
+            ctx,
+            &mut spec,
+            [
+                title(text::NEW_GAME_TITLE),
+                sheet::text(text::NEW_GAME_BODY),
+                Block::Choices {
+                    legend: text::WORLD_SIZE,
+                    choices: WORLD_SIZES
+                        .iter()
+                        .map(|size| Choice {
+                            id: WidgetId(widget_id::WORLD_SIZE_FIRST.0 + u64::from(size.size)),
+                            name: size.name,
+                            note: size.note,
+                            checked: size.size == dialogs.world_size(),
+                        })
+                        .collect(),
+                    row: false,
                 },
-                Link {
-                    id: widget_id::OPEN_LINK,
-                    label: text::OPEN_LINK,
-                    keys: menu_keys(extras, "A"),
-                    disabled: false,
-                },
-            ]),
-        ],
+                Block::Field(Field {
+                    id: widget_id::SEED,
+                    legend: text::SEED,
+                    value: dialogs.seed_text(),
+                    empty: text::SEED_EMPTY,
+                    note: text::SEED_NOTE,
+                    cursor: extras.seed_spotlight && dialogs.seed_text().len() < sheet::SEED_SLOTS,
+                    spotlight: extras.seed_spotlight,
+                    warning: dialogs.seed_too_large(),
+                }),
+                Block::Buttons(vec![
+                    Button::primary(widget_id::CONTINUE, text::START_NEW_GAME),
+                    cancel,
+                ]),
+                Block::Links(vec![
+                    Link {
+                        id: widget_id::SAVE_LINK,
+                        label: text::SAVE_LINK,
+                        keys: menu_keys(extras, "G"),
+                        disabled: !extras.can_save,
+                    },
+                    Link {
+                        id: widget_id::OPEN_LINK,
+                        label: text::OPEN_LINK,
+                        keys: menu_keys(extras, "A"),
+                        disabled: false,
+                    },
+                ]),
+            ],
+        ),
         DialogId::SaveGame => {
             let mut runs = vec![Run {
                 text: save_body.first().copied().unwrap_or_default(),
@@ -348,6 +447,18 @@ pub fn build(
     if dialog == DialogId::Items {
         items_list(ctx, &mut out, extras, spec.z + 1);
     }
+    if let Some(spotlight) = out.spotlight {
+        let draw = ctx.draw();
+        let pad = dialogs.seed_pad();
+        seed_pad::spotlight(
+            &draw,
+            &mut out,
+            &spotlight,
+            pad,
+            dialogs.seed_complete(),
+            spec.z + 100,
+        );
+    }
     Some(out)
 }
 
@@ -446,12 +557,10 @@ fn items_list(ctx: &SheetCtx<'_>, out: &mut SheetOut, extras: &DialogExtras, z: 
     };
     scroll_marks(&mut out.items, &draw, &plan, out.panel);
     if scroll > 0.0 {
-        out.items.push(top_fade(RectF::new(
-            slot.x,
-            slot.y,
-            width,
-            draw.px(ITEMS_TOP_FADE),
-        )));
+        out.items.push(sheet::edge_fade(
+            RectF::new(slot.x, slot.y, width, draw.px(ITEMS_TOP_FADE)),
+            true,
+        ));
     }
     if out.primary.is_none() && count > 0 {
         out.primary = Some(item_row_id(extras.selected.unwrap_or(0).min(count - 1)));
@@ -461,28 +570,31 @@ fn items_list(ctx: &SheetCtx<'_>, out: &mut SheetOut, extras: &DialogExtras, z: 
     }
 }
 
-/// The fade at the top of a list that scrolled: from the panel color to clear.
-fn top_fade(fade: RectF) -> DrawItem {
-    DrawItem::Fill {
-        shape: Shape::Rect(fade),
-        paint: Paint::Linear {
-            start: PointF::new(fade.x, fade.y),
-            end: PointF::new(fade.x, fade.y + fade.height),
-            stops: vec![
-                GradientStop {
-                    offset: 0.0,
-                    color: panel::P2,
-                },
-                GradientStop {
-                    offset: 1.0,
-                    color: Rgba { a: 0, ..panel::P2 },
-                },
-            ],
-        },
+/// Ctrl and `letter` as key caps, when the menu keys show.
+/// `block` with a key cap under each link that has none (the tallest form of the links).
+fn with_menu_keys<'a>(block: &Block<'a>) -> Block<'a> {
+    match block {
+        Block::Links(links) => Block::Links(
+            links
+                .iter()
+                .map(|link| Link {
+                    keys: if link.keys.is_empty() {
+                        vec![Symbol::KeyCap(KeyCap::of("⌃"))]
+                    } else {
+                        link.keys.clone()
+                    },
+                    ..link.clone()
+                })
+                .collect(),
+        ),
+        Block::Columns(left, right) => Block::Columns(
+            left.iter().map(with_menu_keys).collect(),
+            right.iter().map(with_menu_keys).collect(),
+        ),
+        other => other.clone(),
     }
 }
 
-/// Ctrl and `letter` as key caps, when the menu keys show.
 fn menu_keys(extras: &DialogExtras, letter: &str) -> Vec<Symbol> {
     if !extras.menu_keys {
         return Vec::new();

@@ -61,7 +61,7 @@ use da_frontend::{
 use da_input::{ControlKind, GamepadStyle, KeyCode};
 
 use crate::a11y::{A11yAction, A11yNode, A11yRole, A11yValue, ScrollDirection};
-use crate::dialogs::{DialogId, DialogPlacement, PageScroll};
+use crate::dialogs::{DialogId, DialogPlacement, PageScroll, SEED_DIGITS};
 use crate::hit::FocusDirection;
 use crate::hud::Symbol;
 use crate::hud::draw::{Ctx, PAD_SYMBOL, Text, focus_ring, hit, round_rect};
@@ -126,6 +126,8 @@ pub mod ids {
 
 const TABS_SLOT: u32 = 1;
 const BODY_SLOT: u32 = 2;
+/// The height of the fade at a scroll edge of a tab (CSS px).
+const EDGE_FADE: f32 = 24.0;
 
 /// The button symbols of the Controls tab, with their names.
 const FAMILIES: [(PadFamily, &str); 7] = [
@@ -525,11 +527,24 @@ impl OptionsPage {
         self.fill(&mut body, view, tab, in_sheet);
         items.push(DrawItem::PushClip(Shape::Rect(clip)));
         items.append(&mut body.items);
+        let fade = (EDGE_FADE * k).min(area.height / 4.0);
+        if self.scroll.offset() > 0.0 {
+            let top = RectF::new(clip.x, clip.y, clip.width, fade);
+            items.push(sheet::edge_fade(top, true));
+        }
+        if self.scroll.offset() < self.scroll.max() {
+            let bottom = RectF::new(clip.x, clip.y + clip.height - fade, clip.width, fade);
+            items.push(sheet::edge_fade(bottom, false));
+        }
         items.push(DrawItem::PopClip);
         if content > area.height {
+            // The bar is in the middle of the gap between the content and the panel edge.
+            let bar_w = 4.0 * k;
+            let gap = out.panel.x + out.panel.width - (area.x + area.width);
+            let bar_x = area.x + area.width + ((gap - bar_w) / 2.0).max(2.0 * k);
             self.scroll.bar(
                 &mut items,
-                RectF::new(area.x + area.width + 2.0 * k, area.y, 4.0 * k, area.height),
+                RectF::new(bar_x, area.y, bar_w, area.height),
                 dark_bar_colors(),
             );
         }
@@ -961,7 +976,7 @@ impl OptionsPage {
         }
         if id == ids::COPY_SEED {
             return self.seed.map_or(OptionsInput::Used, |seed| {
-                OptionsInput::Copy(seed.to_string())
+                OptionsInput::Copy(seed_digits(seed))
             });
         }
         if id == ids::RESET_ALL {
@@ -1191,6 +1206,12 @@ fn sound_tab(body: &mut Body<'_>, view: &OptionsView<'_>) {
     }
 }
 
+/// The seed with all the digits of the New game field, leading zeros too (11 is
+/// 0000000011), as the Game tab shows and copies it.
+fn seed_digits(seed: i32) -> String {
+    format!("{seed:0SEED_DIGITS$}")
+}
+
 fn game_tab(body: &mut Body<'_>, view: &OptionsView<'_>) {
     let values = view.values;
     body.list(18.0);
@@ -1229,12 +1250,8 @@ fn game_tab(body: &mut Body<'_>, view: &OptionsView<'_>) {
     body.group("World");
     match view.seed {
         Some(seed) => {
-            body.muted(&format!(
-                "Seed of this world: {seed}. New game can make this world again from it."
-            ));
-            if view.copy {
-                body.buttons(&[ButtonSpec::new(ids::COPY_SEED, "Copy seed")], TOOL, None);
-            }
+            let copy = ButtonSpec::new(ids::COPY_SEED, "Copy seed");
+            body.seed_field(&seed_digits(seed), view.copy.then_some(&copy));
         }
         None => body.muted("This game has no world seed: it did not start in a new world."),
     }
@@ -1252,7 +1269,7 @@ fn game_tab(body: &mut Body<'_>, view: &OptionsView<'_>) {
     body.group("Debug");
     body.switch(
         ids::DEBUG_MODE,
-        "Debug mode: show the world and zone numbers",
+        "Show the world and zone numbers",
         values.debug,
         None,
     );

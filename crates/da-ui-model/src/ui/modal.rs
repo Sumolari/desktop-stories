@@ -78,6 +78,8 @@ pub(super) struct ScreensView {
     can_save: bool,
     /// Grows at each input that a screen with its own view state used.
     pages: u64,
+    /// New game: the seed field is in the spotlight.
+    seed_spotlight: bool,
 }
 
 /// A screen with its own view state, on top.
@@ -131,6 +133,8 @@ pub(super) struct Modal {
     pub(super) items_scroll: Option<f32>,
     /// The scroll of the Items list at the last frame.
     pub(super) items_list: Option<ListScroll>,
+    /// A pointer (a mouse or a finger) pressed the control that is pressed now.
+    pointer_press: bool,
     /// A drag on the Items list: the pointer, its start y in device px and the scroll then.
     items_drag: Option<(u64, f32, f32)>,
 }
@@ -321,7 +325,17 @@ impl Ui {
             dialogs: self.modal.dialogs.clone(),
             can_save: play.can_save_world(),
             pages: self.modal.pages,
+            seed_spotlight: self.seed_spotlight(),
         }
+    }
+
+    /// New game: the seed field is in the spotlight (a dark layer covers the rest): its pad
+    /// shows, or it has the focus of the keyboard.
+    pub(super) fn seed_spotlight(&self) -> bool {
+        self.stack.top() == Some(ScreenId::Dialog(DialogId::NewGame))
+            && (self.modal.dialogs.seed_pad().is_some()
+                || (self.focus == Some(dialog_view::widget_id::SEED)
+                    && self.tracker.kind() == InputKind::Keyboard))
     }
 
     fn top(&self) -> Option<Top> {
@@ -394,6 +408,7 @@ impl Ui {
                 .collect(),
             selected: play.hud().selected.map(|selected| selected.index),
             items_scroll: self.modal.items_scroll,
+            seed_spotlight: self.seed_spotlight(),
         };
         let (width, height) = super::device_size(&layout.viewport);
         let window = IntRect::new(0, 0, width, height);
@@ -642,7 +657,7 @@ impl Ui {
                 let focused = self.focus.filter(|id| self.modal.focus_order.contains(id));
                 if focused == Some(dialog_view::widget_id::SEED) && key.down {
                     if let Some(code) = key.code
-                        && self.modal.dialogs.seed_key(code)
+                        && (self.modal.dialogs.seed_key(code) || self.seed_pad_key(code))
                     {
                         self.modal.pages += 1;
                         return true;
@@ -743,51 +758,72 @@ impl Ui {
         true
     }
 
-    /// A press of the seed field of New game. A tap, and a gamepad where the host has a
-    /// system keyboard (web, iOS, tvOS), ask the host for its keyboard
-    /// ([`HostRequest::EditText`]); a gamepad elsewhere starts the digit picker; with a
-    /// keyboard or a mouse the field takes the focus, and the digit keys type.
+    /// A press of the seed field of New game: it takes the focus. A tap, a click, a gamepad
+    /// and a remote show its digit pad (with the focus on a key for a gamepad or a remote);
+    /// a keyboard types in it with no pad.
     fn edit_seed(&mut self) {
         self.focus = Some(dialog_view::widget_id::SEED);
-        let system_keyboard = matches!(
-            self.platform,
-            super::Platform::Web { .. } | super::Platform::Ios | super::Platform::TvOs
-        );
-        if self.tracker.touch() {
-            // The last pointer was a finger: a tap, also after keys on a tablet.
-            self.ask_seed_text();
+        if self.modal.pointer_press || self.tracker.touch() {
+            // A click or a tap; the kind of input does not change at a click after keys.
+            self.modal.dialogs.open_seed_pad(false);
             return;
         }
         match self.tracker.kind() {
-            InputKind::Touch => self.ask_seed_text(),
-            InputKind::Gamepad if system_keyboard => self.ask_seed_text(),
-            InputKind::Gamepad => self.modal.dialogs.start_seed_picker(),
-            InputKind::Keyboard | InputKind::Mouse => {}
+            InputKind::Touch | InputKind::Mouse => self.modal.dialogs.open_seed_pad(false),
+            InputKind::Gamepad => self.modal.dialogs.open_seed_pad(true),
+            InputKind::Keyboard => {}
         }
     }
 
-    fn ask_seed_text(&mut self) {
-        self.requests.push(HostRequest::EditText {
-            label: crate::dialogs::text::SEED.to_owned(),
-            value: self.modal.dialogs.seed_text().to_owned(),
-        });
+    /// A key while the digit pad of the seed shows: the arrows move over its keys, Enter
+    /// and Space press the key with the focus, Escape hides the pad. False for other keys,
+    /// and when the pad does not show.
+    fn seed_pad_key(&mut self, code: KeyCode) -> bool {
+        let dialogs = &mut self.modal.dialogs;
+        let Some(pad) = dialogs.seed_pad() else {
+            return false;
+        };
+        let direction = match code {
+            KeyCode::ArrowUp => Some(FocusDirection::Up),
+            KeyCode::ArrowDown => Some(FocusDirection::Down),
+            KeyCode::ArrowLeft => Some(FocusDirection::Left),
+            KeyCode::ArrowRight => Some(FocusDirection::Right),
+            _ => None,
+        };
+        if let Some(direction) = direction {
+            dialogs.move_seed_pad(direction);
+            return true;
+        }
+        match (code, pad.focus) {
+            (KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space, Some(key)) => {
+                dialogs.press_seed_key(key);
+                true
+            }
+            (KeyCode::Escape, _) => {
+                dialogs.close_seed_pad();
+                true
+            }
+            _ => false,
+        }
     }
 
-    /// The host gave the text of its system keyboard after [`HostRequest::EditText`]:
-    /// the seed field of New game takes its digits.
+    /// The host gave the text of a paste (Ctrl V or ⌘ V): the seed field of New game takes
+    /// its digits when it has the focus.
     pub fn text_entered(&mut self, text: &str) {
-        if self.stack.top() == Some(ScreenId::Dialog(DialogId::NewGame)) {
+        if self.stack.top() == Some(ScreenId::Dialog(DialogId::NewGame))
+            && self.focus == Some(dialog_view::widget_id::SEED)
+        {
             self.modal.dialogs.set_seed_text(text);
             self.modal.pages += 1;
         }
     }
 
-    /// New game: the digits of the seed field and the digit of the picker (tests).
+    /// New game: the digits of the seed field and its digit pad (tests).
     #[cfg(test)]
-    pub(super) fn seed_field(&self) -> (&str, Option<usize>) {
+    pub(super) fn seed_field(&self) -> (&str, Option<crate::dialogs::SeedPad>) {
         (
             self.modal.dialogs.seed_text(),
-            self.modal.dialogs.seed_digit(),
+            self.modal.dialogs.seed_pad(),
         )
     }
 
@@ -926,6 +962,7 @@ impl Ui {
             Some(DialogEffect::SelectItem(index)) => play.select_item(index),
             Some(DialogEffect::ChooseWorldFile) => self.requests.push(HostRequest::OpenFile),
             Some(DialogEffect::EditSeed) => self.edit_seed(),
+            Some(DialogEffect::LeaveSeed) => self.focus = None,
             Some(DialogEffect::Scroll(scroll)) => {
                 match top {
                     Some(Top::Help) => {
@@ -996,6 +1033,25 @@ impl Ui {
         poll
     }
 
+    /// A gamepad press while the digit pad of the seed shows: the directions move over its
+    /// keys, A presses the key with the focus, and B hides the pad.
+    fn seed_pad_button(&mut self, control: Control, answer: Option<DialogAnswer>) {
+        let dialogs = &mut self.modal.dialogs;
+        if let Some(direction) = pad_direction(control) {
+            dialogs.move_seed_pad(direction);
+        } else if answer == Some(DialogAnswer::Ok) {
+            match dialogs.seed_pad().and_then(|pad| pad.focus) {
+                Some(key) => {
+                    dialogs.press_seed_key(key);
+                }
+                None => dialogs.open_seed_pad(true),
+            }
+        } else if answer == Some(DialogAnswer::Close) {
+            dialogs.close_seed_pad();
+        }
+        self.modal.pages += 1;
+    }
+
     /// One gamepad press while a screen is open. True when the screen used it.
     fn screen_pad_down(&mut self, play: &mut Play, control: Control, time: Duration) -> bool {
         let Some(top) = self.top() else {
@@ -1063,15 +1119,8 @@ impl Ui {
                 }
                 answer == Some(DialogAnswer::Close) || self.answer_top_dialog(play, answer, time)
             }
-            Top::Dialog(DialogId::NewGame) if self.modal.dialogs.seed_digit().is_some() => {
-                // The digit picker of the seed: the directions change the seed, and A or B
-                // ends the picker.
-                if let Some(direction) = pad_direction(control) {
-                    self.modal.dialogs.seed_pad(direction);
-                } else if answer.is_some() {
-                    self.modal.dialogs.end_seed_picker();
-                }
-                self.modal.pages += 1;
+            Top::Dialog(DialogId::NewGame) if self.modal.dialogs.seed_pad().is_some() => {
+                self.seed_pad_button(control, answer);
                 true
             }
             Top::Dialog(DialogId::Pause | DialogId::Items | DialogId::NewGame) => {
@@ -1192,7 +1241,9 @@ impl Ui {
                             }
                             Some(Top::Options) => {}
                             _ => {
+                                self.modal.pointer_press = true;
                                 self.press_screen(play, id, time);
+                                self.modal.pointer_press = false;
                             }
                         }
                     }

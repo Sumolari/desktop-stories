@@ -159,12 +159,6 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
         case "copyText":
           navigator.clipboard?.writeText(request.text).catch(() => {});
           break;
-        case "editText": {
-          // The system keyboard: a prompt box shows it on phones and tablets.
-          const text = window.prompt(request.name, request.text);
-          if (text !== null) game.ui_text_entered(text);
-          break;
-        }
         // A page cannot close itself: "quit" does nothing.
       }
       request.free();
@@ -249,6 +243,15 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
   );
   // The right button puts the selected item back: no menu of the browser.
   container.addEventListener("contextmenu", (event) => event.preventDefault());
+  // Ctrl V or ⌘ V: the text of the clipboard goes to the seed field of New game, when it
+  // has the focus. The paste event gives the text with no permission request.
+  document.addEventListener("paste", (event) => {
+    const text = event.clipboardData?.getData("text");
+    if (!text) return;
+    game.ui_text_entered(text);
+    frameNow();
+  });
+
   // The Debug tab of Options shows the state of the SoundFont load.
   onSoundFontNote((text) => game.ui_set_sound_font_note(text));
 
@@ -299,6 +302,8 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
  * the accessibility mirror), reload, full screen and the developer tools. */
 function browserKey(event) {
   if (event.metaKey) return true;
+  // Ctrl V must keep its default action: the paste event.
+  if (event.ctrlKey && event.code === "KeyV") return true;
   if (["Tab", "F5", "F11", "F12"].includes(event.code)) return true;
   return event.ctrlKey && event.shiftKey && ["KeyI", "KeyJ"].includes(event.code);
 }

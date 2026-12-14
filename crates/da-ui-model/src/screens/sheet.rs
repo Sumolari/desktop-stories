@@ -36,10 +36,10 @@ use crate::hud::draw::{Ctx, LINE_HEIGHT_EM, Text, boxed, hit, inset, round_rect,
 use crate::hud::{HudPainter, Symbol};
 use crate::input::prompts::PromptSymbol;
 use crate::layout::Layout;
-use crate::theme::{FontRole, gold, panel, rgba, text as text_color, tracking};
+use crate::theme::{FontRole, gold, ink, panel, rgba, text as text_color, tracking};
 use crate::{
-    Backdrop, Dash, DrawItem, FontFamily, IntRect, Layer, LineCap, Paint, PathCmd, PointF, Radii,
-    RectF, Rgba, Shape, Stroke, TextLine, TextSpan, TextStyle, WidgetId,
+    Backdrop, Dash, DrawItem, FontFamily, GradientStop, IntRect, Layer, LineCap, Paint, PathCmd,
+    PointF, Radii, RectF, Rgba, Shape, Stroke, TextLine, TextSpan, TextStyle, WidgetId,
 };
 
 /// The dark layer over the blurred game behind a dialog: the `--backdrop` color of the JS
@@ -142,7 +142,8 @@ pub struct Sheet<'a> {
     /// The accessible name of the dialog.
     pub label: &'a str,
     pub role: A11yRole,
-    /// The width of the popup, at most (CSS px).
+    /// The width of the popup, at most (CSS px). A sheet from the bottom is 600 px wide, or
+    /// this width when it is larger (both at most the window width).
     pub width: f32,
     /// A page: the panel takes this height at most, and [`Block::Fill`] takes the rest.
     /// `None`: the height of the blocks.
@@ -207,9 +208,17 @@ pub struct Field<'a> {
     pub empty: &'a str,
     /// A note under the box.
     pub note: &'a str,
-    /// The digit that the digit picker changes: it shows in a gold box with arrows.
-    pub digit: Option<usize>,
+    /// The block cursor shows on the next empty slot.
+    pub cursor: bool,
+    /// The field has the focus: a dark layer covers the screen, and the legend and the box
+    /// show over it.
+    pub spotlight: bool,
+    /// The digits are not a valid value (a seed larger than the largest): they show red.
+    pub warning: bool,
 }
+
+/// The count of slots of [`Block::Field`]: the digits of the largest seed.
+pub const SEED_SLOTS: usize = 10;
 
 /// The height of the box of [`Block::Field`] (CSS px).
 const FIELD_HEIGHT: f32 = 48.0;
@@ -328,11 +337,16 @@ pub enum Block<'a> {
     },
     /// A note in a dashed box, 14 px.
     Note(&'a str),
-    /// Radio buttons under a legend in capitals.
+    /// Radio buttons under a legend in capitals. With `row`, side by side in one row and
+    /// without their notes (the notes stay in the accessibility nodes).
     Choices {
         legend: &'a str,
         choices: Vec<Choice<'a>>,
+        row: bool,
     },
+    /// Two stacks of blocks side by side, each one half of the width less
+    /// [`COLUMN_GAP`].
+    Columns(Vec<Block<'a>>, Vec<Block<'a>>),
     /// A field of digits under a legend in capitals, with a note under it.
     Field(Field<'a>),
     Buttons(Vec<Button<'a>>),
@@ -371,6 +385,17 @@ pub struct SheetOut {
     pub primary: Option<WidgetId>,
     /// The scroll of a list in the sheet (the Items list).
     pub list: Option<ListScroll>,
+    /// The field in the spotlight, when one is.
+    pub spotlight: Option<Spotlight>,
+}
+
+/// A field in the spotlight ([`Field::spotlight`]), in device px.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spotlight {
+    /// The box of the field.
+    pub field: RectF,
+    /// The window under the dark layer.
+    pub window: RectF,
 }
 
 /// The scroll of a list in a sheet.
@@ -420,9 +445,70 @@ pub fn build(ctx: &SheetCtx<'_>, sheet: &Sheet<'_>, blocks: &[Block<'_>]) -> She
         out: SheetOut::default(),
         children: Vec::new(),
         focus_index: 0,
+        gap: sheet.gap,
+        late: Vec::new(),
     };
     b.build(blocks);
     b.out
+}
+
+/// The width in CSS px that `buttons` need in one row.
+#[must_use]
+pub fn buttons_width(ctx: &SheetCtx<'_>, sheet: &Sheet<'_>, buttons: &[Button<'_>]) -> f32 {
+    let draw = ctx.draw();
+    let b = Builder {
+        ctx,
+        draw: &draw,
+        sheet,
+        out: SheetOut::default(),
+        children: Vec::new(),
+        focus_index: 0,
+        gap: sheet.gap,
+        late: Vec::new(),
+    };
+    buttons
+        .iter()
+        .map(|button| b.button_width(button))
+        .sum::<f32>()
+        + 10.0 * gaps(buttons.len())
+}
+
+/// The width of the panel of `sheet` in CSS px.
+#[must_use]
+pub fn panel_width(ctx: &SheetCtx<'_>, sheet: &Sheet<'_>) -> f32 {
+    let draw = ctx.draw();
+    let b = Builder {
+        ctx,
+        draw: &draw,
+        sheet,
+        out: SheetOut::default(),
+        children: Vec::new(),
+        focus_index: 0,
+        gap: sheet.gap,
+        late: Vec::new(),
+    };
+    b.frame().width
+}
+
+/// Whether `blocks` fit in the panel of `sheet` with no cut.
+#[must_use]
+pub fn fits(ctx: &SheetCtx<'_>, sheet: &Sheet<'_>, blocks: &[Block<'_>]) -> bool {
+    let draw = ctx.draw();
+    let mut b = Builder {
+        ctx,
+        draw: &draw,
+        sheet,
+        out: SheetOut::default(),
+        children: Vec::new(),
+        focus_index: 0,
+        gap: sheet.gap,
+        late: Vec::new(),
+    };
+    let frame = b.frame();
+    b.gap = frame.gap;
+    let inner = Builder::content_width(&frame);
+    let content = b.stack_height(blocks, inner);
+    content + frame.pad_top + frame.pad_bottom <= frame.max_height
 }
 
 struct Builder<'c, 'a> {
@@ -432,6 +518,10 @@ struct Builder<'c, 'a> {
     out: SheetOut,
     children: Vec<A11yNode>,
     focus_index: u32,
+    /// The space between blocks of the placement, in CSS px.
+    gap: f32,
+    /// The items of a field in the spotlight: they show over a dark layer, after the panel.
+    late: Vec<DrawItem>,
 }
 
 /// The place of the panel in CSS px, and the paddings and gap of the placement.
@@ -485,7 +575,7 @@ impl Builder<'_, '_> {
                 let width = if self.sheet.height.is_some() {
                     vw
                 } else {
-                    vw.min(600.0)
+                    vw.min(self.sheet.width.max(600.0))
                 };
                 let side = 20.0_f32.max(safe.left.max(safe.right) as f32 / z);
                 Frame {
@@ -513,6 +603,7 @@ impl Builder<'_, '_> {
 
     fn build(&mut self, blocks: &[Block<'_>]) {
         let frame = self.frame();
+        self.gap = frame.gap;
         let inner = Self::content_width(&frame);
         let heights: Vec<f32> = blocks
             .iter()
@@ -568,6 +659,10 @@ impl Builder<'_, '_> {
             top += h + frame.gap;
         }
         self.out.items.push(DrawItem::PopClip);
+        if !self.late.is_empty() {
+            self.out.items.push(backdrop(self.window(), self.s()));
+            self.out.items.append(&mut self.late);
+        }
         let node = A11yNode::new(self.sheet.id, self.sheet.role)
             .with_name(self.sheet.label)
             .with_bounds(panel.round_out())
@@ -679,11 +774,20 @@ impl Builder<'_, '_> {
                 let lines = line_count(&self.wrap_plain_size(words, width - 26.0, 14.0));
                 lines * 14.0 * 1.45 + 22.0
             }
-            Block::Choices { choices, .. } => {
-                13.0 * NORMAL_EM
-                    + 8.0
-                    + CHOICE_HEIGHT * count_f32(choices.len())
-                    + 8.0 * gaps(choices.len())
+            Block::Choices { choices, row, .. } => {
+                if *row {
+                    13.0 * NORMAL_EM + 8.0 + CHOICE_ROW_HEIGHT
+                } else {
+                    13.0 * NORMAL_EM
+                        + 8.0
+                        + CHOICE_HEIGHT * count_f32(choices.len())
+                        + 8.0 * gaps(choices.len())
+                }
+            }
+            Block::Columns(left, right) => {
+                let width = column_width(width);
+                self.stack_height(left, width)
+                    .max(self.stack_height(right, width))
             }
             Block::Field(field) => {
                 let note = line_count(&self.wrap_plain_size(field.note, width, 14.0));
@@ -706,6 +810,15 @@ impl Builder<'_, '_> {
             Block::Slot { height, .. } => *height,
             Block::Fill { .. } => 0.0,
         }
+    }
+
+    /// The height of `blocks` one under the other, with the gap of the placement.
+    fn stack_height(&self, blocks: &[Block<'_>], width: f32) -> f32 {
+        blocks
+            .iter()
+            .map(|block| self.height(block, width))
+            .sum::<f32>()
+            + self.gap * gaps(blocks.len())
     }
 
     /// The right padding of [`Block::Lines`] when the close button is in the corner
@@ -873,7 +986,22 @@ impl Builder<'_, '_> {
                 self.label_node(A11yRole::Label, &words, rect);
             }
             Block::Note(words) => self.note(words, rect),
-            Block::Choices { legend, choices } => self.choices(legend, choices, rect),
+            Block::Choices {
+                legend,
+                choices,
+                row,
+            } => self.choices(legend, choices, *row, rect),
+            Block::Columns(left, right) => {
+                let width = column_width(rect.width);
+                for (stack, x) in [(left, rect.x), (right, rect.x + width + COLUMN_GAP)] {
+                    let mut y = rect.y;
+                    for block in stack {
+                        let height = self.height(block, width);
+                        self.block(block, RectF::new(x, y, width, height), corner_close);
+                        y += height + self.gap;
+                    }
+                }
+            }
             Block::Field(field) => self.field(field, rect),
             Block::Buttons(buttons) => self.buttons(buttons, rect),
             Block::Links(links) => self.links(links, rect),
@@ -1061,7 +1189,7 @@ impl Builder<'_, '_> {
         self.label_node(A11yRole::Label, words, rect);
     }
 
-    fn choices(&mut self, legend: &str, choices: &[Choice<'_>], rect: RectF) {
+    fn choices(&mut self, legend: &str, choices: &[Choice<'_>], row: bool, rect: RectF) {
         let legend_rect = RectF::new(rect.x, rect.y, rect.width, 13.0 * NORMAL_EM);
         self.line(
             legend,
@@ -1074,10 +1202,11 @@ impl Builder<'_, '_> {
             .with_name(legend)
             .with_bounds(scale(rect, self.s()).round_out());
         let saved = std::mem::take(&mut self.children);
-        let mut y = rect.y + legend_rect.height + 8.0;
-        for choice in choices {
-            let row = RectF::new(rect.x, y, rect.width, CHOICE_HEIGHT);
-            let device = scale(row, self.s());
+        let top = rect.y + legend_rect.height + 8.0;
+        for (index, choice) in choices.iter().enumerate() {
+            let box_rect = choice_rect(rect, top, row, index, choices.len());
+            let (x, y) = (box_rect.x, box_rect.y);
+            let device = scale(box_rect, self.s());
             let (fill, border) = if choice.checked {
                 (panel::LINE, gold::GOLD)
             } else {
@@ -1089,8 +1218,8 @@ impl Builder<'_, '_> {
                 Paint::Solid(fill),
                 Some((self.px(1.0), border)),
             ));
-            let mid = y + CHOICE_HEIGHT / 2.0;
-            let dot = RectF::new(rect.x + 15.0, mid - 9.0, 18.0, 18.0);
+            let mid = y + box_rect.height / 2.0;
+            let dot = RectF::new(x + 15.0, mid - 9.0, 18.0, 18.0);
             let dot_d = scale(dot, self.s());
             self.out.items.push(DrawItem::Stroke {
                 shape: Shape::Ellipse(inset(dot_d, self.px(1.0))),
@@ -1102,9 +1231,10 @@ impl Builder<'_, '_> {
                     paint: Paint::Solid(gold::GOLD),
                 });
             }
-            let words_x = rect.x + 15.0 + 18.0 + 14.0;
-            let words_w = rect.width - (words_x - rect.x) - 14.0;
-            let name_rect = RectF::new(words_x, y + 13.0, words_w, 17.0);
+            let words_x = x + 15.0 + 18.0 + if row { 10.0 } else { 14.0 };
+            let words_w = box_rect.width - (words_x - x) - 14.0;
+            let name_top = if row { mid - 8.5 } else { y + 13.0 };
+            let name_rect = RectF::new(words_x, name_top, words_w, 17.0);
             let name_t = Text {
                 style: self.ui(17.0, 700),
                 ..Text::new(
@@ -1121,14 +1251,16 @@ impl Builder<'_, '_> {
                 name_t,
             );
             self.out.items.push(item);
-            let note_rect = RectF::new(words_x, y + 13.0 + 17.0 + 2.0, words_w, 14.0);
-            self.line(
-                choice.note,
-                FontRole::Ui,
-                14.0,
-                text_color::MUTED,
-                note_rect,
-            );
+            if !row {
+                let note_rect = RectF::new(words_x, y + 13.0 + 17.0 + 2.0, words_w, 14.0);
+                self.line(
+                    choice.note,
+                    FontRole::Ui,
+                    14.0,
+                    text_color::MUTED,
+                    note_rect,
+                );
+            }
             self.control(
                 choice.id,
                 A11yRole::Radio,
@@ -1141,13 +1273,15 @@ impl Builder<'_, '_> {
                 node.toggled = Some(choice.checked);
                 node.description = Some(choice.note.to_owned());
             }
-            y += CHOICE_HEIGHT + 8.0;
         }
         group.children = std::mem::replace(&mut self.children, saved);
         self.children.push(group);
     }
 
+    /// The legend, the box and the note of a field. A field in the spotlight draws its
+    /// legend and its box over the dark layer, after the panel (`late`).
     fn field(&mut self, field: &Field<'_>, rect: RectF) {
+        let start = self.out.items.len();
         let legend_rect = RectF::new(rect.x, rect.y, rect.width, 13.0 * NORMAL_EM);
         self.line(
             field.legend,
@@ -1159,74 +1293,43 @@ impl Builder<'_, '_> {
         let top = rect.y + legend_rect.height + 8.0;
         let row = RectF::new(rect.x, top, rect.width, FIELD_HEIGHT);
         let device = scale(row, self.s());
-        let border = if field.digit.is_some() {
-            gold::GOLD
+        let border = if field.spotlight {
+            (self.px(2.0), gold::GOLD)
         } else {
-            panel::LINE
+            (self.px(1.0), panel::LINE)
         };
         self.out.items.extend(boxed(
             device,
             self.px(12.0),
             Paint::Solid(panel::P1),
-            Some((self.px(1.0), border)),
+            Some(border),
         ));
-        let (words, color) = if field.value.is_empty() {
-            (field.empty, text_color::MUTED)
-        } else {
-            (field.value, text_color::LIGHT)
-        };
-        let x = self.px(rect.x + 16.0);
-        let mid = self.px(top + FIELD_HEIGHT / 2.0);
-        if let Some(at) = field.digit.filter(|&at| at < field.value.len()) {
-            let before = self
-                .draw
-                .text_width(&self.field_text(&field.value[..at], color));
-            let width = self
-                .draw
-                .text_width(&self.field_text(&field.value[at..=at], color));
-            let pad = self.px(3.0);
-            let digit_box = RectF::new(
-                x + before - pad,
-                mid - self.px(FIELD_TEXT * 0.75),
-                width + 2.0 * pad,
-                self.px(FIELD_TEXT * 1.5),
+        let words = if field.value.is_empty() && !field.cursor {
+            let text = Text::new(
+                self.draw,
+                field.empty,
+                FontRole::Ui,
+                FIELD_TEXT,
+                text_color::MUTED,
             );
-            self.out.items.extend(boxed(
-                digit_box,
-                self.px(4.0),
-                Paint::Solid(gold::GOLD),
-                None,
-            ));
-            let center = digit_box.x + digit_box.width / 2.0;
-            for (tip, base) in [
-                (digit_box.y - self.px(7.0), digit_box.y - self.px(2.0)),
-                (
-                    digit_box.y + digit_box.height + self.px(7.0),
-                    digit_box.y + digit_box.height + self.px(2.0),
-                ),
-            ] {
-                self.out.items.push(DrawItem::Fill {
-                    shape: Shape::Polygon(vec![
-                        PointF::new(center, tip),
-                        PointF::new(center + self.px(5.0), base),
-                        PointF::new(center - self.px(5.0), base),
-                    ]),
-                    paint: Paint::Solid(gold::GOLD),
-                });
-            }
-        }
-        let item = self.draw.text(x, mid, self.field_text(words, color));
-        self.out.items.push(item);
-        if let Some(at) = field.digit.filter(|&at| at < field.value.len()) {
-            let before = self
+            let item = self
                 .draw
-                .text_width(&self.field_text(&field.value[..at], color));
-            let digit = Text {
-                color: ON_GOLD,
-                ..self.field_text(&field.value[at..=at], color)
-            };
-            let item = self.draw.text(x + before, mid, digit);
+                .text(device.x + self.px(16.0), device.center().y, text);
             self.out.items.push(item);
+            field.empty
+        } else {
+            self.field_slots(field, device);
+            field.value
+        };
+        if field.spotlight {
+            let late = self.out.items.split_off(start);
+            self.late.extend(late);
+        }
+        if field.spotlight {
+            self.out.spotlight = Some(Spotlight {
+                field: device,
+                window: self.window(),
+            });
         }
         let note_rect = RectF::new(rect.x, top + FIELD_HEIGHT + 6.0, rect.width, rect.height);
         let lines = self.wrap_plain_size(field.note, rect.width, 14.0);
@@ -1245,14 +1348,64 @@ impl Builder<'_, '_> {
         }
     }
 
-    /// A text of the value of [`Block::Field`].
-    fn field_text<'w>(&self, words: &'w str, color: Rgba) -> Text<'w> {
-        Text {
-            style: TextStyle {
-                letter_spacing_em: 0.08,
-                ..self.ui(FIELD_TEXT, 600)
-            },
-            ..Text::new(self.draw, words, FontRole::Ui, FIELD_TEXT, color)
+    /// The digits of `field` in [`SEED_SLOTS`] slots of the same width over the box
+    /// `device`: each digit in the middle of its slot, a dot in an empty slot, and the
+    /// block cursor on the next empty slot.
+    fn field_slots(&mut self, field: &Field<'_>, device: RectF) {
+        let side = self.px(16.0);
+        let slot = (device.width - 2.0 * side) / count_f32(SEED_SLOTS);
+        let mid = device.center().y;
+        let digit_color = if field.warning {
+            ink::NO_ENTRY
+        } else {
+            text_color::LIGHT
+        };
+        let mut digits = field.value.chars();
+        for index in 0..SEED_SLOTS {
+            let left = device.x + side + slot * count_f32(index);
+            let at_cursor = field.cursor && index == field.value.len();
+            if at_cursor {
+                let height = self.px(FIELD_HEIGHT * 0.6);
+                let block = RectF::new(
+                    left + self.px(2.0),
+                    mid - height / 2.0,
+                    slot - self.px(4.0),
+                    height,
+                );
+                self.out
+                    .items
+                    .extend(boxed(block, self.px(4.0), Paint::Solid(gold::GOLD), None));
+            }
+            if let Some(digit) = digits.next() {
+                let mut buffer = [0; 4];
+                let words: &str = digit.encode_utf8(&mut buffer);
+                let text = Text {
+                    style: TextStyle {
+                        family: FontFamily::Mono,
+                        ..self.ui(FIELD_TEXT, 600)
+                    },
+                    ..Text::new(self.draw, words, FontRole::Ui, FIELD_TEXT, digit_color)
+                };
+                let width = self.draw.text_width(&text);
+                let item = self.draw.text(left + (slot - width) / 2.0, mid, text);
+                self.out.items.push(item);
+            } else {
+                let dot = self.px(4.0);
+                let color = if at_cursor {
+                    ON_GOLD
+                } else {
+                    panel::LINE_STRONG
+                };
+                self.out.items.push(DrawItem::Fill {
+                    shape: Shape::Ellipse(RectF::new(
+                        left + (slot - dot) / 2.0,
+                        mid - dot / 2.0,
+                        dot,
+                        dot,
+                    )),
+                    paint: Paint::Solid(color),
+                });
+            }
         }
     }
 
@@ -1557,10 +1710,68 @@ fn gaps(count: usize) -> f32 {
 
 /// A radio row: padding 12 + name 17 + 2 + note 14 + padding 12 + borders 2.
 const CHOICE_HEIGHT: f32 = 59.0;
+/// The height of a choice of [`Block::Choices`] in a row.
+const CHOICE_ROW_HEIGHT: f32 = 48.0;
+/// The space between the two stacks of [`Block::Columns`], in CSS px.
+pub const COLUMN_GAP: f32 = 24.0;
+
+/// The box of choice `index` of the `count` choices of [`Block::Choices`] in `rect`,
+/// from the height `top` on: one under the other, or side by side with `row`.
+fn choice_rect(rect: RectF, top: f32, row: bool, index: usize, count: usize) -> RectF {
+    if row {
+        let across = (rect.width - 8.0 * gaps(count)) / count_f32(count).max(1.0);
+        RectF::new(
+            rect.x + count_f32(index) * (across + 8.0),
+            top,
+            across,
+            CHOICE_ROW_HEIGHT,
+        )
+    } else {
+        RectF::new(
+            rect.x,
+            top + count_f32(index) * (CHOICE_HEIGHT + 8.0),
+            rect.width,
+            CHOICE_HEIGHT,
+        )
+    }
+}
+
+/// The width of each stack of [`Block::Columns`] in the content width `width`.
+fn column_width(width: f32) -> f32 {
+    ((width - COLUMN_GAP) / 2.0).max(0.0)
+}
 
 /// A rect in CSS px in device px.
 fn scale(rect: RectF, s: f32) -> RectF {
     RectF::new(rect.x * s, rect.y * s, rect.width * s, rect.height * s)
+}
+
+/// The fade at an edge of a list that scrolls: the panel color at the edge (the top one
+/// when `top`), clear at the other side of `fade`. It shows that more content is there.
+#[must_use]
+pub fn edge_fade(fade: RectF, top: bool) -> DrawItem {
+    let (start, end) = (
+        PointF::new(fade.x, fade.y),
+        PointF::new(fade.x, fade.y + fade.height),
+    );
+    let (start, end) = if top { (start, end) } else { (end, start) };
+    DrawItem::Fill {
+        shape: Shape::Rect(fade),
+        paint: Paint::Linear {
+            start,
+            end,
+            stops: vec![
+                GradientStop {
+                    offset: 0.0,
+                    color: panel::P2,
+                },
+                GradientStop {
+                    offset: 1.0,
+                    color: Rgba { a: 0, ..panel::P2 },
+                },
+            ],
+        },
+    }
 }
 
 #[cfg(test)]
