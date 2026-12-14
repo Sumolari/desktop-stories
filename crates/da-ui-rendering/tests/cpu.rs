@@ -482,6 +482,7 @@ fn layer(opacity: u8, filter: Option<Filter>, cache: Option<CacheKey>) -> DrawIt
         filter,
         cache,
         rotation: None,
+        fade: None,
     })
 }
 
@@ -671,6 +672,7 @@ fn the_game_view_pixels_equal_the_picture_at_the_integer_scale() {
             filter: Some(Filter::Sepia { amount: 0.6 }),
             cache: None,
             rotation: None,
+            fade: None,
         }),
         DrawItem::PushClip(Shape::Rect(view.into())),
     ];

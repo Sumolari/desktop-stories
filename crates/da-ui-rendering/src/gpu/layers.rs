@@ -68,6 +68,7 @@ impl LayerDraw {
             filter: None,
             cache: None,
             rotation: None,
+            fade: None,
         };
         self.push_with(ctx, view, (width, height), &layer, true)
     }
@@ -100,16 +101,34 @@ impl LayerDraw {
             }
             None => [x, y],
         };
-        let corners = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]].map(turn);
-        let uvs = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
-        for index in [0, 1, 2, 0, 2, 3] {
-            self.floats.extend_from_slice(&corners[index]);
-            self.floats.extend_from_slice(&uvs[index]);
-            self.floats.extend_from_slice(&[opacity, sepia]);
+        // One strip for each part of the fade (one strip with no fade): the opacity is
+        // straight between the stops, so the interpolation of the vertices gives it exactly.
+        // The ends of a strip take the line through its inside (a hard edge is a jump).
+        let stops = layer
+            .fade
+            .map_or_else(|| vec![0.0, h], |fade| fade.stops(0.0, h));
+        let alpha = |y: f32| layer.fade.map_or(1.0, |fade| fade.alpha(y));
+        for pair in stops.windows(2) {
+            let (top, bottom) = (pair[0], pair[1]);
+            let corners = [[0.0, top], [w, top], [w, bottom], [0.0, bottom]];
+            let (near, far) = (
+                alpha(top + (bottom - top) * 0.25),
+                alpha(top + (bottom - top) * 0.75),
+            );
+            let (start, end) = (near - (far - near) / 2.0, far + (far - near) / 2.0);
+            let alphas = [start, start, end, end];
+            for index in [0, 1, 2, 0, 2, 3] {
+                let [x, y] = corners[index];
+                self.floats.extend_from_slice(&turn([x, y]));
+                self.floats.extend_from_slice(&[x / w, y / h]);
+                self.floats
+                    .extend_from_slice(&[opacity * alphas[index], sepia]);
+            }
         }
         self.groups
             .insert(start, ctx.texture_bind_group(view, sampler));
-        start..start + 6
+        let count = u32::try_from(self.floats.len() / FLOATS).unwrap_or(u32::MAX);
+        start..count
     }
 }
 

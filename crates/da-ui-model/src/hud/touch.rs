@@ -66,6 +66,7 @@ fn attack(items: &mut Vec<DrawItem>, state: &HudState, ctx: &Ctx<'_>, rect: Rect
             filter: None,
             cache: None,
             rotation: None,
+            fade: None,
         }));
     }
     let side = rect.width.min(rect.height);

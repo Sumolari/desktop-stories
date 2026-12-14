@@ -14,7 +14,7 @@ use super::people::{RichLines, face, rich_text};
 use crate::a11y::{A11yLive, A11yNode, A11yRole};
 use crate::hit::HitRegion;
 use crate::hud::Symbol;
-use crate::hud::bubble::{bounds_of, paper_fill_cover, torn_with_tail};
+use crate::hud::bubble::{bounds_of, paper_fill_cover, torn_paper, torn_with_tail};
 use crate::hud::draw::{Ctx, LINE_HEIGHT_EM, Text, boxed, hit, shadow};
 use crate::hud::tile_source;
 use crate::input::detect::InputKind;
@@ -64,6 +64,9 @@ pub struct BubbleInput<'a> {
     pub anchor: RectF,
     /// The free room of the screen, in device px.
     pub bounds: RectF,
+    /// The two pages of the book form, in device px, when the sheet is on the right page:
+    /// the bubble can go at the left of the cell, with its tip on its right side.
+    pub spread: Option<RectF>,
     /// The free width of the screen, in CSS px.
     pub room_css: f32,
 }
@@ -112,6 +115,80 @@ fn row_height(row: &Row, k: f32) -> f32 {
         Row::Prompt => 2.0 + PROMPT_HEIGHT,
     };
     css * k
+}
+
+/// The chevron of the bubble.
+#[derive(Clone, Copy)]
+enum Tail {
+    /// Under the paper (or over it, `below`), `tip_x` from its left.
+    Vertical { tip_x: f32, below: bool },
+    /// At the right of the paper, `tip_y` from its top.
+    Right { tip_y: f32 },
+    /// No chevron: it cannot reach the cell (journal review 2).
+    None,
+}
+
+/// The nearest that the tip comes to a corner of the bubble, in CSS px.
+const TIP_INSET: f32 = 18.0;
+
+fn swapped(rect: RectF) -> RectF {
+    RectF::new(rect.y, rect.x, rect.height, rect.width)
+}
+
+/// The paper of the bubble and its chevron: above or below the cell when the tip reaches
+/// it there; else at the left of the cell over the two pages of the book; else with no
+/// chevron (journal review 2).
+fn bubble_place(input: &BubbleInput<'_>, width: f32, height: f32, k: f32) -> (RectF, Tail) {
+    let to_rect = |rect: RectF| Rect {
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+    };
+    let (anchor, tip, margin) = (input.anchor, TIP * k, crate::map::BUBBLE_MARGIN * k);
+    let place = place_bubble(
+        to_rect(anchor),
+        width,
+        height,
+        to_rect(input.bounds),
+        tip,
+        margin,
+    );
+    let paper = RectF::new(place.left, place.top, width, height);
+    // The tip touches the cell when the bubble did not move to stay in the bounds.
+    let tip_y = if place.below {
+        place.top - tip
+    } else {
+        place.top + height + tip
+    };
+    let touch_y = anchor.y + anchor.height * if place.below { 0.8 } else { 0.2 };
+    if (tip_y - touch_y).abs() < 0.5 {
+        return (
+            paper,
+            Tail::Vertical {
+                tip_x: place.tip_x,
+                below: place.below,
+            },
+        );
+    }
+    if let Some(spread) = input.spread {
+        let left = anchor.x + anchor.width * 0.2 - tip - width;
+        let center_y = anchor.y + anchor.height / 2.0;
+        let top = (center_y - height / 2.0)
+            .max(spread.y + margin)
+            .min(spread.y + spread.height - height - margin);
+        let inset = TIP_INSET * k;
+        if left >= spread.x + margin && center_y - top >= inset && top + height - center_y >= inset
+        {
+            return (
+                RectF::new(left, top, width, height),
+                Tail::Right {
+                    tip_y: center_y - top,
+                },
+            );
+        }
+    }
+    (paper, Tail::None)
 }
 
 /// The close button of the bubble shows for the mouse and touch; the prompt "Close" for
@@ -193,24 +270,18 @@ pub fn build(ctx: &Ctx<'_>, input: &BubbleInput<'_>) -> BubbleOut {
     let height =
         (PAD_TOP + PAD_BOTTOM) * k + gaps + rows.iter().map(|row| row_height(row, k)).sum::<f32>();
 
-    let to_rect = |rect: RectF| Rect {
-        x: rect.x,
-        y: rect.y,
-        width: rect.width,
-        height: rect.height,
-    };
-    let place = place_bubble(
-        to_rect(input.anchor),
-        width,
-        height,
-        to_rect(input.bounds),
-        TIP * k,
-        crate::map::BUBBLE_MARGIN * k,
-    );
-    let paper_rect = RectF::new(place.left, place.top, width, height);
+    let (paper_rect, tail) = bubble_place(input, width, height, k);
     let mut items = Vec::new();
     // The paper and the chevron are one shape: one outline, one paper fill.
-    let points = torn_with_tail(paper_rect, place.tip_x, place.below, k);
+    let points = match tail {
+        Tail::Vertical { tip_x, below } => torn_with_tail(paper_rect, tip_x, below, k),
+        // The chevron of a bubble above, on the paper with x and y swapped: its right side.
+        Tail::Right { tip_y } => torn_with_tail(swapped(paper_rect), tip_y, false, k)
+            .into_iter()
+            .map(|point| PointF::new(point.y, point.x))
+            .collect(),
+        Tail::None => torn_paper(paper_rect),
+    };
     let cover = bounds_of(&points);
     let paper = Shape::Polygon(points);
     items.push(shadow(

@@ -21,8 +21,8 @@ use crate::journal::{HintRequest, PeopleMetrics, hint_requests};
 use crate::map::Direction;
 use crate::theme::{FontRole, ink, rgba};
 use crate::{
-    DrawItem, Layer, Paint, PathCmd, PointF, RectF, Rgba, Rotation, Shape, Stroke, TextMeasure,
-    TextStyle, WidgetId,
+    DrawItem, Fade, Layer, Paint, PathCmd, PointF, RectF, Rgba, Rotation, Shape, Stroke,
+    TextMeasure, TextStyle, WidgetId,
 };
 
 // Shared parts (Hints and the Map sheet).
@@ -77,6 +77,9 @@ pub(super) fn contains(rect: RectF, point: PointF) -> bool {
 }
 
 /// The vertical scroll of each page of a section, in device px.
+/// The height of the fade at a scrolled edge of a page, in journal px.
+const PAGE_FADE: f32 = 32.0;
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct PageScroll {
     offsets: [f32; 2],
@@ -124,6 +127,29 @@ impl PageScroll {
     /// The content of `page` is taller than the page.
     pub(super) fn scrolls(&self, page: usize) -> bool {
         self.max.get(page).is_some_and(|max| *max > 0.0)
+    }
+
+    /// The layer of the content of `page` in `rect`: it fades out at an edge that has more
+    /// content past it, as the text of a dialog bubble (journal review 2). None when all
+    /// the content shows.
+    pub(super) fn fade_layer(&self, page: usize, rect: RectF) -> Option<Layer> {
+        let offset = self.offset(page);
+        let max = self.max.get(page).copied().unwrap_or(0.0);
+        let band = PAGE_FADE * self.k;
+        let top_band = if offset > 0.0 { band } else { 0.0 };
+        let bottom_band = if offset < max { band } else { 0.0 };
+        (top_band > 0.0 || bottom_band > 0.0).then_some(Layer {
+            opacity: u8::MAX,
+            filter: None,
+            cache: None,
+            rotation: None,
+            fade: Some(Fade {
+                top: rect.y,
+                bottom: rect.y + rect.height,
+                top_band,
+                bottom_band,
+            }),
+        })
     }
 
     /// The offset of `page` in device px.
@@ -348,9 +374,43 @@ fn stamp(ctx: &Ctx<'_>) -> (TextStyle, f32, f32) {
     (style, width, height)
 }
 
-/// Draws the stamp "Done" from `left`, centered on `mid`, turned −8° (`.jr-stamp`).
-fn draw_stamp(out: &mut Vec<DrawItem>, ctx: &Ctx<'_>, left: f32, mid: f32) {
+/// The angle of the stamp "Done" (`.jr-stamp`), or its mirror, in degrees.
+const STAMP_ANGLE: f32 = -8.0;
+/// How far the stamp "Done" can turn (degrees) and move (journal px) from its place.
+const STAMP_TURN: f32 = 4.0;
+const STAMP_SHIFT_X: f32 = 4.0;
+const STAMP_SHIFT_Y: f32 = 2.0;
+
+/// Four values from −1 to 1 that stay the same for the request of the journal line
+/// `entry` (a `SplitMix64` hash).
+fn stamp_jitter(entry: usize) -> [f32; 4] {
+    let mut state = (entry as u64).wrapping_add(0x5354_414D_5000);
+    [0; 4].map(|_| {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        #[expect(clippy::cast_precision_loss, reason = "24 bits fit in f32")]
+        let part = (z >> 40) as f32 / 16_777_216.0;
+        part * 2.0 - 1.0
+    })
+}
+
+/// Draws the stamp "Done" from `left`, centered on `mid`, turned −8° (`.jr-stamp`) or +8°,
+/// then turned and moved by an amount that the request of the journal line `entry` picks.
+fn draw_stamp(out: &mut Vec<DrawItem>, ctx: &Ctx<'_>, left: f32, mid: f32, entry: usize) {
     let k = ctx.s;
+    let [turn, shift_x, shift_y, mirror] = stamp_jitter(entry);
+    let angle = if mirror < 0.0 {
+        -STAMP_ANGLE
+    } else {
+        STAMP_ANGLE
+    };
+    let (left, mid) = (
+        left + shift_x * STAMP_SHIFT_X * k,
+        mid + shift_y * STAMP_SHIFT_Y * k,
+    );
     let (style, width, height) = stamp(ctx);
     let rect = RectF::new(left, mid - height / 2.0, width, height);
     out.push(DrawItem::PushLayer(Layer {
@@ -359,8 +419,9 @@ fn draw_stamp(out: &mut Vec<DrawItem>, ctx: &Ctx<'_>, left: f32, mid: f32) {
         cache: None,
         rotation: Some(Rotation {
             center: PointF::new(left + width / 2.0, mid),
-            degrees: -8.0,
+            degrees: angle + turn * STAMP_TURN,
         }),
+        fade: None,
     }));
     out.push(DrawItem::Stroke {
         shape: round_rect(inset(rect, 1.25 * k), 4.75 * k),
@@ -504,7 +565,13 @@ impl<'a> Card<'a> {
         let name_width = ctx.text_width(&name).min(metrics.body_width);
         out.push(ctx.text(x, at.y + self.head / 2.0, name));
         if self.done {
-            draw_stamp(out, ctx, x + name_width + 10.0 * k, at.y + self.head / 2.0);
+            draw_stamp(
+                out,
+                ctx,
+                x + name_width + 10.0 * k,
+                at.y + self.head / 2.0,
+                self.request.entry,
+            );
         }
         let top = at.y + self.head + metrics.head_padding_bottom;
         let mut ask = Vec::new();
@@ -516,6 +583,7 @@ impl<'a> Card<'a> {
                 filter: None,
                 cache: None,
                 rotation: None,
+                fade: None,
             }));
             let strikes: Vec<DrawItem> = ask
                 .iter()
@@ -693,7 +761,7 @@ impl SectionBody for HintsSection {
         let metrics: Vec<PeopleMetrics> = view
             .pages
             .iter()
-            .map(|page| page_metrics(view.form, page.width, k))
+            .map(|page| page_metrics(view.content_form, page.width, k))
             .collect();
         let pages = page_blocks(ctx, &metrics, view.form, &requests.open, &requests.done);
         let gap = PAGE_GAP * k;
@@ -730,7 +798,9 @@ impl SectionBody for HintsSection {
             let content = heights.iter().sum::<f32>() + gaps + bottom;
             let offset = self.scroll.fit(page, rect, content, k);
 
+            let fade = self.scroll.fade_layer(page, rect);
             let mut items = vec![DrawItem::PushClip(Shape::Rect(rect))];
+            items.extend(fade.map(DrawItem::PushLayer));
             let mut nodes = Vec::new();
             let mut cards = Vec::new();
             let mut y = 0.0;
@@ -770,7 +840,7 @@ impl SectionBody for HintsSection {
                         let map_name = card.draw(
                             target,
                             ctx,
-                            view.form,
+                            view.content_form,
                             page_metrics,
                             &maps,
                             face_tile,
@@ -802,6 +872,9 @@ impl SectionBody for HintsSection {
                     }
                 }
                 y += height + gap;
+            }
+            if fade.is_some() {
+                items.push(DrawItem::PopLayer);
             }
             items.push(DrawItem::PopClip);
             out.items.extend(items);

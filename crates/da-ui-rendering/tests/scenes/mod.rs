@@ -10,7 +10,7 @@
 )]
 
 use da_ui_model::{
-    Backdrop, CacheKey, Dash, DrawItem, Filter, FontFamily, GradientStop, Image, ImageShadow,
+    Backdrop, CacheKey, Dash, DrawItem, Fade, Filter, FontFamily, GradientStop, Image, ImageShadow,
     IntRect, Layer, LineCap, LineJoin, LinePattern, NoiseKind, Paint, Part, PartId, PathCmd,
     PointF, Radii, RectF, Rgba, Rotation, Scene, Shadow, Shape, Stroke, TextBand, TextLine,
     TextSpan, TextStyle, TextureId,
@@ -446,6 +446,7 @@ pub fn layer(opacity: u8, filter: Option<Filter>, cache: Option<CacheKey>) -> Dr
         filter,
         cache,
         rotation: None,
+        fade: None,
     })
 }
 
@@ -709,6 +710,7 @@ pub fn game_view_scene(width: u32, height: u32, view: IntRect, source: IntRect) 
             filter: Some(Filter::Sepia { amount: 0.6 }),
             cache: None,
             rotation: None,
+            fade: None,
         }),
         DrawItem::PushClip(Shape::Rect(view.into())),
     ];
@@ -791,6 +793,7 @@ pub fn turned_layers() -> Scene {
             filter: None,
             cache: None,
             rotation: Some(Rotation { center, degrees }),
+            fade: None,
         })
     };
     let mut items = vec![turned(90.0, PointF::new(16.0, 16.0))];
@@ -845,6 +848,67 @@ pub fn backdrop(step: u32) -> Scene {
                     }),
                     fill(Shape::Rect(rect(55.0, 45.0, 50.0, 30.0)), INK),
                 ],
+            },
+        ],
+        ..Scene::new(width, height)
+    }
+}
+
+/// Colored bars in a layer that fades out at the top and the bottom of a band, over paper; a
+/// second layer fades with a hard top edge and is turned.
+pub fn faded_layer() -> Scene {
+    let (width, height) = (160, 120);
+    let colors = [RED, BLUE, GOLD, INK];
+    let mut bars = vec![DrawItem::PushLayer(Layer {
+        opacity: 230,
+        filter: None,
+        cache: None,
+        rotation: None,
+        fade: Some(Fade {
+            top: 12.0,
+            bottom: 100.0,
+            top_band: 20.0,
+            bottom_band: 30.5,
+        }),
+    })];
+    for (bar, &color) in (0..20).zip(colors.iter().cycle()) {
+        bars.push(DrawItem::FillRect {
+            rect: IntRect::new(bar * 8, 0, 6, height),
+            color,
+        });
+    }
+    bars.push(DrawItem::PopLayer);
+    bars.push(DrawItem::PushLayer(Layer {
+        opacity: 255,
+        filter: None,
+        cache: None,
+        rotation: Some(Rotation {
+            center: PointF::new(80.0, 60.0),
+            degrees: 10.0,
+        }),
+        fade: Some(Fade {
+            top: 40.0,
+            bottom: 90.0,
+            top_band: 0.0,
+            bottom_band: 25.0,
+        }),
+    }));
+    bars.push(fill(Shape::Rect(rect(50.0, 30.0, 60.0, 70.0)), RED));
+    bars.push(DrawItem::PopLayer);
+    Scene {
+        parts: vec![
+            Part {
+                id: PartId(1),
+                bounds: IntRect::new(0, 0, width, height),
+                items: vec![DrawItem::FillRect {
+                    rect: IntRect::new(0, 0, width, height),
+                    color: PAPER,
+                }],
+            },
+            Part {
+                id: PartId(2),
+                bounds: IntRect::new(0, 0, width, height),
+                items: bars,
             },
         ],
         ..Scene::new(width, height)

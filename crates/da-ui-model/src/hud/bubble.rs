@@ -329,6 +329,7 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
                 filter: None,
                 cache: None,
                 rotation: None,
+                fade: None,
             }));
         }
         let text_y = y + (line_h - size * LINE_HEIGHT_EM) / 2.0;

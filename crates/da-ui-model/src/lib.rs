@@ -616,6 +616,54 @@ pub struct Layer {
     /// The drawn layer turns by this rotation when it blends (CSS `transform: rotate()`). The
     /// part bounds must hold the items before the turn, and the turned result.
     pub rotation: Option<Rotation>,
+    /// The drawn layer fades out toward the top and the bottom of a band, before the turn.
+    pub fade: Option<Fade>,
+}
+
+/// A vertical fade of a layer, in device px: full opacity from `top + top_band` to
+/// `bottom - bottom_band`, then a straight ramp to none at `top` and at `bottom`; none
+/// out of `top..bottom`. A band of 0 gives a hard edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fade {
+    pub top: f32,
+    pub bottom: f32,
+    pub top_band: f32,
+    pub bottom_band: f32,
+}
+
+impl Fade {
+    /// The opacity (0 to 1) at the height `y`.
+    #[must_use]
+    pub fn alpha(&self, y: f32) -> f32 {
+        let ramp = |distance: f32, band: f32| {
+            if band > 0.0 {
+                (distance / band).clamp(0.0, 1.0)
+            } else if distance >= 0.0 {
+                1.0
+            } else {
+                0.0
+            }
+        };
+        ramp(y - self.top, self.top_band).min(ramp(self.bottom - y, self.bottom_band))
+    }
+
+    /// The heights where the opacity changes its slope, from `from` to `to` in order, the
+    /// ends included.
+    #[must_use]
+    pub fn stops(&self, from: f32, to: f32) -> Vec<f32> {
+        let mut stops = vec![
+            from,
+            to,
+            self.top,
+            self.top + self.top_band,
+            self.bottom - self.bottom_band,
+            self.bottom,
+        ];
+        stops.retain(|y| (from..=to).contains(y));
+        stops.sort_by(f32::total_cmp);
+        stops.dedup();
+        stops
+    }
 }
 
 /// A turn around a point, clockwise for positive degrees (as CSS `rotate()` on the screen).
@@ -1044,6 +1092,7 @@ mod tests {
             filter: None,
             cache: None,
             rotation: None,
+            fade: None,
         };
         let clip = Shape::Rect(RectF::from(rect));
         let good = scene(vec![with(vec![

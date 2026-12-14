@@ -521,7 +521,7 @@ pub fn build(view: &PeopleView<'_>) -> PeopleOut {
         };
     }
     let contents = frame.content(true);
-    let metrics = device_metrics(frame.form, contents[0].width, k);
+    let metrics = device_metrics(frame.content_form(), contents[0].width, k);
     let pages = page_people(&entries, &metrics, ctx.painter, contents[0].height * k);
     let last = pages.len().saturating_sub(1);
     let mut page = view.page;
@@ -572,7 +572,7 @@ pub fn build(view: &PeopleView<'_>) -> PeopleOut {
                 part.continued,
                 PointF::new(content.x, y),
                 &mut ids,
-                frame.form,
+                frame.content_form(),
             );
             drew_map |= journal.has_map;
             out.tiles.extend(tiles);
@@ -846,6 +846,7 @@ fn footers(out: &mut SectionOut, view: &PeopleView<'_>, page: usize, count: usiz
                     filter: None,
                     cache: None,
                     rotation: None,
+                    fade: None,
                 }));
             }
             let end = ctx.symbols(items, &symbols, x, middle, 4.0);

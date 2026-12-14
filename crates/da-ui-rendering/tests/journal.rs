@@ -312,9 +312,9 @@ fn side_by_side(name: &str, reference: &str, pixels: &Pixmap) {
         .expect("the side-by-side picture");
 }
 
-/// The seed of the golden pictures: it gives a coffee ring, the ticket, the note and the
-/// thread, and clips on the pages (checked in `journal_view::tests`).
-const SEED: u32 = 14;
+/// The seed of the golden pictures: it gives the most decorations: a coffee ring, the ticket
+/// and two clips (checked in `journal_view::tests`).
+const SEED: u32 = 48;
 
 #[test]
 fn journal_people_1440x900() {

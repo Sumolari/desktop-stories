@@ -424,6 +424,12 @@ fn compare_backdrop() {
     compare("backdrop", &scenes::backdrop(1), &standard_textures());
 }
 
+/// A layer with a fade at the top and the bottom, and a turned layer with a hard top edge.
+#[test]
+fn compare_faded_layer() {
+    compare("faded_layer", &scenes::faded_layer(), &standard_textures());
+}
+
 #[test]
 fn compare_image_shadows() {
     compare(

@@ -540,6 +540,7 @@ impl GpuRenderer {
             filter: None,
             cache: None,
             rotation: None,
+            fade: None,
         };
         let range = self.layers.push(&self.ctx, &source, width, height, &layer);
         next.commands.push(Command {
@@ -896,6 +897,7 @@ mod tests {
                     filter: Some(Filter::Sepia { amount: 0.8 }),
                     cache: None,
                     rotation: None,
+                    fade: None,
                 }),
                 DrawItem::FillRect {
                     rect: IntRect::new(10, 0, 30, 8),

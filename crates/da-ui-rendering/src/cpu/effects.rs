@@ -1,6 +1,6 @@
-//! Shadows (blurred shape masks), the backdrop blur and the sepia filter.
+//! Shadows (blurred shape masks), the backdrop blur, the sepia filter and the layer fade.
 
-use da_ui_model::{Filter, ImageShadow, IntRect, Rgba, Shadow};
+use da_ui_model::{Fade, Filter, ImageShadow, IntRect, Layer, Rgba, Shadow};
 use tiny_skia::{
     BlendMode, FillRule, FilterQuality, IntSize, LineJoin, Mask, Paint, Pattern, Pixmap,
     PixmapPaint, PremultipliedColorU8, Shader, SpreadMode, Stroke, Transform,
@@ -398,6 +398,40 @@ fn blurred(target: &Pixmap, rect: IntRect, sigma: f32, reach: i32) -> Option<Pix
         }
     }
     Pixmap::from_vec(out, IntSize::from_wh(rect.width, rect.height)?)
+}
+
+/// Applies the filter and then the fade of `layer` to its drawn pixels, whose row 0 is at the
+/// scene height `origin_y`.
+pub fn finish_layer(pixmap: &mut Pixmap, layer: Layer, origin_y: i32) {
+    if let Some(filter) = layer.filter {
+        apply_filter(pixmap, filter);
+    }
+    if let Some(fade) = layer.fade {
+        apply_fade(pixmap, fade, origin_y);
+    }
+}
+
+/// Applies `fade` to premultiplied pixels whose row 0 is at the scene height `origin_y`:
+/// each row takes the opacity at its middle.
+pub fn apply_fade(pixmap: &mut Pixmap, fade: Fade, origin_y: i32) {
+    let width = pixmap.width() as usize * 4;
+    for (row, pixels) in pixmap.data_mut().chunks_exact_mut(width).enumerate() {
+        #[expect(clippy::cast_precision_loss, reason = "scene rows are far below 2^24")]
+        let y = (origin_y as f32) + row as f32 + 0.5;
+        let alpha = fade.alpha(y);
+        if alpha >= 1.0 {
+            continue;
+        }
+        for value in pixels {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "0 to 255 times 0 to 1"
+            )]
+            let scaled = (f32::from(*value) * alpha).round() as u8;
+            *value = scaled;
+        }
+    }
 }
 
 /// Applies `filter` to premultiplied pixels.

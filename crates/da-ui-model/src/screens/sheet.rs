@@ -196,6 +196,26 @@ pub fn text(words: &str) -> Block<'_> {
     }])
 }
 
+/// A field of digits of [`Block::Field`] (the seed of New game).
+#[derive(Clone, Copy, Debug)]
+pub struct Field<'a> {
+    pub id: WidgetId,
+    /// The legend in capitals over the box, and the accessible name.
+    pub legend: &'a str,
+    pub value: &'a str,
+    /// The text that shows when `value` is empty.
+    pub empty: &'a str,
+    /// A note under the box.
+    pub note: &'a str,
+    /// The digit that the digit picker changes: it shows in a gold box with arrows.
+    pub digit: Option<usize>,
+}
+
+/// The height of the box of [`Block::Field`] (CSS px).
+const FIELD_HEIGHT: f32 = 48.0;
+/// The size of the value of [`Block::Field`] (CSS px).
+const FIELD_TEXT: f32 = 20.0;
+
 /// One radio button of [`Block::Choices`].
 #[derive(Clone, Copy, Debug)]
 pub struct Choice<'a> {
@@ -313,6 +333,8 @@ pub enum Block<'a> {
         legend: &'a str,
         choices: Vec<Choice<'a>>,
     },
+    /// A field of digits under a legend in capitals, with a note under it.
+    Field(Field<'a>),
     Buttons(Vec<Button<'a>>),
     /// Links in a row, over a line.
     Links(Vec<Link<'a>>),
@@ -663,6 +685,10 @@ impl Builder<'_, '_> {
                     + CHOICE_HEIGHT * count_f32(choices.len())
                     + 8.0 * gaps(choices.len())
             }
+            Block::Field(field) => {
+                let note = line_count(&self.wrap_plain_size(field.note, width, 14.0));
+                13.0 * NORMAL_EM + 8.0 + FIELD_HEIGHT + 6.0 + note * 14.0 * 1.45
+            }
             Block::Buttons(buttons) => {
                 let rows = self.button_rows(buttons, width).len();
                 48.0 * count_f32(rows) + 10.0 * gaps(rows)
@@ -848,6 +874,7 @@ impl Builder<'_, '_> {
             }
             Block::Note(words) => self.note(words, rect),
             Block::Choices { legend, choices } => self.choices(legend, choices, rect),
+            Block::Field(field) => self.field(field, rect),
             Block::Buttons(buttons) => self.buttons(buttons, rect),
             Block::Links(links) => self.links(links, rect),
             Block::Score { value, note } => {
@@ -1120,6 +1147,115 @@ impl Builder<'_, '_> {
         self.children.push(group);
     }
 
+    fn field(&mut self, field: &Field<'_>, rect: RectF) {
+        let legend_rect = RectF::new(rect.x, rect.y, rect.width, 13.0 * NORMAL_EM);
+        self.line(
+            field.legend,
+            FontRole::Label,
+            13.0,
+            text_color::MUTED,
+            legend_rect,
+        );
+        let top = rect.y + legend_rect.height + 8.0;
+        let row = RectF::new(rect.x, top, rect.width, FIELD_HEIGHT);
+        let device = scale(row, self.s());
+        let border = if field.digit.is_some() {
+            gold::GOLD
+        } else {
+            panel::LINE
+        };
+        self.out.items.extend(boxed(
+            device,
+            self.px(12.0),
+            Paint::Solid(panel::P1),
+            Some((self.px(1.0), border)),
+        ));
+        let (words, color) = if field.value.is_empty() {
+            (field.empty, text_color::MUTED)
+        } else {
+            (field.value, text_color::LIGHT)
+        };
+        let x = self.px(rect.x + 16.0);
+        let mid = self.px(top + FIELD_HEIGHT / 2.0);
+        if let Some(at) = field.digit.filter(|&at| at < field.value.len()) {
+            let before = self
+                .draw
+                .text_width(&self.field_text(&field.value[..at], color));
+            let width = self
+                .draw
+                .text_width(&self.field_text(&field.value[at..=at], color));
+            let pad = self.px(3.0);
+            let digit_box = RectF::new(
+                x + before - pad,
+                mid - self.px(FIELD_TEXT * 0.75),
+                width + 2.0 * pad,
+                self.px(FIELD_TEXT * 1.5),
+            );
+            self.out.items.extend(boxed(
+                digit_box,
+                self.px(4.0),
+                Paint::Solid(gold::GOLD),
+                None,
+            ));
+            let center = digit_box.x + digit_box.width / 2.0;
+            for (tip, base) in [
+                (digit_box.y - self.px(7.0), digit_box.y - self.px(2.0)),
+                (
+                    digit_box.y + digit_box.height + self.px(7.0),
+                    digit_box.y + digit_box.height + self.px(2.0),
+                ),
+            ] {
+                self.out.items.push(DrawItem::Fill {
+                    shape: Shape::Polygon(vec![
+                        PointF::new(center, tip),
+                        PointF::new(center + self.px(5.0), base),
+                        PointF::new(center - self.px(5.0), base),
+                    ]),
+                    paint: Paint::Solid(gold::GOLD),
+                });
+            }
+        }
+        let item = self.draw.text(x, mid, self.field_text(words, color));
+        self.out.items.push(item);
+        if let Some(at) = field.digit.filter(|&at| at < field.value.len()) {
+            let before = self
+                .draw
+                .text_width(&self.field_text(&field.value[..at], color));
+            let digit = Text {
+                color: ON_GOLD,
+                ..self.field_text(&field.value[at..=at], color)
+            };
+            let item = self.draw.text(x + before, mid, digit);
+            self.out.items.push(item);
+        }
+        let note_rect = RectF::new(rect.x, top + FIELD_HEIGHT + 6.0, rect.width, rect.height);
+        let lines = self.wrap_plain_size(field.note, rect.width, 14.0);
+        self.lines(lines, note_rect, 14.0 * 1.45);
+        self.control(
+            field.id,
+            A11yRole::Button,
+            field.legend,
+            device,
+            self.px(12.0),
+            false,
+        );
+        if let Some(node) = self.children.last_mut() {
+            node.value = Some(crate::a11y::A11yValue::Text(words.to_owned()));
+            node.description = Some(field.note.to_owned());
+        }
+    }
+
+    /// A text of the value of [`Block::Field`].
+    fn field_text<'w>(&self, words: &'w str, color: Rgba) -> Text<'w> {
+        Text {
+            style: TextStyle {
+                letter_spacing_em: 0.08,
+                ..self.ui(FIELD_TEXT, 600)
+            },
+            ..Text::new(self.draw, words, FontRole::Ui, FIELD_TEXT, color)
+        }
+    }
+
     /// The natural width of a button in CSS px.
     fn button_width(&self, button: &Button<'_>) -> f32 {
         let (t, pad) = self.button_text(button);
@@ -1227,6 +1363,7 @@ impl Builder<'_, '_> {
                 filter: None,
                 cache: None,
                 rotation: None,
+                fade: None,
             }));
         }
         match button.kind {
@@ -1316,6 +1453,7 @@ impl Builder<'_, '_> {
                     filter: None,
                     cache: None,
                     rotation: None,
+                    fade: None,
                 }));
             }
             let item = self.draw.text(self.px(x), self.px(top + 8.0 + 7.5), t);

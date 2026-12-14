@@ -116,26 +116,28 @@ fn find(node: &A11yNode, id: WidgetId) -> Option<&A11yNode> {
 
 #[test]
 fn the_form_follows_the_window() {
-    let book = Frame::new(
-        &compute_layout(Viewport::new(1440.0, 900.0, 1.0)),
-        InputKind::Mouse,
-    );
+    let book = Frame::new(&compute_layout(Viewport::new(1440.0, 900.0, 1.0)));
     assert_eq!(book.form, Form::Book);
     assert!((book.scale - (828.0_f32 / 836.0).min(1440.0 / 1408.0)).abs() < 1e-4);
-    let phone = Frame::new(
-        &compute_layout(Viewport::new(390.0, 844.0, 3.0)),
-        InputKind::Touch,
-    );
+    let phone = Frame::new(&compute_layout(Viewport::new(390.0, 844.0, 3.0)));
     assert_eq!(phone.form, Form::Page);
     assert!((phone.scale - 1.0).abs() < f32::EPSILON);
     assert!((phone.width - 390.0).abs() < f32::EPSILON);
-    let wide_portrait = Frame::new(
-        &compute_layout(Viewport::new(820.0, 1180.0, 1.0)),
-        InputKind::Mouse,
-    );
+    let wide_portrait = Frame::new(&compute_layout(Viewport::new(820.0, 1180.0, 1.0)));
     assert_eq!(wide_portrait.form, Form::Page);
     assert!(wide_portrait.scale > 1.0);
     assert!(wide_portrait.width <= 640.0);
+    // A phone in landscape: the two pages at the size of the window, with the sizes of the
+    // page form (journal review 2).
+    let landscape = Frame::new(&compute_layout(Viewport::new(844.0, 390.0, 3.0)));
+    assert_eq!(landscape.form, Form::Book);
+    assert!(landscape.short);
+    assert_eq!(landscape.content_form(), Form::Page);
+    assert!((landscape.scale - 1.0).abs() < f32::EPSILON);
+    assert!((landscape.width - 844.0).abs() < f32::EPSILON);
+    assert_eq!(landscape.pages().len(), 2);
+    assert!(!book.short);
+    assert!(!phone.short);
 }
 
 use super::book::Frame;
@@ -239,6 +241,39 @@ fn sections_change_with_tabs_digits_and_triggers() {
     assert_eq!(panel.name.as_deref(), Some("Map"));
     // A page turn does nothing out of People.
     assert_eq!(screen.turn_page(1), JournalInput::Unused);
+}
+
+/// A click on a tab gives it the focus but shows no ring, as `:focus-visible` in a browser;
+/// the next key shows the ring again (journal review 2).
+#[test]
+fn a_click_on_a_tab_shows_no_focus_ring() {
+    let fixture = Fixture::new(1440.0, 900.0, many_talks(3));
+    let table = BindingTable::default();
+    let mut screen = JournalScreen::new();
+    let rings = |out: &JournalOut| {
+        out.part
+            .items
+            .iter()
+            .filter(|item| {
+                matches!(item, DrawItem::Stroke { stroke, .. }
+                    if stroke.paint == crate::Paint::Solid(crate::theme::gold::GOLD))
+            })
+            .count()
+    };
+    fixture.build(&mut screen);
+    screen.click(tab_id(Section::Hints));
+    assert_eq!(screen.focus(), Some(tab_id(Section::Hints)));
+    assert_eq!(
+        rings(&fixture.build(&mut screen)),
+        0,
+        "no ring after a click"
+    );
+    screen.key(&ScreenKey::down(KeyCode::Digit3), &table);
+    assert_eq!(
+        rings(&fixture.build(&mut screen)),
+        1,
+        "a key shows the ring"
+    );
 }
 
 /// J2: on a Siri Remote, up from the top of a page moves the focus to the tabs; up and down
@@ -383,22 +418,73 @@ fn decorations_come_from_the_seed() {
     let seeds: Vec<_> = (0..20).map(book::pick_decorations).collect();
     assert!(seeds.iter().any(|deco| *deco != one));
     for deco in &seeds {
-        if let Some(coffee) = deco.coffee {
-            assert!((70.0..270.0).contains(&coffee.bottom));
-            assert!((-30.0..30.0).contains(&coffee.rotation));
-        }
-        for page in [deco.left, deco.right] {
-            assert!(page.outer.is_none_or(|at| (0.2..0.8).contains(&at)));
-            assert!(page.top.is_none_or(|(at, _)| (0.15..0.75).contains(&at)));
+        let kinds: Vec<_> = deco.kinds().collect();
+        for (index, kind) in kinds.iter().enumerate() {
+            assert!(!kinds[index + 1..].contains(kind), "each kind once");
         }
     }
     let mut fixture = Fixture::new(1440.0, 900.0, many_talks(3));
     let mut screen = JournalScreen::new();
     screen.set_seed(7);
-    fixture.build(&mut screen);
+    let first = fixture.build(&mut screen).part.items;
     fixture.lines = many_talks(2);
     fixture.build(&mut screen);
-    assert_ne!(screen.seed(), 7, "a shorter journal is a new game");
+    fixture.lines = many_talks(3);
+    assert_eq!(
+        screen.seed(),
+        7,
+        "only the world seed decides the decorations"
+    );
+    assert_eq!(fixture.build(&mut screen).part.items, first);
+}
+
+/// Each page (a section and its first page that shows) has its own decorations; the first
+/// People page keeps the seed of the game (journal review 2).
+#[test]
+fn each_page_has_its_own_decorations() {
+    let seed = 7;
+    assert_eq!(book::page_seed(seed, Section::People, 0), seed);
+    let mut seeds = vec![seed];
+    for section in Section::ALL {
+        for page in 0..4 {
+            let each = book::page_seed(seed, section, page);
+            assert_eq!(
+                each,
+                book::page_seed(seed, section, page),
+                "the same each time"
+            );
+            seeds.push(each);
+        }
+    }
+    seeds.sort_unstable();
+    seeds.dedup();
+    assert_eq!(seeds.len(), 1 + Section::ALL.len() * 4 - 1, "all different");
+    let decorations: Vec<_> = seeds.iter().map(|&s| book::pick_decorations(s)).collect();
+    assert!(
+        decorations.windows(2).any(|pair| pair[0] != pair[1]),
+        "the pages do not all look the same"
+    );
+}
+
+/// A page keeps the decorations that it got when it showed first.
+#[test]
+fn a_page_keeps_its_decorations() {
+    let fixture = Fixture::new(1440.0, 900.0, many_talks(3));
+    let mut screen = JournalScreen::new();
+    screen.set_seed(7);
+    let first = fixture.build(&mut screen).part.items;
+    screen.set_section(Section::Hints);
+    let hints = fixture.build(&mut screen).part.items;
+    screen.set_section(Section::People);
+    assert_eq!(fixture.build(&mut screen).part.items, first);
+    let mut fresh = JournalScreen::new();
+    fresh.set_seed(7);
+    fresh.set_section(Section::Hints);
+    assert_eq!(
+        fixture.build(&mut fresh).part.items,
+        hints,
+        "the seed, the section and the page decide them, not the way to the page"
+    );
 }
 
 #[test]
@@ -419,32 +505,48 @@ fn prompts_follow_the_input() {
     assert!(mouse.close.is_none() && mouse.newer.is_none());
 }
 
-/// The seed of the golden pictures in `da-ui-rendering/tests/journal.rs` shows all the
-/// decorations.
-#[test]
-fn the_golden_seed_shows_all_decorations() {
-    let deco = book::pick_decorations(GOLDEN_SEED);
-    assert!(deco.coffee.is_some() && deco.ticket && deco.note && deco.thread);
-    assert!(deco.left.top.is_some() || deco.right.top.is_some());
-    assert!(deco.left.outer.is_some() || deco.right.outer.is_some());
+/// The number of decorations of a page.
+fn decoration_count(deco: book::Decorations) -> usize {
+    deco.count()
 }
 
-/// Search help: the first seeds with all the decorations.
+/// The golden seed: the most decorations, with a liquid mark and an edge item.
+fn is_full(deco: book::Decorations) -> bool {
+    decoration_count(deco) == book::MAX_DECORATIONS
+        && deco.kinds().any(super::decor::Kind::is_liquid)
+        && deco.kinds().any(|kind| !kind.is_liquid())
+}
+
+/// A page (left and right together) has from 0 to 4 decorations, and each count shows up
+/// (journal review 2).
+#[test]
+fn a_page_has_at_most_four_decorations() {
+    let mut counts = [0; book::MAX_DECORATIONS + 1];
+    for seed in 0..2000 {
+        let count = decoration_count(book::pick_decorations(seed));
+        assert!(count <= book::MAX_DECORATIONS, "seed {seed}: {count}");
+        counts[count] += 1;
+    }
+    assert!(counts.iter().all(|&each| each > 0), "{counts:?}");
+}
+
+/// The seed of the golden pictures in `da-ui-rendering/tests/journal.rs` shows the most
+/// decorations, with each sort of them.
+#[test]
+fn the_golden_seed_shows_all_decorations() {
+    assert!(is_full(book::pick_decorations(GOLDEN_SEED)));
+}
+
+/// Search help: the first seeds with the most decorations.
 #[test]
 #[ignore = "a search tool, not a test"]
 fn print_full_seeds() {
-    for seed in 0..200 {
+    for seed in 0..2000 {
         let deco = book::pick_decorations(seed);
-        if deco.coffee.is_some()
-            && deco.ticket
-            && deco.note
-            && deco.thread
-            && (deco.left.top.is_some() || deco.right.top.is_some())
-            && (deco.left.outer.is_some() || deco.right.outer.is_some())
-        {
+        if is_full(deco) {
             println!("seed {seed}: {deco:?}");
         }
     }
 }
 
-const GOLDEN_SEED: u32 = 14;
+const GOLDEN_SEED: u32 = 48;

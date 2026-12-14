@@ -33,6 +33,14 @@ const BOOK_WIDTH: f32 = 1408.0;
 const BOOK_HEIGHT: f32 = 836.0;
 const BOOK_MIN_SCALE: f32 = 0.62;
 const BOOK_MAX_SCALE: f32 = 1.2;
+/// A window this many times as wide as high, too short for the book at
+/// [`BOOK_MIN_SCALE`], gets the short book: the book form at scale 1, as large as the window
+/// (journal review 2).
+const SHORT_BOOK_RATIO: f32 = 1.3;
+const SHORT_BOOK_MIN_WIDTH: f32 = 560.0;
+/// How far the cover of the short book goes past the bottom of the journal: the window
+/// shows no bottom edge of the book (journal review 2).
+const SHORT_BOOK_BELOW: f32 = 40.0;
 /// The page form (`PAGE`).
 const PAGE_MAX_WIDTH: f32 = 640.0;
 const PAGE_WIDE_FROM: f32 = 700.0;
@@ -62,38 +70,14 @@ pub enum Tone {
     Brass,
 }
 
-/// The clips of one page: on the outer edge and on the top edge, each at a place from 0
-/// to 1 along its edge.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct PageDecorations {
-    pub outer: Option<f32>,
-    pub top: Option<(f32, Tone)>,
-}
-
-/// The coffee ring across the gutter: the space under it in journal px and its rotation.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Coffee {
-    pub bottom: f32,
-    pub rotation: f32,
-}
-
-/// The decorations of one game (`pickDecorations` of `journal.js`).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Decorations {
-    pub left: PageDecorations,
-    pub right: PageDecorations,
-    pub coffee: Option<Coffee>,
-    pub ticket: bool,
-    pub note: bool,
-    pub thread: bool,
-}
+pub use super::decor::{Decorations, MAX_DECORATIONS};
 
 /// The random source of `journal.js` (`random`, the "mulberry32" generator), so that a
 /// seed gives the same decorations as in the JS UI.
-struct Random(u32);
+pub(super) struct Random(pub(super) u32);
 
 impl Random {
-    fn next(&mut self) -> f32 {
+    pub(super) fn next(&mut self) -> f32 {
         self.0 = self.0.wrapping_add(0x6D2B_79F5);
         let mut t = self.0;
         t = (t ^ (t >> 15)).wrapping_mul(t | 1);
@@ -106,55 +90,50 @@ impl Random {
         value
     }
 
-    fn maybe(&mut self, chance: f32) -> bool {
-        self.next() < chance
+    /// A value from `from` to `to`.
+    pub(super) fn between(&mut self, from: f32, to: f32) -> f32 {
+        from + self.next() * (to - from)
+    }
+
+    /// A whole number from 0 to `count` − 1 (0 when `count` is 0).
+    pub(super) fn below(&mut self, count: usize) -> usize {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss,
+            reason = "a value from 0 to 1 times a small count"
+        )]
+        let index = (self.next() * count as f32) as usize;
+        index.min(count.saturating_sub(1))
     }
 }
 
-/// The decorations of the seed `seed`.
+/// The decorations of the seed `seed` ([`super::decor::pick`]).
 #[must_use]
 pub fn pick_decorations(seed: u32) -> Decorations {
-    let mut random = Random(seed);
-    let page = |random: &mut Random| {
-        let outer = random.maybe(0.6).then(|| 0.2 + random.next() * 0.6);
-        let top = random.maybe(0.6).then(|| {
-            let at = 0.15 + random.next() * 0.6;
-            let tone = if random.maybe(0.5) {
-                Tone::Brass
-            } else {
-                Tone::Steel
-            };
-            (at, tone)
-        });
-        PageDecorations { outer, top }
-    };
-    let left = page(&mut random);
-    let right = page(&mut random);
-    let coffee = random.maybe(0.5).then(|| Coffee {
-        bottom: 70.0 + random.next() * 200.0,
-        rotation: -30.0 + random.next() * 60.0,
-    });
-    Decorations {
-        left,
-        right,
-        coffee,
-        ticket: random.maybe(0.7),
-        note: random.maybe(0.7),
-        thread: random.maybe(0.7),
-    }
+    super::decor::pick(seed)
 }
 
-/// A new seed after `seed` (the JS UI took a new random seed when the journal got shorter).
+/// The seed of the decorations of one page: the first page that shows (`page`) of
+/// `section`, in a game of `seed`. Only these three values decide the decorations, so a
+/// saved game needs to keep none of them. Each page gets its own decorations (journal review 2);
+/// the first People page keeps the seed of the game.
 #[must_use]
-pub fn next_seed(seed: u32) -> u32 {
-    let mut random = Random(seed);
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "a value from 0 to 1 times 2^32 fits in u32"
-    )]
-    let next = (f64::from(random.next()) * 4_294_967_296.0) as u32;
-    next
+pub fn page_seed(seed: u32, section: Section, page: usize) -> u32 {
+    let index = Section::ALL
+        .iter()
+        .position(|&each| each == section)
+        .unwrap_or_default();
+    if index == 0 && page == 0 {
+        return seed;
+    }
+    // SplitMix64 of the seed, the section and the page.
+    let mut z = (u64::from(seed) << 32 | (index as u64) << 24 | (page as u64 & 0xFF_FFFF))
+        .wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    (z >> 32) as u32
 }
 
 // Geometry.
@@ -179,14 +158,15 @@ pub struct Frame {
     pub safe: RectF,
     /// The height of the top bar, in CSS px.
     pub bar: f32,
-    /// The gamepad lifts the top tabs (`.is-lifted`).
-    pub lifted: bool,
+    /// The short book: the book form at scale 1 in a short, wide window. The cover takes
+    /// the size of the journal and has narrower margins.
+    pub short: bool,
 }
 
 impl Frame {
     /// The form and the scale for the window of `layout` (`chooseForm`).
     #[must_use]
-    pub fn new(layout: &Layout, input: InputKind) -> Self {
+    pub fn new(layout: &Layout) -> Self {
         let viewport = &layout.viewport;
         #[expect(clippy::cast_possible_truncation, reason = "window sizes fit in f32")]
         let (w, h, dpr) = (
@@ -206,9 +186,20 @@ impl Frame {
         let book_scale = (safe.width / BOOK_WIDTH)
             .min((safe.height - BAR_BOOK) / BOOK_HEIGHT)
             .min(BOOK_MAX_SCALE);
+        let short = book_scale < BOOK_MIN_SCALE
+            && safe.width >= SHORT_BOOK_MIN_WIDTH
+            && safe.width >= safe.height * SHORT_BOOK_RATIO;
         let (form, scale, width, height, bar) =
             if book_scale >= BOOK_MIN_SCALE && safe.width >= safe.height - BAR_BOOK {
                 (Form::Book, book_scale, BOOK_WIDTH, BOOK_HEIGHT, BAR_BOOK)
+            } else if short {
+                (
+                    Form::Book,
+                    1.0,
+                    safe.width,
+                    safe.height - BAR_PAGE,
+                    BAR_PAGE,
+                )
             } else {
                 let page_height = safe.height - BAR_PAGE;
                 let scale = if safe.width >= PAGE_WIDE_FROM {
@@ -242,14 +233,32 @@ impl Frame {
             window: RectF::new(0.0, 0.0, w, h),
             safe,
             bar,
-            lifted: form == Form::Page && input == InputKind::Gamepad,
+            short,
         }
+    }
+
+    /// The form of the sizes of the content (text, mini maps, map sheet): the short book has
+    /// the two pages of the book form with the sizes of the page form.
+    #[must_use]
+    pub const fn content_form(&self) -> Form {
+        if self.short { Form::Page } else { self.form }
     }
 
     /// A point in journal px, in device px.
     #[must_use]
     pub fn pt(&self, x: f32, y: f32) -> PointF {
         PointF::new(self.origin.x + x * self.k, self.origin.y + y * self.k)
+    }
+
+    /// A rect in device px, in journal px.
+    #[must_use]
+    pub fn journal_rect(&self, rect: RectF) -> RectF {
+        RectF::new(
+            (rect.x - self.origin.x) / self.k,
+            (rect.y - self.origin.y) / self.k,
+            rect.width / self.k,
+            rect.height / self.k,
+        )
     }
 
     /// A rect in journal px, in device px.
@@ -278,11 +287,26 @@ impl Frame {
     #[must_use]
     pub fn book(&self) -> RectF {
         match self.form {
+            Form::Book if self.short => RectF::new(
+                52.0,
+                6.0,
+                self.width - 52.0 - 12.0,
+                self.height - 6.0 + SHORT_BOOK_BELOW,
+            ),
             Form::Book => RectF::new(64.0, 8.0, 1280.0, 788.0),
-            Form::Page => {
-                let top = if self.lifted { 48.0 } else { 34.0 };
-                RectF::new(10.0, top, self.width - 20.0, self.height - top)
-            }
+            Form::Page => RectF::new(10.0, 34.0, self.width - 20.0, self.height - 34.0),
+        }
+    }
+
+    /// The part of the cover that the window shows, in journal px: the side tabs and the
+    /// decorations stay in it.
+    #[must_use]
+    pub fn shown_book(&self) -> RectF {
+        let book = self.book();
+        if self.short {
+            RectF::new(book.x, book.y, book.width, book.height - SHORT_BOOK_BELOW)
+        } else {
+            book
         }
     }
 
@@ -322,6 +346,7 @@ impl Frame {
     #[must_use]
     pub fn content(&self, footer: bool) -> Vec<RectF> {
         let (top, right, bottom, left) = match self.form {
+            Form::Book if self.short => (24.0, 24.0, 30.0, 24.0),
             Form::Book => (34.0, 40.0, 22.0, 40.0),
             Form::Page => (40.0, 18.0, 12.0, 22.0),
         };
@@ -400,6 +425,9 @@ pub struct Begun {
     bar: Vec<A11yNode>,
     /// Where the closed tabs go in [`Self::items`]: on the cover, under the pages.
     tabs_at: usize,
+    /// Where the liquid marks of each page go in [`Self::items`]: on the paper, under its
+    /// shading.
+    marks_at: Vec<usize>,
 }
 
 /// The whole screen.
@@ -437,29 +465,19 @@ pub fn begin(frame: &Frame, state: &FrameState<'_>, view: &JournalView<'_>) -> B
     for (rect, left) in stack_rects(frame) {
         stack(&mut items, frame, rect, left);
     }
+    let mut marks_at = Vec::new();
     for (index, page) in frame.pages().iter().enumerate() {
         let left = frame.form == Form::Book && index == 0;
+        // The liquid marks go on the paper, under its shading.
+        marks_at.push(items.len() + 1);
         paper_page(&mut items, frame, *page, left);
-    }
-    if frame.form == Form::Book {
-        let decorations = state.decorations;
-        if let Some(coffee) = decorations.coffee {
-            coffee_ring(&mut items, frame, coffee);
-        }
-        edge_items(&mut items, frame, decorations);
-        let pages = frame.pages();
-        for (page, (deco, left)) in pages
-            .iter()
-            .zip([(decorations.left, true), (decorations.right, false)])
-        {
-            page_clips(&mut items, frame, *page, deco, left);
-        }
     }
     Begun {
         items,
         hits,
         bar,
         tabs_at,
+        marks_at,
     }
 }
 
@@ -474,18 +492,31 @@ pub fn finish(
 ) -> Finished {
     let mut items = std::mem::take(&mut begun.items);
     let mut hits = std::mem::take(&mut begun.hits);
+    let content_at = items.len();
     items.extend(body.items);
     hits.extend(body.hits);
     let ctx = frame.ctx(view);
     let mut closed_tabs = Vec::new();
     let tabs = draw_tabs(&mut closed_tabs, &mut items, &mut hits, frame, state, &ctx);
-    items.splice(begun.tabs_at..begun.tabs_at, closed_tabs);
-    if frame.form == Form::Book && !body.caption.is_empty() {
+    // The short book has no bottom edge for the caption: only its accessibility node stays.
+    if frame.form == Form::Book && !frame.short && !body.caption.is_empty() {
         let caption = Text::new(&ctx, &body.caption, FontRole::Ui, 15.0, text::MUTED);
         let width = ctx.text_width(&caption);
         let mid = frame.pt(frame.width / 2.0, frame.height - 8.0 - 9.0);
         items.push(ctx.text(mid.x - width / 2.0, mid.y, caption));
     }
+    if frame.form == Form::Book {
+        decorate(
+            &mut items,
+            frame,
+            state,
+            view,
+            begun,
+            content_at,
+            &closed_tabs,
+        );
+    }
+    items.splice(begun.tabs_at..begun.tabs_at, closed_tabs);
     if frame.form == Form::Page && body.scrolls {
         fade(&mut items, frame, state, &ctx);
     }
@@ -577,13 +608,13 @@ fn top_bar(
         s: d,
         painter: view.painter,
     };
+    // The bar is as wide as the leather cover (the user, journal review 2), inside the safe
+    // area.
     let pad = if frame.form == Form::Book { 32.0 } else { 16.0 };
-    let bar = RectF::new(
-        frame.safe.x + pad,
-        frame.safe.y,
-        (frame.safe.width - 2.0 * pad).max(0.0),
-        frame.bar,
-    );
+    let cover = frame.rect(frame.book());
+    let left = (cover.x / d).max(frame.safe.x + pad);
+    let right = ((cover.x + cover.width) / d).min(frame.safe.x + frame.safe.width - pad);
+    let bar = RectF::new(left, frame.safe.y, (right - left).max(0.0), frame.bar);
     let mid = bar.y + bar.height / 2.0;
     let dev = |rect: RectF| RectF::new(rect.x * d, rect.y * d, rect.width * d, rect.height * d);
     let keyed = matches!(state.input, InputKind::Keyboard | InputKind::Gamepad);
@@ -1013,20 +1044,6 @@ fn paper_page(items: &mut Vec<DrawItem>, frame: &Frame, page: RectF, left: bool)
     ));
 }
 
-/// The corners of a rect of `width` × `height` at `center`, turned by `degrees`.
-fn turned_rect(center: PointF, width: f32, height: f32, degrees: f32) -> Vec<PointF> {
-    [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)]
-        .iter()
-        .map(|&(fx, fy)| {
-            turn(
-                center,
-                PointF::new(center.x + fx * width, center.y + fy * height),
-                degrees,
-            )
-        })
-        .collect()
-}
-
 /// `point` turned by `degrees` (clockwise on the screen) around `center`.
 fn turn(center: PointF, point: PointF, degrees: f32) -> PointF {
     let (sin, cos) = (degrees * PI / 180.0).sin_cos();
@@ -1035,173 +1052,6 @@ fn turn(center: PointF, point: PointF, degrees: f32) -> PointF {
         center.x + dx * cos - dy * sin,
         center.y + dx * sin + dy * cos,
     )
-}
-
-/// The coffee ring across the gutter (`.jr-coffee`): four quarter borders with the colors
-/// of `border-color`, turned.
-fn coffee_ring(items: &mut Vec<DrawItem>, frame: &Frame, coffee: Coffee) {
-    let k = frame.k;
-    let book = frame.book();
-    let center = frame.pt(
-        book.x + book.width / 2.0,
-        book.y + book.height - coffee.bottom - 36.0,
-    );
-    for (start, alpha) in [(-135.0, 0.22), (-45.0, 0.12), (45.0, 0.2), (135.0, 0.26)] {
-        items.push(DrawItem::Fill {
-            shape: Shape::RingArc {
-                center,
-                inner_radius: 32.0 * k,
-                outer_radius: 36.0 * k,
-                start_deg: start + coffee.rotation.round(),
-                sweep_deg: 90.0,
-            },
-            paint: Paint::Solid(rgba(120, 72, 28, alpha)),
-        });
-    }
-}
-
-/// The ticket, the note and the thread on the right edge (`.jr-edge`).
-fn edge_items(items: &mut Vec<DrawItem>, frame: &Frame, decorations: &Decorations) {
-    let k = frame.k;
-    let book = frame.book();
-    let right = book.x + book.width - 4.0;
-    let piece = |items: &mut Vec<DrawItem>,
-                 top: f32,
-                 width: f32,
-                 height: f32,
-                 degrees: f32,
-                 paint: Paint,
-                 key: u64| {
-        let center = frame.pt(right - width / 2.0, book.y + top + height / 2.0);
-        let polygon = Shape::Polygon(turned_rect(center, width * k, height * k, degrees));
-        items.push(shadow(
-            key,
-            polygon.clone(),
-            PointF::new(0.0, 2.0 * k),
-            3.0 * k,
-            0.0,
-            rgba(0, 0, 0, 0.45),
-            false,
-        ));
-        items.push(DrawItem::Fill {
-            shape: polygon,
-            paint,
-        });
-        (center, width * k, height * k)
-    };
-    if decorations.ticket {
-        let (center, width, height) = piece(
-            items,
-            150.0,
-            46.0,
-            24.0,
-            -7.0,
-            Paint::Solid(Rgba::rgb(0xC9, 0x9A, 0x5B)),
-            10,
-        );
-        let left = turned_rect(center, width, height, -7.0);
-        let mut dots = Stroke::new(2.0 * k, Paint::Solid(rgba(60, 36, 14, 0.6)));
-        dots.dash = Some(Dash {
-            on: 2.0 * k,
-            off: 2.0 * k,
-            offset: 0.0,
-        });
-        let inner =
-            |a: PointF, b: PointF| PointF::new(a.x + (b.x - a.x) * 0.02, a.y + (b.y - a.y) * 0.02);
-        items.push(DrawItem::Stroke {
-            shape: Shape::Path(vec![
-                PathCmd::MoveTo(inner(left[0], left[1])),
-                PathCmd::LineTo(inner(left[3], left[2])),
-            ]),
-            stroke: dots,
-        });
-    }
-    if decorations.note {
-        let (center, width, height) = piece(
-            items,
-            520.0,
-            40.0,
-            34.0,
-            9.0,
-            Paint::Solid(Rgba::rgb(0xDC, 0xD8, 0xC0)),
-            11,
-        );
-        items.push(DrawItem::Fill {
-            shape: Shape::Polygon(turned_rect(center, width, height, 9.0)),
-            paint: Paint::Lines(LinePattern {
-                angle_deg: 9.0,
-                period_px: 7.0 * k,
-                line_px: k,
-                color: rgba(70, 90, 120, 0.25),
-                background: None,
-            }),
-        });
-    }
-    if decorations.thread {
-        piece(
-            items,
-            610.0,
-            44.0,
-            3.0,
-            -3.0,
-            Paint::Solid(Rgba::rgb(0x8A, 0x2A, 0x1E)),
-            12,
-        );
-    }
-}
-
-/// The clips of one page (`decoratePage`).
-fn page_clips(
-    items: &mut Vec<DrawItem>,
-    frame: &Frame,
-    page: RectF,
-    deco: PageDecorations,
-    left: bool,
-) {
-    if let Some((at, tone)) = deco.top {
-        clip(
-            items,
-            frame,
-            Clip {
-                x: page.x + (60.0 + at * 420.0).round(),
-                y: page.y - 12.0 * 0.75,
-                rotation: 4.0,
-                size: 0.75,
-                tone,
-            },
-        );
-    }
-    if let Some(at) = deco.outer {
-        let size = 0.8;
-        let y = page.y + (80.0 + at * 480.0).round();
-        // The clip lies across the page edge, about 20 px high: not over a side tab.
-        let middle = y + 30.0 * size;
-        let book = frame.book();
-        let on_tab = left
-            && (0..Section::ALL.len()).any(|index| {
-                let tab = side_tab(book, index);
-                middle + 10.0 > tab.y && middle - 10.0 < tab.y + tab.height
-            });
-        if on_tab {
-            return;
-        }
-        let x = if left {
-            page.x - 10.0
-        } else {
-            page.x + page.width + 10.0 - 24.0 * size
-        };
-        clip(
-            items,
-            frame,
-            Clip {
-                x,
-                y,
-                rotation: if left { -88.0 } else { 92.0 },
-                size,
-                tone: Tone::Steel,
-            },
-        );
-    }
 }
 
 /// A paper clip: the top left corner of its 24 × 60 box (scaled by `size`) in journal px,
@@ -1312,6 +1162,126 @@ fn clip(items: &mut Vec<DrawItem>, frame: &Frame, clip: Clip) {
         shape: path(&[(3.2, 44.0), (3.2, 12.0)]),
         stroke: stroke(0.6, Paint::Solid(rgba(255, 255, 255, 0.5))),
     });
+}
+
+/// Places and draws the decorations of the spread ([`super::decor`]) around what
+/// `items` from `content_at` and the closed tabs draw: the liquid marks under the page
+/// shading, the edge items on top.
+fn decorate(
+    items: &mut Vec<DrawItem>,
+    frame: &Frame,
+    state: &FrameState<'_>,
+    view: &JournalView<'_>,
+    begun: &Begun,
+    content_at: usize,
+    closed_tabs: &[DrawItem],
+) {
+    let blocked: Vec<RectF> = items[content_at..]
+        .iter()
+        .chain(closed_tabs)
+        .filter_map(|item| item_bounds(item, view.painter))
+        .map(|rect| frame.journal_rect(rect))
+        .chain(corner_rects(frame))
+        .collect();
+    let space = super::decor::Space::new(frame.width, frame.height, frame.pages(), &blocked);
+    let drawn = super::decor::draw(frame, state.decorations, space, view.painter);
+    for (at, marks) in begun.marks_at.iter().zip(drawn.marks).rev() {
+        items.splice(*at..*at, marks);
+    }
+    items.extend(drawn.edge);
+}
+
+/// The bounds of what an item draws, in device px (none for shadows, clips and layers).
+fn item_bounds(item: &DrawItem, measure: &dyn crate::TextMeasure) -> Option<RectF> {
+    let grow = |rect: RectF, by: f32| {
+        RectF::new(
+            rect.x - by,
+            rect.y - by,
+            rect.width + by * 2.0,
+            rect.height + by * 2.0,
+        )
+    };
+    match item {
+        #[expect(clippy::cast_precision_loss, reason = "screen sizes fit in f32")]
+        DrawItem::FillRect { rect, .. } => Some(RectF::new(
+            rect.x as f32,
+            rect.y as f32,
+            rect.width as f32,
+            rect.height as f32,
+        )),
+        DrawItem::Fill { shape, .. } => shape_bounds(shape),
+        DrawItem::Stroke { shape, stroke } => {
+            shape_bounds(shape).map(|rect| grow(rect, stroke.width / 2.0))
+        }
+        #[expect(clippy::cast_precision_loss, reason = "screen sizes fit in f32")]
+        DrawItem::Image(image) => Some(RectF::new(
+            image.dest.x as f32,
+            image.dest.y as f32,
+            image.dest.width as f32,
+            image.dest.height as f32,
+        )),
+        DrawItem::Text(line) => {
+            let width: f32 = line
+                .spans
+                .iter()
+                .map(|span| measure.width(&span.text, &span.style))
+                .sum();
+            let width = line.max_width.map_or(width, |most| width.min(most));
+            let height = line
+                .spans
+                .iter()
+                .map(|span| span.style.size_px * LINE_HEIGHT_EM)
+                .fold(0.0, f32::max);
+            Some(RectF::new(line.origin.x, line.origin.y, width, height))
+        }
+        _ => None,
+    }
+}
+
+/// The bounds of a shape, in its own units.
+fn shape_bounds(shape: &Shape) -> Option<RectF> {
+    match shape {
+        Shape::Rect(rect) | Shape::Ellipse(rect) | Shape::RoundRect { rect, .. } => Some(*rect),
+        Shape::RingArc {
+            center,
+            outer_radius,
+            ..
+        } => Some(RectF::new(
+            center.x - outer_radius,
+            center.y - outer_radius,
+            outer_radius * 2.0,
+            outer_radius * 2.0,
+        )),
+        Shape::Polygon(points) => {
+            (!points.is_empty()).then(|| crate::hud::bubble::bounds_of(points))
+        }
+        Shape::Path(commands) => {
+            let points: Vec<PointF> = commands
+                .iter()
+                .filter_map(|command| match command {
+                    PathCmd::MoveTo(point) | PathCmd::LineTo(point) => Some(*point),
+                    PathCmd::QuadTo { to, .. } | PathCmd::CubicTo { to, .. } => Some(*to),
+                    PathCmd::Close => None,
+                })
+                .collect();
+            (!points.is_empty()).then(|| crate::hud::bubble::bounds_of(&points))
+        }
+    }
+}
+
+/// The brass corners of the book, in journal px: no decoration covers them.
+fn corner_rects(frame: &Frame) -> Vec<RectF> {
+    let book = frame.shown_book();
+    let size = 48.0;
+    [
+        (book.x, book.y),
+        (book.x + book.width - size, book.y),
+        (book.x, book.y + book.height - size),
+        (book.x + book.width - size, book.y + book.height - size),
+    ]
+    .into_iter()
+    .map(|(x, y)| RectF::new(x - 8.0, y - 8.0, size + 8.0, size + 8.0))
+    .collect()
 }
 
 /// A strip of cellophane tape (`tapeHtml`): its box in journal px, turned around its middle.
@@ -1542,64 +1512,102 @@ fn draw_tabs(
     ctx: &Ctx<'_>,
 ) -> Vec<A11yNode> {
     let k = frame.k;
-    let book = frame.book();
+    let book = frame.shown_book();
     let side = frame.form == Form::Book;
-    let label_size = if side { 14.0 } else { 13.0 };
+    let label_size = match (side, compact_tabs(book)) {
+        (true, false) => 14.0,
+        (true, true) => 12.0,
+        (false, _) => 13.0,
+    };
     let mut nodes = Vec::new();
     let mut fasteners = Vec::new();
     let mut closed_fasteners = Vec::new();
     let mut closed = Vec::new();
     let mut x = book.x + 24.0;
+    let zoom = if state.input == InputKind::Gamepad {
+        0.7
+    } else {
+        0.85
+    };
+    let small = Ctx {
+        s: k * zoom,
+        ..*ctx
+    };
+    let mut label_style = ctx.style(FontRole::UiBold, label_size);
+    label_style.letter_spacing_em = 0.08;
+    let label_of = |section: Section| Text {
+        words: section.title(),
+        role: FontRole::UiBold,
+        style: label_style,
+        color: ink::INK,
+        max_width: None,
+    };
+    // The top tabs all have one width, the same for each open tab: the longest name and the
+    // widest key or button (journal review 2).
+    let top_width = Section::ALL.iter().enumerate().fold(
+        (0.0_f32, 0.0_f32),
+        |(name, keys), (index, &section)| {
+            let symbols = tab_symbols(state, section, index);
+            let symbols_w = if symbols.is_empty() {
+                0.0
+            } else {
+                4.0 + small.symbols_width(&symbols, 4.0) / k
+            };
+            (
+                name.max(ctx.text_width(&label_of(section)) / k),
+                keys.max(symbols_w),
+            )
+        },
+    );
+    // Each tab keeps room for the widest key or button, also when it shows none (the open
+    // tab), so that its name does not move (journal review 2).
+    let keys_room = top_width.1;
+    let side_keys_room = Section::ALL
+        .iter()
+        .enumerate()
+        .map(|(index, &section)| {
+            let symbols = tab_symbols(state, section, index);
+            if symbols.is_empty() {
+                0.0
+            } else {
+                6.0 + symbols
+                    .iter()
+                    .map(|symbol| small.symbol_size(symbol).1 / k)
+                    .fold(0.0, f32::max)
+            }
+        })
+        .fold(0.0, f32::max);
+    // A narrow cover (a phone) gets smaller gaps and tabs, so that the row stays on it.
+    #[expect(clippy::cast_precision_loss, reason = "three tabs")]
+    let count = Section::ALL.len() as f32;
+    let room = book.width - 24.0 - 12.0;
+    let (top_width, top_gap) = {
+        let width = 14.0 + top_width.0 + top_width.1 + 14.0;
+        if count * width + (count - 1.0) * 12.0 <= room {
+            (width, 12.0)
+        } else {
+            let gap = 6.0;
+            (((room - (count - 1.0) * gap) / count).min(width), gap)
+        }
+    };
     for (index, &section) in Section::ALL.iter().enumerate() {
         let on = section == state.section;
         let symbols = tab_symbols(state, section, index);
-        let zoom = if state.input == InputKind::Gamepad {
-            0.7
-        } else {
-            0.85
-        };
-        let small = Ctx {
-            s: k * zoom,
-            ..*ctx
-        };
         let symbols_w = small.symbols_width(&symbols, 4.0) / k;
         let symbols_h = symbols
             .iter()
             .map(|symbol| small.symbol_size(symbol).1 / k)
             .fold(0.0, f32::max);
-        let mut label_style = ctx.style(FontRole::UiBold, label_size);
-        label_style.letter_spacing_em = 0.08;
-        let label = Text {
-            words: section.title(),
-            role: FontRole::UiBold,
-            style: label_style,
-            color: ink::INK,
-            max_width: None,
-        };
+        let label = label_of(section);
         let label_w = ctx.text_width(&label) / k;
+        // The key or the gamepad button is at the right of the name (journal review 2).
+        let content_w = label_w + keys_room;
         let rect = if side {
             side_tab(book, index)
         } else {
-            let keyboard_row = state.input == InputKind::Keyboard;
-            let content_w = if keyboard_row {
-                label_w
-                    + if symbols.is_empty() {
-                        0.0
-                    } else {
-                        4.0 + symbols_w
-                    }
-            } else {
-                label_w.max(symbols_w)
-            };
             // The open tab keeps the size and the place of the others (W8).
-            let width = 14.0 + content_w + 14.0;
-            let (top, height) = if frame.lifted {
-                (-14.0, 54.0)
-            } else {
-                (0.0, 40.0)
-            };
-            let rect = RectF::new(x, book.y - 30.0 + top, width, height);
-            x += width + 12.0;
+            let rect = RectF::new(x, book.y - 30.0, top_width, 40.0);
+            x += top_width + top_gap;
             rect
         };
         let device = frame.rect(rect);
@@ -1674,8 +1682,7 @@ fn draw_tabs(
                 ..label
             };
             let word_w = ctx.text_width(&word) / k;
-            let gap = if symbols.is_empty() { 0.0 } else { 6.0 };
-            let total = word_w + gap + symbols_h;
+            let total = word_w + side_keys_room;
             let top = rect.y + (rect.height - total) / 2.0;
             let cx = rect.x + area_w / 2.0;
             let center = frame.pt(cx, top + word_w / 2.0);
@@ -1687,45 +1694,22 @@ fn draw_tabs(
                     center,
                     degrees: -90.0,
                 }),
+                fade: None,
             }));
             layer.push(ctx.text(center.x - word_w * k / 2.0, center.y, word));
             layer.push(DrawItem::PopLayer);
             if !symbols.is_empty() {
-                let at = frame.pt(cx - symbols_w / 2.0, top + word_w + gap + symbols_h / 2.0);
+                let at = frame.pt(cx - symbols_w / 2.0, top + word_w + 6.0 + symbols_h / 2.0);
                 small.symbols(layer, &symbols, at.x, at.y, 4.0);
             }
         } else {
-            let pad_top = if frame.lifted { 6.0 } else { 0.0 };
-            let keyboard_row = state.input == InputKind::Keyboard;
-            let content_h = if keyboard_row || symbols.is_empty() {
-                (label_size * 1.2).max(symbols_h)
-            } else {
-                label_size * 1.2 + 4.0 + symbols_h
-            };
-            let top = if frame.lifted {
-                rect.y + pad_top
-            } else {
-                rect.y + (rect.height - content_h) / 2.0
-            };
-            if keyboard_row {
-                let mid = top + content_h / 2.0;
-                let at = frame.pt(rect.x + 14.0, mid);
-                layer.push(ctx.text(at.x, at.y, label));
-                if !symbols.is_empty() {
-                    small.symbols(layer, &symbols, at.x + (label_w + 4.0) * k, at.y, 4.0);
-                }
-            } else {
-                let content_w = label_w.max(symbols_w);
-                let cx = rect.x + 14.0 + content_w / 2.0;
-                let at = frame.pt(cx - label_w / 2.0, top + label_size * 0.6);
-                layer.push(ctx.text(at.x, at.y, label));
-                if !symbols.is_empty() {
-                    let at = frame.pt(
-                        cx - symbols_w / 2.0,
-                        top + label_size * 1.2 + 4.0 + symbols_h / 2.0,
-                    );
-                    small.symbols(layer, &symbols, at.x, at.y, 4.0);
-                }
+            let at = frame.pt(
+                rect.x + (rect.width - content_w) / 2.0,
+                rect.y + rect.height / 2.0,
+            );
+            layer.push(ctx.text(at.x, at.y, label));
+            if !symbols.is_empty() {
+                small.symbols(layer, &symbols, at.x + (label_w + 4.0) * k, at.y, 4.0);
             }
         }
         let id = tab_id(section);
@@ -1773,9 +1757,30 @@ fn draw_tabs(
 /// The side tab `index` of the book form, in journal px, without the part that reaches
 /// onto the page.
 fn side_tab(book: RectF, index: usize) -> RectF {
+    let (top, step) = side_tab_rhythm(book);
     #[expect(clippy::cast_precision_loss, reason = "three tabs")]
-    let y = book.y + 70.0 + index as f32 * (118.0 + 14.0);
-    RectF::new(book.x - 44.0, y, 70.0, 118.0)
+    let y = book.y + top + index as f32 * step;
+    RectF::new(book.x - 44.0, y, 70.0, step - SIDE_TAB_GAP)
+}
+
+const SIDE_TAB_GAP: f32 = 14.0;
+const SIDE_TAB_LENGTH: f32 = 118.0;
+const SIDE_TAB_TOP: f32 = 70.0;
+
+/// The space above the first side tab and the step from one tab to the next. A cover too
+/// short for the normal tabs (the short book) gets tabs that share its height.
+fn side_tab_rhythm(book: RectF) -> (f32, f32) {
+    let step = SIDE_TAB_LENGTH + SIDE_TAB_GAP;
+    if book.height >= SIDE_TAB_TOP + 3.0 * step + SIDE_TAB_TOP {
+        return (SIDE_TAB_TOP, step);
+    }
+    let top = 12.0;
+    (top, (book.height - 2.0 * top + SIDE_TAB_GAP) / 3.0)
+}
+
+/// Is the side tab shorter than normal?
+fn compact_tabs(book: RectF) -> bool {
+    side_tab_rhythm(book).1 < SIDE_TAB_LENGTH + SIDE_TAB_GAP
 }
 
 /// How far the open tab reaches onto its page, in journal px: under the clip or the
@@ -1821,7 +1826,7 @@ fn fastener(items: &mut Vec<DrawItem>, frame: &Frame, section: Section, side: bo
                 frame,
                 edge + (reach - 16.0) / 2.0,
                 tab.y + 12.0,
-                94.0,
+                (tab.height - 24.0).min(94.0),
                 16.0,
                 false,
             ),

@@ -468,7 +468,7 @@ impl SectionBody for MapSheet {
         let ctx = view.ctx;
         let k = ctx.s;
         let journal = view.journal;
-        let metrics = Metrics::new(view.form);
+        let metrics = Metrics::new(view.content_form);
         let gap = PAGE_GAP * k;
         let mut out = SectionOut {
             pages: vec![Vec::new(); view.pages.len()],
@@ -575,7 +575,9 @@ impl SectionBody for MapSheet {
             // Book form: the prompts go to the bottom of the page (margin-top auto) when the
             // page has room.
             let free = (rect.height - natural).max(0.0);
+            let fade = self.scroll.fade_layer(page, rect);
             let mut items = vec![DrawItem::PushClip(Shape::Rect(rect))];
+            items.extend(fade.map(DrawItem::PushLayer));
             let mut nodes = Vec::new();
             let mut y = 0.0;
             for (part, height) in parts {
@@ -636,6 +638,7 @@ impl SectionBody for MapSheet {
                                 ),
                                 degrees: metrics.tilt,
                             }),
+                            fade: None,
                         }));
                         items.push(shadow(
                             0x4A53_4854_0000_0000 ^ u64::from(sheet_side.to_bits()),
@@ -724,6 +727,9 @@ impl SectionBody for MapSheet {
                 }
                 y += height + gap;
             }
+            if fade.is_some() {
+                items.push(DrawItem::PopLayer);
+            }
             items.push(DrawItem::PopClip);
             out.items.extend(items);
             if let Some(slot) = out.pages.get_mut(page) {
@@ -742,6 +748,15 @@ impl SectionBody for MapSheet {
             };
             let people = self.bubble_people(journal);
             let bounds = view.pages[page];
+            let spread = (view.form == Form::Book && page == 1).then(|| {
+                let left = view.pages[0];
+                RectF::new(
+                    left.x,
+                    left.y.min(bounds.y),
+                    bounds.x + bounds.width - left.x,
+                    (left.y + left.height).max(bounds.y + bounds.height) - left.y.min(bounds.y),
+                )
+            });
             let built = bubble::build(
                 ctx,
                 &BubbleInput {
@@ -753,6 +768,7 @@ impl SectionBody for MapSheet {
                     prompts: &prompts,
                     anchor,
                     bounds,
+                    spread,
                     room_css: bounds.width / k,
                 },
             );

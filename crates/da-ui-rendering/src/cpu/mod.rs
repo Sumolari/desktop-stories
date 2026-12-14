@@ -246,9 +246,7 @@ impl CpuRenderer {
                 }
                 DrawItem::PopLayer => {
                     if let Some((mut pixmap, layer)) = layers.pop() {
-                        if let Some(filter) = layer.filter {
-                            effects::apply_filter(&mut pixmap, filter);
-                        }
+                        effects::finish_layer(&mut pixmap, layer, surface.origin.1);
                         let below = layers.last_mut().map_or(&mut *base, |(pixmap, _)| pixmap);
                         below.draw_pixmap(
                             0,
@@ -334,9 +332,7 @@ impl CpuRenderer {
             bounds,
         };
         self.draw_items(items, &mut pixmap, inner, None);
-        if let Some(filter) = layer.filter {
-            effects::apply_filter(&mut pixmap, filter);
-        }
+        effects::finish_layer(&mut pixmap, layer, bounds.y);
         Some(pixmap)
     }
 

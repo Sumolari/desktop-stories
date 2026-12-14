@@ -208,6 +208,7 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
                 filter: None,
                 cache: None,
                 rotation: None,
+                fade: None,
             }));
         }
         item_box(&mut items, ctx, *place, selected, hover);
@@ -835,6 +836,7 @@ fn draw_hint_lines(
                     filter: None,
                     cache: None,
                     rotation: None,
+                    fade: None,
                 }));
             }
             let mut pen = ctx.symbols(items, &hint.symbols, left, mid, 3.0);

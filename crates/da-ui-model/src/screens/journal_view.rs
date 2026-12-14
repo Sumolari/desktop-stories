@@ -56,8 +56,12 @@
 //! - Open: push [`crate::screens::ScreenId::Journal`] (the stack pauses the game) and call
 //!   [`JournalScreen::reset`]. The Map button and the map key open the journal on the Map
 //!   section (A57): call [`JournalScreen::set_section`] with [`Section::Map`] after `reset`.
-//! - New game or open file: [`JournalScreen::set_seed`] with a new seed (the decorations
-//!   change). The screen also picks new decorations when the journal gets shorter.
+//! - New game or open file: [`JournalScreen::set_seed`] with the world seed (0 for a game
+//!   with no world). Each page (a section and its first page that shows) has its own
+//!   decorations, from [`book::page_seed`]: only the world seed, the section and the page
+//!   decide them, so a saved game keeps nothing for them (the JS UI took a new random seed
+//!   when the journal got shorter; this port does not). The screen picks them once, when
+//!   the page shows first.
 //! - Each frame, while the journal is the top screen: make the prompts with
 //!   [`journal_prompts`] for the current input, and call [`JournalScreen::build`] with a
 //!   [`JournalView`]: `lines` is `Play::journal`, `requests` is `Play::journal_requests`,
@@ -93,6 +97,7 @@
 pub mod book;
 pub mod bubble;
 pub mod chart;
+pub mod decor;
 pub mod hints;
 pub mod map_input;
 pub mod map_sheet;
@@ -335,6 +340,8 @@ pub struct SectionView<'a> {
     /// The drawing context of the book: `ctx.s` is device px for each journal px.
     pub ctx: &'a Ctx<'a>,
     pub form: Form,
+    /// The form of the sizes of the content: [`book::Frame::content_form`].
+    pub content_form: Form,
     /// The content rect of each page, in device px: book form, the left page and the
     /// right page; page form, the one page (down to the bottom of the page).
     pub pages: &'a [RectF],
@@ -438,12 +445,17 @@ pub struct JournalScreen {
     page_count: usize,
     form: Form,
     seed: u32,
-    decorations: book::Decorations,
+    /// The decorations of each page that showed: the section and its first page that
+    /// shows. A page gets them once, when it shows first.
+    decorations: BTreeMap<(usize, usize), book::Decorations>,
     /// The number of journal lines at the last build.
     last_len: Option<usize>,
     /// "Read in People": the zone to show at the next build.
     pending_zone: Option<u16>,
     focus: Option<WidgetId>,
+    /// A click or a tap gave the focus: no focus ring until the next key or button
+    /// (`:focus-visible` of the browsers; journal review 2).
+    pointer_focus: bool,
     /// Siri Remote (J2): the focus is on the tabs.
     on_tabs: bool,
     /// The focusable widgets of the last build, in the order of Tab.
@@ -461,10 +473,11 @@ impl Default for JournalScreen {
             page_count: 0,
             form: Form::Book,
             seed: 0,
-            decorations: book::pick_decorations(0),
+            decorations: BTreeMap::new(),
             last_len: None,
             pending_zone: None,
             focus: None,
+            pointer_focus: false,
             on_tabs: false,
             focus_order: Vec::new(),
             terrains: BTreeMap::new(),
@@ -480,10 +493,29 @@ impl JournalScreen {
         Self::default()
     }
 
-    /// Picks the decorations of a game from `seed` (JS: once for each game).
+    /// Sets the seed of the decorations of a game; each page picks its own from it.
     pub fn set_seed(&mut self, seed: u32) {
         self.seed = seed;
-        self.decorations = book::pick_decorations(seed);
+        self.decorations.clear();
+    }
+
+    /// The decorations of the page that shows now; picked when it shows first.
+    fn page_decorations(&mut self) -> book::Decorations {
+        let index = Section::ALL
+            .iter()
+            .position(|&each| each == self.section)
+            .unwrap_or_default();
+        let page = if self.section == Section::People {
+            self.page
+        } else {
+            0
+        };
+        let seed = self.seed;
+        let section = self.section;
+        *self
+            .decorations
+            .entry((index, page))
+            .or_insert_with(|| book::pick_decorations(book::page_seed(seed, section, page)))
     }
 
     /// The seed of the decorations now.
@@ -657,6 +689,7 @@ impl JournalScreen {
         let Some(code) = key.code.filter(|_| key.down) else {
             return JournalInput::Unused;
         };
+        self.pointer_focus = false;
         let modifiers = key.modifiers;
         if modifiers.ctrl {
             return JournalInput::Unused;
@@ -673,7 +706,7 @@ impl JournalScreen {
             && !key.repeat
             && let Some(id) = self.focus.filter(|&id| is_frame_id(id))
         {
-            return self.click(id);
+            return self.activate(id);
         }
         let used = self
             .body()
@@ -708,6 +741,7 @@ impl JournalScreen {
         table: &BindingTable,
         now: Duration,
     ) -> JournalInput {
+        self.pointer_focus = false;
         let used = self
             .body()
             .map_or(JournalInput::Unused, |body| body.pad_down(control, now));
@@ -737,6 +771,7 @@ impl JournalScreen {
         table: &BindingTable,
         now: Duration,
     ) -> JournalInput {
+        self.pointer_focus = false;
         let direction = map_input::pad_direction(control);
         if self.on_tabs {
             return match (direction, control) {
@@ -816,6 +851,12 @@ impl JournalScreen {
 
     /// A click (or a tap) on the hit region `id`.
     pub fn click(&mut self, id: WidgetId) -> JournalInput {
+        self.pointer_focus = true;
+        self.activate(id)
+    }
+
+    /// Enter, Space or the accessibility layer on `id`, or a click.
+    fn activate(&mut self, id: WidgetId) -> JournalInput {
         if let Some(section) = tab_of(id) {
             self.focus = Some(id);
             return self.set_section(section);
@@ -844,7 +885,7 @@ impl JournalScreen {
     /// An action of the accessibility layer.
     pub fn a11y_action(&mut self, action: &A11yAction) -> JournalInput {
         match *action {
-            A11yAction::Activate(id) if is_frame_id(id) => self.click(id),
+            A11yAction::Activate(id) if is_frame_id(id) => self.activate(id),
             A11yAction::Focus(id) if is_frame_id(id) => {
                 self.focus = Some(id);
                 JournalInput::Used
@@ -872,13 +913,8 @@ impl JournalScreen {
             ..*view
         };
         let length = view.lines.len();
-        if let Some(last) = self.last_len {
-            if length < last {
-                self.set_seed(book::next_seed(self.seed));
-            }
-            if length != last {
-                self.page = 0;
-            }
+        if self.last_len.is_some_and(|last| last != length) {
+            self.page = 0;
         }
         self.last_len = Some(length);
         if let Some(map) = view.map {
@@ -888,14 +924,16 @@ impl JournalScreen {
                     .or_insert_with(|| (view.terrain)(zone));
             }
         }
-        let frame = book::Frame::new(view.layout, view.input);
+        let frame = book::Frame::new(view.layout);
         self.form = frame.form;
+        let ring = self.focus.filter(|_| !self.pointer_focus);
+        let decorations = self.page_decorations();
         let state = book::FrameState {
             section: self.section,
             input: view.input,
             prompts: view.prompts,
-            focus: self.focus,
-            decorations: &self.decorations,
+            focus: ring,
+            decorations: &decorations,
         };
         let mut built = book::begin(&frame, &state, view);
 
@@ -909,7 +947,7 @@ impl JournalScreen {
                     frame: &frame,
                     page: self.page,
                     pending_zone: self.pending_zone.take(),
-                    focus: self.focus,
+                    focus: ring,
                     terrains: &self.terrains,
                 });
                 self.page = people.page;
@@ -921,8 +959,9 @@ impl JournalScreen {
                     journal: view,
                     ctx: &ctx,
                     form: frame.form,
+                    content_form: frame.content_form(),
                     pages: &pages,
-                    focus: self.focus,
+                    focus: ring,
                     terrains: &self.terrains,
                 };
                 match self.section {
