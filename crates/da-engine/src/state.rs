@@ -70,7 +70,8 @@ pub struct EdgeSlide {
     /// The zone that the hero left, and the hero cell in it.
     pub from: u16,
     pub at: Position,
-    /// The heading of the walk: the new zone comes in from that side.
+    /// The direction of the zone change, also after a diagonal step: the new zone comes in
+    /// from that side.
     pub heading: Heading,
     /// The steps done, 0 to [`EDGE_SLIDE_STEPS`].
     pub step: u8,
@@ -1268,7 +1269,7 @@ impl GameState {
                 self.world.find_current_cell();
                 Some(self.door_check())
             }
-            Step::CrossedEdge => {
+            Step::CrossedEdge { side } => {
                 events.push(Event::ChangedZone {
                     from,
                     to: self.world.zone,
@@ -1276,7 +1277,7 @@ impl GameState {
                 self.edge_slide = Some(EdgeSlide {
                     from,
                     at: start,
-                    heading,
+                    heading: side,
                     step: 0,
                 });
                 // The slide into the new zone ends in the standing mode (`seg4:0x4C48`).

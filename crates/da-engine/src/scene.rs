@@ -80,7 +80,8 @@ pub struct SlideScene {
     pub cells: Vec<[Option<u16>; LAYERS]>,
     pub view: Point,
     pub sprites: Vec<Sprite>,
-    /// The heading of the walk: the new zone comes in from that side.
+    /// The direction of the zone change (see [`crate::EdgeSlide`]): the new zone comes in
+    /// from that side.
     pub heading: Heading,
     /// The pixels that the new zone has come in.
     pub shift: usize,

@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use da_engine::{Buttons, Direction, Event, GameState, Position, Step, World};
+use da_engine::{Buttons, Direction, Event, GameState, Heading, Position, Step, World};
 use da_formats::GameData;
 use da_formats::zone_extras::{Hotspot, hotspot_kind};
 
@@ -1017,6 +1017,50 @@ fn a_saved_world_loads_as_the_same_game() {
         "the end of the start frames clears the flag"
     );
     assert_eq!(started.world.hero.position, loaded.world.hero.position);
+}
+
+/// A diagonal step over an edge (the D-pad of the UI gives the diagonal heading) goes into
+/// the zone on the side of that edge, and the edge slide goes toward that side. Before, the
+/// slide took the diagonal heading: a step down and to the right over the bottom edge went
+/// into the zone below and slid the picture to the right.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn a_diagonal_step_over_an_edge_slides_toward_that_edge() {
+    let data = load();
+    let (world, zones) = original_world(&data);
+    let start = GameState::start_world(&data, &world, &zones).expect("the start");
+    let map = start.world.map.clone().expect("a world map");
+    let mut crossed = 0;
+    for (index, cell) in map.cells.iter().enumerate() {
+        let Some(zone) = cell.zone else { continue };
+        let mut world = start.world.clone();
+        if !world.enter(&data, zone, None) {
+            continue;
+        }
+        let (width, height) = (world.current_zone().width, world.current_zone().height);
+        let sides = [
+            (Heading::DOWN, Heading::DOWN_RIGHT, (width / 2, height - 1)),
+            (Heading::UP, Heading::UP_LEFT, (width / 2, 0)),
+            (Heading::RIGHT, Heading::UP_RIGHT, (width - 1, height / 2)),
+            (Heading::LEFT, Heading::DOWN_LEFT, (0, height / 2)),
+        ];
+        for (side, diagonal, (x, y)) in sides {
+            let mut walker = world.clone();
+            if let Some(map) = &mut walker.map {
+                map.current = da_engine::generator::Point {
+                    x: index % da_engine::generator::SIDE,
+                    y: index / da_engine::generator::SIDE,
+                };
+            }
+            walker.hero.position = Position { x, y };
+            if let Step::CrossedEdge { side: went } = walker.walk(&data, diagonal, 1, false) {
+                assert_eq!(went, side, "zone {zone}, diagonal {diagonal:?}");
+                crossed += 1;
+            }
+        }
+    }
+    println!("{crossed} diagonal steps crossed an edge");
+    assert!(crossed > 0, "no diagonal step crosses an edge");
 }
 
 /// A walk over the edge of the zone slides the play area in 18 steps of 50 ms inside

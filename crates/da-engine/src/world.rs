@@ -107,7 +107,11 @@ pub enum Step {
     /// The hero went through a door into another zone, or back out of it.
     ChangedZone,
     /// The hero walked over the edge of the zone into the zone of the next world cell.
-    CrossedEdge,
+    /// `side` is the direction of that cell: after a diagonal step it is not the heading
+    /// of the walk.
+    CrossedEdge {
+        side: Heading,
+    },
     /// The hero cannot go over the edge of the zone: the original plays `NOGO.WAV`.
     NoGo,
     /// The hero went onto a teleporter (`seg4:0x807E`). There is no pull and no found item.
@@ -1004,7 +1008,9 @@ impl World {
             heading,
             step: step_counter,
         };
-        Step::CrossedEdge
+        Step::CrossedEdge {
+            side: Heading::new(cell_step.0, cell_step.1),
+        }
     }
 
     /// In a tunnel zone, takes the hero through each enabled tunnel hotspot on the hero
