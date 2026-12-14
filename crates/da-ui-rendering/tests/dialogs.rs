@@ -51,6 +51,10 @@ impl DialogCore for FakeCore {
     }
     fn answer_dialog(&mut self, _ok: bool, _time: Duration) {}
     fn new_world_command(&mut self, _time: Duration) {}
+    fn new_world_from_seed_command(&mut self, _seed: i32, _time: Duration) {}
+    fn seed_makes_world(&self, _seed: i32, _world_size: u16) -> bool {
+        true
+    }
     fn replay_story_command(&mut self, _time: Duration) {}
     fn world_size(&self) -> u16 {
         2

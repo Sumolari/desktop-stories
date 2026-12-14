@@ -11,7 +11,8 @@
 //! (their own screen code draws them).
 
 use super::sheet::{
-    self, Block, Button, Choice, Close, Link, ListScroll, PadKey, Run, Sheet, SheetCtx, SheetOut,
+    self, Block, Button, Choice, Close, Field, Link, ListScroll, PadKey, Run, Sheet, SheetCtx,
+    SheetOut,
 };
 use crate::a11y::{A11yNode, A11yRole};
 use crate::dialogs::{DialogButton, DialogId, Dialogs, WORLD_SIZES, text};
@@ -36,6 +37,8 @@ pub mod widget_id {
     pub const REPLAY_STORY: WidgetId = WidgetId(3003);
     pub const SAVE_LINK: WidgetId = WidgetId(3004);
     pub const OPEN_LINK: WidgetId = WidgetId(3005);
+    /// New game: the seed field.
+    pub const SEED: WidgetId = WidgetId(3006);
     /// World size `n` (1 to 3) is `WORLD_SIZE_FIRST + n`.
     pub const WORLD_SIZE_FIRST: WidgetId = WidgetId(3010);
     /// The rows of the pause menu after Resume (Resume is [`CONTINUE`]).
@@ -100,6 +103,7 @@ pub fn button(id: WidgetId) -> Option<DialogButton> {
         w::REPLAY_STORY => DialogButton::ReplayStory,
         w::SAVE_LINK => DialogButton::SaveLink,
         w::OPEN_LINK => DialogButton::OpenLink,
+        w::SEED => DialogButton::Seed,
         w::PAUSE_ITEMS => DialogButton::PauseItems,
         w::PAUSE_MAP => DialogButton::PauseMap,
         w::PAUSE_JOURNAL => DialogButton::PauseJournal,
@@ -185,6 +189,14 @@ pub fn build(
                     })
                     .collect(),
             },
+            Block::Field(Field {
+                id: widget_id::SEED,
+                legend: text::SEED,
+                value: dialogs.seed_text(),
+                empty: text::SEED_EMPTY,
+                note: text::SEED_NOTE,
+                digit: dialogs.seed_digit(),
+            }),
             Block::Buttons(vec![
                 Button::primary(widget_id::CONTINUE, text::START_NEW_GAME),
                 cancel,

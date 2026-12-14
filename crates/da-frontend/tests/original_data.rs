@@ -39,6 +39,71 @@ fn new_worlds_start_in_the_center_zone_with_new_seeds() {
     assert!(seeds[1] > seeds[0], "seeds {seeds:?}");
 }
 
+/// A world from a chosen seed is the same after other worlds (a history of the generator)
+/// as in a fresh program, and a "No" to the question forgets the seed.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn a_chosen_seed_alone_decides_the_world() {
+    const SEED: i32 = 424_242;
+    let time = Duration::ZERO;
+    let mut fresh = Play::new(load(), 0);
+    fresh.new_world_from_seed_command(SEED, time);
+    let seed = fresh.world_seed().expect("a world from the seed");
+    assert!(seed >= SEED, "seed {seed}");
+    let mut used = Play::new(load(), 0);
+    for _ in 0..3 {
+        used.start_world().unwrap();
+    }
+    used.new_world_from_seed_command(SEED, time);
+    used.answer_dialog(false, time);
+    assert_ne!(used.world_seed(), Some(seed), "a No keeps the game");
+    used.start_world().unwrap();
+    assert_ne!(used.world_seed(), Some(seed), "a No forgets the seed");
+    used.new_world_from_seed_command(SEED, time);
+    used.answer_dialog(true, time);
+    assert_eq!(used.world_seed(), Some(seed));
+    assert_eq!(used.world_map(), fresh.world_map());
+}
+
+/// `Play::seed_makes_world` tells the truth: a seed that makes its own world gives a game
+/// in that world, and a seed that does not gives a later seed.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn a_seed_makes_its_own_world_when_the_check_says_so() {
+    let time = Duration::ZERO;
+    let check = Play::new(load(), 0);
+    let started = std::time::Instant::now();
+    let mut without = [0; 3];
+    for size in 1..=3_u16 {
+        for seed in 1..=3_000 {
+            let makes = check.seed_makes_world(seed, size);
+            if !makes {
+                without[usize::from(size - 1)] += 1;
+            }
+            if makes && seed % 300 != 0 {
+                continue;
+            }
+            let mut play = Play::new(load(), 0);
+            play.set_world_size(size);
+            play.new_world_from_seed_command(seed, time);
+            let made = play.world_seed().expect("a world");
+            assert_eq!(
+                made == seed,
+                makes,
+                "size {size} seed {seed}: world of {made}"
+            );
+        }
+    }
+    println!(
+        "9000 checks in {:?}; seeds without a world of their own by size: {without:?}",
+        started.elapsed()
+    );
+    assert!(
+        without.iter().any(|&count| count > 0),
+        "a seed without a world"
+    );
+}
+
 /// A game, and the front-end clock.
 struct Run {
     play: Play,

@@ -19,6 +19,7 @@ use da_formats::help::{Help as HelpFile, Span, Topic};
 use da_frontend::{BindingTable, Chord, Play, UiAction};
 use da_input::KeyCode;
 
+use crate::hit::FocusDirection;
 use crate::layout::OptionsPopup;
 use crate::screens::{ScreenCore, ScreenId, ScreenKey, ScreenStack};
 
@@ -71,6 +72,9 @@ pub mod text {
     pub const NEW_GAME_BODY: &str =
         "The game you play now ends. Save it first if you want to play it again later.";
     pub const WORLD_SIZE: &str = "World size";
+    pub const SEED: &str = "World seed";
+    pub const SEED_NOTE: &str = "The same seed and size make the same world. Clear it for a world as the original game makes it.";
+    pub const SEED_EMPTY: &str = "None";
     pub const START_NEW_GAME: &str = "Start new game";
     pub const CANCEL: &str = "Cancel";
     pub const SAVE_LINK: &str = "Save this game…";
@@ -142,6 +146,48 @@ pub const WORLD_SIZES: [WorldSize; 3] = [
 #[must_use]
 pub fn shown_world_size(size: u16) -> u16 {
     if size == 0 { 2 } else { size.min(3) }
+}
+
+/// The most digits of the seed field of New game (`i32::MAX` has 10).
+pub const SEED_DIGITS: usize = 10;
+
+/// The largest seed that New game makes: 9 digits, easy to read and to type.
+const LARGEST_RANDOM_SEED: u64 = 999_999_999;
+
+/// A seed for New game from the clock of the host and a count (`SplitMix64`), from 1 to
+/// [`LARGEST_RANDOM_SEED`].
+fn random_seed(time: Duration, count: u64) -> u64 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the low 64 bits of the nanoseconds are enough"
+    )]
+    let nanos = time.as_nanos() as u64;
+    let mut z = (nanos ^ count.rotate_left(32)).wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    1 + z % LARGEST_RANDOM_SEED
+}
+
+/// The random seeds that [`Dialogs::prefill_seed`] tries before it keeps one that makes
+/// no world of its own (the generator then moves to a later seed).
+const PREFILL_TRIES: u64 = 64;
+
+/// The digit of a digit key of the top row or of the number pad.
+const fn key_digit(code: KeyCode) -> Option<char> {
+    Some(match code {
+        KeyCode::Digit0 | KeyCode::Numpad0 => '0',
+        KeyCode::Digit1 | KeyCode::Numpad1 => '1',
+        KeyCode::Digit2 | KeyCode::Numpad2 => '2',
+        KeyCode::Digit3 | KeyCode::Numpad3 => '3',
+        KeyCode::Digit4 | KeyCode::Numpad4 => '4',
+        KeyCode::Digit5 | KeyCode::Numpad5 => '5',
+        KeyCode::Digit6 | KeyCode::Numpad6 => '6',
+        KeyCode::Digit7 | KeyCode::Numpad7 => '7',
+        KeyCode::Digit8 | KeyCode::Numpad8 => '8',
+        KeyCode::Digit9 | KeyCode::Numpad9 => '9',
+        _ => return None,
+    })
 }
 
 /// The last line of a dialog of the core gives the keys of the classic window, for
@@ -502,6 +548,10 @@ pub trait DialogCore: ScreenCore {
     fn game_view(&self) -> GameView;
     fn answer_dialog(&mut self, ok: bool, time: Duration);
     fn new_world_command(&mut self, time: Duration);
+    /// A new world from `seed` alone ([`Play::new_world_from_seed_command`]).
+    fn new_world_from_seed_command(&mut self, seed: i32, time: Duration);
+    /// Whether `seed` makes its own world at `world_size` ([`Play::seed_makes_world`]).
+    fn seed_makes_world(&self, seed: i32, world_size: u16) -> bool;
     fn replay_story_command(&mut self, time: Duration);
     fn world_size(&self) -> u16;
     fn set_world_size(&mut self, size: u16);
@@ -530,6 +580,14 @@ impl DialogCore for Play {
 
     fn new_world_command(&mut self, time: Duration) {
         Self::new_world_command(self, time);
+    }
+
+    fn new_world_from_seed_command(&mut self, seed: i32, time: Duration) {
+        Self::new_world_from_seed_command(self, seed, time);
+    }
+
+    fn seed_makes_world(&self, seed: i32, world_size: u16) -> bool {
+        Self::seed_makes_world(self, seed, world_size)
     }
 
     fn replay_story_command(&mut self, time: Duration) {
@@ -574,6 +632,8 @@ pub enum DialogButton {
     Close,
     /// New game: one of [`WORLD_SIZES`].
     WorldSize(u16),
+    /// New game: the seed field.
+    Seed,
     /// New game: the link to Save. Story complete and Game over: "New game".
     NewGame,
     ReplayStory,
@@ -622,6 +682,9 @@ pub enum DialogEffect {
     OpenScreen(ScreenId),
     /// The Items list and the pause menu closed: select the item at this index.
     SelectItem(usize),
+    /// New game: the player pressed the seed field. The UI asks the host for the system
+    /// keyboard or starts the digit picker, by the platform and the input.
+    EditSeed,
 }
 
 /// The result of a key in a dialog.
@@ -644,6 +707,15 @@ impl DialogKeyResult {
 pub struct Dialogs {
     /// The size that New game shows as chosen.
     world_size: u16,
+    /// New game: the digits of the seed field (empty: a world as the original makes it).
+    seed: String,
+    /// New game: the digit that the digit picker changes (gamepad without a system
+    /// keyboard), or `None` when the picker is off.
+    seed_digit: Option<usize>,
+    /// The count of seeds that New game made, so that two opens at the same time differ.
+    seeds_made: u64,
+    /// New game: the seed of [`Self::prefill_seed`].
+    prefilled_seed: String,
     /// Save this game: the game cannot save now.
     cannot_save: bool,
     end_watch: EndWatch,
@@ -666,6 +738,108 @@ impl Dialogs {
     #[must_use]
     pub const fn world_size(&self) -> u16 {
         self.world_size
+    }
+
+    /// New game: the digits of the seed field.
+    #[must_use]
+    pub fn seed_text(&self) -> &str {
+        &self.seed
+    }
+
+    /// New game: the digit that the digit picker changes, if the picker is on.
+    #[must_use]
+    pub const fn seed_digit(&self) -> Option<usize> {
+        self.seed_digit
+    }
+
+    /// New game: the seed of the field, or `None` when the field is empty. A value above
+    /// `i32::MAX` counts as `i32::MAX`.
+    #[must_use]
+    pub fn chosen_seed(&self) -> Option<i32> {
+        let value: u64 = self.seed.parse().ok()?;
+        Some(i32::try_from(value).unwrap_or(i32::MAX))
+    }
+
+    /// New game: a random seed in the seed field that makes its own world at the chosen
+    /// world size, so the world of the game is the world of the seed that shows.
+    fn prefill_seed<C: DialogCore + ?Sized>(&mut self, core: &C, time: Duration) {
+        let mut seed = 0;
+        for _ in 0..PREFILL_TRIES {
+            self.seeds_made += 1;
+            seed = random_seed(time, self.seeds_made);
+            if i32::try_from(seed).is_ok_and(|seed| core.seed_makes_world(seed, self.world_size)) {
+                break;
+            }
+        }
+        self.seed = seed.to_string();
+        self.seed_digit = None;
+        self.prefilled_seed.clone_from(&self.seed);
+    }
+
+    /// New game: puts the digits of `text` in the seed field (the text that the system
+    /// keyboard of the host gave), at most [`SEED_DIGITS`].
+    pub fn set_seed_text(&mut self, text: &str) {
+        self.seed = text
+            .chars()
+            .filter(char::is_ascii_digit)
+            .take(SEED_DIGITS)
+            .collect();
+        self.seed_digit = None;
+    }
+
+    /// New game: a key while the seed field has the focus. Digits go at the end, Backspace
+    /// takes the last digit away, Delete clears the field. False for other keys.
+    pub fn seed_key(&mut self, code: KeyCode) -> bool {
+        if let Some(digit) = key_digit(code) {
+            if self.seed.len() < SEED_DIGITS {
+                self.seed.push(digit);
+            }
+        } else if code == KeyCode::Backspace {
+            self.seed.pop();
+        } else if code == KeyCode::Delete {
+            self.seed.clear();
+        } else {
+            return false;
+        }
+        self.seed_digit = None;
+        true
+    }
+
+    /// New game: starts the digit picker on the last digit (an empty field gets a 0).
+    pub fn start_seed_picker(&mut self) {
+        if self.seed.is_empty() {
+            self.seed.push('0');
+        }
+        self.seed_digit = Some(self.seed.len() - 1);
+    }
+
+    /// New game: stops the digit picker.
+    pub fn end_seed_picker(&mut self) {
+        self.seed_digit = None;
+    }
+
+    /// New game: a direction while the digit picker is on. Up and down turn the digit;
+    /// left and right choose the digit, and right after the last digit adds a 0.
+    pub fn seed_pad(&mut self, direction: FocusDirection) {
+        let Some(at) = self.seed_digit else {
+            return;
+        };
+        let mut digits: Vec<u8> = self.seed.bytes().map(|byte| byte - b'0').collect();
+        match direction {
+            FocusDirection::Up => digits[at] = (digits[at] + 1) % 10,
+            FocusDirection::Down => digits[at] = (digits[at] + 9) % 10,
+            FocusDirection::Left => self.seed_digit = Some(at.saturating_sub(1)),
+            FocusDirection::Right if at + 1 < digits.len() => self.seed_digit = Some(at + 1),
+            FocusDirection::Right if digits.len() < SEED_DIGITS => {
+                digits.push(0);
+                self.seed_digit = Some(at + 1);
+            }
+            FocusDirection::Right => {}
+        }
+        self.seed = digits
+            .iter()
+            .map(|digit| char::from(b'0' + digit))
+            .collect();
     }
 
     /// Save this game shows the note "You cannot save now" and its Save button is off.
@@ -719,7 +893,10 @@ impl Dialogs {
         time: Duration,
     ) {
         match dialog {
-            DialogId::NewGame => self.world_size = shown_world_size(core.world_size()),
+            DialogId::NewGame => {
+                self.world_size = shown_world_size(core.world_size());
+                self.prefill_seed(core, time);
+            }
             DialogId::SaveGame => self.cannot_save = !core.can_save_world(),
             DialogId::Help => {
                 let count = core.help_file().map_or(0, |help| help.topics.len());
@@ -842,7 +1019,15 @@ impl Dialogs {
             DialogAnswer::Ok => match dialog {
                 DialogId::NewGame => {
                     core.set_world_size(self.world_size);
-                    Self::start_new_game(core, stack, time);
+                    self.seed_digit = None;
+                    match self.chosen_seed() {
+                        Some(seed) => {
+                            stack.close_all(core, time);
+                            core.new_world_from_seed_command(seed, time);
+                            Self::confirm_core_question(core, time);
+                        }
+                        None => Self::start_new_game(core, stack, time),
+                    }
                 }
                 DialogId::SaveGame => self.save(core, stack, time),
                 DialogId::OpenGame => return used(Some(DialogEffect::ChooseWorldFile)),
@@ -895,7 +1080,17 @@ impl Dialogs {
                     .answer(core, stack, dialog, DialogAnswer::Close, time)
                     .effect;
             }
-            DialogButton::WorldSize(size) => self.world_size = shown_world_size(size),
+            DialogButton::WorldSize(size) => {
+                self.world_size = shown_world_size(size);
+                if self.seed == self.prefilled_seed
+                    && !self
+                        .chosen_seed()
+                        .is_some_and(|seed| core.seed_makes_world(seed, self.world_size))
+                {
+                    self.prefill_seed(core, time);
+                }
+            }
+            DialogButton::Seed => return Some(DialogEffect::EditSeed),
             DialogButton::NewGame => Self::start_new_game(core, stack, time),
             DialogButton::ReplayStory => Self::replay_story(core, stack, time),
             DialogButton::SaveLink => self.open(core, stack, DialogId::SaveGame, time),
@@ -1024,9 +1219,10 @@ mod tests {
 
     use super::{
         DialogAnswer, DialogButton, DialogCore, DialogEffect, DialogId, DialogInput,
-        DialogPlacement, Dialogs, EndWatch, GameView, HelpNavigation, HelpPart, PageScroll,
-        about_notices, dialog_answer_for_chord, dialog_key, dialog_placement, end_screen,
-        help_paragraphs, message_lines, message_paragraphs, reflow_notices, shown_world_size,
+        DialogPlacement, Dialogs, EndWatch, GameView, HelpNavigation, HelpPart,
+        LARGEST_RANDOM_SEED, PageScroll, SEED_DIGITS, about_notices, dialog_answer_for_chord,
+        dialog_key, dialog_placement, end_screen, help_paragraphs, message_lines,
+        message_paragraphs, reflow_notices, shown_world_size,
     };
     use crate::layout::OptionsPopup;
     use crate::screens::{ScreenCore, ScreenId, ScreenKey, ScreenStack};
@@ -1268,6 +1464,7 @@ mod tests {
         Answer(bool),
         NewWorld,
         ReplayStory,
+        SeededWorld(i32),
         WorldSize(u16),
         Save,
         Open(Vec<u8>),
@@ -1283,6 +1480,8 @@ mod tests {
         help: Option<HelpFile>,
         /// The menu commands ask their question during a game.
         asks: bool,
+        /// The seeds and world sizes that make no world of their own; `None`: all make one.
+        no_world: Option<fn(i32, u16) -> bool>,
     }
 
     impl FakeCore {
@@ -1320,6 +1519,19 @@ mod tests {
                 self.view.dialog = lines(&["¿Seguro?", "Sí: Enter, S o Y   No: N"]);
             }
             self.calls.push(Call::NewWorld);
+        }
+
+        fn new_world_from_seed_command(&mut self, seed: i32, _time: Duration) {
+            if self.asks {
+                self.view.dialog = lines(&["¿Seguro?", "Sí: Enter, S o Y   No: N"]);
+            }
+            self.calls.push(Call::SeededWorld(seed));
+        }
+
+        fn seed_makes_world(&self, seed: i32, world_size: u16) -> bool {
+            !self
+                .no_world
+                .is_some_and(|no_world| no_world(seed, world_size))
         }
 
         fn replay_story_command(&mut self, _time: Duration) {
@@ -1374,6 +1586,7 @@ mod tests {
         dialogs.open(&mut core, &mut stack, DialogId::NewGame, T);
         assert_eq!(dialogs.world_size(), 3);
         dialogs.press(&mut core, &mut stack, DialogButton::WorldSize(1), T);
+        assert!(dialogs.seed_key(KeyCode::Delete), "an empty seed field");
         let key = ScreenKey::down(KeyCode::Enter);
         let result = dialogs.key(&mut core, &mut stack, DialogId::NewGame, &key, T);
         assert!(result.used);
@@ -1382,6 +1595,79 @@ mod tests {
             core.game_calls(),
             [Call::WorldSize(1), Call::NewWorld, Call::Answer(true)]
         );
+    }
+
+    /// New game fills the seed field with a new random seed each time; a seed in the field
+    /// starts a world from that seed alone, and an empty field a world of the original.
+    #[test]
+    fn new_game_starts_a_world_from_the_seed_of_its_field() {
+        let mut core = FakeCore {
+            asks: true,
+            ..FakeCore::default()
+        };
+        let mut stack = ScreenStack::new();
+        let mut dialogs = Dialogs::new();
+        dialogs.open(&mut core, &mut stack, DialogId::NewGame, T);
+        let first = dialogs.seed_text().to_owned();
+        let seed: u64 = first.parse().expect("digits");
+        assert!((1..=LARGEST_RANDOM_SEED).contains(&seed));
+        stack.close_all(&mut core, T);
+        dialogs.open(&mut core, &mut stack, DialogId::NewGame, T);
+        assert_ne!(dialogs.seed_text(), first, "a new seed for each open");
+        dialogs.set_seed_text("x12y3");
+        assert_eq!(dialogs.chosen_seed(), Some(123));
+        dialogs.set_seed_text("99999999999");
+        assert_eq!(dialogs.seed_text().len(), SEED_DIGITS);
+        assert_eq!(dialogs.chosen_seed(), Some(i32::MAX));
+        dialogs.set_seed_text("123");
+        dialogs.press(&mut core, &mut stack, DialogButton::Continue, T);
+        assert_eq!(stack.top(), None);
+        assert_eq!(
+            core.game_calls(),
+            [
+                Call::WorldSize(2),
+                Call::SeededWorld(123),
+                Call::Answer(true)
+            ]
+        );
+        assert_eq!(
+            dialogs.press(&mut core, &mut stack, DialogButton::Seed, T),
+            None,
+            "no dialog is open"
+        );
+        dialogs.open(&mut core, &mut stack, DialogId::NewGame, T);
+        assert_eq!(
+            dialogs.press(&mut core, &mut stack, DialogButton::Seed, T),
+            Some(DialogEffect::EditSeed)
+        );
+    }
+
+    /// The prefilled seed makes its own world at the chosen size; a change of the size
+    /// gives a new one when it does not, but keeps a seed of the player.
+    #[test]
+    fn new_game_prefills_a_seed_that_makes_a_world() {
+        let mut core = FakeCore {
+            no_world: Some(|seed, size| (seed % 2 == 0) == (size == 3)),
+            ..FakeCore::default()
+        };
+        let mut stack = ScreenStack::new();
+        let mut dialogs = Dialogs::new();
+        for open in 0..20 {
+            dialogs.open(&mut core, &mut stack, DialogId::NewGame, T);
+            let seed = dialogs.chosen_seed().expect("a seed");
+            assert!(core.seed_makes_world(seed, 2), "open {open}: seed {seed}");
+            dialogs.press(&mut core, &mut stack, DialogButton::WorldSize(3), T);
+            let seed = dialogs.chosen_seed().expect("a seed");
+            assert!(
+                core.seed_makes_world(seed, 3),
+                "open {open}: seed {seed} at size 3"
+            );
+            stack.close_all(&mut core, T);
+        }
+        dialogs.open(&mut core, &mut stack, DialogId::NewGame, T);
+        dialogs.set_seed_text("5");
+        dialogs.press(&mut core, &mut stack, DialogButton::WorldSize(3), T);
+        assert_eq!(dialogs.seed_text(), "5", "the seed of the player stays");
     }
 
     #[test]

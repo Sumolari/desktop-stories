@@ -652,6 +652,87 @@ mod screens {
         assert!(play.selected_item().is_some());
     }
 
+    /// New game: a mouse click gives the seed field the focus and the digit keys type;
+    /// a tap asks the host for its keyboard, and its text goes in the field.
+    #[test]
+    fn the_seed_field_takes_digit_keys_and_the_text_of_the_system_keyboard() {
+        let (mut ui, mut play) = opened(DialogId::NewGame);
+        let (seed, digit) = ui.seed_field();
+        assert!(!seed.is_empty() && seed.bytes().all(|byte| byte.is_ascii_digit()));
+        assert_eq!(digit, None);
+        let field = center(&ui, dialog::SEED);
+        click(&mut ui, &mut play, field, ms(3));
+        assert_eq!(ui.focus, Some(dialog::SEED));
+        for code in ["Delete", "Digit4", "Numpad2", "Digit7", "Backspace"] {
+            tap_key(&mut ui, &mut play, code, ms(4));
+        }
+        assert_eq!(ui.seed_field().0, "42");
+        assert_eq!(ui.screens(), [ScreenId::Dialog(DialogId::NewGame)]);
+        assert!(
+            !ui.take_requests()
+                .iter()
+                .any(|request| matches!(request, HostRequest::EditText { .. }))
+        );
+
+        ui.event(
+            &mut play,
+            pointer(PointerKind::Touch, PointerPhase::Down, field),
+            ms(5),
+        );
+        ui.event(
+            &mut play,
+            pointer(PointerKind::Touch, PointerPhase::Up, field),
+            ms(5),
+        );
+        let requests = ui.take_requests();
+        assert!(
+            requests.contains(&HostRequest::EditText {
+                label: "World seed".to_owned(),
+                value: "42".to_owned(),
+            }),
+            "{requests:?}"
+        );
+        ui.text_entered(" 7 a 8 ");
+        assert_eq!(ui.seed_field().0, "78");
+    }
+
+    /// New game with a gamepad where the host has no system keyboard (Linux, Steam Deck):
+    /// A on the seed field starts the digit picker; up and down turn the digit, left and
+    /// right choose it, and B ends the picker but not the dialog.
+    #[test]
+    fn a_gamepad_changes_the_seed_with_the_digit_picker() {
+        let mut play = play();
+        let mut ui = Ui::new(Platform::Linux, Box::new(FakePainter));
+        ui.set_viewport(Viewport::new(1440.0, 900.0, 1.0));
+        ui.frame(&mut play, ms(0));
+        ui.open_dialog(&mut play, DialogId::NewGame, ms(1));
+        ui.frame(&mut play, ms(2));
+        ui.text_entered("10");
+        ui.focus = Some(dialog::SEED);
+        let press = |ui: &mut Ui, play: &mut Play, button: usize, at: u64| {
+            ui.event(play, pad(&[button]), ms(at));
+            ui.event(play, pad(&[]), ms(at + 1));
+        };
+        press(&mut ui, &mut play, 0, 3);
+        assert_eq!(ui.seed_field(), ("10", Some(1)));
+        press(&mut ui, &mut play, 12, 5);
+        assert_eq!(ui.seed_field(), ("11", Some(1)));
+        press(&mut ui, &mut play, 14, 7);
+        press(&mut ui, &mut play, 13, 9);
+        assert_eq!(ui.seed_field(), ("01", Some(0)));
+        press(&mut ui, &mut play, 15, 11);
+        press(&mut ui, &mut play, 15, 13);
+        assert_eq!(ui.seed_field(), ("010", Some(2)));
+        press(&mut ui, &mut play, 1, 15);
+        assert_eq!(ui.seed_field(), ("010", None));
+        assert_eq!(ui.screens(), [ScreenId::Dialog(DialogId::NewGame)]);
+        assert!(
+            !ui.take_requests()
+                .iter()
+                .any(|request| matches!(request, HostRequest::EditText { .. }))
+        );
+    }
+
     #[test]
     fn gamepad_a_continues_and_gamepad_b_closes() {
         // Rule R1.

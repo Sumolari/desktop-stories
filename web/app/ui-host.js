@@ -156,6 +156,15 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
         case "retrySoundFont":
           retrySoundFont();
           break;
+        case "copyText":
+          navigator.clipboard?.writeText(request.text).catch(() => {});
+          break;
+        case "editText": {
+          // The system keyboard: a prompt box shows it on phones and tablets.
+          const text = window.prompt(request.name, request.text);
+          if (text !== null) game.ui_text_entered(text);
+          break;
+        }
         // A page cannot close itself: "quit" does nothing.
       }
       request.free();

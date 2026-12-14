@@ -192,6 +192,13 @@ pub enum HostRequest {
     OpenUrl(String),
     /// Go into (`true`) or out of the full screen. Not sent yet.
     Fullscreen(bool),
+    /// Put `text` on the clipboard of the system (the Copy button of the seed in
+    /// Options). The UI does not send it on tvOS, which has no clipboard.
+    CopyText(String),
+    /// Show the system keyboard for a field with the name `label` and the text `value`
+    /// (the seed field of New game; digits only). Give the new text to
+    /// [`Ui::text_entered`]; give nothing when the player cancels.
+    EditText { label: String, value: String },
     /// "Salir" of the game: the host ends the program (a page cannot).
     Quit,
 }

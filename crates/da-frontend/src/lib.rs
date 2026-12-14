@@ -117,6 +117,15 @@ const TEST_ITEMS: [u16; 4] = [696, 1085, 1133, 1038];
 /// The seed of the first new world. The original takes the seeds from the clock; fixed
 /// seeds make two sessions with the same keys play the same, as [`SEED`] does.
 const FIRST_WORLD_SEED: i32 = 1;
+
+/// The generator inputs of a world from a chosen seed: only the world size, no history, no
+/// count of won games, so that the seed and the size alone decide the world.
+fn seeded_world_options(world_size: u16) -> generator::Options {
+    generator::Options {
+        world_size,
+        ..generator::Options::default()
+    }
+}
 /// The strings of the program for the questions of the menu commands.
 const NEW_WORLD_QUESTION: u16 = 0xE001;
 const REPLAY_QUESTION: u16 = 0xE009;
@@ -253,6 +262,9 @@ pub struct Play {
     difficulty: u16,
     /// The first seed to try for the next world.
     next_world_seed: i32,
+    /// The seed that the player chose for the next new world (the New game dialog): that
+    /// world comes from this seed alone (see [`Play::new_world_from_seed_command`]).
+    chosen_seed: Option<i32>,
     /// The Ctrl and Shift keys that are down.
     modifiers: Modifiers,
     /// The window of the front end has the focus (the main window of the original is
@@ -490,6 +502,7 @@ impl Play {
             edge_slid: false,
             difficulty: DEFAULT_DIFFICULTY,
             next_world_seed: FIRST_WORLD_SEED,
+            chosen_seed: None,
             modifiers: Modifiers::default(),
             window_active: true,
             dialog: None,
@@ -875,14 +888,30 @@ impl Play {
 
     /// [`Play::start_world`]; a replay sets the replay flag of the new game.
     fn start_generated_world(&mut self, replay: bool) -> Result<(), String> {
-        let first = self.next_world_seed;
-        self.zone_memory.reload(&self.game);
-        let world = generator::generate(
-            &self.game,
-            &mut self.zone_memory,
-            &self.world_options,
-            first..,
-        )
+        let chosen = if replay {
+            None
+        } else {
+            self.chosen_seed.take()
+        };
+        let first = chosen.unwrap_or(self.next_world_seed);
+        let world = if chosen.is_some() {
+            let options = seeded_world_options(self.world_options.world_size);
+            self.zone_memory = generator::ZoneMemory::new(&self.game);
+            generator::generate(
+                &self.game,
+                &mut self.zone_memory,
+                &options,
+                first..=i32::MAX,
+            )
+        } else {
+            self.zone_memory.reload(&self.game);
+            generator::generate(
+                &self.game,
+                &mut self.zone_memory,
+                &self.world_options,
+                first..,
+            )
+        }
         .ok_or_else(|| format!("no seed from {first} on gives a world"))?;
         let mut state = GameState::start_world(&self.game, &world, &self.zone_memory)
             .ok_or_else(|| format!("the world of seed {} has no start zone", world.seed))?;
@@ -1408,6 +1437,33 @@ impl Play {
         self.menu_command(Question::NewWorld, true, time);
     }
 
+    /// "Nuevo Mundo" with a world from `seed` alone (the New game dialog of the new UI; not
+    /// in the original). The generator reads no history and no count of won games for
+    /// this world, and it starts from fresh zone data, so the same seed and world size
+    /// give the same world on every device. When `seed` gives no world, the generator
+    /// tries the next seeds, as for each world: [`Play::world_seed`] then gives the seed
+    /// of the world that it made. The history is written after the world as after each
+    /// world, so the next world without a chosen seed avoids it. During a game, the
+    /// Yes/No question comes first; a "No" forgets the seed. A negative seed counts as 0.
+    pub fn new_world_from_seed_command(&mut self, seed: i32, time: Duration) {
+        self.chosen_seed = Some(seed.max(0));
+        self.menu_command(Question::NewWorld, true, time);
+    }
+
+    /// Whether [`Play::new_world_from_seed_command`] with `seed` and `world_size` makes the
+    /// world of `seed` itself, and not of a later seed. Changes nothing.
+    #[must_use]
+    pub fn seed_makes_world(&self, seed: i32, world_size: u16) -> bool {
+        let mut zones = generator::ZoneMemory::new(&self.game);
+        generator::attempt(
+            &self.game,
+            &mut zones,
+            &seeded_world_options(world_size),
+            seed.max(0),
+        )
+        .is_some()
+    }
+
     /// "Repetir Historia" as the menu gives it (Ctrl+R): during a game, the Yes/No
     /// question first.
     pub fn replay_story_command(&mut self, time: Duration) {
@@ -1441,6 +1497,9 @@ impl Play {
             DialogKind::Question(question) if ok => self.menu_command(question, false, time),
             DialogKind::Slider(slider) if ok => self.set_setting(slider),
             _ => {}
+        }
+        if matches!(kind, DialogKind::Question(Question::NewWorld)) && !ok {
+            self.chosen_seed = None;
         }
     }
 

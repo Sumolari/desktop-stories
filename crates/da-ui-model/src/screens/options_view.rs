@@ -100,6 +100,8 @@ pub mod ids {
     pub const CLASSIC: WidgetId = WidgetId(7006);
     pub const DIFFICULTY: WidgetId = WidgetId(7007);
     pub const SPEED: WidgetId = WidgetId(7008);
+    /// The Copy button of the world seed (Game tab).
+    pub const COPY_SEED: WidgetId = WidgetId(7009);
     /// `TAB_FIRST + index` in the order of [`crate::options::tabs`].
     pub const TAB_FIRST: u64 = 7020;
     /// In the order of `Volume::CONTROLS`.
@@ -294,6 +296,10 @@ pub struct OptionsView<'a> {
     pub classic: Option<bool>,
     /// The state of the SoundFont of the modern synthesizer, for the Sound tab.
     pub sound_font_note: Option<&'a str>,
+    /// The seed of the world now (`Play::world_seed`), for the Game tab.
+    pub seed: Option<i32>,
+    /// The host has a clipboard (not tvOS): the Game tab shows the Copy button of the seed.
+    pub copy: bool,
 }
 
 /// What an input did in Options.
@@ -311,6 +317,8 @@ pub enum OptionsInput {
     DebugTool { name: String, close: bool },
     /// Close Options and change to the classic window (`true`) or back.
     Classic(bool),
+    /// Put this text on the clipboard of the system (the Copy button of the seed).
+    Copy(String),
 }
 
 /// A slider of Options.
@@ -346,6 +354,8 @@ pub struct OptionsPage {
     places: Vec<Focusable>,
     tracks: Vec<(WidgetId, RectF)>,
     classic: Option<bool>,
+    /// The world seed at the last build, for the Copy button.
+    seed: Option<i32>,
 }
 
 impl OptionsPage {
@@ -436,6 +446,7 @@ impl OptionsPage {
         let k = layout.viewport.dpr as f32;
         self.k = k;
         self.classic = view.classic;
+        self.seed = view.seed;
         let tab = self.logic.shown_tab(view.values.debug);
         let in_sheet = view.sheet.placement == DialogPlacement::Sheet;
         let short = in_sheet && layout.viewport.height <= 480.0;
@@ -613,7 +624,7 @@ impl OptionsPage {
     fn fill(&self, body: &mut Body<'_>, view: &OptionsView<'_>, tab: OptionsTab, in_sheet: bool) {
         match tab {
             OptionsTab::Sound => sound_tab(body, view),
-            OptionsTab::Game => game_tab(body, view.values),
+            OptionsTab::Game => game_tab(body, view),
             OptionsTab::Controls => self.controls_tab(body, view, in_sheet),
             OptionsTab::Debug => debug_tab(body, view),
         }
@@ -948,6 +959,11 @@ impl OptionsPage {
             core.set_debug_mode(!core.debug_mode());
             return OptionsInput::Used;
         }
+        if id == ids::COPY_SEED {
+            return self.seed.map_or(OptionsInput::Used, |seed| {
+                OptionsInput::Copy(seed.to_string())
+            });
+        }
         if id == ids::RESET_ALL {
             self.logic.reset_all_bindings(core);
             return OptionsInput::Used;
@@ -1175,7 +1191,8 @@ fn sound_tab(body: &mut Body<'_>, view: &OptionsView<'_>) {
     }
 }
 
-fn game_tab(body: &mut Body<'_>, values: &OptionsValues) {
+fn game_tab(body: &mut Body<'_>, view: &OptionsView<'_>) {
+    let values = view.values;
     body.list(18.0);
     let (low, high) = (*DIFFICULTY.start(), *DIFFICULTY.end());
     body.slider(&SliderSpec {
@@ -1209,6 +1226,18 @@ fn game_tab(body: &mut Body<'_>, values: &OptionsValues) {
             step: f64::from(count(step_shown)),
         },
     });
+    body.group("World");
+    match view.seed {
+        Some(seed) => {
+            body.muted(&format!(
+                "Seed of this world: {seed}. New game can make this world again from it."
+            ));
+            if view.copy {
+                body.buttons(&[ButtonSpec::new(ids::COPY_SEED, "Copy seed")], TOOL, None);
+            }
+        }
+        None => body.muted("This game has no world seed: it did not start in a new world."),
+    }
     body.group("Changes that are not in the original game");
     for (index, info) in TOGGLES.iter().enumerate() {
         if info.toggle == Toggle::SmoothMovement {

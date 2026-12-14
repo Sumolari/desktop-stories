@@ -17,6 +17,9 @@ use da_ui_model::screens::options_view::{OptionsPage, OptionsValues, OptionsView
 use da_ui_model::screens::sheet::SheetCtx;
 use da_ui_model::theme::PAGE;
 use da_ui_model::{Damage, DrawItem, IntRect, Part, PartId, Scene};
+
+/// The world seed that the Game tab shows.
+const SEED: i32 = 123_456_789;
 use da_ui_rendering::hud::Painter;
 use da_ui_rendering::{CpuRenderer, Renderer, Text};
 use tiny_skia::{IntSize, Pixmap, PixmapPaint, Transform};
@@ -64,6 +67,8 @@ fn draw(viewport: Viewport, tab: OptionsTab, debug: bool) -> Pixmap {
         connected: None,
         classic: Some(false),
         sound_font_note: None,
+        seed: Some(SEED),
+        copy: true,
     });
     #[expect(
         clippy::cast_possible_truncation,

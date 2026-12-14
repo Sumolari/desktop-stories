@@ -781,6 +781,14 @@ impl WebGame {
         }
     }
 
+    /// The player gave a new text after an `editText` request (the seed of New game).
+    pub fn ui_text_entered(&mut self, text: &str) {
+        if let Some(web) = self.ui.as_mut() {
+            web.ui.text_entered(text);
+        }
+        self.take_requests();
+    }
+
     /// The page read the world file that the player chose after an `openFile` request:
     /// the screens close and the game opens it (in place of [`WebGame::open_world`] while
     /// the Rust UI runs).
@@ -965,12 +973,16 @@ mod request {
 
     /// A request of the UI to the page. `kind` is `openFile`, `saveFile` (with `name` and
     /// `bytes`), `openUrl` (with `url`), `fullscreen` (with `on`), `mute` (with `on`),
-    /// `classic` (with `on`: change to the classic view), `retrySoundFont` or `quit`.
+    /// `classic` (with `on`: change to the classic view), `retrySoundFont`, `quit`,
+    /// `copyText` (with `text`: put it on the clipboard) or `editText` (with `name`, the
+    /// name of the field, and `text`, its text: ask the player for a new text, digits
+    /// only, and give it to `WebGame::ui_text_entered`).
     #[wasm_bindgen(getter_with_clone)]
     pub struct UiRequest {
         pub kind: String,
         pub name: String,
         pub url: String,
+        pub text: String,
         pub on: bool,
         pub bytes: Vec<u8>,
     }
@@ -981,6 +993,7 @@ mod request {
                 kind: String::new(),
                 name: String::new(),
                 url: String::new(),
+                text: String::new(),
                 on: false,
                 bytes: Vec::new(),
             };
@@ -1012,6 +1025,15 @@ mod request {
                     "classic"
                 }
                 HostRequest::RetrySoundFont => "retrySoundFont",
+                HostRequest::CopyText(text) => {
+                    out.text = text;
+                    "copyText"
+                }
+                HostRequest::EditText { label, value } => {
+                    out.name = label;
+                    out.text = value;
+                    "editText"
+                }
                 HostRequest::Quit => "quit",
             }
             .clone_into(&mut out.kind);

@@ -101,7 +101,8 @@ pub(super) struct Modal {
     journal: JournalScreen,
     /// The Map button or the map key opened the journal: it shows the Map section.
     open_map: bool,
-    /// The seed of the world now, which is also the seed of the decorations of the journal.
+    /// The seed of the world now (0 for a game with no world), which is also the seed of the
+    /// decorations of the journal.
     world_seed: Option<u32>,
     /// The item tiles that the map and the journal show (for the tile atlas).
     pub(super) screen_tiles: Vec<u16>,
@@ -412,9 +413,8 @@ impl Ui {
             let page = match screen {
                 ScreenId::Journal => {
                     let map = play.world_map();
-                    if let Some(seed) = play.world_seed().map(i32::cast_unsigned)
-                        && self.modal.world_seed != Some(seed)
-                    {
+                    let seed = play.world_seed().map_or(0, i32::cast_unsigned);
+                    if self.modal.world_seed != Some(seed) {
                         self.modal.world_seed = Some(seed);
                         self.modal.journal.set_seed(seed);
                     }
@@ -461,6 +461,8 @@ impl Ui {
                         connected,
                         classic: self.modal.classic,
                         sound_font_note: self.modal.sound_font_note.as_deref(),
+                        seed: play.world_seed(),
+                        copy: self.platform != super::Platform::TvOs,
                     });
                     (built.part, built.hits, built.node, built.focus)
                 }
@@ -638,6 +640,22 @@ impl Ui {
             }
             _ => {
                 let focused = self.focus.filter(|id| self.modal.focus_order.contains(id));
+                if focused == Some(dialog_view::widget_id::SEED) && key.down {
+                    if let Some(code) = key.code
+                        && self.modal.dialogs.seed_key(code)
+                    {
+                        self.modal.pages += 1;
+                        return true;
+                    }
+                    if matches!(key.code, Some(KeyCode::Enter | KeyCode::NumpadEnter)) {
+                        // Enter in the field starts the game, as in a form.
+                        let result =
+                            self.modal
+                                .dialogs
+                                .key(play, &mut self.stack, dialog, &key, time);
+                        return result.used;
+                    }
+                }
                 match key.code {
                     Some(KeyCode::Tab) => {
                         self.move_focus(focused, key.modifiers.shift);
@@ -697,6 +715,7 @@ impl Ui {
                     self.stack.close(play, ScreenId::Options, time);
                 }
             }
+            OptionsInput::Copy(text) => self.requests.push(HostRequest::CopyText(text)),
             OptionsInput::Classic(on) => {
                 self.requests.push(HostRequest::Classic(on));
                 self.stack.close(play, ScreenId::Options, time);
@@ -722,6 +741,54 @@ impl Ui {
         }
         self.modal.pages += 1;
         true
+    }
+
+    /// A press of the seed field of New game. A tap, and a gamepad where the host has a
+    /// system keyboard (web, iOS, tvOS), ask the host for its keyboard
+    /// ([`HostRequest::EditText`]); a gamepad elsewhere starts the digit picker; with a
+    /// keyboard or a mouse the field takes the focus, and the digit keys type.
+    fn edit_seed(&mut self) {
+        self.focus = Some(dialog_view::widget_id::SEED);
+        let system_keyboard = matches!(
+            self.platform,
+            super::Platform::Web { .. } | super::Platform::Ios | super::Platform::TvOs
+        );
+        if self.tracker.touch() {
+            // The last pointer was a finger: a tap, also after keys on a tablet.
+            self.ask_seed_text();
+            return;
+        }
+        match self.tracker.kind() {
+            InputKind::Touch => self.ask_seed_text(),
+            InputKind::Gamepad if system_keyboard => self.ask_seed_text(),
+            InputKind::Gamepad => self.modal.dialogs.start_seed_picker(),
+            InputKind::Keyboard | InputKind::Mouse => {}
+        }
+    }
+
+    fn ask_seed_text(&mut self) {
+        self.requests.push(HostRequest::EditText {
+            label: crate::dialogs::text::SEED.to_owned(),
+            value: self.modal.dialogs.seed_text().to_owned(),
+        });
+    }
+
+    /// The host gave the text of its system keyboard after [`HostRequest::EditText`]:
+    /// the seed field of New game takes its digits.
+    pub fn text_entered(&mut self, text: &str) {
+        if self.stack.top() == Some(ScreenId::Dialog(DialogId::NewGame)) {
+            self.modal.dialogs.set_seed_text(text);
+            self.modal.pages += 1;
+        }
+    }
+
+    /// New game: the digits of the seed field and the digit of the picker (tests).
+    #[cfg(test)]
+    pub(super) fn seed_field(&self) -> (&str, Option<usize>) {
+        (
+            self.modal.dialogs.seed_text(),
+            self.modal.dialogs.seed_digit(),
+        )
     }
 
     /// Tab and Shift+Tab: the next or previous control of the top dialog, round.
@@ -858,6 +925,7 @@ impl Ui {
             Some(DialogEffect::OpenScreen(screen)) => self.open_screen(play, screen, time),
             Some(DialogEffect::SelectItem(index)) => play.select_item(index),
             Some(DialogEffect::ChooseWorldFile) => self.requests.push(HostRequest::OpenFile),
+            Some(DialogEffect::EditSeed) => self.edit_seed(),
             Some(DialogEffect::Scroll(scroll)) => {
                 match top {
                     Some(Top::Help) => {
@@ -994,6 +1062,17 @@ impl Ui {
                     return self.press_screen(play, id, time);
                 }
                 answer == Some(DialogAnswer::Close) || self.answer_top_dialog(play, answer, time)
+            }
+            Top::Dialog(DialogId::NewGame) if self.modal.dialogs.seed_digit().is_some() => {
+                // The digit picker of the seed: the directions change the seed, and A or B
+                // ends the picker.
+                if let Some(direction) = pad_direction(control) {
+                    self.modal.dialogs.seed_pad(direction);
+                } else if answer.is_some() {
+                    self.modal.dialogs.end_seed_picker();
+                }
+                self.modal.pages += 1;
+                true
             }
             Top::Dialog(DialogId::Pause | DialogId::Items | DialogId::NewGame) => {
                 // The menus of the Siri Remote and New game (answer D3, more than two

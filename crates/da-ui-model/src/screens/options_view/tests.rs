@@ -12,6 +12,9 @@ use crate::layout::{Layout, Viewport, compute_layout};
 use crate::options::{BindingCore, OptionsTab, PadControl, PadState};
 use crate::{DrawItem, RectF, TextMeasure, TextStyle};
 
+/// The world seed that the Game tab shows.
+const SEED: i32 = 123_456_789;
+
 /// Text widths of half an em for each letter; symbols are 20 × 20 CSS px.
 struct FakePainter;
 
@@ -156,6 +159,8 @@ fn build_at(page: &mut OptionsPage, core: &FakeCore, layout: &Layout) -> PageOut
         connected: None,
         classic: Some(false),
         sound_font_note: None,
+        seed: Some(SEED),
+        copy: true,
     })
 }
 
@@ -605,4 +610,27 @@ fn the_button_symbols_are_a_radio_group() {
         .filter(|radio| radio.toggled == Some(true))
         .count();
     assert_eq!(checked, 1);
+}
+
+/// The Game tab shows the world seed with a Copy button, which asks the host to copy it.
+#[test]
+fn the_game_tab_shows_the_world_seed_with_a_copy_button() {
+    let mut core = FakeCore::default();
+    let (mut page, _) = open(&core);
+    let out = go_to_tab(&mut page, &mut core, OptionsTab::Game);
+    let copy = find(&out.node, ids::COPY_SEED).expect("the Copy button");
+    assert_eq!(copy.name.as_deref(), Some("Copy seed"));
+    let mut labels = Vec::new();
+    find_role(&out.node, A11yRole::Label, &mut labels);
+    assert!(
+        labels
+            .iter()
+            .filter_map(|label| label.name.as_deref())
+            .any(|name| name.contains("123456789")),
+        "the seed shows"
+    );
+    assert_eq!(
+        page.click(&mut core, ids::COPY_SEED, PointF::new(0.0, 0.0)),
+        OptionsInput::Copy("123456789".to_owned())
+    );
 }
