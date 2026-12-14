@@ -733,6 +733,28 @@ impl WebGame {
         Some(format!("[{}]", updates.join(",")))
     }
 
+    /// The bounds of the text field on the screen now (the seed field of New game), as x,
+    /// y, width and height in CSS px of the page; empty when there is none. The page puts
+    /// a transparent text input there, for the Paste menu of a long press.
+    #[must_use]
+    pub fn ui_text_field(&self) -> Vec<f64> {
+        let Some(web) = self.ui.as_ref() else {
+            return Vec::new();
+        };
+        let dpr = web.dpr() / web.scale;
+        web.ui.text_field().map_or_else(Vec::new, |rect| {
+            [
+                f64::from(rect.x),
+                f64::from(rect.y),
+                f64::from(rect.width),
+                f64::from(rect.height),
+            ]
+            .into_iter()
+            .map(|number| number / dpr)
+            .collect()
+        })
+    }
+
     /// The full accessibility tree as a JSON array of one update, for a new DOM mirror.
     pub fn ui_a11y_full(&mut self) -> Option<String> {
         let web = self.ui.as_mut()?;
@@ -781,8 +803,8 @@ impl WebGame {
         }
     }
 
-    /// The text of a paste (Ctrl V or ⌘ V): the seed field of New game takes its digits
-    /// when it has the focus.
+    /// The text of a paste (Ctrl V, ⌘ V, or the Paste menu of the input over the seed
+    /// field): the seed field of New game takes its digits.
     pub fn ui_text_entered(&mut self, text: &str) {
         if let Some(web) = self.ui.as_mut() {
             web.ui.text_entered(text);

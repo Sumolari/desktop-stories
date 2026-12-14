@@ -174,6 +174,52 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
     container.style.cursor = game.ui_cursor();
     serveRequests();
     mirror.apply(game.ui_a11y());
+    placePasteField();
+  }
+
+  // The Paste menu of a long press (iOS, Android) shows only on an editable element: a
+  // transparent text input sits over the seed field of New game. `inputmode=none` keeps
+  // the system keyboard away (the game has its own digit pad). The pointer events on it
+  // still go to the game, but the page does not stop their default actions there. The
+  // text of a paste goes to the game in the paste listener below; the input stays empty.
+  const pasteField = document.createElement("input");
+  pasteField.type = "text";
+  pasteField.inputMode = "none";
+  pasteField.autocomplete = "off";
+  pasteField.spellcheck = false;
+  pasteField.tabIndex = -1;
+  pasteField.setAttribute("autocapitalize", "off");
+  pasteField.setAttribute("autocorrect", "off");
+  pasteField.setAttribute("aria-hidden", "true");
+  pasteField.style.cssText =
+    "position:absolute;display:none;box-sizing:border-box;margin:0;padding:0;border:0;" +
+    "outline:none;background:transparent;color:transparent;caret-color:transparent;" +
+    "font-size:16px;z-index:1;" +
+    // The page turns off the callout and the selection; the Paste menu needs both.
+    "-webkit-touch-callout:default;-webkit-user-select:text;user-select:text;" +
+    "touch-action:manipulation";
+  container.append(pasteField);
+  pasteField.addEventListener("input", () => {
+    pasteField.value = "";
+  });
+
+  function placePasteField() {
+    const bounds = game.ui_text_field();
+    if (bounds.length !== 4) {
+      if (pasteField.style.display !== "none") {
+        pasteField.style.display = "none";
+        pasteField.blur();
+      }
+      return;
+    }
+    const [x, y, w, h] = bounds;
+    Object.assign(pasteField.style, {
+      display: "block",
+      left: `${x}px`,
+      top: `${y}px`,
+      width: `${w}px`,
+      height: `${h}px`,
+    });
   }
 
   /** A frame inside an input event, so that a request that needs a user gesture (the file
@@ -201,10 +247,11 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
     if (a11yLayer.contains(event.target)) return;
     startAudio();
     setTouch(event.pointerType === "touch");
-    container.setPointerCapture(event.pointerId);
+    const field = event.target === pasteField;
+    if (!field) container.setPointerCapture(event.pointerId);
     pointer("down", event);
     frameNow();
-    event.preventDefault();
+    if (!field) event.preventDefault();
   });
   container.addEventListener("pointermove", (event) => pointer("move", event));
   container.addEventListener("pointerup", (event) => {
@@ -220,7 +267,9 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
   container.addEventListener(
     "touchstart",
     (event) => {
-      if (!a11yLayer.contains(event.target)) event.preventDefault();
+      if (!a11yLayer.contains(event.target) && event.target !== pasteField) {
+        event.preventDefault();
+      }
     },
     { passive: false },
   );
@@ -242,12 +291,16 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
     { passive: false },
   );
   // The right button puts the selected item back: no menu of the browser.
-  container.addEventListener("contextmenu", (event) => event.preventDefault());
-  // Ctrl V or ⌘ V: the text of the clipboard goes to the seed field of New game, when it
-  // has the focus. The paste event gives the text with no permission request.
+  container.addEventListener("contextmenu", (event) => {
+    if (event.target !== pasteField) event.preventDefault();
+  });
+  // Ctrl V, ⌘ V, or Paste in the menu of the paste field: the text of the clipboard goes
+  // to the seed field while New game is open. The paste event gives the text with no
+  // permission request.
   document.addEventListener("paste", (event) => {
     const text = event.clipboardData?.getData("text");
     if (!text) return;
+    event.preventDefault();
     game.ui_text_entered(text);
     frameNow();
   });

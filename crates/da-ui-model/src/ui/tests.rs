@@ -654,8 +654,8 @@ mod screens {
     }
 
     /// New game with a keyboard: the seed field with the focus is in the spotlight with no
-    /// pad; the digit keys type, Backspace and Delete remove, and a paste puts the digits
-    /// of its text in the field. Tab takes the focus and the spotlight away.
+    /// pad; the digit keys type, Backspace and Delete remove, and a paste (also with no
+    /// focus on the field: it is the only text field) puts the digits of its text in it. Tab takes the focus and the spotlight away.
     #[test]
     fn the_keyboard_types_and_pastes_in_the_seed_field() {
         let (mut ui, mut play) = opened(DialogId::NewGame);
@@ -671,9 +671,10 @@ mod screens {
         ui.text_entered("5");
         assert_eq!(
             ui.seed_field().0,
-            seed.as_str(),
-            "no paste without the focus"
+            "5",
+            "New game takes a paste without the focus"
         );
+        assert!(!ui.seed_spotlight());
         tap_key(&mut ui, &mut play, "ShiftLeft", ms(3));
         ui.focus = Some(dialog::SEED);
         assert!(ui.seed_spotlight());
@@ -702,6 +703,7 @@ mod screens {
         assert_eq!(ui.seed_field().1, Some(SeedPad { focus: None }));
         assert!(ui.seed_spotlight());
         ui.text_entered("123");
+        ui.frame(&mut play, ms(3));
         let at = center(&ui, key_id(SeedKey::Digit(5)));
         click(&mut ui, &mut play, at, ms(4));
         let at = center(&ui, key_id(SeedKey::Digit(0)));
@@ -716,6 +718,7 @@ mod screens {
             "Done is off until the field is complete"
         );
         ui.text_entered("1234567890");
+        ui.frame(&mut play, ms(8));
         let at = center(&ui, key_id(SeedKey::Done));
         click(&mut ui, &mut play, at, ms(8));
         assert_eq!(ui.seed_field().1, None, "Done hides the complete field");

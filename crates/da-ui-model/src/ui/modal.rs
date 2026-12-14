@@ -154,6 +154,20 @@ impl Ui {
         self.stack.screens()
     }
 
+    /// The text field on the screen now, in device px of the scene: the seed field of New
+    /// game. A host with a system Paste menu (a long press on a phone) puts an editable
+    /// element there, and gives the text of a paste to [`Self::text_entered`].
+    #[must_use]
+    pub fn text_field(&self) -> Option<IntRect> {
+        if self.stack.top() != Some(ScreenId::Dialog(DialogId::NewGame)) {
+            return None;
+        }
+        match self.hits.region(dialog_view::widget_id::SEED)?.shape {
+            crate::hit::HitShape::Rect(rect) => Some(rect),
+            _ => None,
+        }
+    }
+
     /// Opens a dialog or a page on top of the stack (the links of Options use it).
     pub fn open_dialog(&mut self, play: &mut Play, dialog: DialogId, time: Duration) {
         super::modern(play);
@@ -839,12 +853,10 @@ impl Ui {
         }
     }
 
-    /// The host gave the text of a paste (Ctrl V or ⌘ V): the seed field of New game takes
-    /// its digits when it has the focus.
+    /// The host gave the text of a paste (Ctrl V, ⌘ V, or the Paste menu of a long press on
+    /// the field): the seed field, the only text field of New game, takes its digits.
     pub fn text_entered(&mut self, text: &str) {
-        if self.stack.top() == Some(ScreenId::Dialog(DialogId::NewGame))
-            && self.focus == Some(dialog_view::widget_id::SEED)
-        {
+        if self.stack.top() == Some(ScreenId::Dialog(DialogId::NewGame)) {
             self.modal.dialogs.set_seed_text(text);
             self.modal.pages += 1;
         }
