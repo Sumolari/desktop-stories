@@ -104,7 +104,7 @@ pub fn frame_shifted(
         return map_picture(game, map);
     }
     let zone = zone_picture(game, scene, sprite_shifts)?;
-    view_from_zone(game, scene, &zone)
+    view_from_zone(game, scene, &zone, false)
 }
 
 /// The whole current zone of `scene` with its sprites (see [`render_cells`]).
@@ -123,11 +123,13 @@ fn zone_picture(
     )
 }
 
-/// The play area of [`frame_shifted`] from `zone`, the picture of [`zone_picture`].
+/// The play area of [`frame_shifted`] from `zone`, the picture of [`zone_picture`]. With
+/// `exact_slide`, the edge slide puts the new zone where it is (see [`slide_view`]).
 fn view_from_zone(
     game: &GameData,
     scene: &Scene,
     zone: &IndexedImage,
+    exact_slide: bool,
 ) -> Result<IndexedImage, MissingTile> {
     let mut view = if scene.start_up_image {
         game.startup_image.clone()
@@ -135,7 +137,7 @@ fn view_from_zone(
         view_of(zone, scene.view)
     };
     if let Some(slide) = &scene.slide {
-        view = slide_view(game, slide, zone, scene.view)?;
+        view = slide_view(game, slide, zone, scene.view, exact_slide)?;
     }
     if let Some(frame) = scene.zone_change_frame {
         hide_rings(&mut view, frame);
@@ -148,12 +150,15 @@ fn view_from_zone(
 ///
 /// The copies of the original (`seg4:0x47B8`) put the new zone 1 pixel too far: they use
 /// 287 and 559 where 288 and 560 are correct. In a walk to the right or down, the last
-/// column or row of the play area keeps the old picture until the slide ends.
+/// column or row of the play area keeps the old picture until the slide ends. With
+/// `exact` (the play area in the ring, where the ring around shows the zones at their
+/// places), the new zone is at its place and no line keeps the old picture.
 fn slide_view(
     game: &GameData,
     slide: &SlideScene,
     new_zone: &IndexedImage,
     new_origin: Point,
+    exact: bool,
 ) -> Result<IndexedImage, MissingTile> {
     let old_zone = render_cells(
         slide.width,
@@ -166,8 +171,9 @@ fn slide_view(
     let old = view_of(&old_zone, slide.view);
     let size = isize::try_from(VIEW_SIZE).unwrap_or(isize::MAX);
     let last = size - 1;
+    let edge = if exact { size } else { last };
     let shift = isize::try_from(slide.shift.min(VIEW_SIZE)).unwrap_or(size);
-    let gap = last - shift;
+    let gap = edge - shift;
     let vertical = slide.heading.dx == 0;
     let forward = slide.heading.dx > 0 || slide.heading.dy > 0;
     let mut view = old.clone();
@@ -191,7 +197,7 @@ fn slide_view(
         };
         *pixel = match (forward, at) {
             (true, at) if at < gap => old_at(at + shift),
-            (true, at) if at < last => new_at(-gap).unwrap_or(TRANSPARENT_INDEX),
+            (true, at) if at < edge => new_at(-gap).unwrap_or(TRANSPARENT_INDEX),
             (true, _) => old_at(last),
             (false, at) if at >= shift => old_at(at - shift),
             (false, _) => new_at(gap).unwrap_or(TRANSPARENT_INDEX),
@@ -593,7 +599,7 @@ mod tests {
                 x: origin.0,
                 y: origin.1,
             };
-            slide_view(&game, &slide(dx, dy, shift), &new, origin)
+            slide_view(&game, &slide(dx, dy, shift), &new, origin, false)
                 .unwrap()
                 .pixels[y * VIEW_SIZE + x]
         };
@@ -615,6 +621,29 @@ mod tests {
             at(left, 288, (288, 0), 0, 0),
             237,
             "the column left of the view"
+        );
+        let exact = |(dx, dy), origin: (i32, i32), x, y| {
+            let origin = Point {
+                x: origin.0,
+                y: origin.1,
+            };
+            slide_view(&game, &slide(dx, dy, 32), &new, origin, true)
+                .unwrap()
+                .pixels[y * VIEW_SIZE + x]
+        };
+        let exact_row = |heading, origin, xs: [usize; 4]| xs.map(|x| exact(heading, origin, x, 0));
+        assert_eq!(
+            exact_row(right, (0, 0), [255, 256, 286, 287]),
+            [old, 100, 130, 131],
+            "with exact, the new zone is at its place up to the last column"
+        );
+        assert_eq!(
+            exact_row(left, (288, 0), [0, 31, 32, 287]),
+            [194, 225, old, old]
+        );
+        assert_eq!(
+            [254, 255, 256, 287].map(|y| exact(down, (0, 0), 0, y)),
+            [old, old, 100, 131]
         );
     }
 

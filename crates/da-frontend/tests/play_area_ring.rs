@@ -22,22 +22,26 @@ fn check(play: &Play) -> usize {
     let ring = play.play_area_ring(false).unwrap();
     let picture = &ring.picture;
     assert_eq!((picture.width, picture.height), (RING_SIZE, RING_SIZE));
+    let view_end = i32::try_from(RING_SIZE - TILE_SIZE).unwrap();
+    let view_start = i32::try_from(TILE_SIZE).unwrap();
+    // In an edge slide the zone that the hero left also shows, and the edges do not
+    // describe its borders. The view in the ring puts the new zone at its place, not 1
+    // pixel off as the original.
+    let sliding = ring.zone.as_ref().is_some_and(|zone| {
+        zone.old.is_some()
+            || zone.left > view_start
+            || zone.top > view_start
+            || zone.right < view_end
+            || zone.bottom < view_end
+    });
+    if sliding {
+        return 0;
+    }
     for (y, row) in view.rgba.chunks(view.width * 4).enumerate() {
         let start = ((y + TILE_SIZE) * RING_SIZE + TILE_SIZE) * 4;
         assert_eq!(row, &picture.rgba[start..start + row.len()], "view row {y}");
     }
     let Some(zone) = ring.zone else { return 0 };
-    let view_end = i32::try_from(RING_SIZE - TILE_SIZE).unwrap();
-    let view_start = i32::try_from(TILE_SIZE).unwrap();
-    if zone.left > view_start
-        || zone.top > view_start
-        || zone.right < view_end
-        || zone.bottom < view_end
-    {
-        // An edge slide: the zone that the hero left also shows, and the edges do not
-        // describe its borders.
-        return 0;
-    }
     let shown = |x: usize, y: usize| picture.rgba[(y * RING_SIZE + x) * 4 + 3] == u8::MAX;
     let arrows = play.hud().arrows;
     let (middle, last) = (RING_SIZE / 2, RING_SIZE - 1);
@@ -63,7 +67,7 @@ fn check(play: &Play) -> usize {
 }
 
 /// In the first new world, the hero walks to each side in turn, through zone changes and
-/// edge slides. In each frame the ring keeps the play area as it is, a wall shows nothing
+/// edge slides. Out of a slide the ring keeps the play area as it is, a wall shows nothing
 /// and agrees with the unlit arrow, and the other sides show pixels.
 #[test]
 #[ignore = "needs the original game files in binary/"]

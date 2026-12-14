@@ -144,14 +144,15 @@ pub fn play_area_frame(
 }
 
 /// [`play_area_frame`] from `zone`, the whole current zone that [`crate::frame_shifted`]
-/// draws, so that a caller that needs the zone too draws it once.
+/// draws, so that a caller that needs the zone too draws it once. This is the play area of
+/// the ring: the edge slide puts the new zone at its place, not 1 pixel off as the original.
 pub(crate) fn play_area_from_zone(
     game: &GameData,
     scene: &Scene,
     zone: &IndexedImage,
     text: Option<TextView>,
 ) -> Result<IndexedImage, MissingTile> {
-    let play_area = crate::view_from_zone(game, scene, zone)?;
+    let play_area = crate::view_from_zone(game, scene, zone, true)?;
     Ok(with_bubble(play_area, game, scene, text))
 }
 

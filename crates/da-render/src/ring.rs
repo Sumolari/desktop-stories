@@ -278,8 +278,8 @@ fn black_ring_style(game: &GameData, scene: &Scene) -> Option<RingStyle> {
 /// In the edge slide, the plane also has the zone that the hero left, where the slide
 /// shows it, with the zones next to it ([`SlideScene::sides`]), and the ring moves with the
 /// slide. The edges are the edges of the new zone. The slide of the original puts the new
-/// zone 1 pixel too far (see `slide_view`), and the view keeps that; the ring does not,
-/// so at the border between the view and the ring the new zone can be 1 pixel off.
+/// zone 1 pixel too far (see `slide_view`); the view in the ring does not, so that the
+/// view and the ring agree and no line of the old picture stays at the border.
 ///
 /// # Errors
 /// Returns an error when the scene refers to a tile that does not exist.
@@ -692,12 +692,11 @@ fn view_steps(
     match &scene.slide {
         None => part(steps, current, scene.view, view)?,
         Some(slide) => {
-            // As `slide_view` of the crate root: the old view moves out, the new zone comes
-            // in, and in a walk to the right or down the last line keeps the old picture.
+            // As `slide_view` of the crate root with `exact`: the old view moves out and the
+            // new zone comes in at its place.
             let old = old_zone(slide);
-            let last = VIEW - 1;
             let shift = i32::try_from(slide.shift.min(VIEW_SIZE)).unwrap_or(VIEW);
-            let gap = last - shift;
+            let gap = VIEW - shift;
             let vertical = slide.heading.dx == 0;
             let forward = slide.heading.dx > 0 || slide.heading.dy > 0;
             // The view lines from `start` to `end` (on the axis of the slide), and the
@@ -725,8 +724,7 @@ fn view_steps(
             };
             if forward {
                 part(steps, &old, moved(slide.view, shift), lines(0, gap))?;
-                part(steps, current, moved(scene.view, -gap), lines(gap, last))?;
-                part(steps, &old, slide.view, lines(last.max(gap), VIEW))?;
+                part(steps, current, moved(scene.view, -gap), lines(gap, VIEW))?;
             } else {
                 part(steps, &old, moved(slide.view, -shift), lines(shift, VIEW))?;
                 part(steps, current, moved(scene.view, gap), lines(0, shift))?;

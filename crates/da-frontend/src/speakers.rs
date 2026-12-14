@@ -191,9 +191,17 @@ mod tests {
         let game = GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
         let play = crate::Play::new(game, 0);
         assert_eq!(play.mention_named("JOSÉ"), Some(585), "a name of the table");
-        assert_eq!(play.mention_named("MARKO"), Some(585), "the name of the data");
+        assert_eq!(
+            play.mention_named("MARKO"),
+            Some(585),
+            "the name of the data"
+        );
         assert_eq!(play.mention_named("MARCUS BRODY"), Some(462));
         assert_eq!(play.mention_named("GABRIELA"), Some(485), "not item 1047");
-        assert_eq!(play.mention_named("BAR DE GABRIELA"), None, "a place, not a person");
+        assert_eq!(
+            play.mention_named("BAR DE GABRIELA"),
+            None,
+            "a place, not a person"
+        );
     }
 }
