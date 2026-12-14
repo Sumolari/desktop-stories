@@ -109,9 +109,9 @@ const DEVICE_ROWS: [DeviceRow; 16] = {
         row("iPhone SE upright", 375.0, 667.0, 2.0, true, SE_TOP, CompactPortrait, 32.0, 30.5),
         row("iPhone SE turned", 667.0, 375.0, 2.0, true, NO_INSETS, PhoneLandscape, 32.0, 32.0),
         row("iPhone 13 upright", 390.0, 844.0, 3.0, true, IPHONE_13_PORTRAIT, Portrait, 32.0, 32.0),
-        row("iPhone 13 turned", 844.0, 390.0, 3.0, true, IPHONE_13_LANDSCAPE, PhoneLandscape, 32.0, 32.0),
+        row("iPhone 13 turned", 844.0, 390.0, 3.0, true, IPHONE_13_LANDSCAPE, PhoneLandscape, 128.0 / 3.0, 3.0),
         row("Galaxy S24 upright", 360.0, 780.0, 3.0, true, NO_INSETS, PortraitScaled, 32.0, 32.0),
-        row("Galaxy S24 turned", 780.0, 360.0, 3.0, true, NO_INSETS, PhoneLandscape, 32.0, 32.0),
+        row("Galaxy S24 turned", 780.0, 360.0, 3.0, true, NO_INSETS, PhoneLandscape, 32.0, 36.0),
         row("iPad Air 11 upright", 820.0, 1180.0, 2.0, true, NO_INSETS, TabletPortrait, 64.0, 64.0),
         row("iPad Air 11 turned", 1180.0, 820.0, 2.0, true, NO_INSETS, TabletLandscape, 64.0, 64.0),
         row("touch landscape 1440 × 900", 1440.0, 900.0, 1.0, true, NO_INSETS, TouchLandscape, 64.0, 64.0),
@@ -349,8 +349,16 @@ fn check_rules(layout: &Layout, where_: &str) {
     let fog = layout.fog.unwrap();
     let rects = &layout.rects;
     assert_eq!(tile.device % 32, 0, "{where_}");
+    // A phone in landscape can have a play area as high as the screen: the fog fills the
+    // rest.
+    let full_height = layout.kind == LayoutKind::PhoneLandscape
+        && (rect(rects.play).h - viewport.height).abs() < 1.0 / viewport.dpr + 1e-6;
     assert!(
-        fog.width >= tile.css / 2.0 - 1e-6 && fog.width <= tile.css + 1e-6,
+        full_height || fog.width >= tile.css / 2.0 - 1e-6 && fog.width <= tile.css + 1e-6,
+        "fog {where_}"
+    );
+    assert!(
+        fog.width >= super::phone_landscape::MIN_FOG - 1e-6,
         "fog {where_}"
     );
     assert!(
@@ -370,8 +378,19 @@ fn check_rules(layout: &Layout, where_: &str) {
     for part in INTERACTIVE_PARTS {
         let Some(r) = rects.get(part) else { continue };
         assert!(r.w > 0.0 && r.h > 0.0, "{part:?} is empty: {where_}");
+        // A view as high as the screen can go into the bottom inset.
+        let limit = if full_height && part == Part::View {
+            Rect::new(
+                safe_box.x,
+                safe_box.y,
+                safe_box.w,
+                viewport.height - safe_box.y,
+            )
+        } else {
+            safe_box
+        };
         assert!(
-            r.is_inside(safe_box),
+            r.is_inside(limit),
             "{part:?} outside the safe area: {where_} {r:?}"
         );
         if part != Part::View {
@@ -603,10 +622,10 @@ fn three_columns_have_map_and_journal_under_the_title() {
 }
 
 /// In the touch layouts with side columns, the walk pad and Attack are twice as far from the
-/// game area as from the sides of the screen, at the same height. A pad bigger than Attack
-/// has the bottom of Attack.
+/// game area as from the sides of the screen (five times on a phone), at the same height. A
+/// pad bigger than Attack has the bottom of Attack.
 #[test]
-fn walk_pad_and_attack_are_twice_as_far_from_the_game_as_from_the_sides() {
+fn walk_pad_and_attack_are_nearer_to_the_sides_than_to_the_game() {
     for (width, height) in [
         (1440.0, 900.0),
         (1366.0, 638.0),
@@ -618,9 +637,14 @@ fn walk_pad_and_attack_are_twice_as_far_from_the_game_as_from_the_sides() {
         let (pad, attack) = (rect(layout.rects.walk_pad), rect(layout.rects.attack));
         let play = rect(layout.rects.play);
         let pad_center = pad.x + pad.w / 2.0;
+        let times = if layout.kind == LayoutKind::PhoneLandscape {
+            5.0
+        } else {
+            2.0
+        };
         near(
             play.x - pad.right(),
-            2.0 * (pad.x - area.x),
+            times * (pad.x - area.x),
             "pad gaps",
             1e-6,
         );
@@ -630,7 +654,7 @@ fn walk_pad_and_attack_are_twice_as_far_from_the_game_as_from_the_sides() {
         if map.x > play.right() + 1e-3 {
             near(
                 attack.x - play.right(),
-                2.0 * (area.right() - attack.right()),
+                times * (area.right() - attack.right()),
                 "attack gaps",
                 1e-6,
             );

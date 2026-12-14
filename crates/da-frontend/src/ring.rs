@@ -1,7 +1,8 @@
 //! The play area with a ring of one tile around it, for a shell that draws the fog of
 //! the new UI (see [`da_render::play_area_ring_frame`]).
 
-use da_render::{MissingTile, RingFrame, RingStyle, RingZone};
+use da_formats::image::IndexedImage;
+use da_render::{MissingTile, RingFrame, RingPicture, RingStyle, RingTiles, RingZone};
 
 use crate::{Picture, Play};
 
@@ -26,7 +27,64 @@ pub struct PlayAreaRing {
     pub border_lines: bool,
 }
 
+/// The ring of [`Play::play_area_ring`] with no text, for a GPU: the steps that draw its
+/// palette indexes ([`da_render::ring_tiles`]) and the palette of the scene.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayAreaTiles {
+    pub ring: RingTiles,
+    /// The color of each of the 256 palette indexes, opaque RGBA.
+    pub palette: Vec<[u8; 4]>,
+    /// Draw the dashed border lines of the next zones ([`crate::Toggle::ZoneBorderLines`]).
+    pub border_lines: bool,
+}
+
 impl Play {
+    /// The ring of [`Self::play_area_ring`] with no text, as steps for a GPU. The tiles
+    /// of the steps are the tiles of [`Self::tile_indexes`].
+    ///
+    /// # Errors
+    /// Returns an error when the game data does not have a tile of a zone.
+    pub fn play_area_tiles(&self) -> Result<PlayAreaTiles, MissingTile> {
+        let (ring, palette) = if let Some((scene, shifts, _)) = self.shown_scene() {
+            let sides = self
+                .session
+                .as_ref()
+                .map(da_session::Session::state)
+                .map_or_default(|state| state.world.side_zones_of(&self.game, scene.zone));
+            (
+                da_render::ring_tiles(&self.game, &scene, &shifts, &sides)?,
+                da_render::window_palette(&da_render::scene_palette(&self.game, &scene)),
+            )
+        } else {
+            let frame = RingFrame::around(&self.game.startup_image);
+            (
+                RingTiles {
+                    zone: frame.zone,
+                    style: frame.style,
+                    picture: RingPicture::Frame(frame),
+                },
+                self.game.palette.clone(),
+            )
+        };
+        Ok(PlayAreaTiles {
+            ring,
+            palette: (0..=u8::MAX)
+                .map(|index| {
+                    let color = palette.color(index);
+                    [color.r, color.g, color.b, u8::MAX]
+                })
+                .collect(),
+            border_lines: self.toggles.is_on(crate::Toggle::ZoneBorderLines),
+        })
+    }
+
+    /// All tiles of the game as palette indexes, `columns` tiles in each row: the tiles of
+    /// [`Self::play_area_tiles`] (tile `i` at column `i % columns`, row `i / columns`).
+    #[must_use]
+    pub fn tile_indexes(&self, columns: usize) -> IndexedImage {
+        da_render::tile_atlas(&self.game.tiles, columns)
+    }
+
     /// [`Play::play_area`] with the ring around it. With `with_text` the text bubble of
     /// the original shows in the play area, as in [`Play::play_area`].
     ///
@@ -53,20 +111,25 @@ impl Play {
                 self.game.palette.clone(),
             ),
         };
-        let rgba = ring
-            .image
-            .pixels
-            .iter()
-            .zip(&ring.shown)
-            .flat_map(|(&index, &shown)| {
-                if shown {
-                    let color = palette.color(index);
-                    [color.r, color.g, color.b, u8::MAX]
-                } else {
-                    [0; 4]
-                }
+        // One table of the 256 colors, then one copy for each shown pixel.
+        let colors: Vec<[u8; 4]> = (0..=u8::MAX)
+            .map(|index| {
+                let color = palette.color(index);
+                [color.r, color.g, color.b, u8::MAX]
             })
             .collect();
+        let mut rgba = vec![0; ring.image.pixels.len() * 4];
+        for ((out, &index), &shown) in rgba
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(&ring.image.pixels)
+            .zip(&ring.shown)
+        {
+            if shown {
+                *out = colors[usize::from(index)];
+            }
+        }
         Ok(PlayAreaRing {
             picture: Picture {
                 width: ring.image.width,
@@ -91,7 +154,7 @@ mod tests {
     use crate::Play;
 
     /// A game in zone 0 of the test game, with zone kind `kind`, after the zone change.
-    fn playing_in_zone_of_kind(kind: u16) -> Play {
+    pub(super) fn playing_in_zone_of_kind(kind: u16) -> Play {
         let mut game = test_game::game();
         game.tiles.resize_with(200, || Tile {
             flags: 0,
@@ -259,5 +322,141 @@ mod original_data {
                 (after.up, after.down, after.right)
             );
         }
+    }
+
+    /// The RGBA of the ring steps of `play`, drawn on the CPU as a GPU draws them.
+    fn draw_steps(play: &Play) -> Vec<u8> {
+        let tiles = play.play_area_tiles().unwrap();
+        let side = da_render::RING_SIZE;
+        let (mut index, mut shown) = (vec![0_u8; side * side], vec![false; side * side]);
+        match &tiles.ring.picture {
+            crate::RingPicture::Frame(frame) => {
+                index.clone_from(&frame.image.pixels);
+                shown.clone_from(&frame.shown);
+            }
+            crate::RingPicture::Steps(steps) => {
+                let mut set = |x: i32, y: i32, value: u8| {
+                    let at = usize::try_from(y).unwrap() * side + usize::try_from(x).unwrap();
+                    index[at] = value;
+                    shown[at] = true;
+                };
+                for step in steps {
+                    match *step {
+                        crate::RingStep::Fill { rect, index } => {
+                            for y in rect[1]..rect[3] {
+                                for x in rect[0]..rect[2] {
+                                    set(x, y, index);
+                                }
+                            }
+                        }
+                        crate::RingStep::Tile {
+                            tile,
+                            left,
+                            top,
+                            transparent,
+                            clip,
+                        } => {
+                            let pixels = &play.game().tiles[usize::from(tile)].pixels;
+                            for v in 0..32 {
+                                for u in 0..32 {
+                                    let (x, y) = (left + u, top + v);
+                                    let inside =
+                                        x >= clip[0] && y >= clip[1] && x < clip[2] && y < clip[3];
+                                    let pixel = pixels[usize::try_from(v * 32 + u).unwrap()];
+                                    if inside && (!transparent || pixel != 0) {
+                                        set(x, y, pixel);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        index
+            .iter()
+            .zip(&shown)
+            .flat_map(|(&i, &on)| {
+                if on {
+                    tiles.palette[usize::from(i)]
+                } else {
+                    [0; 4]
+                }
+            })
+            .collect()
+    }
+
+    fn check_steps(play: &Play, what: &str) {
+        let tiles = play.play_area_tiles().unwrap();
+        let ring = play.play_area_ring(false).unwrap();
+        assert_eq!(
+            (tiles.ring.zone, tiles.ring.style),
+            (ring.zone, ring.style),
+            "{what}"
+        );
+        assert!(
+            draw_steps(play) == ring.picture.rgba,
+            "{what}: the steps draw the ring"
+        );
+    }
+
+    #[test]
+    fn the_ring_steps_draw_the_ring_of_each_zone_kind() {
+        for kind in [0, 9, 13, 14, da_engine::ROOM_KIND] {
+            check_steps(
+                &super::tests::playing_in_zone_of_kind(kind),
+                &format!("kind {kind}"),
+            );
+        }
+    }
+
+    /// The steps draw the ring of the CPU in each frame of a walk through some zones, with
+    /// the scroll, the sprites, the next zones, the slides and the zone changes.
+    #[test]
+    #[ignore = "needs the original game files in binary/"]
+    fn the_ring_steps_draw_the_ring_of_a_walk() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+        let read = |name: &str| std::fs::read(root.join(name)).expect("original game file");
+        let game = GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
+        let mut play = Play::new(game, 0);
+        play.start_world().unwrap();
+        let mut time = Duration::ZERO;
+        let keys = [
+            KeyCode::ArrowDown,
+            KeyCode::ArrowRight,
+            KeyCode::ArrowUp,
+            KeyCode::ArrowLeft,
+        ];
+        let (mut steps, mut slides, mut changes) = (0, 0, 0);
+        for (turn, key) in keys.iter().cycle().take(12).enumerate() {
+            play.key(Device::KEYBOARD, Some(*key), None, Change::Down, time);
+            for frame in 0..150 {
+                time += Duration::from_millis(16);
+                play.advance_to(time);
+                check_steps(&play, &format!("turn {turn} frame {frame}"));
+                if let Ok(tiles) = play.play_area_tiles()
+                    && matches!(tiles.ring.picture, crate::RingPicture::Steps(_))
+                {
+                    steps += 1;
+                }
+                if let Some((scene, _, _)) = play.shown_scene() {
+                    slides += usize::from(scene.slide.is_some());
+                    changes += usize::from(scene.zone_change_frame.is_some());
+                }
+            }
+            play.key(Device::KEYBOARD, Some(*key), None, Change::Up, time);
+        }
+        println!(
+            "{steps} of 1800 frames with steps, {slides} slide frames, {changes} zone change frames; {}",
+            play.status()
+        );
+        assert!(
+            steps > 1700,
+            "all frames after the start-up image have steps"
+        );
+        assert!(
+            slides > 10 && changes > 10,
+            "the walk has slides and zone changes"
+        );
     }
 }

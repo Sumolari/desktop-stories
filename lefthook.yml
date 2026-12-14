@@ -8,11 +8,12 @@ pre-commit:
     tests:
       glob: "*.{rs,proto,toml,lock}"
       # The original game files are not in the repository. With them in binary/, the
-      # tests that are ignored by default run too. The full cargo output shows only when
-      # the tests fail; else one summary line shows.
+      # tests that are ignored by default run too, but not the benchmark (minutes of play,
+      # made for a release build). The full cargo output shows only when the tests fail;
+      # else one summary line shows.
       run: |
         extra=""
-        if [ -f binary/desktop.da_ ] && [ -f binary/deskadv.ex_ ]; then extra="--include-ignored"; fi
+        if [ -f binary/desktop.da_ ] && [ -f binary/deskadv.ex_ ]; then extra="--include-ignored --skip benchmark"; fi
         log=$(mktemp)
         if cargo test --workspace --quiet -- $extra >"$log" 2>&1; then
           awk '/^test result:/ { passed += $4; ignored += $8 } END { printf "%d tests passed, %d ignored\n", passed, ignored }' "$log"

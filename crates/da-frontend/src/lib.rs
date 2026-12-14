@@ -4,6 +4,7 @@
 //! of [`input`]. The meaning of each control is only in the bindings of [`input`].
 
 mod audio;
+mod autoplay;
 pub mod frame_stats;
 mod help;
 mod hud;
@@ -40,6 +41,7 @@ use da_render::{BubbleButton, MissingTile, TextView};
 use da_session::Session;
 
 pub use crate::audio::{AUDIO_RATE, DRIVER_FILES, MAX_VOLUME, Synthesizer, Volume};
+pub use crate::autoplay::{Autoplay, AutoplayStats, BENCHMARK_SEEDS};
 pub use crate::frame_stats::{FrameRates, FrameStats};
 pub use crate::help::HELP_FILE;
 use crate::help::{HelpKey, HelpView};
@@ -47,7 +49,7 @@ pub use crate::hud::{CarriedItem, Hud, TextBubble};
 pub use crate::input::{Action, MENU_KEYS, default_bindings, gamepad_help, help_lines, key_help};
 pub use crate::journal::{JournalEntry, JournalRequest, Speaker};
 use crate::motion::{Cells, Motion, slide_back};
-pub use crate::ring::PlayAreaRing;
+pub use crate::ring::{PlayAreaRing, PlayAreaTiles};
 pub use crate::selection::{ItemKind, SelectedItem, UiMode};
 pub use crate::speakers::speaker_name;
 pub use crate::toggles::{TOGGLES, Toggle, ToggleInfo, Toggles};
@@ -60,7 +62,10 @@ pub use da_audio::soundfont::FLUID_FILE_NAME as SOUND_FONT_FILE;
 pub use da_engine::map_overview::{CellMark, MapCell, MapOverview};
 pub use da_enhancements::ITEM_PLACEHOLDER;
 use da_formats::help::Help as HelpFile;
-pub use da_render::{BlockedTiles, Edge, RING_SIZE, RingEdges, RingStyle, RingZone};
+pub use da_render::{
+    BlockedTiles, Edge, RING_SIZE, RingEdges, RingFrame, RingPicture, RingRect, RingStep,
+    RingStyle, RingTiles, RingZone, TRANSPARENT_INDEX,
+};
 
 /// The timer of the text dialog (`SetTimer`, `seg4:0xC5DC`). At each tick it scrolls the
 /// text by one line while a scroll button of the bubble shows as pushed (`seg4:0xD380`).
@@ -860,6 +865,12 @@ impl Play {
     /// Returns an error when no seed gives a world.
     pub fn start_world(&mut self) -> Result<(), String> {
         self.start_generated_world(false)
+    }
+
+    /// The next new world tries the seeds from `seed` on: the same seed gives the same
+    /// world, for example for a benchmark.
+    pub const fn set_world_seed(&mut self, seed: i32) {
+        self.next_world_seed = seed;
     }
 
     /// [`Play::start_world`]; a replay sets the replay flag of the new game.

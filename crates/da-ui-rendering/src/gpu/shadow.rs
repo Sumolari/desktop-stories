@@ -68,7 +68,7 @@ fn coverage(t: texture_2d<f32>, at: vec2<i32>, size: vec2<f32>, factor: f32) -> 
 
 @fragment
 fn fs(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    let pixel = vec2<i32>(floor(position.xy));
+    let pixel = vec2<i32>(floor(position.xy + viewport.origin));
     var cover = coverage(mask, pixel - vec2<i32>(params.mask.xy), params.mask.zw, params.flags.y);
     if params.flags.x > 0.5 {
         cover = cover * coverage(clip, pixel - vec2<i32>(params.clip.xy), params.clip.zw, params.flags.z);
@@ -257,7 +257,7 @@ impl ShadowDraw {
     /// that the old texture of `slot` made.
     pub fn set_texture(&mut self, slot: TextureSlot, texture: &Texture) {
         self.image_entries.retain(|_, (used, _, _)| *used != slot);
-        if slot == TextureSlot::GameView {
+        if matches!(slot, TextureSlot::GameView | TextureSlot::GameWalls) {
             return;
         }
         let Some(mut pixmap) = Pixmap::new(texture.width, texture.height) else {

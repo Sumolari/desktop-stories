@@ -14,7 +14,8 @@ use da_ui_model::{Backdrop, CacheKey, Damage, DrawItem, IntRect, Layer, Scene, S
 
 use super::backdrop::{BlurDraw, BlurStep, SHRINK};
 
-use super::context::{GpuContext, GpuDraw, SAMPLE_COUNT, STENCIL_FORMAT, TARGET_FORMAT};
+use super::context::{GpuContext, GpuDraw, SAMPLE_COUNT, STENCIL_FORMAT, TARGET_FORMAT, Viewport};
+use super::fog::FogDraw;
 use super::glyphs::GlyphDraw;
 use super::images::{ImageDraw, target_texture};
 use super::layers::LayerDraw;
@@ -77,9 +78,61 @@ pub struct GpuRenderer {
     blur: BlurDraw,
     paths: PathDraw,
     glyphs: GlyphDraw,
+    /// Made at the first fog picture.
+    fog: Option<FogDraw>,
     text: Option<Rc<Text>>,
     device_pixel_ratio: f32,
     frame: Option<Frame>,
+    /// The targets of layers and backdrops, for the next frames.
+    pool: TargetPool,
+    /// Commands that go with the next frame in its submit (the fog blocks).
+    pending: Vec<wgpu::CommandBuffer>,
+    /// The viewports of the last frames: the full scene, and the rect of the play area.
+    viewports: Vec<(IntRect, Viewport)>,
+}
+
+/// What a pooled texture is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PoolKind {
+    Target,
+    Samples,
+    Stencil,
+}
+
+/// The kind and the size of a pooled texture.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PoolKey {
+    kind: PoolKind,
+    width: u32,
+    height: u32,
+}
+
+/// Targets of layers and backdrops that the next frame uses again. A phone pays much to make
+/// a texture of the screen size (and its samples) in each frame.
+#[derive(Default)]
+struct TargetPool {
+    free: Vec<(PoolKey, wgpu::TextureView)>,
+    used: Vec<(PoolKey, wgpu::TextureView)>,
+}
+
+impl TargetPool {
+    /// The targets of the last frame are free again; targets that the last frame did not use
+    /// go.
+    fn begin_frame(&mut self) {
+        self.free.clear();
+        self.free.append(&mut self.used);
+    }
+
+    fn take(&mut self, key: PoolKey) -> Option<wgpu::TextureView> {
+        let index = self.free.iter().position(|(free, _)| *free == key)?;
+        let view = self.free.swap_remove(index).1;
+        self.used.push((key, view.clone()));
+        Some(view)
+    }
+
+    fn keep(&mut self, key: PoolKey, view: &wgpu::TextureView) {
+        self.used.push((key, view.clone()));
+    }
 }
 
 impl GpuRenderer {
@@ -98,10 +151,59 @@ impl GpuRenderer {
             blur,
             paths: PathDraw::default(),
             glyphs,
+            fog: None,
             text: None,
             device_pixel_ratio: 1.0,
             frame: None,
+            pool: TargetPool::default(),
+            pending: Vec::new(),
+            viewports: Vec::new(),
         }
+    }
+
+    /// Makes the blocks of the play area of `ring` with the fog shader into the slot of `id`
+    /// ([`FogDraw::draw`]). Gives `false` when the shader cannot: then give the slot the
+    /// texture of [`crate::fog::FogRenderer::texture`].
+    pub fn draw_fog(
+        &mut self,
+        id: TextureId,
+        masks: &da_ui_model::fog::FogMasks,
+        ring: &da_ui_model::fog::PlayAreaRing,
+    ) -> bool {
+        let fog = self.fog.get_or_insert_with(|| FogDraw::new(&self.ctx));
+        let Some(out) = fog.draw(&self.ctx, masks, ring) else {
+            return false;
+        };
+        self.pending.extend(out.commands);
+        self.images
+            .set_gpu_texture(&self.ctx, id, out.texture, out.size);
+        true
+    }
+
+    /// Keeps the tile atlas as palette indexes for [`Self::draw_fog_tiles`]: `width` ×
+    /// `height` indexes (`Play::tile_indexes` of `da_frontend`).
+    pub fn set_tile_indexes(&mut self, width: u32, height: u32, indexes: &[u8]) {
+        let fog = self.fog.get_or_insert_with(|| FogDraw::new(&self.ctx));
+        fog.set_atlas(&self.ctx, width, height, indexes);
+    }
+
+    /// As [`Self::draw_fog`], with the ring picture drawn on the GPU from the steps of
+    /// `tiles` ([`FogDraw::draw_tiles`]). Gives `false` when the GPU cannot: with no tile
+    /// atlas ([`Self::set_tile_indexes`]) and for the dashed border lines.
+    pub fn draw_fog_tiles(
+        &mut self,
+        id: TextureId,
+        masks: &da_ui_model::fog::FogMasks,
+        tiles: &da_ui_model::fog::PlayAreaTiles,
+    ) -> bool {
+        let fog = self.fog.get_or_insert_with(|| FogDraw::new(&self.ctx));
+        let Some(out) = fog.draw_tiles(&self.ctx, masks, tiles) else {
+            return false;
+        };
+        self.pending.extend(out.commands);
+        self.images
+            .set_gpu_texture(&self.ctx, id, out.texture, out.size);
+        true
     }
 
     /// The fonts and the text layout, as [`crate::CpuRenderer::set_text`]. With no text, text
@@ -188,6 +290,7 @@ impl GpuRenderer {
             format: TARGET_FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST
                 | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
             texture_binding_view_dimension: None,
@@ -205,6 +308,62 @@ impl GpuRenderer {
 
     fn stencil_view(&self, width: u32, height: u32) -> wgpu::TextureView {
         self.sampled_view("stencil", STENCIL_FORMAT, width, height)
+    }
+
+    /// A target of `width` × `height` from the pool, or a new one.
+    fn pooled_target(&mut self, width: u32, height: u32) -> wgpu::TextureView {
+        self.pooled(PoolKind::Target, width, height)
+    }
+
+    /// The samples of a target from the pool, or new ones.
+    fn pooled_samples(&mut self, width: u32, height: u32) -> wgpu::TextureView {
+        self.pooled(PoolKind::Samples, width, height)
+    }
+
+    fn pooled(&mut self, kind: PoolKind, width: u32, height: u32) -> wgpu::TextureView {
+        let key = PoolKey {
+            kind,
+            width,
+            height,
+        };
+        self.pool.take(key).unwrap_or_else(|| {
+            let view = match kind {
+                PoolKind::Target => target_texture(&self.ctx, width, height),
+                PoolKind::Samples => {
+                    self.sampled_view("pooled samples", TARGET_FORMAT, width, height)
+                }
+                PoolKind::Stencil => self.stencil_view(width, height),
+            };
+            self.pool.keep(key, &view);
+            view
+        })
+    }
+
+    /// The rect of the scene to draw again: the bounds of `damage` when the last frame has
+    /// the rest and the rect is much smaller than the scene. `None`: draw all of the scene.
+    /// Layers and backdrops in the rect need targets of the scene size, so they draw all.
+    fn damaged_area(&self, scene: &Scene, damage: &Damage) -> Option<IntRect> {
+        let frame = self.frame.as_ref()?;
+        if (frame.width, frame.height) != (scene.width, scene.height) {
+            return None;
+        }
+        let area = damage
+            .rects()
+            .iter()
+            .copied()
+            .reduce(|a, b| a.union(&b))?
+            .intersection(&scene.rect())?;
+        let pixels = |rect: IntRect| u64::from(rect.width) * u64::from(rect.height);
+        if pixels(area) * 10 > pixels(scene.rect()) * 6 {
+            return None;
+        }
+        let needs_scene_size = scene
+            .parts
+            .iter()
+            .filter(|part| part.bounds.intersection(&area).is_some())
+            .flat_map(|part| &part.items)
+            .any(|item| matches!(item, DrawItem::PushLayer(_) | DrawItem::Backdrop(_)));
+        (!needs_scene_size).then_some(area)
     }
 
     /// A render attachment with [`SAMPLE_COUNT`] samples.
@@ -232,8 +391,9 @@ impl GpuRenderer {
     }
 
     /// Walks the scene: gives the targets in the order to draw them (the frame last).
-    fn record(&mut self, scene: &Scene, root: Target) -> Vec<Step> {
-        let full = scene.rect();
+    /// Walks the parts of the scene in `full`: gives the targets in the order to draw them
+    /// (the frame last).
+    fn record(&mut self, scene: &Scene, root: Target, full: IntRect) -> Vec<Step> {
         let text = self.text.clone();
         let mut done = Vec::new();
         let mut open = vec![root];
@@ -312,13 +472,8 @@ impl GpuRenderer {
                         // clips its items only by the scissor (the bounds of the shape).
                         layers.push(*layer);
                         open.push(Target {
-                            view: target_texture(&self.ctx, scene.width, scene.height),
-                            samples: self.sampled_view(
-                                "layer samples",
-                                TARGET_FORMAT,
-                                scene.width,
-                                scene.height,
-                            ),
+                            view: self.pooled_target(scene.width, scene.height),
+                            samples: self.pooled_samples(scene.width, scene.height),
                             clear: wgpu::Color::TRANSPARENT,
                             commands: Vec::new(),
                             depth: 0,
@@ -335,7 +490,10 @@ impl GpuRenderer {
         }
         // `Scene::check` makes sure that each layer has its pop, so only the frame is open.
         done.extend(open.into_iter().rev().map(Step::Draw));
-        self.shadows.keep_only(&shadow_keys);
+        if full == scene.rect() {
+            // A frame of a part of the scene does not walk all shadows.
+            self.shadows.keep_only(&shadow_keys);
+        }
         done
     }
 
@@ -356,7 +514,7 @@ impl GpuRenderer {
             return;
         };
         let (width, height) = (scene.width, scene.height);
-        let source = target_texture(&self.ctx, width, height);
+        let source = self.pooled_target(width, height);
         let view = std::mem::replace(&mut first.view, source.clone());
         let mut next = Target {
             view,
@@ -367,12 +525,12 @@ impl GpuRenderer {
         };
         done.push(Step::Draw(first));
         let size = (width.div_ceil(SHRINK), height.div_ceil(SHRINK));
-        let result = target_texture(&self.ctx, size.0, size.1);
+        let result = self.pooled_target(size.0, size.1);
         #[expect(clippy::cast_precision_loss, reason = "a small constant")]
         let sigma = backdrop.sigma / SHRINK as f32;
         done.push(Step::Blur(BlurStep {
             source: source.clone(),
-            across: target_texture(&self.ctx, size.0, size.1),
+            across: self.pooled_target(size.0, size.1),
             result: result.clone(),
             size,
             sigma,
@@ -455,8 +613,16 @@ impl GpuRenderer {
         }
     }
 
-    fn encode(&self, encoder: &mut wgpu::CommandEncoder, steps: &[Step], frame: &Frame) {
-        let viewport = self.ctx.viewport(frame.width, frame.height);
+    /// Records the passes of `steps` into targets that show `area` of the scene, with the
+    /// stencil `stencil` of the size of `area`.
+    fn encode(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        steps: &[Step],
+        stencil: &wgpu::TextureView,
+        area: IntRect,
+        viewport: &Viewport,
+    ) {
         for step in steps {
             let target = match step {
                 Step::Draw(target) => target,
@@ -478,7 +644,7 @@ impl GpuRenderer {
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &frame.stencil,
+                    view: stencil,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
                         store: wgpu::StoreOp::Discard,
@@ -503,8 +669,14 @@ impl GpuRenderer {
                 if width == 0 || height == 0 {
                     continue;
                 }
-                let (x, y) = (x.max(0).cast_unsigned(), y.max(0).cast_unsigned());
-                pass.set_scissor_rect(x, y, width, height);
+                let Some(inside) = IntRect::new(x, y, width, height).intersection(&area) else {
+                    continue;
+                };
+                let (x, y) = (
+                    (inside.x - area.x).cast_unsigned(),
+                    (inside.y - area.y).cast_unsigned(),
+                );
+                pass.set_scissor_rect(x, y, inside.width, inside.height);
                 pass.set_stencil_reference(command.stencil);
                 let drawer: &dyn GpuDraw = match command.kind {
                     Kind::Clip(op) => {
@@ -521,7 +693,7 @@ impl GpuRenderer {
             }
             // The GL back end resolves the samples with `glBlitFramebuffer`, which obeys the
             // scissor: without this, it resolves only the scissor of the last command.
-            pass.set_scissor_rect(0, 0, frame.width, frame.height);
+            pass.set_scissor_rect(0, 0, area.width, area.height);
         }
     }
 }
@@ -537,7 +709,7 @@ impl Renderer for GpuRenderer {
         self.shadows.remove_texture(slot);
     }
 
-    fn render(&mut self, scene: &Scene, _damage: &Damage) -> Result<Damage, RenderError> {
+    fn render(&mut self, scene: &Scene, damage: &Damage) -> Result<Damage, RenderError> {
         scene.check().map_err(RenderError::Scene)?;
         let limit = self.ctx.device.limits().max_texture_dimension_2d;
         if scene.width == 0 || scene.height == 0 || scene.width > limit || scene.height > limit {
@@ -546,24 +718,45 @@ impl Renderer for GpuRenderer {
                 height: scene.height,
             });
         }
+        let area = self.damaged_area(scene, damage);
         let frame = match self.frame.take() {
             Some(frame) if (frame.width, frame.height) == (scene.width, scene.height) => frame,
             _ => self.make_frame(scene.width, scene.height),
         };
+        self.pool.begin_frame();
         self.images.begin_frame();
         self.layers.begin_frame();
         self.shadows.begin_frame();
         self.paths.begin_frame();
         self.glyphs.begin_frame();
         self.paths.set_css_scale(self.device_pixel_ratio);
-        let root = Target {
-            view: frame.view.clone(),
-            samples: frame.samples.clone(),
-            clear: wgpu::Color::BLACK,
-            commands: Vec::new(),
-            depth: 0,
+        // A part of the scene draws into a target of its size, then goes into the frame.
+        let (root, stencil, area) = match area {
+            Some(area) => (
+                Target {
+                    view: self.pooled_target(area.width, area.height),
+                    samples: self.pooled_samples(area.width, area.height),
+                    clear: wgpu::Color::BLACK,
+                    commands: Vec::new(),
+                    depth: 0,
+                },
+                self.pooled(PoolKind::Stencil, area.width, area.height),
+                area,
+            ),
+            None => (
+                Target {
+                    view: frame.view.clone(),
+                    samples: frame.samples.clone(),
+                    clear: wgpu::Color::BLACK,
+                    commands: Vec::new(),
+                    depth: 0,
+                },
+                frame.stencil.clone(),
+                scene.rect(),
+            ),
         };
-        let targets = self.record(scene, root);
+        let part_view = (area != scene.rect()).then(|| root.view.clone());
+        let targets = self.record(scene, root, area);
         self.images.upload(&self.ctx);
         self.layers.upload(&self.ctx);
         self.shadows.upload(&self.ctx);
@@ -574,8 +767,45 @@ impl Renderer for GpuRenderer {
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         self.images.encode_scales(&self.ctx, &mut encoder);
-        self.encode(&mut encoder, &targets, &frame);
-        self.ctx.queue.submit([encoder.finish()]);
+        let index = if let Some(index) = self.viewports.iter().position(|(rect, _)| *rect == area) {
+            index
+        } else {
+            if self.viewports.len() >= 4 {
+                self.viewports.remove(0);
+            }
+            let viewport = self
+                .ctx
+                .viewport_at((area.x, area.y), area.width, area.height);
+            self.viewports.push((area, viewport));
+            self.viewports.len() - 1
+        };
+        self.encode(
+            &mut encoder,
+            &targets,
+            &stencil,
+            area,
+            &self.viewports[index].1,
+        );
+        if let Some(view) = part_view {
+            encoder.copy_texture_to_texture(
+                view.texture().as_image_copy(),
+                wgpu::TexelCopyTextureInfo {
+                    texture: &frame.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: area.x.cast_unsigned(),
+                        y: area.y.cast_unsigned(),
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                extent(area.width, area.height),
+            );
+        }
+        let pending = std::mem::take(&mut self.pending);
+        self.ctx
+            .queue
+            .submit(pending.into_iter().chain([encoder.finish()]));
         self.frame = Some(frame);
         Ok(Damage::full(scene.width, scene.height))
     }

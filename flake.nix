@@ -111,8 +111,11 @@
               else
                 echo "da-web: no game files; the page asks for them"
               fi
+              # With `?debug`, the page uploads its frame numbers to web/metrics/.
+              mkdir -p "$PROJECT_ROOT/web/metrics"
               exec ${pkgs.miniserve}/bin/miniserve --interfaces 0.0.0.0 --interfaces :: --port 8000 \
-                --header "Cache-Control:no-store" --index index.html "$PROJECT_ROOT/web"
+                --header "Cache-Control:no-store" --index index.html \
+                --upload-files /metrics --on-duplicate-files overwrite "$PROJECT_ROOT/web"
             fi
           '';
           # Runs and controls the original game in QEMU (tools/qemu/README.md):

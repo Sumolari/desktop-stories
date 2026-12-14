@@ -69,6 +69,47 @@ impl Renderer for AnyRenderer {
     }
 }
 
+impl AnyRenderer {
+    /// [`GpuRenderer::draw_fog`] on the GPU; `false` on the CPU.
+    pub fn draw_fog(
+        &mut self,
+        id: TextureId,
+        masks: &da_ui_model::fog::FogMasks,
+        ring: &da_ui_model::fog::PlayAreaRing,
+    ) -> bool {
+        match self {
+            Self::Gpu(renderer) => renderer.draw_fog(id, masks, ring),
+            Self::Cpu(_) => false,
+        }
+    }
+
+    /// [`GpuRenderer::set_tile_indexes`] on the GPU; nothing on the CPU.
+    pub fn set_tile_indexes(&mut self, width: u32, height: u32, indexes: &[u8]) {
+        if let Self::Gpu(renderer) = self {
+            renderer.set_tile_indexes(width, height, indexes);
+        }
+    }
+
+    /// [`GpuRenderer::draw_fog_tiles`] on the GPU; `false` on the CPU.
+    pub fn draw_fog_tiles(
+        &mut self,
+        id: TextureId,
+        masks: &da_ui_model::fog::FogMasks,
+        tiles: &da_ui_model::fog::PlayAreaTiles,
+    ) -> bool {
+        match self {
+            Self::Gpu(renderer) => renderer.draw_fog_tiles(id, masks, tiles),
+            Self::Cpu(_) => false,
+        }
+    }
+
+    /// Whether the renderer is on the GPU.
+    #[must_use]
+    pub const fn is_gpu(&self) -> bool {
+        matches!(self, Self::Gpu(_))
+    }
+}
+
 /// The missing limit or format of an adapter, or `None` if the GPU back end can use it.
 #[must_use]
 pub fn missing(adapter: &wgpu::Adapter) -> Option<String> {

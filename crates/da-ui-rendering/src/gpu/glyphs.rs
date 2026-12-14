@@ -512,13 +512,7 @@ impl GpuDraw for GlyphDraw {
             }
         }
         let bytes = self.vertex_bytes();
-        let byte_count = bytes.len() as wgpu::BufferAddress;
-        match &self.vertices {
-            Some(buffer) if buffer.size() >= byte_count && byte_count > 0 => {
-                ctx.queue.write_buffer(buffer, 0, &bytes);
-            }
-            _ => self.vertices = ctx.vertex_buffer("glyph vertices", &bytes),
-        }
+        ctx.write_vertices(&mut self.vertices, "glyph vertices", &bytes);
     }
 
     fn draw(&self, _ctx: &GpuContext, pass: &mut wgpu::RenderPass<'_>, range: Range<u32>) {

@@ -11,7 +11,8 @@
 //! outer 0.55 tile). The core makes the ring picture: [`da_frontend::Play::play_area_ring`].
 
 pub use da_frontend::{
-    BlockedTiles, Edge, Picture, PlayAreaRing, RING_SIZE, RingEdges, RingStyle, RingZone,
+    BlockedTiles, Edge, Picture, PlayAreaRing, PlayAreaTiles, RING_SIZE, RingEdges, RingPicture,
+    RingRect, RingStep, RingStyle, RingZone,
 };
 
 use crate::layout::{GAME_TILE, Layout, VIEW_TILES, canvas_geometry, fog_rule};
@@ -685,6 +686,29 @@ pub enum RingPlan {
     Opaque,
     /// Nothing in the ring: the world map and the start-up image.
     Empty,
+}
+
+/// The walls of a ring of `style` and `zone` on `canvas`, in canvas px: empty when the
+/// ring has no wall.
+#[must_use]
+pub fn ring_walls(
+    canvas: &PlayCanvas,
+    style: RingStyle,
+    zone: Option<RingZone>,
+) -> Vec<SideRegion> {
+    match ring_plan(style, zone) {
+        RingPlan::Fog(zone) => {
+            ring_regions(
+                &zone,
+                canvas.ring_origin(),
+                canvas.block,
+                canvas.width,
+                canvas.height,
+            )
+            .walls
+        }
+        RingPlan::Opaque | RingPlan::Empty => Vec::new(),
+    }
 }
 
 /// The plan for `style` and `zone` of [`PlayAreaRing`]. A fog style with no zone draws the
@@ -1384,4 +1408,91 @@ mod tests {
         };
         assert_eq!(no_entry_mark(&thin, canvas.view, &metrics), None);
     }
+}
+
+/// The walls of the play area in a HUD frame: the texture of the stripes over the canvas
+/// (made by `da_ui_rendering::fog::FogRenderer::stripes_texture`; its version changes with the
+/// canvas) and the walls of the ring.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GameWalls {
+    pub version: u64,
+    pub walls: Vec<SideRegion>,
+}
+
+/// The draw items of `walls` on `canvas`, with the top left canvas pixel at `origin`
+/// (device px): outside the view, the stripes of `stripes`, the shadow next to the zone
+/// border and the no-entry mark. The back end draws them over the play-area picture, so no
+/// picture of the walls is made on the CPU.
+#[must_use]
+pub fn wall_items(
+    canvas: &PlayCanvas,
+    origin: (i32, i32),
+    walls: &[SideRegion],
+    stripes: crate::TextureId,
+) -> Vec<crate::DrawItem> {
+    use crate::{DrawItem, Image, LineCap, Paint, PathCmd, PointF, RectF, Shape, Stroke};
+
+    let metrics = wall_metrics(canvas);
+    let moved = |r: IntRect| IntRect::new(r.x + origin.0, r.y + origin.1, r.width, r.height);
+    let mut items = Vec::new();
+    for wall in walls {
+        let parts = outside_view(wall.rect, canvas.view);
+        let shadow = wall_shadow(wall, metrics.shadow);
+        for part in &parts {
+            items.push(DrawItem::Image(Image {
+                texture: stripes,
+                source: *part,
+                dest: moved(*part),
+                rotation_deg: 0.0,
+                opacity: 255,
+            }));
+            // The shadow color is opaque: over the stripes it is the shadow only.
+            if let Some(strip) = shadow.intersection(part) {
+                items.push(DrawItem::FillRect {
+                    rect: moved(strip),
+                    color: look::WALL_SHADOW,
+                });
+            }
+        }
+        let Some((x, y, side)) = no_entry_mark(wall, canvas.view, &metrics) else {
+            continue;
+        };
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_precision_loss,
+            reason = "canvas coordinates are far inside the f32 range"
+        )]
+        let (unit, left, top) = (
+            (side / look::NO_ENTRY_UNITS) as f32,
+            (x - side / 2.0) as f32 + origin.0 as f32,
+            (y - side / 2.0) as f32 + origin.1 as f32,
+        );
+        let at = |x: f32, y: f32| PointF {
+            x: left + x * unit,
+            y: top + y * unit,
+        };
+        // The mark of `draw_no_entry` of the CPU fog: a circle and a slash, in 24 units.
+        let corner = at(3.0, 3.0);
+        let circle = Shape::Ellipse(RectF::new(corner.x, corner.y, 18.0 * unit, 18.0 * unit));
+        let slash = Shape::Path(vec![
+            PathCmd::MoveTo(at(5.6, 5.6)),
+            PathCmd::LineTo(at(18.4, 18.4)),
+        ]);
+        let stroke = Stroke {
+            cap: LineCap::Butt,
+            ..Stroke::new(2.5 * unit, Paint::Solid(look::NO_ENTRY))
+        };
+        // The clear view stays clear: the mark may reach into it.
+        for part in &parts {
+            items.push(DrawItem::PushClip(Shape::Rect(RectF::from(moved(*part)))));
+            for shape in [&circle, &slash] {
+                items.push(DrawItem::Stroke {
+                    shape: shape.clone(),
+                    stroke: stroke.clone(),
+                });
+            }
+            items.push(DrawItem::PopClip);
+        }
+    }
+    items
 }

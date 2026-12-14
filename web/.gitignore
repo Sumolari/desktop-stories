@@ -1,3 +1,5 @@
 # Made by `da-web` (see flake.nix): the build, and links to the local game files.
 pkg/
 game/
+# The debug numbers that the page sends to `da-web serve` (`?debug`).
+metrics/

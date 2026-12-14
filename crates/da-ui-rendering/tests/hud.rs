@@ -214,18 +214,27 @@ fn draw_layout(layout: &da_ui_model::layout::Layout, state: &HudState) -> Pixmap
     let text = Rc::new(Text::new());
     text.set_device_pixel_ratio(dpr);
     let painter = Painter::new(Rc::clone(&text));
-    let out = hud::build(state, layout, &painter);
     let canvas = PlayCanvas::from_layout(layout).expect("a play canvas");
+    let mut fog = FogRenderer::new(canvas).expect("a fog renderer");
+    let ring = ring();
+    let walls = da_ui_model::fog::ring_walls(&canvas, ring.style, ring.zone);
+    let stripes = fog.stripes_texture();
+    let state = HudState {
+        game_walls: (!walls.is_empty())
+            .then_some(da_ui_model::fog::GameWalls { version: 0, walls }),
+        ..state.clone()
+    };
+    let out = hud::build(&state, layout, &painter);
     let mut renderer = CpuRenderer::new();
     renderer.set_device_pixel_ratio(dpr);
     renderer.set_text(Rc::clone(&text));
     renderer.set_texture(
         TextureId::GameView { frame: 0 },
-        FogRenderer::new(canvas)
-            .expect("a fog renderer")
-            .texture(&ring())
-            .expect("a play-area texture"),
+        fog.texture(&ring).expect("a play-area texture"),
     );
+    if let Some(stripes) = stripes {
+        renderer.set_texture(TextureId::GameWalls { version: 0 }, stripes);
+    }
     renderer.set_texture(TextureId::Tiles, tiles());
     renderer.set_texture(TextureId::Art, journal_art());
     #[expect(
@@ -583,4 +592,15 @@ fn hud_956x400_phone_gamepad() {
     let layout = da_ui_model::layout::phone_pad_layout(viewport);
     let pixels = draw_layout(&layout, &state(InputKind::Gamepad));
     check_golden("hud-956x400-phone-gamepad", &pixels);
+}
+
+/// A phone upright with a gamepad: the touch layout of Safari on an iPhone 16 Pro Max
+/// (440 × 796, the `?debug` box) with no touch controls; the inventory goes down to the
+/// bottom.
+#[test]
+fn hud_440x796_phone_gamepad() {
+    let mut layout = compute_layout(Viewport::new(440.0, 796.0, 3.0).with_touch(true));
+    layout.hide_touch_controls();
+    let pixels = draw_layout(&layout, &state(InputKind::Gamepad));
+    check_golden("hud-440x796-phone-gamepad", &pixels);
 }

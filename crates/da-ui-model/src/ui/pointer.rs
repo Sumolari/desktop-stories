@@ -11,7 +11,7 @@ use da_input::{Change, Device, Direction8, Transition};
 
 use crate::hit::{HitMap, HitShape};
 use crate::hud::{self, DragState, HudTarget, WalkHeld};
-use crate::input::pad_math::{direction_parts, pad_direction, walk_action};
+use crate::input::pad_math::{PAD_CENTER, direction_parts, pad_direction, walk_action};
 use crate::input::play_point::play_area_pixel;
 use crate::input::to_core::{CoreInput, PlayAreaGeometry, PointerSample};
 use crate::input::{PointerButton, PointerPhase};
@@ -91,6 +91,11 @@ pub(super) struct Pointers {
     in_view: HashSet<u64>,
     /// The walk direction that the pad holds now.
     walk: Option<Direction8>,
+    /// The press on the walk pad started on its center circle: the circle is a stick that
+    /// follows the finger (the user, 2026-12-13).
+    stick: bool,
+    /// Where the stick is, in thousandths of the pad size from the pad center.
+    knob: [i16; 2],
     /// The action that the Attack button holds now.
     attack: Option<UiAction>,
     drag: Option<DragState>,
@@ -110,6 +115,11 @@ impl Pointers {
             }
         }
         held
+    }
+
+    /// Where the stick of the walk pad is, in thousandths of the pad size from its center.
+    pub const fn knob(&self) -> [i16; 2] {
+        self.knob
     }
 
     pub const fn attack_held(&self) -> bool {
@@ -137,6 +147,8 @@ impl Pointers {
     /// Ends all presses: the window lost the focus.
     pub fn release_all(&mut self, play: &mut Play, time: Duration) {
         self.set_walk(play, None, time);
+        self.stick = false;
+        self.knob = [0; 2];
         self.set_attack(play, None, time);
         self.captures.clear();
         self.in_view.clear();
@@ -183,11 +195,24 @@ impl Pointers {
                 start: point,
                 dragging: false,
             },
-            Some(HudTarget::WalkPad) if primary && self.owner(Capture::WalkPad).is_none() => {
+            // A new press takes the walk pad and Attack from an old press: the browser can
+            // lose the release of a finger (a turn of the phone), and the control must not
+            // stay taken.
+            Some(HudTarget::WalkPad) if primary => {
+                if let Some(old) = self.owner(Capture::WalkPad) {
+                    self.captures.remove(&old);
+                }
+                self.stick = pad_geometry(ctx).is_some_and(|(center, size)| {
+                    (point.x - center.x).hypot(point.y - center.y) < PAD_CENTER * size
+                });
                 self.aim(ctx, point, sample.time);
                 Capture::WalkPad
             }
-            Some(HudTarget::Attack) if primary && self.owner(Capture::Attack).is_none() => {
+            Some(HudTarget::Attack) if primary => {
+                if let Some(old) = self.owner(Capture::Attack) {
+                    self.captures.remove(&old);
+                    self.set_attack(ctx.play, None, sample.time);
+                }
                 let action = if ctx.play.ui_context() == UiContext::Text {
                     UiAction::Interact
                 } else if ctx.play.hero_faces_pushable() {
@@ -286,6 +311,8 @@ impl Pointers {
             }
             Capture::WalkPad => {
                 self.set_walk(ctx.play, None, sample.time);
+                self.stick = false;
+                self.knob = [0; 2];
                 None
             }
             Capture::Attack => {
@@ -306,25 +333,24 @@ impl Pointers {
             .map(|(&id, _)| id)
     }
 
-    /// Walks in the direction of `point` from the center of the pad.
+    /// Walks in the direction of `point` from the center of the pad. On a stick press the
+    /// stick goes to `point`, at most to the edge of the pad.
     fn aim(&mut self, ctx: &mut Ctx<'_>, point: PointF, time: Duration) {
-        let Some(shape) = ctx.shape(hud::widget_id::WALK_PAD) else {
+        let Some((center, size)) = pad_geometry(ctx) else {
             return;
-        };
-        let center = shape.center();
-        let size = match shape {
-            HitShape::Rect(rect) => {
-                #[expect(clippy::cast_precision_loss, reason = "screen sizes are small")]
-                let side = rect.width.min(rect.height) as f32;
-                side
-            }
-            HitShape::Circle { radius, .. } => radius * 2.0,
-            HitShape::Sector { outer_radius, .. } => outer_radius * 2.0,
         };
         #[expect(clippy::cast_possible_truncation, reason = "a DPR is small")]
         let dpr = ctx.dpr as f32;
-        let direction = pad_direction(point.x - center.x, point.y - center.y, size, dpr);
+        let (dx, dy) = (point.x - center.x, point.y - center.y);
+        let direction = pad_direction(dx, dy, size, dpr);
         self.set_walk(ctx.play, direction, time);
+        if self.stick {
+            let reach = (0.5 - PAD_CENTER) * size;
+            let scale = (reach / dx.hypot(dy).max(f32::EPSILON)).min(1.0);
+            #[expect(clippy::cast_possible_truncation, reason = "at most ±500")]
+            let part = |d: f32| (d * scale / size * 1000.0).round() as i16;
+            self.knob = [part(dx), part(dy)];
+        }
     }
 
     /// Holds the walk `direction` on the pad device, so that each press has one release.
@@ -353,6 +379,21 @@ impl Pointers {
         }
         self.attack = action;
     }
+}
+
+/// The center and the size of the walk pad, in device px.
+fn pad_geometry(ctx: &Ctx<'_>) -> Option<(PointF, f32)> {
+    let shape = ctx.shape(hud::widget_id::WALK_PAD)?;
+    let size = match shape {
+        HitShape::Rect(rect) => {
+            #[expect(clippy::cast_precision_loss, reason = "screen sizes are small")]
+            let side = rect.width.min(rect.height) as f32;
+            side
+        }
+        HitShape::Circle { radius, .. } => radius * 2.0,
+        HitShape::Sector { outer_radius, .. } => outer_radius * 2.0,
+    };
+    Some((shape.center(), size))
 }
 
 fn hold(play: &mut Play, device: Device, action: UiAction, change: Change, time: Duration) {

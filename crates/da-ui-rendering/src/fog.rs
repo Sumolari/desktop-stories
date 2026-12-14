@@ -3,25 +3,29 @@
 //! of the core ([`PlayAreaRing`], made by `da_render::play_area_ring_frame`). Port of
 //! `web/ui/fog/renderer.js` (git history). The math is in [`da_ui_model::fog`].
 //!
-//! The fog is made at the size of the game pixels (one block of the [`BlockGrid`] for each
-//! game pixel), then put once at the integer scale of the canvas. The masks change only when
-//! the canvas changes, so [`FogRenderer`] keeps them. The walls and the no-entry mark are drawn
-//! at the canvas size.
+//! The result is two pictures, so that a phone makes few pixels for each game tick:
+//! - The blocks ([`FogRenderer::texture`]): one pixel for each block of the [`BlockGrid`] (one
+//!   game pixel): the fog, the black bars and the clear view. The back end scales it up with
+//!   nearest sampling (`da_ui_model::hud`, the play area). The 9 × 9 rule: the pixels of the
+//!   clear view are the pixels of the game picture at the integer scale, with no effect.
+//! - The stripes of the walls ([`FogRenderer::stripes_texture`]) over the whole canvas: the
+//!   scene draws the walls with them (`da_ui_model::fog::wall_items`), with the shadow and the
+//!   no-entry mark. [`FogRenderer::draw`] draws the same walls on the CPU, for the tests.
 //!
-//! The result is one picture of the canvas size (a [`Texture`] from [`FogRenderer::texture`],
-//! or a `tiny-skia` pixmap). A back end shows it as an image at scale 1 at the canvas position
-//! ([`da_ui_model::layout::canvas_geometry`]). The 9 × 9 rule: the pixels of the clear view
-//! are the pixels of the game picture at the integer scale, with no effect.
+//! The masks change only when the canvas changes, so [`FogRenderer`] keeps them.
+//! [`FogRenderer::draw`] puts the two pictures together at the canvas size, as a back end
+//! shows them.
 
 use da_ui_model::IntRect;
 
 use crate::Texture;
 use da_ui_model::fog::{
-    BlockGrid, FOG_LOOK, FogMasks, PlayAreaRing, PlayCanvas, RING_PICTURE, RingPlan, RingZone,
+    BlockGrid, FOG_LOOK, FogMasks, PlayAreaRing, PlayCanvas, RING_PICTURE, RingPlan, RingRegions,
     SideRegion, border_dashes, fill_corners, fog_filter, fog_masks, look, no_entry_mark,
-    outside_view, over, ring_plan, ring_regions, to_floats, wall_metrics, wall_shadow,
+    outside_view, over, ring_plan, ring_regions, ring_walls, to_floats, wall_metrics, wall_shadow,
     wall_stripes,
 };
+use da_ui_model::fog::{RingStyle, RingZone};
 use tiny_skia::{
     ColorU8, FillRule, Paint, PathBuilder, Pixmap, PremultipliedColorU8, Stroke, Transform,
 };
@@ -33,6 +37,19 @@ pub struct FogRenderer {
     masks: FogMasks,
     /// The wall stripes at 45° over the whole canvas.
     wall: Pixmap,
+    /// The blocks of the last ring of [`Self::texture`].
+    last: Option<LastBlocks>,
+}
+
+/// Blocks and the ring that made them. The blocks out of the view depend only on the ring
+/// out of the view, which often stays the same from one game tick to the next.
+#[derive(Clone, Debug)]
+struct LastBlocks {
+    style: RingStyle,
+    zone: Option<RingZone>,
+    border_lines: bool,
+    rgba: Vec<u8>,
+    blocks: Pixmap,
 }
 
 impl FogRenderer {
@@ -67,6 +84,7 @@ impl FogRenderer {
             canvas,
             masks: fog_masks(&canvas, FOG_LOOK.seed),
             wall,
+            last: None,
         })
     }
 
@@ -80,7 +98,8 @@ impl FogRenderer {
         &self.masks
     }
 
-    /// The play area of `ring` as a pixmap of the canvas size (premultiplied alpha).
+    /// The play area of `ring` as a pixmap of the canvas size (premultiplied alpha): the
+    /// blocks at the scale of the canvas with the walls over them.
     ///
     /// # Panics
     /// Never: [`Self::new`] checked the size.
@@ -89,68 +108,190 @@ impl FogRenderer {
         let width = u32::try_from(self.canvas.width).unwrap_or(1);
         let height = u32::try_from(self.canvas.height).unwrap_or(1);
         let mut out = Pixmap::new(width, height).expect("the size of the canvas");
-        let picture = Picture::of(ring);
-        match ring_plan(ring.style, ring.zone) {
-            RingPlan::Fog(zone) => {
-                self.draw_fog(&mut out, &picture, &zone, ring.border_lines);
-                let regions = ring_regions(
-                    &zone,
-                    self.canvas.ring_origin(),
-                    self.canvas.block,
-                    self.canvas.width,
-                    self.canvas.height,
-                );
-                for bar in &regions.closed {
-                    for part in outside_view(bar.rect, self.canvas.view) {
-                        self.draw_ring(&mut out, &picture, part);
-                    }
-                }
-                for wall in &regions.walls {
-                    self.draw_wall(&mut out, wall);
-                }
+        let blocks = self.blocks(ring);
+        let grid = &self.masks.grid;
+        let block = self.canvas.block;
+        let columns = usize::try_from(grid.columns).unwrap_or(0);
+        let width = usize::try_from(width).unwrap_or(0);
+        let pixels = out.pixels_mut();
+        for (y, row) in pixels.chunks_exact_mut(width).enumerate() {
+            let y = i32::try_from(y).unwrap_or(0);
+            let source = usize::try_from((y - grid.y).div_euclid(block)).unwrap_or(0) * columns;
+            for (x, pixel) in row.iter_mut().enumerate() {
+                let x = i32::try_from(x).unwrap_or(0);
+                let column = usize::try_from((x - grid.x).div_euclid(block)).unwrap_or(0);
+                *pixel = blocks.pixels()[source + column];
             }
-            // Black bars and the door effect: the opaque black ring of the core, with no fog.
-            RingPlan::Opaque => self.draw_ring(&mut out, &picture, self.canvas.rect()),
-            RingPlan::Empty => {}
         }
-        // The clear view last, with no effect: the pixels of the game at the integer scale.
-        let view = self.canvas.view_rect();
-        fill(&mut out, view, PremultipliedColorU8::TRANSPARENT);
-        self.draw_ring(&mut out, &picture, view);
+        if let Some(walls) = self.walls(ring.style, ring.zone) {
+            for (pixel, wall) in out.pixels_mut().iter_mut().zip(walls.pixels()) {
+                *pixel = blend(*wall, *pixel);
+            }
+        }
         out
     }
 
-    /// The play area of `ring` as a [`Texture`] of the canvas size (straight alpha). The UI
-    /// puts it in a texture slot ([`crate::Renderer::set_texture`]) and shows it with an
-    /// image at scale 1 on the canvas rectangle.
+    /// The blocks of `ring` (premultiplied alpha): one pixel for each block of the
+    /// [`BlockGrid`].
+    ///
+    /// # Panics
+    /// Never: [`Self::new`] checked the size.
     #[must_use]
-    pub fn texture(&self, ring: &PlayAreaRing) -> Option<Texture> {
-        let pixmap = self.draw(ring);
-        let rgba = pixmap
-            .pixels()
-            .iter()
-            .flat_map(|pixel| {
-                let c = pixel.demultiply();
-                [c.red(), c.green(), c.blue(), c.alpha()]
-            })
-            .collect();
-        Texture::new(pixmap.width(), pixmap.height(), rgba)
+    pub fn blocks(&self, ring: &PlayAreaRing) -> Pixmap {
+        let mut out = self.ring_blocks(ring);
+        self.put_view(&mut out, &Picture::of(ring));
+        out
     }
 
-    /// The fog over the ring, made in blocks and put at the scale of the canvas. With
-    /// `border_lines`, the dashed border lines of the next zones go over the fog.
-    fn draw_fog(&self, out: &mut Pixmap, picture: &Picture, zone: &RingZone, border_lines: bool) {
+    /// The blocks of `ring` out of the view.
+    fn ring_blocks(&self, ring: &PlayAreaRing) -> Pixmap {
+        let grid = &self.masks.grid;
+        let mut out = Pixmap::new(
+            u32::try_from(grid.columns).unwrap_or(1).max(1),
+            u32::try_from(grid.rows).unwrap_or(1).max(1),
+        )
+        .expect("the size of the grid");
+        let picture = Picture::of(ring);
+        let everything = IntRect::new(0, 0, out.width(), out.height());
+        match ring_plan(ring.style, ring.zone) {
+            RingPlan::Fog(zone) => {
+                let regions = ring_regions(&zone, grid.ring_origin(), 1, grid.columns, grid.rows);
+                self.draw_fog(&mut out, &picture, &regions, ring.border_lines);
+                for bar in &regions.closed {
+                    for part in outside_view(bar.rect, grid.view()) {
+                        self.draw_ring(&mut out, &picture, part);
+                    }
+                }
+            }
+            // Black bars and the door effect: the opaque black ring of the core, with no fog.
+            RingPlan::Opaque => self.draw_ring(&mut out, &picture, everything),
+            RingPlan::Empty => {}
+        }
+        out
+    }
+
+    /// The clear view over `out`, with no effect: the pixels of the game.
+    fn put_view(&self, out: &mut Pixmap, picture: &Picture) {
+        let grid = &self.masks.grid;
+        let view = grid.view();
+        let (origin_x, origin_y) = grid.ring_origin();
+        let columns = grid.columns;
+        let pixels = out.pixels_mut();
+        for row in view.y..view.y + view.size {
+            for column in view.x..view.x + view.size {
+                if let Ok(index) = usize::try_from(row * columns + column)
+                    && let Some(pixel) = pixels.get_mut(index)
+                {
+                    *pixel = picture
+                        .pixel(column - origin_x, row - origin_y)
+                        .unwrap_or(PremultipliedColorU8::TRANSPARENT);
+                }
+            }
+        }
+    }
+
+    /// Whether `ring` has the pixels and the plan of the ring of `last` out of the view.
+    fn same_ring_out_of_view(&self, last: &LastBlocks, ring: &PlayAreaRing) -> bool {
+        if (last.style, last.zone, last.border_lines) != (ring.style, ring.zone, ring.border_lines)
+            || last.rgba.len() != ring.picture.rgba.len()
+        {
+            return false;
+        }
+        let grid = &self.masks.grid;
+        let row_bytes = usize::try_from(RING_PICTURE).unwrap_or(0) * 4;
+        let start = usize::try_from(grid.view_row - grid.ring_origin().1).unwrap_or(0);
+        let size = usize::try_from(grid.view().size).unwrap_or(0);
+        let (left, right) = (start * 4, (start + size) * 4);
+        last.rgba
+            .chunks_exact(row_bytes)
+            .zip(ring.picture.rgba.chunks_exact(row_bytes))
+            .enumerate()
+            .all(|(row, (old, new))| {
+                if (start..start + size).contains(&row) {
+                    old[..left] == new[..left] && old[right..] == new[right..]
+                } else {
+                    old == new
+                }
+            })
+    }
+
+    /// The walls of a ring of `style` and `zone` as a pixmap of the canvas size,
+    /// transparent where no wall is; `None` when the ring has no wall.
+    #[must_use]
+    pub fn walls(&self, style: RingStyle, zone: Option<RingZone>) -> Option<Pixmap> {
+        let walls = ring_walls(&self.canvas, style, zone);
+        if walls.is_empty() {
+            return None;
+        }
+        let width = u32::try_from(self.canvas.width).ok()?;
+        let height = u32::try_from(self.canvas.height).ok()?;
+        let mut out = Pixmap::new(width, height)?;
+        for wall in &walls {
+            self.draw_wall(&mut out, wall);
+        }
+        // The clear view stays clear: the no-entry mark may reach into it.
+        fill(
+            &mut out,
+            self.canvas.view_rect(),
+            PremultipliedColorU8::TRANSPARENT,
+        );
+        Some(out)
+    }
+
+    /// The blocks of `ring` as a [`Texture`] of the grid size, made again out of the view only
+    /// when the ring there changed. The UI puts it in the slot of
+    /// [`da_ui_model::TextureId::GameView`] and shows it at the scale of the canvas.
+    #[must_use]
+    pub fn texture(&mut self, ring: &PlayAreaRing) -> Option<Texture> {
+        let mut last = match self.last.take() {
+            Some(last) if self.same_ring_out_of_view(&last, ring) => last,
+            _ => LastBlocks {
+                style: ring.style,
+                zone: ring.zone,
+                border_lines: ring.border_lines,
+                rgba: ring.picture.rgba.clone(),
+                blocks: self.ring_blocks(ring),
+            },
+        };
+        self.put_view(&mut last.blocks, &Picture::of(ring));
+        let blocks = &last.blocks;
+        // Premultiplied as drawn: no pass over the pixels (a phone makes one picture for
+        // each game tick).
+        let texture =
+            Texture::premultiplied(blocks.width(), blocks.height(), blocks.data().to_vec());
+        self.last = Some(last);
+        texture
+    }
+
+    /// The stripes of the walls over the whole canvas, as a [`Texture`] for the slot of
+    /// [`da_ui_model::TextureId::GameWalls`]. The scene draws the walls with it
+    /// ([`da_ui_model::fog::wall_items`]); it changes only with the canvas.
+    #[must_use]
+    pub fn stripes_texture(&self) -> Option<Texture> {
+        Texture::premultiplied(
+            self.wall.width(),
+            self.wall.height(),
+            self.wall.data().to_vec(),
+        )
+    }
+
+    /// The fog over the ring, one pixel for each block. With `border_lines`, the dashed
+    /// border lines of the next zones go over the fog.
+    fn draw_fog(
+        &self,
+        out: &mut Pixmap,
+        picture: &Picture,
+        regions: &RingRegions,
+        border_lines: bool,
+    ) {
         let FogMasks { grid, fog, color } = &self.masks;
         let filled = fill_corners(picture.rgba);
-        let sepia: Vec<[f32; 4]> = filled
-            .iter()
-            .map(|&[r, g, b, a]| {
-                let [r, g, b] = fog_filter([r, g, b]);
-                [r, g, b, a * look::SEPIA_ALPHA]
-            })
-            .collect();
+        // The fog color of a pixel of the picture, made only for the fog blocks.
+        let sepia = |[r, g, b, a]: [f32; 4]| {
+            let [r, g, b] = fog_filter([r, g, b]);
+            [r, g, b, a * look::SEPIA_ALPHA]
+        };
         let ring_at = grid.ring_origin();
-        let regions = ring_regions(zone, ring_at, 1, grid.columns, grid.rows);
         let mut lines = vec![false; grid.len()];
         if border_lines {
             for dash in border_dashes(&self.canvas, grid, &regions.lines) {
@@ -164,14 +305,14 @@ impl FogRenderer {
             let inside = (0..RING_PICTURE).contains(&x) && (0..RING_PICTURE).contains(&y);
             inside.then(|| layer[usize::try_from(y * RING_PICTURE + x).unwrap_or(0)])
         };
-        let block = self.canvas.block;
+        let pixels = out.pixels_mut();
         for part in outside_view(regions.fog, grid.view()) {
             for_each_in(part, grid, |index, column, row| {
                 let mut pixel = [0.0; 4];
                 if fog[index] != 0 {
                     pixel = parchment;
-                    if let Some(content) = sample(&sepia, column, row) {
-                        pixel = over(content, pixel);
+                    if let Some(content) = sample(&filled, column, row) {
+                        pixel = over(sepia(content), pixel);
                     }
                 }
                 if color[index] != 0
@@ -183,28 +324,17 @@ impl FogRenderer {
                     pixel = over(line, pixel);
                 }
                 if pixel[3] > 0.0 {
-                    let at = IntRect::new(
-                        grid.x + column * block,
-                        grid.y + row * block,
-                        block.cast_unsigned(),
-                        block.cast_unsigned(),
-                    );
-                    fill(out, at, premultiplied(pixel));
+                    pixels[index] = premultiplied(pixel);
                 }
             });
         }
     }
 
-    /// Puts the ring picture at the scale of the canvas, in `area`, over `out`.
+    /// Puts the ring picture over the blocks of `area`.
     fn draw_ring(&self, out: &mut Pixmap, picture: &Picture, area: IntRect) {
-        let (origin_x, origin_y) = self.canvas.ring_origin();
-        let block = self.canvas.block;
+        let (origin_x, origin_y) = self.masks.grid.ring_origin();
         for_each_pixel(out, area, |pixel, x, y| {
-            let source = picture.pixel(
-                (x - origin_x).div_euclid(block),
-                (y - origin_y).div_euclid(block),
-            );
-            if let Some(source) = source {
+            if let Some(source) = picture.pixel(x - origin_x, y - origin_y) {
                 *pixel = blend(source, *pixel);
             }
         });
@@ -369,9 +499,22 @@ fn for_each_pixel(
     }
 }
 
-/// Sets each pixel of `area` inside `out` to `pixel`.
+/// Sets each pixel of `area` inside `out` to `pixel`, one row slice at a time.
 fn fill(out: &mut Pixmap, area: IntRect, pixel: PremultipliedColorU8) {
-    for_each_pixel(out, area, |target, _, _| *target = pixel);
+    let width = out.width();
+    let Some(area) = area.intersection(&IntRect::new(0, 0, width, out.height())) else {
+        return;
+    };
+    let width = usize::try_from(width).unwrap_or(0);
+    let (left, right) = (
+        usize::try_from(area.x).unwrap_or(0),
+        usize::try_from(area.x).unwrap_or(0) + usize::try_from(area.width).unwrap_or(0),
+    );
+    let pixels = out.pixels_mut();
+    for y in area.y..area.y + area.height.cast_signed() {
+        let row = usize::try_from(y).unwrap_or(0) * width;
+        pixels[row + left..row + right].fill(pixel);
+    }
 }
 
 /// Calls `visit` with the index, the column and the row of each block of `area` inside the

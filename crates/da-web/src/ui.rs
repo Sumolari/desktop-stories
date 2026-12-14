@@ -29,7 +29,7 @@ use da_ui_model::input::{
     InputEvent, Mods, PointerButton, PointerButtons, PointerKind, PointerPhase, WheelUnit,
 };
 use da_ui_model::layout::{Insets, Viewport};
-use da_ui_model::ui::{Cursor, GamePicture, HostRequest, Platform, Ui};
+use da_ui_model::ui::{Cursor, GamePicture, GameRing, HostRequest, Platform, Ui};
 use da_ui_model::{IntRect, TextureId};
 use da_ui_rendering::fog::FogRenderer;
 use da_ui_rendering::hud::Painter;
@@ -39,6 +39,9 @@ use wasm_bindgen::prelude::*;
 
 use crate::{WebGame, duration};
 
+/// The tiles in a row of the GPU tile atlas: 2048 pixels, the texture side that the GPU
+/// back end needs at least ([`da_ui_rendering::select::MIN_TEXTURE_SIDE`]).
+const TILE_COLUMNS: usize = 64;
 /// The renderer and, on the GPU path, the surface of the canvas.
 enum Output {
     #[cfg_attr(
@@ -57,8 +60,52 @@ impl Output {
     }
 }
 
+/// With `?debug`: the time in ms of the parts of [`WebGame::ui_frame`] since the last
+/// [`WebGame::ui_timing`], to find what makes a slow device slow.
+#[derive(Default)]
+struct Timing {
+    frames: u32,
+    pictures: u32,
+    scenes: u32,
+    /// The UI frame, the fog picture, its upload, the draw of the scene, the present.
+    parts: [f64; 5],
+    /// The parts in the last frame only.
+    last: [f64; 5],
+}
+
+impl Timing {
+    /// Adds `ms` to part `part` of [`Self::parts`] and of [`Self::last`].
+    fn add(&mut self, part: usize, ms: f64) {
+        self.parts[part] += ms;
+        self.last[part] += ms;
+    }
+}
+
+/// A clock in ms: `performance.now` in the page.
+#[cfg(target_arch = "wasm32")]
+fn clock() -> f64 {
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_namespace = performance, js_name = now)]
+        fn performance_now() -> f64;
+    }
+    performance_now()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn clock() -> f64 {
+    use std::sync::OnceLock;
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs_f64()
+        * 1000.0
+}
+
 /// The state of the Rust UI in the page.
 pub(crate) struct WebUi {
+    timing: Timing,
     ui: Ui,
     text: Rc<Text>,
     output: Option<Output>,
@@ -70,6 +117,10 @@ pub(crate) struct WebUi {
     scale: f64,
     /// The fog ring of the play area; it keeps its masks while the canvas stays.
     fog: Option<FogRenderer>,
+    /// The walls picture that the renderer has.
+    walls: Option<TextureId>,
+    /// The last ring picture, for a new renderer.
+    ring: Option<GameRing>,
     /// The rects of the last CPU frame that the page must copy.
     dirty: Vec<IntRect>,
     cursor: Cursor,
@@ -95,24 +146,64 @@ impl WebUi {
         (css * self.dpr()) as f32
     }
 
-    /// Uploads the play-area canvas: the game picture with its fog ring.
+    /// Uploads the play-area canvas: the game picture with its fog ring, and the walls
+    /// picture when the scene shows a new one.
     fn upload_picture(&mut self, play: &Play) {
+        if let Some(ring) = self.ui.take_game_ring() {
+            self.ring = Some(ring);
+        } else if self.ring.is_none() {
+            self.ring = play.play_area_ring(false).ok().map(GameRing::Picture);
+        }
         let Some(output) = self.output.as_mut() else {
             return;
         };
-        let (Some(picture), Some(canvas)) = (self.ui.game_picture(play), self.ui.play_canvas())
-        else {
+        let (Some(canvas), Some(ring)) = (self.ui.play_canvas(), self.ring.as_ref()) else {
             return;
         };
-        let Ok(ring) = play.play_area_ring(false) else {
-            return;
-        };
+        let start = clock();
         if self.fog.as_ref().is_none_or(|fog| *fog.canvas() != canvas) {
             self.fog = FogRenderer::new(canvas);
         }
-        if let Some(texture) = self.fog.as_ref().and_then(|fog| fog.texture(&ring)) {
-            output.renderer().set_texture(picture.texture, texture);
+        let id = self.ui.game_view_texture();
+        let on_gpu = self.fog.as_ref().is_some_and(|fog| match ring {
+            GameRing::Steps(tiles) => output.renderer().draw_fog_tiles(id, fog.masks(), tiles),
+            GameRing::Picture(ring) => output.renderer().draw_fog(id, fog.masks(), ring),
+        });
+        let texture = if on_gpu {
+            None
+        } else {
+            // The CPU fallback: no GPU renderer, or a ring that the GPU does not draw.
+            let made;
+            let picture = match ring {
+                GameRing::Picture(ring) => Some(ring),
+                GameRing::Steps(_) => {
+                    made = play.play_area_ring(false).ok();
+                    made.as_ref()
+                }
+            };
+            self.fog
+                .as_mut()
+                .zip(picture)
+                .and_then(|(fog, ring)| fog.texture(ring))
+        };
+        let walls_id = self.ui.game_walls_texture();
+        let walls = if walls_id == self.walls {
+            None
+        } else {
+            walls_id.zip(self.fog.as_ref().and_then(FogRenderer::stripes_texture))
+        };
+        let made = clock();
+        self.timing.add(1, made - start);
+        if let Some(texture) = texture {
+            output
+                .renderer()
+                .set_texture(self.ui.game_view_texture(), texture);
         }
+        if let Some((id, texture)) = walls {
+            output.renderer().set_texture(id, texture);
+        }
+        self.walls = walls_id;
+        self.timing.add(2, clock() - made);
     }
 
     /// Uploads the tile atlas ([`TextureId::Tiles`]) and the art of the UI
@@ -122,6 +213,17 @@ impl WebUi {
             return;
         };
         upload(output, self.ui.tile_atlas(play));
+        if output.renderer().is_gpu() {
+            let atlas = play.tile_indexes(TILE_COLUMNS);
+            match (u32::try_from(atlas.width), u32::try_from(atlas.height)) {
+                (Ok(width), Ok(height)) => {
+                    output
+                        .renderer()
+                        .set_tile_indexes(width, height, &atlas.pixels);
+                }
+                _ => self.log.push("UI: the tile atlas is too large".to_owned()),
+            }
+        }
         match journal_art() {
             Some(art) => output.renderer().set_texture(TextureId::Art, art),
             None => self.log.push("UI: journal.png cannot be read".to_owned()),
@@ -139,8 +241,14 @@ impl WebUi {
         self.choice = choice;
         self.apply_dpr();
         self.ui.textures_lost();
-        self.upload_picture(play);
+        self.walls = None;
+        let gpu = self
+            .output
+            .as_mut()
+            .is_some_and(|output| output.renderer().is_gpu());
+        self.ui.set_ring_steps(gpu);
         self.upload_art(play);
+        self.upload_picture(play);
         if let Some(viewport) = self.viewport {
             // A new viewport makes the next frame give a full scene.
             self.ui.set_viewport(viewport);
@@ -165,7 +273,12 @@ impl WebUi {
         let Some(output) = self.output.as_mut() else {
             return false;
         };
-        let drawn = match output.renderer().render(scene, damage) {
+        let start = clock();
+        self.timing.scenes += 1;
+        let result = output.renderer().render(scene, damage);
+        let render_end = clock();
+        self.timing.add(3, render_end - start);
+        let drawn = match result {
             Ok(drawn) => drawn,
             Err(error) => {
                 self.log.push(format!("UI: the renderer failed: {error:?}"));
@@ -177,7 +290,9 @@ impl WebUi {
             Output::Gpu(AnyRenderer::Gpu(renderer), surface) => {
                 self.dirty.clear();
                 let (width, height) = scaled(self.size, self.scale);
-                surface.present(renderer, width, height)
+                let shown = surface.present(renderer, width, height);
+                self.timing.add(4, clock() - render_end);
+                shown
             }
             Output::Gpu(..) => false,
             Output::Cpu(_) => {
@@ -213,6 +328,9 @@ impl WebGame {
             size: (0, 0),
             scale: 1.0,
             fog: None,
+            walls: None,
+            ring: None,
+            timing: Timing::default(),
             dirty: Vec::new(),
             cursor: Cursor::Arrow,
             requests: Vec::new(),
@@ -437,16 +555,28 @@ impl WebGame {
     /// Runs the UI and the game to `time_ms` and draws the frame if it changed. Gives whether
     /// the page has new pixels: on the CPU path, copy [`WebGame::ui_dirty`] then.
     pub fn ui_frame(&mut self, time_ms: f64) -> bool {
-        let WebGame { play, ui, .. } = self;
+        let WebGame {
+            play, ui, bench, ..
+        } = self;
         let Some(web) = ui.as_mut() else {
             return false;
         };
+        web.timing.last = [0.0; 5];
+        let start = clock();
+        if let Some(bench) = bench {
+            play.autoplay(bench, duration(time_ms));
+        }
         let out = web.ui.frame(play, duration(time_ms));
+        web.timing.frames += 1;
+        web.timing.add(0, clock() - start);
         web.cursor = out.cursor;
         web.scale = out.scale;
         for request in out.requests {
             match request {
-                HostRequest::UploadGamePicture => web.upload_picture(play),
+                HostRequest::UploadGamePicture => {
+                    web.upload_picture(play);
+                    web.timing.pictures += 1;
+                }
                 HostRequest::UploadTiles => {
                     if let Some(output) = web.output.as_mut() {
                         upload(output, web.ui.tile_atlas(play));
@@ -476,6 +606,34 @@ impl WebGame {
             .is_some_and(|scene| web.draw(scene, &out.damage));
         self.take_requests();
         changed
+    }
+
+    /// With `?debug`: the mean time in ms of each part of a frame since the last call, and
+    /// how many frames had a new game picture and a new scene. Starts a new count.
+    #[must_use]
+    pub fn ui_timing(&mut self) -> String {
+        let Some(web) = self.ui.as_mut() else {
+            return String::new();
+        };
+        let timing = std::mem::take(&mut web.timing);
+        web.timing.last = timing.last;
+        let frames = f64::from(timing.frames.max(1));
+        let [frame, fog, upload, draw, present] = timing.parts.map(|ms| ms / frames);
+        format!(
+            "rust ms: ui {frame:.1} fog {fog:.1} upload {upload:.1} draw {draw:.1} \
+             present {present:.1}; \
+             pictures {} scenes {} of {} frames",
+            timing.pictures, timing.scenes, timing.frames
+        )
+    }
+
+    /// The time in ms of the parts of the last [`WebGame::ui_frame`]: ui, fog, upload,
+    /// draw and present (as in [`WebGame::ui_timing`]). For the benchmark of the page.
+    #[must_use]
+    pub fn ui_frame_parts(&self) -> Vec<f64> {
+        self.ui
+            .as_ref()
+            .map_or_else(Vec::new, |web| web.timing.last.to_vec())
     }
 
     /// The width of the last scene in device pixels: the backing width of the canvas.

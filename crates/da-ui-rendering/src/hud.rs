@@ -41,9 +41,10 @@ fn icon(symbol: &Symbol) -> Icon {
                 TapSurface::Paper
             },
         },
-        Symbol::WalkPad { size, held } => Icon::WalkPad {
+        Symbol::WalkPad { size, held, knob } => Icon::WalkPad {
             size: *size,
             held: quarters(*held),
+            knob: knob.map(|part| f32::from(part) / 1000.0 * *size),
         },
     }
 }

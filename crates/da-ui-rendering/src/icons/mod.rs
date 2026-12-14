@@ -82,10 +82,12 @@ pub enum Icon {
         height: f32,
         surface: TapSurface,
     },
-    /// The walk pad of `size` CSS px, with the held quarters lit.
+    /// The walk pad of `size` CSS px, with the held quarters lit and its center circle (the
+    /// stick) moved by `knob` CSS px.
     WalkPad {
         size: f32,
         held: WalkQuarters,
+        knob: [f32; 2],
     },
     /// The no-entry mark of the walls, `side` CSS px.
     NoEntry {
@@ -121,7 +123,9 @@ impl Icon {
             Self::Pad { glyph, size } => gamepad::glyph(&mut pen, *glyph, *size),
             Self::Mouse(button) => pointer::mouse(&mut pen, *button),
             Self::Tap { height, surface } => pointer::tap(&mut pen, *height, *surface),
-            Self::WalkPad { size, held } => pointer::walk_pad(&mut pen, *size, *held),
+            Self::WalkPad { size, held, knob } => {
+                pointer::walk_pad(&mut pen, *size, *held, *knob);
+            }
             Self::NoEntry { side } => pointer::no_entry(&mut pen, *side),
         }
         let below = match self {

@@ -20,8 +20,10 @@
 //!
 //! # Textures
 //!
-//! - The play area is one image of [`TextureId::GameView`]: the picture of the play-area
-//!   canvas with its fog ring, made by `da_ui_rendering::fog::FogRenderer`, at scale 1.
+//! - The play area is an image of [`TextureId::GameView`]: one pixel for each game pixel of
+//!   the play-area canvas with its fog ring ([`crate::fog::BlockGrid`]), made by
+//!   `da_ui_rendering::fog::FogRenderer`, at the integer scale of the canvas. When the ring has
+//!   walls, an image of [`TextureId::GameWalls`] at the canvas size goes over it.
 //! - Item pictures come from [`TextureId::Tiles`]: an atlas of the 32 × 32 game tiles,
 //!   [`TILES_PER_ROW`] tiles in each row ([`tile_source`]). The host makes it from
 //!   `Play::item_picture`.
@@ -146,6 +148,9 @@ pub struct WalkHeld {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TouchState {
     pub walk: WalkHeld,
+    /// Where the stick (the center circle) of the walk pad is, in thousandths of the pad
+    /// size from its center.
+    pub knob: [i16; 2],
     pub attack_held: bool,
     pub attack: AttackMode,
 }
@@ -197,6 +202,11 @@ pub struct HudState {
     ///
     /// [`TextureId::GameView`]: crate::TextureId::GameView
     pub game_frame: u64,
+    /// The walls of the play area and the version of their stripes texture
+    /// ([`TextureId::GameWalls`]), or `None` when the ring has no wall.
+    ///
+    /// [`TextureId::GameWalls`]: crate::TextureId::GameWalls
+    pub game_walls: Option<crate::fog::GameWalls>,
     /// `Play::hud().health_level` (1 to 3) and `health_points` (0 to 100).
     pub health_level: i16,
     pub health_points: i16,
@@ -248,6 +258,7 @@ impl Default for HudState {
     fn default() -> Self {
         Self {
             game_frame: 0,
+            game_walls: None,
             health_level: 1,
             health_points: 0,
             weapon: None,
@@ -293,10 +304,12 @@ pub enum Symbol {
         height: f32,
         dark: bool,
     },
-    /// The walk pad of `size`, with the held quarters lit.
+    /// The walk pad of `size`, with the held quarters lit and its stick moved by `knob`
+    /// thousandths of `size`.
     WalkPad {
         size: f32,
         held: WalkHeld,
+        knob: [i16; 2],
     },
 }
 

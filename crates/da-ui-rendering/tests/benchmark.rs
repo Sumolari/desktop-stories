@@ -1,0 +1,443 @@
+//! A repeatable benchmark of the frames of the new UI, as the web page makes them on a phone:
+//! one minute of play of the scripted player (`da_frontend::Autoplay`: talks, items, a
+//! weapon, fights, pushes, zone changes) in each world of `da_frontend::BENCHMARK_SEEDS`, on
+//! the screens of an iPhone 16 Pro Max (portrait and landscape, touch), with the GPU
+//! renderer (headless) and with the CPU renderer. The web page runs the same play with
+//! `?bench` (see `web/main.js`).
+//!
+//! Run it with the original game files in `binary/`:
+//!
+//! ```text
+//! nix develop -c cargo test --release -p da-ui-rendering --test benchmark -- --ignored --nocapture
+//! ```
+//!
+//! `BENCH_SECONDS` sets the play time of each seed (default 60); `BENCH_FILTER` keeps only
+//! the cases whose name has the text (for example `gpu-portrait`). `BENCH_SLOW` prints what each
+//! frame with a draw over 4 ms has in its scene. Each case prints one line and
+//! writes `target/benchmark/<case>.json`. The times are of this machine: a phone in Safari
+//! is many times slower, so compare runs on one machine, before and after a change.
+//!
+//! A "picture frame" is a frame where the game makes a new picture. These frames do the most
+//! work, and a display frame drops when one takes longer than the frame time of the phone.
+
+use std::path::Path;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use da_ui_model::layout::{Insets, Viewport};
+use da_ui_model::ui::{GameRing, HostRequest, Platform, Ui};
+use da_ui_model::{Damage, TextureId};
+use da_ui_rendering::fog::FogRenderer;
+use da_ui_rendering::gpu::{GpuContext, GpuRenderer, Headless, headless};
+use da_ui_rendering::hud::Painter;
+use da_ui_rendering::{AnyRenderer, CpuRenderer, Renderer, Text, Texture};
+
+/// The frame time of the page: the display of the phone at 60 Hz.
+const FRAME: Duration = Duration::from_micros(16_667);
+/// The frames before the report starts: they warm the caches up.
+const WARM_FRAMES: u32 = 120;
+
+struct Screen {
+    name: &'static str,
+    viewport: Viewport,
+}
+
+fn screens() -> [Screen; 2] {
+    [
+        Screen {
+            name: "portrait",
+            viewport: Viewport::new(440.0, 796.0, 3.0),
+        },
+        Screen {
+            name: "landscape",
+            viewport: Viewport::new(956.0, 330.0, 3.0).with_safe_area(Insets {
+                top: 0.0,
+                right: 62.0,
+                bottom: 20.0,
+                left: 62.0,
+            }),
+        },
+    ]
+}
+
+/// The times of one part of the frames.
+#[derive(Default)]
+struct Times(Vec<Duration>);
+
+impl Times {
+    fn add(&mut self, time: Duration) {
+        self.0.push(time);
+    }
+
+    fn sorted(&self) -> Vec<f64> {
+        let mut ms: Vec<f64> = self
+            .0
+            .iter()
+            .map(|time| time.as_secs_f64() * 1000.0)
+            .collect();
+        ms.sort_by(f64::total_cmp);
+        ms
+    }
+
+    fn mean(&self) -> f64 {
+        let ms = self.sorted();
+        #[expect(clippy::cast_precision_loss, reason = "frame counts are small")]
+        let count = ms.len().max(1) as f64;
+        ms.iter().sum::<f64>() / count
+    }
+
+    fn at(&self, part: f64) -> f64 {
+        let ms = self.sorted();
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss,
+            reason = "an index into a short list"
+        )]
+        let index = ((ms.len() as f64 * part) as usize).min(ms.len().saturating_sub(1));
+        ms.get(index).copied().unwrap_or(0.0)
+    }
+
+    fn json(&self) -> String {
+        format!(
+            "{{\"count\":{},\"mean\":{:.4},\"p50\":{:.4},\"p95\":{:.4},\"max\":{:.4}}}",
+            self.0.len(),
+            self.mean(),
+            self.at(0.5),
+            self.at(0.95),
+            self.at(1.0)
+        )
+    }
+}
+
+/// The times of a case. Each time is one frame, or one picture frame.
+#[derive(Default)]
+struct Report {
+    /// `Ui::frame` of each frame.
+    ui: Times,
+    /// The play-area picture (fog, ring, walls) of each picture frame.
+    picture: Times,
+    /// `Renderer::render` of each frame with a scene.
+    draw: Times,
+    /// All the work of each frame.
+    frame: Times,
+    /// All the work of each picture frame.
+    picture_frame: Times,
+    /// All the work of each picture frame, by what the frame did: the ring from steps on
+    /// the GPU or as a CPU picture, a new walls picture, a scene drawn all or in part.
+    kinds: std::collections::BTreeMap<String, Times>,
+    /// The slowest frames: all, ui, picture and draw in ms, the seed and the frame number.
+    worst: Vec<([f64; 4], i32, usize)>,
+}
+
+struct Host {
+    renderer: AnyRenderer,
+    fog: Option<FogRenderer>,
+    walls: Option<TextureId>,
+}
+
+impl Host {
+    /// The play-area picture of a frame with [`HostRequest::UploadGamePicture`], as
+    /// `WebUi::upload_picture` of `da-web` makes it.
+    fn upload_picture(&mut self, ui: &mut Ui, play: &da_frontend::Play) -> String {
+        let (Some(canvas), Some(ring)) = (ui.play_canvas(), ui.take_game_ring()) else {
+            return "none".to_owned();
+        };
+        let mut kind = match &ring {
+            GameRing::Steps(tiles) => match tiles.ring.picture {
+                da_ui_model::fog::RingPicture::Steps(_) => "steps",
+                da_ui_model::fog::RingPicture::Frame(_) => "frame",
+            },
+            GameRing::Picture(_) => "picture",
+        }
+        .to_owned();
+        if self.fog.as_ref().is_none_or(|fog| *fog.canvas() != canvas) {
+            self.fog = FogRenderer::new(canvas);
+        }
+        let Some(fog) = self.fog.as_mut() else {
+            return kind;
+        };
+        let id = ui.game_view_texture();
+        let on_gpu = match &ring {
+            GameRing::Steps(tiles) => self.renderer.draw_fog_tiles(id, fog.masks(), tiles),
+            GameRing::Picture(ring) => self.renderer.draw_fog(id, fog.masks(), ring),
+        };
+        if !on_gpu {
+            let made;
+            let picture = match &ring {
+                GameRing::Picture(ring) => Some(ring),
+                GameRing::Steps(_) => {
+                    made = play.play_area_ring(false).ok();
+                    made.as_ref()
+                }
+            };
+            if let Some(texture) = picture.and_then(|ring| fog.texture(ring)) {
+                self.renderer.set_texture(id, texture);
+            }
+        }
+        let walls = ui.game_walls_texture();
+        if walls != self.walls {
+            if let Some((id, texture)) = walls.zip(fog.stripes_texture()) {
+                self.renderer.set_texture(id, texture);
+            }
+            self.walls = walls;
+            kind.push_str("+walls");
+        }
+        kind
+    }
+}
+
+/// The tile atlas of the HUD, as `upload` of `da-web`.
+fn upload_tiles(host: &mut Host, ui: &Ui, play: &da_frontend::Play) {
+    if let Some(tiles) = ui.tile_atlas(play)
+        && let Some(texture) = Texture::new(tiles.width, tiles.height, tiles.rgba)
+    {
+        host.renderer.set_texture(tiles.texture, texture);
+    }
+}
+
+fn game() -> Option<da_formats::GameData> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+    let read = |name: &str| std::fs::read(root.join(name)).ok();
+    da_formats::GameData::from_bytes(&read("desktop.da_")?, &read("deskadv.ex_")?).ok()
+}
+
+fn renderer(gpu: bool, text: &Rc<Text>, play: &da_frontend::Play) -> Option<AnyRenderer> {
+    if !gpu {
+        let mut cpu = CpuRenderer::new();
+        cpu.set_text(Rc::clone(text));
+        cpu.set_device_pixel_ratio(3.0);
+        return Some(AnyRenderer::Cpu(Box::new(cpu)));
+    }
+    let Headless { device, queue, .. } = pollster::block_on(headless()).ok()??;
+    let mut gpu = GpuRenderer::new(GpuContext::new(device, queue));
+    gpu.set_text(Rc::clone(text));
+    gpu.set_device_pixel_ratio(3.0);
+    let atlas = play.tile_indexes(64);
+    gpu.set_tile_indexes(
+        u32::try_from(atlas.width).ok()?,
+        u32::try_from(atlas.height).ok()?,
+        &atlas.pixels,
+    );
+    Some(AnyRenderer::Gpu(Box::new(gpu)))
+}
+
+/// With `BENCH_SLOW`: what a frame with a draw over 4 ms has in its scene.
+fn print_slow(seed: i32, frame: u32, draw: Option<Duration>, out: &da_ui_model::ui::FrameOut) {
+    if !draw.is_some_and(|draw| draw.as_secs_f64() > 0.004) {
+        return;
+    }
+    let scene = out.scene.as_ref().expect("a scene");
+    let mut kinds = std::collections::BTreeMap::<String, usize>::new();
+    for part in &scene.parts {
+        for item in &part.items {
+            let name = format!("{item:?}");
+            let name = name.split(['(', ' ', '{']).next().unwrap_or("").to_owned();
+            *kinds.entry(name).or_default() += 1;
+        }
+    }
+    let parts: Vec<_> = scene
+        .parts
+        .iter()
+        .map(|part| format!("{:?}", part.id))
+        .collect();
+    eprintln!(
+        "SLOW seed {seed} frame {frame} draw {:.2} damage {:?} kinds {kinds:?} parts {parts:?}",
+        draw.unwrap_or_default().as_secs_f64() * 1000.0,
+        out.damage.rects()
+    );
+}
+
+/// Plays `frames` frames of one seed in one case into `report`; gives what the player did.
+fn run(
+    game: &da_formats::GameData,
+    gpu: bool,
+    screen: &Screen,
+    seed: i32,
+    frames: u32,
+    report: &mut Report,
+) -> Option<da_frontend::AutoplayStats> {
+    let mut play = da_frontend::Play::new(game.clone(), 0);
+    play.set_world_seed(seed);
+    play.start_world().ok()?;
+    let mut player = da_frontend::Autoplay::new(seed.unsigned_abs());
+    let text = Rc::new(Text::new());
+    let mut host = Host {
+        renderer: renderer(gpu, &text, &play)?,
+        fog: None,
+        walls: None,
+    };
+    let mut ui = Ui::new(
+        Platform::Web {
+            name: "iPhone".to_owned(),
+        },
+        Box::new(Painter::new(Rc::clone(&text))),
+    );
+    ui.set_fine_pointer(false);
+    ui.set_ring_steps(gpu);
+    ui.set_viewport(screen.viewport);
+    let art = tiny_skia::Pixmap::decode_png(include_bytes!("../art/journal.png")).ok()?;
+    let art = Texture::premultiplied(art.width(), art.height(), art.data().to_vec())?;
+    host.renderer.set_texture(TextureId::Art, art);
+    upload_tiles(&mut host, &ui, &play);
+    let mut time = Duration::ZERO;
+    for frame in 0..WARM_FRAMES + frames {
+        time += FRAME;
+        let start = Instant::now();
+        play.autoplay(&mut player, time);
+        let out = ui.frame(&mut play, time);
+        let ui_end = Instant::now();
+        let mut picture = None;
+        for request in &out.requests {
+            match request {
+                HostRequest::UploadGamePicture => {
+                    let kind = host.upload_picture(&mut ui, &play);
+                    picture = Some((ui_end.elapsed(), kind));
+                }
+                HostRequest::UploadTiles => upload_tiles(&mut host, &ui, &play),
+                _ => {}
+            }
+        }
+        let draw_start = Instant::now();
+        let draw = out.scene.as_ref().map(|scene| {
+            let _: Option<Damage> = host.renderer.render(scene, &out.damage).ok();
+            draw_start.elapsed()
+        });
+        let all = start.elapsed();
+        if frame < WARM_FRAMES {
+            continue;
+        }
+        if std::env::var("BENCH_SLOW").is_ok() {
+            print_slow(seed, frame, draw, &out);
+        }
+        let ms = |time: Duration| time.as_secs_f64() * 1000.0;
+        report.worst.push((
+            [
+                ms(all),
+                ms(ui_end - start),
+                picture.as_ref().map_or(0.0, |(time, _)| ms(*time)),
+                draw.map_or(0.0, ms),
+            ],
+            seed,
+            report.frame.0.len(),
+        ));
+        report.worst.sort_by(|a, b| b.0[0].total_cmp(&a.0[0]));
+        report.worst.truncate(5);
+        report.ui.add(ui_end - start);
+        report.frame.add(all);
+        if let Some(draw) = draw {
+            report.draw.add(draw);
+        }
+        if let Some((picture, mut kind)) = picture {
+            report.picture.add(picture);
+            report.picture_frame.add(all);
+            let full = out.scene.as_ref().is_some_and(|scene| {
+                out.damage.rects() == [da_ui_model::IntRect::new(0, 0, scene.width, scene.height)]
+            });
+            kind.push_str(if full { "+full" } else { "+part" });
+            report.kinds.entry(kind).or_default().add(all);
+        }
+    }
+    Some(player.stats().clone())
+}
+
+#[test]
+#[ignore = "a benchmark: needs the original game files in binary/"]
+fn benchmark() {
+    let Some(game) = game() else {
+        println!("no original game files in binary/: the benchmark is skipped");
+        return;
+    };
+    let seconds: u32 = std::env::var("BENCH_SECONDS")
+        .ok()
+        .and_then(|seconds| seconds.parse().ok())
+        .unwrap_or(60);
+    let frames = seconds * 60;
+    let filter = std::env::var("BENCH_FILTER").unwrap_or_default();
+    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/benchmark");
+    std::fs::create_dir_all(&out).expect("the benchmark folder");
+    println!(
+        "{:<16} {:>8} {:>8} {:>8} {:>8} | picture frame ms: {:>6} {:>6} {:>6}",
+        "case", "ui", "picture", "draw", "frame", "p50", "p95", "max"
+    );
+    for gpu in [true, false] {
+        for screen in screens() {
+            let name = format!("{}-{}", if gpu { "gpu" } else { "cpu" }, screen.name);
+            if !name.contains(&filter) {
+                continue;
+            }
+            let mut report = Report::default();
+            let mut played = Vec::new();
+            for seed in da_frontend::BENCHMARK_SEEDS {
+                match run(&game, gpu, &screen, seed, frames, &mut report) {
+                    Some(stats) => played.push((seed, stats)),
+                    None => println!("{name}: no GPU adapter or no world of seed {seed}"),
+                }
+            }
+            if played.is_empty() {
+                continue;
+            }
+            println!(
+                "{:<16} {:>8.3} {:>8.3} {:>8.3} {:>8.3} | {:>24.3} {:>6.3} {:>6.3}  ({} pictures)",
+                name,
+                report.ui.mean(),
+                report.picture.mean(),
+                report.draw.mean(),
+                report.frame.mean(),
+                report.picture_frame.at(0.5),
+                report.picture_frame.at(0.95),
+                report.picture_frame.at(1.0),
+                report.picture.0.len(),
+            );
+            for (seed, stats) in &played {
+                println!(
+                    "  seed {seed:>6}: {} texts, {} items, {} zone changes ({} zones), {} attacks, {} pushes, weapon {}",
+                    stats.texts,
+                    stats.items,
+                    stats.zone_changes,
+                    stats.zones.len(),
+                    stats.attacks,
+                    stats.pushes,
+                    stats.armed
+                );
+            }
+            let over = |limit: f64| {
+                report
+                    .frame
+                    .sorted()
+                    .iter()
+                    .filter(|&&ms| ms > limit)
+                    .count()
+            };
+            println!(
+                "  frames over 8.3 ms: {}, over 16.7 ms: {} (of {})",
+                over(8.33),
+                over(16.67),
+                report.frame.0.len()
+            );
+            for ([all, ui, picture, draw], seed, frame) in &report.worst {
+                println!(
+                    "  worst: seed {seed:>6} frame {frame:>6} all {all:>7.3} ui {ui:>7.3} picture {picture:>7.3} draw {draw:>7.3}"
+                );
+            }
+            for (kind, times) in &report.kinds {
+                println!(
+                    "  {kind:<24} {:>6} frames, ms p50 {:>7.3} p95 {:>7.3} max {:>7.3}",
+                    times.0.len(),
+                    times.at(0.5),
+                    times.at(0.95),
+                    times.at(1.0)
+                );
+            }
+            let json = format!(
+                "{{\"case\":\"{name}\",\"seconds\":{seconds},\"ui\":{},\"picture\":{},\"draw\":{},\"frame\":{},\"picture_frame\":{}}}\n",
+                report.ui.json(),
+                report.picture.json(),
+                report.draw.json(),
+                report.frame.json(),
+                report.picture_frame.json(),
+            );
+            std::fs::write(out.join(format!("{name}.json")), json).expect("the report file");
+        }
+    }
+}

@@ -41,9 +41,10 @@ pub const STENCIL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus
 /// The WGSL of the viewport uniform (group 0). [`GpuContext::shader`] puts it in front of each
 /// shader.
 pub const VIEWPORT_WGSL: &str = "
-struct Viewport { size: vec2<f32>, pad: vec2<f32> }
+struct Viewport { size: vec2<f32>, origin: vec2<f32> }
 @group(0) @binding(0) var<uniform> viewport: Viewport;
-fn to_clip(p: vec2<f32>) -> vec4<f32> {
+fn to_clip(scene: vec2<f32>) -> vec4<f32> {
+    let p = scene - viewport.origin;
     return vec4<f32>(p.x / viewport.size.x * 2.0 - 1.0, 1.0 - p.y / viewport.size.y * 2.0, 0.0, 1.0);
 }
 ";
@@ -137,6 +138,13 @@ impl GpuContext {
     /// A viewport uniform for a target of `width × height` device pixels.
     #[must_use]
     pub fn viewport(&self, width: u32, height: u32) -> Viewport {
+        self.viewport_at((0, 0), width, height)
+    }
+
+    /// A viewport uniform for a target of `width × height` device pixels that shows the
+    /// scene from `origin`: scene point `origin` is the top left pixel of the target.
+    #[must_use]
+    pub fn viewport_at(&self, origin: (i32, i32), width: u32, height: u32) -> Viewport {
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("viewport"),
             size: 16,
@@ -144,7 +152,12 @@ impl GpuContext {
             mapped_at_creation: false,
         });
         #[expect(clippy::cast_precision_loss, reason = "sizes are below 2^24")]
-        let size = [width as f32, height as f32, 0.0, 0.0];
+        let size = [
+            width as f32,
+            height as f32,
+            origin.0 as f32,
+            origin.1 as f32,
+        ];
         self.queue.write_buffer(&buffer, 0, &f32_bytes(&size));
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("viewport"),
@@ -306,20 +319,27 @@ impl GpuContext {
             })
     }
 
-    /// A vertex buffer with `bytes`, or `None` when `bytes` is empty.
-    #[must_use]
-    pub fn vertex_buffer(&self, label: &str, bytes: &[u8]) -> Option<wgpu::Buffer> {
+    /// Puts `bytes` in `buffer`: in the buffer that is there when it is large enough, else
+    /// in a new buffer with room to grow. A phone pays much for a new buffer in each frame.
+    pub fn write_vertices(&self, buffer: &mut Option<wgpu::Buffer>, label: &str, bytes: &[u8]) {
         if bytes.is_empty() {
-            return None;
+            return;
         }
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(label),
-            size: bytes.len() as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        self.queue.write_buffer(&buffer, 0, bytes);
-        Some(buffer)
+        match buffer {
+            Some(old) if old.size() >= bytes.len() as u64 => {
+                self.queue.write_buffer(old, 0, bytes);
+            }
+            _ => {
+                let new = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size: bytes.len().next_power_of_two() as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                self.queue.write_buffer(&new, 0, bytes);
+                *buffer = Some(new);
+            }
+        }
     }
 }
 

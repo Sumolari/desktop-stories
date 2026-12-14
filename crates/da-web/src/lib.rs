@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use da_formats::GameData;
 use da_frontend::{
-    AUDIO_RATE, Action, DRIVER_FILES, HELP_FILE, MAX_VOLUME, MENU_KEYS, Play, Request, Synthesizer,
-    TOGGLES, Toggle, Volume, help_lines,
+    AUDIO_RATE, Action, Autoplay, BENCHMARK_SEEDS, DRIVER_FILES, HELP_FILE, MAX_VOLUME, MENU_KEYS,
+    Play, Request, Synthesizer, TOGGLES, Toggle, Volume, help_lines,
 };
 use da_input::{
     Change, ControlKind, Device, GamepadPoller, GamepadStyle, PointerAction, PointerEvent,
@@ -19,6 +19,17 @@ use da_input::{
 use wasm_bindgen::prelude::*;
 
 mod ui;
+
+/// Gives the message of a panic to the page (`daShowPanic` of `web/main.js`): after a panic
+/// the WebAssembly stops, and the page shows why.
+fn show_panics() {
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_namespace = globalThis, js_name = daShowPanic)]
+        fn show_panic(message: &str);
+    }
+    std::panic::set_hook(Box::new(|info| show_panic(&info.to_string())));
+}
 
 /// The device of the buttons of the page, for example "Give test items".
 const PAGE: Device = Device::program(0);
@@ -34,6 +45,8 @@ pub struct WebGame {
     open_world: bool,
     /// The Rust UI, after `ui_start` (`ui.rs`).
     ui: Option<ui::WebUi>,
+    /// The scripted player of the benchmark (`?bench`), after [`WebGame::bench_start`].
+    bench: Option<Autoplay>,
 }
 
 #[wasm_bindgen]
@@ -46,6 +59,7 @@ impl WebGame {
     /// Returns an error when a file cannot be unpacked or decoded.
     #[wasm_bindgen(constructor)]
     pub fn new(daw: &[u8], exe: &[u8], first_zone: u16) -> Result<WebGame, JsError> {
+        show_panics();
         let game = GameData::from_bytes(daw, exe)?;
         Ok(Self {
             play: Play::new(game, first_zone),
@@ -53,6 +67,7 @@ impl WebGame {
             world_file: None,
             open_world: false,
             ui: None,
+            bench: None,
         })
     }
 
@@ -80,6 +95,50 @@ impl WebGame {
         self.play
             .start_world()
             .map_err(|error| JsError::new(&error))
+    }
+
+    /// The benchmark (`?bench`): starts the world of benchmark seed `index` (0 to
+    /// [`WebGame::bench_seed_count`] - 1) with the scripted player of the native benchmark
+    /// (`da_ui_rendering/tests/benchmark.rs`). Each frame then gives its input first.
+    ///
+    /// # Errors
+    /// Returns an error when the index has no seed or the seed gives no world.
+    pub fn bench_start(&mut self, index: usize) -> Result<i32, JsError> {
+        let seed = *BENCHMARK_SEEDS
+            .get(index)
+            .ok_or_else(|| JsError::new("no benchmark seed with this index"))?;
+        self.play.set_world_seed(seed);
+        self.start_world()?;
+        self.bench = Some(Autoplay::new(seed.unsigned_abs()));
+        Ok(seed)
+    }
+
+    #[must_use]
+    pub fn bench_seed_count() -> usize {
+        BENCHMARK_SEEDS.len()
+    }
+
+    /// What the scripted player did, as JSON: the counts of `da_frontend::AutoplayStats`.
+    #[must_use]
+    pub fn bench_stats(&self) -> String {
+        self.bench.as_ref().map_or_else(String::new, |bench| {
+            let stats = bench.stats();
+            format!(
+                "{{\"texts\":{},\"items\":{},\"zone_changes\":{},\"zones\":{},\"attacks\":{},\"pushes\":{},\"armed\":{}}}",
+                stats.texts,
+                stats.items,
+                stats.zone_changes,
+                stats.zones.len(),
+                stats.attacks,
+                stats.pushes,
+                stats.armed
+            )
+        })
+    }
+
+    /// Ends the benchmark: the scripted player stops.
+    pub fn bench_stop(&mut self) {
+        self.bench = None;
     }
 
     /// "Nuevo Mundo" as the menu gives it (Ctrl+N), at `time_ms` (the page clock): during a
@@ -552,6 +611,7 @@ mod tests {
             world_file: None,
             open_world: false,
             ui: None,
+            bench: None,
         }
     }
 

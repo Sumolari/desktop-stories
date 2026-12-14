@@ -3,9 +3,11 @@
 //!
 //! Units: the layout works in points (CSS px on the web). Points = device px / DPR. One game
 //! tile is 32 game pixels. The tile on screen is always a whole multiple of 32 device px, the
-//! largest that fits. The clear view is 9 × 9 tiles; around it is a fog ring of 0.5 to 1 tile.
+//! largest that fits. The clear view is 9 × 9 tiles; around it is a fog ring of 0.5 to 1 tile
+//! (on a phone in landscape, the fog that makes the play area as high as the screen).
 //! The fog may go into the safe-area insets and up to 4 px past the viewport height in total;
-//! nothing interactive goes outside the safe area.
+//! nothing interactive goes outside the safe area, but on a phone in landscape the play area is
+//! as high as the screen, so the clear view can go into the bottom inset.
 //!
 //! The rules come from `docs/ui-rework/decisions/layout-and-scaling.md`. This is a port of the
 //! deleted `web/ui/layout.js`, `geometry.js` and the size check of `too-small.js` (read them
@@ -294,11 +296,16 @@ pub mod phone_landscape {
     /// The pad is at most the column width less this.
     pub const CONTROL_INSET: f64 = 10.0;
     pub const THREE_ITEM_COLUMNS_FROM: f64 = 170.0;
+    /// The part of the free room beside the game area that goes between the walk pad (or
+    /// Attack) and the side of the screen: half of the part of the larger layouts
+    /// (`super::TOUCH_EDGE_SHARE`), so the controls are nearer to the thumbs (the user,
+    /// 2026-12-13).
+    pub const TOUCH_EDGE_SHARE: f64 = super::TOUCH_EDGE_SHARE / 2.0;
     /// The left column with a gamepad or keys: the name on two lines at 16 px over the
     /// smaller sound and Options buttons (`hud::title`, stacked look).
     pub const PAD_SIDE: f64 = 160.0;
-    /// The thinnest fog of the play area with a gamepad or keys.
-    pub const PAD_MIN_FOG: f64 = 2.0;
+    /// The thinnest fog of the play area, which is as high as the screen.
+    pub const MIN_FOG: f64 = 2.0;
 }
 
 pub mod tablet_portrait {
@@ -677,8 +684,10 @@ pub struct Layout {
 
 impl Layout {
     /// A touch layout while a gamepad or a key plays: no walk hint, walk pad or Attack. The
-    /// inventory takes their place down to the bottom of its column, and Map and Journal go
-    /// to the corners of the play area, as in the desktop layouts (a tap still opens them).
+    /// inventory takes their place down to the bottom of its column (in portrait, down to the
+    /// bottom of the screen, with the item prompt under it, and with the named item columns of
+    /// [`portrait_keys`] in place of one row), and Map and Journal go to the corners of the
+    /// play area, as in the desktop layouts (a tap still opens them).
     pub fn hide_touch_controls(&mut self) {
         let regions = &mut self.rects;
         regions.walk_hint = None;
@@ -690,13 +699,30 @@ impl Layout {
             regions.map_button = Some(map);
             regions.journal_button = Some(journal);
         }
-        if let Some(inventory) = regions.inventory.as_mut()
-            && let Some(column) = regions
-                .side_columns
-                .iter()
-                .find(|column| (column.x - inventory.x).abs() < EPSILON)
+        let Some(inventory) = regions.inventory.as_mut() else {
+            return;
+        };
+        if let Some(column) = regions
+            .side_columns
+            .iter()
+            .find(|column| (column.x - inventory.x).abs() < EPSILON)
         {
             inventory.h = column.bottom() - inventory.y;
+            return;
+        }
+        if matches!(self.kind, LayoutKind::Portrait | LayoutKind::PortraitScaled) {
+            self.inventory_columns = Some(portrait_keys::ITEM_COLUMNS);
+        }
+        let bottom = self.viewport.safe_box().bottom() - portrait::EDGE * self.scale;
+        match regions.item_prompt.as_mut() {
+            Some(prompt) if prompt.y >= inventory.bottom() - EPSILON => {
+                let gap = prompt.y - inventory.bottom();
+                prompt.y = bottom - prompt.h;
+                // The gamepad prompts (LB, RB, RT) are longer than the touch prompt.
+                prompt.w = inventory.right() - prompt.x;
+                inventory.h = inventory.h.max(prompt.y - gap - inventory.y);
+            }
+            _ => inventory.h = inventory.h.max(bottom - inventory.y),
         }
     }
 
@@ -1144,19 +1170,23 @@ fn desktop_landscape(tile_pt: f64, space: Space) -> Option<Parts> {
 /// margin.
 const HINT_TEXT_WIDTH: f64 = 156.0;
 
-/// The gap between a control and the game area when it is twice the gap between the control
-/// and the side of the screen: `room` is the space between the game area and the side.
-fn inner_gap(room: f64, control: f64) -> f64 {
-    2.0 * (room - control) / 3.0
+/// The part of the free room beside the game area that goes between a touch control and the
+/// side of the screen: the control is twice as far from the game area as from the side.
+const TOUCH_EDGE_SHARE: f64 = 1.0 / 3.0;
+
+/// The gap between a control and the game area: `room` is the space between the game area
+/// and the side, and `edge_share` of the free room goes between the control and the side.
+fn inner_gap(room: f64, control: f64, edge_share: f64) -> f64 {
+    (1.0 - edge_share) * (room - control)
 }
 
-/// Moves the Attack group sideways so that Attack is twice as far from the game area as from
-/// the right side of `area`; Map and Journal move with it.
-fn space_attack(group: AttackGroup, area: Rect, play: Rect) -> AttackGroup {
+/// Moves the Attack group sideways so that `edge_share` of the free room is between Attack
+/// and the right side of `area` ([`inner_gap`]); Map and Journal move with it.
+fn space_attack(group: AttackGroup, area: Rect, play: Rect, edge_share: f64) -> AttackGroup {
     let reach = group.attack.x - group.map.x;
     // When the room is short, Map and Journal stay off the game area: Attack goes nearer to
     // the side than the rule says.
-    let x = (play.right() + inner_gap(area.right() - play.right(), group.attack.w))
+    let x = (play.right() + inner_gap(area.right() - play.right(), group.attack.w, edge_share))
         .max(play.right() + reach)
         .min(area.right() - group.attack.w);
     let dx = x - group.attack.x;
@@ -1169,8 +1199,8 @@ fn space_attack(group: AttackGroup, area: Rect, play: Rect) -> AttackGroup {
     }
 }
 
-/// The walk pad twice as far from the game area as from the left side of `area`, as Attack on
-/// the right; at the height of Attack (or on its bottom when the pad is bigger), and the walk
+/// The walk pad with `edge_share` of the free room between it and the left side of `area`
+/// ([`inner_gap`]), as Attack on the right; at the height of Attack (or on its bottom when the pad is bigger), and the walk
 /// hint centered over it, as wide as `column` when that fits. Gives (pad, hint).
 fn mirror_pad(
     area: Rect,
@@ -1179,9 +1209,10 @@ fn mirror_pad(
     control: f64,
     column: Rect,
     hint: (f64, f64),
+    edge_share: f64,
 ) -> (Rect, Rect) {
     let (hint_height, hint_gap) = hint;
-    let center_x = play.x - inner_gap(play.x - area.x, control) - control / 2.0;
+    let center_x = play.x - inner_gap(play.x - area.x, control, edge_share) - control / 2.0;
     // A pad bigger than Attack has its bottom on the bottom of Attack, so it stays inside.
     let center_y = (attack.y + attack.h / 2.0).min(attack.bottom() - control / 2.0);
     let walk_pad = Rect::new(
@@ -1308,7 +1339,7 @@ fn touch_landscape(tile_pt: f64, space: Space) -> Option<Parts> {
             gap: BUTTON_GAP,
         },
     )?;
-    let group = space_attack(group, area, play);
+    let group = space_attack(group, area, play, TOUCH_EDGE_SHARE);
     let (walk_pad, walk_hint) = mirror_pad(
         area,
         play,
@@ -1316,6 +1347,7 @@ fn touch_landscape(tile_pt: f64, space: Space) -> Option<Parts> {
         CONTROL,
         left,
         (HINT_HEIGHT, HINT_GAP),
+        TOUCH_EDGE_SHARE,
     );
     if walk_hint.y < title.bottom() + blocks::COLUMN_GAP - EPSILON || walk_pad.right() > play.x {
         return None;
@@ -1394,7 +1426,7 @@ fn tablet_landscape_lifted(tile_pt: f64, space: Space, raise: f64) -> Option<Par
             gap: COLUMN_GAP,
         },
     )?;
-    let group = space_attack(group, area, play);
+    let group = space_attack(group, area, play, TOUCH_EDGE_SHARE);
     let (walk_pad, walk_hint) = mirror_pad(
         area,
         play,
@@ -1402,6 +1434,7 @@ fn tablet_landscape_lifted(tile_pt: f64, space: Space, raise: f64) -> Option<Par
         CONTROL,
         left,
         (HINT_HEIGHT, COLUMN_GAP),
+        TOUCH_EDGE_SHARE,
     );
     if walk_hint.y < title.bottom() + COLUMN_GAP - EPSILON || walk_pad.right() > play.x {
         return None;
@@ -1430,33 +1463,40 @@ fn tablet_landscape_lifted(tile_pt: f64, space: Space, raise: f64) -> Option<Par
     Some(parts)
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one pass over the parts, top to bottom"
-)]
+/// Touch on a phone in landscape: the title, the health and the walk pad on the left, the play
+/// area, the inventory and the Attack group on the right. The walk pad and Attack are near the
+/// sides ([`phone_landscape::TOUCH_EDGE_SHARE`]). When the parts have the room, the play area
+/// is square and as high as the screen, and the left column is as narrow as with a gamepad
+/// ([`phone_landscape::PAD_SIDE`]; the user, 2026-12-13); else the play area is in the middle
+/// with the fog ring of the other layouts.
 fn phone_landscape(tile_pt: f64, space: Space) -> Option<Parts> {
-    use phone_landscape::{
-        BUTTONS, COLUMN_GAP, CONTROL_INSET, EDGE, GAP, HEALTH_HEIGHT, HINT_GAP, HINT_HEIGHT,
-        MAX_CONTROL, MIN_CONTROL, MIN_SIDE, SAFE_EDGE, THREE_ITEM_COLUMNS_FROM,
-    };
+    phone_landscape_with(tile_pt, space, true)
+        .or_else(|| phone_landscape_with(tile_pt, space, false))
+}
+
+/// The play area of [`phone_landscape`]: as high as the screen with the fog that fills the
+/// rest, its left side at `full_height_x` (when given), or centered in the width with the fog
+/// ring of the other layouts and its clear view inside the safe area. Gives (fog, play, view).
+fn phone_play(
+    tile_pt: f64,
+    space: Space,
+    width_limit: f64,
+    full_height_x: Option<f64>,
+) -> Option<(f64, Rect, Rect)> {
     let area = space.content;
     let (width, height) = (space.width, space.height);
-    let left_edge = if area.x > 0.0 {
-        area.x + SAFE_EDGE
-    } else {
-        EDGE
-    };
-    let right_edge = if width - area.right() > 0.0 {
-        width - area.right() + SAFE_EDGE
-    } else {
-        EDGE
-    };
-    let top = EDGE.max(area.y);
-    let bottom = height - EDGE.max(height - area.bottom());
-    let width_limit = fog_limit(
-        width - 2.0 * (left_edge.max(right_edge) + GAP + MIN_SIDE),
-        tile_pt,
-    );
+    if let Some(x) = full_height_x {
+        let fog = (height - VIEW * tile_pt) / 2.0;
+        if fog < phone_landscape::MIN_FOG - EPSILON {
+            return None;
+        }
+        let (play, view) = place_play(x, 0.0, tile_pt, fog, space.snap, Rounding::Nearest);
+        // The clear view can go into the bottom inset only (the bar of the home screen).
+        let inside = view.y >= area.y - EPSILON
+            && view.x >= area.x - EPSILON
+            && view.right() <= area.right() + EPSILON;
+        return inside.then_some((fog, play, view));
+    }
     let fog = landscape_fog(tile_pt, height, width_limit)?;
     let play_size = VIEW * tile_pt + 2.0 * fog;
     let mut y = (height - play_size) / 2.0;
@@ -1476,18 +1516,75 @@ fn phone_landscape(tile_pt: f64, space: Space) -> Option<Parts> {
     if overflow_of(&[play], height).total > MAX_VERTICAL_OVERFLOW + EPSILON {
         return None;
     }
-    let side = (play.x - left_edge).min(width - right_edge - play.right()) - GAP;
-    if side < MIN_SIDE - EPSILON {
+    Some((fog, play, view))
+}
+
+/// [`phone_landscape`] with the play area of [`phone_play`].
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass over the parts, top to bottom"
+)]
+fn phone_landscape_with(tile_pt: f64, space: Space, full_height: bool) -> Option<Parts> {
+    use phone_landscape::{
+        BUTTONS, COLUMN_GAP, CONTROL_INSET, EDGE, GAP, HEALTH_HEIGHT, HINT_GAP, HINT_HEIGHT,
+        MAX_CONTROL, MIN_CONTROL, MIN_SIDE, PAD_SIDE, SAFE_EDGE, THREE_ITEM_COLUMNS_FROM,
+        TOUCH_EDGE_SHARE,
+    };
+    let area = space.content;
+    let (width, height) = (space.width, space.height);
+    let left_edge = if area.x > 0.0 {
+        area.x + SAFE_EDGE
+    } else {
+        EDGE
+    };
+    let right_edge = if width - area.right() > 0.0 {
+        width - area.right() + SAFE_EDGE
+    } else {
+        EDGE
+    };
+    let top = EDGE.max(area.y);
+    let bottom = height - EDGE.max(height - area.bottom());
+    let width_limit = fog_limit(
+        width - 2.0 * (left_edge.max(right_edge) + GAP + MIN_SIDE),
+        tile_pt,
+    );
+    let play_x = full_height.then_some(left_edge + PAD_SIDE + GAP);
+    let (fog, play, view) = phone_play(tile_pt, space, width_limit, play_x)?;
+    let (left_side, right_side) = if full_height {
+        (PAD_SIDE, width - right_edge - play.right() - GAP)
+    } else {
+        let side = (play.x - left_edge).min(width - right_edge - play.right()) - GAP;
+        (side, side)
+    };
+    if left_side.min(right_side) < MIN_SIDE - EPSILON {
         return None;
     }
-    let left = Rect::new(left_edge, top, side, bottom - top);
-    let right = Rect::new(width - right_edge - side, top, side, bottom - top);
-    let title = Rect::new(left.x, top, side, TitleLook::Medium.height(side));
-    let health = Rect::new(left.x, title.bottom() + COLUMN_GAP, side, HEALTH_HEIGHT);
+    let left = Rect::new(left_edge, top, left_side, bottom - top);
+    let right = Rect::new(
+        width - right_edge - right_side,
+        top,
+        right_side,
+        bottom - top,
+    );
+    let title = Rect::new(left.x, top, left_side, TitleLook::Medium.height(left_side));
+    let health = Rect::new(
+        left.x,
+        title.bottom() + COLUMN_GAP,
+        left_side,
+        HEALTH_HEIGHT,
+    );
+    // Under the health: the walk hint and the walk pad. With the play area as high as a short
+    // screen (956 × 330 in Safari on an iPhone 16 Pro Max), only the pad fits: the hint goes.
+    let room = left.bottom() - health.bottom() - COLUMN_GAP;
+    let with_hint = !full_height || room - HINT_HEIGHT - HINT_GAP >= MIN_CONTROL - EPSILON;
     let control = min_of(&[
         MAX_CONTROL,
-        side - CONTROL_INSET,
-        left.bottom() - health.bottom() - COLUMN_GAP - HINT_HEIGHT - HINT_GAP,
+        left_side - CONTROL_INSET,
+        if with_hint {
+            room - HINT_HEIGHT - HINT_GAP
+        } else {
+            room
+        },
     ]);
     if control < MIN_CONTROL - EPSILON {
         return None;
@@ -1503,7 +1600,7 @@ fn phone_landscape(tile_pt: f64, space: Space) -> Option<Parts> {
             gap: COLUMN_GAP,
         },
     )?;
-    let group = space_attack(group, area, play);
+    let group = space_attack(group, area, play, TOUCH_EDGE_SHARE);
     let (walk_pad, walk_hint) = mirror_pad(
         area,
         play,
@@ -1511,16 +1608,18 @@ fn phone_landscape(tile_pt: f64, space: Space) -> Option<Parts> {
         control,
         left,
         (HINT_HEIGHT, HINT_GAP),
+        TOUCH_EDGE_SHARE,
     );
-    if walk_hint.y < health.bottom() + COLUMN_GAP - EPSILON || walk_pad.right() > play.x {
+    let below_health = if with_hint { walk_hint.y } else { walk_pad.y };
+    if below_health < health.bottom() + COLUMN_GAP - EPSILON || walk_pad.right() > play.x {
         return None;
     }
-    let inventory = Rect::new(right.x, top, side, group.top - COLUMN_GAP - top);
+    let inventory = Rect::new(right.x, top, right_side, group.top - COLUMN_GAP - top);
     if inventory.h < blocks::INVENTORY_MIN_HEIGHT {
         return None;
     }
     let mut parts = Parts::new(LayoutKind::PhoneLandscape, fog, play, view);
-    parts.inventory_columns = Some(if side >= THREE_ITEM_COLUMNS_FROM {
+    parts.inventory_columns = Some(if right_side >= THREE_ITEM_COLUMNS_FROM {
         3
     } else {
         2
@@ -1530,7 +1629,7 @@ fn phone_landscape(tile_pt: f64, space: Space) -> Option<Parts> {
     regions.title = Some(title);
     regions.health = Some(health);
     regions.inventory = Some(inventory);
-    regions.walk_hint = Some(walk_hint);
+    regions.walk_hint = with_hint.then_some(walk_hint);
     regions.walk_pad = Some(walk_pad);
     regions.attack = Some(group.attack);
     regions.map_button = Some(group.map);
@@ -1545,7 +1644,7 @@ fn phone_landscape(tile_pt: f64, space: Space) -> Option<Parts> {
 /// with no touch controls nothing there takes a tap.
 fn phone_landscape_pad(tile_pt: f64, space: Space) -> Option<Parts> {
     use phone_landscape::{
-        BUTTONS, COLUMN_GAP, EDGE, GAP, HEALTH_HEIGHT, MIN_SIDE, PAD_MIN_FOG, PAD_SIDE, SAFE_EDGE,
+        BUTTONS, COLUMN_GAP, EDGE, GAP, HEALTH_HEIGHT, MIN_FOG, MIN_SIDE, PAD_SIDE, SAFE_EDGE,
         THREE_ITEM_COLUMNS_FROM,
     };
     let area = space.content;
@@ -1563,7 +1662,7 @@ fn phone_landscape_pad(tile_pt: f64, space: Space) -> Option<Parts> {
     let top = EDGE.max(area.y);
     let bottom = height - EDGE.max(height - area.bottom());
     let fog = (height - VIEW * tile_pt) / 2.0;
-    if fog < PAD_MIN_FOG - EPSILON {
+    if fog < MIN_FOG - EPSILON {
         return None;
     }
     let left = Rect::new(left_edge, top, PAD_SIDE, bottom - top);
@@ -2288,5 +2387,85 @@ mod phone_pad_tests {
         assert!(rects.walk_pad.is_none() && rects.attack.is_none());
         assert!(rects.map_button.is_some() && rects.journal_button.is_some());
         assert!(!phone_pad_layout(Viewport::new(400.0, 800.0, 3.0)).is_supported());
+    }
+
+    /// The same phone with touch: the play area is square and as high as the screen, and the
+    /// free room between the walk pad (or Attack) and the side is 1/6 of the room beside the
+    /// game area, half of the 1/3 of the larger layouts.
+    #[test]
+    fn with_touch_a_phone_shows_a_square_play_area_and_the_controls_near_the_sides() {
+        let viewport = Viewport::new(956.0, 400.0, 3.0)
+            .with_safe_area(Insets {
+                top: 0.0,
+                right: 62.0,
+                bottom: 21.0,
+                left: 62.0,
+            })
+            .with_touch(true);
+        let layout = compute_layout(viewport);
+        assert_eq!(layout.kind, LayoutKind::PhoneLandscape);
+        assert_eq!(layout.tile.map(|tile| tile.device), Some(128));
+        let rects = &layout.rects;
+        let play = rects.play.unwrap();
+        assert_eq!((play.y, play.w, play.h), (0.0, 400.0, 400.0));
+        let area = viewport.safe_box();
+        let (pad, attack) = (rects.walk_pad.unwrap(), rects.attack.unwrap());
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-6, "{a} is not {b}");
+        near(pad.x - area.x, (play.x - area.x - pad.w) / 6.0);
+        near(
+            area.right() - attack.right(),
+            (area.right() - play.right() - attack.w) / 6.0,
+        );
+        let map = rects.map_button.unwrap();
+        assert!(map.right() < attack.x && map.x > play.right());
+    }
+
+    /// Safari on an iPhone 16 Pro Max in portrait (440 × 796, the `?debug` box): with a
+    /// gamepad, the inventory goes down to the bottom of the screen and the item prompt is
+    /// under it.
+    #[test]
+    fn with_a_gamepad_the_portrait_inventory_goes_down_to_the_bottom() {
+        let touch = compute_layout(Viewport::new(440.0, 796.0, 3.0).with_touch(true));
+        let mut pad = touch.clone();
+        pad.hide_touch_controls();
+        let (before, after) = (touch.rects.inventory.unwrap(), pad.rects.inventory.unwrap());
+        let prompt = pad.rects.item_prompt.unwrap();
+        assert_eq!(after.y, before.y);
+        assert!(
+            after.h > 2.0 * before.h,
+            "{} is not much taller than {}",
+            after.h,
+            before.h
+        );
+        assert!(prompt.y > after.bottom());
+        assert!(touch.inventory_mode().row);
+        assert!(!pad.inventory_mode().row && pad.inventory_mode().named);
+        let edge = portrait::EDGE * pad.scale;
+        assert!((796.0 - edge - prompt.bottom()).abs() < 1e-6);
+    }
+
+    /// The real viewport of Safari on an iPhone 16 Pro Max in landscape, with its bars (the
+    /// `?debug` box, 2026-12-13): the play area is as high as the screen with tiles of 96
+    /// device px; the walk hint does not fit over the walk pad, so it is not shown.
+    #[test]
+    fn in_safari_a_short_phone_screen_keeps_the_full_height_and_drops_the_walk_hint() {
+        let viewport = Viewport::new(956.0, 330.0, 3.0)
+            .with_safe_area(Insets {
+                top: 0.0,
+                right: 62.0,
+                bottom: 20.0,
+                left: 62.0,
+            })
+            .with_touch(true);
+        let layout = compute_layout(viewport);
+        assert_eq!(layout.kind, LayoutKind::PhoneLandscape);
+        assert_eq!(layout.tile.map(|tile| tile.device), Some(96));
+        let rects = &layout.rects;
+        let play = rects.play.unwrap();
+        assert_eq!((play.y, play.h), (0.0, 330.0));
+        assert!(rects.walk_hint.is_none());
+        assert_eq!(rects.side_columns[0].w, phone_landscape::PAD_SIDE);
+        let (health, pad) = (rects.health.unwrap(), rects.walk_pad.unwrap());
+        assert!(pad.y >= health.bottom() && pad.w >= phone_landscape::MIN_CONTROL);
     }
 }

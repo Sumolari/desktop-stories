@@ -413,8 +413,9 @@ impl GpuDraw for PathDraw {
                     }),
                 }],
             });
+            let vertices = self.buffers.take().and_then(|old| old.vertices);
             self.buffers = Some(Buffers {
-                vertices: None,
+                vertices,
                 paints,
                 paint_group,
                 paint_capacity: capacity,
@@ -424,7 +425,7 @@ impl GpuDraw for PathDraw {
             if !self.paints.is_empty() {
                 ctx.queue.write_buffer(&buffers.paints, 0, &self.paints);
             }
-            buffers.vertices = ctx.vertex_buffer("path vertices", &vertex_bytes);
+            ctx.write_vertices(&mut buffers.vertices, "path vertices", &vertex_bytes);
         }
     }
 

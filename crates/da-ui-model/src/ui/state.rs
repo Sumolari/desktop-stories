@@ -6,7 +6,7 @@ use super::Ui;
 use crate::hud::{AttackMode, BubbleState, HudItem, HudState, ItemPrompts, SoundState, TouchState};
 use crate::input::prompts::{action_prompt, legend_items};
 
-/// The HUD of this frame. `game_frame` is left at 0: the caller sets it.
+/// The HUD of this frame. `game_frame` and `game_walls` are left empty: the caller sets them.
 pub(super) fn hud_state(play: &Play, ui: &Ui) -> HudState {
     let hud = play.hud();
     let item = |tile: u16| HudItem {
@@ -34,6 +34,7 @@ pub(super) fn hud_state(play: &Play, ui: &Ui) -> HudState {
     });
     HudState {
         game_frame: 0,
+        game_walls: None,
         health_level: hud.health_level,
         health_points: hud.health_points,
         weapon: hud.weapon.map(item),
@@ -83,6 +84,7 @@ fn touch_state(ui: &Ui, play: &Play, has_weapon: bool, found_item: bool) -> Touc
     );
     TouchState {
         walk: ui.pointers.walk_held(),
+        knob: ui.pointers.knob(),
         attack_held: ui.pointers.attack_held(),
         attack: AttackMode::first(&[
             (play.ui_context() == UiContext::Text, AttackMode::Continue),

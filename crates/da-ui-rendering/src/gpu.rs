@@ -2,6 +2,7 @@
 
 pub mod backdrop;
 pub mod context;
+pub mod fog;
 pub mod glyphs;
 pub mod images;
 pub mod layers;
@@ -10,6 +11,7 @@ pub mod paths;
 mod renderer;
 pub mod shadow;
 pub mod surface;
+pub mod tiles;
 
 pub use context::{GpuContext, GpuDraw};
 pub use renderer::GpuRenderer;

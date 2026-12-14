@@ -536,3 +536,229 @@ fn original_first_world_zone_has_fog() {
         "the fog shows over the ring: {changed} of {ring_pixels}"
     );
 }
+
+/// The texture keeps the blocks out of the view while the ring there stays the same: the
+/// blocks of each texture are still the blocks of its ring.
+#[test]
+fn the_texture_makes_the_ring_again_only_when_it_changes() {
+    let mut fog = FogRenderer::new(canvas(50, 3)).expect("a canvas");
+    let mut ring = zone_continues();
+    let mut check = |ring: &PlayAreaRing| {
+        let texture = fog.texture(ring).expect("a texture");
+        assert_eq!(
+            texture.rgba,
+            fog.blocks(ring).data(),
+            "the blocks of the ring"
+        );
+        texture.rgba
+    };
+    check(&ring);
+    // A new view: a game tick that moves only what the view shows.
+    let center = ((TILE + 100) * SIDE + TILE + 100) * 4;
+    ring.picture.rgba[center..center + 4].copy_from_slice(&[255, 0, 0, 255]);
+    let before = check(&ring);
+    // A change out of the view, next to it, where the fog shows the ring in color.
+    let out = ((TILE + 5) * SIDE + TILE - 1) * 4;
+    ring.picture.rgba[out..out + 4].copy_from_slice(&[0, 0, 255, 255]);
+    assert_ne!(check(&ring), before, "the change shows in the fog");
+}
+
+/// The fog shader makes the blocks of the CPU: each channel at most 2 of 255 apart (the
+/// shader rounds once at the end, the CPU after each step).
+#[test]
+fn the_fog_shader_makes_the_blocks_of_the_cpu() {
+    use da_ui_model::{Damage, DrawItem, Image, IntRect, Part, PartId, Scene, TextureId};
+    use da_ui_rendering::gpu::{GpuContext, GpuRenderer, Headless, headless};
+    use da_ui_rendering::{CpuRenderer, Renderer};
+
+    let Some(Headless { device, queue, .. }) =
+        pollster::block_on(headless()).expect("the adapter gives a device")
+    else {
+        println!("no wgpu adapter: the fog shader test is skipped");
+        return;
+    };
+    let mut gpu = GpuRenderer::new(GpuContext::new(device, queue));
+    let id = TextureId::GameView { frame: 1 };
+    for (name, ring) in [
+        ("zone continues", zone_continues()),
+        ("walls and next zone", walls_and_next_zone()),
+        ("small room", small_room()),
+        ("large room", large_room()),
+        ("black bars", black_bars()),
+        ("door change", door_change()),
+        ("empty", empty()),
+    ] {
+        let mut fog = FogRenderer::new(canvas(50, 3)).expect("a canvas");
+        let grid = fog.masks().grid;
+        let (width, height) = (grid.columns.cast_unsigned(), grid.rows.cast_unsigned());
+        assert!(
+            gpu.draw_fog(id, fog.masks(), &ring),
+            "{name}: the shader draws"
+        );
+        let mut cpu = CpuRenderer::new();
+        cpu.set_texture(id, fog.texture(&ring).expect("a texture"));
+        let rect = IntRect::new(0, 0, width, height);
+        let scene = Scene {
+            width,
+            height,
+            parts: vec![Part {
+                id: PartId(1),
+                bounds: rect,
+                items: vec![DrawItem::Image(Image {
+                    texture: id,
+                    source: rect,
+                    dest: rect,
+                    rotation_deg: 0.0,
+                    opacity: 255,
+                })],
+            }],
+        };
+        let damage = Damage::full(width, height);
+        cpu.render(&scene, &damage).expect("the CPU draws");
+        gpu.render(&scene, &damage).expect("the GPU draws");
+        let want = cpu.frame().expect("a CPU frame").data().to_vec();
+        let got = gpu.read_pixels().expect("the GPU frame");
+        let worst = want
+            .iter()
+            .zip(&got)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        assert!(worst <= 2, "{name}: a channel is {worst} apart");
+    }
+}
+
+/// The blocks that the GPU renderer has in the slot of `id`, read back.
+fn read_blocks(
+    gpu: &mut da_ui_rendering::gpu::GpuRenderer,
+    id: da_ui_model::TextureId,
+    width: u32,
+    height: u32,
+) -> Vec<u8> {
+    use da_ui_model::{Damage, DrawItem, Image, IntRect, Part, PartId, Scene};
+    use da_ui_rendering::Renderer;
+
+    let rect = IntRect::new(0, 0, width, height);
+    let scene = Scene {
+        width,
+        height,
+        parts: vec![Part {
+            id: PartId(1),
+            bounds: rect,
+            items: vec![DrawItem::Image(Image {
+                texture: id,
+                source: rect,
+                dest: rect,
+                rotation_deg: 0.0,
+                opacity: 255,
+            })],
+        }],
+    };
+    gpu.render(&scene, &Damage::full(width, height))
+        .expect("the GPU draws");
+    gpu.read_pixels().expect("the GPU frame")
+}
+
+/// The GPU draws the ring of `play` from its steps as the CPU ring picture, pixel for pixel.
+fn check_tiles_on_gpu(
+    gpu: &mut da_ui_rendering::gpu::GpuRenderer,
+    play: &da_frontend::Play,
+    what: &str,
+) {
+    let id = da_ui_model::TextureId::GameView { frame: 1 };
+    let fog = FogRenderer::new(canvas(50, 3)).expect("a canvas");
+    let grid = fog.masks().grid;
+    let (width, height) = (grid.columns.cast_unsigned(), grid.rows.cast_unsigned());
+    let ring = play.play_area_ring(false).expect("a ring");
+    assert!(gpu.draw_fog(id, fog.masks(), &ring), "{what}: the picture");
+    let want = read_blocks(gpu, id, width, height);
+    let tiles = play.play_area_tiles().expect("the steps");
+    assert!(
+        gpu.draw_fog_tiles(id, fog.masks(), &tiles),
+        "{what}: the steps"
+    );
+    let got = read_blocks(gpu, id, width, height);
+    let differ = want.iter().zip(&got).filter(|(a, b)| a != b).count();
+    assert_eq!(differ, 0, "{what}: channels that differ");
+}
+
+/// A GPU renderer with the tile atlas of `play`, or `None` with no adapter.
+fn gpu_with_atlas(play: &da_frontend::Play) -> Option<da_ui_rendering::gpu::GpuRenderer> {
+    use da_ui_rendering::gpu::{GpuContext, GpuRenderer, Headless, headless};
+
+    let Headless { device, queue, .. } =
+        pollster::block_on(headless()).expect("the adapter gives a device")?;
+    let mut gpu = GpuRenderer::new(GpuContext::new(device, queue));
+    let atlas = play.tile_indexes(64);
+    assert!(
+        atlas.width <= 2048 && atlas.height <= 2048,
+        "the atlas fits"
+    );
+    gpu.set_tile_indexes(
+        u32::try_from(atlas.width).expect("a width"),
+        u32::try_from(atlas.height).expect("a height"),
+        &atlas.pixels,
+    );
+    Some(gpu)
+}
+
+#[test]
+fn the_gpu_draws_the_ring_steps_as_the_cpu_picture() {
+    use da_formats::tile::Tile;
+
+    for kind in [0, 9, 13, 14, da_engine::ROOM_KIND] {
+        let mut game = da_engine::test_game::game();
+        game.tiles.resize_with(200, || Tile {
+            flags: 0,
+            pixels: Box::new(std::array::from_fn(|at| u8::try_from(at % 7).unwrap_or(0))),
+        });
+        game.zones[0].kind = kind;
+        let mut play = da_frontend::Play::new(game, 0);
+        play.start(0).expect("a start");
+        for step in 1..=100 {
+            play.advance_to(Duration::from_millis(50) * step);
+        }
+        let Some(mut gpu) = gpu_with_atlas(&play) else {
+            println!("no wgpu adapter: the ring steps test is skipped");
+            return;
+        };
+        check_tiles_on_gpu(&mut gpu, &play, &format!("kind {kind}"));
+    }
+}
+
+/// The GPU draws the ring steps of each frame of a walk through some zones of the original
+/// game as the CPU ring picture.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn the_gpu_draws_the_ring_steps_of_a_walk() {
+    use da_input::{Change, Device, KeyCode};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+    let read = |name: &str| std::fs::read(root.join(name)).expect("original game file");
+    let game = da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_"))
+        .expect("the game data");
+    let mut play = da_frontend::Play::new(game, 0);
+    play.start_world().expect("a world");
+    let Some(mut gpu) = gpu_with_atlas(&play) else {
+        println!("no wgpu adapter: the ring steps test is skipped");
+        return;
+    };
+    let mut time = Duration::ZERO;
+    let keys = [
+        KeyCode::ArrowDown,
+        KeyCode::ArrowRight,
+        KeyCode::ArrowUp,
+        KeyCode::ArrowLeft,
+    ];
+    for (turn, key) in keys.iter().cycle().take(8).enumerate() {
+        play.key(Device::KEYBOARD, Some(*key), None, Change::Down, time);
+        for frame in 0..120 {
+            time += Duration::from_millis(16);
+            play.advance_to(time);
+            if frame % 3 == 0 {
+                check_tiles_on_gpu(&mut gpu, &play, &format!("turn {turn} frame {frame}"));
+            }
+        }
+        play.key(Device::KEYBOARD, Some(*key), None, Change::Up, time);
+    }
+}

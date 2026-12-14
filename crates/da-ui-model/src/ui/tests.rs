@@ -9,7 +9,7 @@ use super::*;
 use crate::hit::HitShape;
 use crate::hud::{Symbol, widget_id};
 use crate::input::{PointerButton, PointerButtons, PointerKind, PointerPhase};
-use crate::{DrawItem, RectF, TextStyle};
+use crate::{DrawItem, Image, RectF, TextStyle};
 
 /// Text and symbols of a fixed size, with no drawing.
 struct FakePainter;
@@ -141,6 +141,49 @@ fn a_frame_with_no_change_gives_no_scene() {
     assert!(second.scene.is_none());
     assert!(second.a11y.is_none());
     assert_eq!(second.requests, []);
+}
+
+/// The game picture has one pixel for each game pixel: the scene scales it up to the canvas,
+/// and the host gets the ring picture of the upload once.
+#[test]
+fn the_play_area_scales_up_one_pixel_for_each_game_pixel() {
+    let (mut ui, play, first) = desktop();
+    let canvas = ui.play_canvas().expect("a play canvas");
+    let grid = crate::fog::block_grid(&canvas);
+    let images: Vec<Image> = first
+        .scene
+        .expect("the first frame draws")
+        .parts
+        .iter()
+        .filter(|part| part.id == hud::part_id::PLAY)
+        .flat_map(|part| part.items.iter())
+        .filter_map(|item| match item {
+            DrawItem::Image(image) => Some(*image),
+            _ => None,
+        })
+        .collect();
+    let view = images
+        .iter()
+        .find(|image| matches!(image.texture, TextureId::GameView { .. }))
+        .expect("the game picture");
+    assert_eq!(
+        (view.source.width, view.source.height),
+        (grid.columns.cast_unsigned(), grid.rows.cast_unsigned())
+    );
+    assert_eq!(view.integer_scale(), Some(canvas.block.cast_unsigned()));
+    let walls = images
+        .iter()
+        .find(|image| matches!(image.texture, TextureId::GameWalls { .. }))
+        .map(|image| image.texture);
+    // The walls draw with the stripes texture; a ring with no wall has no stripes image.
+    if walls.is_some() {
+        assert_eq!(walls, ui.game_walls_texture());
+    }
+    assert_eq!(
+        ui.take_game_ring().is_some(),
+        play.play_area_ring(false).is_ok()
+    );
+    assert!(ui.take_game_ring().is_none(), "only once");
 }
 
 #[test]
@@ -297,6 +340,85 @@ fn the_walk_pad_holds_a_walk_until_the_finger_goes_up() {
         ms(20),
     );
     assert_eq!(ui.pointers.walk_held(), crate::hud::WalkHeld::default());
+}
+
+/// The center circle of the walk pad is a stick (the user, 2026-12-13): it follows a finger
+/// that pressed it, at most to the edge of the pad, and the walk follows its direction. A
+/// press on an arrow does not move it.
+#[test]
+fn the_center_of_the_walk_pad_is_a_stick() {
+    let mut play = play();
+    let mut ui = ui(Viewport::new(844.0, 390.0, 3.0));
+    ui.tracker.use_input(InputKind::Touch, None);
+    ui.lay_out();
+    ui.frame(&mut play, ms(1));
+    let Some(HitShape::Circle { center, radius }) = ui
+        .hits
+        .region(widget_id::WALK_PAD)
+        .map(|region| region.shape)
+    else {
+        panic!("the touch layout has a round walk pad");
+    };
+    let touch = |ui: &mut Ui, play: &mut Play, phase, x: f32, y: f32, time| {
+        let at = PointF {
+            x: center.x + x * radius,
+            y: center.y + y * radius,
+        };
+        ui.event(play, pointer(PointerKind::Touch, phase, at), ms(time));
+    };
+    touch(&mut ui, &mut play, PointerPhase::Down, 0.0, 0.0, 2);
+    assert_eq!(ui.pointers.knob(), [0, 0]);
+    assert_eq!(ui.pointers.walk_held(), crate::hud::WalkHeld::default());
+    // Half the radius right: a quarter of the pad size.
+    touch(&mut ui, &mut play, PointerPhase::Move, 0.5, 0.0, 3);
+    assert_eq!(ui.pointers.knob(), [250, 0]);
+    assert!(ui.pointers.walk_held().right);
+    // Far out down: the stick stops at the edge of the pad, 0.5 − 0.17 of its size.
+    touch(&mut ui, &mut play, PointerPhase::Move, 0.0, 3.0, 4);
+    assert_eq!(ui.pointers.knob(), [0, 330]);
+    assert!(ui.pointers.walk_held().down && !ui.pointers.walk_held().right);
+    touch(&mut ui, &mut play, PointerPhase::Up, 0.0, 3.0, 5);
+    assert_eq!(ui.pointers.knob(), [0, 0]);
+    assert_eq!(ui.pointers.walk_held(), crate::hud::WalkHeld::default());
+    // A press on an arrow walks with no stick.
+    touch(&mut ui, &mut play, PointerPhase::Down, 0.0, -0.8, 6);
+    assert!(ui.pointers.walk_held().up);
+    assert_eq!(ui.pointers.knob(), [0, 0]);
+}
+
+/// A turn of the phone can lose the release of a finger: a new finger on the walk pad then
+/// takes it, and its direction counts.
+#[test]
+fn a_new_finger_takes_the_walk_pad_from_a_lost_one() {
+    let mut play = play();
+    let mut ui = ui(Viewport::new(844.0, 390.0, 3.0));
+    ui.tracker.use_input(InputKind::Touch, None);
+    ui.lay_out();
+    ui.frame(&mut play, ms(1));
+    let Some(HitShape::Circle { center, radius }) = ui
+        .hits
+        .region(widget_id::WALK_PAD)
+        .map(|region| region.shape)
+    else {
+        panic!("the touch layout has a round walk pad");
+    };
+    let press = |id, y: f32| InputEvent::Pointer {
+        id,
+        kind: PointerKind::Touch,
+        phase: PointerPhase::Down,
+        x: center.x,
+        y: center.y + y * radius,
+        button: PointerButton::Primary,
+        buttons: PointerButtons {
+            primary: true,
+            ..PointerButtons::default()
+        },
+    };
+    ui.event(&mut play, press(1, -0.8), ms(2));
+    assert!(ui.pointers.walk_held().up);
+    // Finger 1 has no release; finger 2 presses the lower part.
+    ui.event(&mut play, press(2, 0.8), ms(3));
+    assert!(ui.pointers.walk_held().down && !ui.pointers.walk_held().up);
 }
 
 #[test]

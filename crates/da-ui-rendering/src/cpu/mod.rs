@@ -597,8 +597,14 @@ impl Renderer for CpuRenderer {
         let Some(size) = tiny_skia::IntSize::from_wh(texture.width, texture.height) else {
             return;
         };
+        let premultiplied = texture.premultiplied;
         let mut rgba = texture.rgba;
-        for pixel in rgba.as_chunks_mut::<4>().0 {
+        for pixel in rgba
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .filter(|_| !premultiplied)
+        {
             if pixel[3] < 255 {
                 let premultiplied =
                     tiny_skia::ColorU8::from_rgba(pixel[0], pixel[1], pixel[2], pixel[3])

@@ -75,7 +75,7 @@ pub(super) fn tap(pen: &mut Pen<'_>, height: f32, surface: TapSurface) {
 /// The drop of the shadow under the walk pad (`drop-shadow(0 3px 0 #241D16)`).
 pub(super) const WALK_PAD_SHADOW_DROP: f32 = 3.0;
 
-pub(super) fn walk_pad(pen: &mut Pen<'_>, size: f32, held: WalkQuarters) {
+pub(super) fn walk_pad(pen: &mut Pen<'_>, size: f32, held: WalkQuarters, knob: [f32; 2]) {
     const SHADOW: Rgba = rgb(0x0024_1D16);
     const HELD: Rgba = rgb(0x005A_4A36);
     const CENTER: Rgba = rgb(0x002A_231B);
@@ -103,7 +103,7 @@ pub(super) fn walk_pad(pen: &mut Pen<'_>, size: f32, held: WalkQuarters) {
             at(r0, a1)
         )
     };
-    let center = |pen: &Pen<'_>| pen.circle(c, c, r0 - 4.0);
+    let center = |pen: &Pen<'_>| pen.circle(c + knob[0], c + knob[1], r0 - 4.0);
     // A drop shadow with no blur is the same shapes, moved down, in one color.
     pen.units(Affine::translate(0.0, f64::from(WALK_PAD_SHADOW_DROP)));
     for (mid, _) in quarters {
@@ -127,6 +127,11 @@ pub(super) fn walk_pad(pen: &mut Pen<'_>, size: f32, held: WalkQuarters) {
             at(m - size * 0.04, mid + 17.0)
         ));
         pen.fill(arrow, LIGHT);
+    }
+    // A moved stick leaves a dark well at the center of the pad.
+    if knob[0].hypot(knob[1]) > 0.5 {
+        let well = pen.circle(c, c, r0);
+        pen.fill(well, SHADOW);
     }
     let shape = center(pen);
     pen.fill(shape.clone(), CENTER);

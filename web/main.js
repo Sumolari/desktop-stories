@@ -10,18 +10,41 @@
 // Rust UI draw with the CPU. `?tv` makes the Rust UI act as on tvOS (Siri Remote, layout
 // T1) and a gamepad stands in for the remote: A is the press, X is Play/Pause, Start is
 // Back, the D-pad and the left stick are the directions. `?tv=touch` is the 1st
-// generation remote.
+// generation remote. `?bench` runs the benchmark (app/bench.js) in place of a game.
 
 import { WebGame } from "./app/wasm.js";
 import { addFile, fetchBytes, loadServedFiles, serveWorldFiles } from "./app/files.js";
 import * as audio from "./app/audio.js";
 import { createUiHost } from "./app/ui-host.js";
+import { createBench, histogram, histogramText } from "./app/bench.js";
+import { createFpsChart } from "./app/fps-chart.js";
+import { keepScreenOn } from "./app/wake-lock.js";
 import { createClassic, firstZone, log, startWith } from "./classic.js";
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const debug = params.has("debug");
 const forceCpu = params.has("cpu");
+const benchSeconds = params.has("bench") ? Number(params.get("bench")) || 60 : 0;
+let bench = null;
+let fpsChart = null;
+let lastFrame = 0;
+
+/** Shows on the page that the game stopped, and why: the frame loop stops then. */
+function showStop(message) {
+  let box = $("stopped");
+  if (!box) {
+    box = document.createElement("pre");
+    box.id = "stopped";
+    box.style.cssText =
+      "position:fixed;inset:auto 0 0 0;z-index:9999;margin:0;padding:8px;white-space:pre-wrap;" +
+      "background:#5a1010;color:#fff;font:12px monospace;max-height:50vh;overflow:auto";
+    document.body.append(box);
+  }
+  box.textContent += `The game stopped: ${message}\n`;
+}
+globalThis.daShowPanic = showStop;
+let stopped = false;
 
 let game = null;
 let classic = null;
@@ -69,7 +92,8 @@ if (!game) $("load").hidden = false;
 /** The start of the original: a game in a new world, without a key. The browser plays the
  * sounds only after the first click or key on the page. */
 function startProgram() {
-  startWith(() => game.start_world());
+  keepScreenOn(log);
+  startWith(() => (bench ? bench.start() : game.start_world()));
 }
 
 /** The platform name for the key style of the prompts. */
@@ -99,6 +123,20 @@ async function begin(daw, exe) {
       if (!on) host.redraw();
     },
   });
+  if (benchSeconds > 0) {
+    bench = createBench(game, {
+      seconds: benchSeconds,
+      renderer: () => host.choice,
+      show: (text) => {
+        $("bench-result").hidden = false;
+        $("bench-result").textContent = text;
+      },
+    });
+  }
+  if (debug || bench) {
+    $("fps-chart").hidden = false;
+    fpsChart = createFpsChart($("fps-chart"));
+  }
   if (debug) {
     $("debug").hidden = false;
     $("renderer").textContent = host.choice;
@@ -199,6 +237,88 @@ window.addEventListener("gamepaddisconnected", (event) => {
   log(`gamepad ${event.gamepad.index} disconnected`);
 });
 
+// With ?debug: the mean time in ms of the parts of a frame over the last second, to find
+// what makes a slow device slow.
+const timing = { frames: 0, since: 0, draw: 0, audio: 0, work: 0, text: "", rust: "" };
+
+function timed(part, run) {
+  const start = performance.now();
+  run();
+  timing[part] += performance.now() - start;
+}
+
+// With ?debug, each second also goes into a log that the page uploads to `da-web serve`
+// (web/metrics/<session>.jsonl, one JSON object for each second), so the numbers of a phone
+// are on the Mac with no screenshots.
+const metrics = {
+  session: new Date().toISOString().replace(/[:.]/g, "-"),
+  lines: [],
+  sent: 0,
+  last: 0,
+  intervals: [],
+  works: [],
+};
+const METRIC_LINES = 3600;
+const UPLOAD_MS = 10000;
+
+function countFrame(time, start) {
+  const work = performance.now() - start;
+  timing.work += work;
+  timing.frames += 1;
+  if (metrics.last > 0) metrics.intervals.push(time - metrics.last);
+  metrics.last = time;
+  metrics.works.push(work);
+  if (time - timing.since < 1000) return;
+  const fps = (timing.frames * 1000) / (time - timing.since);
+  const mean = (part) => (timing[part] / timing.frames).toFixed(1);
+  timing.text = `${fps.toFixed(0)} fps; ms per frame: draw ${mean("draw")} audio ${mean("audio")} all ${mean("work")}`;
+  timing.rust = game.ui_timing();
+  timing.histogram = histogram(metrics.intervals);
+  timing.hist = `frame times in the last second: ${histogramText(timing.histogram)}`;
+  keepMetrics(time, fps, mean);
+  Object.assign(timing, { frames: 0, since: time, draw: 0, audio: 0, work: 0 });
+}
+
+function keepMetrics(time, fps, mean) {
+  const sorted = (values) => [...values].sort((a, b) => a - b);
+  const at = (values, part) => values[Math.min(values.length - 1, Math.floor(values.length * part))] ?? 0;
+  const intervals = sorted(metrics.intervals);
+  const works = sorted(metrics.works);
+  const round = (value) => Math.round(value * 100) / 100;
+  metrics.lines.push(JSON.stringify({
+    t: round(time),
+    fps: round(fps),
+    interval: { p50: round(at(intervals, 0.5)), p95: round(at(intervals, 0.95)), max: round(at(intervals, 1)) },
+    // Display frames that took longer than one frame at 60 Hz and at 120 Hz.
+    over_60hz: intervals.filter((ms) => ms > 17.5).length,
+    over_120hz: intervals.filter((ms) => ms > 9.2).length,
+    histogram: timing.histogram,
+    work: { mean: Number(mean("work")), p95: round(at(works, 0.95)), max: round(at(works, 1)) },
+    draw: Number(mean("draw")),
+    audio: Number(mean("audio")),
+    rust: timing.rust,
+    renderer: $("renderer").textContent,
+    view: classicView ? "classic" : "new",
+    viewport: `${innerWidth}x${innerHeight}@${devicePixelRatio}`,
+    agent: navigator.userAgent,
+  }));
+  if (metrics.lines.length > METRIC_LINES) metrics.lines.splice(0, metrics.lines.length - METRIC_LINES);
+  metrics.intervals = [];
+  metrics.works = [];
+  if (time - metrics.sent >= UPLOAD_MS) {
+    metrics.sent = time;
+    uploadMetrics();
+  }
+}
+
+/** Sends the log; a server with no uploads (not `da-web serve`) refuses it, and that is fine. */
+function uploadMetrics() {
+  const body = new FormData();
+  const file = new Blob([`${metrics.lines.join("\n")}\n`], { type: "application/json" });
+  body.append("file", file, `${metrics.session}.jsonl`);
+  fetch("upload?path=/metrics", { method: "POST", body, redirect: "manual" }).catch(() => {});
+}
+
 /** With ?debug: what the browser gives for each gamepad, to find where its input stops. */
 function showPadState() {
   const lines = [];
@@ -210,6 +330,9 @@ function showPadState() {
   }
   const inset = getComputedStyle($("inset-probe"));
   const insets = ["Top", "Right", "Bottom", "Left"].map((side) => parseFloat(inset[`padding${side}`])).join(" ");
+  lines.unshift(timing.hist ?? "");
+  lines.unshift(timing.rust);
+  lines.unshift(timing.text);
   lines.unshift(`viewport ${innerWidth}x${innerHeight} @${devicePixelRatio} insets ${insets}`);
   const text = lines.join("\n");
   const state = $("pad-state");
@@ -217,6 +340,19 @@ function showPadState() {
 }
 
 function frame(time) {
+  if (stopped) return;
+  try {
+    runFrame(time);
+  } catch (error) {
+    stopped = true;
+    showStop(error?.stack ?? String(error));
+    return;
+  }
+  requestAnimationFrame(frame);
+}
+
+function runFrame(time) {
+  const start = performance.now();
   if (debug) showPadState();
   if (classicView) {
     pollGamepads(time);
@@ -224,14 +360,17 @@ function frame(time) {
     classic.frame();
   } else {
     host.pollGamepads(time);
-    host.frame(time);
+    timed("draw", () => host.frame(time));
   }
   audio.loadSoundFont(game);
   serveWorldFiles(game, $("world-file"));
-  audio.playAudio(game, time);
+  timed("audio", () => audio.playAudio(game, time));
   saveProfile();
   for (const line of game.take_log()) log(line);
-  requestAnimationFrame(frame);
+  if (debug) countFrame(time, start);
+  bench?.frame(time, performance.now() - start, game.ui_frame_parts());
+  if (fpsChart && lastFrame > 0) fpsChart.frame(time, time - lastFrame);
+  lastFrame = time;
 }
 
 function saveProfile() {

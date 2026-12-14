@@ -126,8 +126,8 @@ pub fn inventory_mode(kind: LayoutKind, inventory_columns: Option<u32>) -> Inven
         TwoColumns | TouchLandscape | TabletLandscape | ThreeColumns => named(1),
         LayoutKind::TvRails => icons(crate::layout::tv_rails::INVENTORY_COLUMNS),
         TabletPortrait => named(inventory_columns.unwrap_or(3)),
-        Portrait => inventory_columns.map_or(row, named),
-        PortraitScaled | CompactPortrait => row,
+        Portrait | PortraitScaled => inventory_columns.map_or(row, named),
+        CompactPortrait => row,
         LayoutKind::PhoneLandscape | LayoutKind::NotSupported => {
             icons(inventory_columns.unwrap_or(2))
         }

@@ -120,7 +120,7 @@ impl GpuDraw for LayerDraw {
     }
 
     fn upload(&mut self, ctx: &GpuContext) {
-        self.buffer = ctx.vertex_buffer("layer vertices", &f32_bytes(&self.floats));
+        ctx.write_vertices(&mut self.buffer, "layer vertices", &f32_bytes(&self.floats));
     }
 
     fn draw(&self, _ctx: &GpuContext, pass: &mut wgpu::RenderPass<'_>, range: Range<u32>) {

@@ -20,6 +20,7 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
         let symbol = Symbol::WalkPad {
             size: pad.width.min(pad.height) / ctx.s,
             held: state.touch.walk,
+            knob: state.touch.knob,
         };
         items.extend(ctx.symbol(&symbol, pad));
         bounds = Some(outset(pad, ctx.px(12.0)));

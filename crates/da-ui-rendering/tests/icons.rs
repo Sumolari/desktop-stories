@@ -122,6 +122,7 @@ fn pointer_icons() -> Vec<Icon> {
         Icon::WalkPad {
             size: 120.0,
             held: WalkQuarters::default(),
+            knob: [0.0; 2],
         },
         Icon::WalkPad {
             size: 120.0,
@@ -130,6 +131,16 @@ fn pointer_icons() -> Vec<Icon> {
                 right: true,
                 ..WalkQuarters::default()
             },
+            knob: [0.0; 2],
+        },
+        // The stick moved right and a little down, as a finger moves it.
+        Icon::WalkPad {
+            size: 120.0,
+            held: WalkQuarters {
+                right: true,
+                ..WalkQuarters::default()
+            },
+            knob: [30.0, 8.0],
         },
         Icon::NoEntry { side: 28.0 },
     ]
@@ -379,9 +390,13 @@ fn the_held_walk_pad_quarters_change_color() {
     let text = Text::new();
     let services = IconText::new(&text);
     let pad = |held| {
-        Icon::WalkPad { size: 120.0, held }
-            .draw(RectF::new(0.0, 0.0, 120.0, 120.0), 1.0, &services)
-            .items
+        Icon::WalkPad {
+            size: 120.0,
+            held,
+            knob: [0.0; 2],
+        }
+        .draw(RectF::new(0.0, 0.0, 120.0, 120.0), 1.0, &services)
+        .items
     };
     let idle = pad(WalkQuarters::default());
     let up = pad(WalkQuarters {

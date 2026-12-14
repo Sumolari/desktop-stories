@@ -209,6 +209,9 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
     frameNow();
   });
   container.addEventListener("pointercancel", (event) => pointer("cancel", event));
+  // A turn of the phone can end a capture with no pointerup: it ends the press. After a
+  // pointerup the press has ended already, and this does nothing.
+  container.addEventListener("lostpointercapture", (event) => pointer("cancel", event));
   // A long press of a finger must not start a gesture of the browser (text selection,
   // a callout), which cancels the pointer: the walk pad and Attack are held.
   container.addEventListener(

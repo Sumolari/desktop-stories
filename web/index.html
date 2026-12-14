@@ -47,6 +47,11 @@
   #debug { position: fixed; right: .5rem; bottom: .5rem; z-index: 1; font: 12px system-ui;
            background: #000c; color: #fff; padding: .25rem .5rem; border-radius: 4px; }
   #pad-state { margin: 0; white-space: pre-wrap; max-width: 60vw; }
+  #bench-result { position: fixed; left: .5rem; top: .5rem; z-index: 2; margin: 0; font: 12px system-ui;
+                  white-space: pre-wrap; max-width: 90vw; background: #000c; color: #fff;
+                  padding: .25rem .5rem; border-radius: 4px; pointer-events: none; }
+  #fps-chart { position: fixed; left: .5rem; bottom: .5rem; z-index: 2; width: 260px; height: 90px;
+               background: #000c; border-radius: 4px; pointer-events: none; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -72,6 +77,11 @@
 <div id="ui" hidden>
   <div id="a11y"></div>
 </div>
+
+<!-- The state and the results of the benchmark (app/bench.js), only with ?bench. -->
+<pre id="bench-result" hidden></pre>
+<!-- The live frame rate chart (app/fps-chart.js), with ?debug and ?bench. -->
+<canvas id="fps-chart" hidden></canvas>
 
 <!-- The debug switch between the views (main.js), only with ?debug. -->
 <div id="debug" hidden>

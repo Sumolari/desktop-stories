@@ -530,7 +530,8 @@ impl ZoneState {
     /// A cell is free when it is inside the zone, no tile on it is an object, and its
     /// object layer is empty or holds a floor tile. Items and characters on the object
     /// layer block too: the pick-up scripts test "bump into" an item tile.
-    fn is_free(&self, game: &GameData, position: Position) -> bool {
+    #[must_use]
+    pub fn is_free(&self, game: &GameData, position: Position) -> bool {
         let Some(cell) = self.zone.cell(position.x, position.y) else {
             return false;
         };

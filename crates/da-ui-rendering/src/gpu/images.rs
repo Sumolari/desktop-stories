@@ -34,6 +34,8 @@ fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
 struct GpuTexture {
     width: u32,
     height: u32,
+    /// Kept to take the next picture of the same size (the game view: one for each tick).
+    texture: wgpu::Texture,
     nearest: wgpu::BindGroup,
 }
 
@@ -88,7 +90,7 @@ impl Vertices {
     }
 
     fn upload(&mut self, ctx: &GpuContext, label: &str) {
-        self.buffer = ctx.vertex_buffer(label, &f32_bytes(&self.floats));
+        ctx.write_vertices(&mut self.buffer, label, &f32_bytes(&self.floats));
     }
 }
 
@@ -122,7 +124,7 @@ impl ImageDraw {
             None,
             true,
         );
-        let white = upload(ctx, 1, 1, &[255; 4]);
+        let (_, white) = upload(ctx, 1, 1, &[255; 4]);
         let white = ctx.texture_bind_group(&white, &ctx.nearest);
         Self {
             pipeline,
@@ -138,34 +140,72 @@ impl ImageDraw {
         }
     }
 
-    /// Puts `texture` (straight alpha) in the slot of `id`.
+    /// Puts `texture` in the slot of `id` (premultiplied first, when it has straight alpha).
     pub fn set_texture(&mut self, ctx: &GpuContext, id: TextureId, texture: &Texture) {
         let slot = TextureSlot::from(id);
-        let rgba: Vec<u8> = texture
-            .rgba
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .flat_map(|pixel| {
+        let converted;
+        let rgba: &[u8] = if texture.premultiplied {
+            &texture.rgba
+        } else {
+            let mut pixels = texture.rgba.clone();
+            // An opaque pixel is the same premultiplied.
+            for pixel in pixels.as_chunks_mut::<4>().0 {
                 let alpha = u16::from(pixel[3]);
-                let premultiply = |value: u8| {
-                    u8::try_from((u16::from(value) * alpha + 127) / 255).unwrap_or(u8::MAX)
-                };
-                [
-                    premultiply(pixel[0]),
-                    premultiply(pixel[1]),
-                    premultiply(pixel[2]),
-                    pixel[3],
-                ]
-            })
-            .collect();
-        let view = upload(ctx, texture.width, texture.height, &rgba);
+                if alpha != 255 {
+                    for value in &mut pixel[..3] {
+                        *value = u8::try_from((u16::from(*value) * alpha + 127) / 255)
+                            .unwrap_or(u8::MAX);
+                    }
+                }
+            }
+            converted = pixels;
+            &converted
+        };
         self.scaled.retain(|key, _| key.slot != slot);
+        if let Some(old) = self.textures.get(&slot)
+            && (old.width, old.height) == (texture.width, texture.height)
+        {
+            write(ctx, &old.texture, rgba);
+            return;
+        }
+        let (gpu_texture, view) = upload(ctx, texture.width, texture.height, rgba);
         self.textures.insert(
             slot,
             GpuTexture {
                 width: texture.width,
                 height: texture.height,
+                texture: gpu_texture,
+                nearest: ctx.texture_bind_group(&view, &ctx.nearest),
+            },
+        );
+    }
+
+    /// Puts a texture that the GPU made (`width` × `height`, premultiplied) in the slot of
+    /// `id`.
+    pub fn set_gpu_texture(
+        &mut self,
+        ctx: &GpuContext,
+        id: TextureId,
+        texture: wgpu::Texture,
+        (width, height): (u32, u32),
+    ) {
+        let slot = TextureSlot::from(id);
+        if self
+            .textures
+            .get(&slot)
+            .is_some_and(|old| old.texture == texture)
+        {
+            // The same texture with new pixels (the fog blocks of each picture).
+            return;
+        }
+        self.scaled.retain(|key, _| key.slot != slot);
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.textures.insert(
+            slot,
+            GpuTexture {
+                width,
+                height,
+                texture,
                 nearest: ctx.texture_bind_group(&view, &ctx.nearest),
             },
         );
@@ -341,7 +381,13 @@ pub fn target_texture(ctx: &GpuContext, width: u32, height: u32) -> wgpu::Textur
 }
 
 /// A texture with the RGBA8 pixels `rgba`.
-fn upload(ctx: &GpuContext, width: u32, height: u32, rgba: &[u8]) -> wgpu::TextureView {
+/// A new texture with `rgba` (premultiplied), and its view.
+fn upload(
+    ctx: &GpuContext,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> (wgpu::Texture, wgpu::TextureView) {
     let size = wgpu::Extent3d {
         width,
         height,
@@ -358,17 +404,24 @@ fn upload(ctx: &GpuContext, width: u32, height: u32, rgba: &[u8]) -> wgpu::Textu
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
+    write(ctx, &texture, rgba);
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    (texture, view)
+}
+
+/// Puts `rgba` (premultiplied, the size of `texture`) in `texture`.
+fn write(ctx: &GpuContext, texture: &wgpu::Texture, rgba: &[u8]) {
+    let size = texture.size();
     ctx.queue.write_texture(
         texture.as_image_copy(),
         rgba,
         wgpu::TexelCopyBufferLayout {
             offset: 0,
-            bytes_per_row: Some(width * 4),
-            rows_per_image: Some(height),
+            bytes_per_row: Some(size.width * 4),
+            rows_per_image: Some(size.height),
         },
         size,
     );
-    texture.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
 #[expect(clippy::cast_precision_loss, reason = "UI sizes are far below 2^24")]

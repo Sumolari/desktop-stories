@@ -23,7 +23,8 @@ use da_formats::tile::TILE_SIZE;
 pub use bubble::{BubbleButton, TextView, button_at as bubble_button_at, last_scroll};
 pub use palette_cycle::animated_palette;
 pub use ring::{
-    BlockedTiles, Edge, RING_SIZE, RingEdges, RingFrame, RingStyle, RingZone, play_area_ring_frame,
+    BlockedTiles, Edge, RING_SIZE, RingEdges, RingFrame, RingPicture, RingRect, RingStep,
+    RingStyle, RingTiles, RingZone, play_area_ring_frame, ring_tiles,
 };
 pub use window::{play_area_frame, tile_rgba, window_frame, window_palette};
 pub use zone::{
@@ -102,21 +103,39 @@ pub fn frame_shifted(
     if let Some(map) = &scene.map {
         return map_picture(game, map);
     }
-    let zone = render_cells(
+    let zone = zone_picture(game, scene, sprite_shifts)?;
+    view_from_zone(game, scene, &zone)
+}
+
+/// The whole current zone of `scene` with its sprites (see [`render_cells`]).
+fn zone_picture(
+    game: &GameData,
+    scene: &Scene,
+    sprite_shifts: &[Shift],
+) -> Result<IndexedImage, MissingTile> {
+    render_cells(
         scene.width,
         &scene.cells,
         &game.tiles,
         &scene.sprites,
         sprite_shifts,
         &scene.overlays,
-    )?;
+    )
+}
+
+/// The play area of [`frame_shifted`] from `zone`, the picture of [`zone_picture`].
+fn view_from_zone(
+    game: &GameData,
+    scene: &Scene,
+    zone: &IndexedImage,
+) -> Result<IndexedImage, MissingTile> {
     let mut view = if scene.start_up_image {
         game.startup_image.clone()
     } else {
-        view_of(&zone, scene.view)
+        view_of(zone, scene.view)
     };
     if let Some(slide) = &scene.slide {
-        view = slide_view(game, slide, &zone, scene.view)?;
+        view = slide_view(game, slide, zone, scene.view)?;
     }
     if let Some(frame) = scene.zone_change_frame {
         hide_rings(&mut view, frame);

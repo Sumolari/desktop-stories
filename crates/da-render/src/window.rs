@@ -139,11 +139,32 @@ pub fn play_area_frame(
     sprite_shifts: &[Shift],
     text: Option<TextView>,
 ) -> Result<IndexedImage, MissingTile> {
-    let mut play_area = crate::frame_shifted(game, scene, sprite_shifts)?;
+    let play_area = crate::frame_shifted(game, scene, sprite_shifts)?;
+    Ok(with_bubble(play_area, game, scene, text))
+}
+
+/// [`play_area_frame`] from `zone`, the whole current zone that [`crate::frame_shifted`]
+/// draws, so that a caller that needs the zone too draws it once.
+pub(crate) fn play_area_from_zone(
+    game: &GameData,
+    scene: &Scene,
+    zone: &IndexedImage,
+    text: Option<TextView>,
+) -> Result<IndexedImage, MissingTile> {
+    let play_area = crate::view_from_zone(game, scene, zone)?;
+    Ok(with_bubble(play_area, game, scene, text))
+}
+
+fn with_bubble(
+    mut play_area: IndexedImage,
+    game: &GameData,
+    scene: &Scene,
+    text: Option<TextView>,
+) -> IndexedImage {
     if let (Some(message), Some(text)) = (&scene.message, text) {
         bubble::draw(&mut play_area, game, message, text);
     }
-    Ok(play_area)
+    play_area
 }
 
 /// The pixels of tile `tile` with 4 bytes (red, green, blue, alpha) each, row by row. The

@@ -11,11 +11,13 @@
 //!    call them too. When [`FrameOut::scene`] is `None`, nothing changed: draw nothing and
 //!    present nothing. Else draw the scene in the areas of [`FrameOut::damage`], scaled by
 //!    [`FrameOut::scale`] (1 except after "Continue with smaller tiles").
-//! 5. Game picture: when [`FrameOut::requests`] has [`HostRequest::UploadGamePicture`], get
-//!    the picture with [`Ui::game_picture`], make the play-area canvas of
+//! 5. Game picture: when [`FrameOut::requests`] has [`HostRequest::UploadGamePicture`], take
+//!    the ring picture with [`Ui::take_game_ring`], make the play-area canvas of
 //!    [`Ui::play_canvas`] from it (the fog ring, `da_ui_rendering::fog::FogRenderer`) and
-//!    give it to the renderer as the texture [`GamePicture::texture`] before the draw. The
-//!    scene shows it with one `Image` of that texture.
+//!    give it to the renderer as the texture [`Ui::game_view_texture`] before the draw. When
+//!    [`Ui::game_walls_texture`] gives a texture that the renderer does not have yet, give it
+//!    the stripes of the walls too. The scene shows the picture as an image, and draws the
+//!    walls over it with the stripes.
 //! 6. Set the cursor to [`FrameOut::cursor`]. Give [`FrameOut::a11y`] to the accessibility
 //!    adapter (or the DOM mirror on the web); [`Ui::a11y_full_tree`] answers the first
 //!    request of the adapter. Actions of the adapter come back as
@@ -30,18 +32,41 @@
 mod modal;
 mod pointer;
 mod state;
+
+/// The ring of the play area for [`HostRequest::UploadGamePicture`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GameRing {
+    /// The picture, made on the CPU.
+    Picture(PlayAreaRing),
+    /// The steps that draw the picture on a GPU ([`Ui::set_ring_steps`]).
+    Steps(PlayAreaTiles),
+}
+
+impl GameRing {
+    /// What the ring shows, and the current zone in it.
+    #[must_use]
+    pub const fn style_zone(&self) -> (RingStyle, Option<RingZone>) {
+        match self {
+            Self::Picture(ring) => (ring.style, ring.zone),
+            Self::Steps(tiles) => (tiles.ring.style, tiles.ring.zone),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;
 
 use std::time::Duration;
 
 use accesskit::{ActionRequest, TreeUpdate};
-use da_frontend::{Play, Toggles, UiAction, UiContext, UiMode};
+use da_frontend::{
+    Play, PlayAreaRing, PlayAreaTiles, RingStyle, RingZone, Toggles, UiAction, UiContext, UiMode,
+};
 use da_input::{Change, Device, KeyCode, Transition, w3c_key};
 
 use crate::a11y::{A11yAction, A11yNode, A11yRole, A11yTree, ScrollDirection};
 use crate::dialogs::DialogId;
-use crate::fog::PlayCanvas;
+use crate::fog::{GameWalls, PlayCanvas, SideRegion, ring_walls};
 use crate::hit::{HitMap, Hover};
 use crate::hud::{self, HudOut, HudPainter, HudState, HudTarget};
 use crate::input::detect::{InputKind, InputTracker};
@@ -201,6 +226,10 @@ pub struct GamePicture {
 }
 
 /// The state of the UI of the game screen.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent switches of the host and of the frame"
+)]
 pub struct Ui {
     platform: Platform,
     painter: Box<dyn HudPainter>,
@@ -229,6 +258,14 @@ pub struct Ui {
     game_frame: u64,
     /// The host must upload the game picture at the next frame.
     upload: bool,
+    /// The ring picture of the last upload, until the host takes it.
+    game_ring: Option<GameRing>,
+    /// Make the ring as steps for a GPU ([`Self::set_ring_steps`]).
+    ring_steps: bool,
+    /// The canvas and the walls of the last ring, and the version of the stripes texture of
+    /// the walls: it changes with the canvas.
+    walls: (Option<PlayCanvas>, Vec<SideRegion>),
+    walls_version: u64,
     /// The toggles of the last frame: a change (for example the border lines of the fog)
     /// changes the play-area picture also while the game is paused.
     toggles: Toggles,
@@ -281,6 +318,10 @@ impl Ui {
             last_root: None,
             game_frame: 0,
             upload: true,
+            game_ring: None,
+            ring_steps: false,
+            walls: (None, Vec::new()),
+            walls_version: 0,
             toggles: Toggles::default(),
             host_muted: false,
             requests: Vec::new(),
@@ -553,6 +594,7 @@ impl Ui {
         let mut requests = std::mem::take(&mut self.requests);
         if self.upload && self.window.is_some() {
             self.upload = false;
+            self.make_game_ring(play);
             requests.push(HostRequest::UploadGamePicture);
         }
         let cursor = self.cursor(play);
@@ -569,6 +611,10 @@ impl Ui {
         };
         let mut state = state::hud_state(play, self);
         state.game_frame = self.game_frame;
+        state.game_walls = (!self.walls.1.is_empty()).then(|| GameWalls {
+            version: self.walls_version,
+            walls: self.walls.1.clone(),
+        });
         let screens = self.screens_view(play);
         let unchanged =
             self.previous
@@ -637,14 +683,64 @@ impl Ui {
         self.a11y.full_update(root, focus).ok()
     }
 
+    /// Makes the ring picture for the host, and a new walls version when its walls change.
+    fn make_game_ring(&mut self, play: &Play) {
+        self.game_ring = if self.ring_steps {
+            play.play_area_tiles().ok().map(GameRing::Steps)
+        } else {
+            play.play_area_ring(false).ok().map(GameRing::Picture)
+        };
+        let canvas = self.play_canvas();
+        let walls = match (&canvas, &self.game_ring) {
+            (Some(canvas), Some(ring)) => {
+                let (style, zone) = ring.style_zone();
+                ring_walls(canvas, style, zone)
+            }
+            _ => Vec::new(),
+        };
+        if canvas != self.walls.0 {
+            self.walls_version += 1;
+        }
+        self.walls = (canvas, walls);
+    }
+
+    /// The ring picture for [`HostRequest::UploadGamePicture`]: `None` after the first call
+    /// or when the game data lacks a tile.
+    pub fn take_game_ring(&mut self) -> Option<GameRing> {
+        self.game_ring.take()
+    }
+
+    /// With `on`, [`Self::take_game_ring`] gives the steps that draw the ring on a GPU
+    /// ([`GameRing::Steps`]) in place of the picture: for a host with a GPU renderer.
+    pub const fn set_ring_steps(&mut self, on: bool) {
+        self.ring_steps = on;
+    }
+
+    /// The texture id of the stripes of the walls of the play area (the picture of
+    /// `da_ui_rendering::fog::FogRenderer::stripes_texture` for [`Self::play_canvas`]), or
+    /// `None` with no canvas. The scene draws the walls with it.
+    #[must_use]
+    pub fn game_walls_texture(&self) -> Option<TextureId> {
+        self.walls.0.map(|_| TextureId::GameWalls {
+            version: self.walls_version,
+        })
+    }
+
+    /// The texture id of the current game picture, for a host that makes the picture itself
+    /// (the play area with its fog ring).
+    #[must_use]
+    pub const fn game_view_texture(&self) -> TextureId {
+        TextureId::GameView {
+            frame: self.game_frame,
+        }
+    }
+
     /// The current game picture. `None` when the game data lacks a tile.
     #[must_use]
     pub fn game_picture(&self, play: &Play) -> Option<GamePicture> {
         let picture = play.play_area(false).ok()?;
         Some(GamePicture {
-            texture: TextureId::GameView {
-                frame: self.game_frame,
-            },
+            texture: self.game_view_texture(),
             width: u32::try_from(picture.width).ok()?,
             height: u32::try_from(picture.height).ok()?,
             rgba: picture.rgba,

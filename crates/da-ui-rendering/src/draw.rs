@@ -6,16 +6,19 @@
 
 use da_ui_model::{Damage, Scene, TextureId};
 
-/// The RGBA8 pixels of a picture, with straight (not premultiplied) alpha, row by row.
+/// The RGBA8 pixels of a picture, row by row, with straight (not premultiplied) alpha, or
+/// premultiplied when `premultiplied` (the back ends then use the pixels as they are).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Texture {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    pub premultiplied: bool,
 }
 
 impl Texture {
-    /// A texture from its pixels; `None` if the byte count is not `width × height × 4`.
+    /// A texture from its pixels (straight alpha); `None` if the byte count is not
+    /// `width × height × 4`.
     #[must_use]
     pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Option<Self> {
         let expected = usize::try_from(u64::from(width) * u64::from(height) * 4).ok()?;
@@ -23,6 +26,16 @@ impl Texture {
             width,
             height,
             rgba,
+            premultiplied: false,
+        })
+    }
+
+    /// A texture from premultiplied pixels, as [`Self::new`].
+    #[must_use]
+    pub fn premultiplied(width: u32, height: u32, rgba: Vec<u8>) -> Option<Self> {
+        Self::new(width, height, rgba).map(|texture| Self {
+            premultiplied: true,
+            ..texture
         })
     }
 }
@@ -32,6 +45,7 @@ impl Texture {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TextureSlot {
     GameView,
+    GameWalls,
     Tiles,
     Art,
     Picture(u32),
@@ -41,6 +55,7 @@ impl From<TextureId> for TextureSlot {
     fn from(id: TextureId) -> Self {
         match id {
             TextureId::GameView { .. } => Self::GameView,
+            TextureId::GameWalls { .. } => Self::GameWalls,
             TextureId::Tiles => Self::Tiles,
             TextureId::Art => Self::Art,
             TextureId::Picture { id, .. } => Self::Picture(id),

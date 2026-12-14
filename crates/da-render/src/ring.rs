@@ -274,23 +274,24 @@ pub fn play_area_ring_frame(
     text: Option<TextView>,
     sides: &SideZones,
 ) -> Result<RingFrame, MissingTile> {
-    let view = play_area_frame(game, scene, sprite_shifts, text)?;
+    // The current zone is drawn once, for the view and for the ring.
+    let zone = if scene.map.is_some() {
+        None
+    } else {
+        Some(crate::zone_picture(game, scene, sprite_shifts)?)
+    };
+    let view = match &zone {
+        Some(zone) => crate::window::play_area_from_zone(game, scene, zone, text)?,
+        None => play_area_frame(game, scene, sprite_shifts, text)?,
+    };
     let mut ring = RingFrame::around(&view);
-    if scene.map.is_some() || scene.start_up_image {
+    let Some(current) = zone.filter(|_| !scene.start_up_image) else {
         return Ok(ring);
-    }
+    };
     if let Some(style) = black_ring_style(game, scene) {
         ring.fill_black(style);
         return Ok(ring);
     }
-    let current = render_cells(
-        scene.width,
-        &scene.cells,
-        &game.tiles,
-        &scene.sprites,
-        sprite_shifts,
-        &scene.overlays,
-    )?;
     let (width, height) = (pixels(scene.width), pixels(scene.height));
     let mut placed = vec![Placed {
         left: 0,
@@ -344,10 +345,33 @@ pub fn play_area_ring_frame(
     if room {
         ring.fill_black(RingStyle::Fog);
     }
+    let placed_sides: Vec<Side> = placed.iter().filter_map(|zone| zone.side).collect();
+    ring.zone = Some(zone_in_ring(
+        camera,
+        (width, height),
+        room,
+        &placed_sides,
+        sides,
+        scene,
+    ));
+    ring.style = RingStyle::Fog;
+    Ok(ring)
+}
+
+/// The current zone in a ring around `camera`, for a zone of `width` × `height` pixels
+/// with the next zones of `placed_sides` in the ring.
+fn zone_in_ring(
+    camera: Point,
+    (width, height): (i32, i32),
+    room: bool,
+    placed_sides: &[Side],
+    sides: &SideZones,
+    scene: &Scene,
+) -> RingZone {
     let edge = |side: Side, band_start: i32, zone_end: i32| {
         if band_start >= 0 && band_start + BAND <= zone_end {
             Edge::ZoneContinues
-        } else if placed.iter().any(|zone| zone.side == Some(side)) {
+        } else if placed_sides.contains(&side) {
             Edge::NextZone
         } else if room {
             Edge::Closed
@@ -362,16 +386,429 @@ pub fn play_area_ring_frame(
         left: edge(Side::Left, camera.x - BAND, width),
         right: edge(Side::Right, camera.x + VIEW, width),
     };
-    ring.zone = Some(RingZone {
+    RingZone {
         left,
         top,
         right: left + width,
         bottom: top + height,
         edges,
         blocked: blocked_tiles(sides, scene.width, scene.height, edges),
+    }
+}
+
+/// A rectangle of ring pixels: left, top, right and bottom (the right and the bottom are
+/// outside).
+pub type RingRect = [i32; 4];
+
+/// One step of the ring picture of [`ring_tiles`], for a GPU: the steps in their order make
+/// the picture of [`play_area_ring_frame`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RingStep {
+    /// The pixels of `rect` show palette index `index`.
+    Fill { rect: RingRect, index: u8 },
+    /// Tile `tile` with its top left pixel at (`left`, `top`), only in `clip`. With
+    /// `transparent`, the pixels of [`TRANSPARENT_INDEX`] are not drawn.
+    Tile {
+        tile: u16,
+        left: i32,
+        top: i32,
+        transparent: bool,
+        clip: RingRect,
+    },
+}
+
+/// The ring picture of a scene for a GPU: the steps that draw it, or the picture itself for
+/// the start-up image, which the steps do not draw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RingPicture {
+    Steps(Vec<RingStep>),
+    Frame(RingFrame),
+}
+
+/// The ring of [`play_area_ring_frame`] with no text bubble, as steps for a GPU.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RingTiles {
+    pub picture: RingPicture,
+    pub zone: Option<RingZone>,
+    pub style: RingStyle,
+}
+
+/// The ring of [`play_area_ring_frame`] with no text, as steps that a GPU draws: the same
+/// pixels, with no work for each pixel on the CPU.
+///
+/// # Errors
+/// Returns an error when the scene refers to a tile that does not exist.
+pub fn ring_tiles(
+    game: &GameData,
+    scene: &Scene,
+    sprite_shifts: &[Shift],
+    sides: &SideZones,
+) -> Result<RingTiles, MissingTile> {
+    if let Some(map) = &scene.map {
+        return Ok(RingTiles {
+            picture: RingPicture::Steps(map_steps(game, map)?),
+            zone: None,
+            style: RingStyle::Empty,
+        });
+    }
+    if scene.start_up_image {
+        let frame = play_area_ring_frame(game, scene, sprite_shifts, None, sides)?;
+        return Ok(RingTiles {
+            zone: frame.zone,
+            style: frame.style,
+            picture: RingPicture::Frame(frame),
+        });
+    }
+    let ring = i32::try_from(RING_SIZE).unwrap_or(0);
+    let all = [0, 0, ring, ring];
+    let (width, height) = (pixels(scene.width), pixels(scene.height));
+    let current = ZoneSource {
+        width: scene.width,
+        cells: &scene.cells,
+        sprites: &scene.sprites,
+        shifts: sprite_shifts,
+        overlays: &scene.overlays,
+    };
+    let slide = scene
+        .slide
+        .as_ref()
+        .map(|slide| (slide, slide_placement(slide, scene.view, width, height)));
+    let camera = slide.map_or(scene.view, |(_, (_, camera, _))| camera);
+    // The ring pixel of plane point (0, 0).
+    let origin = (BAND - camera.x, BAND - camera.y);
+    let mut steps = Vec::new();
+    let black = black_ring_style(game, scene);
+    let room = game
+        .zones
+        .get(usize::from(scene.zone))
+        .is_some_and(|zone| zone.kind == ROOM_KIND);
+    let mut placed_sides = Vec::new();
+    if black.is_some() || room {
+        steps.push(RingStep::Fill {
+            rect: all,
+            index: BLACK,
+        });
+    }
+    if black.is_none() {
+        let mut sides_placed: Vec<Placed<'_>> = Vec::new();
+        if !room {
+            sides_placed.extend(side_parts(sides, (0, 0), width, height, true));
+            if let Some((slide, (old, _, _))) = slide {
+                // The zones next to the old zone, also the new zone again, after the new zone.
+                sides_placed.extend(side_parts(
+                    &slide.sides,
+                    (old.left, old.top),
+                    old.width,
+                    old.height,
+                    false,
+                ));
+            }
+        }
+        // The first zone that has a pixel shows it (the current zone, the old zone of a
+        // slide, then the next zones): the steps draw the last one first.
+        for side in sides_placed.iter().rev() {
+            side_steps(&mut steps, game, side, origin, all);
+        }
+        if let Some((slide, (old, _, old_side))) = slide {
+            let left = origin.0 + old.left;
+            let top = origin.1 + old.top;
+            let rect = intersect([left, top, left + old.width, top + old.height], all);
+            steps.push(RingStep::Fill {
+                rect,
+                index: TRANSPARENT_INDEX,
+            });
+            zone_steps(&mut steps, game, &old_zone(slide), (left, top), rect)?;
+            placed_sides.push(old_side);
+        }
+        let rect = intersect(
+            [origin.0, origin.1, origin.0 + width, origin.1 + height],
+            all,
+        );
+        steps.push(RingStep::Fill {
+            rect,
+            index: TRANSPARENT_INDEX,
+        });
+        zone_steps(&mut steps, game, &current, origin, rect)?;
+        placed_sides.extend(sides_placed.iter().filter_map(|zone| zone.side));
+    }
+    view_steps(&mut steps, game, scene, &current)?;
+    Ok(RingTiles {
+        picture: RingPicture::Steps(steps),
+        zone: black
+            .is_none()
+            .then(|| zone_in_ring(camera, (width, height), room, &placed_sides, sides, scene)),
+        style: black.unwrap_or(RingStyle::Fog),
+    })
+}
+
+/// The steps of the world map in the view, as `map_picture` of the crate root draws it.
+fn map_steps(game: &GameData, map: &da_engine::MapScene) -> Result<Vec<RingStep>, MissingTile> {
+    use da_engine::map_view::{BACKGROUND, ICON_SIZE, MARGIN};
+    let view = [BAND, BAND, BAND + VIEW, BAND + VIEW];
+    let exists = |tile: u16| {
+        game.tiles
+            .get(usize::from(tile))
+            .map(|_| tile)
+            .ok_or(MissingTile(tile))
+    };
+    let corner = |cell: usize| BAND + i32::try_from(MARGIN + ICON_SIZE * cell).unwrap_or(0);
+    let icon = i32::try_from(ICON_SIZE).unwrap_or(0);
+    let mut steps = vec![RingStep::Fill {
+        rect: view,
+        index: BACKGROUND,
+    }];
+    let side = da_engine::generator::SIDE;
+    for (index, tile) in map.icons.iter().enumerate() {
+        let Some(tile) = *tile else { continue };
+        let (left, top) = (corner(index % side), corner(index / side));
+        steps.push(RingStep::Tile {
+            tile: exists(tile)?,
+            left,
+            top,
+            transparent: false,
+            clip: [left, top, left + icon, top + icon],
+        });
+    }
+    if let Some(marker) = map.marker {
+        steps.push(RingStep::Tile {
+            tile: exists(marker.tile)?,
+            left: corner(marker.x),
+            top: corner(marker.y),
+            transparent: true,
+            clip: view,
+        });
+    }
+    Ok(steps)
+}
+
+/// The cells and the sprites of a zone, to draw as [`render_cells`] does.
+struct ZoneSource<'a> {
+    width: usize,
+    cells: &'a [Cell],
+    sprites: &'a [da_engine::Sprite],
+    shifts: &'a [Shift],
+    overlays: &'a [da_engine::Sprite],
+}
+
+/// The zone that the hero left in an edge slide, as `slide_parts` draws it.
+fn old_zone(slide: &SlideScene) -> ZoneSource<'_> {
+    ZoneSource {
+        width: slide.width,
+        cells: &slide.cells,
+        sprites: &slide.sprites,
+        shifts: &[],
+        overlays: &[],
+    }
+}
+
+/// The steps of the view of [`play_area_frame`] (with no text) in the middle of the ring:
+/// the current zone from the view origin, or the edge slide, then the rings that a zone
+/// change hides.
+fn view_steps(
+    steps: &mut Vec<RingStep>,
+    game: &GameData,
+    scene: &Scene,
+    current: &ZoneSource<'_>,
+) -> Result<(), MissingTile> {
+    let view = [BAND, BAND, BAND + VIEW, BAND + VIEW];
+    // A part of the view that shows `zone` with view pixel (0, 0) at zone pixel `from`.
+    let part = |steps: &mut Vec<RingStep>, zone: &ZoneSource<'_>, from: Point, clip| {
+        let clip = intersect(clip, view);
+        if is_empty(clip) {
+            return Ok(());
+        }
+        steps.push(RingStep::Fill {
+            rect: clip,
+            index: TRANSPARENT_INDEX,
+        });
+        zone_steps(steps, game, zone, (BAND - from.x, BAND - from.y), clip)
+    };
+    match &scene.slide {
+        None => part(steps, current, scene.view, view)?,
+        Some(slide) => {
+            // As `slide_view` of the crate root: the old view moves out, the new zone comes
+            // in, and in a walk to the right or down the last line keeps the old picture.
+            let old = old_zone(slide);
+            let last = VIEW - 1;
+            let shift = i32::try_from(slide.shift.min(VIEW_SIZE)).unwrap_or(VIEW);
+            let gap = last - shift;
+            let vertical = slide.heading.dx == 0;
+            let forward = slide.heading.dx > 0 || slide.heading.dy > 0;
+            // The view lines from `start` to `end` (on the axis of the slide), and the
+            // zone point of view pixel (0, 0) moved by `offset` on that axis.
+            let lines = |start: i32, end: i32| {
+                let (start, end) = (BAND + start.max(0), BAND + end.min(VIEW));
+                if vertical {
+                    [BAND, start, BAND + VIEW, end]
+                } else {
+                    [start, BAND, end, BAND + VIEW]
+                }
+            };
+            let moved = |from: Point, offset: i32| {
+                if vertical {
+                    Point {
+                        x: from.x,
+                        y: from.y + offset,
+                    }
+                } else {
+                    Point {
+                        x: from.x + offset,
+                        y: from.y,
+                    }
+                }
+            };
+            if forward {
+                part(steps, &old, moved(slide.view, shift), lines(0, gap))?;
+                part(steps, current, moved(scene.view, -gap), lines(gap, last))?;
+                part(steps, &old, slide.view, lines(last.max(gap), VIEW))?;
+            } else {
+                part(steps, &old, moved(slide.view, -shift), lines(shift, VIEW))?;
+                part(steps, current, moved(scene.view, gap), lines(0, shift))?;
+            }
+        }
+    }
+    if let Some(frame) = scene.zone_change_frame {
+        let cells = i32::try_from(VIEW_SIZE / TILE_SIZE).unwrap_or(0);
+        for index in 0..cells * cells {
+            let (x, y) = (index % cells, index / cells);
+            let ring = x.min(y).min(cells - 1 - x).min(cells - 1 - y);
+            if !shows_ring(frame, usize::try_from(ring).unwrap_or(0)) {
+                let (left, top) = (BAND + x * BAND, BAND + y * BAND);
+                steps.push(RingStep::Fill {
+                    rect: [left, top, left + BAND, top + BAND],
+                    index: BLACK,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The steps of a next zone at `side`: its cells without sprites, as `cell_pixel` reads them.
+fn side_steps(
+    steps: &mut Vec<RingStep>,
+    game: &GameData,
+    side: &Placed<'_>,
+    origin: (i32, i32),
+    all: RingRect,
+) {
+    let Pixels::Cells(zone) = side.pixels else {
+        return;
+    };
+    let left = side.left + origin.0;
+    let top = side.top + origin.1;
+    let rect = intersect([left, top, left + side.width, top + side.height], all);
+    if is_empty(rect) {
+        return;
+    }
+    steps.push(RingStep::Fill {
+        rect,
+        index: TRANSPARENT_INDEX,
     });
-    ring.style = RingStyle::Fog;
-    Ok(ring)
+    for (index, cell) in zone.cells.iter().enumerate() {
+        let cell_left = left + pixels(index % zone.width.max(1));
+        let cell_top = top + pixels(index / zone.width.max(1));
+        if !touches(cell_left, cell_top, rect) {
+            continue;
+        }
+        for (layer, tile) in cell.iter().enumerate() {
+            if let Some(tile) = tile.filter(|&tile| usize::from(tile) < game.tiles.len()) {
+                steps.push(RingStep::Tile {
+                    tile,
+                    left: cell_left,
+                    top: cell_top,
+                    transparent: layer > 0,
+                    clip: rect,
+                });
+            }
+        }
+    }
+}
+
+/// The steps of a zone as [`render_cells`] draws it: the floor and object layers, the
+/// sprites, the roof layer and the overlays, with the zone at `origin` and only in `clip`.
+fn zone_steps(
+    steps: &mut Vec<RingStep>,
+    game: &GameData,
+    zone: &ZoneSource<'_>,
+    origin: (i32, i32),
+    clip: RingRect,
+) -> Result<(), MissingTile> {
+    if is_empty(clip) {
+        return Ok(());
+    }
+    let width = zone.width.max(1);
+    let height = zone.cells.len() / width;
+    let tile = |tile: u16| {
+        if usize::from(tile) < game.tiles.len() {
+            Ok(tile)
+        } else {
+            Err(MissingTile(tile))
+        }
+    };
+    let layers = |steps: &mut Vec<RingStep>, range: std::ops::Range<usize>| {
+        for (index, cell) in zone.cells.iter().enumerate() {
+            let left = origin.0 + pixels(index % width);
+            let top = origin.1 + pixels(index / width);
+            for layer in range.clone() {
+                let Some(id) = cell[layer] else { continue };
+                let id = tile(id)?;
+                if touches(left, top, clip) {
+                    steps.push(RingStep::Tile {
+                        tile: id,
+                        left,
+                        top,
+                        transparent: layer > 0,
+                        clip,
+                    });
+                }
+            }
+        }
+        Ok(())
+    };
+    let sprites = |steps: &mut Vec<RingStep>, sprites: &[da_engine::Sprite], shifts: &[Shift]| {
+        for (index, sprite) in sprites.iter().enumerate() {
+            let shift = shifts.get(index).copied().unwrap_or_default();
+            if sprite.x < width && sprite.y < height {
+                let id = tile(sprite.tile)?;
+                let left = origin.0 + pixels(sprite.x) + i32::try_from(shift.x).unwrap_or(0);
+                let top = origin.1 + pixels(sprite.y) + i32::try_from(shift.y).unwrap_or(0);
+                if touches(left, top, clip) {
+                    steps.push(RingStep::Tile {
+                        tile: id,
+                        left,
+                        top,
+                        transparent: true,
+                        clip,
+                    });
+                }
+            }
+        }
+        Ok(())
+    };
+    layers(steps, 0..LAYERS - 1)?;
+    sprites(steps, zone.sprites, zone.shifts)?;
+    layers(steps, LAYERS - 1..LAYERS)?;
+    sprites(steps, zone.overlays, &[])
+}
+
+fn intersect(a: RingRect, b: RingRect) -> RingRect {
+    [
+        a[0].max(b[0]),
+        a[1].max(b[1]),
+        a[2].min(b[2]),
+        a[3].min(b[3]),
+    ]
+}
+
+fn is_empty(rect: RingRect) -> bool {
+    rect[0] >= rect[2] || rect[1] >= rect[3]
+}
+
+/// Whether a tile with its top left pixel at (`left`, `top`) has a pixel in `clip`.
+fn touches(left: i32, top: i32, clip: RingRect) -> bool {
+    let side = pixels(1);
+    !is_empty(intersect([left, top, left + side, top + side], clip))
 }
 
 /// The zones of `sides` in the plane of a current zone of `width` × `height` pixels.
@@ -460,8 +897,29 @@ fn slide_parts<'a>(
         &[],
         &[],
     )?;
-    let old_width = i32::try_from(image.width).unwrap_or(0);
-    let old_height = i32::try_from(image.height).unwrap_or(0);
+    let (old, camera, old_side) = slide_placement(slide, origin, width, height);
+    let old = Placed {
+        left: old.left,
+        top: old.top,
+        width: old.width,
+        height: old.height,
+        pixels: Pixels::Picture(image),
+        side: Some(old_side),
+    };
+    Ok((old, camera))
+}
+
+/// Where the edge slide puts the zone that the hero left in the plane, the view origin of
+/// the slide step, and the side of the new zone that the old zone touches. `origin` is the
+/// view origin in the new zone, which is `width` × `height` pixels.
+fn slide_placement(
+    slide: &SlideScene,
+    origin: Point,
+    width: i32,
+    height: i32,
+) -> (Area, Point, Side) {
+    let old_width = pixels(slide.width);
+    let old_height = pixels(slide.cells.len().checked_div(slide.width).unwrap_or(0));
     let left_to_go = VIEW - i32::try_from(slide.shift.min(VIEW_SIZE)).unwrap_or(VIEW);
     let Heading { dx, dy } = slide.heading;
     let (left, top, camera, old_side) = if dy == 0 {
@@ -487,15 +945,13 @@ fn slide_parts<'a>(
             (left, height, camera, Side::Down)
         }
     };
-    let old = Placed {
+    let old = Area {
         left,
         top,
         width: old_width,
         height: old_height,
-        pixels: Pixels::Picture(image),
-        side: Some(old_side),
     };
-    Ok((old, camera))
+    (old, camera, old_side)
 }
 
 #[cfg(test)]
@@ -848,5 +1304,94 @@ mod tests {
         assert!(at(&ring, MIDDLE, MIDDLE).is_some());
         assert_eq!(ring.zone, None);
         assert_eq!(ring.style, RingStyle::Empty);
+    }
+
+    /// The pixels and the shown mask that `steps` draw, as the GPU shaders draw them.
+    fn draw(game: &GameData, steps: &[RingStep]) -> (Vec<u8>, Vec<bool>) {
+        let mut index = vec![TRANSPARENT_INDEX; RING_SIZE * RING_SIZE];
+        let mut shown = vec![false; RING_SIZE * RING_SIZE];
+        let mut set = |x: i32, y: i32, value: u8| {
+            let at = usize::try_from(y).unwrap() * RING_SIZE + usize::try_from(x).unwrap();
+            index[at] = value;
+            shown[at] = true;
+        };
+        for step in steps {
+            match *step {
+                RingStep::Fill { rect, index } => {
+                    for y in rect[1]..rect[3] {
+                        for x in rect[0]..rect[2] {
+                            set(x, y, index);
+                        }
+                    }
+                }
+                RingStep::Tile {
+                    tile,
+                    left,
+                    top,
+                    transparent,
+                    clip,
+                } => {
+                    let pixels = &game.tiles[usize::from(tile)].pixels;
+                    let size = i32::try_from(TILE_SIZE).unwrap();
+                    for v in 0..size {
+                        for u in 0..size {
+                            let (x, y) = (left + u, top + v);
+                            let inside = x >= clip[0] && y >= clip[1] && x < clip[2] && y < clip[3];
+                            let pixel = pixels[usize::try_from(v * size + u).unwrap()];
+                            if inside && (!transparent || pixel != TRANSPARENT_INDEX) {
+                                set(x, y, pixel);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        (index, shown)
+    }
+
+    #[test]
+    fn the_world_map_steps_draw_the_map_picture() {
+        let mut game = game();
+        let (icon, marker) = (game.tiles.len(), game.tiles.len() + 1);
+        for step in [3, 5] {
+            let pixels: Vec<u8> = (0..TILE_PIXELS)
+                .map(|at| u8::try_from(at * step % 7).unwrap())
+                .collect();
+            game.tiles.push(Tile {
+                flags: 0,
+                pixels: pixels.into_boxed_slice().try_into().unwrap(),
+            });
+        }
+        let icon = u16::try_from(icon).unwrap();
+        let mut icons = vec![None; da_engine::generator::CELLS];
+        for cell in [0, 1, 11, da_engine::generator::CELLS - 1] {
+            icons[cell] = Some(icon);
+        }
+        let mut scene = scene(&game, 9, Point::default());
+        scene.map = Some(da_engine::MapScene {
+            icons,
+            marker: Some(da_engine::Sprite {
+                x: 1,
+                y: 0,
+                tile: u16::try_from(marker).unwrap(),
+            }),
+        });
+        let sides = SideZones::default();
+        let ring = play_area_ring_frame(&game, &scene, &[], None, &sides).unwrap();
+        let tiles = ring_tiles(&game, &scene, &[], &sides).unwrap();
+        assert_eq!((tiles.zone, tiles.style), (None, RingStyle::Empty));
+        let RingPicture::Steps(steps) = tiles.picture else {
+            panic!("the world map has steps");
+        };
+        let (index, shown) = draw(&game, &steps);
+        assert_eq!(shown, ring.shown);
+        let shown_pixels = |pixels: &[u8]| -> Vec<Option<u8>> {
+            pixels
+                .iter()
+                .zip(&shown)
+                .map(|(&p, &on)| on.then_some(p))
+                .collect()
+        };
+        assert_eq!(shown_pixels(&index), shown_pixels(&ring.image.pixels));
     }
 }
