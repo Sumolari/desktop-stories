@@ -161,6 +161,7 @@ fn build_at(page: &mut OptionsPage, core: &FakeCore, layout: &Layout) -> PageOut
         sound_font_note: None,
         seed: Some(SEED),
         copy: true,
+        copied: false,
     })
 }
 

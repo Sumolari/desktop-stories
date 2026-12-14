@@ -594,6 +594,7 @@ impl Ui {
         if self.tooltip.is_some_and(|(_, end)| time >= end) {
             self.tooltip = None;
         }
+        self.end_seed_copied(time);
         let mut requests = std::mem::take(&mut self.requests);
         if self.upload && self.window.is_some() {
             self.upload = false;

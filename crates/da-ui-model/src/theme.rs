@@ -60,6 +60,14 @@ pub mod text {
     pub const MUTED: Rgba = rgb(0xBF, 0xAE, 0x90);
 }
 
+/// A done action (the Copy seed button after a copy).
+pub mod done {
+    use super::{Rgba, rgb};
+    pub const FILL: Rgba = rgb(0x1F, 0x2A, 0x1A);
+    pub const LINE: Rgba = rgb(0x7F, 0xAE, 0x6A);
+    pub const TEXT: Rgba = rgb(0xB9, 0xE0, 0xA5);
+}
+
 /// Gold and brass accents.
 pub mod gold {
     use super::{Rgba, rgb};

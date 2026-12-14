@@ -39,6 +39,11 @@ fn values(debug: bool) -> OptionsValues {
 }
 
 fn draw(viewport: Viewport, tab: OptionsTab, debug: bool) -> Pixmap {
+    draw_copied(viewport, tab, debug, false)
+}
+
+/// [`draw`]; `copied`: the Copy seed button shows that it copied the seed.
+fn draw_copied(viewport: Viewport, tab: OptionsTab, debug: bool, copied: bool) -> Pixmap {
     let layout = compute_layout(viewport);
     #[expect(clippy::cast_possible_truncation, reason = "a device pixel ratio")]
     let dpr = viewport.dpr as f32;
@@ -69,6 +74,7 @@ fn draw(viewport: Viewport, tab: OptionsTab, debug: bool) -> Pixmap {
         sound_font_note: None,
         seed: Some(SEED),
         copy: true,
+        copied,
     });
     #[expect(
         clippy::cast_possible_truncation,
@@ -179,6 +185,15 @@ fn options_game_1440x900() {
         desk(),
         OptionsTab::Game,
         false,
+    );
+}
+
+/// The Copy seed button after a copy: a check and "Seed copied" in green, as wide as before.
+#[test]
+fn options_game_seed_copied_1440x900() {
+    check_golden(
+        "options-game-seed-copied-1440x900",
+        &draw_copied(desk(), OptionsTab::Game, false, true),
     );
 }
 

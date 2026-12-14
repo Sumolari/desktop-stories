@@ -7,16 +7,17 @@
 //! scroll area less the scroll offset). The measure pass uses an empty `view`: it gives
 //! the content height and no hit regions.
 
-use crate::a11y::{A11yNode, A11yRole, A11yValue};
+use crate::a11y::{A11yLive, A11yNode, A11yRole, A11yValue};
 use crate::hit::HitRegion;
 use crate::hud::Symbol;
 use crate::hud::draw::{
     Ctx, LINE_HEIGHT_EM, Text, boxed, focus_ring, hit, inset, round_rect, shadow,
 };
 use crate::screens::sheet::BODY;
-use crate::theme::{FontRole, faded, gold, ink, panel, rgba, text as text_color};
+use crate::theme::{FontRole, done, faded, gold, ink, panel, rgba, text as text_color};
 use crate::{
-    Dash, DrawItem, FontFamily, Paint, PointF, RectF, Rgba, Shape, Stroke, TextStyle, WidgetId,
+    Dash, DrawItem, FontFamily, LineCap, LineJoin, Paint, PathCmd, PointF, RectF, Rgba, Shape,
+    Stroke, TextStyle, WidgetId,
 };
 
 /// The opacity of a disabled control (`opacity: 0.45`).
@@ -607,7 +608,8 @@ impl<'c> Body<'c> {
 
     /// The world seed in a read-only field: the seed field of New game in monospaced digits,
     /// with a dashed line and no fill. The `copy` button (if any) is beside it, as tall.
-    pub fn seed_field(&mut self, seed: &str, copy: Option<&ButtonSpec<'_>>) {
+    /// After a copy (`copied`), the button shows a check and "Seed copied" in green.
+    pub fn seed_field(&mut self, seed: &str, copy: Option<&ButtonSpec<'_>>, copied: bool) {
         self.item();
         let height = self.px(44.0);
         let gap = self.px(CHOICE.gap * 2.0);
@@ -658,9 +660,50 @@ impl<'c> Body<'c> {
         self.label_node(&format!("Seed of this world: {seed}"), rect);
         if let Some(button) = copy {
             let at = RectF::new(rect.x + field_w + gap, rect.y, button_w, height);
-            self.button(button, at, CHOICE);
+            if copied {
+                self.copied_button(button.id, at);
+            } else {
+                self.button(button, at, CHOICE);
+            }
         }
         self.y += height;
+    }
+
+    /// The Copy seed button after a copy: a check and "Seed copied" in green. Screen readers
+    /// read the new name.
+    fn copied_button(&mut self, id: WidgetId, rect: RectF) {
+        const WORDS: &str = "Seed copied";
+        self.items.extend(boxed(
+            rect,
+            self.px(CHOICE.radius),
+            Paint::Solid(done::FILL),
+            Some((self.px(1.0), done::LINE)),
+        ));
+        let check_w = self.px(14.0);
+        let space = self.px(6.0);
+        let width = check_w + space + self.text_width(WORDS, CHOICE.role, CHOICE.font);
+        let x = rect.x + (rect.width - width).max(0.0) / 2.0;
+        let y = rect.center().y;
+        let p = |dx: f32, dy: f32| PointF::new(x + self.px(dx), y + self.px(dy));
+        self.items.push(DrawItem::Stroke {
+            shape: Shape::Path(vec![
+                PathCmd::MoveTo(p(1.0, 0.5)),
+                PathCmd::LineTo(p(5.0, 4.5)),
+                PathCmd::LineTo(p(13.0, -4.5)),
+            ]),
+            stroke: Stroke {
+                cap: LineCap::Round,
+                join: LineJoin::Round,
+                ..Stroke::new(self.px(2.0), Paint::Solid(done::TEXT))
+            },
+        });
+        let text = Text::new(&self.ctx, WORDS, CHOICE.role, CHOICE.font, done::TEXT);
+        self.items.push(self.ctx.text(x + check_w + space, y, text));
+        let mut node = A11yNode::new(id, A11yRole::Button).with_name(WORDS);
+        node.live = Some(A11yLive::Polite);
+        node.focusable = true;
+        node.clickable = true;
+        self.control(id, rect, self.px(CHOICE.radius), node);
     }
 
     /// A muted text (`.muted-text`), wrapped.

@@ -1017,6 +1017,69 @@ mod screens {
         );
     }
 
+    /// Copy seed puts the seed on the clipboard and says "Seed copied" for 1.5 s. (The test
+    /// game makes no world from a seed, so it has no Copy button: the input comes direct.)
+    #[test]
+    fn copy_seed_says_seed_copied_for_a_short_time() {
+        use crate::screens::options_view::OptionsInput;
+        let (mut ui, mut play, _) = desktop();
+        tap_key(&mut ui, &mut play, "Escape", ms(1));
+        ui.frame(&mut play, ms(2));
+        ui.take_requests();
+        let copy = OptionsInput::Copy("0000000005".to_owned());
+        assert!(ui.options_input(&mut play, copy, ms(10)));
+        assert_eq!(
+            ui.take_requests(),
+            [HostRequest::CopyText("0000000005".to_owned())]
+        );
+        ui.frame(&mut play, ms(11));
+        assert!(ui.seed_copied());
+        ui.frame(&mut play, ms(1509));
+        assert!(ui.seed_copied(), "not yet");
+        ui.frame(&mut play, ms(1510));
+        assert!(!ui.seed_copied(), "the label comes back after 1.5 s");
+    }
+
+    /// A finger drag scrolls the tab of Options and presses nothing; a tap still presses.
+    #[test]
+    fn a_finger_drag_scrolls_the_options_tab() {
+        use crate::options::OptionsTab;
+        use crate::screens::options_view::ids;
+        let mut play = play();
+        let mut ui = ui(Viewport::new(390.0, 844.0, 1.0));
+        ui.frame(&mut play, ms(0));
+        tap_key(&mut ui, &mut play, "Escape", ms(1));
+        ui.modal.options.set_tab(OptionsTab::Controls);
+        ui.frame(&mut play, ms(2));
+        let cell = center(&ui, WidgetId(ids::KEY_CELL_FIRST));
+        let touch = |ui: &mut Ui, play: &mut Play, phase, at: PointF, time| {
+            ui.event(play, pointer(PointerKind::Touch, phase, at), ms(time));
+        };
+        touch(&mut ui, &mut play, PointerPhase::Down, cell, 3);
+        assert!(!ui.capturing(), "the press waits for the release");
+        let up = PointF::new(cell.x, cell.y - 5.0);
+        touch(&mut ui, &mut play, PointerPhase::Move, up, 4);
+        assert!(
+            ui.modal.options.scroll_offset() < f32::EPSILON,
+            "in the tap distance"
+        );
+        let up = PointF::new(cell.x, cell.y - 200.0);
+        touch(&mut ui, &mut play, PointerPhase::Move, up, 5);
+        touch(&mut ui, &mut play, PointerPhase::Up, up, 6);
+        ui.frame(&mut play, ms(7));
+        let offset = ui.modal.options.scroll_offset();
+        assert!(
+            (offset - 200.0).abs() < 1.0,
+            "the tab follows the finger: {offset}"
+        );
+        assert!(!ui.capturing(), "a drag presses nothing");
+
+        let cell = center(&ui, WidgetId(ids::KEY_CELL_FIRST + 2));
+        touch(&mut ui, &mut play, PointerPhase::Down, cell, 8);
+        touch(&mut ui, &mut play, PointerPhase::Up, cell, 9);
+        assert!(ui.capturing(), "a tap presses the cell");
+    }
+
     #[test]
     fn a_capture_in_options_eats_its_press() {
         // Rule R2.

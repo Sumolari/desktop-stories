@@ -302,6 +302,8 @@ pub struct OptionsView<'a> {
     pub seed: Option<i32>,
     /// The host has a clipboard (not tvOS): the Game tab shows the Copy button of the seed.
     pub copy: bool,
+    /// The seed was copied a short time ago: the Copy button says so.
+    pub copied: bool,
 }
 
 /// What an input did in Options.
@@ -891,6 +893,37 @@ impl OptionsPage {
         OptionsInput::Used
     }
 
+    /// A finger goes down at `point` (device px) on the control `id`, if any: the scroll
+    /// offset of the tab now when a drag there can scroll it. Not on a slider, which the
+    /// finger moves.
+    #[must_use]
+    pub fn drag_start(&self, point: PointF, id: Option<WidgetId>) -> Option<f32> {
+        let in_area = intersect(self.area, RectF::new(point.x, point.y, 1.0, 1.0)).is_some();
+        (in_area && id.and_then(slider_kind).is_none()).then_some(self.scroll.offset())
+    }
+
+    /// A finger drag of the tab: the finger moved `moved` device px down since the drag
+    /// started at the offset `start`.
+    pub fn drag_scroll(&mut self, start: f32, moved: f32) -> OptionsInput {
+        if self.scroll.scroll_to(start - moved) {
+            OptionsInput::Used
+        } else {
+            OptionsInput::Unused
+        }
+    }
+
+    /// The scroll of the tab, in device px.
+    #[must_use]
+    pub const fn scroll_offset(&self) -> f32 {
+        self.scroll.offset()
+    }
+
+    /// Device px for each CSS px at the last build.
+    #[must_use]
+    pub fn scale(&self) -> f32 {
+        self.k_or_one()
+    }
+
     /// A wheel turn at `point` (device px): it scrolls the tab when the point is over it.
     pub fn wheel(&mut self, point: PointF, dy: f32, unit: WheelUnit) -> OptionsInput {
         let k = self.k_or_one();
@@ -1251,7 +1284,7 @@ fn game_tab(body: &mut Body<'_>, view: &OptionsView<'_>) {
     match view.seed {
         Some(seed) => {
             let copy = ButtonSpec::new(ids::COPY_SEED, "Copy seed");
-            body.seed_field(&seed_digits(seed), view.copy.then_some(&copy));
+            body.seed_field(&seed_digits(seed), view.copy.then_some(&copy), view.copied);
         }
         None => body.muted("This game has no world seed: it did not start in a new world."),
     }

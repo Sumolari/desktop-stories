@@ -45,7 +45,7 @@ use crate::input::detect::InputKind;
 use crate::input::gamepad::{BUTTON_DOWN, GamepadPoll};
 use crate::input::key_style::KeyStyle;
 use crate::input::to_core::PointerSample;
-use crate::input::{PointerButton, PointerPhase, WheelUnit};
+use crate::input::{PointerButton, PointerKind, PointerPhase, WheelUnit};
 use crate::layout::Layout;
 use crate::map::MapSettings;
 use crate::options::PadState;
@@ -92,6 +92,9 @@ enum Top {
     Journal,
 }
 
+/// How long the Copy seed button says "Seed copied" after a copy.
+const SEED_COPIED: Duration = Duration::from_millis(1500);
+
 /// The state of the screens in the UI.
 #[derive(Debug, Default)]
 pub(super) struct Modal {
@@ -133,10 +136,15 @@ pub(super) struct Modal {
     pub(super) items_scroll: Option<f32>,
     /// The scroll of the Items list at the last frame.
     pub(super) items_list: Option<ListScroll>,
+    /// The Copy seed button says "Seed copied" until this time.
+    seed_copied_until: Option<Duration>,
     /// A pointer (a mouse or a finger) pressed the control that is pressed now.
     pointer_press: bool,
     /// A drag on the Items list: the pointer, its start y in device px and the scroll then.
     items_drag: Option<(u64, f32, f32)>,
+    /// A finger drag on the tab of Options: the pointer, its start y in device px and the
+    /// scroll then. The press of a control under the finger waits for its release.
+    options_drag: Option<(u64, f32, f32)>,
 }
 
 impl Ui {
@@ -309,6 +317,7 @@ impl Ui {
             self.modal.press = None;
             self.modal.items_scroll = None;
             self.modal.items_drag = None;
+            self.modal.options_drag = None;
             self.focus = None;
         }
     }
@@ -326,6 +335,20 @@ impl Ui {
             can_save: play.can_save_world(),
             pages: self.modal.pages,
             seed_spotlight: self.seed_spotlight(),
+        }
+    }
+
+    /// The Copy seed button says "Seed copied" now (tests).
+    #[cfg(test)]
+    pub(super) const fn seed_copied(&self) -> bool {
+        self.modal.seed_copied_until.is_some()
+    }
+
+    /// The Copy seed button goes back to its label at the end of its "Seed copied" time.
+    pub(super) fn end_seed_copied(&mut self, time: Duration) {
+        if self.modal.seed_copied_until.is_some_and(|end| time >= end) {
+            self.modal.seed_copied_until = None;
+            self.modal.pages += 1;
         }
     }
 
@@ -478,6 +501,7 @@ impl Ui {
                         sound_font_note: self.modal.sound_font_note.as_deref(),
                         seed: play.world_seed(),
                         copy: self.platform != super::Platform::TvOs,
+                        copied: self.modal.seed_copied_until.is_some(),
                     });
                     (built.part, built.hits, built.node, built.focus)
                 }
@@ -714,7 +738,12 @@ impl Ui {
     }
 
     /// Does what Options asks. False for [`OptionsInput::Unused`].
-    fn options_input(&mut self, play: &mut Play, input: OptionsInput, time: Duration) -> bool {
+    pub(super) fn options_input(
+        &mut self,
+        play: &mut Play,
+        input: OptionsInput,
+        time: Duration,
+    ) -> bool {
         match input {
             OptionsInput::Unused => return false,
             OptionsInput::Used => {}
@@ -730,7 +759,10 @@ impl Ui {
                     self.stack.close(play, ScreenId::Options, time);
                 }
             }
-            OptionsInput::Copy(text) => self.requests.push(HostRequest::CopyText(text)),
+            OptionsInput::Copy(text) => {
+                self.requests.push(HostRequest::CopyText(text));
+                self.modal.seed_copied_until = Some(time + SEED_COPIED);
+            }
             OptionsInput::Classic(on) => {
                 self.requests.push(HostRequest::Classic(on));
                 self.stack.close(play, ScreenId::Options, time);
@@ -1212,12 +1244,23 @@ impl Ui {
                         let offset = self.modal.items_scroll.unwrap_or(list.offset);
                         (sample.id, point.y, offset)
                     });
-                if let (Some(Top::Options), Some(id)) = (top, under) {
+                self.modal.options_drag = None;
+                if top == Some(Top::Options) && sample.kind != PointerKind::Mouse {
+                    // A finger can scroll the tab: a press there waits for the release.
+                    self.modal.options_drag = self
+                        .modal
+                        .options
+                        .drag_start(point, under)
+                        .map(|offset| (sample.id, point.y, offset));
+                }
+                if let (Some(Top::Options), Some(id), None) = (top, under, self.modal.options_drag)
+                {
                     let input = self.modal.options.click(play, id, point);
                     self.options_input(play, input, time);
                 }
             }
             PointerPhase::Move if self.items_drag(sample.id, point) => {}
+            PointerPhase::Move if self.options_drag(play, sample.id, point, time) => {}
             PointerPhase::Move => match (top, pressed) {
                 (Some(Top::Options), Some(id)) => {
                     let input = self.modal.options.drag(play, id, point);
@@ -1231,6 +1274,7 @@ impl Ui {
             },
             PointerPhase::Up => {
                 self.modal.items_drag = None;
+                let options_tap = self.modal.options_drag.take().is_some();
                 if let Some(id) = pressed {
                     self.modal.press = None;
                     if under == Some(id) {
@@ -1239,7 +1283,12 @@ impl Ui {
                                 let input = self.modal.journal.click(id);
                                 self.journal_input(play, input, time);
                             }
-                            Some(Top::Options) => {}
+                            Some(Top::Options) => {
+                                if options_tap {
+                                    let input = self.modal.options.click(play, id, point);
+                                    self.options_input(play, input, time);
+                                }
+                            }
                             _ => {
                                 self.modal.pointer_press = true;
                                 self.press_screen(play, id, time);
@@ -1252,6 +1301,7 @@ impl Ui {
             PointerPhase::Cancel => {
                 self.modal.press = None;
                 self.modal.items_drag = None;
+                self.modal.options_drag = None;
             }
             PointerPhase::Down | PointerPhase::Leave => {}
         }
@@ -1277,6 +1327,32 @@ impl Ui {
         }
         self.modal.press = None;
         self.modal.items_scroll = Some((start - moved / list.px).clamp(0.0, list.max));
+        true
+    }
+
+    /// A move of a finger that drags the tab of Options. Past the tap distance the tab
+    /// follows the finger, and the press does nothing. True when it drags.
+    fn options_drag(
+        &mut self,
+        play: &mut Play,
+        pointer: u64,
+        point: PointF,
+        time: Duration,
+    ) -> bool {
+        let Some((id, start_y, start)) = self.modal.options_drag else {
+            return false;
+        };
+        if id != pointer {
+            return false;
+        }
+        let moved = point.y - start_y;
+        let k = self.modal.options.scale();
+        if self.modal.press.is_some() && moved.abs() <= crate::input::tap::TAP_MAX_DISTANCE * k {
+            return true;
+        }
+        self.modal.press = None;
+        let input = self.modal.options.drag_scroll(start, moved);
+        self.options_input(play, input, time);
         true
     }
 
