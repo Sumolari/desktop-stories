@@ -12,13 +12,13 @@
 // Back, the D-pad and the left stick are the directions. `?tv=touch` is the 1st
 // generation remote. `?bench` runs the benchmark (app/bench.js) in place of a game.
 
-import { WebGame } from "./app/wasm.js";
+import { WebGame, wasmMemoryBytes } from "./app/wasm.js";
 import { addFile, fetchBytes, loadServedFiles, serveWorldFiles } from "./app/files.js";
 import * as audio from "./app/audio.js";
 import { createUiHost } from "./app/ui-host.js";
 import { createBench, histogram, histogramText } from "./app/bench.js";
 import { createFpsChart } from "./app/fps-chart.js";
-import { keepScreenOn } from "./app/wake-lock.js";
+import { keepScreenOn, screenLockState } from "./app/wake-lock.js";
 import { createClassic, firstZone, log, startWith } from "./classic.js";
 
 const $ = (id) => document.getElementById(id);
@@ -129,12 +129,33 @@ async function begin(daw, exe) {
     },
   });
   if (benchSeconds > 0) {
+    let soundFont = "";
+    audio.onSoundFontNote((text) => {
+      soundFont = text || "none or done";
+    });
+    // A tap on the box (not on the game, which the scripted player plays) gives the page
+    // the user activation that the screen wake lock needs.
+    let benchText = "";
+    const showBench = () => {
+      const lockHint = screenLockState() === "on" ? "" : "\nTap this box once to keep the screen on.";
+      $("bench-result").hidden = false;
+      $("bench-result").textContent = benchText + lockHint;
+    };
+    $("bench-result").addEventListener("click", () => setTimeout(showBench, 500));
     bench = createBench(game, {
       seconds: benchSeconds,
       renderer: () => host.choice,
+      status: () => {
+        showBench();
+        return {
+          wasm_mb: Math.round(wasmMemoryBytes() / 1048576),
+          sound_font: soundFont,
+          screen_lock: screenLockState(),
+        };
+      },
       show: (text) => {
-        $("bench-result").hidden = false;
-        $("bench-result").textContent = text;
+        benchText = text;
+        showBench();
       },
     });
   }
@@ -305,6 +326,8 @@ function keepMetrics(time, fps, mean) {
     audio: Number(mean("audio")),
     rust: timing.rust,
     renderer: $("renderer").textContent,
+    gpu_notes: host?.gpuNotes ?? [],
+    screen_lock: screenLockState(),
     view: classicView ? "classic" : "new",
     viewport: `${innerWidth}x${innerHeight}@${devicePixelRatio}`,
     agent: navigator.userAgent,

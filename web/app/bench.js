@@ -3,7 +3,9 @@
 // plays one minute in each world of the benchmark seeds, with the renderer that the page
 // chose. The page measures each display frame: the time between two frames and the work of
 // the page. At the end it shows the results and uploads them to `da-web serve`
-// (web/metrics/bench-<time>.json).
+// (web/metrics/bench-<time>.json). While it runs, it uploads its progress every
+// `PROGRESS_MS` (web/metrics/bench-<time>-progress.json): when the browser stops the page
+// (a reload in the middle of a run), the last progress tells what the page did before.
 
 /** Frame-interval buckets in ms: up to 120 Hz, 60 Hz, 30 Hz, and slower. */
 export const BUCKETS = [9.2, 17.5, 34];
@@ -30,6 +32,8 @@ const round = (value) => Math.round(value * 100) / 100;
 
 /** The names of the parts of `WebGame::ui_frame_parts`. */
 const PARTS = ["ui", "fog", "upload", "draw", "present"];
+/** The time between two progress uploads. */
+const PROGRESS_MS = 5000;
 /** A frame with more work than this (in ms) is slow: it does not fit in a 120 Hz frame. */
 const SLOW_MS = 8.3;
 
@@ -86,9 +90,10 @@ function summary(seed, frames, stats, renderer) {
  * Makes the benchmark of `game`. `start()` starts the first seed in place of the start of
  * the program; `frame(time, work, parts)` counts each display frame (`parts`: the Rust
  * parts of `WebGame::ui_frame_parts`). `show(text)` shows the
- * results, and `renderer()` names the renderer of the page.
+ * results, `renderer()` names the renderer of the page, and `status()` gives what the
+ * progress uploads keep (for example the memory size).
  */
-export function createBench(game, { seconds, show, renderer }) {
+export function createBench(game, { seconds, show, renderer, status }) {
   const count = game.constructor.bench_seed_count();
   const session = new Date().toISOString().replace(/[:.]/g, "-");
   const results = [];
@@ -98,6 +103,28 @@ export function createBench(game, { seconds, show, renderer }) {
   let last = 0;
   let frames = [];
   let done = false;
+  let sent = 0;
+  const history = [];
+
+  function upload(name, report) {
+    const body = new FormData();
+    body.append("file", new Blob([JSON.stringify(report, null, 1)], { type: "application/json" }), name);
+    fetch("upload?path=/metrics", { method: "POST", body, redirect: "manual" }).catch(() => {});
+  }
+
+  function progress(time) {
+    if (time - sent < PROGRESS_MS) return;
+    sent = time;
+    history.push({ seed_index: index, seconds: round((time - started) / 1000), frames: frames.length, ...status?.() });
+    upload(`bench-${session}-progress.json`, {
+      session,
+      agent: navigator.userAgent,
+      viewport: `${innerWidth}x${innerHeight}@${devicePixelRatio}`,
+      renderer: renderer(),
+      history,
+      results,
+    });
+  }
 
   function next(time) {
     index += 1;
@@ -123,9 +150,7 @@ export function createBench(game, { seconds, show, renderer }) {
         `${result.slow.frames} slow frames, their rust ms: ${PARTS.map((name) => `${name} ${result.slow.parts[name]}`).join(" ")}`,
     );
     show(`Benchmark done (${results[0]?.renderer ?? "?"}):\n${lines.join("\n")}`);
-    const body = new FormData();
-    body.append("file", new Blob([JSON.stringify(report, null, 1)], { type: "application/json" }), `bench-${session}.json`);
-    fetch("upload?path=/metrics", { method: "POST", body, redirect: "manual" }).catch(() => {});
+    upload(`bench-${session}.json`, report);
   }
 
   return {
@@ -136,6 +161,7 @@ export function createBench(game, { seconds, show, renderer }) {
       if (done || index < 0) return;
       if (last > 0) frames.push({ interval: time - last, work, parts: Array.from(parts ?? []) });
       last = time;
+      progress(time);
       if (time - started < seconds * 1000) return;
       results.push(summary(seed, frames, game.bench_stats(), renderer()));
       next(time);

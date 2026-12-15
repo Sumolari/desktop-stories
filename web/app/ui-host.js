@@ -41,6 +41,8 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
   }
 
   let choice;
+  // Why a renderer was not used, for the metrics of a phone run (no console there).
+  const gpuNotes = window.isSecureContext ? [] : ["not a secure context: no WebGPU"];
   const [width, height] = viewportSize();
   if (!forceCpu) {
     for (const webgpu of [true, false]) {
@@ -55,7 +57,9 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
         game.ui_use_gpu(gpu);
         break;
       } catch (error) {
-        log(`UI: ${webgpu ? "WebGPU" : "WebGL2"} not used: ${error.message ?? error}`);
+        const note = `${webgpu ? "WebGPU" : "WebGL2"} not used: ${error.message ?? error}`;
+        gpuNotes.push(note);
+        log(`UI: ${note}`);
       }
     }
   }
@@ -312,6 +316,7 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
 
   return {
     choice: game.ui_renderer(),
+    gpuNotes,
     frame,
     /** A key event of the window. Gives whether the page must not do its default action. */
     key(event, down) {

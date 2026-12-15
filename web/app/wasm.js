@@ -22,6 +22,9 @@ export const simd =
   !new URLSearchParams(location.search).has("nosimd") && WebAssembly.validate(SIMD_TEST_MODULE);
 
 const glue = await import(simd ? "../pkg/simd/da_web.js" : "../pkg/base/da_web.js");
-await glue.default();
+const exports = await glue.default();
 
 export const { WebGame } = glue;
+
+/** The size of the WebAssembly memory in bytes (it grows and never gets smaller). */
+export const wasmMemoryBytes = () => exports.memory?.buffer.byteLength ?? 0;
