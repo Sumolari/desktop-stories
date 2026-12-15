@@ -96,7 +96,6 @@ pub mod ids {
     /// The tab panel: the scroll area.
     pub const PANEL: WidgetId = WidgetId(7003);
     pub const RESET_ALL: WidgetId = WidgetId(7004);
-    pub const DEBUG_MODE: WidgetId = WidgetId(7005);
     pub const CLASSIC: WidgetId = WidgetId(7006);
     pub const DIFFICULTY: WidgetId = WidgetId(7007);
     pub const SPEED: WidgetId = WidgetId(7008);
@@ -184,10 +183,9 @@ const EXAMPLE_WORLDS: [(&str, &str, Option<&str>); 6] = [
     ),
 ];
 
-const DEBUG_NOTE: &str = "Debug mode is on. Players never see this tab. To turn debug mode on: \
-                          on the desktop, start the game with a command line flag; on a phone \
-                          or tablet, shake the device 3 times; on the web, add ?debug to the \
-                          page address.";
+const DEBUG_NOTE: &str = "Debug mode is on. Players never see this tab: only a debug build, or \
+                          the page of the development server with ?debug in its address, is in \
+                          debug mode.";
 
 const CAPTURE_HINT: &str = "Click a key or a button to change it. Esc stops the wait.";
 
@@ -202,8 +200,9 @@ pub trait OptionsCore: BindingCore {
     fn toggles(&self) -> Toggles;
     fn set_toggle(&mut self, toggle: Toggle, on: bool);
     fn debug_mode(&self) -> bool;
-    fn set_debug_mode(&mut self, on: bool);
     fn synthesizer(&self) -> Synthesizer;
+    /// The synthesizers that can play (the FM ones need their driver files).
+    fn synthesizers(&self) -> Vec<Synthesizer>;
     fn set_synthesizer(&mut self, synthesizer: Synthesizer);
 }
 
@@ -244,12 +243,12 @@ impl OptionsCore for Play {
         Self::debug_mode(self)
     }
 
-    fn set_debug_mode(&mut self, on: bool) {
-        Self::set_debug_mode(self, on);
-    }
-
     fn synthesizer(&self) -> Synthesizer {
         Self::synthesizer(self)
+    }
+
+    fn synthesizers(&self) -> Vec<Synthesizer> {
+        Self::synthesizers(self)
     }
 
     fn set_synthesizer(&mut self, synthesizer: Synthesizer) {
@@ -268,6 +267,8 @@ pub struct OptionsValues {
     pub toggles: Toggles,
     pub debug: bool,
     pub synthesizer: Synthesizer,
+    /// Whether each synthesizer of `Synthesizer::ALL` can play.
+    pub synthesizers: [bool; Synthesizer::ALL.len()],
 }
 
 impl OptionsValues {
@@ -280,6 +281,10 @@ impl OptionsValues {
             toggles: core.toggles(),
             debug: core.debug_mode(),
             synthesizer: core.synthesizer(),
+            synthesizers: {
+                let available = core.synthesizers();
+                Synthesizer::ALL.map(|synthesizer| available.contains(&synthesizer))
+            },
         }
     }
 }
@@ -1003,10 +1008,6 @@ impl OptionsPage {
         if id == ids::CLOSE {
             return OptionsInput::Close;
         }
-        if id == ids::DEBUG_MODE {
-            core.set_debug_mode(!core.debug_mode());
-            return OptionsInput::Used;
-        }
         if id == ids::COPY_SEED {
             return self.seed.map_or(OptionsInput::Used, |seed| {
                 OptionsInput::Copy(seed_digits(seed))
@@ -1224,16 +1225,6 @@ fn sound_tab(body: &mut Body<'_>, view: &OptionsView<'_>) {
             },
         });
     }
-    body.group("Music synthesizer");
-    let synths: Vec<ButtonSpec<'_>> = Synthesizer::ALL
-        .iter()
-        .enumerate()
-        .map(|(index, &synth)| ButtonSpec {
-            pressed: Some(synth == values.synthesizer),
-            ..ButtonSpec::new(WidgetId(ids::SYNTH_FIRST + index as u64), synth.name())
-        })
-        .collect();
-    body.choices("Music synthesizer", &synths, CHOICE, Some(2));
     if let Some(note) = view.sound_font_note {
         body.muted(note);
     }
@@ -1302,13 +1293,6 @@ fn game_tab(body: &mut Body<'_>, view: &OptionsView<'_>) {
             Some(info.description),
         );
     }
-    body.group("Debug");
-    body.switch(
-        ids::DEBUG_MODE,
-        "Show the world and zone numbers",
-        values.debug,
-        None,
-    );
 }
 
 fn debug_tab(body: &mut Body<'_>, view: &OptionsView<'_>) {
@@ -1332,6 +1316,18 @@ fn debug_tab(body: &mut Body<'_>, view: &OptionsView<'_>) {
     if let Some(on) = view.classic {
         body.switch(ids::CLASSIC, "Classic Windows 3.1 window", on, None);
     }
+    body.group("Music synthesizer");
+    // The Windows synthesizers show only with their driver files (msadlib.drv, sb16.vxd).
+    let synths: Vec<ButtonSpec<'_>> = Synthesizer::ALL
+        .iter()
+        .enumerate()
+        .filter(|&(index, _)| values.synthesizers[index])
+        .map(|(index, &synth)| ButtonSpec {
+            pressed: Some(synth == values.synthesizer),
+            ..ButtonSpec::new(WidgetId(ids::SYNTH_FIRST + index as u64), synth.name())
+        })
+        .collect();
+    body.choices("Music synthesizer", &synths, CHOICE, Some(2));
     body.group("Example worlds");
     let examples: Vec<ButtonSpec<'_>> = EXAMPLE_WORLDS
         .iter()

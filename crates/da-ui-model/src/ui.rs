@@ -154,6 +154,8 @@ pub enum Cursor {
     Arrow,
     /// Over an element that does something on a press.
     Hand,
+    /// Over an item in the view that the hero can take (`Play::item_at`).
+    Grab,
     /// Over a control that is disabled now (its accessibility node is disabled).
     NotAllowed,
     /// The game hides the cursor (`Play::hides_cursor`).
@@ -253,6 +255,8 @@ pub struct Ui {
     pointers: Pointers,
     hits: HitMap,
     hover: Hover,
+    /// The place of the pointer that hovers, for the grab cursor over an item of the view.
+    hover_point: Option<PointF>,
     focus: Option<WidgetId>,
     a11y: A11yTree,
     /// The last scene, and the state, layout and screens that made it.
@@ -318,6 +322,7 @@ impl Ui {
             pointers: Pointers::default(),
             hits: HitMap::new(),
             hover: Hover::default(),
+            hover_point: None,
             focus: None,
             a11y: A11yTree::new(),
             previous: None,
@@ -887,6 +892,7 @@ impl Ui {
     }
 
     fn hover_at(&mut self, point: Option<PointF>) {
+        self.hover_point = point;
         self.hover.update(&self.hits, point);
     }
 
@@ -1058,6 +1064,17 @@ impl Ui {
             .is_some_and(|node| node.disabled)
     }
 
+    fn hovers_item_in_view(&self, play: &Play) -> bool {
+        let (Some(point), Some(view)) = (self.hover_point, self.view_rect()) else {
+            return false;
+        };
+        if !view.contains(point) {
+            return false;
+        }
+        let (x, y) = crate::input::play_point::play_area_pixel(point.x, point.y, view);
+        play.item_at(x, y)
+    }
+
     fn cursor(&self, play: &Play) -> Cursor {
         if play.hides_cursor() {
             return Cursor::Hidden;
@@ -1074,6 +1091,7 @@ impl Ui {
         }
         let map_available = play.has_map();
         match self.hover.current().and_then(hud::target) {
+            Some(HudTarget::View) | None if self.hovers_item_in_view(play) => Cursor::Grab,
             Some(HudTarget::View | HudTarget::Weapon) | None => Cursor::Arrow,
             Some(HudTarget::MapButton) if !map_available => Cursor::NotAllowed,
             Some(_) => Cursor::Hand,

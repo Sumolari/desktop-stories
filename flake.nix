@@ -48,7 +48,8 @@
           # features of the rustc wasm32-unknown-unknown target
           # (`rustc --print cfg --target wasm32-unknown-unknown`), with simd for the SIMD build.
           #
-          # `da-web serve` then serves the web
+          # `da-web` alone is the release build. `da-web serve` builds with the feature
+          # `dev-tools` of da-web (only then does `?debug` turn debug mode on), then serves the web
           # folder on port 8000 of all network interfaces, also for other devices of the
           # local network (browsers do not load WebAssembly from file://). Some browsers give
           # gamepads only to secure pages: http://localhost is one, a LAN address is not.
@@ -67,12 +68,15 @@
             set -e
             pkg="$PROJECT_ROOT/web/pkg"
             rm -rf "$pkg"
+            features=""
+            if [ "''${1:-}" = serve ]; then features="--features=dev-tools"; fi
             # $1: the build name, $2: the rustc flags, then the wasm-opt flags of the build.
             build_web() {
               name="$1"
               target="$PROJECT_ROOT/target/web-$1"
+              # shellcheck disable=SC2086
               RUSTFLAGS="$2" cargo build --quiet --release --manifest-path "$PROJECT_ROOT/Cargo.toml" \
-                --package da-web --target wasm32-unknown-unknown --target-dir "$target"
+                --package da-web $features --target wasm32-unknown-unknown --target-dir "$target"
               shift 2
               wasm-bindgen --target web --no-typescript --out-dir "$pkg/$name" \
                 "$target/wasm32-unknown-unknown/release/da_web.wasm"

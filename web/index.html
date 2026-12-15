@@ -65,10 +65,22 @@
   <label>Program (<code>deskadv.exe</code> or <code>deskadv.ex_</code>)
     <input type="file" id="exe" accept=".exe,.ex_" required></label><br>
   <label>Sounds, music and help, if you want them (all <code>.wav</code>, <code>.wa_</code>,
-    <code>.mid</code> and <code>.mi_</code> files, and <code>deskadv.hl_</code>; for the
-    Windows 3.11 and Windows 95 synthesizers, also <code>msadlib.drv</code> of Windows 3.1
-    and <code>sb16.vxd</code> of Windows 95)
-    <input type="file" id="sounds" accept=".wav,.wa_,.mid,.mi_,.hlp,.hl_,.drv,.dr_,.vxd,.vx_" multiple></label><br>
+    <code>.mid</code> and <code>.mi_</code> files, and <code>deskadv.hl_</code>)
+    <input type="file" id="sounds" accept=".wav,.wa_,.mid,.mi_,.hlp,.hl_" multiple></label><br>
+  <fieldset id="debug-files" hidden>
+    <legend>Debug: music synthesizer</legend>
+    <label>Driver files of the Windows synthesizers (<code>msadlib.drv</code> of Windows 3.1
+      for Windows 3.11, <code>sb16.vxd</code> of Windows 95 for Windows 95)
+      <input type="file" id="drivers" accept=".drv,.dr_,.vxd,.vx_" multiple></label><br>
+    <label>Synthesizer
+      <select id="synthesizer">
+        <option>Modern</option>
+        <option>Simple</option>
+        <option>Windows 3.11</option>
+        <option>Windows 95</option>
+      </select></label>
+    (a Windows synthesizer needs its driver file; you can also change it in Settings › Debug)
+  </fieldset>
   <button>Load</button>
   <output id="load-error"></output>
 </form>

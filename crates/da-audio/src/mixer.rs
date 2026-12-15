@@ -24,6 +24,8 @@ pub struct Mixer {
     plays: u64,
     /// False after `WaveMixActivate(FALSE)` (see [`Mixer::activate_waves`]).
     waves_active: bool,
+    /// See [`Mixer::set_paused`].
+    paused: bool,
     gains: Gains,
 }
 
@@ -128,6 +130,7 @@ impl Mixer {
             music: Vec::new(),
             plays: 0,
             waves_active: true,
+            paused: false,
             gains: Gains::default(),
         }
     }
@@ -162,6 +165,17 @@ impl Mixer {
     /// and go on from the same place later, and a new sound is lost. The music goes on.
     pub fn activate_waves(&mut self, active: bool) {
         self.waves_active = active;
+    }
+
+    /// While paused, the mix is silent: the sounds and the music wait and go on from the
+    /// same place later. Not in the original (see `da_frontend`, the pause of the game).
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+    }
+
+    #[must_use]
+    pub const fn paused(&self) -> bool {
+        self.paused
     }
 
     /// Plays music file `id` from its start; the other music files go on.
@@ -211,6 +225,9 @@ impl Mixer {
     /// Writes the next samples into `out`.
     pub fn mix(&mut self, out: &mut [f32]) {
         out.fill(0.0);
+        if self.paused {
+            return;
+        }
         let rate = self.rate;
         let Gains { music, waves } = self.gains;
         for channel in self.channels.iter_mut().filter(|_| self.waves_active) {
@@ -249,6 +266,22 @@ mod tests {
             rate: 100,
             samples: samples.to_vec(),
         }))
+    }
+
+    #[test]
+    fn a_pause_keeps_the_place_of_the_sounds_and_the_music() {
+        let mut mixer = Mixer::new(100);
+        mixer.play_wave(pcm(&[0.1, 0.2]));
+        mixer.play_music(0, track(&[0.01, 0.02]));
+        let mut out = [0.0; 1];
+        mixer.mix(&mut out);
+        assert!((out[0] - 0.11).abs() < 1e-6, "{out:?}");
+        mixer.set_paused(true);
+        mixer.mix(&mut out);
+        assert_eq!(out, [0.0]);
+        mixer.set_paused(false);
+        mixer.mix(&mut out);
+        assert!((out[0] - 0.22).abs() < 1e-6, "the next samples: {out:?}");
     }
 
     #[test]

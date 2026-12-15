@@ -590,3 +590,68 @@ fn the_attack_button_mode_follows_the_game() {
     assert_eq!(mode(false, false, false, true), Attack);
     assert_eq!(mode(false, false, false, false), Off);
 }
+
+/// A selected weapon shows in the weapon box as the weapon to equip, with the way to equip
+/// it: the use prompt for keys and a gamepad, a drag for a mouse and touch.
+#[test]
+fn a_selected_weapon_shows_in_the_weapon_box_with_the_way_to_equip_it() {
+    let texts = |state: &HudState| {
+        let layout = compute_layout(Viewport::new(1440.0, 900.0, 1.0));
+        let out = build(state, &layout, &FakePainter);
+        let part = out
+            .parts
+            .iter()
+            .find(|part| part.id == part_id::HEALTH)
+            .expect("the health part");
+        let symbols = part
+            .items
+            .iter()
+            .filter(|item| matches!(item, DrawItem::Fill { paint: Paint::Solid(color), .. } if *color == Rgba::rgb(1, 2, 3)))
+            .count();
+        let words: Vec<String> = part
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                DrawItem::Text(line) => Some(line.spans[0].text.to_lowercase()),
+                _ => None,
+            })
+            .collect();
+        (words, symbols)
+    };
+    let enter = PromptSymbol::Keys(vec![vec![KeyCap::Text("Enter".to_owned())]]);
+    for (input, label) in [
+        (InputKind::Mouse, "weapon · drag here to equip"),
+        (InputKind::Touch, "weapon · drag here to equip"),
+        (InputKind::Keyboard, "weapon ·"),
+        (InputKind::Gamepad, "weapon ·"),
+    ] {
+        let mut state = HudState {
+            input,
+            ..sample_state()
+        };
+        state.items[2].kind = ItemKind::Weapon;
+        state.items[2].name = "Knife".to_owned();
+        state.item_prompts.use_item = Some(enter.clone());
+        let (words, symbols) = texts(&state);
+        let at = words
+            .iter()
+            .position(|word| word.starts_with("weapon"))
+            .expect("the label");
+        assert_eq!(
+            words[at..at + 2],
+            [label, "knife"][..],
+            "{input:?}: {words:?}"
+        );
+        let keys = matches!(input, InputKind::Keyboard | InputKind::Gamepad);
+        assert_eq!(
+            words.last().map(String::as_str) == Some("to equip"),
+            keys,
+            "{input:?}"
+        );
+        assert_eq!(symbols, usize::from(keys), "{input:?}");
+
+        state.items[2].kind = ItemKind::Other;
+        let (words, _) = texts(&state);
+        assert!(words.contains(&"whip".to_owned()), "{input:?}: {words:?}");
+    }
+}

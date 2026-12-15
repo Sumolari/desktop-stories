@@ -146,8 +146,13 @@ export function createClassic(game) {
 /** One slider for each volume control of `da-frontend`. */
 function showVolumes(game) {
   const list = document.createElement("select");
-  for (const name of WebGame.synthesizer_names()) list.add(new Option(name, name));
-  list.value = game.synthesizer();
+  // The Windows synthesizers come with their driver files, maybe after this list is made.
+  const fill = () => {
+    list.replaceChildren(...game.synthesizer_names().map((name) => new Option(name, name)));
+    list.value = game.synthesizer();
+  };
+  fill();
+  list.addEventListener("focus", fill);
   list.addEventListener("change", () => {
     retrySoundFont();
     game.set_synthesizer(list.value);

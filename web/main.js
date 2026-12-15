@@ -6,7 +6,10 @@
 // The page has two views. The default is the Rust UI (app/ui-host.js): one canvas that
 // Rust draws. The classic view (classic.js), with the picture of the Windows 3.1 window and
 // the side panel, is a debug view: only with `?debug` (for example
-// http://localhost:8000/?debug), and then a button switches the views. `?cpu` makes the
+// http://localhost:8000/?debug), and then a button switches the views. `?debug` works only
+// with the build of the development server (`da-web serve`, `WebGame.debug_allowed()`):
+// the release build has no debug mode. In debug mode the file form also takes the driver
+// files of the Windows synthesizers and a synthesizer choice. `?cpu` makes the
 // Rust UI draw with the CPU. `?tv` makes the Rust UI act as on tvOS (Siri Remote, layout
 // T1) and a gamepad stands in for the remote: A is the press, X is Play/Pause, Start is
 // Back, the D-pad and the left stick are the directions. `?tv=touch` is the 1st
@@ -23,7 +26,7 @@ import { createClassic, firstZone, log, startWith } from "./classic.js";
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
-const debug = params.has("debug");
+const debug = params.has("debug") && WebGame.debug_allowed();
 const forceCpu = params.has("cpu");
 const benchSeconds = params.has("bench") ? Number(params.get("bench")) || 60 : 0;
 let bench = null;
@@ -65,6 +68,10 @@ $("load").addEventListener("submit", async (event) => {
     );
     await begin(daw, exe);
     for (const file of $("sounds").files) addFile(game, file.name, new Uint8Array(await file.arrayBuffer()), log);
+    if (debug) {
+      for (const file of $("drivers").files) addFile(game, file.name, new Uint8Array(await file.arrayBuffer()), log);
+      game.set_synthesizer($("synthesizer").value);
+    }
     startProgram();
   } catch (error) {
     $("load-error").textContent = `Cannot read the files: ${error.message ?? error}`;
@@ -87,7 +94,10 @@ try {
 } catch (error) {
   $("load-error").textContent = `Cannot read the files of the server: ${error.message ?? error}`;
 }
-if (!game) $("load").hidden = false;
+if (!game) {
+  $("load").hidden = false;
+  $("debug-files").hidden = !debug;
+}
 
 /** The start of the original: a game in a new world, without a key. The browser plays the
  * sounds only after the first click or key on the page. */

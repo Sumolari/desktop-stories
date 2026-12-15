@@ -319,6 +319,8 @@ impl WebGame {
             Box::new(Painter::new(Rc::clone(&text))),
         );
         ui.set_pointers(primary_coarse, any_fine);
+        self.play
+            .set_debug_mode(debug && cfg!(feature = "dev-tools"));
         // The page has the classic view: the Debug tab of Options shows its switch.
         ui.set_classic_switch(Some(false));
         self.ui = Some(WebUi {
@@ -707,6 +709,7 @@ impl WebGame {
         match self.ui.as_ref().map_or(Cursor::Arrow, |web| web.cursor) {
             Cursor::Arrow => "default",
             Cursor::Hand => "pointer",
+            Cursor::Grab => "grab",
             Cursor::NotAllowed => "not-allowed",
             Cursor::Hidden => "none",
         }

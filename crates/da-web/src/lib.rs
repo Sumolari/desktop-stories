@@ -380,10 +380,18 @@ impl WebGame {
         da_frontend::notices()
     }
 
-    /// The names of the music synthesizers.
+    /// Whether `?debug` can turn debug mode on: only in the build of the development
+    /// server (feature `dev-tools`).
     #[must_use]
-    pub fn synthesizer_names() -> Vec<String> {
-        Synthesizer::ALL
+    pub fn debug_allowed() -> bool {
+        cfg!(feature = "dev-tools")
+    }
+
+    /// The names of the music synthesizers that can play (see `Play::synthesizers`).
+    #[must_use]
+    pub fn synthesizer_names(&self) -> Vec<String> {
+        self.play
+            .synthesizers()
             .iter()
             .map(|synthesizer| synthesizer.name().to_owned())
             .collect()
@@ -395,7 +403,7 @@ impl WebGame {
         self.play.synthesizer().name().to_owned()
     }
 
-    /// Selects the music synthesizer by its name; the profile keeps it.
+    /// Selects the music synthesizer by its name, only in debug mode; the profile keeps it.
     ///
     /// # Errors
     /// Returns an error when no synthesizer has that name.

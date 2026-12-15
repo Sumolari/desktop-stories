@@ -9,6 +9,11 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# The debug tools of the development server (`da-web serve`): only with it does `?debug`
+# turn debug mode on. The release build has no way to turn it on.
+dev-tools = []
+
 [dependencies]
 da-engine = { path = "../da-engine" }
 da-formats = { path = "../da-formats" }

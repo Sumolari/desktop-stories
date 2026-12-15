@@ -398,6 +398,30 @@ fn hud_tv_siri_remote() {
     check_golden("hud-tv-1920x1080-remote", &draw_state(apple_tv(), &state));
 }
 
+/// A selected weapon shows in the weapon box with the way to equip it: the use prompt with
+/// a gamepad, a drag with a mouse.
+#[test]
+fn hud_selected_weapon_1440x900() {
+    for (input, name) in [
+        (InputKind::Gamepad, "hud-selected-weapon-gamepad-1440x900"),
+        (InputKind::Mouse, "hud-selected-weapon-mouse-1440x900"),
+    ] {
+        let mut state = HudState {
+            bubble: None,
+            ..state(input)
+        };
+        state.items[2] = HudItem {
+            tile: 512,
+            name: "Knife".to_owned(),
+            kind: ItemKind::Weapon,
+        };
+        check_golden(
+            name,
+            &draw_state(viewport(1440.0, 900.0, 1.0, input), &state),
+        );
+    }
+}
+
 /// Push mode of the remote is on: the selected-item panel says so.
 #[test]
 fn hud_tv_push_mode() {

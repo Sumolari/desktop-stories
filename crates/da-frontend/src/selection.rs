@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use da_engine::inventory::{DOWN_BUTTON, UP_BUTTON};
 use da_engine::window::{self, INVENTORY, INVENTORY_ROWS, PLAY_AREA, ROW_HEIGHT, Rect};
-use da_engine::{Command, GameState, MouseAction, MouseEvent, Point};
+use da_engine::{Command, GameState, MouseAction, MouseEvent, OBJECT_LAYER, Point, Position};
 use da_formats::GameData;
 use da_formats::tile::flags;
 
@@ -245,6 +245,35 @@ impl Play {
         }
     }
 
+    /// An item that the hero can take lies at the pixel (`x`, `y`) of
+    /// [`Play::play_area`]: a tile with [`flags::ITEM`] on the object layer of the cell.
+    /// The hero takes it when he walks into it. For the grab cursor of the modern UI.
+    #[must_use]
+    pub fn item_at(&self, x: i32, y: i32) -> bool {
+        let Some(session) = &self.session else {
+            return false;
+        };
+        let world = &session.state().world;
+        let origin = da_engine::view_origin(world.current_zone().width, world.hero.position);
+        let cell = |pixel: i32, origin: i32| usize::try_from((pixel + origin) / CELL).ok();
+        let (Some(cell_x), Some(cell_y)) = (cell(x, origin.x), cell(y, origin.y)) else {
+            return false;
+        };
+        (0..PLAY_AREA_CELLS).contains(&x.div_euclid(CELL))
+            && (0..PLAY_AREA_CELLS).contains(&y.div_euclid(CELL))
+            && world
+                .zone_state()
+                .tile(
+                    Position {
+                        x: cell_x,
+                        y: cell_y,
+                    },
+                    OBJECT_LAYER,
+                )
+                .and_then(|tile| self.game.tiles.get(usize::from(tile)))
+                .is_some_and(|tile| tile.flags & flags::ITEM != 0)
+    }
+
     /// The number key `index` of [`crate::Action::DropItem`] in [`UiMode::Modern`].
     /// Returns false in [`UiMode::Classic`], where the key drops the item.
     pub(crate) fn select_with_key(&mut self, index: usize) -> bool {
@@ -302,6 +331,10 @@ fn carry_messages(state: &GameState, index: usize) -> Vec<MouseEvent> {
     messages.extend(click_messages(center(row)));
     messages
 }
+
+/// The size of a cell in play-area pixels, and the cells across the play area.
+const CELL: i32 = 32;
+const PLAY_AREA_CELLS: i32 = 9;
 
 /// The `carry` messages put `item` on the cursor in `state`: the game allows the drag
 /// now.
@@ -399,6 +432,31 @@ mod tests {
         let origin = da_engine::view_origin(state.world.current_zone().width, hero);
         let center = |cell: usize| i32::try_from(cell).unwrap() * 32 + 16;
         (center(hero.x) - origin.x, center(hero.y) - origin.y)
+    }
+
+    #[test]
+    fn an_item_on_the_object_layer_is_under_the_pixels_of_its_cell() {
+        let mut play = playing(UiMode::Modern, &[]);
+        let (x, y) = hero_pixel(&play);
+        let world = &mut play.session.as_mut().unwrap().state_mut().world;
+        let hero = world.hero.position;
+        let right = Position {
+            x: hero.x + 1,
+            y: hero.y,
+        };
+        world
+            .zone_state_mut()
+            .set_tile(right, OBJECT_LAYER, Some(KEY));
+        assert!(play.item_at(x + 32, y));
+        assert!(
+            play.item_at(x + 16, y - 16),
+            "the top left pixel of the cell"
+        );
+        assert!(!play.item_at(x + 15, y), "the hero cell");
+        assert!(!play.item_at(x + 32, y + 300), "out of the play area");
+        let world = &mut play.session.as_mut().unwrap().state_mut().world;
+        world.zone_state_mut().set_tile(right, OBJECT_LAYER, None);
+        assert!(!play.item_at(x + 32, y));
     }
 
     fn selected(play: &Play) -> Option<(usize, u16, &'static str)> {

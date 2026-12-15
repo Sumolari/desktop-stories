@@ -55,8 +55,8 @@ const ADLIB_DRIVER_FILE: &str = "msadlib.drv";
 /// The Sound Blaster 16 driver of Windows 95, with the instrument bank of
 /// [`Synthesizer::Windows95`].
 const SB16_DRIVER_FILE: &str = "sb16.vxd";
-/// The optional driver files that give the instrument banks of the FM synthesizers, in
-/// lowercase and unpacked. Without them, the synthesizers use the Freedoom bank.
+/// The driver files that give the instrument banks of the FM synthesizers, in lowercase
+/// and unpacked. Without its file, an FM synthesizer is not available.
 pub const DRIVER_FILES: [&str; 2] = [ADLIB_DRIVER_FILE, SB16_DRIVER_FILE];
 
 /// How the front ends make the samples of the MIDI files.
@@ -64,12 +64,12 @@ pub const DRIVER_FILES: [&str; 2] = [ADLIB_DRIVER_FILE, SB16_DRIVER_FILE];
 pub enum Synthesizer {
     /// As Windows 3.11 with a Sound Blaster in QEMU: the FM arrangement (channels 13 to 16)
     /// on an OPL2 chip with the rules of the Windows Ad Lib driver, and its instruments when
-    /// the player gives [`ADLIB_DRIVER_FILE`], else the Freedoom bank.
+    /// the player gives [`ADLIB_DRIVER_FILE`] (else this synthesizer is not available).
     Windows3,
     /// As Windows 95 with a Sound Blaster 16: all 16 channels (both arrangements at once,
     /// drums only on channel 10) on the 18 channels of an OPL3 chip with the rules of the
     /// Sound Blaster 16 driver, and its instruments when the player gives
-    /// [`SB16_DRIVER_FILE`], else the Freedoom bank. (QEMU has only an OPL2, and there the
+    /// [`SB16_DRIVER_FILE`] (else this synthesizer is not available). (QEMU has only an OPL2, and there the
     /// channels 9 to 17 of the driver play on the channels 0 to 8.)
     Windows95,
     /// A modern SoundFont synthesizer (`rustysynth`) with the FluidR3Mono GM SoundFont, with
@@ -173,10 +173,10 @@ pub struct Audio {
     /// The MIDI files that this synthesizer cannot render.
     failed: HashSet<MusicSlot>,
     synthesizer: Synthesizer,
-    /// The instrument bank of [`Synthesizer::Windows3`].
-    adlib_bank: Arc<Bank>,
-    /// The instrument bank of [`Synthesizer::Windows95`].
-    sb16_bank: Arc<Bank>,
+    /// The instrument bank of [`Synthesizer::Windows3`], from [`ADLIB_DRIVER_FILE`].
+    adlib_bank: Option<Arc<Bank>>,
+    /// The instrument bank of [`Synthesizer::Windows95`], from [`SB16_DRIVER_FILE`].
+    sb16_bank: Option<Arc<Bank>>,
     /// The SoundFont of [`Synthesizer::Modern`], read when that synthesizer is first used.
     sound_font: Option<LoadedSoundFont>,
     /// [`Synthesizer::Modern`] was selected before its SoundFont came
@@ -225,11 +225,13 @@ impl Audio {
             theme_windows_3: None,
             midi_files: HashMap::new(),
             failed: HashSet::new(),
-            synthesizer: Synthesizer::Windows3,
-            adlib_bank: Arc::new(Bank::freedoom()),
-            sb16_bank: Arc::new(Bank::freedoom()),
+            // Simple needs no data: it plays until the SoundFont of Modern comes.
+            synthesizer: Synthesizer::Simple,
+            adlib_bank: None,
+            sb16_bank: None,
             sound_font: None,
-            modern_waits: false,
+            // Modern is the default synthesizer: it waits for its SoundFont.
+            modern_waits: true,
             program_waves: HashMap::new(),
             mixer: Mixer::new(AUDIO_RATE),
             play_sound: true,
@@ -299,20 +301,17 @@ impl Audio {
 
     fn source(&self, midi: &[u8]) -> Result<Box<dyn Source>, da_audio::Error> {
         match self.synthesizer {
-            Synthesizer::Windows3 => da_audio::fm::source(
-                midi,
-                AUDIO_RATE,
-                Arc::clone(&self.adlib_bank),
-                Arrangement::Base,
-                Driver::AdLib,
-            ),
-            Synthesizer::Windows95 => da_audio::fm::source(
-                midi,
-                AUDIO_RATE,
-                Arc::clone(&self.sb16_bank),
-                Arrangement::All,
-                Driver::Sb16,
-            ),
+            Synthesizer::Windows3 | Synthesizer::Windows95 => {
+                let (bank, arrangement, driver) = if self.synthesizer == Synthesizer::Windows3 {
+                    (&self.adlib_bank, Arrangement::Base, Driver::AdLib)
+                } else {
+                    (&self.sb16_bank, Arrangement::All, Driver::Sb16)
+                };
+                let bank = bank
+                    .clone()
+                    .ok_or_else(|| da_audio::Error::Unsupported("no driver file".to_owned()))?;
+                da_audio::fm::source(midi, AUDIO_RATE, bank, arrangement, driver)
+            }
             Synthesizer::Modern => match &self.sound_font {
                 Some(LoadedSoundFont(sound_font)) => {
                     da_audio::soundfont::source(midi, AUDIO_RATE, sound_font)
@@ -327,6 +326,10 @@ impl Audio {
     /// its samples while it plays, so the music starts at once: in a browser, all the samples
     /// of a file at once stop the page (and its sound) for seconds.
     fn music_track(&mut self, slot: MusicSlot) -> Option<Arc<Track>> {
+        if self.modern_waits && self.sound_font.is_none() {
+            // The bundled SoundFont is read when the first music plays, not at the start.
+            self.set_synthesizer(Synthesizer::Modern);
+        }
         let kept = match slot {
             MusicSlot::ThemeWindows3 => self.theme_windows_3.clone(),
             MusicSlot::Number(number) => self.music.get(&number).cloned(),
@@ -373,16 +376,37 @@ impl Audio {
         }
     }
 
+    /// The selected synthesizer: Modern also while it waits for its SoundFont (and the
+    /// last synthesizer plays).
     #[must_use]
     pub fn synthesizer(&self) -> Synthesizer {
-        self.synthesizer
+        if self.modern_waits {
+            Synthesizer::Modern
+        } else {
+            self.synthesizer
+        }
+    }
+
+    /// Whether `synthesizer` can play: the FM synthesizers need their driver files (see
+    /// [`Audio::add_driver_file`]). Modern can always be selected: it waits for its
+    /// SoundFont.
+    #[must_use]
+    pub fn available(&self, synthesizer: Synthesizer) -> bool {
+        match synthesizer {
+            Synthesizer::Windows3 => self.adlib_bank.is_some(),
+            Synthesizer::Windows95 => self.sb16_bank.is_some(),
+            Synthesizer::Modern | Synthesizer::Simple => true,
+        }
     }
 
     /// Selects the synthesizer of the MIDI files. The music that plays now goes on with the
-    /// new synthesizer.
+    /// new synthesizer. A synthesizer that is not [`Audio::available`] is not selected.
     /// Without a SoundFont (see [`Audio::add_sound_font`]), [`Synthesizer::Modern`] waits for
     /// it, and the last synthesizer plays.
     pub fn set_synthesizer(&mut self, synthesizer: Synthesizer) {
+        if !self.available(synthesizer) {
+            return;
+        }
         self.modern_waits = false;
         if synthesizer == Synthesizer::Modern && self.sound_font.is_none() {
             self.sound_font = bundled_sound_font();
@@ -401,7 +425,7 @@ impl Audio {
     /// file [`da_audio::soundfont::FLUID_FILE_NAME`] to [`Audio::add_sound_font`].
     #[must_use]
     pub fn sound_font_wanted(&self) -> bool {
-        self.modern_waits
+        self.modern_waits && !cfg!(feature = "bundled-soundfont")
     }
 
     /// Takes the SoundFont of [`Synthesizer::Modern`], packed by [`da_audio::sf2_pack`] or
@@ -433,11 +457,11 @@ impl Audio {
             SB16_DRIVER_FILE => (&mut self.sb16_bank, Synthesizer::Windows95),
             _ => return Err(error(&"not a driver file")),
         };
-        *bank = Arc::new(if synthesizer == Synthesizer::Windows3 {
+        *bank = Some(Arc::new(if synthesizer == Synthesizer::Windows3 {
             adlib_bank(&bytes).map_err(|e| error(&e))?
         } else {
             Bank::from_sb16_vxd(&bytes).map_err(|e| error(&e))?
-        });
+        }));
         if self.synthesizer == synthesizer {
             self.remake_all_music();
         }
@@ -544,6 +568,17 @@ impl Audio {
     /// when the window is minimized and `WaveMixActivate(TRUE)` at its restore.
     pub fn set_minimized(&mut self, minimized: bool) {
         self.mixer.activate_waves(!minimized);
+    }
+
+    /// The pause of the game: the sounds and the music wait (see `Mixer::set_paused`).
+    pub fn set_paused(&mut self, paused: bool) {
+        self.mixer.set_paused(paused);
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub const fn paused(&self) -> bool {
+        self.mixer.paused()
     }
 
     /// "Música Activada": off also stops the music.
@@ -665,7 +700,10 @@ mod tests {
                 )
             })
             .collect();
-        Audio::new(&game)
+        // Simple needs no data, so the tests of the music do not wait for a SoundFont.
+        let mut audio = Audio::new(&game);
+        audio.set_synthesizer(Synthesizer::Simple);
+        audio
     }
 
     /// A MIDI file with one note.
@@ -682,6 +720,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "bundled-soundfont")]
     fn music_is_made_at_its_first_play_and_the_playing_music_again_after_a_new_synthesizer() {
         let mut audio = audio();
         audio.add_file("s14.mid", &midi()).unwrap();
@@ -694,20 +733,33 @@ mod tests {
         audio.sound(FIRST_MUSIC);
         assert!(audio.music.contains_key(&FIRST_MUSIC));
         let before = Arc::clone(&audio.music[&FIRST_MUSIC]);
-        audio.set_synthesizer(Synthesizer::Simple);
+        audio.set_synthesizer(Synthesizer::Modern);
         let after = audio
             .music
             .get(&FIRST_MUSIC)
             .expect("a new synthesizer makes the music that plays again at once");
         assert!(!Arc::ptr_eq(&before, after));
         audio.mixer.stop_music();
-        audio.set_synthesizer(Synthesizer::Windows95);
+        audio.set_synthesizer(Synthesizer::Simple);
         assert!(
             audio.music.is_empty(),
             "the music that does not play is made at its next play"
         );
         audio.sound(FIRST_MUSIC);
         assert!(audio.music.contains_key(&FIRST_MUSIC));
+    }
+
+    #[test]
+    fn the_fm_synthesizers_need_their_driver_files() {
+        let mut audio = audio();
+        for synthesizer in [Synthesizer::Windows3, Synthesizer::Windows95] {
+            assert!(!audio.available(synthesizer));
+            audio.set_synthesizer(synthesizer);
+            assert_eq!(audio.synthesizer(), Synthesizer::Simple);
+        }
+        assert!(audio.available(Synthesizer::Modern) && audio.available(Synthesizer::Simple));
+        assert!(audio.add_driver_file("msadlib.drv", b"MZ").is_err());
+        assert!(!audio.available(Synthesizer::Windows3));
     }
 
     fn music(level: f32) -> Arc<Track> {
@@ -725,7 +777,8 @@ mod tests {
         let mut audio = audio();
         audio.set_synthesizer(Synthesizer::Modern);
         assert!(audio.sound_font_wanted());
-        assert_eq!(audio.synthesizer(), Synthesizer::Windows3);
+        assert_eq!(audio.synthesizer(), Synthesizer::Modern, "the selected one");
+        assert_eq!(audio.synthesizer, Synthesizer::Simple, "the one that plays");
         assert!(audio.add_sound_font(b"RIFF").is_err());
         assert!(audio.sound_font_wanted());
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

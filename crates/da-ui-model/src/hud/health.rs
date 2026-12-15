@@ -7,6 +7,7 @@ use super::draw::{Ctx, Text, boxed, dark_panel, hit, outset, shadow};
 use super::{DragState, HudItem, HudOut, HudState, part_id, tile_source, widget_id};
 use crate::a11y::{A11yNode, A11yRole};
 use crate::hud_geometry::{HealthState, health_state};
+use crate::input::detect::InputKind;
 use crate::layout::{LayoutKind, Part as Region};
 use crate::theme::{FontRole, faded, gold, panel, rgba, text};
 use crate::{Dash, DrawItem, Image, Paint, PointF, RectF, Shape, Stroke, TextStyle, TextureId};
@@ -167,27 +168,50 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
         (!narrow_line).then(|| (label_text(ctx, "Health", z.label, look), text::MUTED)),
         value,
     );
-    // Weapon row.
-    let ghost = state
-        .drag
-        .filter(|drag| is_weapon(state, drag))
-        .map(|drag| (state.items[drag.item].tile, drag.over_weapon));
+    // Weapon row. A dragged weapon, or else a selected weapon, shows in the box as the
+    // weapon to equip.
+    let dragged = state.drag.filter(|drag| is_weapon(state, drag));
+    let to_equip = dragged.map(|drag| drag.item).or_else(|| {
+        state.selected.filter(|&index| {
+            state
+                .items
+                .get(index)
+                .is_some_and(|item| item.kind == super::ItemKind::Weapon)
+        })
+    });
+    let ghost = to_equip.map(|index| {
+        (
+            state.items[index].tile,
+            dragged.is_some_and(|drag| drag.over_weapon),
+        )
+    });
     let slot = RectF::new(weapon_row.x, weapon_row.y, ring_side, ring_side);
     weapon_slot(&mut items, ctx, slot, &z, state.weapon.as_ref(), ghost);
     let shown_tile = ghost
         .map(|(tile, _)| tile)
         .or(state.weapon.as_ref().map(|w| w.tile));
-    let name = match (ghost, &state.weapon) {
-        (Some(_), _) => state
-            .drag
-            .map_or_else(String::new, |drag| state.items[drag.item].name.clone()),
+    let name = match (to_equip, &state.weapon) {
+        (Some(index), _) => state.items[index].name.clone(),
         (None, Some(weapon)) => weapon.name.clone(),
         (None, None) => "None".to_owned(),
     };
-    let label = if ghost.is_some() {
-        "Weapon · drop to equip"
-    } else {
-        "Weapon"
+    // With keys or a gamepad, the prompt of "use item" shows between the two parts.
+    let use_symbols = match &state.item_prompts.use_item {
+        Some(prompt)
+            if dragged.is_none()
+                && ghost.is_some()
+                && matches!(state.input, InputKind::Keyboard | InputKind::Gamepad) =>
+        {
+            Ctx::prompt_symbols(prompt)
+        }
+        _ => Vec::new(),
+    };
+    let label = match (dragged, ghost, state.input) {
+        (Some(_), _, _) => "Weapon · drop to equip",
+        (None, None, _) => "Weapon",
+        (None, Some(_), _) if !use_symbols.is_empty() => "Weapon ·",
+        (None, Some(_), InputKind::Keyboard | InputKind::Gamepad) => "Weapon · use to equip",
+        (None, Some(_), InputKind::Mouse | InputKind::Touch) => "Weapon · drag here to equip",
     };
     let label_color = if ghost.is_some() {
         gold::GOLD
@@ -204,13 +228,23 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     }
     let text_x = slot.x + ring_side + ctx.px(z.row_gap);
     let text_w = (weapon_row.x + weapon_row.width - text_x).max(0.0);
-    label_value(
+    let label_end = label_value(
         &mut items,
         ctx,
         (text_x, text_w, weapon_row.center().y),
         (!narrow_line).then(|| (label_text(ctx, label, z.label, look), label_color)),
         Value::Text(Text::new(ctx, &name, FontRole::Item, z.value, value_color)),
     );
+    if let (Some((end, mid)), false) = (label_end, use_symbols.is_empty()) {
+        let gap = ctx.px(HINT_GAP);
+        let end = ctx.symbols(&mut items, &use_symbols, end + gap, mid, HINT_GAP);
+        let to_equip_text = Text {
+            color: label_color,
+            ..label_text(ctx, "to equip", z.label, look)
+        }
+        .max((text_x + text_w - end - gap).max(0.0));
+        items.push(ctx.text(end + gap, mid, to_equip_text));
+    }
     out.push_part(part_id::HEALTH, outset(rect, ctx.px(12.0)), items);
     out.hits.push(hit(widget_id::WEAPON, weapon_row, 1, None));
     let weapon_name = state.weapon.as_ref().map_or_else(
@@ -247,6 +281,9 @@ fn is_weapon(state: &HudState, drag: &DragState) -> bool {
         .get(drag.item)
         .is_some_and(|item| item.kind == super::ItemKind::Weapon)
 }
+
+/// The gap between the parts of the "use to equip" label, in CSS px.
+const HINT_GAP: f32 = 4.0;
 
 /// The height of [`item_row`] in CSS px (the weapon slot of the rows look).
 pub(crate) const ITEM_ROW_HEIGHT: f32 = sizes(Look::Rows).ring;
@@ -322,16 +359,17 @@ impl Value<'_> {
     }
 }
 
+/// Gives the right side and the middle of the label, if it shows.
 fn label_value(
     items: &mut Vec<DrawItem>,
     ctx: &Ctx<'_>,
     (x, width, mid): (f32, f32, f32),
     label: Option<(Text<'_>, crate::Rgba)>,
     value: Value<'_>,
-) {
+) -> Option<(f32, f32)> {
     let Some((label, label_color)) = label else {
         value.draw(items, ctx, x, mid, width);
-        return;
+        return None;
     };
     let line_h = |style: &TextStyle| style.size_px * super::draw::LINE_HEIGHT_EM;
     let label_h = line_h(&label.style);
@@ -342,6 +380,7 @@ fn label_value(
         ..label
     }
     .max(width);
+    let label_end = x + ctx.text_width(&label).min(width);
     items.push(ctx.text(x, top + label_h / 2.0, label));
     value.draw(
         items,
@@ -350,6 +389,7 @@ fn label_value(
         top + label_h + ctx.px(2.0) + value_h / 2.0,
         width,
     );
+    Some((label_end, top + label_h / 2.0))
 }
 
 /// The health ring (`healthRing` of `health.js`, view box 96 × 96): the edge circles, the

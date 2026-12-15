@@ -26,7 +26,8 @@ use tiny_skia::{IntSize, Pixmap, PixmapPaint, Transform};
 
 use common::check_golden;
 
-/// The values of the reference screenshots: full volumes, difficulty 50, speed 50.
+/// The values of the reference screenshots: full volumes, difficulty 50, speed 50, the
+/// Modern synthesizer.
 fn values(debug: bool) -> OptionsValues {
     OptionsValues {
         volumes: [100; 3],
@@ -34,7 +35,9 @@ fn values(debug: bool) -> OptionsValues {
         speed_step: 5,
         toggles: Toggles::default(),
         debug,
-        synthesizer: Synthesizer::Windows3,
+        synthesizer: Synthesizer::Modern,
+        // With the driver file of Windows 3.11 only.
+        synthesizers: Synthesizer::ALL.map(|synthesizer| synthesizer != Synthesizer::Windows95),
     }
 }
 

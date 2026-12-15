@@ -155,8 +155,7 @@ const FONTS: [(&str, &str); 4] = [
     ),
 ];
 
-/// The notices of the data of other projects in the program: the instrument bank of the
-/// FM synthesizers comes from the Freedoom project, the SoundFont of the modern
+/// The notices of the data of other projects in the program: the SoundFont of the modern
 /// synthesizer is FluidR3Mono GM, and the fonts of the new UI are [`FONTS`].
 #[must_use]
 pub fn notices() -> String {
@@ -165,12 +164,8 @@ pub fn notices() -> String {
         .map(|(name, license)| format!("The interface uses the font {name}.\n\n{}", license.trim()))
         .collect();
     format!(
-        "The Windows 3.11 and Windows 95 music synthesizers use the instrument bank \
-         (GENMIDI) of the Freedoom project, version 0.13.0, when no driver file is given.\n\n\
-         {}\n\n\
-         The modern music synthesizer uses the SoundFont FluidR3Mono GM, version 2.315, \
-         resampled to 22050 Hz.\n\n{}\n\n{}",
-        da_audio::fm::freedoom_license(),
+        "The modern music synthesizer uses the SoundFont FluidR3Mono GM, version 2.315, \
+         resampled to 22050 Hz, with only the instruments of the music of the game.\n\n{}\n\n{}",
         da_audio::soundfont::fluid_license(),
         fonts.join("\n\n")
     )
@@ -615,12 +610,42 @@ impl Play {
         self.audio.synthesizer()
     }
 
-    /// Selects the synthesizer of the music; the profile keeps it.
+    /// The synthesizers that can play now (see [`Synthesizer`]): the FM synthesizers need
+    /// their driver files.
+    #[must_use]
+    pub fn synthesizers(&self) -> Vec<Synthesizer> {
+        Synthesizer::ALL
+            .into_iter()
+            .filter(|&synthesizer| self.audio.available(synthesizer))
+            .collect()
+    }
+
+    /// Selects the synthesizer of the music, a debug tool: only in debug mode (see
+    /// [`Play::debug_mode`]), and only one of [`Play::synthesizers`]. The profile keeps it,
+    /// for the next start in debug mode.
     pub fn set_synthesizer(&mut self, synthesizer: Synthesizer) {
+        if !self.debug_mode() || !self.audio.available(synthesizer) {
+            return;
+        }
         self.audio.set_synthesizer(synthesizer);
         self.profile
             .set(VOLUME_SECTION, SYNTHESIZER_KEY, synthesizer.name());
         self.profile_changes += 1;
+    }
+
+    /// Selects the synthesizer of the profile in debug mode, when it can play; else, and
+    /// out of debug mode, [`Synthesizer::Modern`].
+    pub(crate) fn select_saved_synthesizer(&mut self) {
+        let saved = self
+            .profile
+            .string(VOLUME_SECTION, SYNTHESIZER_KEY)
+            .and_then(Synthesizer::named)
+            .filter(|&synthesizer| self.debug_mode() && self.audio.available(synthesizer));
+        let synthesizer = saved.unwrap_or(Synthesizer::Modern);
+        // A selected Modern that waits reads the bundled SoundFont only when music plays.
+        if self.audio.synthesizer() != synthesizer {
+            self.audio.set_synthesizer(synthesizer);
+        }
     }
 
     /// Whether the modern synthesizer waits for its SoundFont, the file
@@ -640,12 +665,14 @@ impl Play {
     }
 
     /// Takes a driver file of [`DRIVER_FILES`], for the instruments of an FM
-    /// [`Synthesizer`]. Without it, that synthesizer uses the Freedoom bank.
+    /// [`Synthesizer`]. Without it, that synthesizer is not available.
     ///
     /// # Errors
     /// Returns an error when the file is not that driver.
     pub fn add_driver_file(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
-        self.audio.add_driver_file(name, bytes)
+        self.audio.add_driver_file(name, bytes)?;
+        self.select_saved_synthesizer();
+        Ok(())
     }
 
     #[must_use]
@@ -756,14 +783,9 @@ impl Play {
         }
         self.audio
             .set_muted(profile.int(VOLUME_SECTION, MUTED_KEY, 0) != 0);
-        if let Some(synthesizer) = profile
-            .string(VOLUME_SECTION, SYNTHESIZER_KEY)
-            .and_then(Synthesizer::named)
-        {
-            self.audio.set_synthesizer(synthesizer);
-        }
         self.read_ui_bindings(&profile);
         self.profile = profile;
+        self.select_saved_synthesizer();
         if self.toggles.is_on(Toggle::Windows95Music) {
             return;
         }
@@ -988,6 +1010,7 @@ impl Play {
         self.cells_before = None;
         self.cells_now = Some(Cells::of(&state.world));
         self.walk_ticks = 0;
+        self.audio.set_paused(state.controls.paused);
         self.session = Some(Session::new(state));
         self.audio.game_starts();
         self.sync_active();
@@ -2326,11 +2349,12 @@ impl Play {
                     .push(format!("{toggle}: {}", if on { "on" } else { "off" }));
             }
             Action::NextSynthesizer => {
-                let all = Synthesizer::ALL;
+                let all = self.synthesizers();
                 let index = all.iter().position(|&now| now == self.synthesizer());
                 let next = all[index.map_or(0, |index| (index + 1) % all.len())];
                 self.set_synthesizer(next);
-                self.log.push(format!("synthesizer: {}", next.name()));
+                self.log
+                    .push(format!("synthesizer: {}", self.synthesizer().name()));
             }
             Action::DropItem(index) if self.select_with_key(index) => {}
             Action::UseSelectedItem => self.use_selected_on_hero(time),
@@ -2425,6 +2449,9 @@ impl Play {
                 );
             }
             if outcome.command == Command::Pause {
+                // Not in the original, which plays on during its pause (user request,
+                // 2026-12-15): the sounds and the music wait.
+                self.audio.set_paused(outcome.state.controls.paused);
                 self.log.push(
                     if outcome.state.controls.paused {
                         "paused (press P to go on)"
@@ -2880,35 +2907,49 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "bundled-soundfont")]
     fn the_synthesizer_makes_the_music_again_and_the_profile_keeps_it() {
         let mut game = test_game::game();
         game.sounds = (0..15).map(|number| format!("S{number}.MID")).collect();
         let mut play = Play::new(game.clone(), 0);
         play.add_sound_file("s14.mid", &short_midi()).unwrap();
         play.audio.game_starts();
-        assert_eq!(play.synthesizer(), Synthesizer::Windows3);
-        play.audio.world_starts();
-        let fm = loudest_of(&mut play.audio.clone(), 2205);
-        play.set_synthesizer(Synthesizer::Simple);
-        play.audio.world_starts();
-        let simple = loudest_of(&mut play.audio.clone(), 2205);
-        assert!(
-            fm > 0.01 && simple > 0.01 && (fm - simple).abs() > 1e-3,
-            "{fm} {simple}"
-        );
-        play.set_synthesizer(Synthesizer::Windows95);
-        play.audio.world_starts();
-        let windows_95 = loudest_of(&mut play.audio.clone(), 2205);
-        assert!(windows_95 > fm, "both notes sound: {windows_95} {fm}");
-        play.set_synthesizer(Synthesizer::Modern);
+        assert_eq!(play.synthesizer(), Synthesizer::Modern, "the default");
         play.audio.world_starts();
         let modern = loudest_of(&mut play.audio.clone(), 2205);
         assert!(modern > 0.01, "the SoundFont: {modern}");
         play.set_synthesizer(Synthesizer::Simple);
+        assert_eq!(
+            play.synthesizer(),
+            Synthesizer::Modern,
+            "only in debug mode"
+        );
+        play.set_debug_mode(true);
+        assert_eq!(
+            play.synthesizers(),
+            [Synthesizer::Modern, Synthesizer::Simple]
+        );
+        play.set_synthesizer(Synthesizer::Windows3);
+        assert_eq!(play.synthesizer(), Synthesizer::Modern, "no driver file");
+        play.set_synthesizer(Synthesizer::Simple);
+        play.audio.world_starts();
+        let simple = loudest_of(&mut play.audio.clone(), 2205);
+        assert!(
+            simple > 0.01 && (modern - simple).abs() > 1e-3,
+            "{modern} {simple}"
+        );
         assert!(play.profile_text().contains("Synthesizer=Simple"));
         let mut again = Play::new(game, 0);
         again.load_profile(&play.profile_text());
-        assert_eq!(again.synthesizer(), Synthesizer::Simple);
+        assert_eq!(
+            again.synthesizer(),
+            Synthesizer::Modern,
+            "out of debug mode"
+        );
+        again.set_debug_mode(true);
+        assert_eq!(again.synthesizer(), Synthesizer::Simple, "the saved choice");
+        again.set_debug_mode(false);
+        assert_eq!(again.synthesizer(), Synthesizer::Modern);
         assert!(play.add_driver_file("msadlib.drv", b"MZ").is_err());
         assert!(play.add_driver_file("sb16.vxd", b"MZ").is_err());
         assert!(play.add_driver_file("other.drv", b"MZ").is_err());

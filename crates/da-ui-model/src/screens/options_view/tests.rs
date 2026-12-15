@@ -54,7 +54,7 @@ impl Default for FakeCore {
             tick: Duration::from_millis(140),
             toggles: Toggles::default(),
             debug: false,
-            synthesizer: Synthesizer::Windows3,
+            synthesizer: Synthesizer::Modern,
         }
     }
 }
@@ -122,12 +122,13 @@ impl OptionsCore for FakeCore {
         self.debug
     }
 
-    fn set_debug_mode(&mut self, on: bool) {
-        self.debug = on;
-    }
-
     fn synthesizer(&self) -> Synthesizer {
         self.synthesizer
+    }
+
+    /// No driver files: the Windows synthesizers cannot play.
+    fn synthesizers(&self) -> Vec<Synthesizer> {
+        vec![Synthesizer::Modern, Synthesizer::Simple]
     }
 
     fn set_synthesizer(&mut self, synthesizer: Synthesizer) {
@@ -290,15 +291,8 @@ fn the_accessibility_tree_names_the_sliders_and_switches() {
     let mut switches = Vec::new();
     find_role(&out.node, A11yRole::Switch, &mut switches);
     let names: Vec<_> = switches.iter().filter_map(|s| s.name.clone()).collect();
-    assert_eq!(
-        names,
-        [
-            "Smooth movement",
-            "Complete animations",
-            "Show the world and zone numbers"
-        ]
-    );
-    assert_eq!(switches[2].toggled, Some(false));
+    assert_eq!(names, ["Smooth movement", "Complete animations"]);
+    assert_eq!(switches[1].toggled, Some(false));
     let speed = find(&out.node, ids::SPEED).expect("the speed slider");
     assert!(matches!(
         speed.value,
@@ -329,8 +323,6 @@ fn sliders_switches_and_choices_write_to_the_core() {
     assert!(core.tick < before, "faster is a shorter tick");
     page.a11y_action(&mut core, &A11yAction::Increment(ids::DIFFICULTY));
     assert_eq!(core.difficulty, 51);
-    page.a11y_action(&mut core, &A11yAction::Activate(ids::DEBUG_MODE));
-    assert!(core.debug);
     let smooth = TOGGLES
         .iter()
         .position(|info| info.toggle == Toggle::SmoothMovement)
@@ -562,28 +554,50 @@ fn the_debug_tab_has_the_debug_panel_switches_and_tools() {
     assert!(example.disabled, "no core function yet");
     let tool = find(&out.node, WidgetId(ids::TOOL_FIRST)).expect("a debug tool");
     assert_eq!(tool.name.as_deref(), Some("next-weapon"));
-    assert!(find(&out.node, WidgetId(ids::SYNTH_FIRST)).is_none());
+    assert!(
+        find(&out.node, WidgetId(ids::SYNTH_FIRST)).is_none(),
+        "Windows 3.11 needs its driver file"
+    );
 }
 
-/// A17: the synthesizer choice is a radio group in the Sound tab, also out of debug mode.
+/// The synthesizer choice is a debug tool: a radio group of the synthesizers that can play,
+/// in the Debug tab, and not in the Sound tab.
 #[test]
-fn the_sound_tab_has_the_synthesizer_choice() {
-    let mut core = FakeCore::default();
+fn the_debug_tab_has_the_choice_of_the_synthesizers_that_can_play() {
+    let mut core = FakeCore {
+        debug: true,
+        ..FakeCore::default()
+    };
     let (mut page, _) = open(&core);
-    let out = go_to_tab(&mut page, &mut core, OptionsTab::Sound);
-    let mut groups = Vec::new();
-    find_role(&out.node, A11yRole::RadioGroup, &mut groups);
-    assert!(
+    let synth_group = |node: &A11yNode| {
+        let mut groups = Vec::new();
+        find_role(node, A11yRole::RadioGroup, &mut groups);
         groups
             .iter()
             .any(|group| group.name.as_deref() == Some("Music synthesizer"))
-    );
-    page.click(
-        &mut core,
-        WidgetId(ids::SYNTH_FIRST + 2),
-        PointF::new(0.0, 0.0),
-    );
-    assert_eq!(core.synthesizer, Synthesizer::ALL[2]);
+    };
+    let out = go_to_tab(&mut page, &mut core, OptionsTab::Sound);
+    assert!(!synth_group(&out.node));
+    let out = go_to_tab(&mut page, &mut core, OptionsTab::Debug);
+    assert!(synth_group(&out.node));
+    let index = |synthesizer| {
+        Synthesizer::ALL
+            .iter()
+            .position(|&s| s == synthesizer)
+            .unwrap()
+    };
+    for (synthesizer, shown) in [
+        (Synthesizer::Windows3, false),
+        (Synthesizer::Windows95, false),
+        (Synthesizer::Modern, true),
+        (Synthesizer::Simple, true),
+    ] {
+        let id = WidgetId(ids::SYNTH_FIRST + index(synthesizer) as u64);
+        assert_eq!(find(&out.node, id).is_some(), shown, "{synthesizer:?}");
+    }
+    let simple = WidgetId(ids::SYNTH_FIRST + index(Synthesizer::Simple) as u64);
+    page.click(&mut core, simple, PointF::new(0.0, 0.0));
+    assert_eq!(core.synthesizer, Synthesizer::Simple);
 }
 
 /// A27: the button symbols are a radio group; each family is a radio, and the shown family

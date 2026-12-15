@@ -13,7 +13,8 @@ extension VolumeControl: CaseIterable, Identifiable {
     }
 }
 
-/// The volume controls of the game (overall, music and effects) and the music synthesizer.
+/// The volume controls of the game (overall, music and effects), and in debug builds the
+/// music synthesizer.
 struct VolumeView: View {
     @ObservedObject var model: GameModel
     @State private var showingNotices = false
@@ -26,6 +27,7 @@ struct VolumeView: View {
                     adjuster(control)
                 }
             }
+            #if DEBUG
             Picker(
                 "Sintetizador",
                 selection: Binding(get: { model.synthesizer }, set: { model.setSynthesizer($0) })
@@ -34,6 +36,7 @@ struct VolumeView: View {
                     Text(name).tag(name)
                 }
             }
+            #endif
             Button(showingNotices ? "Ocultar las licencias" : "Licencias…") {
                 showingNotices.toggle()
             }

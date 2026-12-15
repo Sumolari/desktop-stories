@@ -191,7 +191,7 @@ fn run() -> Result<()> {
     };
     let read = |path: &str| fs::read(path).map_err(|error| format!("{path}: {error}"));
     let game = GameData::from_bytes(&read(daw)?, &read(exe)?)?;
-    let mut play = Play::new(game, first_zone.unwrap_or(0));
+    let mut play = new_play(game, first_zone.unwrap_or(0));
     let profile_path = Path::new(exe).with_file_name(PROFILE_FILE);
     match fs::read(&profile_path) {
         Ok(bytes) => play.load_profile(&String::from_utf8_lossy(&bytes)),
@@ -392,6 +392,13 @@ impl FileBoxes {
             }
         }
     }
+}
+
+/// A new game. Debug mode is a development tool: only a debug build has it.
+fn new_play(game: GameData, first_zone: u16) -> Play {
+    let mut play = Play::new(game, first_zone);
+    play.set_debug_mode(cfg!(debug_assertions));
+    play
 }
 
 /// Gives the sound, music and help files of the folder of `daw` to the game, and the WAVE

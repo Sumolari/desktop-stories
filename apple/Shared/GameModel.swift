@@ -103,12 +103,17 @@ final class GameModel: ObservableObject {
             let profile = (try? String(contentsOf: GameFiles.profileURL, encoding: .utf8)) ?? ""
             game.loadProfile(text: profile)
             savedProfileChanges = game.profileChanges()
-            // Optional: the instruments of the Windows 3.11 and Windows 95 synthesizers.
+            #if DEBUG
+            // Debug mode (a development tool) is only in debug builds of the app.
+            game.setDebugMode(on: true)
+            // Debug builds only: the instruments of the Windows 3.11 and Windows 95
+            // synthesizers, which only debug mode can select.
             for name in game.driverFileNames() {
                 if let url = files.file(named: name), let bytes = try? Data(contentsOf: url) {
                     try? game.addDriverFile(name: name, bytes: bytes)
                 }
             }
+            #endif
             for name in game.soundFiles() {
                 if let url = files.file(named: name), let bytes = try? Data(contentsOf: url) {
                     try? game.addSoundFile(name: name, bytes: bytes)

@@ -858,8 +858,10 @@ impl Play {
         self.ui_input.generation += 1;
     }
 
-    /// Debug mode: in [`UiMode::Modern`], the debug keys work only in debug mode. It is
-    /// off at the start, and the profile does not keep it.
+    /// Debug mode, a development tool that players cannot turn on: the front end turns it
+    /// on in a debug build, and the web page only from the development server (`?debug`).
+    /// In [`UiMode::Modern`], the debug keys work only in debug mode; the synthesizer can be
+    /// chosen only in debug mode. It is off at the start, and the profile does not keep it.
     #[must_use]
     pub fn debug_mode(&self) -> bool {
         self.ui_input.debug_mode
@@ -867,6 +869,7 @@ impl Play {
 
     pub fn set_debug_mode(&mut self, on: bool) {
         self.ui_input.debug_mode = on;
+        self.select_saved_synthesizer();
     }
 
     /// Does the debug tool with the name `name` (see [`DebugTool::name`]) at `time` of the
@@ -1750,6 +1753,7 @@ mod tests {
         assert!(!play.debug_mode());
         tap(&mut play, KeyCode::KeyP, Some('p'), start);
         assert!(paused(&play));
+        assert!(play.audio.paused(), "the sounds and the music wait");
         tap(
             &mut play,
             KeyCode::KeyP,
@@ -1757,6 +1761,7 @@ mod tests {
             start + Duration::from_secs(1),
         );
         assert!(!paused(&play));
+        assert!(!play.audio.paused());
 
         play.set_ui_binding(UiAction::Pause, &[key(KeyCode::Insert)]);
         tap(

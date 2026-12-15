@@ -1552,8 +1552,11 @@ mod tests {
             let line = format!("The interface uses the font {font}.");
             assert_eq!(notices.matches(&line).count(), 1, "{font}");
         }
-        let freedoom = "the instrument bank (GENMIDI) of the Freedoom project";
-        assert_eq!(notices.matches(freedoom).count(), 1);
+        assert_eq!(notices.matches("FluidR3Mono GM").count(), 1);
+        assert!(
+            !notices.contains("Freedoom"),
+            "the program has no Freedoom bank"
+        );
     }
 
     #[test]

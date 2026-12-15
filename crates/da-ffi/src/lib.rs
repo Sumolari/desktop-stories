@@ -401,10 +401,12 @@ impl Game {
         da_frontend::notices()
     }
 
-    /// The names of the music synthesizers.
+    /// The names of the music synthesizers that can play (see `Play::synthesizers`).
     #[must_use]
     pub fn synthesizer_names(&self) -> Vec<String> {
-        Synthesizer::ALL
+        self.lock()
+            .play
+            .synthesizers()
             .iter()
             .map(|synthesizer| synthesizer.name().to_owned())
             .collect()
@@ -416,7 +418,14 @@ impl Game {
         self.lock().play.synthesizer().name().to_owned()
     }
 
-    /// Selects the music synthesizer by its name; the profile keeps it.
+    /// Debug mode, a development tool (see `Play::debug_mode`): the app turns it on only in
+    /// its debug builds. The core does not decide it, because the app can link a release
+    /// build of the core.
+    pub fn set_debug_mode(&self, on: bool) {
+        self.lock().play.set_debug_mode(on);
+    }
+
+    /// Selects the music synthesizer by its name, only in debug mode; the profile keeps it.
     ///
     /// # Errors
     /// Returns an error when no synthesizer has that name.
