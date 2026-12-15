@@ -45,7 +45,6 @@ impl Texture {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TextureSlot {
     GameView,
-    GameWalls,
     Tiles,
     Art,
     Picture(u32),
@@ -55,7 +54,6 @@ impl From<TextureId> for TextureSlot {
     fn from(id: TextureId) -> Self {
         match id {
             TextureId::GameView { .. } => Self::GameView,
-            TextureId::GameWalls { .. } => Self::GameWalls,
             TextureId::Tiles => Self::Tiles,
             TextureId::Art => Self::Art,
             TextureId::Picture { id, .. } => Self::Picture(id),

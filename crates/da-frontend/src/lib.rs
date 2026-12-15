@@ -276,6 +276,8 @@ pub struct Play {
     /// The seed that the player chose for the next new world (the New game dialog): that
     /// world comes from this seed alone (see [`Play::new_world_from_seed_command`]).
     chosen_seed: Option<i32>,
+    /// What the [`MIDI_LOAD`] guard did at the last profile load.
+    music_guard: MusicGuard,
     /// The Ctrl and Shift keys that are down.
     modifiers: Modifiers,
     /// The window of the front end has the focus (the main window of the original is
@@ -348,6 +350,15 @@ const WORLD_START_PASS: Duration = Duration::from_millis(100);
 struct Dialog {
     lines: Vec<String>,
     kind: DialogKind,
+}
+
+/// What the [`MIDI_LOAD`] guard did at the last profile load.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum MusicGuard {
+    #[default]
+    Quiet,
+    /// It turned the music off and showed string 4.
+    TurnedMusicOff,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -515,6 +526,7 @@ impl Play {
             difficulty: DEFAULT_DIFFICULTY,
             next_world_seed: FIRST_WORLD_SEED,
             chosen_seed: None,
+            music_guard: MusicGuard::Quiet,
             modifiers: Modifiers::default(),
             window_active: true,
             dialog: None,
@@ -797,6 +809,7 @@ impl Play {
             .set_muted(profile.int(VOLUME_SECTION, MUTED_KEY, 0) != 0);
         self.read_ui_bindings(&profile);
         self.profile = profile;
+        self.music_guard = MusicGuard::Quiet;
         self.select_saved_synthesizer();
         if self.toggles.is_on(Toggle::Windows95Music) {
             return;
@@ -806,12 +819,35 @@ impl Play {
             self.profile.set_int(OPTIONS, PLAY_MUSIC, 0);
             self.audio.set_play_music(false);
             self.profile_changes += 1;
+            self.music_guard = MusicGuard::TurnedMusicOff;
             let mut lines = wrap(self.string(MUSIC_OFF_MESSAGE), DIALOG_LINE_LENGTH);
             lines.push("Aceptar: Enter".to_owned());
             self.open_dialog(lines, DialogKind::Information);
         } else if midi_load == 1 {
             self.profile.set_int(OPTIONS, MIDI_LOAD, -1);
             self.profile_changes += 1;
+        }
+    }
+
+    /// The new UI has no [`MIDI_LOAD`] guard (the user, 2026-12-15): a browser on a phone
+    /// often ends a page with no clean exit, so the guard turned the music off at the next
+    /// start. The guard runs at the profile load, before the UI sets its mode: this turns
+    /// the music on again and closes string 4.
+    pub(crate) fn undo_music_guard(&mut self) {
+        if std::mem::take(&mut self.music_guard) == MusicGuard::Quiet {
+            return;
+        }
+        self.profile.set_int(OPTIONS, PLAY_MUSIC, 1);
+        self.audio.set_play_music(true);
+        self.profile_changes += 1;
+        if self
+            .dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.kind == DialogKind::Information)
+        {
+            self.dialog = None;
+            self.sync_active();
+            self.redraw = true;
         }
     }
 
@@ -3231,6 +3267,27 @@ mod tests {
             stopped.profile_text().contains("MIDILoad=-1\r\n"),
             "the music is off"
         );
+    }
+
+    /// The new UI undoes the guard: the music stays on and string 4 closes. The classic
+    /// view keeps it.
+    #[test]
+    fn the_new_ui_has_no_midi_load_guard() {
+        let stopped = "[OPTIONS]\r\nPlayMusic=1\r\nMIDILoad=-1\r\n";
+        let mut classic = Play::new(test_game::game(), 0);
+        classic.load_profile(stopped);
+        classic.set_ui_mode(UiMode::Classic);
+        assert!(!classic.audio.play_music);
+        assert!(classic.dialog.is_some());
+
+        let mut modern = Play::new(test_game::game(), 0);
+        modern.load_profile(stopped);
+        modern.set_ui_mode(UiMode::Modern);
+        assert!(modern.audio.play_music);
+        assert!(modern.dialog.is_none(), "no string 4");
+        assert!(modern.profile_text().contains("PlayMusic=1\r\n"));
+        modern.exit();
+        assert!(modern.profile_text().contains("MIDILoad=1\r\n"));
     }
 
     #[test]

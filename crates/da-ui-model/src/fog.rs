@@ -1603,42 +1603,52 @@ mod tests {
     }
 }
 
-/// The walls of the play area in a HUD frame: the texture of the stripes over the canvas
-/// (made by `da_ui_rendering::fog::FogRenderer::stripes_texture`; its version changes with the
-/// canvas) and the walls of the ring.
+/// The walls of the ring of the play area in a HUD frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GameWalls {
-    pub version: u64,
     pub walls: Vec<SideRegion>,
 }
 
+/// The stripes of the walls as a line pattern that a back end draws (on a GPU, with no
+/// picture of the CPU): `repeating-linear-gradient(45deg, light 0 6px, dark 6px 12px)`,
+/// as [`wall_stripes`], `stripe` device px wide.
+#[must_use]
+pub fn wall_pattern(stripe: f64) -> crate::LinePattern {
+    #[expect(clippy::cast_possible_truncation, reason = "a stripe is a few px")]
+    let stripe = stripe as f32;
+    crate::LinePattern {
+        angle_deg: 45.0,
+        period_px: 2.0 * stripe,
+        line_px: stripe,
+        color: look::WALL_LIGHT,
+        background: Some(look::WALL_DARK),
+    }
+}
+
 /// The draw items of `walls` on `canvas`, with the top left canvas pixel at `origin`
-/// (device px): outside the view, the stripes of `stripes`, the shadow next to the zone
-/// border and the no-entry mark. The back end draws them over the play-area picture, so no
-/// picture of the walls is made on the CPU.
+/// (device px): outside the view, the stripes ([`wall_pattern`]), the shadow next to the
+/// zone border and the no-entry mark. The back end draws them over the play-area picture, so
+/// no picture of the walls is made on the CPU.
 #[must_use]
 pub fn wall_items(
     canvas: &PlayCanvas,
     origin: (i32, i32),
     walls: &[SideRegion],
-    stripes: crate::TextureId,
 ) -> Vec<crate::DrawItem> {
-    use crate::{DrawItem, Image, LineCap, Paint, PathCmd, PointF, RectF, Shape, Stroke};
+    use crate::{DrawItem, LineCap, Paint, PathCmd, PointF, RectF, Shape, Stroke};
 
     let metrics = wall_metrics(canvas);
+    let stripes = Paint::Lines(wall_pattern(metrics.stripe));
     let moved = |r: IntRect| IntRect::new(r.x + origin.0, r.y + origin.1, r.width, r.height);
     let mut items = Vec::new();
     for wall in walls {
         let parts = outside_view(wall.rect, canvas.view);
         let shadow = wall_shadow(wall, metrics.shadow);
         for part in &parts {
-            items.push(DrawItem::Image(Image {
-                texture: stripes,
-                source: *part,
-                dest: moved(*part),
-                rotation_deg: 0.0,
-                opacity: 255,
-            }));
+            items.push(DrawItem::Fill {
+                shape: Shape::Rect(RectF::from(moved(*part))),
+                paint: stripes.clone(),
+            });
             // The shadow color is opaque: over the stripes it is the shadow only.
             if let Some(strip) = shadow.intersection(part) {
                 items.push(DrawItem::FillRect {

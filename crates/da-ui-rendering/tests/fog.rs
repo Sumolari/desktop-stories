@@ -763,3 +763,61 @@ fn the_gpu_draws_the_ring_steps_of_a_walk() {
         play.key(Device::KEYBOARD, Some(*key), None, Change::Up, time);
     }
 }
+
+/// The walls of the scene (a line pattern that a back end draws, `wall_items`) look as the
+/// walls of the CPU fog (`FogRenderer::walls`): the same stripes, shadow and no-entry mark.
+/// The phase of the stripes can differ (the pattern starts at the screen origin), so the
+/// scene is compared at the horizontal shift that matches best. The renderer can stretch the
+/// period a little to repeat, and smooths edges in another way: a few pixels differ.
+#[test]
+fn the_walls_of_the_scene_look_as_the_walls_of_the_cpu_fog() {
+    use da_ui_model::{Damage, IntRect, Part, PartId, Scene};
+    use da_ui_rendering::Renderer;
+    let canvas = canvas(64, 2);
+    let ring = walls_and_next_zone();
+    let zone = ring.zone;
+    let cpu = FogRenderer::new(canvas)
+        .expect("a canvas")
+        .walls(ring.style, zone)
+        .expect("walls");
+    let walls = da_ui_model::fog::ring_walls(&canvas, ring.style, zone);
+    let (width, height) = (canvas.width.cast_unsigned(), canvas.height.cast_unsigned());
+    let scene = Scene {
+        parts: vec![Part {
+            id: PartId(1),
+            bounds: IntRect::new(0, 0, width, height),
+            items: da_ui_model::fog::wall_items(&canvas, (0, 0), &walls),
+        }],
+        ..Scene::new(width, height)
+    };
+    let mut renderer = da_ui_rendering::CpuRenderer::new();
+    renderer
+        .render(&scene, &Damage::full(width, height))
+        .expect("the scene is valid");
+    let drawn = renderer.frame().expect("a frame").clone();
+    let pixel = |pixmap: &Pixmap, x: u32, y: u32| {
+        let p = pixmap.pixels()[usize::try_from(y * width + x).unwrap()];
+        [p.red(), p.green(), p.blue(), p.alpha()]
+    };
+    // (pixels that differ, wall pixels) with the scene moved by `shift` px.
+    let compare = |shift: u32| {
+        let (mut far, mut walled) = (0_u32, 0_u32);
+        for y in 0..height {
+            for x in 0..width - shift {
+                let a = pixel(&cpu, x, y);
+                if a[3] == 0 {
+                    continue;
+                }
+                walled += 1;
+                let b = pixel(&drawn, x + shift, y);
+                if a.iter().zip(b).any(|(&a, b)| a.abs_diff(b) > 12) {
+                    far += 1;
+                }
+            }
+        }
+        (far, walled)
+    };
+    let (far, walled) = (0..40).map(compare).min_by_key(|&(far, _)| far).unwrap();
+    assert!(walled > 1000, "{walled} wall pixels");
+    assert!(far * 50 < walled, "{far} of {walled} wall pixels differ");
+}

@@ -53,14 +53,7 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
         DrawItem::PopClip,
     ];
     if let Some(walls) = &state.game_walls {
-        items.extend(wall_items(
-            &canvas,
-            (device.x, device.y),
-            &walls.walls,
-            TextureId::GameWalls {
-                version: walls.version,
-            },
-        ));
+        items.extend(wall_items(&canvas, (device.x, device.y), &walls.walls));
     }
     out.push_part(part_id::PLAY, device, items);
     if let Some(view) = ctx.region(Region::View) {

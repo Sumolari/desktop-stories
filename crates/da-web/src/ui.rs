@@ -117,8 +117,6 @@ pub(crate) struct WebUi {
     scale: f64,
     /// The fog ring of the play area; it keeps its masks while the canvas stays.
     fog: Option<FogRenderer>,
-    /// The walls picture that the renderer has.
-    walls: Option<TextureId>,
     /// The last ring picture, for a new renderer.
     ring: Option<GameRing>,
     /// The rects of the last CPU frame that the page must copy.
@@ -146,8 +144,7 @@ impl WebUi {
         (css * self.dpr()) as f32
     }
 
-    /// Uploads the play-area canvas: the game picture with its fog ring, and the walls
-    /// picture when the scene shows a new one.
+    /// Uploads the play-area canvas: the game picture with its fog ring.
     fn upload_picture(&mut self, play: &Play) {
         if let Some(ring) = self.ui.take_game_ring() {
             self.ring = Some(ring);
@@ -186,12 +183,6 @@ impl WebUi {
                 .zip(picture)
                 .and_then(|(fog, ring)| fog.texture(ring))
         };
-        let walls_id = self.ui.game_walls_texture();
-        let walls = if walls_id == self.walls {
-            None
-        } else {
-            walls_id.zip(self.fog.as_ref().and_then(FogRenderer::stripes_texture))
-        };
         let made = clock();
         self.timing.add(1, made - start);
         if let Some(texture) = texture {
@@ -199,10 +190,6 @@ impl WebUi {
                 .renderer()
                 .set_texture(self.ui.game_view_texture(), texture);
         }
-        if let Some((id, texture)) = walls {
-            output.renderer().set_texture(id, texture);
-        }
-        self.walls = walls_id;
         self.timing.add(2, clock() - made);
     }
 
@@ -241,7 +228,6 @@ impl WebUi {
         self.choice = choice;
         self.apply_dpr();
         self.ui.textures_lost();
-        self.walls = None;
         let gpu = self
             .output
             .as_mut()
@@ -332,7 +318,6 @@ impl WebGame {
             size: (0, 0),
             scale: 1.0,
             fog: None,
-            walls: None,
             ring: None,
             timing: Timing::default(),
             dirty: Vec::new(),

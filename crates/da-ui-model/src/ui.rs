@@ -14,10 +14,8 @@
 //! 5. Game picture: when [`FrameOut::requests`] has [`HostRequest::UploadGamePicture`], take
 //!    the ring picture with [`Ui::take_game_ring`], make the play-area canvas of
 //!    [`Ui::play_canvas`] from it (the fog ring, `da_ui_rendering::fog::FogRenderer`) and
-//!    give it to the renderer as the texture [`Ui::game_view_texture`] before the draw. When
-//!    [`Ui::game_walls_texture`] gives a texture that the renderer does not have yet, give it
-//!    the stripes of the walls too. The scene shows the picture as an image, and draws the
-//!    walls over it with the stripes.
+//!    give it to the renderer as the texture [`Ui::game_view_texture`] before the draw. The
+//!    scene shows the picture as an image, and draws the walls over it.
 //! 6. Set the cursor to [`FrameOut::cursor`]. Give [`FrameOut::a11y`] to the accessibility
 //!    adapter (or the DOM mirror on the web); [`Ui::a11y_full_tree`] answers the first
 //!    request of the adapter. Actions of the adapter come back as
@@ -272,10 +270,8 @@ pub struct Ui {
     game_ring: Option<GameRing>,
     /// Make the ring as steps for a GPU ([`Self::set_ring_steps`]).
     ring_steps: bool,
-    /// The canvas and the walls of the last ring, and the version of the stripes texture of
-    /// the walls: it changes with the canvas.
+    /// The canvas and the walls of the last ring.
     walls: (Option<PlayCanvas>, Vec<SideRegion>),
-    walls_version: u64,
     /// The toggles of the last frame: a change (for example the border lines of the fog)
     /// changes the play-area picture also while the game is paused.
     toggles: Toggles,
@@ -335,7 +331,6 @@ impl Ui {
             game_ring: None,
             ring_steps: false,
             walls: (None, Vec::new()),
-            walls_version: 0,
             toggles: Toggles::default(),
             host_muted: false,
             requests: Vec::new(),
@@ -639,7 +634,6 @@ impl Ui {
         let mut state = self.hud_state(play, time);
         state.game_frame = self.game_frame;
         state.game_walls = (!self.walls.1.is_empty()).then(|| GameWalls {
-            version: self.walls_version,
             walls: self.walls.1.clone(),
         });
         let screens = self.screens_view(play);
@@ -708,7 +702,7 @@ impl Ui {
         self.a11y.full_update(root, focus).ok()
     }
 
-    /// Makes the ring picture for the host, and a new walls version when its walls change.
+    /// Makes the ring picture for the host, and the walls of the ring.
     fn make_game_ring(&mut self, play: &Play) {
         self.game_ring = if self.ring_steps {
             play.play_area_tiles().ok().map(GameRing::Steps)
@@ -723,9 +717,6 @@ impl Ui {
             }
             _ => Vec::new(),
         };
-        if canvas != self.walls.0 {
-            self.walls_version += 1;
-        }
         self.walls = (canvas, walls);
     }
 
@@ -739,16 +730,6 @@ impl Ui {
     /// ([`GameRing::Steps`]) in place of the picture: for a host with a GPU renderer.
     pub const fn set_ring_steps(&mut self, on: bool) {
         self.ring_steps = on;
-    }
-
-    /// The texture id of the stripes of the walls of the play area (the picture of
-    /// `da_ui_rendering::fog::FogRenderer::stripes_texture` for [`Self::play_canvas`]), or
-    /// `None` with no canvas. The scene draws the walls with it.
-    #[must_use]
-    pub fn game_walls_texture(&self) -> Option<TextureId> {
-        self.walls.0.map(|_| TextureId::GameWalls {
-            version: self.walls_version,
-        })
     }
 
     /// The texture id of the current game picture, for a host that makes the picture itself

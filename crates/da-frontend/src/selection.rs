@@ -105,6 +105,9 @@ impl Play {
     /// Sets the user interface. A change of the mode puts the selected item back.
     pub fn set_ui_mode(&mut self, mode: UiMode) {
         self.audio.quick_theme = mode == UiMode::Modern;
+        if mode == UiMode::Modern {
+            self.undo_music_guard();
+        }
         if mode != self.selection.mode {
             self.selection = ItemSelection {
                 mode,
@@ -246,29 +249,30 @@ impl Play {
     }
 
     /// An item that the hero can take lies at the pixel (`x`, `y`) of
-    /// [`Play::play_area`] ([`da_engine::takes_item_at`]): the hero takes it when he walks
-    /// onto it. For the grab cursor of the modern UI.
+    /// [`Play::play_area`]: an item on an item hotspot ([`da_engine::takes_item_at`]),
+    /// which the hero takes when he walks onto it, or the found item that blinks on its cell
+    /// (the item of Marcus after his speech), which a click takes. For the grab cursor of
+    /// the modern UI.
     #[must_use]
     pub fn item_at(&self, x: i32, y: i32) -> bool {
         let Some(session) = &self.session else {
             return false;
         };
-        let world = &session.state().world;
+        let state = session.state();
+        let world = &state.world;
         let origin = da_engine::view_origin(world.current_zone().width, world.hero.position);
         let cell = |pixel: i32, origin: i32| usize::try_from((pixel + origin) / CELL).ok();
         let (Some(cell_x), Some(cell_y)) = (cell(x, origin.x), cell(y, origin.y)) else {
             return false;
         };
+        let at = Position {
+            x: cell_x,
+            y: cell_y,
+        };
         (0..PLAY_AREA_CELLS).contains(&x.div_euclid(CELL))
             && (0..PLAY_AREA_CELLS).contains(&y.div_euclid(CELL))
-            && da_engine::takes_item_at(
-                world,
-                &self.game,
-                Position {
-                    x: cell_x,
-                    y: cell_y,
-                },
-            )
+            && (state.found_item.is_some_and(|(_, cell)| cell == at)
+                || da_engine::takes_item_at(world, &self.game, at))
     }
 
     /// The number key `index` of [`crate::Action::DropItem`] in [`UiMode::Modern`].
@@ -469,6 +473,12 @@ mod tests {
         let world = &mut play.session.as_mut().unwrap().state_mut().world;
         world.zone_state_mut().set_tile(right, OBJECT_LAYER, None);
         assert!(!play.item_at(x + 32, y));
+        let state = play.session.as_mut().unwrap().state_mut();
+        state.found_item = Some((KEY, right));
+        assert!(
+            play.item_at(x + 32, y),
+            "the found item that blinks on its cell"
+        );
     }
 
     fn selected(play: &Play) -> Option<(usize, u16, &'static str)> {

@@ -23,7 +23,7 @@
 //! - The play area is an image of [`TextureId::GameView`]: one pixel for each game pixel of
 //!   the play-area canvas with its fog ring ([`crate::fog::BlockGrid`]), made by
 //!   `da_ui_rendering::fog::FogRenderer`, at the integer scale of the canvas. When the ring has
-//!   walls, an image of [`TextureId::GameWalls`] at the canvas size goes over it.
+//!   walls, they go over it ([`crate::fog::wall_items`]).
 //! - Item pictures come from [`TextureId::Tiles`]: an atlas of the 32 × 32 game tiles,
 //!   [`TILES_PER_ROW`] tiles in each row ([`tile_source`]). The host makes it from
 //!   `Play::item_picture`.
@@ -203,10 +203,7 @@ pub struct HudState {
     ///
     /// [`TextureId::GameView`]: crate::TextureId::GameView
     pub game_frame: u64,
-    /// The walls of the play area and the version of their stripes texture
-    /// ([`TextureId::GameWalls`]), or `None` when the ring has no wall.
-    ///
-    /// [`TextureId::GameWalls`]: crate::TextureId::GameWalls
+    /// The walls of the play area, or `None` when the ring has no wall.
     pub game_walls: Option<crate::fog::GameWalls>,
     /// `Play::hud().health_level` (1 to 3) and `health_points` (0 to 100).
     pub health_level: i16,

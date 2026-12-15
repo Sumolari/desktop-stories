@@ -171,14 +171,6 @@ fn the_play_area_scales_up_one_pixel_for_each_game_pixel() {
         (grid.columns.cast_unsigned(), grid.rows.cast_unsigned())
     );
     assert_eq!(view.integer_scale(), Some(canvas.block.cast_unsigned()));
-    let walls = images
-        .iter()
-        .find(|image| matches!(image.texture, TextureId::GameWalls { .. }))
-        .map(|image| image.texture);
-    // The walls draw with the stripes texture; a ring with no wall has no stripes image.
-    if walls.is_some() {
-        assert_eq!(walls, ui.game_walls_texture());
-    }
     assert_eq!(
         ui.take_game_ring().is_some(),
         play.play_area_ring(false).is_ok()
@@ -558,6 +550,164 @@ fn the_cursor_is_a_hand_over_an_item_and_an_arrow_over_the_view() {
         ms(3),
     );
     assert_eq!(ui.frame(&mut play, ms(4)).cursor, Cursor::Arrow);
+}
+
+/// The device point of the play-area pixel (`x`, `y`).
+fn point_of_pixel(ui: &Ui, (x, y): (i32, i32)) -> PointF {
+    let view = ui.view_rect().unwrap();
+    #[expect(clippy::cast_precision_loss, reason = "small numbers")]
+    let at = |pixel: i32, start: i32, size: u32| {
+        start as f32 + (pixel as f32 + 0.5) * size as f32 / 288.0
+    };
+    PointF::new(at(x, view.x, view.width), at(y, view.y, view.height))
+}
+
+/// The mouse over the item that Marcus gives after his speech (it blinks on its cell until
+/// a click takes it) shows the grab cursor, and the arrow on the hero cell (user,
+/// 2026-12-15). Up from the start walks into his office and into his desk.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn the_cursor_grabs_over_the_item_that_marcus_gives() {
+    use da_input::{Change, Device, KeyCode};
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+    let read = |name: &str| std::fs::read(root.join(name)).unwrap();
+    let game =
+        da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
+    let mut play = Play::new(game, 0);
+    play.start_world().unwrap();
+    let mut ui = ui(Viewport::new(1440.0, 900.0, 1.0));
+    let mut time = Duration::ZERO;
+    let run = |ui: &mut Ui, play: &mut Play, time: &mut Duration, millis: u64| {
+        let end = *time + ms(millis);
+        while *time < end {
+            *time += ms(10);
+            ui.frame(play, *time);
+        }
+    };
+    run(&mut ui, &mut play, &mut time, 500);
+    // A held Up key, with the repeats of the system, until Marcus speaks.
+    for _ in 0..600 {
+        play.key(
+            Device::KEYBOARD,
+            Some(KeyCode::ArrowUp),
+            None,
+            Change::Down,
+            time,
+        );
+        run(&mut ui, &mut play, &mut time, 33);
+        if play.hud().text.is_some() {
+            break;
+        }
+    }
+    play.key(
+        Device::KEYBOARD,
+        Some(KeyCode::ArrowUp),
+        None,
+        Change::Up,
+        time,
+    );
+    assert!(play.hud().text.is_some(), "{}", play.status());
+    for change in [Change::Down, Change::Up] {
+        play.key(Device::KEYBOARD, Some(KeyCode::Enter), None, change, time);
+        run(&mut ui, &mut play, &mut time, 100);
+    }
+    assert!(play.hud().found_item.is_some(), "{}", play.status());
+    let pixel = (0..288)
+        .step_by(32)
+        .flat_map(|y| (0..288).step_by(32).map(move |x| (x + 16, y + 16)))
+        .find(|&(x, y)| play.item_at(x, y))
+        .expect("the found item in the view");
+    let mut cursor_at = |pixel| {
+        let point = point_of_pixel(&ui, pixel);
+        ui.event(
+            &mut play,
+            pointer(PointerKind::Mouse, PointerPhase::Move, point),
+            time,
+        );
+        time += ms(10);
+        ui.frame(&mut play, time).cursor
+    };
+    assert_eq!(
+        cursor_at(pixel),
+        Cursor::Grab,
+        "{} at {pixel:?}",
+        play.status()
+    );
+    assert_eq!(cursor_at((pixel.0, pixel.1 + 64)), Cursor::Arrow);
+}
+
+/// A phone with a long speech open (`Play::debug_show_text`), and the center of its text.
+fn phone_with_a_long_speech() -> (Ui, Play, PointF) {
+    let mut play = play();
+    play.set_debug_mode(true);
+    let mut ui = ui(Viewport::new(390.0, 844.0, 1.0));
+    ui.frame(&mut play, ms(0));
+    play.debug_show_text(&"Hola, Dr. Jones. Soy un autor americano. ".repeat(30));
+    ui.frame(&mut play, ms(1));
+    let text = play.hud().text.expect("the speech");
+    assert!(text.last_scroll > 10, "a long speech: {}", text.last_scroll);
+    let center = center(&ui, widget_id::BUBBLE);
+    (ui, play, center)
+}
+
+/// A finger that moves up from `start`, `step` px each 16 ms for 5 moves, and lifts at
+/// `end_ms` (the last move is at 90 ms).
+fn swipe_up(ui: &mut Ui, play: &mut Play, start: PointF, step: f32, end_ms: u64) {
+    let touch = PointerKind::Touch;
+    ui.event(play, pointer(touch, PointerPhase::Down, start), ms(10));
+    let mut point = start;
+    for index in 1..=5_u8 {
+        point = PointF::new(start.x, start.y - f32::from(index) * step);
+        ui.event(
+            play,
+            pointer(touch, PointerPhase::Move, point),
+            ms(10 + u64::from(index) * 16),
+        );
+    }
+    ui.event(play, pointer(touch, PointerPhase::Up, point), ms(end_ms));
+}
+
+fn bubble_scroll(play: &Play) -> usize {
+    play.hud().text.map_or(0, |text| text.scroll)
+}
+
+/// A quick finger swipe on the speech bubble goes on after the finger lifts and stops
+/// (`input::fling`); a touch stops it at once.
+#[test]
+fn a_finger_swipe_on_the_speech_glides_after_the_finger_lifts() {
+    let (mut ui, mut play, center) = phone_with_a_long_speech();
+    swipe_up(&mut ui, &mut play, center, 16.0, 91);
+    let lifted = bubble_scroll(&play);
+    assert!(lifted > 0, "the text follows the finger");
+    ui.frame(&mut play, ms(300));
+    let gliding = bubble_scroll(&play);
+    assert!(gliding > lifted, "it goes on: {lifted} then {gliding}");
+    let touch = pointer(PointerKind::Touch, PointerPhase::Down, center);
+    ui.event(&mut play, touch, ms(301));
+    ui.frame(&mut play, ms(800));
+    assert_eq!(bubble_scroll(&play), gliding, "a touch stops it");
+    let up = pointer(PointerKind::Touch, PointerPhase::Up, center);
+    ui.event(&mut play, up, ms(802));
+    assert!(
+        play.hud().text.is_some(),
+        "the end of the touch that stopped it is no tap"
+    );
+}
+
+/// A slow drag, or a finger that stops before it lifts, gives no glide.
+#[test]
+fn a_slow_drag_on_the_speech_does_not_glide() {
+    for (step, end_ms) in [(3.0, 91), (16.0, 400)] {
+        let (mut ui, mut play, center) = phone_with_a_long_speech();
+        swipe_up(&mut ui, &mut play, center, step, end_ms);
+        let lifted = bubble_scroll(&play);
+        ui.frame(&mut play, ms(end_ms + 500));
+        assert_eq!(
+            bubble_scroll(&play),
+            lifted,
+            "step {step}, lift at {end_ms} ms"
+        );
+    }
 }
 
 #[test]

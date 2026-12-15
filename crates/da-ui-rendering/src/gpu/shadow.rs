@@ -257,7 +257,7 @@ impl ShadowDraw {
     /// that the old texture of `slot` made.
     pub fn set_texture(&mut self, slot: TextureSlot, texture: &Texture) {
         self.image_entries.retain(|_, (used, _, _)| *used != slot);
-        if matches!(slot, TextureSlot::GameView | TextureSlot::GameWalls) {
+        if slot == TextureSlot::GameView {
             return;
         }
         let Some(mut pixmap) = Pixmap::new(texture.width, texture.height) else {

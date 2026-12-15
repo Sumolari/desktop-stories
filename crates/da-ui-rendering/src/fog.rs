@@ -8,9 +8,9 @@
 //!   game pixel): the fog, the black bars and the clear view. The back end scales it up with
 //!   nearest sampling (`da_ui_model::hud`, the play area). The 9 × 9 rule: the pixels of the
 //!   clear view are the pixels of the game picture at the integer scale, with no effect.
-//! - The stripes of the walls ([`FogRenderer::stripes_texture`]) over the whole canvas: the
-//!   scene draws the walls with them (`da_ui_model::fog::wall_items`), with the shadow and the
-//!   no-entry mark. [`FogRenderer::draw`] draws the same walls on the CPU, for the tests.
+//! - The walls: the scene draws them with a line pattern (`da_ui_model::fog::wall_items`),
+//!   with the shadow and the no-entry mark. [`FogRenderer::draw`] draws the same walls on the
+//!   CPU, for the tests.
 //!
 //! The masks change only when the canvas changes, so [`FogRenderer`] keeps them.
 //! [`FogRenderer::draw`] puts the two pictures together at the canvas size, as a back end
@@ -35,8 +35,6 @@ use tiny_skia::{
 pub struct FogRenderer {
     canvas: PlayCanvas,
     masks: FogMasks,
-    /// The wall stripes at 45° over the whole canvas.
-    wall: Pixmap,
     /// The blocks of the last ring of [`Self::texture`].
     last: Option<LastBlocks>,
 }
@@ -56,9 +54,23 @@ impl FogRenderer {
     /// The renderer of `canvas`; `None` when the canvas has no pixel.
     #[must_use]
     pub fn new(canvas: PlayCanvas) -> Option<Self> {
-        let width = u32::try_from(canvas.width).ok()?;
-        let height = u32::try_from(canvas.height).ok()?;
-        let mut wall = Pixmap::new(width, height)?;
+        Pixmap::new(
+            u32::try_from(canvas.width).ok()?,
+            u32::try_from(canvas.height).ok()?,
+        )?;
+        Some(Self {
+            canvas,
+            masks: fog_masks(&canvas, FOG_LOOK.seed),
+            last: None,
+        })
+    }
+
+    /// The wall stripes at 45° over the whole canvas, for the walls of [`Self::draw`].
+    fn wall_stripes(&self) -> Pixmap {
+        let canvas = self.canvas;
+        let width = u32::try_from(canvas.width).unwrap_or(1);
+        let height = u32::try_from(canvas.height).unwrap_or(1);
+        let mut wall = Pixmap::new(width, height).expect("the size of the canvas");
         wall.fill(color(look::WALL_DARK));
         let mut paint = Paint::default();
         paint.set_color(color(look::WALL_LIGHT));
@@ -80,12 +92,7 @@ impl FogRenderer {
                 );
             }
         }
-        Some(Self {
-            canvas,
-            masks: fog_masks(&canvas, FOG_LOOK.seed),
-            wall,
-            last: None,
-        })
+        wall
     }
 
     #[must_use]
@@ -226,8 +233,9 @@ impl FogRenderer {
         let width = u32::try_from(self.canvas.width).ok()?;
         let height = u32::try_from(self.canvas.height).ok()?;
         let mut out = Pixmap::new(width, height)?;
+        let stripes = self.wall_stripes();
         for wall in &walls {
-            self.draw_wall(&mut out, wall);
+            self.draw_wall(&mut out, &stripes, wall);
         }
         // The clear view stays clear: the no-entry mark may reach into it.
         fill(
@@ -261,18 +269,6 @@ impl FogRenderer {
             Texture::premultiplied(blocks.width(), blocks.height(), blocks.data().to_vec());
         self.last = Some(last);
         texture
-    }
-
-    /// The stripes of the walls over the whole canvas, as a [`Texture`] for the slot of
-    /// [`da_ui_model::TextureId::GameWalls`]. The scene draws the walls with it
-    /// ([`da_ui_model::fog::wall_items`]); it changes only with the canvas.
-    #[must_use]
-    pub fn stripes_texture(&self) -> Option<Texture> {
-        Texture::premultiplied(
-            self.wall.width(),
-            self.wall.height(),
-            self.wall.data().to_vec(),
-        )
     }
 
     /// The fog over the ring, one pixel for each block. With `border_lines`, the dashed
@@ -341,7 +337,7 @@ impl FogRenderer {
     }
 
     /// A wall: the stripes and the shadow outside the view, then the no-entry mark.
-    fn draw_wall(&self, out: &mut Pixmap, wall: &SideRegion) {
+    fn draw_wall(&self, out: &mut Pixmap, stripes: &Pixmap, wall: &SideRegion) {
         let metrics = wall_metrics(&self.canvas);
         let parts = outside_view(wall.rect, self.canvas.view);
         if parts.is_empty() {
@@ -351,7 +347,7 @@ impl FogRenderer {
         let shadow_color = color_u8(look::WALL_SHADOW);
         let width = self.canvas.width;
         for part in &parts {
-            let stripes = self.wall.pixels();
+            let stripes = stripes.pixels();
             for_each_pixel(out, *part, |pixel, x, y| {
                 let index = usize::try_from(y * width + x).unwrap_or(0);
                 *pixel = blend(stripes[index], *pixel);

@@ -219,10 +219,8 @@ fn draw_layout(layout: &da_ui_model::layout::Layout, state: &HudState) -> Pixmap
     let mut fog = FogRenderer::new(canvas).expect("a fog renderer");
     let ring = ring();
     let walls = da_ui_model::fog::ring_walls(&canvas, ring.style, ring.zone);
-    let stripes = fog.stripes_texture();
     let state = HudState {
-        game_walls: (!walls.is_empty())
-            .then_some(da_ui_model::fog::GameWalls { version: 0, walls }),
+        game_walls: (!walls.is_empty()).then_some(da_ui_model::fog::GameWalls { walls }),
         ..state.clone()
     };
     let out = hud::build(&state, layout, &painter);
@@ -233,9 +231,6 @@ fn draw_layout(layout: &da_ui_model::layout::Layout, state: &HudState) -> Pixmap
         TextureId::GameView { frame: 0 },
         fog.texture(&ring).expect("a play-area texture"),
     );
-    if let Some(stripes) = stripes {
-        renderer.set_texture(TextureId::GameWalls { version: 0 }, stripes);
-    }
     renderer.set_texture(TextureId::Tiles, tiles());
     renderer.set_texture(TextureId::Art, journal_art());
     #[expect(

@@ -127,7 +127,7 @@ struct Report {
     /// All the work of each picture frame.
     picture_frame: Times,
     /// All the work of each picture frame, by what the frame did: the ring from steps on
-    /// the GPU or as a CPU picture, a new walls picture, a scene drawn all or in part.
+    /// the GPU or as a CPU picture, a scene drawn all or in part.
     kinds: std::collections::BTreeMap<String, Times>,
     /// The slowest frames: all, ui, picture and draw in ms, the seed and the frame number.
     worst: Vec<([f64; 4], i32, usize)>,
@@ -136,7 +136,6 @@ struct Report {
 struct Host {
     renderer: AnyRenderer,
     fog: Option<FogRenderer>,
-    walls: Option<TextureId>,
 }
 
 impl Host {
@@ -146,7 +145,7 @@ impl Host {
         let (Some(canvas), Some(ring)) = (ui.play_canvas(), ui.take_game_ring()) else {
             return "none".to_owned();
         };
-        let mut kind = match &ring {
+        let kind = match &ring {
             GameRing::Steps(tiles) => match tiles.ring.picture {
                 da_ui_model::fog::RingPicture::Steps(_) => "steps",
                 da_ui_model::fog::RingPicture::Frame(_) => "frame",
@@ -177,14 +176,6 @@ impl Host {
             if let Some(texture) = picture.and_then(|ring| fog.texture(ring)) {
                 self.renderer.set_texture(id, texture);
             }
-        }
-        let walls = ui.game_walls_texture();
-        if walls != self.walls {
-            if let Some((id, texture)) = walls.zip(fog.stripes_texture()) {
-                self.renderer.set_texture(id, texture);
-            }
-            self.walls = walls;
-            kind.push_str("+walls");
         }
         kind
     }
@@ -307,7 +298,6 @@ fn run(
     let mut host = Host {
         renderer: renderer(gpu, &text, &play)?,
         fog: None,
-        walls: None,
     };
     let mut ui = Ui::new(
         Platform::Web {
