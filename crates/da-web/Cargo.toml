@@ -19,11 +19,10 @@ da-engine = { path = "../da-engine" }
 da-formats = { path = "../da-formats" }
 da-frontend = { path = "../da-frontend", default-features = false }
 da-input = { path = "../da-input" }
+da-ui-host = { path = "../da-ui-host" }
 da-ui-model = { path = "../da-ui-model" }
 da-ui-rendering = { path = "../da-ui-rendering" }
 accesskit = "0.25"
-# Decodes the art of the UI (journal.png), as da-ui-rendering.
-tiny-skia = "0.12"
 # The same version as `wasm-bindgen-cli` in `flake.nix`: the two must be equal.
 wasm-bindgen = "=0.2.130"
 

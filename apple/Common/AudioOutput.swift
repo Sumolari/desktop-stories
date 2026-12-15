@@ -45,4 +45,10 @@ final class AudioOutput {
     func stop() {
         engine.stop()
     }
+
+    /// Silences all the output (the sound button of the UI), or gives it back.
+    var muted: Bool {
+        get { engine.mainMixerNode.outputVolume == 0 }
+        set { engine.mainMixerNode.outputVolume = newValue ? 0 : 1 }
+    }
 }

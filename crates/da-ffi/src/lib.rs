@@ -24,6 +24,12 @@ use da_input::{
     Transition, w3c_key,
 };
 
+mod ui;
+
+pub use ui::{
+    UiCursor, UiFrameSize, UiPixels, UiPlatform, UiPointerKind, UiPointerPhase, UiRequest,
+};
+
 uniffi::setup_scaffolding!();
 
 /// The device of the controls of the shell itself, for example a menu item.
@@ -253,6 +259,8 @@ struct Inner {
     /// The gamepads by the number that the shell gives them.
     gamepads: HashMap<u32, GamepadPoller>,
     requests: Vec<ShellRequest>,
+    /// The log lines of the UI, for [`Game::take_log`].
+    log: Vec<String>,
 }
 
 impl Inner {
@@ -271,13 +279,27 @@ impl Inner {
     }
 }
 
-/// One game. All methods can be called from any thread; they wait for each other.
+/// One game. All methods can be called from any thread; they wait for each other. The
+/// methods of the Rust UI (`ui_*`) work only on the thread of [`Game::ui_start`].
 #[derive(uniffi::Object)]
 pub struct Game {
     inner: Mutex<Inner>,
+    ui: ui::UiSlot,
 }
 
 impl Game {
+    fn with_play(play: Play) -> Self {
+        Self {
+            inner: Mutex::new(Inner {
+                play,
+                gamepads: HashMap::new(),
+                requests: Vec::new(),
+                log: Vec::new(),
+            }),
+            ui: std::sync::Mutex::new(None),
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, Inner> {
         // A panic in another call leaves the game as it was then; it can go on.
         self.inner
@@ -297,21 +319,13 @@ impl Game {
     /// Returns an error when a file cannot be unpacked or decoded.
     #[uniffi::constructor]
     pub fn new(daw: &[u8], exe: &[u8], first_zone: u16) -> Result<Self, GameError> {
+        use std::hash::{BuildHasher, RandomState};
         let game = GameData::from_bytes(daw, exe).map_err(failed)?;
-        Ok(Self {
-            inner: Mutex::new(Inner {
-                play: {
-                    use std::hash::{BuildHasher, RandomState};
-                    let mut play = Play::new(game, first_zone);
-                    // RandomState has random keys of the system.
-                    let entropy = RandomState::new().hash_one(0_u8);
-                    play.set_world_seed(da_frontend::random_world_seed(entropy));
-                    play
-                },
-                gamepads: HashMap::new(),
-                requests: Vec::new(),
-            }),
-        })
+        let mut play = Play::new(game, first_zone);
+        // RandomState has random keys of the system.
+        let entropy = RandomState::new().hash_one(0_u8);
+        play.set_world_seed(da_frontend::random_world_seed(entropy));
+        Ok(Self::with_play(play))
     }
 
     /// The places of the window of the original.
@@ -622,7 +636,10 @@ impl Game {
 
     /// The lines for the player since the last call.
     pub fn take_log(&self) -> Vec<String> {
-        self.lock().play.take_log()
+        let mut inner = self.lock();
+        let mut lines = std::mem::take(&mut inner.log);
+        lines.extend(inner.play.take_log());
+        lines
     }
 
     /// The controls of each action: of the keyboard when `gamepad_name` is empty, else of
@@ -717,13 +734,7 @@ mod tests {
     use super::*;
 
     fn game() -> Game {
-        Game {
-            inner: Mutex::new(Inner {
-                play: Play::new(da_engine::test_game::game(), 0),
-                gamepads: HashMap::new(),
-                requests: Vec::new(),
-            }),
-        }
+        Game::with_play(Play::new(da_engine::test_game::game(), 0))
     }
 
     #[test]

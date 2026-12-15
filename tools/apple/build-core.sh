@@ -6,7 +6,9 @@
 # - apple/Generated/da_ffi.swift: the Swift side of the bindings.
 #
 # Run it in the development shell (`da-apple core`). PROFILE=debug builds without
-# optimization.
+# optimization. TARGETS (for example "aarch64-apple-darwin x86_64-apple-darwin") builds only
+# those Rust targets, for a quick change on one platform: the other slices keep the
+# libraries of the last full build, which can be older.
 set -euo pipefail
 
 root="${PROJECT_ROOT:?enter the development shell from the project root}"
@@ -30,7 +32,7 @@ targets=(
   aarch64-apple-darwin
   x86_64-apple-darwin
 )
-for target in "${targets[@]}"; do
+for target in ${TARGETS:-${targets[@]}}; do
   cargo build --quiet --manifest-path "$root/Cargo.toml" --package da-ffi \
     --target "$target" "${cargo_profile[@]}"
 done

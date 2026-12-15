@@ -30,6 +30,34 @@ enum KeyNames {
         0xE4: "ControlRight", 0xE5: "ShiftRight", 0xE6: "AltRight", 0xE7: "MetaRight",
     ]
 
+    /// The W3C `KeyboardEvent.key` value of a key with the name `code`: the name of a key
+    /// that gives no text, else `characters` (the text of the key with its modifiers).
+    static func key(code: String, characters: String?) -> String {
+        if let name = keyNames[code] {
+            return name
+        }
+        if code.hasPrefix("Arrow") || (code.hasPrefix("F") && Int(code.dropFirst()) != nil) {
+            return code
+        }
+        guard let characters, let scalar = characters.unicodeScalars.first,
+              // The function keys of AppKit give characters of a private area.
+              !(0xF700...0xF8FF).contains(scalar.value), scalar.value >= 0x20
+        else {
+            return "Unidentified"
+        }
+        return characters
+    }
+
+    private static let keyNames: [String: String] = [
+        "Enter": "Enter", "NumpadEnter": "Enter", "Escape": "Escape",
+        "Backspace": "Backspace", "Tab": "Tab", "Space": " ", "Delete": "Delete",
+        "Insert": "Insert", "Home": "Home", "End": "End", "PageUp": "PageUp",
+        "PageDown": "PageDown",
+        "ShiftLeft": "Shift", "ShiftRight": "Shift", "ControlLeft": "Control",
+        "ControlRight": "Control", "AltLeft": "Alt", "AltRight": "Alt", "MetaLeft": "Meta",
+        "MetaRight": "Meta", "CapsLock": "CapsLock",
+    ]
+
     /// The name of a key with this macOS virtual key code (`NSEvent.keyCode`).
     static func code(macKeyCode keyCode: UInt16) -> String? {
         macNames[keyCode]
@@ -47,7 +75,7 @@ enum KeyNames {
         0x27: "Quote", 0x29: "Semicolon", 0x2A: "Backslash", 0x2B: "Comma", 0x2C: "Slash",
         0x2F: "Period", 0x32: "Backquote",
         0x24: "Enter", 0x30: "Tab", 0x31: "Space", 0x33: "Backspace", 0x35: "Escape",
-        0x37: "MetaLeft", 0x36: "MetaRight", 0x38: "ShiftLeft", 0x3C: "ShiftRight",
+        0x39: "CapsLock", 0x37: "MetaLeft", 0x36: "MetaRight", 0x38: "ShiftLeft", 0x3C: "ShiftRight",
         0x3A: "AltLeft", 0x3D: "AltRight", 0x3B: "ControlLeft", 0x3E: "ControlRight",
         0x41: "NumpadDecimal", 0x45: "NumpadAdd", 0x4C: "NumpadEnter", 0x4E: "NumpadSubtract",
         0x52: "Numpad0", 0x53: "Numpad1", 0x54: "Numpad2", 0x55: "Numpad3", 0x56: "Numpad4",

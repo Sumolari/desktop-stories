@@ -26,7 +26,7 @@ targetTemplates:
   App:
     type: application
     sources:
-      - path: Shared
+      - path: Common
       - path: Generated
     dependencies:
       - framework: build/DaFFI.xcframework
@@ -53,6 +53,8 @@ targets:
   DeskAdv-iOS:
     templates: [App]
     platform: iOS
+    # The SwiftUI app, until the iOS host of the Rust UI comes (plan, Phase 6).
+    sources: [Shared]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.deskadv.app
@@ -71,15 +73,20 @@ targets:
   DeskAdv-tvOS:
     templates: [App]
     platform: tvOS
+    sources: [Shared]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.deskadv.app
         PRODUCT_NAME: DeskAdv
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_GCSupportsControllerUserInteraction: YES
+        # Rust has no standard library for an x86_64 tvOS simulator.
+        "EXCLUDED_ARCHS[sdk=appletvsimulator*]": x86_64
   DeskAdv-macOS:
     templates: [App]
     platform: macOS
+    # The AppKit host of the Rust UI.
+    sources: [macOS]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.deskadv.app

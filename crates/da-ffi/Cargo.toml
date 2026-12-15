@@ -25,13 +25,19 @@ da-engine = { path = "../da-engine" }
 da-formats = { path = "../da-formats" }
 da-frontend = { path = "../da-frontend" }
 da-input = { path = "../da-input" }
+da-ui-host = { path = "../da-ui-host" }
+da-ui-model = { path = "../da-ui-model" }
+da-ui-rendering = { path = "../da-ui-rendering" }
+pollster = "1"
 uniffi = "0.33"
+wgpu = "31"
 
 [dev-dependencies]
 da-engine = { path = "../da-engine", features = ["test-support"] }
 
 # Not the workspace lints: the UniFFI scaffolding is unsafe code, which the workspace
-# forbids. The code of this crate itself has no unsafe block.
+# forbids. The code of this crate has two unsafe items, both in `ui.rs`: the Metal surface
+# and the thread-bound wrapper of the UI.
 [lints.rust]
 unsafe_code = "deny"
 

@@ -5,8 +5,14 @@ Xcode 27 builds for, so the app runs on all the devices that Xcode supports.
 
 ## Parts
 
-- `crates/da-ffi`: the Rust core of the app. It gives the game to Swift through UniFFI.
-- `apple/Shared`: the SwiftUI app. It is the same for the three platforms.
+- `crates/da-ffi`: the Rust core of the app. It gives the game and the Rust UI to Swift
+  through UniFFI. The part of the UI host that is the same on all platforms is in
+  `crates/da-ui-host`.
+- `apple/Common`: the Swift parts of all platforms: audio, game files, key names, gamepads.
+- `apple/macOS`: the macOS app. It is an AppKit app: the Rust UI draws all of the window
+  with Metal, and the app has only the standard menu.
+- `apple/Shared`: the old SwiftUI app of iOS and tvOS, until these platforms get the
+  Rust UI too.
 - `apple/project.yml`: the Xcode project, for XcodeGen.
 - `tools/apple`: the build scripts.
 
@@ -28,7 +34,11 @@ da-apple build all     # build the three apps without signing (ios, tvos or maco
 da-apple open          # open the project in Xcode
 ```
 
-Build the core again after each change to the Rust code. The tvOS simulator needs an
+Build the core again after each change to the Rust code. For a quick change on one
+platform, `TARGETS="aarch64-apple-darwin x86_64-apple-darwin" da-apple core` builds only
+those Rust targets. The other platforms then keep the libraries of the last full build,
+and they cannot link when the bindings changed: build them all again before you build
+those platforms. The tvOS simulator needs an
 Apple silicon Mac: Rust has no standard library for an x86_64 tvOS simulator.
 
 Xcode reads environment variables as build settings. Thus `da-apple` runs `xcodebuild`
@@ -44,7 +54,17 @@ The app does not include the files of the original game.
   `deskadv.exe` (or `deskadv.ex_`), and the sound and help files.
 - tvOS has no file picker. On tvOS, use a debug build.
 
-## Presentation
+## Debug snapshot (macOS)
+
+A debug build writes the frame to a PNG file when `DA_SNAPSHOT` names the file, 4 seconds
+after the first frame (`DA_SNAPSHOT_DELAY` changes the delay in ms):
+
+```sh
+DA_SNAPSHOT=/tmp/frame.png NSUnbufferedIO=YES \
+  "apple/build/DerivedData/Build/Products/Debug/Aventuras de Despacho.app/Contents/MacOS/Aventuras de Despacho"
+```
+
+## Presentation of the old iOS and tvOS app
 
 The game gives two kinds of output:
 
@@ -63,8 +83,8 @@ including the iPad windows of multitasking.
 
 ## Volume
 
-The game has three volume controls: overall, music and effects. On macOS they are in the
-settings window (Cmd+,). On iOS, use "Volumen…" in the menu at the top right; on tvOS,
+The game has three volume controls: overall, music and effects. On macOS they are in
+Options and in the sound button of the Rust UI. On iOS, use "Volumen…" in the menu at the top right; on tvOS,
 use the speaker button. The profile (`DESKADV.INI`, section `[Volume]`) keeps them.
 
 ## Input
@@ -72,5 +92,8 @@ use the speaker button. The profile (`DESKADV.INI`, section `[Volume]`) keeps th
 - Pointer: mouse, trackpad and touch. A touch is a left click. On iPad, a secondary click
   of a mouse or trackpad is a right click.
 - Keys: the app gives the keys with their W3C `KeyboardEvent.code` names, as the web page.
-- Gamepads: the app reads them with GameController, in the W3C standard order.
+- Gamepads: the app reads them with GameController, in the W3C standard order. On macOS
+  it gives the button values (0 to 1) and a name with the kind and the maker of the pad,
+  for the button symbols of the prompts.
+- macOS: a trackpad scroll gives points, a mouse wheel gives lines.
 - Apple TV remote: the arrows walk, the center button is Space, and Play/Pause is Enter.

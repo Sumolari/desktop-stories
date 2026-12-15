@@ -1,0 +1,550 @@
+//! The part of a host of the Rust UI that is the same on all platforms (web, Apple, SDL3).
+//!
+//! A host makes one [`UiHost`] and calls it in this order:
+//! 1. [`UiHost::new`] with the platform and the clock of the host.
+//! 2. A renderer: [`UiHost::use_gpu`] with a GPU renderer and its surface
+//!    ([`da_ui_rendering::gpu::surface::connect`]), or [`UiHost::use_cpu`].
+//! 3. [`UiHost::set_viewport`] at the start and at each change of size, scale or safe area.
+//! 4. [`UiHost::event`] for each input, in device pixels, with the time of the host clock.
+//! 5. [`UiHost::frame`] once for each display frame. It runs the game ticks. The GPU path
+//!    presents the frame itself. On the CPU path, when it gives `true`, show each rect of
+//!    [`UiHost::dirty`] from [`UiHost::cpu_frame`].
+//! 6. After each frame: [`UiHost::cursor`], [`UiHost::take_requests`] and
+//!    [`UiHost::take_a11y`].
+
+use std::rc::Rc;
+
+use accesskit::{ActionRequest, TreeUpdate};
+use da_frontend::Play;
+use da_ui_model::input::InputEvent;
+use da_ui_model::layout::Viewport;
+use da_ui_model::ui::{Cursor, GamePicture, GameRing, HostRequest, Platform, Ui};
+use da_ui_model::{IntRect, TextureId};
+use da_ui_rendering::fog::FogRenderer;
+use da_ui_rendering::gpu::surface::SurfaceOutput;
+use da_ui_rendering::hud::Painter;
+use da_ui_rendering::{AnyRenderer, CpuRenderer, GpuRenderer, Renderer, Text, Texture};
+
+/// The tiles in a row of the GPU tile atlas: 2048 pixels, the texture side that the GPU
+/// back end needs at least ([`da_ui_rendering::select::MIN_TEXTURE_SIDE`]).
+const TILE_COLUMNS: usize = 64;
+
+/// The parts of a frame that [`Timing`] measures, in this order.
+pub const TIMING_PARTS: [&str; 5] = ["ui", "fog", "upload", "draw", "present"];
+
+/// The renderer and, on the GPU path, its surface.
+enum Output {
+    Gpu(AnyRenderer, Box<SurfaceOutput>),
+    Cpu(AnyRenderer),
+}
+
+impl Output {
+    const fn renderer(&mut self) -> &mut AnyRenderer {
+        match self {
+            Self::Gpu(renderer, _) | Self::Cpu(renderer) => renderer,
+        }
+    }
+}
+
+/// The time in ms of the parts of [`UiHost::frame`] ([`TIMING_PARTS`]), to find what makes a
+/// slow device slow.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Timing {
+    pub frames: u32,
+    pub pictures: u32,
+    pub scenes: u32,
+    pub parts: [f64; 5],
+    /// The parts in the last frame only.
+    pub last: [f64; 5],
+}
+
+impl Timing {
+    fn add(&mut self, part: usize, ms: f64) {
+        self.parts[part] += ms;
+        self.last[part] += ms;
+    }
+
+    /// The mean time of each part for each frame, and the counts, as one line of text.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        let frames = f64::from(self.frames.max(1));
+        let [frame, fog, upload, draw, present] = self.parts.map(|ms| ms / frames);
+        format!(
+            "rust ms: ui {frame:.1} fog {fog:.1} upload {upload:.1} draw {draw:.1} \
+             present {present:.1}; \
+             pictures {} scenes {} of {} frames",
+            self.pictures, self.scenes, self.frames
+        )
+    }
+}
+
+/// An accessibility update and the device pixels for each host point at that time: divide
+/// the bounds of the update by it to get host points.
+pub struct A11yUpdate {
+    pub update: TreeUpdate,
+    pub scale: f64,
+}
+
+/// The state of the Rust UI in a host.
+pub struct UiHost {
+    ui: Ui,
+    text: Rc<Text>,
+    clock: fn() -> f64,
+    output: Option<Output>,
+    choice: String,
+    viewport: Option<Viewport>,
+    /// The size of the last scene, in device pixels.
+    size: (u32, u32),
+    /// The scene shows at this scale ([`da_ui_model::ui::FrameOut::scale`]).
+    scale: f64,
+    /// The fog ring of the play area; it keeps its masks while the canvas stays.
+    fog: Option<FogRenderer>,
+    /// The last ring picture, for a new renderer.
+    ring: Option<GameRing>,
+    /// The rects of the last CPU frame that the host must show.
+    dirty: Vec<IntRect>,
+    cursor: Cursor,
+    requests: Vec<HostRequest>,
+    a11y: Vec<A11yUpdate>,
+    log: Vec<String>,
+    timing: Timing,
+    debug: bool,
+}
+
+impl UiHost {
+    /// A UI for `platform`. `clock` gives the time in ms for the timing of the frames (any
+    /// start). `debug` is the debug mode of the build (it goes into each viewport).
+    #[must_use]
+    pub fn new(platform: Platform, clock: fn() -> f64, debug: bool) -> Self {
+        let text = Rc::new(Text::new());
+        let ui = Ui::new(platform, Box::new(Painter::new(Rc::clone(&text))));
+        Self {
+            ui,
+            text,
+            clock,
+            output: None,
+            choice: String::new(),
+            viewport: None,
+            size: (0, 0),
+            scale: 1.0,
+            fog: None,
+            ring: None,
+            dirty: Vec::new(),
+            cursor: Cursor::Arrow,
+            requests: Vec::new(),
+            a11y: Vec::new(),
+            log: Vec::new(),
+            timing: Timing::default(),
+            debug,
+        }
+    }
+
+    /// The UI model, for the settings of the host (pointers, classic switch, notes).
+    #[must_use]
+    pub const fn ui(&self) -> &Ui {
+        &self.ui
+    }
+
+    pub const fn ui_mut(&mut self) -> &mut Ui {
+        &mut self.ui
+    }
+
+    /// Draws with `renderer` on `surface` from now on. `choice` names the adapter and the
+    /// back end, for the debug panel.
+    pub fn use_gpu(
+        &mut self,
+        play: &Play,
+        mut renderer: GpuRenderer,
+        surface: SurfaceOutput,
+        choice: String,
+    ) {
+        renderer.set_text(Rc::clone(&self.text));
+        let output = Output::Gpu(AnyRenderer::Gpu(Box::new(renderer)), Box::new(surface));
+        self.set_output(play, output, choice);
+    }
+
+    /// Draws with the CPU back end from now on. `reason` goes to the debug panel.
+    pub fn use_cpu(&mut self, play: &Play, reason: &str) {
+        let mut renderer = CpuRenderer::new();
+        renderer.set_text(Rc::clone(&self.text));
+        let output = Output::Cpu(AnyRenderer::Cpu(Box::new(renderer)));
+        self.set_output(play, output, format!("CPU: {reason}"));
+    }
+
+    /// The back end that draws, and the adapter for the GPU, for the debug panel.
+    #[must_use]
+    pub fn renderer_choice(&self) -> &str {
+        &self.choice
+    }
+
+    /// Whether a renderer draws on the GPU.
+    #[must_use]
+    pub fn is_gpu(&self) -> bool {
+        matches!(self.output, Some(Output::Gpu(..)))
+    }
+
+    /// A new viewport. Its debug mode is the one of [`Self::new`].
+    pub fn set_viewport(&mut self, mut viewport: Viewport) {
+        viewport.debug = self.debug;
+        self.viewport = Some(viewport);
+        self.apply_dpr();
+        self.ui.set_viewport(viewport);
+    }
+
+    /// The device pixels for each host point (1 before the first viewport).
+    #[must_use]
+    pub fn dpr(&self) -> f64 {
+        self.viewport.map_or(1.0, |viewport| viewport.dpr)
+    }
+
+    /// A position in host points, in device pixels.
+    #[must_use]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "positions on a screen fit in f32"
+    )]
+    pub fn device(&self, points: f64) -> f32 {
+        (points * self.dpr()) as f32
+    }
+
+    /// An input at `time` (positions in device pixels).
+    pub fn event(&mut self, play: &mut Play, event: InputEvent, time: std::time::Duration) {
+        self.ui.event(play, event, time);
+        self.take_event_requests();
+    }
+
+    /// An action of the accessibility tree of the platform.
+    pub fn a11y_action(
+        &mut self,
+        play: &mut Play,
+        request: ActionRequest,
+        time: std::time::Duration,
+    ) {
+        self.ui.a11y_action(play, request, time);
+        self.take_event_requests();
+    }
+
+    /// The text of a paste or of a native text field.
+    pub fn text_entered(&mut self, text: &str) {
+        self.ui.text_entered(text);
+        self.take_event_requests();
+    }
+
+    /// The host read the world file that the player chose after an `OpenFile` request.
+    pub fn open_file(&mut self, play: &mut Play, bytes: &[u8], time: std::time::Duration) {
+        self.ui.open_file(play, bytes, time);
+        self.take_event_requests();
+    }
+
+    /// Runs the UI and the game to `time` and draws the frame if it changed. Gives whether
+    /// the host has new pixels: on the CPU path, show [`Self::dirty`] then.
+    pub fn frame(&mut self, play: &mut Play, time: std::time::Duration) -> bool {
+        self.timing.last = [0.0; 5];
+        let start = (self.clock)();
+        let out = self.ui.frame(play, time);
+        self.timing.frames += 1;
+        self.timing.add(0, (self.clock)() - start);
+        self.cursor = out.cursor;
+        self.scale = out.scale;
+        for request in out.requests {
+            match request {
+                HostRequest::UploadGamePicture => {
+                    self.upload_picture(play);
+                    self.timing.pictures += 1;
+                }
+                HostRequest::UploadTiles => {
+                    if let Some(output) = self.output.as_mut() {
+                        upload(output, self.ui.tile_atlas(play));
+                    }
+                }
+                HostRequest::UploadPicture(number) => {
+                    if let Some(output) = self.output.as_mut() {
+                        upload(output, self.ui.help_picture(play, number));
+                    }
+                }
+                HostRequest::UploadMiniature(zone) => {
+                    if let Some(output) = self.output.as_mut() {
+                        upload(output, self.ui.map_miniature(play, zone));
+                    }
+                }
+                request => self.requests.push(request),
+            }
+        }
+        if let Some(update) = out.a11y {
+            let scale = self.dpr() / self.scale;
+            self.a11y.push(A11yUpdate { update, scale });
+        }
+        out.scene
+            .as_ref()
+            .is_some_and(|scene| self.draw(scene, &out.damage))
+    }
+
+    /// The timing since the last call; starts a new count.
+    pub fn take_timing(&mut self) -> Timing {
+        let timing = std::mem::take(&mut self.timing);
+        self.timing.last = timing.last;
+        timing
+    }
+
+    /// The time in ms of each part ([`TIMING_PARTS`]) of the last frame.
+    #[must_use]
+    pub const fn last_frame_parts(&self) -> [f64; 5] {
+        self.timing.last
+    }
+
+    /// The size of the last scene in device pixels.
+    #[must_use]
+    pub const fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// The scale of the scene on the screen: 1, or less after "Continue with smaller tiles".
+    #[must_use]
+    pub const fn scale(&self) -> f64 {
+        self.scale
+    }
+
+    /// The rects of the last CPU frame. Empty on the GPU path.
+    #[must_use]
+    pub fn dirty(&self) -> &[IntRect] {
+        &self.dirty
+    }
+
+    /// The last frame of the CPU back end (premultiplied RGBA), or `None` on the GPU path.
+    #[must_use]
+    pub fn cpu_frame(&self) -> Option<&tiny_skia::Pixmap> {
+        match &self.output {
+            Some(Output::Cpu(AnyRenderer::Cpu(renderer))) => renderer.frame(),
+            _ => None,
+        }
+    }
+
+    /// The pixels of the last frame of either back end, as RGBA (premultiplied on the CPU
+    /// path, opaque on the GPU path): width, height and the bytes. It waits for the GPU.
+    /// For a debug picture of a host that cannot take screenshots.
+    #[must_use]
+    pub fn frame_pixels(&self) -> Option<(u32, u32, Vec<u8>)> {
+        match &self.output {
+            Some(Output::Cpu(AnyRenderer::Cpu(renderer))) => renderer
+                .frame()
+                .map(|frame| (frame.width(), frame.height(), frame.data().to_vec())),
+            Some(Output::Gpu(AnyRenderer::Gpu(renderer), _)) => {
+                let (width, height) = self.size;
+                renderer.read_pixels().map(|pixels| (width, height, pixels))
+            }
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn cursor(&self) -> Cursor {
+        self.cursor
+    }
+
+    /// The requests of the UI to the host since the last call.
+    pub fn take_requests(&mut self) -> Vec<HostRequest> {
+        std::mem::take(&mut self.requests)
+    }
+
+    /// The accessibility updates since the last call.
+    pub fn take_a11y(&mut self) -> Vec<A11yUpdate> {
+        std::mem::take(&mut self.a11y)
+    }
+
+    /// The full accessibility tree, for a new platform tree. Drops the waiting updates.
+    pub fn a11y_full(&mut self) -> Option<A11yUpdate> {
+        let scale = self.dpr() / self.scale;
+        let update = self.ui.a11y_full_tree()?;
+        self.a11y.clear();
+        Some(A11yUpdate { update, scale })
+    }
+
+    /// The log lines of the UI since the last call.
+    pub fn take_log(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.log)
+    }
+
+    /// Keeps the requests that the last input made (for example `OpenFile`), so that the
+    /// host serves them in the event of the press: a browser shows a file box only then.
+    fn take_event_requests(&mut self) {
+        self.requests.extend(self.ui.take_requests());
+    }
+
+    fn set_output(&mut self, play: &Play, output: Output, choice: String) {
+        self.output = Some(output);
+        self.choice = choice;
+        self.apply_dpr();
+        self.ui.textures_lost();
+        let gpu = self
+            .output
+            .as_mut()
+            .is_some_and(|output| output.renderer().is_gpu());
+        self.ui.set_ring_steps(gpu);
+        self.upload_art(play);
+        self.upload_picture(play);
+        if let Some(viewport) = self.viewport {
+            // A new viewport makes the next frame give a full scene.
+            self.ui.set_viewport(viewport);
+        }
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a device pixel ratio fits in f32"
+    )]
+    fn apply_dpr(&mut self) {
+        let ratio = self.dpr() as f32;
+        match self.output.as_mut().map(Output::renderer) {
+            Some(AnyRenderer::Gpu(renderer)) => renderer.set_device_pixel_ratio(ratio),
+            Some(AnyRenderer::Cpu(renderer)) => renderer.set_device_pixel_ratio(ratio),
+            None => {}
+        }
+    }
+
+    /// Uploads the play-area canvas: the game picture with its fog ring.
+    fn upload_picture(&mut self, play: &Play) {
+        if let Some(ring) = self.ui.take_game_ring() {
+            self.ring = Some(ring);
+        } else if self.ring.is_none() {
+            self.ring = play.play_area_ring(false).ok().map(GameRing::Picture);
+        }
+        let Some(output) = self.output.as_mut() else {
+            return;
+        };
+        let (Some(canvas), Some(ring)) = (self.ui.play_canvas(), self.ring.as_ref()) else {
+            return;
+        };
+        let start = (self.clock)();
+        if self.fog.as_ref().is_none_or(|fog| *fog.canvas() != canvas) {
+            self.fog = FogRenderer::new(canvas);
+        }
+        let id = self.ui.game_view_texture();
+        let on_gpu = self.fog.as_ref().is_some_and(|fog| match ring {
+            GameRing::Steps(tiles) => output.renderer().draw_fog_tiles(id, fog.masks(), tiles),
+            GameRing::Picture(ring) => output.renderer().draw_fog(id, fog.masks(), ring),
+        });
+        let texture = if on_gpu {
+            None
+        } else {
+            // The CPU fallback: no GPU renderer, or a ring that the GPU does not draw.
+            let made;
+            let picture = match ring {
+                GameRing::Picture(ring) => Some(ring),
+                GameRing::Steps(_) => {
+                    made = play.play_area_ring(false).ok();
+                    made.as_ref()
+                }
+            };
+            self.fog
+                .as_mut()
+                .zip(picture)
+                .and_then(|(fog, ring)| fog.texture(ring))
+        };
+        let made = (self.clock)();
+        self.timing.add(1, made - start);
+        if let Some(texture) = texture {
+            output.renderer().set_texture(id, texture);
+        }
+        self.timing.add(2, (self.clock)() - made);
+    }
+
+    /// Uploads the tile atlas ([`TextureId::Tiles`]) and the art of the UI
+    /// ([`TextureId::Art`]), for a new renderer.
+    fn upload_art(&mut self, play: &Play) {
+        let Some(output) = self.output.as_mut() else {
+            return;
+        };
+        upload(output, self.ui.tile_atlas(play));
+        if output.renderer().is_gpu() {
+            let atlas = play.tile_indexes(TILE_COLUMNS);
+            match (u32::try_from(atlas.width), u32::try_from(atlas.height)) {
+                (Ok(width), Ok(height)) => {
+                    output
+                        .renderer()
+                        .set_tile_indexes(width, height, &atlas.pixels);
+                }
+                _ => self.log.push("UI: the tile atlas is too large".to_owned()),
+            }
+        }
+        match journal_art() {
+            Some(art) => output.renderer().set_texture(TextureId::Art, art),
+            None => self.log.push("UI: journal.png cannot be read".to_owned()),
+        }
+    }
+
+    /// Draws the scene of a frame. Gives whether the host has new pixels to show.
+    fn draw(&mut self, scene: &da_ui_model::Scene, damage: &da_ui_model::Damage) -> bool {
+        let Some(output) = self.output.as_mut() else {
+            return false;
+        };
+        let start = (self.clock)();
+        self.timing.scenes += 1;
+        let result = output.renderer().render(scene, damage);
+        let render_end = (self.clock)();
+        self.timing.add(3, render_end - start);
+        let drawn = match result {
+            Ok(drawn) => drawn,
+            Err(error) => {
+                self.log.push(format!("UI: the renderer failed: {error:?}"));
+                return false;
+            }
+        };
+        self.size = (scene.width, scene.height);
+        match output {
+            Output::Gpu(AnyRenderer::Gpu(renderer), surface) => {
+                self.dirty.clear();
+                let (width, height) = scaled(self.size, self.scale);
+                let shown = surface.present(renderer, width, height);
+                self.timing.add(4, (self.clock)() - render_end);
+                shown
+            }
+            Output::Gpu(..) => false,
+            Output::Cpu(_) => {
+                self.dirty = drawn.rects().to_vec();
+                !self.dirty.is_empty()
+            }
+        }
+    }
+}
+
+/// A size in device pixels at `scale`.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the value is between 1 and the size, which is a u32"
+)]
+#[must_use]
+pub fn scaled((width, height): (u32, u32), scale: f64) -> (u32, u32) {
+    let side = |value: u32| {
+        (f64::from(value) * scale)
+            .round()
+            .clamp(1.0, f64::from(value.max(1))) as u32
+    };
+    (side(width), side(height))
+}
+
+/// The art of the UI (`crates/da-ui-rendering/art/journal.png`) as straight RGBA.
+fn journal_art() -> Option<Texture> {
+    let pixmap =
+        tiny_skia::Pixmap::decode_png(include_bytes!("../../da-ui-rendering/art/journal.png"))
+            .ok()?;
+    let rgba = pixmap
+        .pixels()
+        .iter()
+        .flat_map(|pixel| {
+            let color = pixel.demultiply();
+            [color.red(), color.green(), color.blue(), color.alpha()]
+        })
+        .collect();
+    Texture::new(pixmap.width(), pixmap.height(), rgba)
+}
+
+/// Gives `picture` to the renderer as its texture.
+fn upload(output: &mut Output, picture: Option<GamePicture>) {
+    let Some(picture) = picture else {
+        return;
+    };
+    if let Some(texture) = Texture::new(picture.width, picture.height, picture.rgba) {
+        output.renderer().set_texture(picture.texture, texture);
+    }
+}

@@ -1,0 +1,21 @@
+[package]
+name = "da-ui-host"
+description = "The part of a host of the Desktop Adventures UI that is the same on all platforms: renderer, game picture, art, frames and requests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+da-frontend = { path = "../da-frontend", default-features = false }
+da-ui-model = { path = "../da-ui-model" }
+da-ui-rendering = { path = "../da-ui-rendering" }
+accesskit = "0.25"
+# Decodes the art of the UI (journal.png), as da-ui-rendering.
+tiny-skia = "0.12"
+
+[dev-dependencies]
+da-engine = { path = "../da-engine", features = ["test-support"] }
+
+[lints]
+workspace = true

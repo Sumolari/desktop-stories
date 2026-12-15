@@ -1,0 +1,63 @@
+import GameController
+
+/// Reads the connected gamepads at each frame and gives them to the Rust UI in the W3C
+/// standard mapping, as the web page does, with a name that tells the maker of the pad
+/// (`da_ui_model::input::gamepad_ids::gamepad_family` reads the button symbols from it).
+final class PadPoller {
+    private var numbers: [ObjectIdentifier: UInt32] = [:]
+    private var nextNumber: UInt32 = 0
+
+    func poll(game: Game, timeMs: Double) {
+        var seen = Set<ObjectIdentifier>()
+        for controller in GCController.controllers() {
+            guard let pad = controller.extendedGamepad else {
+                continue
+            }
+            let id = ObjectIdentifier(controller)
+            seen.insert(id)
+            let number = numbers[id] ?? {
+                let number = nextNumber
+                nextNumber += 1
+                numbers[id] = number
+                return number
+            }()
+            game.uiGamepad(
+                index: number, id: Self.name(controller), buttons: Self.buttons(pad),
+                axes: Self.axes(pad), timeMs: timeMs)
+        }
+        for (id, number) in numbers where !seen.contains(id) {
+            numbers[id] = nil
+            game.uiGamepadRemoved(index: number, timeMs: timeMs)
+        }
+    }
+
+    /// The kind of the pad (for example "DualSense" or "Xbox One") and the name of the maker.
+    private static func name(_ controller: GCController) -> String {
+        [controller.productCategory, controller.vendorName ?? ""]
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+    }
+
+    /// The button values in the order of the W3C standard mapping: the four face buttons
+    /// by place (south, east, west, north), the shoulders, the triggers, back, start, the
+    /// stick presses, the four pad directions, and the home button.
+    private static func buttons(_ pad: GCExtendedGamepad) -> [Float] {
+        [
+            pad.buttonA.value, pad.buttonB.value, pad.buttonX.value, pad.buttonY.value,
+            pad.leftShoulder.value, pad.rightShoulder.value,
+            pad.leftTrigger.value, pad.rightTrigger.value,
+            pad.buttonOptions?.value ?? 0, pad.buttonMenu.value,
+            pad.leftThumbstickButton?.value ?? 0, pad.rightThumbstickButton?.value ?? 0,
+            pad.dpad.up.value, pad.dpad.down.value, pad.dpad.left.value, pad.dpad.right.value,
+            pad.buttonHome?.value ?? 0,
+        ]
+    }
+
+    /// The stick axes in the W3C order and directions: up and left are -1.
+    private static func axes(_ pad: GCExtendedGamepad) -> [Float] {
+        [
+            pad.leftThumbstick.xAxis.value, -pad.leftThumbstick.yAxis.value,
+            pad.rightThumbstick.xAxis.value, -pad.rightThumbstick.yAxis.value,
+        ]
+    }
+}
