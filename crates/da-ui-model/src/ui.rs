@@ -154,7 +154,8 @@ pub enum Cursor {
     Arrow,
     /// Over an element that does something on a press.
     Hand,
-    /// Over an item in the view that the hero can take (`Play::item_at`).
+    /// Over an item in the view that the hero can take (`Play::item_at`): a closed,
+    /// grabbing hand.
     Grab,
     /// Over a control that is disabled now (its accessibility node is disabled).
     NotAllowed,

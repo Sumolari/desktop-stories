@@ -45,7 +45,7 @@ pub(crate) mod inventory;
 mod legend;
 mod play;
 pub mod roller;
-mod title;
+pub(crate) mod title;
 mod too_small;
 mod touch;
 

@@ -20,6 +20,31 @@ use wasm_bindgen::prelude::*;
 
 mod ui;
 
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = Math, js_name = random)]
+    fn math_random() -> f64;
+}
+
+/// A random number for the seed of the first world (`Math.random`).
+#[cfg(target_arch = "wasm32")]
+fn entropy() -> u64 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a number from 0 to 2^53"
+    )]
+    let value = (math_random() * 9_007_199_254_740_992.0) as u64;
+    value
+}
+
+/// Outside a browser (the tests), the fixed first seed of `Play::new`.
+#[cfg(not(target_arch = "wasm32"))]
+const fn entropy() -> u64 {
+    0
+}
+
 /// Gives the message of a panic to the page (`daShowPanic` of `web/main.js`): after a panic
 /// the WebAssembly stops, and the page shows why.
 fn show_panics() {
@@ -61,8 +86,10 @@ impl WebGame {
     pub fn new(daw: &[u8], exe: &[u8], first_zone: u16) -> Result<WebGame, JsError> {
         show_panics();
         let game = GameData::from_bytes(daw, exe)?;
+        let mut play = Play::new(game, first_zone);
+        play.set_world_seed(da_frontend::random_world_seed(entropy()));
         Ok(Self {
-            play: Play::new(game, first_zone),
+            play,
             gamepads: HashMap::new(),
             world_file: None,
             open_world: false,

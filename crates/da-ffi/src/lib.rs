@@ -300,7 +300,14 @@ impl Game {
         let game = GameData::from_bytes(daw, exe).map_err(failed)?;
         Ok(Self {
             inner: Mutex::new(Inner {
-                play: Play::new(game, first_zone),
+                play: {
+                    use std::hash::{BuildHasher, RandomState};
+                    let mut play = Play::new(game, first_zone);
+                    // RandomState has random keys of the system.
+                    let entropy = RandomState::new().hash_one(0_u8);
+                    play.set_world_seed(da_frontend::random_world_seed(entropy));
+                    play
+                },
                 gamepads: HashMap::new(),
                 requests: Vec::new(),
             }),

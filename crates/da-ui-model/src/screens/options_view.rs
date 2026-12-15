@@ -309,6 +309,9 @@ pub struct OptionsView<'a> {
     pub copy: bool,
     /// The seed was copied a short time ago: the Copy button says so.
     pub copied: bool,
+    /// The Options button of the HUD (device px) and its picture: the popup is a popover
+    /// under it when it fits there ([`Sheet::anchor`]).
+    pub opener: Option<(RectF, &'a [DrawItem])>,
 }
 
 /// What an input did in Options.
@@ -478,6 +481,8 @@ impl OptionsPage {
                 id: ids::CLOSE,
                 label: "Close settings",
             }),
+            anchor: view.opener.map(|(rect, _)| rect),
+            above_backdrop: view.opener.map_or(&[], |(_, items)| items),
             ..Sheet::new(ids::DIALOG, "Settings")
         };
         let blocks = [

@@ -396,8 +396,12 @@ impl FileBoxes {
 
 /// A new game. Debug mode is a development tool: only a debug build has it.
 fn new_play(game: GameData, first_zone: u16) -> Play {
+    use std::hash::{BuildHasher, RandomState};
     let mut play = Play::new(game, first_zone);
     play.set_debug_mode(cfg!(debug_assertions));
+    // RandomState has random keys of the system.
+    let entropy = RandomState::new().hash_one(0_u8);
+    play.set_world_seed(da_frontend::random_world_seed(entropy));
     play
 }
 

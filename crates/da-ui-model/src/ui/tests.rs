@@ -1050,6 +1050,62 @@ mod screens {
         );
     }
 
+    /// Where it fits, Settings is a popover under the Options button; a click on the
+    /// button closes it (outside the panel).
+    #[test]
+    fn settings_is_a_popover_under_the_options_button_where_it_fits() {
+        let (mut ui, mut play, _) = desktop();
+        let crate::hit::HitShape::Rect(button) = ui
+            .hits
+            .region(widget_id::OPTIONS)
+            .expect("the Options button")
+            .shape
+        else {
+            panic!("a rectangle")
+        };
+        let options = center(&ui, widget_id::OPTIONS);
+        click(&mut ui, &mut play, options, ms(1));
+        ui.frame(&mut play, ms(2));
+        assert_eq!(ui.screens(), [ScreenId::Options]);
+        let panel = ui.last_root.as_ref().expect("a tree").children[0]
+            .bounds
+            .expect("the panel bounds");
+        assert!(
+            (panel.x + panel.width.cast_signed() - button.x - button.width.cast_signed()).abs()
+                <= 1,
+            "right sides: {panel:?} {button:?}"
+        );
+        let below = panel.y - (button.y + button.height.cast_signed());
+        assert!(
+            (9..=11).contains(&below),
+            "10 px under the button: {panel:?} {button:?}"
+        );
+        click(&mut ui, &mut play, options, ms(3));
+        ui.frame(&mut play, ms(4));
+        assert_eq!(ui.screens(), []);
+    }
+
+    /// A click outside the panel of a screen closes it, as its close button does; a click
+    /// in the panel off the controls does not.
+    #[test]
+    fn a_click_outside_the_panel_closes_the_screen() {
+        let (mut ui, mut play, _) = desktop();
+        tap_key(&mut ui, &mut play, "Escape", ms(1));
+        ui.frame(&mut play, ms(2));
+        assert_eq!(ui.screens(), [ScreenId::Options]);
+        let panel = ui.last_root.as_ref().expect("a tree").children[0]
+            .bounds
+            .expect("the panel bounds");
+        #[expect(clippy::cast_precision_loss, reason = "screen sizes are small")]
+        let inside = PointF::new(panel.x as f32 + 3.0, panel.y as f32 + 3.0);
+        click(&mut ui, &mut play, inside, ms(3));
+        ui.frame(&mut play, ms(4));
+        assert_eq!(ui.screens(), [ScreenId::Options], "a click in the panel");
+        click(&mut ui, &mut play, PointF::new(2.0, 2.0), ms(5));
+        ui.frame(&mut play, ms(6));
+        assert_eq!(ui.screens(), [], "a click outside the panel");
+    }
+
     /// Copy seed puts the seed on the clipboard and says "Seed copied" for 1.5 s. (The test
     /// game makes no world from a seed, so it has no Copy button: the input comes direct.)
     #[test]

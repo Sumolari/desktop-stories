@@ -709,7 +709,7 @@ impl WebGame {
         match self.ui.as_ref().map_or(Cursor::Arrow, |web| web.cursor) {
             Cursor::Arrow => "default",
             Cursor::Hand => "pointer",
-            Cursor::Grab => "grab",
+            Cursor::Grab => "grabbing",
             Cursor::NotAllowed => "not-allowed",
             Cursor::Hidden => "none",
         }

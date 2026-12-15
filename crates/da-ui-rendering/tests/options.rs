@@ -16,7 +16,7 @@ use da_ui_model::options::OptionsTab;
 use da_ui_model::screens::options_view::{OptionsPage, OptionsValues, OptionsView};
 use da_ui_model::screens::sheet::SheetCtx;
 use da_ui_model::theme::PAGE;
-use da_ui_model::{Damage, DrawItem, IntRect, Part, PartId, Scene};
+use da_ui_model::{Damage, DrawItem, IntRect, Paint, Part, PartId, RectF, Rgba, Scene, Shape};
 
 /// The world seed that the Game tab shows.
 const SEED: i32 = 123_456_789;
@@ -47,6 +47,17 @@ fn draw(viewport: Viewport, tab: OptionsTab, debug: bool) -> Pixmap {
 
 /// [`draw`]; `copied`: the Copy seed button shows that it copied the seed.
 fn draw_copied(viewport: Viewport, tab: OptionsTab, debug: bool, copied: bool) -> Pixmap {
+    draw_with(viewport, tab, debug, copied, None)
+}
+
+/// [`draw_copied`]; `opener`: the Options button of the HUD and its picture.
+fn draw_with(
+    viewport: Viewport,
+    tab: OptionsTab,
+    debug: bool,
+    copied: bool,
+    opener: Option<(RectF, &[DrawItem])>,
+) -> Pixmap {
     let layout = compute_layout(viewport);
     #[expect(clippy::cast_possible_truncation, reason = "a device pixel ratio")]
     let dpr = viewport.dpr as f32;
@@ -78,6 +89,7 @@ fn draw_copied(viewport: Viewport, tab: OptionsTab, debug: bool, copied: bool) -
         seed: Some(SEED),
         copy: true,
         copied,
+        opener,
     });
     #[expect(
         clippy::cast_possible_truncation,
@@ -241,5 +253,26 @@ fn options_sheet_controls_390x844() {
         Viewport::new(390.0, 844.0, 3.0),
         OptionsTab::Controls,
         false,
+    );
+}
+
+/// Settings as a popover under the Options button (here a gold box in the place of the
+/// button of the HUD at 1440 × 900), with the button over the blur.
+#[test]
+fn options_popover_1440x900() {
+    let button = RectF::new(1138.0, 76.0, 107.0, 42.0);
+    let items = [DrawItem::Fill {
+        shape: Shape::Rect(button),
+        paint: Paint::Solid(Rgba::rgb(217, 164, 65)),
+    }];
+    check_golden(
+        "options-popover-1440x900",
+        &draw_with(
+            desk(),
+            OptionsTab::Sound,
+            false,
+            false,
+            Some((button, &items)),
+        ),
     );
 }

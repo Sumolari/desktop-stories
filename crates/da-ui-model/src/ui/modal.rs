@@ -127,6 +127,9 @@ pub(super) struct Modal {
     pads: Vec<(Device, Control)>,
     /// A pointer pressed this control of the top screen.
     press: Option<(u64, WidgetId)>,
+    /// A pointer pressed outside the panel of the top screen: its release there closes the
+    /// screen, as its close button does.
+    outside_press: Option<u64>,
     /// The controls of the top dialog in Tab order, and its primary button.
     focus_order: Vec<WidgetId>,
     primary: Option<WidgetId>,
@@ -506,6 +509,11 @@ impl Ui {
                 }
                 ScreenId::Options => {
                     let values = OptionsValues::read(play);
+                    // A popover under the Options button, except on tvOS (no pointer).
+                    let opener = (layout.kind != crate::layout::LayoutKind::TvRails
+                        && ctx.placement == crate::dialogs::DialogPlacement::Popup)
+                        .then(|| crate::hud::title::options_opener(state, &ctx.draw()))
+                        .flatten();
                     let built = self.modal.options.build(&OptionsView {
                         sheet: &ctx,
                         values: &values,
@@ -517,6 +525,9 @@ impl Ui {
                         seed: play.world_seed(),
                         copy: self.platform != super::Platform::TvOs,
                         copied: self.modal.seed_copied_until.is_some(),
+                        opener: opener
+                            .as_ref()
+                            .map(|(rect, items)| (*rect, items.as_slice())),
                     });
                     (built.part, built.hits, built.node, built.focus)
                 }
@@ -1274,6 +1285,12 @@ impl Ui {
         match sample.phase {
             PointerPhase::Down if sample.button == PointerButton::Primary => {
                 self.modal.press = under.map(|id| (sample.id, id));
+                // A control outside the panel (the layer of the seed pad) takes the press.
+                self.modal.outside_press = under
+                    .is_none()
+                    .then(|| self.outside_close(point))
+                    .flatten()
+                    .map(|_| sample.id);
                 self.modal.items_drag = self
                     .modal
                     .items_list
@@ -1314,6 +1331,13 @@ impl Ui {
             },
             PointerPhase::Up => {
                 self.modal.items_drag = None;
+                if self.modal.outside_press.take() == Some(sample.id)
+                    && let Some(close) = self.outside_close(point)
+                {
+                    self.modal.options_drag = None;
+                    self.press_close(play, top, close, point, time);
+                    return;
+                }
                 let options_tap = self.modal.options_drag.take().is_some();
                 if let Some(id) = pressed {
                     self.modal.press = None;
@@ -1340,10 +1364,52 @@ impl Ui {
             }
             PointerPhase::Cancel => {
                 self.modal.press = None;
+                self.modal.outside_press = None;
                 self.modal.items_drag = None;
                 self.modal.options_drag = None;
             }
             PointerPhase::Down | PointerPhase::Leave => {}
+        }
+    }
+
+    /// The close button of the top screen, when `point` is outside the panel of the screen
+    /// and the close button can be pressed now. A screen with no close button (a dialog
+    /// with no Cancel) or with no panel bounds gives `None`.
+    fn outside_close(&self, point: PointF) -> Option<WidgetId> {
+        let close = match self.top()? {
+            Top::Help => crate::screens::help::ids::CLOSE,
+            Top::About => crate::screens::about::ids::CLOSE,
+            Top::Options => crate::screens::options_view::ids::CLOSE,
+            Top::Dialog(_) => dialog_view::widget_id::CLOSE,
+            Top::Journal => crate::screens::journal_view::ids::CLOSE,
+        };
+        let panel = panel_bounds(self.last_root.as_ref()?, close)?;
+        (!panel.contains(point) && !self.is_disabled(close)).then_some(close)
+    }
+
+    /// A click on the close button `close` of the top screen `top`.
+    fn press_close(
+        &mut self,
+        play: &mut Play,
+        top: Option<Top>,
+        close: WidgetId,
+        point: PointF,
+        time: Duration,
+    ) {
+        match top {
+            Some(Top::Journal) => {
+                let input = self.modal.journal.click(close);
+                self.journal_input(play, input, time);
+            }
+            Some(Top::Options) => {
+                let input = self.modal.options.click(play, close, point);
+                self.options_input(play, input, time);
+            }
+            _ => {
+                self.modal.pointer_press = true;
+                self.press_screen(play, close, time);
+                self.modal.pointer_press = false;
+            }
         }
     }
 
@@ -1451,4 +1517,22 @@ impl Ui {
         self.modal.keys.retain(|&other| other != code);
         self.modal.keys.len() != before
     }
+}
+
+/// The bounds of the nearest dialog node around the node `id` in `node`.
+fn panel_bounds(node: &crate::a11y::A11yNode, id: WidgetId) -> Option<crate::IntRect> {
+    use crate::a11y::A11yRole;
+    if node.id == id {
+        return None;
+    }
+    let inside = node.children.iter().find(|child| contains_id(child, id))?;
+    panel_bounds(inside, id).or_else(|| {
+        matches!(node.role, A11yRole::Dialog | A11yRole::AlertDialog)
+            .then_some(node.bounds)
+            .flatten()
+    })
+}
+
+fn contains_id(node: &crate::a11y::A11yNode, id: WidgetId) -> bool {
+    node.id == id || node.children.iter().any(|child| contains_id(child, id))
 }

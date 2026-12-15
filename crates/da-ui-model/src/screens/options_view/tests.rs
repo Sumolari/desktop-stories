@@ -163,6 +163,7 @@ fn build_at(page: &mut OptionsPage, core: &FakeCore, layout: &Layout) -> PageOut
         seed: Some(SEED),
         copy: true,
         copied: false,
+        opener: None,
     })
 }
 

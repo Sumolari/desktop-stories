@@ -194,22 +194,7 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     }
     sound_button(&mut items, state, ctx, g.sound);
     let options_on = matches!(state.hover.or(state.focus), Some(widget_id::OPTIONS));
-    items.extend(boxed(
-        g.options,
-        ctx.px(size::RADIUS_BUTTON),
-        Paint::Solid(panel::P3),
-        Some((
-            ctx.px(1.0),
-            if options_on {
-                gold::GOLD
-            } else {
-                panel::LINE_STRONG
-            },
-        )),
-    ));
-    let label = Text::new(ctx, "Options", FontRole::Button, g.options_css, text::LIGHT);
-    let label_x = g.options.center().x - ctx.text_width(&label) / 2.0;
-    items.push(ctx.text(label_x, g.options.center().y, label));
+    items.extend(options_button(ctx, &g, options_on));
     if state.focus == Some(widget_id::OPTIONS) {
         items.push(focus_ring(ctx, g.options, ctx.px(size::RADIUS_BUTTON)));
     }
@@ -219,6 +204,32 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     out.hits
         .push(hit(widget_id::OPTIONS, g.options, 1, Some(11)));
     out.a11y.push(a11y(state, &g));
+}
+
+/// The Options button; `on`: the gold border of the hover, the focus or the open popover.
+fn options_button(ctx: &Ctx<'_>, g: &Geometry, on: bool) -> Vec<DrawItem> {
+    let mut items = boxed(
+        g.options,
+        ctx.px(size::RADIUS_BUTTON),
+        Paint::Solid(panel::P3),
+        Some((
+            ctx.px(1.0),
+            if on { gold::GOLD } else { panel::LINE_STRONG },
+        )),
+    );
+    let label = Text::new(ctx, "Options", FontRole::Button, g.options_css, text::LIGHT);
+    let label_x = g.options.center().x - ctx.text_width(&label) / 2.0;
+    items.push(ctx.text(label_x, g.options.center().y, label));
+    items
+}
+
+/// The Options button as the opener of the Settings popover: its place (device px) and
+/// its picture, which the popover draws again over its blur.
+pub(crate) fn options_opener(state: &HudState, ctx: &Ctx<'_>) -> Option<(RectF, Vec<DrawItem>)> {
+    let rect = ctx.region(Region::Title)?;
+    let g = geometry(state, ctx, rect);
+    let items = options_button(ctx, &g, true);
+    Some((g.options, items))
 }
 
 fn a11y(state: &HudState, g: &Geometry) -> A11yNode {

@@ -115,9 +115,21 @@ const SEED: u64 = 0;
 const SPEED_STEP: Duration = Duration::from_millis(10);
 /// The items of [`Action::TestItems`]: three healing items and one harmful item.
 const TEST_ITEMS: [u16; 4] = [696, 1085, 1133, 1038];
-/// The seed of the first new world. The original takes the seeds from the clock; fixed
-/// seeds make two sessions with the same keys play the same, as [`SEED`] does.
+/// The seed of the first new world of [`Play::new`]. The original takes the seeds from the
+/// clock; a fixed seed makes two sessions with the same keys play the same, as [`SEED`]
+/// does, for the tests. The hosts start from a random seed ([`random_world_seed`]).
 const FIRST_WORLD_SEED: i32 = 1;
+
+/// The largest seed of [`random_world_seed`]: half of the seeds, so that the generator can
+/// try the seeds after it.
+const MAX_RANDOM_WORLD_SEED: u64 = (i32::MAX / 2) as u64;
+
+/// A seed for the first new world (see [`Play::set_world_seed`]), from 1 to
+/// [`MAX_RANDOM_WORLD_SEED`], from `entropy`, a random number of the host.
+#[must_use]
+pub fn random_world_seed(entropy: u64) -> i32 {
+    i32::try_from(entropy % MAX_RANDOM_WORLD_SEED + 1).unwrap_or(FIRST_WORLD_SEED)
+}
 
 /// The generator inputs of a world from a chosen seed: only the world size, no history, no
 /// count of won games, so that the seed and the size alone decide the world.
@@ -3365,6 +3377,19 @@ mod tests {
         assert_eq!(play.take_log(), Vec::<String>::new());
         tap(&mut play, Action::DropItem(0));
         assert_eq!(play.take_log(), ["no item 1"]);
+    }
+
+    #[test]
+    fn a_random_world_seed_leaves_room_for_the_next_seeds() {
+        assert_eq!(random_world_seed(0), 1);
+        assert_eq!(
+            random_world_seed(u64::MAX),
+            random_world_seed(u64::MAX % MAX_RANDOM_WORLD_SEED)
+        );
+        for entropy in [1, 12_345, u64::MAX, MAX_RANDOM_WORLD_SEED - 1] {
+            let seed = random_world_seed(entropy);
+            assert!((1..=i32::MAX / 2).contains(&seed), "{entropy}: {seed}");
+        }
     }
 
     #[test]

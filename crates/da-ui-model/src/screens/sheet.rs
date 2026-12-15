@@ -160,7 +160,27 @@ pub struct Sheet<'a> {
     pub close: Option<Close<'a>>,
     /// The z of the hit regions: above the HUD (the HUD uses less than 100).
     pub z: i32,
+    /// A popup only: the button that opened it, in device px. When the popup fits under
+    /// it, the popup is a popover: its top right corner is under the right side of the
+    /// button ([`ANCHOR_GAP`]), or else its top left corner under the left side. Else the
+    /// popup is centered.
+    pub anchor: Option<RectF>,
+    /// Items over the blur and under the panel: the button of [`Sheet::anchor`].
+    pub above_backdrop: &'a [DrawItem],
 }
+
+/// The gap between the anchor button and its popover, in CSS px: the chevron takes most of
+/// it.
+const ANCHOR_GAP: f32 = 10.0;
+/// The chevron on the top edge of a popover that points to its button: its height and the
+/// half of its width, in CSS px.
+const CHEVRON_HEIGHT: f32 = 8.0;
+const CHEVRON_HALF_WIDTH: f32 = 10.0;
+/// The space that a popover keeps from the edges of the window, in CSS px.
+const ANCHOR_MARGIN: f32 = 16.0;
+/// A popover needs at least this height under its button, in CSS px; else the popup is
+/// centered.
+const ANCHOR_MIN_HEIGHT: f32 = 400.0;
 
 impl<'a> Sheet<'a> {
     /// A dialog with the defaults of `.dlg`: 400 px wide, padding 28, gap 20.
@@ -178,6 +198,8 @@ impl<'a> Sheet<'a> {
             centered: false,
             close: None,
             z: 1000,
+            anchor: None,
+            above_backdrop: &[],
         }
     }
 }
@@ -538,6 +560,8 @@ struct Frame {
     pad_bottom: f32,
     gap: f32,
     sheet: bool,
+    /// A popover: the x of the center of its button, in CSS px (see [`CHEVRON_HEIGHT`]).
+    chevron_x: Option<f32>,
 }
 
 impl Builder<'_, '_> {
@@ -560,8 +584,11 @@ impl Builder<'_, '_> {
         let safe = viewport.safe_area;
         match self.ctx.placement {
             DialogPlacement::Popup => {
-                let top = 48.0_f32.max(0.07 * vh);
                 let width = self.sheet.width.min(vw - 32.0).max(0.0);
+                if let Some(frame) = self.anchored(width, vh) {
+                    return frame;
+                }
+                let top = 48.0_f32.max(0.07 * vh);
                 Frame {
                     x: (vw - width) / 2.0,
                     y: top,
@@ -572,6 +599,7 @@ impl Builder<'_, '_> {
                     pad_bottom: self.sheet.padding,
                     gap: self.sheet.gap,
                     sheet: false,
+                    chevron_x: None,
                 }
             }
             DialogPlacement::Sheet => {
@@ -595,9 +623,37 @@ impl Builder<'_, '_> {
                     pad_bottom: 20.0 + safe.bottom as f32 / z,
                     gap: self.sheet.gap.min(16.0),
                     sheet: true,
+                    chevron_x: None,
                 }
             }
         }
+    }
+
+    /// The frame of a popover under [`Sheet::anchor`], when it fits.
+    fn anchored(&self, width: f32, vh: f32) -> Option<Frame> {
+        let anchor = self.sheet.anchor?;
+        let s = self.s();
+        #[expect(clippy::cast_possible_truncation, reason = "screen sizes fit in f32")]
+        let vw = self.ctx.layout.viewport.width as f32 / self.ctx.units();
+        let left = anchor.x / s;
+        let right = (anchor.x + anchor.width) / s;
+        let top = (anchor.y + anchor.height) / s + ANCHOR_GAP;
+        let x = [right - width, left]
+            .into_iter()
+            .find(|&x| x >= ANCHOR_MARGIN && x + width <= vw - ANCHOR_MARGIN)?;
+        let max_height = vh - top - ANCHOR_MARGIN;
+        (max_height >= ANCHOR_MIN_HEIGHT).then_some(Frame {
+            x,
+            y: top,
+            width,
+            max_height,
+            pad_top: self.sheet.padding,
+            pad_side: self.sheet.padding,
+            pad_bottom: self.sheet.padding,
+            gap: self.sheet.gap,
+            sheet: false,
+            chevron_x: Some(f32::midpoint(left, right)),
+        })
     }
 
     fn content_width(frame: &Frame) -> f32 {
@@ -643,6 +699,9 @@ impl Builder<'_, '_> {
         let panel = scale(panel_css, self.s());
         self.out.panel = panel;
         self.frame_items(panel, frame.sheet);
+        if let Some(x) = frame.chevron_x {
+            self.chevron(panel, x * self.s());
+        }
         let clip = round_rect(panel, self.px(20.0));
         self.out.items.push(DrawItem::PushClip(clip));
         let mut top = y + frame.pad_top;
@@ -698,6 +757,7 @@ impl Builder<'_, '_> {
     fn frame_items(&mut self, panel: RectF, sheet: bool) {
         let window = self.window();
         self.out.items.push(backdrop(window, self.s()));
+        self.out.items.extend_from_slice(self.sheet.above_backdrop);
         let radius = self.px(20.0);
         let shape = if sheet {
             Shape::RoundRect {
@@ -749,6 +809,42 @@ impl Builder<'_, '_> {
         self.out.items.push(DrawItem::Stroke {
             shape: border,
             stroke: Stroke::new(width, Paint::Solid(color)),
+        });
+    }
+
+    /// The chevron of a popover on the top edge of `panel` (device px), with its tip at `x`
+    /// (device px) and over the border of the panel: the fill of the panel, and the border
+    /// on its two sides.
+    fn chevron(&mut self, panel: RectF, x: f32) {
+        let half = self.px(CHEVRON_HALF_WIDTH);
+        let corner = self.px(20.0) + half;
+        let x = x.clamp(
+            panel.x + corner,
+            (panel.x + panel.width - corner).max(panel.x + corner),
+        );
+        let border = self.px(1.0);
+        let base = panel.y + border / 2.0;
+        let tip = PointF::new(x, panel.y - self.px(CHEVRON_HEIGHT));
+        let left = PointF::new(x - half, base);
+        let right = PointF::new(x + half, base);
+        self.out.items.push(DrawItem::Fill {
+            shape: Shape::Path(vec![
+                PathCmd::MoveTo(PointF::new(left.x, base + border)),
+                PathCmd::LineTo(left),
+                PathCmd::LineTo(tip),
+                PathCmd::LineTo(right),
+                PathCmd::LineTo(PointF::new(right.x, base + border)),
+                PathCmd::Close,
+            ]),
+            paint: Paint::Solid(panel::P2),
+        });
+        self.out.items.push(DrawItem::Stroke {
+            shape: Shape::Path(vec![
+                PathCmd::MoveTo(left),
+                PathCmd::LineTo(tip),
+                PathCmd::LineTo(right),
+            ]),
+            stroke: Stroke::new(border, Paint::Solid(panel::LINE_STRONG)),
         });
     }
 
