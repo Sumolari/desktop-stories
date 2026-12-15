@@ -246,6 +246,8 @@ pub struct Ui {
     remote: RemoteInput,
     /// Debug: the UI acts as on tvOS, and each gamepad stands in for this Siri Remote.
     tv_stand_in: Option<RemoteKind>,
+    /// The rolls of the health percent ([`crate::hud::roller`]).
+    health_roller: crate::hud::roller::Roller,
     stack: ScreenStack,
     modal: modal::Modal,
     pointers: Pointers,
@@ -310,6 +312,7 @@ impl Ui {
             core_input: CoreInput::default(),
             remote: RemoteInput::default(),
             tv_stand_in: None,
+            health_roller: crate::hud::roller::Roller::default(),
             stack: ScreenStack::new(),
             modal: modal::Modal::default(),
             pointers: Pointers::default(),
@@ -622,7 +625,7 @@ impl Ui {
                 a11y: None,
             };
         };
-        let mut state = state::hud_state(play, self);
+        let mut state = self.hud_state(play, time);
         state.game_frame = self.game_frame;
         state.game_walls = (!self.walls.1.is_empty()).then(|| GameWalls {
             version: self.walls_version,
@@ -796,6 +799,15 @@ impl Ui {
     pub fn set_tv_stand_in(&mut self, remote: Option<RemoteKind>) {
         self.tv_stand_in = remote;
         self.lay_out();
+    }
+
+    /// The HUD of this frame at `time`, with the roll of the health percent.
+    fn hud_state(&mut self, play: &Play, time: Duration) -> HudState {
+        let mut state = state::hud_state(play, self);
+        let percent =
+            crate::hud_geometry::health_state(state.health_level, state.health_points).percent;
+        state.health_roll = self.health_roller.update(percent, time);
+        state
     }
 
     /// The symbols and the translation of the gamepad with the id `pad_id`.

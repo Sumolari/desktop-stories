@@ -307,10 +307,11 @@ fn badge_numbers_are_centered_on_their_capitals() {
         .items
         .iter()
         .find_map(|item| match item {
-            DrawItem::Text(line) if line.spans[0].text == "90" => Some(line),
+            // Tabular digits: one text for each digit of 90.
+            DrawItem::Text(line) if line.spans[0].text == "9" => Some(line),
             _ => None,
         })
-        .expect("the percent");
+        .expect("the first digit of the percent");
     let size = number.spans[0].style.size_px;
     let line_mid = number.origin.y + size * draw::LINE_HEIGHT_EM / 2.0;
     let caps_mid = line_mid - size * crate::theme::CAPS_DROP_EM;

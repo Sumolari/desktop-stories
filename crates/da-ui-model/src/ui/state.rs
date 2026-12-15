@@ -37,6 +37,7 @@ pub(super) fn hud_state(play: &Play, ui: &Ui) -> HudState {
         game_walls: None,
         health_level: hud.health_level,
         health_points: hud.health_points,
+        health_roll: None,
         weapon: hud.weapon.map(item),
         items: hud.inventory.iter().map(|&tile| item(tile)).collect(),
         selected: hud.selected.map(|selected| selected.index),

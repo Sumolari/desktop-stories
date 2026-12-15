@@ -624,3 +624,20 @@ fn hud_phone_keyboard() {
     let pixels = draw_layout(&layout, &state(InputKind::Keyboard));
     check_golden("hud-956x400-phone-keyboard", &pixels);
 }
+
+/// The health percent half way through a roll from 88 to 80: the tens stay, the old ones
+/// digit goes down and fades, the new one comes down from above (`hud::roller`).
+#[test]
+fn hud_health_roll_1440x900() {
+    let mut state = state(InputKind::Keyboard);
+    state.health_level = 1;
+    state.health_points = 60;
+    state.health_roll = Some(da_ui_model::hud::roller::HealthRoll {
+        from: 88,
+        progress: 0.5,
+    });
+    check_golden(
+        "hud-health-roll-1440x900",
+        &draw_state(Viewport::new(1440.0, 900.0, 1.0), &state),
+    );
+}

@@ -135,25 +135,37 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     };
     // Health row: ring, then label and word (rows) or label and percent (small, line).
     let ring = RectF::new(health_row.x, health_row.y, ring_side, ring_side);
-    health_ring(&mut items, ctx, ring, &health, look == Look::Rows);
+    health_ring(
+        &mut items,
+        ctx,
+        ring,
+        &health,
+        look == Look::Rows,
+        state.health_roll,
+    );
     let text_x = ring.x + ring_side + ctx.px(z.row_gap);
     let text_w = (health_row.x + health_row.width - text_x).max(0.0);
     let value = if look == Look::Rows {
-        health.word.to_owned()
+        Value::Text(Text::new(
+            ctx,
+            health.word,
+            FontRole::Item,
+            z.value,
+            text::LIGHT,
+        ))
     } else {
-        format!("{} %", health.percent)
-    };
-    let value_style = if look == Look::Rows {
-        (FontRole::Item, z.value)
-    } else {
-        (FontRole::Ui, 13.0)
+        Value::Percent(
+            Text::new(ctx, "", FontRole::Ui, 13.0, text::LIGHT),
+            health.percent,
+            state.health_roll,
+        )
     };
     label_value(
         &mut items,
         ctx,
         (text_x, text_w, health_row.center().y),
         (!narrow_line).then(|| (label_text(ctx, "Health", z.label, look), text::MUTED)),
-        Text::new(ctx, &value, value_style.0, value_style.1, text::LIGHT),
+        value,
     );
     // Weapon row.
     let ghost = state
@@ -197,7 +209,7 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
         ctx,
         (text_x, text_w, weapon_row.center().y),
         (!narrow_line).then(|| (label_text(ctx, label, z.label, look), label_color)),
-        Text::new(ctx, &name, FontRole::Item, z.value, value_color),
+        Value::Text(Text::new(ctx, &name, FontRole::Item, z.value, value_color)),
     );
     out.push_part(part_id::HEALTH, outset(rect, ctx.px(12.0)), items);
     out.hits.push(hit(widget_id::WEAPON, weapon_row, 1, None));
@@ -265,7 +277,7 @@ pub(crate) fn item_row(
             row.center().y,
         ),
         Some((label_text(ctx, label, z.label, Look::Rows), text::MUTED)),
-        Text::new(ctx, name, FontRole::Item, z.value, color),
+        Value::Text(Text::new(ctx, name, FontRole::Item, z.value, color)),
     );
 }
 
@@ -279,20 +291,51 @@ fn label_text<'a>(ctx: &Ctx<'_>, label: &'a str, css: f32, look: Look) -> Text<'
 
 /// A label over a value (`.hud-text`: a column with a 2 px gap), centered on `mid`. With no
 /// label (a narrow line), only the value.
+/// The value of a row: text, or the health percent with its roll (in the style of the text).
+enum Value<'a> {
+    Text(Text<'a>),
+    Percent(Text<'a>, u8, Option<super::roller::HealthRoll>),
+}
+
+impl Value<'_> {
+    fn style(&self) -> &TextStyle {
+        match self {
+            Self::Text(text) | Self::Percent(text, ..) => &text.style,
+        }
+    }
+
+    fn draw(self, items: &mut Vec<DrawItem>, ctx: &Ctx<'_>, x: f32, mid: f32, width: f32) {
+        match self {
+            Self::Text(text) => items.push(ctx.text(x, mid, text.max(width))),
+            Self::Percent(template, percent, roll) => {
+                super::roller::number(
+                    items,
+                    ctx,
+                    &template,
+                    (super::roller::Anchor::Left(x), mid, false),
+                    percent,
+                    " %",
+                    roll,
+                );
+            }
+        }
+    }
+}
+
 fn label_value(
     items: &mut Vec<DrawItem>,
     ctx: &Ctx<'_>,
     (x, width, mid): (f32, f32, f32),
     label: Option<(Text<'_>, crate::Rgba)>,
-    value: Text<'_>,
+    value: Value<'_>,
 ) {
     let Some((label, label_color)) = label else {
-        items.push(ctx.text(x, mid, value.max(width)));
+        value.draw(items, ctx, x, mid, width);
         return;
     };
     let line_h = |style: &TextStyle| style.size_px * super::draw::LINE_HEIGHT_EM;
     let label_h = line_h(&label.style);
-    let value_h = line_h(&value.style);
+    let value_h = line_h(value.style());
     let top = mid - (label_h + ctx.px(2.0) + value_h) / 2.0;
     let label = Text {
         color: label_color,
@@ -300,11 +343,13 @@ fn label_value(
     }
     .max(width);
     items.push(ctx.text(x, top + label_h / 2.0, label));
-    items.push(ctx.text(
+    value.draw(
+        items,
+        ctx,
         x,
         top + label_h + ctx.px(2.0) + value_h / 2.0,
-        value.max(width),
-    ));
+        width,
+    );
 }
 
 /// The health ring (`healthRing` of `health.js`, view box 96 × 96): the edge circles, the
@@ -315,6 +360,7 @@ pub fn health_ring(
     rect: RectF,
     health: &HealthState,
     number: bool,
+    roll: Option<super::roller::HealthRoll>,
 ) {
     let k = rect.width / 96.0;
     let center = rect.center();
@@ -336,17 +382,17 @@ pub fn health_ring(
     }
     items.push(edge(33.0));
     if number {
-        let percent = health.percent.to_string();
-        let mut line = Text::new(
+        let mut template = Text::new(ctx, "", FontRole::UiBold, 28.0 * k / ctx.s, text::LIGHT);
+        template.style.letter_spacing_em = 0.0;
+        super::roller::number(
+            items,
             ctx,
-            &percent,
-            FontRole::UiBold,
-            28.0 * k / ctx.s,
-            text::LIGHT,
+            &template,
+            (super::roller::Anchor::Center(center.x), center.y, true),
+            health.percent,
+            "",
+            roll,
         );
-        line.style.letter_spacing_em = 0.0;
-        let width = ctx.text_width(&line);
-        items.push(ctx.caps_text(center.x - width / 2.0, center.y, line));
     }
 }
 

@@ -584,10 +584,18 @@ fn status_line(
         }),
     }
     let health = health_state(state.health_level, state.health_points);
-    let percent = format!("{} %", health.percent);
-    let line = Text::new(ctx, &percent, FontRole::Ui, 12.0, text::LIGHT);
-    let percent_x = weapon.x - ctx.px(6.0) - ctx.text_width(&line);
-    items.push(ctx.text(percent_x, mid, line));
+    let template = Text::new(ctx, "", FontRole::Ui, 12.0, text::LIGHT);
+    let right = weapon.x - ctx.px(6.0);
+    let width = super::roller::number(
+        items,
+        ctx,
+        &template,
+        (super::roller::Anchor::Right(right), mid, false),
+        health.percent,
+        " %",
+        state.health_roll,
+    );
+    let percent_x = right - width;
     let ring_side = ctx.px(20.0);
     let ring = RectF::new(
         percent_x - ctx.px(6.0) - ring_side,
@@ -595,7 +603,7 @@ fn status_line(
         ring_side,
         ring_side,
     );
-    health_ring(items, ctx, ring, &health, false);
+    health_ring(items, ctx, ring, &health, false, None);
     ring.x
 }
 

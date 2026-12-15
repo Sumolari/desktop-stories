@@ -44,6 +44,7 @@ mod health;
 pub(crate) mod inventory;
 mod legend;
 mod play;
+pub mod roller;
 mod title;
 mod too_small;
 mod touch;
@@ -210,6 +211,8 @@ pub struct HudState {
     /// `Play::hud().health_level` (1 to 3) and `health_points` (0 to 100).
     pub health_level: i16,
     pub health_points: i16,
+    /// The roll of the health percent after a change ([`roller`]), else `None`.
+    pub health_roll: Option<roller::HealthRoll>,
     pub weapon: Option<HudItem>,
     pub items: Vec<HudItem>,
     /// The index of the selected item in `items`.
@@ -261,6 +264,7 @@ impl Default for HudState {
             game_walls: None,
             health_level: 1,
             health_points: 0,
+            health_roll: None,
             weapon: None,
             items: Vec::new(),
             selected: None,
