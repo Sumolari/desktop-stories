@@ -597,11 +597,30 @@ fn hud_956x400_phone_gamepad() {
 
 /// A phone upright with a gamepad: the touch layout of Safari on an iPhone 16 Pro Max
 /// (440 × 796, the `?debug` box) with no touch controls; the inventory goes down to the
-/// bottom.
+/// legend line at the bottom.
 #[test]
 fn hud_440x796_phone_gamepad() {
     let mut layout = compute_layout(Viewport::new(440.0, 796.0, 3.0).with_touch(true));
-    layout.hide_touch_controls();
+    layout.hide_touch_controls(false);
     let pixels = draw_layout(&layout, &state(InputKind::Gamepad));
     check_golden("hud-440x796-phone-gamepad", &pixels);
+}
+
+/// The same phones with a keyboard: in portrait the legend has two lines (the walk keys in an
+/// inverted T); in landscape the left column is too low for it, so it shows no legend.
+#[test]
+fn hud_phone_keyboard() {
+    let mut layout = compute_layout(Viewport::new(440.0, 796.0, 3.0).with_touch(true));
+    layout.hide_touch_controls(true);
+    let pixels = draw_layout(&layout, &state(InputKind::Keyboard));
+    check_golden("hud-440x796-phone-keyboard", &pixels);
+    let viewport = Viewport::new(956.0, 400.0, 3.0).with_safe_area(Insets {
+        top: 0.0,
+        right: 62.0,
+        bottom: 21.0,
+        left: 62.0,
+    });
+    let layout = da_ui_model::layout::phone_pad_layout(viewport);
+    let pixels = draw_layout(&layout, &state(InputKind::Keyboard));
+    check_golden("hud-956x400-phone-keyboard", &pixels);
 }

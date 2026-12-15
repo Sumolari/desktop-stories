@@ -836,7 +836,9 @@ impl Ui {
         if window.too_small && pad_on_touch_screen {
             // A gamepad or a key on a phone: the touch layout, with no touch controls.
             window = window_layout(viewport.with_touch(true), self.continue_smaller);
-            window.layout.hide_touch_controls();
+            window
+                .layout
+                .hide_touch_controls(self.input() == InputKind::Keyboard);
         }
         if self.window.as_ref() != Some(&window) {
             self.window = Some(window);

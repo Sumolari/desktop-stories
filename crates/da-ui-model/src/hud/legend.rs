@@ -62,9 +62,12 @@ fn legend(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     let column = grid
         || matches!(
             ctx.layout.kind,
-            LayoutKind::ThreeColumns | LayoutKind::TabletPortrait
+            LayoutKind::ThreeColumns | LayoutKind::TabletPortrait | LayoutKind::PhoneLandscape
         );
-    let (pad_x, pad_y, css, gap_x, gap_y) = if column {
+    let (pad_x, pad_y, css, gap_x, gap_y) = if ctx.layout.kind == LayoutKind::PhoneLandscape {
+        // The low free part of the narrow left column: the gamepad legend just fits.
+        (12.0, 6.0, 14.0, 0.0, 4.0)
+    } else if column {
         (12.0, 10.0, 14.0, 0.0, 6.0)
     } else {
         let gap_x = if state.input == InputKind::Mouse {
@@ -173,6 +176,10 @@ fn legend(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
         .collect();
     #[expect(clippy::cast_precision_loss, reason = "a few lines")]
     let total = heights.iter().sum::<f32>() + ctx.px(gap_y) * lines.len().saturating_sub(1) as f32;
+    // A legend that does not fit shows nothing, not a part of its items.
+    if total + ctx.px(2.0 * pad_y) > rect.height + ctx.px(0.5) {
+        return;
+    }
     // In a side column the box is only as high as its rows, at the bottom of its region.
     let frame = if column {
         let height = (total + ctx.px(2.0 * pad_y)).min(rect.height);

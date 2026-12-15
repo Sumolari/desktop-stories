@@ -248,6 +248,9 @@ pub mod tablet_portrait_keys {
 /// The phone portrait layout for keyboard, mouse and gamepad.
 pub mod portrait_keys {
     pub const LEGEND_HEIGHT: f64 = 110.0;
+    /// The legend of the touch layout while a gamepad or keys play
+    /// ([`super::Layout::hide_touch_controls`]): one line.
+    pub const LINE_LEGEND_HEIGHT: f64 = 48.0;
     pub const INVENTORY_MAX: f64 = 260.0;
     /// The items show their names in this number of columns.
     pub const ITEM_COLUMNS: u32 = 2;
@@ -306,6 +309,9 @@ pub mod phone_landscape {
     pub const PAD_SIDE: f64 = 160.0;
     /// The thinnest fog of the play area, which is as high as the screen.
     pub const MIN_FOG: f64 = 2.0;
+    /// The lowest legend in the left column with a gamepad or keys: one item on each of four
+    /// lines. A lower free part shows no legend.
+    pub const PAD_LEGEND_MIN_HEIGHT: f64 = 112.0;
 }
 
 pub mod tablet_portrait {
@@ -684,11 +690,12 @@ pub struct Layout {
 
 impl Layout {
     /// A touch layout while a gamepad or a key plays: no walk hint, walk pad or Attack. The
-    /// inventory takes their place down to the bottom of its column (in portrait, down to the
-    /// bottom of the screen, with the item prompt under it, and with the named item columns of
-    /// [`portrait_keys`] in place of one row), and Map and Journal go to the corners of the
+    /// inventory takes their place down to the bottom of its column (in portrait, down to a
+    /// one-line legend at the bottom of the screen, with the item prompt under it, and with the
+    /// named item columns of [`portrait_keys`] in place of one row; `keyboard`: the legend
+    /// has two lines, for the walk keys in an inverted T), and Map and Journal go to the corners of the
     /// play area, as in the desktop layouts (a tap still opens them).
-    pub fn hide_touch_controls(&mut self) {
+    pub fn hide_touch_controls(&mut self, keyboard: bool) {
         let regions = &mut self.rects;
         regions.walk_hint = None;
         regions.walk_pad = None;
@@ -710,10 +717,18 @@ impl Layout {
             inventory.h = column.bottom() - inventory.y;
             return;
         }
+        let mut bottom = self.viewport.safe_box().bottom() - portrait::EDGE * self.scale;
         if matches!(self.kind, LayoutKind::Portrait | LayoutKind::PortraitScaled) {
             self.inventory_columns = Some(portrait_keys::ITEM_COLUMNS);
+            let height = if keyboard {
+                portrait_keys::LEGEND_HEIGHT
+            } else {
+                portrait_keys::LINE_LEGEND_HEIGHT
+            } * self.scale;
+            let legend = Rect::new(inventory.x, bottom - height, inventory.w, height);
+            regions.legend = Some(legend);
+            bottom = legend.y - portrait::MIN_GAP * self.scale;
         }
-        let bottom = self.viewport.safe_box().bottom() - portrait::EDGE * self.scale;
         match regions.item_prompt.as_mut() {
             Some(prompt) if prompt.y >= inventory.bottom() - EPSILON => {
                 let gap = prompt.y - inventory.bottom();
@@ -1644,8 +1659,8 @@ fn phone_landscape_with(tile_pt: f64, space: Space, full_height: bool) -> Option
 /// with no touch controls nothing there takes a tap.
 fn phone_landscape_pad(tile_pt: f64, space: Space) -> Option<Parts> {
     use phone_landscape::{
-        BUTTONS, COLUMN_GAP, EDGE, GAP, HEALTH_HEIGHT, MIN_FOG, MIN_SIDE, PAD_SIDE, SAFE_EDGE,
-        THREE_ITEM_COLUMNS_FROM,
+        BUTTONS, COLUMN_GAP, EDGE, GAP, HEALTH_HEIGHT, MIN_FOG, MIN_SIDE, PAD_LEGEND_MIN_HEIGHT,
+        PAD_SIDE, SAFE_EDGE, THREE_ITEM_COLUMNS_FROM,
     };
     let area = space.content;
     let (width, height) = (space.width, space.height);
@@ -1699,6 +1714,10 @@ fn phone_landscape_pad(tile_pt: f64, space: Space) -> Option<Parts> {
     regions.inventory = Some(right);
     regions.map_button = Some(map);
     regions.journal_button = Some(journal);
+    let legend_y = health.bottom() + COLUMN_GAP;
+    let legend_bottom = map.y - three_columns::BADGE_ROOM - COLUMN_GAP;
+    regions.legend = (legend_bottom - legend_y >= PAD_LEGEND_MIN_HEIGHT - EPSILON)
+        .then(|| Rect::new(left.x, legend_y, PAD_SIDE, legend_bottom - legend_y));
     Some(parts)
 }
 
@@ -2427,7 +2446,7 @@ mod phone_pad_tests {
     fn with_a_gamepad_the_portrait_inventory_goes_down_to_the_bottom() {
         let touch = compute_layout(Viewport::new(440.0, 796.0, 3.0).with_touch(true));
         let mut pad = touch.clone();
-        pad.hide_touch_controls();
+        pad.hide_touch_controls(false);
         let (before, after) = (touch.rects.inventory.unwrap(), pad.rects.inventory.unwrap());
         let prompt = pad.rects.item_prompt.unwrap();
         assert_eq!(after.y, before.y);
@@ -2441,7 +2460,15 @@ mod phone_pad_tests {
         assert!(touch.inventory_mode().row);
         assert!(!pad.inventory_mode().row && pad.inventory_mode().named);
         let edge = portrait::EDGE * pad.scale;
-        assert!((796.0 - edge - prompt.bottom()).abs() < 1e-6);
+        let legend = pad.rects.legend.expect("a legend at the bottom");
+        assert!((796.0 - edge - legend.bottom()).abs() < 1e-6);
+        assert!(prompt.bottom() < legend.y);
+        let mut keys = touch.clone();
+        keys.hide_touch_controls(true);
+        assert!(
+            keys.rects.legend.unwrap().h > legend.h,
+            "the keyboard legend has two lines"
+        );
     }
 
     /// The real viewport of Safari on an iPhone 16 Pro Max in landscape, with its bars (the
