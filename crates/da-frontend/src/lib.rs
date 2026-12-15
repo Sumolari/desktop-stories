@@ -1546,15 +1546,19 @@ impl Play {
 
     fn menu_command(&mut self, command: Question, ask: bool, time: Duration) {
         self.catch_up(time);
-        let allowed = self.session.as_ref().is_none_or(|session| {
-            let state = session.state();
-            match command {
-                Question::Quit => !state.in_zone_change(),
-                Question::NewWorld | Question::ReplayStory | Question::OpenWorld => {
-                    state.world_commands_allowed()
+        // The new UI has no menu: its dialogs replace the whole game state, so they need no
+        // menu item that is on (a speech, a carried or found item, the map, a zone change).
+        let modern = self.ui_mode() == UiMode::Modern && command != Question::Quit;
+        let allowed = modern
+            || self.session.as_ref().is_none_or(|session| {
+                let state = session.state();
+                match command {
+                    Question::Quit => !state.in_zone_change(),
+                    Question::NewWorld | Question::ReplayStory | Question::OpenWorld => {
+                        state.world_commands_allowed()
+                    }
                 }
-            }
-        });
+            });
         if !allowed {
             return;
         }
@@ -1628,21 +1632,14 @@ impl Play {
     /// the extension block of the port with the journal (see [`save_extension`]).
     fn save_world(&mut self, time: Duration) {
         self.catch_up(time);
-        let Some(session) = &self.session else {
-            return;
-        };
-        let state = session.state();
-        if !world_file::can_save(state) {
-            return;
-        }
-        let mut extension = Extension::default();
-        extension.set(ChunkId::JOURNAL, self.journal_text().into_bytes());
-        let bytes =
-            world_file::save(state, &self.game).and_then(|original| extension.to_file(&original));
-        if let Some(bytes) = bytes {
+        if let Some(bytes) = self.world_file_now() {
+            let zone = self
+                .session
+                .as_ref()
+                .map(|session| session.state().world.zone);
             self.log.push(format!(
                 "Guardar Mundo: zone {}, {} bytes",
-                state.world.zone,
+                zone.unwrap_or_default(),
                 bytes.len()
             ));
             self.requests.push(Request::SaveWorld {
@@ -1650,6 +1647,20 @@ impl Play {
                 bytes,
             });
         }
+    }
+
+    /// The file that "Guardar Mundo" would write now (with the journal), or `None` when it
+    /// cannot save now ([`world_file::can_save`]). A front end can keep it to open the game
+    /// again after a reload (not in the original).
+    #[must_use]
+    pub fn world_file_now(&self) -> Option<Vec<u8>> {
+        let state = self.session.as_ref()?.state();
+        if !world_file::can_save(state) {
+            return None;
+        }
+        let mut extension = Extension::default();
+        extension.set(ChunkId::JOURNAL, self.journal_text().into_bytes());
+        world_file::save(state, &self.game).and_then(|original| extension.to_file(&original))
     }
 
     /// "Abrir Mundo" with the file that the front end read: a new game in the world of
@@ -1836,6 +1847,23 @@ impl Play {
         match (&self.text_scroll, self.open_text()) {
             (Some((scrolled, line)), Some(open)) if scrolled == open => *line,
             _ => 0,
+        }
+    }
+
+    /// Debug mode only: opens `text` as a speech of the hero, to check the bubble (for
+    /// example its scroll) with no game progress.
+    pub fn debug_show_text(&mut self, text: &str) {
+        if !self.debug_mode() {
+            return;
+        }
+        if let Some(session) = self.session.as_mut() {
+            session.state_mut().message = Some(Message {
+                anchor: Point { x: 144, y: 144 },
+                text: text.to_owned(),
+                game_dialog: false,
+                gives: None,
+            });
+            self.redraw = true;
         }
     }
 

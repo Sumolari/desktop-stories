@@ -513,7 +513,8 @@ fn a_small_viewport_gets_the_bottom_sheet() {
         bounds.y + i32::try_from(bounds.height).expect("a height"),
         844
     );
-    assert_eq!(bounds.width, 390);
+    // The side borders are just out of the screen.
+    assert!(bounds.x < 0 && bounds.x + i32::try_from(bounds.width).expect("a width") > 390);
 }
 
 #[test]

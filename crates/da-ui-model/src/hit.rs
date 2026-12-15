@@ -117,6 +117,14 @@ pub struct HitMap {
     regions: Vec<HitRegion>,
 }
 
+impl FromIterator<HitRegion> for HitMap {
+    fn from_iter<I: IntoIterator<Item = HitRegion>>(regions: I) -> Self {
+        Self {
+            regions: regions.into_iter().collect(),
+        }
+    }
+}
+
 impl HitMap {
     #[must_use]
     pub fn new() -> Self {

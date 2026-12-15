@@ -34,6 +34,9 @@
                          user-select: none; -webkit-user-select: none;
                          -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
   #ui { position: fixed; inset: 0; overflow: hidden; }
+  /* As high as the largest viewport: on iOS Safari the canvas also goes under the toolbar,
+     and the UI keeps its text and controls above it (app/ui-host.js, setViewport). */
+  @supports (height: 100lvh) { #ui { bottom: auto; height: 100lvh; } }
   #ui canvas { position: absolute; left: 0; top: 0; display: block; outline: none;
                touch-action: none; user-select: none; -webkit-user-select: none;
                -webkit-touch-callout: none; }

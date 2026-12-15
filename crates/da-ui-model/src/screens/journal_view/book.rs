@@ -505,17 +505,15 @@ pub fn finish(
         let mid = frame.pt(frame.width / 2.0, frame.height - 8.0 - 9.0);
         items.push(ctx.text(mid.x - width / 2.0, mid.y, caption));
     }
-    if frame.form == Form::Book {
-        decorate(
-            &mut items,
-            frame,
-            state,
-            view,
-            begun,
-            content_at,
-            &closed_tabs,
-        );
-    }
+    decorate(
+        &mut items,
+        frame,
+        state,
+        view,
+        begun,
+        content_at,
+        &closed_tabs,
+    );
     items.splice(begun.tabs_at..begun.tabs_at, closed_tabs);
     if frame.form == Form::Page && body.scrolls {
         fade(&mut items, frame, state, &ctx);
@@ -1166,7 +1164,8 @@ fn clip(items: &mut Vec<DrawItem>, frame: &Frame, clip: Clip) {
 
 /// Places and draws the decorations of the spread ([`super::decor`]) around what
 /// `items` from `content_at` and the closed tabs draw: the liquid marks under the page
-/// shading, the edge items on top.
+/// shading, the edge items on top. The page form keeps them clear of its whole content
+/// rect: its content scrolls, and the decorations must not move with it.
 fn decorate(
     items: &mut Vec<DrawItem>,
     frame: &Frame,
@@ -1176,14 +1175,28 @@ fn decorate(
     content_at: usize,
     closed_tabs: &[DrawItem],
 ) {
-    let blocked: Vec<RectF> = items[content_at..]
+    let content = match frame.form {
+        Form::Book => &items[content_at..],
+        Form::Page => &[],
+    };
+    let blocked: Vec<RectF> = content
         .iter()
         .chain(closed_tabs)
         .filter_map(|item| item_bounds(item, view.painter))
         .map(|rect| frame.journal_rect(rect))
         .chain(corner_rects(frame))
+        .chain(if frame.form == Form::Page {
+            frame.content(false)
+        } else {
+            Vec::new()
+        })
         .collect();
     let space = super::decor::Space::new(frame.width, frame.height, frame.pages(), &blocked);
+    let space = if frame.form == Form::Page {
+        space.open_sides()
+    } else {
+        space
+    };
     let drawn = super::decor::draw(frame, state.decorations, space, view.painter);
     for (at, marks) in begun.marks_at.iter().zip(drawn.marks).rev() {
         items.splice(*at..*at, marks);

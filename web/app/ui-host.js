@@ -75,13 +75,16 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
     const [w, h] = viewportSize();
     const style = getComputedStyle(probe);
     const inset = (name) => parseFloat(style[name]) || 0;
+    // The part of the canvas under the browser toolbar (iOS Safari) is a bottom inset: the
+    // backgrounds go there, the text and the controls do not.
+    const underToolbar = Math.max(0, h - window.innerHeight);
     game.ui_set_viewport(
       w,
       h,
       dpr,
       inset("paddingTop"),
       inset("paddingRight"),
-      inset("paddingBottom"),
+      Math.max(inset("paddingBottom"), underToolbar),
       inset("paddingLeft"),
       touch,
     );
@@ -102,6 +105,8 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
   }
   watchDpr();
   new ResizeObserver(setViewport).observe(container);
+  // The toolbar can change the visible height and not the size of the container.
+  window.addEventListener("resize", setViewport);
   setViewport();
   mirror.apply(game.ui_a11y_full());
 
@@ -169,6 +174,34 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
     }
   }
 
+  // The page color around the canvas: Safari paints its toolbar and the strip under it with
+  // it, so an open bottom sheet seems to go to the bottom of the screen.
+  let pageColor = "";
+  // `theme::PAGE`, and the page color under the blur layer of a dialog (`sheet::BACKDROP`).
+  const PAGE_COLOR = "#17130f";
+  const SHEET_TOP_COLOR = "#110e0b";
+  const themeColor = document.querySelector("meta[name=theme-color]");
+  const topEdge = document.createElement("div");
+  topEdge.style.cssText =
+    "position:fixed;left:0;right:0;top:0;height:12px;pointer-events:none;z-index:1;" +
+    `background:${SHEET_TOP_COLOR}`;
+  topEdge.hidden = true;
+  document.body.append(topEdge);
+  function setPageColor(color) {
+    // The top bar: with a sheet open, the dark blur layer is there. Safari takes the bar
+    // color from a fixed element at the top edge (at least about 12 px high), else from the
+    // page. The strip covers the top of the canvas, which is plain page color only when the
+    // phone is upright; in landscape Safari has no top bar.
+    const sheet = color !== PAGE_COLOR;
+    const hidden = !sheet || innerWidth > innerHeight;
+    if (topEdge.hidden !== hidden) topEdge.hidden = hidden;
+    if (color === pageColor) return;
+    pageColor = color;
+    document.documentElement.style.backgroundColor = color;
+    document.body.style.backgroundColor = color;
+    themeColor?.setAttribute("content", sheet ? SHEET_TOP_COLOR : color);
+  }
+
   /** One frame of the UI at `time` (the page clock). */
   function frame(time) {
     if (game.ui_frame(time)) {
@@ -176,6 +209,7 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
       if (context) copyDirtyRects();
     }
     container.style.cursor = game.ui_cursor();
+    setPageColor(game.ui_page_color());
     serveRequests();
     mirror.apply(game.ui_a11y());
     placePasteField();

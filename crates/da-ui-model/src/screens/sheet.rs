@@ -82,6 +82,9 @@ const NORMAL_EM: f32 = 1.0;
 /// The first id of the nodes of [`Builder::text_id`].
 const TEXT_ID_BASE: u64 = 1 << 40;
 
+/// CSS px of a full-width sheet out of each side of the screen: more than the widest border.
+const SHEET_BLEED: f32 = 3.0;
+
 /// What the sheet needs from the frame.
 pub struct SheetCtx<'a> {
     pub layout: &'a Layout,
@@ -609,17 +612,21 @@ impl Builder<'_, '_> {
                     vw.min(self.sheet.width.max(600.0))
                 };
                 let side = 20.0_f32.max(safe.left.max(safe.right) as f32 / z);
+                // A sheet as wide as the screen puts its side borders just out of the
+                // screen: they cannot go on under the bars of a browser, as the panel color
+                // does (the page color), so only the top edge shows a border.
+                let bleed = if width >= vw { SHEET_BLEED } else { 0.0 };
                 Frame {
-                    x: (vw - width) / 2.0,
+                    x: (vw - width) / 2.0 - bleed,
                     y: 12.0,
-                    width,
+                    width: width + 2.0 * bleed,
                     max_height: (vh - 12.0).max(0.0),
                     pad_top: if self.sheet.height.is_some() {
                         14.0
                     } else {
                         24.0
                     },
-                    pad_side: side,
+                    pad_side: side + bleed,
                     pad_bottom: 20.0 + safe.bottom as f32 / z,
                     gap: self.sheet.gap.min(16.0),
                     sheet: true,

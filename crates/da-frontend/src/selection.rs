@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use da_engine::inventory::{DOWN_BUTTON, UP_BUTTON};
 use da_engine::window::{self, INVENTORY, INVENTORY_ROWS, PLAY_AREA, ROW_HEIGHT, Rect};
-use da_engine::{Command, GameState, MouseAction, MouseEvent, OBJECT_LAYER, Point, Position};
+use da_engine::{Command, GameState, MouseAction, MouseEvent, Point, Position};
 use da_formats::GameData;
 use da_formats::tile::flags;
 
@@ -246,8 +246,8 @@ impl Play {
     }
 
     /// An item that the hero can take lies at the pixel (`x`, `y`) of
-    /// [`Play::play_area`]: a tile with [`flags::ITEM`] on the object layer of the cell.
-    /// The hero takes it when he walks into it. For the grab cursor of the modern UI.
+    /// [`Play::play_area`] ([`da_engine::takes_item_at`]): the hero takes it when he walks
+    /// onto it. For the grab cursor of the modern UI.
     #[must_use]
     pub fn item_at(&self, x: i32, y: i32) -> bool {
         let Some(session) = &self.session else {
@@ -261,17 +261,14 @@ impl Play {
         };
         (0..PLAY_AREA_CELLS).contains(&x.div_euclid(CELL))
             && (0..PLAY_AREA_CELLS).contains(&y.div_euclid(CELL))
-            && world
-                .zone_state()
-                .tile(
-                    Position {
-                        x: cell_x,
-                        y: cell_y,
-                    },
-                    OBJECT_LAYER,
-                )
-                .and_then(|tile| self.game.tiles.get(usize::from(tile)))
-                .is_some_and(|tile| tile.flags & flags::ITEM != 0)
+            && da_engine::takes_item_at(
+                world,
+                &self.game,
+                Position {
+                    x: cell_x,
+                    y: cell_y,
+                },
+            )
     }
 
     /// The number key `index` of [`crate::Action::DropItem`] in [`UiMode::Modern`].
@@ -351,6 +348,7 @@ fn carries(game: &GameData, state: &GameState, carry: &[MouseEvent], item: u16) 
 
 #[cfg(test)]
 mod tests {
+    use da_engine::OBJECT_LAYER;
     use da_engine::{Buttons, test_game};
     use da_formats::character::ITEM_FRAME;
     use da_formats::tile::Tile;
@@ -434,8 +432,10 @@ mod tests {
         (center(hero.x) - origin.x, center(hero.y) - origin.y)
     }
 
+    /// The hero takes an item on an enabled item hotspot (`da_engine::takes_item_at`); the
+    /// same picture with no hotspot is only a part of the scene.
     #[test]
-    fn an_item_on_the_object_layer_is_under_the_pixels_of_its_cell() {
+    fn an_item_on_an_item_hotspot_is_under_the_pixels_of_its_cell() {
         let mut play = playing(UiMode::Modern, &[]);
         let (x, y) = hero_pixel(&play);
         let world = &mut play.session.as_mut().unwrap().state_mut().world;
@@ -447,6 +447,18 @@ mod tests {
         world
             .zone_state_mut()
             .set_tile(right, OBJECT_LAYER, Some(KEY));
+        assert!(!play.item_at(x + 32, y), "no hotspot: a part of the scene");
+        let world = &mut play.session.as_mut().unwrap().state_mut().world;
+        world
+            .zone_state_mut()
+            .hotspots
+            .push(da_formats::zone_extras::Hotspot {
+                kind: 6,
+                x: u16::try_from(right.x).unwrap(),
+                y: u16::try_from(right.y).unwrap(),
+                enabled: 1,
+                argument: Some(KEY),
+            });
         assert!(play.item_at(x + 32, y));
         assert!(
             play.item_at(x + 16, y - 16),

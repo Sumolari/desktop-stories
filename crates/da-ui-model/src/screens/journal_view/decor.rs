@@ -168,9 +168,11 @@ fn part_seed(seed: u32, part: u32) -> u32 {
 
 /// The free space of a spread, in cells of [`CELL`] journal px: a cell is blocked when the
 /// page content, a tab, the caption or a placed decoration covers it, or when it is out of
-/// the journal.
+/// the journal. With [`Space::open_sides`] (the page form), the space past the left and
+/// right sides is free: the edge of the screen clips an edge item there.
 pub struct Space {
     pages: Vec<RectF>,
+    open_sides: bool,
     columns: usize,
     rows: usize,
     blocked: Vec<bool>,
@@ -193,6 +195,7 @@ impl Space {
         let rows = cell_of(height).unwrap_or_default() + 1;
         let mut space = Self {
             pages,
+            open_sides: false,
             columns,
             rows,
             blocked: vec![false; columns * rows],
@@ -223,9 +226,21 @@ impl Space {
         }
     }
 
+    /// The space past the left and right sides is free, and no edge item goes on the bottom
+    /// edge of a page (in the page form it is the bottom of the screen).
+    #[must_use]
+    pub const fn open_sides(mut self) -> Self {
+        self.open_sides = true;
+        self
+    }
+
     fn free(&self, point: PointF) -> bool {
-        self.index(point.x, point.y)
-            .is_some_and(|index| !self.blocked[index])
+        if let Some(index) = self.index(point.x, point.y) {
+            return !self.blocked[index];
+        }
+        let row = cell_of(point.y).is_some_and(|row| row < self.rows);
+        let side = point.x < 0.0 || cell_of(point.x).is_some_and(|column| column >= self.columns);
+        self.open_sides && row && side
     }
 }
 
@@ -1263,7 +1278,7 @@ struct Edge {
 
 /// The edges of the book pages: the top and bottom edges of both pages and their outer
 /// edges.
-fn edges_of(pages: &[RectF]) -> Vec<Edge> {
+fn edges_of(pages: &[RectF], bottom: bool) -> Vec<Edge> {
     let mut edges = Vec::new();
     for (index, page) in pages.iter().enumerate() {
         let (x, y, width, height) = (page.x, page.y, page.width, page.height);
@@ -1273,12 +1288,14 @@ fn edges_of(pages: &[RectF]) -> Vec<Edge> {
             length: width,
             normal: (0.0, -1.0),
         });
-        edges.push(Edge {
-            from: (x, y + height),
-            along: (1.0, 0.0),
-            length: width,
-            normal: (0.0, 1.0),
-        });
+        if bottom {
+            edges.push(Edge {
+                from: (x, y + height),
+                along: (1.0, 0.0),
+                length: width,
+                normal: (0.0, 1.0),
+            });
+        }
         if index + 1 == pages.len() {
             edges.push(Edge {
                 from: (x + width, y),
@@ -1301,7 +1318,7 @@ fn edges_of(pages: &[RectF]) -> Vec<Edge> {
 
 /// Places `item` on a free place of an edge; gives its transform and steps.
 fn place_edge(item: &EdgeItem, space: &mut Space, random: &mut Random) -> Option<(Xf, Vec<Op>)> {
-    let edges = edges_of(&space.pages);
+    let edges = edges_of(&space.pages, !space.open_sides);
     for _ in 0..300 {
         let edge = &edges[random.below(edges.len())];
         let at = random.between(24.0, edge.length - 24.0);

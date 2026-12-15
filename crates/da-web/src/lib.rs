@@ -252,6 +252,13 @@ impl WebGame {
         std::mem::take(&mut self.open_world)
     }
 
+    /// The world file of the game now, to keep for a reload (`Play::world_file_now`);
+    /// `None` when the game cannot be saved now.
+    #[must_use]
+    pub fn world_file_now(&self) -> Option<Vec<u8>> {
+        self.play.world_file_now()
+    }
+
     /// "Abrir Mundo" with the bytes of the file that the player chose.
     pub fn open_world(&mut self, bytes: &[u8], time_ms: f64) {
         self.play.open_world(bytes, duration(time_ms));
@@ -481,6 +488,11 @@ impl WebGame {
 
     pub fn give_map(&mut self) {
         self.page_action(Action::GiveMap);
+    }
+
+    /// Debug mode only (`?debug&speech`): opens a long speech (`Play::debug_show_text`).
+    pub fn debug_show_text(&mut self, text: &str) {
+        self.play.debug_show_text(text);
     }
 
     pub fn give_test_items(&mut self) {

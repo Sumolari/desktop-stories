@@ -284,6 +284,8 @@ pub struct Ui {
     host_muted: bool,
     requests: Vec<HostRequest>,
     inventory_scroll: f32,
+    /// `HudOut::bubble_step` of the last frame.
+    bubble_step: Option<f32>,
     /// The item whose name shows, and the end of the show.
     tooltip: Option<(usize, Duration)>,
     /// The tiles in the atlas that the host has.
@@ -338,6 +340,7 @@ impl Ui {
             host_muted: false,
             requests: Vec::new(),
             inventory_scroll: 0.0,
+            bubble_step: None,
             tooltip: None,
             atlas_tiles: Vec::new(),
             mods: Mods::default(),
@@ -457,6 +460,7 @@ impl Ui {
                         hits: &self.hits,
                         view,
                         dpr,
+                        bubble_step: self.bubble_step,
                     };
                     let action = self.pointers.event(&mut out, sample);
                     self.hover_at(sample.kind.hovers().then_some(PointF {
@@ -613,6 +617,7 @@ impl Ui {
             self.tooltip = None;
         }
         self.end_seed_copied(time);
+        self.glide(play, time);
         let mut requests = std::mem::take(&mut self.requests);
         if self.upload && self.window.is_some() {
             self.upload = false;
@@ -672,10 +677,8 @@ impl Ui {
         }
         requests.append(&mut self.requests);
         let a11y = self.a11y_update(&out, &window.layout);
-        self.hits = HitMap::new();
-        for &region in &out.hits {
-            self.hits.push(region);
-        }
+        self.bubble_step = out.bubble_step;
+        self.hits = out.hits.iter().copied().collect();
         let (width, height) = device_size(&window.layout.viewport);
         let scene = Scene {
             width,
@@ -1063,6 +1066,21 @@ impl Ui {
             .as_ref()
             .and_then(|root| find(root, id))
             .is_some_and(|node| node.disabled)
+    }
+
+    /// The next part of the glides of scrolls after a finger lifted (`input::fling`).
+    fn glide(&mut self, play: &mut Play, time: Duration) {
+        self.glide_screen(play, time);
+        let (view, dpr) = (self.view_rect(), self.dpr());
+        let mut ctx = pointer::Ctx {
+            play,
+            core_input: &mut self.core_input,
+            hits: &self.hits,
+            view,
+            dpr,
+            bubble_step: self.bubble_step,
+        };
+        self.pointers.glide_bubble(&mut ctx, time);
     }
 
     fn hovers_item_in_view(&self, play: &Play) -> bool {

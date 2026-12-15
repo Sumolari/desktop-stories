@@ -916,8 +916,21 @@ mod screens {
     }
 
     #[test]
+    /// Start makes a world, so the test needs the original data: the test game makes no
+    /// world, and the generator would try each seed up to `i32::MAX`.
+    #[ignore = "needs the original game files in binary/"]
     fn a_click_on_a_world_size_then_on_start_sets_the_size() {
-        let (mut ui, mut play) = opened(DialogId::NewGame);
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+        let read = |name: &str| std::fs::read(root.join(name)).unwrap();
+        let game =
+            da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
+        let mut play = Play::new(game, 0);
+        play.start_world().unwrap();
+        let before = play.world_seed();
+        let mut ui = ui(Viewport::new(1440.0, 900.0, 1.0));
+        ui.frame(&mut play, ms(0));
+        ui.open_dialog(&mut play, DialogId::NewGame, ms(1));
+        ui.frame(&mut play, ms(2));
         let large = center(&ui, WidgetId(dialog::WORLD_SIZE_FIRST.0 + 3));
         click(&mut ui, &mut play, large, ms(3));
         ui.frame(&mut play, ms(4));
@@ -925,6 +938,11 @@ mod screens {
         click(&mut ui, &mut play, start, ms(5));
         assert_eq!(play.world_size(), 3);
         assert_eq!(ui.screens(), []);
+        assert_ne!(
+            play.world_seed(),
+            before,
+            "a new world, also with the first speech open"
+        );
     }
 
     #[test]
@@ -1050,6 +1068,24 @@ mod screens {
         );
     }
 
+    /// The page around the canvas takes the color of an open bottom sheet (phones), and
+    /// keeps the page color with a popup or no screen.
+    #[test]
+    fn the_page_takes_the_color_of_an_open_bottom_sheet() {
+        let (mut ui, mut play, _) = desktop();
+        assert_eq!(ui.page_color(), crate::theme::PAGE);
+        tap_key(&mut ui, &mut play, "Escape", ms(1));
+        ui.frame(&mut play, ms(2));
+        assert_eq!(ui.screens(), [ScreenId::Options]);
+        assert_eq!(ui.page_color(), crate::theme::PAGE, "a popup");
+        ui.set_viewport(Viewport::new(390.0, 844.0, 3.0).with_touch(true));
+        ui.frame(&mut play, ms(3));
+        assert_eq!(ui.page_color(), crate::theme::panel::P2, "a bottom sheet");
+        tap_key(&mut ui, &mut play, "Escape", ms(4));
+        ui.frame(&mut play, ms(5));
+        assert_eq!(ui.page_color(), crate::theme::PAGE);
+    }
+
     /// Where it fits, Settings is a popover under the Options button; a click on the
     /// button closes it (outside the panel).
     #[test]
@@ -1127,6 +1163,78 @@ mod screens {
         assert!(ui.seed_copied(), "not yet");
         ui.frame(&mut play, ms(1510));
         assert!(!ui.seed_copied(), "the label comes back after 1.5 s");
+    }
+
+    /// A finger drag scrolls the text of a page (here the notices of About); a mouse drag
+    /// does not.
+    #[test]
+    fn a_finger_drag_scrolls_a_page() {
+        let (mut ui, mut play) = opened(DialogId::About);
+        let rect = ui.modal.about.notices_rect();
+        let start = PointF::new(rect.x + rect.width / 2.0, rect.y + rect.height - 20.0);
+        let drag = |ui: &mut Ui, play: &mut Play, kind, time| {
+            let end = PointF::new(start.x, start.y - 150.0);
+            ui.event(play, pointer(kind, PointerPhase::Down, start), ms(time));
+            let near = PointF::new(start.x, start.y - 5.0);
+            ui.event(play, pointer(kind, PointerPhase::Move, near), ms(time + 1));
+            ui.event(play, pointer(kind, PointerPhase::Move, end), ms(time + 2));
+            ui.event(play, pointer(kind, PointerPhase::Up, end), ms(time + 3));
+            ui.frame(play, ms(time + 4));
+        };
+        drag(&mut ui, &mut play, PointerKind::Mouse, 3);
+        assert!(
+            ui.modal.about.scroll().offset() < f32::EPSILON,
+            "a mouse drag"
+        );
+        drag(&mut ui, &mut play, PointerKind::Touch, 10);
+        let offset = ui.modal.about.scroll().offset();
+        assert!(
+            (offset - 150.0).abs() < 1.0,
+            "the text follows the finger: {offset}"
+        );
+        assert_eq!(ui.screens(), [ScreenId::Dialog(DialogId::About)]);
+    }
+
+    /// A quick swipe of a finger goes on after the finger lifts and slows down to a stop
+    /// (`input::fling`); a touch stops it.
+    #[test]
+    fn a_finger_swipe_on_a_page_glides_after_the_finger_lifts() {
+        let swipe = |ui: &mut Ui, play: &mut Play| {
+            let rect = ui.modal.about.notices_rect();
+            let at = |y: f32| PointF::new(rect.x + rect.width / 2.0, rect.y + rect.height - y);
+            let touch = PointerKind::Touch;
+            ui.event(play, pointer(touch, PointerPhase::Down, at(20.0)), ms(10));
+            for step in 1..=5_u16 {
+                let point = at(20.0 + f32::from(step) * 16.0);
+                ui.event(
+                    play,
+                    pointer(touch, PointerPhase::Move, point),
+                    ms(10 + u64::from(step) * 16),
+                );
+            }
+            ui.event(play, pointer(touch, PointerPhase::Up, at(100.0)), ms(91));
+            ui.modal.about.scroll().offset()
+        };
+        let (mut ui, mut play) = opened(DialogId::About);
+        let lifted = swipe(&mut ui, &mut play);
+        ui.frame(&mut play, ms(107));
+        let next = ui.modal.about.scroll().offset();
+        assert!(next > lifted + 10.0, "it goes on: {lifted} then {next}");
+        ui.frame(&mut play, ms(400));
+        let later = ui.modal.about.scroll().offset();
+        assert!(later > next, "{later}");
+        let rect = ui.modal.about.notices_rect();
+        let center = PointF::new(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
+        ui.event(
+            &mut play,
+            pointer(PointerKind::Touch, PointerPhase::Down, center),
+            ms(401),
+        );
+        ui.frame(&mut play, ms(600));
+        assert!(
+            (ui.modal.about.scroll().offset() - later).abs() < f32::EPSILON,
+            "a touch stops it"
+        );
     }
 
     /// A finger drag scrolls the tab of Options and presses nothing; a tap still presses.

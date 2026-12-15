@@ -1,6 +1,8 @@
 // The sound plays on the clock of Web Audio. At each frame the page asks the game for the
 // samples until a little after that clock. Browsers start Web Audio only after a key or a
-// click on the page.
+// click on the page; iOS Safari only after a finger release (touchend or click), not after
+// a finger press. iOS also mutes Web Audio with the silent switch, unless the audio session
+// type is "playback" (Audio Session API, Safari only).
 //
 // The SoundFont of the modern synthesizer is not in the WebAssembly file (about 5 MB):
 // the page fetches it from pkg/ (`da-web` puts it there) when the game first wants it.
@@ -15,6 +17,14 @@ let muted = false;
 let audioTime = 0;
 let lastFrameTime = null;
 let audioRan = false;
+let peak = 0;
+
+/** For the ?debug line: the Web Audio state, and the loudest sample since the last call. */
+export function audioStats() {
+  const text = `audio ${audio?.state ?? "none"} ran ${audioRan} peak ${peak.toFixed(2)} ${soundFont} ${soundFontText}`;
+  peak *= 0.98;
+  return text;
+}
 
 let soundFont = "none";
 let soundFontLoad = Promise.resolve();
@@ -22,6 +32,9 @@ const soundFontListeners = new Set();
 let soundFontText = "";
 
 export function startAudio() {
+  if (navigator.audioSession && navigator.audioSession.type !== "playback") {
+    navigator.audioSession.type = "playback";
+  }
   if (!audio) {
     audio = new AudioContext();
     master = audio.createGain();
@@ -55,7 +68,9 @@ export function playAudio(game, time) {
   const count = Math.round((audio.currentTime + AUDIO_AHEAD_SECONDS - audioTime) * rate);
   if (count <= 0) return;
   const buffer = audio.createBuffer(1, count, rate);
-  buffer.copyToChannel(game.mix_audio(count), 0);
+  const samples = game.mix_audio(count);
+  for (const sample of samples) peak = Math.max(peak, Math.abs(sample));
+  buffer.copyToChannel(samples, 0);
   const source = audio.createBufferSource();
   source.buffer = buffer;
   source.connect(master);

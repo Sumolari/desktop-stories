@@ -18,6 +18,7 @@
 import { WebGame, wasmMemoryBytes } from "./app/wasm.js";
 import { addFile, fetchBytes, loadServedFiles, serveWorldFiles } from "./app/files.js";
 import * as audio from "./app/audio.js";
+import { keepWorld, keptWorld } from "./app/autosave.js";
 import { createUiHost } from "./app/ui-host.js";
 import { createBench, histogram, histogramText } from "./app/bench.js";
 import { createFpsChart } from "./app/fps-chart.js";
@@ -100,10 +101,20 @@ if (!game) {
 }
 
 /** The start of the original: a game in a new world, without a key. The browser plays the
- * sounds only after the first click or key on the page. */
+ * sounds only after the first click or key on the page. After a reload, the game that the
+ * page kept goes on (app/autosave.js). */
 function startProgram() {
   keepScreenOn(log);
-  startWith(() => (bench ? bench.start() : game.start_world()));
+  const kept = bench ? null : keptWorld();
+  startWith(() => {
+    if (bench) bench.start();
+    else if (kept) game.open_world(kept, performance.now());
+    else game.start_world();
+  });
+  if (debug && params.has("speech")) {
+    const words = "Hola, Dr. Jones. Soy un autor americano que está investigando los templos mayas. ";
+    setTimeout(() => game.debug_show_text(words.repeat(8)), 8000);
+  }
 }
 
 /** The platform name for the key style of the prompts. */
@@ -193,8 +204,11 @@ function showView(on) {
   $("switch-view").textContent = on ? "Rust UI" : "Classic view";
 }
 
-// Any key or press on the page lets Web Audio start, also on the buttons around the game.
-window.addEventListener("pointerdown", () => audio.startAudio(), { capture: true });
+// Any key, press or release on the page lets Web Audio start, also on the buttons around the
+// game. iOS Safari starts it only on a release (app/audio.js).
+for (const name of ["pointerdown", "pointerup", "touchend", "click", "keydown"]) {
+  window.addEventListener(name, () => audio.startAudio(), { capture: true, passive: true });
+}
 
 window.addEventListener("keydown", (event) => {
   // The keys of a form input stay with it, except the paste field of the seed (ui-host.js).
@@ -239,12 +253,17 @@ window.addEventListener("focus", () => {
   else host.focus(true);
 });
 // A hidden page is as a minimized window of the original: the sounds wait.
-document.addEventListener("visibilitychange", () => game?.set_minimized(document.hidden));
+document.addEventListener("visibilitychange", () => {
+  if (!game) return;
+  game.set_minimized(document.hidden);
+  if (document.hidden && !bench) keepWorld(game, performance.now(), true);
+});
 // Closing the page is the end of the program (the MIDILoad guard of DESKADV.INI).
 window.addEventListener("pagehide", () => {
   if (!game) return;
   game.exit();
   saveProfile();
+  if (!bench) keepWorld(game, performance.now(), true);
 });
 
 // The browser gives the state of a gamepad only when the page asks for it, so each frame
@@ -371,9 +390,11 @@ function showPadState() {
   const inset = getComputedStyle($("inset-probe"));
   const insets = ["Top", "Right", "Bottom", "Left"].map((side) => parseFloat(inset[`padding${side}`])).join(" ");
   lines.unshift(timing.hist ?? "");
+  lines.unshift(`${audio.audioStats()} wasm ${Math.round(wasmMemoryBytes() / 1048576)} MB`);
   lines.unshift(timing.rust);
   lines.unshift(timing.text);
-  lines.unshift(`viewport ${innerWidth}x${innerHeight} @${devicePixelRatio} insets ${insets}`);
+  const ui = $("ui");
+  lines.unshift(`viewport ${innerWidth}x${innerHeight} ui ${ui.clientWidth}x${ui.clientHeight} @${devicePixelRatio} insets ${insets}`);
   const text = lines.join("\n");
   const state = $("pad-state");
   if (state.textContent !== text) state.textContent = text;
@@ -406,6 +427,7 @@ function runFrame(time) {
   serveWorldFiles(game, $("world-file"));
   timed("audio", () => audio.playAudio(game, time));
   saveProfile();
+  if (!bench) keepWorld(game, time);
   for (const line of game.take_log()) log(line);
   if (debug) countFrame(time, start);
   bench?.frame(time, performance.now() - start, game.ui_frame_parts());

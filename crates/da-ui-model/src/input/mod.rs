@@ -10,6 +10,7 @@
 //! - [`prompts`]: the rows of the controls legend for the current input.
 //! - [`pad_math`]: the direction of a touch on the walk pad.
 //! - [`tap`]: the tap classifier.
+//! - [`fling`]: the glide of a scroll after a finger lifts.
 //! - [`route`]: where a press on the play area goes.
 //! - [`play_point`]: from a device pixel to a pixel of the play area of the core.
 //! - [`swallow`]: rule R2, a control that a capture or a screen took does not reach the game.
@@ -22,6 +23,7 @@
 //! Pen (answer 62): a pen counts as touch for prompts and taps, and as a mouse for hover.
 
 pub mod detect;
+pub mod fling;
 pub mod gamepad;
 pub mod gamepad_ids;
 pub mod key_style;

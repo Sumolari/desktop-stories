@@ -367,6 +367,7 @@ impl HelpScreen {
         self.page.set_sizes(paper.height, content);
         let origin = PointF::new(left, paper.y + self.page_pad - self.page.offset());
         items.push(DrawItem::PushClip(round_rect(paper, 6.0 * k)));
+        let faded = self.page.begin_fade(&mut items, paper, k);
         text.draw(&mut items, origin, paper.y, paper.y + paper.height);
         let paper_links = place_links(
             &mut items,
@@ -382,6 +383,7 @@ impl HelpScreen {
                 focus: self.focus,
             },
         );
+        ScrollBox::end_fade(&mut items, faded);
         items.push(DrawItem::PopClip);
         self.page.bar(
             &mut items,
@@ -540,6 +542,7 @@ impl HelpScreen {
             rect.y + self.note_pad - self.note_scroll.offset(),
         );
         items.push(DrawItem::PushClip(shape));
+        let faded = self.note_scroll.begin_fade(items, rect, k);
         text.draw(items, origin, rect.y, rect.y + rect.height);
         let links = place_links(
             items,
@@ -555,6 +558,7 @@ impl HelpScreen {
                 focus: self.focus,
             },
         );
+        ScrollBox::end_fade(items, faded);
         items.push(DrawItem::PopClip);
         self.note_scroll.bar(
             items,

@@ -114,6 +114,12 @@ impl AboutScreen {
         &self.scroll
     }
 
+    /// The scroll area of the notices at the last build, in device px.
+    #[must_use]
+    pub const fn notices_rect(&self) -> RectF {
+        self.notices_rect
+    }
+
     /// The lines of the notices at the last build.
     #[must_use]
     pub fn lines(&self) -> &[String] {
@@ -319,6 +325,7 @@ impl AboutScreen {
         self.scroll.set_sizes(rect.height, content);
         let clip = inset(rect, k);
         items.push(DrawItem::PushClip(round_rect(clip, 9.0 * k)));
+        let faded = self.scroll.begin_fade(&mut items, clip, k);
         let top = rect.y + 12.0 * k - self.scroll.offset();
         #[expect(
             clippy::cast_possible_truncation,
@@ -341,6 +348,7 @@ impl AboutScreen {
                 max_width: None,
             }));
         }
+        ScrollBox::end_fade(&mut items, faded);
         items.push(DrawItem::PopClip);
         self.scroll.bar(
             &mut items,

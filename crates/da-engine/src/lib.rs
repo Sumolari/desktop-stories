@@ -37,7 +37,7 @@ pub use controls::{
     cell_center_in_view, cell_in_view, view_origin,
 };
 pub use input::Buttons;
-pub use items::{BANANA_TEXT, BANANA_WAVE};
+pub use items::{BANANA_TEXT, BANANA_WAVE, takes_item_at};
 pub use random::{CRand, RAND_MAX, Random, RandomGenerator, RandomKind, Sequence};
 pub use rng::Rng;
 pub use scene::{MapScene, Scene, SlideScene, Sprite};

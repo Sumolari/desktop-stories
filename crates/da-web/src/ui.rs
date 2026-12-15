@@ -703,6 +703,16 @@ impl WebGame {
         Clamped(pixels)
     }
 
+    /// The CSS color of the page around the canvas (`Ui::page_color`), as `#rrggbb`.
+    #[must_use]
+    pub fn ui_page_color(&self) -> String {
+        let color = self
+            .ui
+            .as_ref()
+            .map_or(da_ui_model::theme::PAGE, |web| web.ui.page_color());
+        format!("#{:02x}{:02x}{:02x}", color.r, color.g, color.b)
+    }
+
     /// The CSS `cursor` value for the canvas.
     #[must_use]
     pub fn ui_cursor(&self) -> String {

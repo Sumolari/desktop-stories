@@ -7,7 +7,7 @@ use std::time::Duration;
 use da_engine::Position;
 use da_engine::controls::view_origin;
 use da_formats::GameData;
-use da_frontend::{Play, Speaker, speaker_name};
+use da_frontend::{Play, Speaker, UiMode, speaker_name};
 use da_input::{Change, Device, KeyCode, PointerAction, PointerEvent};
 
 fn load() -> GameData {
@@ -63,6 +63,27 @@ fn a_chosen_seed_alone_decides_the_world() {
     used.answer_dialog(true, time);
     assert_eq!(used.world_seed(), Some(seed));
     assert_eq!(used.world_map(), fresh.world_map());
+}
+
+/// The menu of the original has "Nuevo Mundo" off while a speech is open, and so does the
+/// classic view. The New game dialog of the new UI starts the world also then.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn the_new_ui_starts_a_chosen_world_while_a_speech_is_open() {
+    const SEED: i32 = 424_242;
+    for (mode, starts) in [(UiMode::Classic, false), (UiMode::Modern, true)] {
+        let mut play = Play::new(load(), 0);
+        play.start_world().unwrap();
+        play.set_ui_mode(mode);
+        play.set_debug_mode(true);
+        play.debug_show_text("Hola, Dr. Jones.");
+        assert!(play.hud().text.is_some());
+        let before = play.world_seed();
+        play.new_world_from_seed_command(SEED, Duration::ZERO);
+        play.answer_dialog(true, Duration::ZERO);
+        let made = play.world_seed() != before;
+        assert_eq!(made, starts, "{mode:?}");
+    }
 }
 
 /// `Play::seed_makes_world` tells the truth: a seed that makes its own world gives a game
@@ -586,6 +607,16 @@ fn ctrl_g_saves_the_world_and_ctrl_a_opens_it() {
     };
     assert_eq!(*name, "SAVEGAME.WLD");
     assert!(bytes.starts_with(b"INDYSAV44"));
+    // The file that a page keeps for a reload opens the game in a new program.
+    let kept = run.play.world_file_now().expect("a file now");
+    let mut reload = Run {
+        play: Play::new(load(), 0),
+        time: Duration::ZERO,
+        texts: Vec::new(),
+    };
+    reload.play.open_world(&kept, reload.time);
+    reload.wait(100);
+    assert_eq!(reload.hero(), hero);
     run.play.take_log();
 
     run.tap_key(KeyCode::ArrowRight);

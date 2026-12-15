@@ -445,6 +445,9 @@ pub struct HudOut {
     /// The number of lines of the bubble text (0 with no bubble). The UI uses it for the
     /// scroll keys: the largest scroll is `bubble_lines - 7`.
     pub bubble_lines: usize,
+    /// The device px that the bubble text moves for one scroll line of the core
+    /// (`BubbleState::scroll`); `None` when the bubble does not scroll.
+    pub bubble_step: Option<f32>,
 }
 
 impl HudOut {

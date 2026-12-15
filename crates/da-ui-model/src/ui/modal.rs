@@ -42,6 +42,7 @@ use crate::dialogs::{
 use crate::hit::FocusDirection;
 use crate::hud::{HudOut, HudState};
 use crate::input::detect::InputKind;
+use crate::input::fling::{Fling, Glide};
 use crate::input::gamepad::{BUTTON_DOWN, GamepadPoll};
 use crate::input::key_style::KeyStyle;
 use crate::input::to_core::PointerSample;
@@ -100,7 +101,7 @@ const SEED_COPIED: Duration = Duration::from_millis(1500);
 pub(super) struct Modal {
     pub dialogs: Dialogs,
     help: HelpScreen,
-    about: AboutScreen,
+    pub(super) about: AboutScreen,
     pub(super) options: OptionsPage,
     map_settings: MapSettings,
     journal: JournalScreen,
@@ -148,6 +149,22 @@ pub(super) struct Modal {
     /// A finger drag on the tab of Options: the pointer, its start y in device px and the
     /// scroll then. The press of a control under the finger waits for its release.
     options_drag: Option<(u64, f32, f32)>,
+    /// A finger drag on the text of Help, About or the journal.
+    page_drag: Option<PageDrag>,
+    /// The moves of the drag that scrolls now, and the point where it started.
+    fling: (Fling, PointF),
+    /// The scroll that goes on after the finger of a drag lifted, at a point of the screen.
+    glide: Option<(Glide, PointF)>,
+}
+
+/// A finger on a page that scrolls: past the tap distance, the text under the start of the
+/// drag follows the finger, and the press of a control does nothing.
+#[derive(Debug, Clone, Copy)]
+struct PageDrag {
+    pointer: u64,
+    start: PointF,
+    last_y: f32,
+    moving: bool,
 }
 
 impl Ui {
@@ -155,6 +172,20 @@ impl Ui {
     #[must_use]
     pub fn screens(&self) -> &[ScreenId] {
         self.stack.screens()
+    }
+
+    /// The color of the page around the scene: the color of a bottom sheet while one is open,
+    /// else [`crate::theme::PAGE`]. A browser paints its own bars (the toolbar of iOS
+    /// Safari) with the page color, so the sheet seems to go under them.
+    #[must_use]
+    pub fn page_color(&self) -> crate::Rgba {
+        let sheet = self.layout().is_some_and(|layout| {
+            dialog_placement(Some(layout.options_popup)) == crate::dialogs::DialogPlacement::Sheet
+        });
+        match self.stack.top() {
+            Some(screen) if sheet && screen != ScreenId::Journal => crate::theme::panel::P2,
+            _ => crate::theme::PAGE,
+        }
     }
 
     /// The text field on the screen now, in device px of the scene: the seed field of New
@@ -335,6 +366,8 @@ impl Ui {
             self.modal.items_scroll = None;
             self.modal.items_drag = None;
             self.modal.options_drag = None;
+            self.modal.page_drag = None;
+            self.modal.glide = None;
             self.focus = None;
         }
     }
@@ -362,6 +395,18 @@ impl Ui {
     }
 
     /// The Copy seed button goes back to its label at the end of its "Seed copied" time.
+    /// The next part of the glide of a scroll after a finger lifted (`input::fling`).
+    pub(super) fn glide_screen(&mut self, play: &mut Play, time: Duration) {
+        let Some((mut glide, point)) = self.modal.glide.take() else {
+            return;
+        };
+        if let Some(delta) = glide.step(time)
+            && self.screen_wheel(play, point, delta, WheelUnit::Pixels, time)
+        {
+            self.modal.glide = Some((glide, point));
+        }
+    }
+
     pub(super) fn end_seed_copied(&mut self, time: Duration) {
         if self.modal.seed_copied_until.is_some_and(|end| time >= end) {
             self.modal.seed_copied_until = None;
@@ -1284,6 +1329,9 @@ impl Ui {
         let top = self.top();
         match sample.phase {
             PointerPhase::Down if sample.button == PointerButton::Primary => {
+                // A touch stops a glide, as on iOS.
+                self.modal.glide = None;
+                self.modal.fling = (Fling::default(), point);
                 self.modal.press = under.map(|id| (sample.id, id));
                 // A control outside the panel (the layer of the seed pad) takes the press.
                 self.modal.outside_press = under
@@ -1291,33 +1339,16 @@ impl Ui {
                     .then(|| self.outside_close(point))
                     .flatten()
                     .map(|_| sample.id);
-                self.modal.items_drag = self
-                    .modal
-                    .items_list
-                    .filter(|list| {
-                        top == Some(Top::Dialog(DialogId::Items)) && list.view.contains(point)
-                    })
-                    .map(|list| {
-                        let offset = self.modal.items_scroll.unwrap_or(list.offset);
-                        (sample.id, point.y, offset)
-                    });
-                self.modal.options_drag = None;
-                if top == Some(Top::Options) && sample.kind != PointerKind::Mouse {
-                    // A finger can scroll the tab: a press there waits for the release.
-                    self.modal.options_drag = self
-                        .modal
-                        .options
-                        .drag_start(point, under)
-                        .map(|offset| (sample.id, point.y, offset));
-                }
+                self.start_drags(top, &sample, point, under);
                 if let (Some(Top::Options), Some(id), None) = (top, under, self.modal.options_drag)
                 {
                     let input = self.modal.options.click(play, id, point);
                     self.options_input(play, input, time);
                 }
             }
-            PointerPhase::Move if self.items_drag(sample.id, point) => {}
+            PointerPhase::Move if self.items_drag(sample.id, point, time) => {}
             PointerPhase::Move if self.options_drag(play, sample.id, point, time) => {}
+            PointerPhase::Move if self.page_drag(play, sample.id, point, time) => {}
             PointerPhase::Move => match (top, pressed) {
                 (Some(Top::Options), Some(id)) => {
                     let input = self.modal.options.drag(play, id, point);
@@ -1330,7 +1361,16 @@ impl Ui {
                 _ => {}
             },
             PointerPhase::Up => {
+                let dragged = self.modal.items_drag.is_some()
+                    || self.modal.options_drag.is_some()
+                    || self.modal.page_drag.is_some();
+                if dragged {
+                    let (fling, start) = std::mem::take(&mut self.modal.fling);
+                    let k = self.dpr_f32() / self.scale_f32();
+                    self.modal.glide = fling.release(time, k).map(|glide| (glide, start));
+                }
                 self.modal.items_drag = None;
+                self.modal.page_drag = None;
                 if self.modal.outside_press.take() == Some(sample.id)
                     && let Some(close) = self.outside_close(point)
                 {
@@ -1367,6 +1407,8 @@ impl Ui {
                 self.modal.outside_press = None;
                 self.modal.items_drag = None;
                 self.modal.options_drag = None;
+                self.modal.page_drag = None;
+                self.modal.glide = None;
             }
             PointerPhase::Down | PointerPhase::Leave => {}
         }
@@ -1415,7 +1457,7 @@ impl Ui {
 
     /// A move of the pointer that drags the Items list (answer D4). Past the tap distance
     /// the list follows the pointer, and the press selects no item. True when it drags.
-    fn items_drag(&mut self, pointer: u64, point: PointF) -> bool {
+    fn items_drag(&mut self, pointer: u64, point: PointF, time: Duration) -> bool {
         let (Some((id, start_y, start)), Some(list)) =
             (self.modal.items_drag, self.modal.items_list)
         else {
@@ -1433,6 +1475,7 @@ impl Ui {
         }
         self.modal.press = None;
         self.modal.items_scroll = Some((start - moved / list.px).clamp(0.0, list.max));
+        self.modal.fling.0.track(time, point.y);
         true
     }
 
@@ -1457,8 +1500,65 @@ impl Ui {
             return true;
         }
         self.modal.press = None;
+        self.modal.fling.0.track(time, point.y);
         let input = self.modal.options.drag_scroll(start, moved);
         self.options_input(play, input, time);
+        true
+    }
+
+    /// A press can start a drag: on the Items list, or of a finger on the tab of Options or
+    /// on a page.
+    fn start_drags(
+        &mut self,
+        top: Option<Top>,
+        sample: &PointerSample,
+        point: PointF,
+        under: Option<WidgetId>,
+    ) {
+        self.modal.items_drag = self
+            .modal
+            .items_list
+            .filter(|list| top == Some(Top::Dialog(DialogId::Items)) && list.view.contains(point))
+            .map(|list| {
+                let offset = self.modal.items_scroll.unwrap_or(list.offset);
+                (sample.id, point.y, offset)
+            });
+        let finger = sample.kind != PointerKind::Mouse;
+        // A finger can scroll the tab of Options: a press there waits for the release.
+        self.modal.options_drag = (top == Some(Top::Options) && finger)
+            .then(|| self.modal.options.drag_start(point, under))
+            .flatten()
+            .map(|offset| (sample.id, point.y, offset));
+        self.modal.page_drag = (matches!(top, Some(Top::Help | Top::About | Top::Journal))
+            && finger)
+            .then_some(PageDrag {
+                pointer: sample.id,
+                start: point,
+                last_y: point.y,
+                moving: false,
+            });
+    }
+
+    /// A move of a finger on Help, About or the journal: see [`PageDrag`]. True when it
+    /// drags.
+    fn page_drag(&mut self, play: &mut Play, pointer: u64, point: PointF, time: Duration) -> bool {
+        let Some(mut drag) = self.modal.page_drag.filter(|drag| drag.pointer == pointer) else {
+            return false;
+        };
+        let k = self.dpr_f32() / self.scale_f32();
+        if !drag.moving && (point.y - drag.start.y).abs() <= crate::input::tap::TAP_MAX_DISTANCE * k
+        {
+            return false;
+        }
+        if !drag.moving {
+            drag.moving = true;
+            self.modal.press = None;
+        }
+        let dy = drag.last_y - point.y;
+        drag.last_y = point.y;
+        self.modal.fling.0.track(time, point.y);
+        self.modal.page_drag = Some(drag);
+        self.screen_wheel(play, drag.start, dy, WheelUnit::Pixels, time);
         true
     }
 

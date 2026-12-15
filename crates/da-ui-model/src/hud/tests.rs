@@ -190,6 +190,27 @@ fn find_live(nodes: &[A11yNode], live: &mut Vec<WidgetId>) {
 }
 
 #[test]
+fn a_long_bubble_gives_the_px_of_one_scroll_line_of_the_core() {
+    let layout = compute_layout(Viewport::new(390.0, 844.0, 3.0).with_touch(true));
+    let mut state = sample_state();
+    let short = build(&state, &layout, &FakePainter);
+    assert_eq!(short.bubble_step, None, "a bubble that does not scroll");
+    let bubble = state.bubble.as_mut().expect("a bubble");
+    bubble.text = "word ".repeat(200);
+    bubble.last_scroll = 40;
+    let long = build(&state, &layout, &FakePainter);
+    let step = long.bubble_step.expect("a scrolling bubble");
+    // 7 lines show; the rest scrolls in 40 steps of the core.
+    let line = 15.0 * 1.4 * 3.0;
+    let hidden = u16::try_from(long.bubble_lines - 7).expect("a few lines");
+    let max_scroll = f32::from(hidden) * line;
+    assert!(
+        (step - max_scroll / 40.0).abs() < 1.0,
+        "{step} {max_scroll}"
+    );
+}
+
+#[test]
 fn the_bubble_and_paused_are_live() {
     let layout = compute_layout(Viewport::new(1440.0, 900.0, 1.0));
     let out = build(&sample_state(), &layout, &FakePainter);

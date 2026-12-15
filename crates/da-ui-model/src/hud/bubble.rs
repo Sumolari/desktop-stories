@@ -14,7 +14,8 @@ use crate::layout::Rect;
 use crate::mention::{self, Mention};
 use crate::theme::{CAPS_BAND, FontRole, ink, paper, rgba};
 use crate::{
-    DrawItem, GradientStop, Layer, Paint, PointF, RectF, Rgba, Shape, TextLine, TextSpan, TextStyle,
+    DrawItem, Fade, GradientStop, Layer, Paint, PointF, RectF, Rgba, Shape, TextLine, TextSpan,
+    TextStyle,
 };
 
 const MAX_LINES: usize = 7;
@@ -276,6 +277,10 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     let box_h = content.min(MAX_LINES as f32 * line_h);
     let max_scroll = content - box_h;
     #[expect(clippy::cast_precision_loss, reason = "a few lines")]
+    if bubble.last_scroll > 0 && max_scroll > 0.0 {
+        out.bubble_step = Some(max_scroll / bubble.last_scroll as f32);
+    }
+    #[expect(clippy::cast_precision_loss, reason = "a few lines")]
     let scroll = scroll_from_lines(
         bubble.scroll as f64,
         bubble.last_scroll as f64,
@@ -307,30 +312,30 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     );
     items.push(DrawItem::PushClip(Shape::Rect(text_box)));
     let size = regular.size_px;
-    // More text below: the lines in the fade band at the bottom fade out; the paper stays.
-    let fade_h = (scroll < max_scroll - 1.0).then_some(2.2 * size);
+    // The text fades out at an edge with more text past it: at the top after a scroll, at
+    // the bottom while more text is below. The paper stays.
+    let band = 2.2 * size;
+    let top_band = if scroll > 1.0 { band } else { 0.0 };
+    let bottom_band = if scroll < max_scroll - 1.0 { band } else { 0.0 };
+    let fades = top_band > 0.0 || bottom_band > 0.0;
+    if fades {
+        items.push(DrawItem::PushLayer(Layer {
+            opacity: u8::MAX,
+            filter: None,
+            cache: None,
+            rotation: None,
+            fade: Some(Fade {
+                top: text_box.y,
+                bottom: text_box.y + box_h,
+                top_band,
+                bottom_band,
+            }),
+        }));
+    }
     for (line, top) in lines.iter().zip(&tops) {
         let y = text_box.y + top - scroll;
         if y + line_h < text_box.y || y > text_box.y + box_h {
             continue;
-        }
-        let opacity = fade_h.map_or(1.0, |fade_h| {
-            ((text_box.y + box_h - (y + line_h / 2.0)) / fade_h).clamp(0.0, 1.0)
-        });
-        let faded = opacity < 1.0;
-        if faded {
-            items.push(DrawItem::PushLayer(Layer {
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    reason = "0 to 255"
-                )]
-                opacity: (opacity * 255.0).round() as u8,
-                filter: None,
-                cache: None,
-                rotation: None,
-                fade: None,
-            }));
         }
         let text_y = y + (line_h - size * LINE_HEIGHT_EM) / 2.0;
         draw_line(
@@ -340,9 +345,9 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
             PointF::new(text_box.x, text_y),
             regular,
         );
-        if faded {
-            items.push(DrawItem::PopLayer);
-        }
+    }
+    if fades {
+        items.push(DrawItem::PopLayer);
     }
     items.push(DrawItem::PopClip);
     if max_scroll > 0.0 {

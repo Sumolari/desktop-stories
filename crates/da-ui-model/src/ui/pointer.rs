@@ -11,10 +11,11 @@ use da_input::{Change, Device, Direction8, Transition};
 
 use crate::hit::{HitMap, HitShape};
 use crate::hud::{self, DragState, HudTarget, WalkHeld};
+use crate::input::fling::{Fling, Glide};
 use crate::input::pad_math::{PAD_CENTER, direction_parts, pad_direction, walk_action};
 use crate::input::play_point::play_area_pixel;
 use crate::input::to_core::{CoreInput, PlayAreaGeometry, PointerSample};
-use crate::input::{PointerButton, PointerPhase};
+use crate::input::{PointerButton, PointerKind, PointerPhase};
 use crate::{IntRect, PointF};
 
 /// The device of the walk pad and of the Attack button. The web host uses
@@ -24,6 +25,9 @@ const ATTACK_DEVICE: Device = Device::program(2);
 
 /// A press on an item becomes a drag after this move, in CSS px (`DRAG_START_PX`).
 const DRAG_START: f32 = 6.0;
+
+/// The device of the scroll of the speech bubble by a finger (the UI buttons).
+const BUBBLE_DEVICE: Device = Device::program(3);
 
 /// What the press of one pointer took.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,6 +43,12 @@ enum Capture {
     Volume(usize),
     /// A button: it acts at the release over it.
     Button(HudTarget),
+    /// A finger on the speech bubble: a tap continues, a drag scrolls the text one line
+    /// for each line of the move. `anchor` is the y of the last line step, in device px.
+    Bubble {
+        anchor: f32,
+        dragging: bool,
+    },
     /// A press on nothing.
     Nothing,
 }
@@ -51,6 +61,8 @@ pub(super) struct Ctx<'a> {
     /// The clear view in device px; `None` without a play area.
     pub view: Option<IntRect>,
     pub dpr: f64,
+    /// `HudOut::bubble_step` of the last frame.
+    pub bubble_step: Option<f32>,
 }
 
 impl Ctx<'_> {
@@ -99,6 +111,11 @@ pub(super) struct Pointers {
     /// The action that the Attack button holds now.
     attack: Option<UiAction>,
     drag: Option<DragState>,
+    /// The moves of a finger that scrolls the speech bubble.
+    bubble_fling: Fling,
+    /// The scroll of the speech bubble after the finger lifted, and the part of a line step
+    /// that it has moved, in device px.
+    bubble_glide: Option<(Glide, f32)>,
 }
 
 impl Pointers {
@@ -178,10 +195,33 @@ impl Pointers {
         }
     }
 
+    /// The next part of the glide of the speech bubble (`input::fling`): one line of the
+    /// core for each `Ctx::bubble_step` of the glide.
+    pub fn glide_bubble(&mut self, ctx: &mut Ctx<'_>, time: Duration) {
+        let Some((mut glide, mut moved)) = self.bubble_glide.take() else {
+            return;
+        };
+        let (Some(step), Some(delta)) = (ctx.bubble_step, glide.step(time)) else {
+            return;
+        };
+        moved += delta;
+        while moved >= step {
+            moved -= step;
+            press(ctx.play, UiAction::ScrollDown, time);
+        }
+        while moved <= -step {
+            moved += step;
+            press(ctx.play, UiAction::ScrollUp, time);
+        }
+        self.bubble_glide = Some((glide, moved));
+    }
+
     fn down(&mut self, ctx: &mut Ctx<'_>, sample: PointerSample) {
         if self.captures.contains_key(&sample.id) {
             return;
         }
+        // A touch stops a glide, as on iOS.
+        self.bubble_glide = None;
         let point = point(sample);
         let primary = sample.button == PointerButton::Primary;
         let capture = match ctx.target(point) {
@@ -233,6 +273,13 @@ impl Pointers {
                 slide(ctx, index, point);
                 Capture::Volume(index)
             }
+            Some(HudTarget::BubbleContinue) if primary && sample.kind != PointerKind::Mouse => {
+                self.bubble_fling = Fling::default();
+                Capture::Bubble {
+                    anchor: point.y,
+                    dragging: false,
+                }
+            }
             Some(target) if primary => Capture::Button(target),
             _ => Capture::Nothing,
         };
@@ -270,6 +317,35 @@ impl Pointers {
             }
             Some(Capture::WalkPad) => self.aim(ctx, point, sample.time),
             Some(Capture::Volume(index)) => slide(ctx, index, point),
+            Some(Capture::Bubble { anchor, dragging }) => {
+                #[expect(clippy::cast_possible_truncation, reason = "a DPR is small")]
+                let dpr = ctx.dpr as f32;
+                let tap = crate::input::tap::TAP_MAX_DISTANCE * dpr;
+                if !dragging && (point.y - anchor).abs() <= tap {
+                    return;
+                }
+                let Some(step) = ctx.bubble_step else {
+                    return;
+                };
+                self.bubble_fling.track(sample.time, point.y);
+                let mut anchor = anchor;
+                // The text follows the finger: a move up shows the next lines.
+                while anchor - point.y >= step {
+                    anchor -= step;
+                    press(ctx.play, UiAction::ScrollDown, sample.time);
+                }
+                while point.y - anchor >= step {
+                    anchor += step;
+                    press(ctx.play, UiAction::ScrollUp, sample.time);
+                }
+                self.captures.insert(
+                    sample.id,
+                    Capture::Bubble {
+                        anchor,
+                        dragging: true,
+                    },
+                );
+            }
             Some(Capture::Attack | Capture::Button(_) | Capture::Nothing) => {}
             None => {
                 if !sample.kind.hovers() {
@@ -321,6 +397,17 @@ impl Pointers {
             }
             Capture::Button(target) => {
                 (!cancel && ctx.target(point) == Some(target)).then_some(target)
+            }
+            Capture::Bubble { dragging, .. } => {
+                #[expect(clippy::cast_possible_truncation, reason = "a DPR is small")]
+                let dpr = ctx.dpr as f32;
+                if dragging && !cancel {
+                    self.bubble_glide = std::mem::take(&mut self.bubble_fling)
+                        .release(sample.time, dpr)
+                        .map(|glide| (glide, 0.0));
+                }
+                (!cancel && !dragging && ctx.target(point) == Some(HudTarget::BubbleContinue))
+                    .then_some(HudTarget::BubbleContinue)
             }
             Capture::Volume(_) | Capture::Nothing => None,
         }
@@ -394,6 +481,11 @@ fn pad_geometry(ctx: &Ctx<'_>) -> Option<(PointF, f32)> {
         HitShape::Sector { outer_radius, .. } => outer_radius * 2.0,
     };
     Some((shape.center(), size))
+}
+
+fn press(play: &mut Play, action: UiAction, time: Duration) {
+    hold(play, BUBBLE_DEVICE, action, Change::Down, time);
+    hold(play, BUBBLE_DEVICE, action, Change::Up, time);
 }
 
 fn hold(play: &mut Play, device: Device, action: UiAction, change: Change, time: Duration) {

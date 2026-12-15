@@ -4,12 +4,14 @@
 use crate::dialogs::PageScroll;
 use crate::input::WheelUnit;
 use crate::theme::rgba;
-use crate::{DrawItem, Paint, Radii, RectF, Rgba, Shape};
+use crate::{DrawItem, Fade, Layer, Paint, Radii, RectF, Rgba, Shape};
 
 /// One line step in CSS px (`SCROLL_STEP` of `pages.js`).
 pub const LINE_STEP: f32 = 48.0;
 /// One page step as a part of the view height (`clientHeight * 0.9` of `pages.js`).
 pub const PAGE_PART: f32 = 0.9;
+/// The height of the fade at an edge with more content past it, in CSS px.
+const EDGE_FADE: f32 = 24.0;
 
 /// The offset and the sizes of a scroll box, in device px.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -41,6 +43,39 @@ impl ScrollBox {
         self.view = view.max(0.0);
         self.content = content.max(0.0);
         self.offset = self.offset.clamp(0.0, self.max());
+    }
+
+    /// Starts a layer that fades out at the top of `view` (device px) when content scrolled
+    /// out there, and at its bottom when more content is below; `k` is device px for each
+    /// CSS px. Gives whether it started one: give that to [`ScrollBox::end_fade`] after the
+    /// content.
+    pub fn begin_fade(&self, items: &mut Vec<DrawItem>, view: RectF, k: f32) -> bool {
+        let band = (EDGE_FADE * k).min(view.height / 4.0);
+        let top_band = if self.offset > 0.0 { band } else { 0.0 };
+        let bottom_band = if self.offset < self.max() { band } else { 0.0 };
+        let fades = top_band > 0.0 || bottom_band > 0.0;
+        if fades {
+            items.push(DrawItem::PushLayer(Layer {
+                opacity: u8::MAX,
+                filter: None,
+                cache: None,
+                rotation: None,
+                fade: Some(Fade {
+                    top: view.y,
+                    bottom: view.y + view.height,
+                    top_band,
+                    bottom_band,
+                }),
+            }));
+        }
+        fades
+    }
+
+    /// Ends the layer of [`ScrollBox::begin_fade`].
+    pub fn end_fade(items: &mut Vec<DrawItem>, began: bool) {
+        if began {
+            items.push(DrawItem::PopLayer);
+        }
     }
 
     /// Goes to `offset`, inside the limits. True if the offset changed.
@@ -128,6 +163,31 @@ pub fn dark_bar_colors() -> (Rgba, Rgba) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The text fades at the top only after a scroll, and at the bottom only while more
+    /// text is below.
+    #[test]
+    fn the_fade_shows_where_more_text_is() {
+        let bands = |scroll: &ScrollBox| {
+            let mut items = Vec::new();
+            scroll.begin_fade(&mut items, RectF::new(0.0, 100.0, 300.0, 400.0), 1.0);
+            match items.first() {
+                Some(DrawItem::PushLayer(Layer {
+                    fade: Some(fade), ..
+                })) => (fade.top_band, fade.bottom_band),
+                _ => (0.0, 0.0),
+            }
+        };
+        let mut scroll = ScrollBox::default();
+        scroll.set_sizes(400.0, 1000.0);
+        assert_eq!(bands(&scroll), (0.0, EDGE_FADE));
+        scroll.scroll_to(300.0);
+        assert_eq!(bands(&scroll), (EDGE_FADE, EDGE_FADE));
+        scroll.scroll_to(600.0);
+        assert_eq!(bands(&scroll), (EDGE_FADE, 0.0));
+        scroll.set_sizes(400.0, 300.0);
+        assert_eq!(bands(&scroll), (0.0, 0.0), "all the text shows: no layer");
+    }
 
     #[test]
     fn the_offset_stays_inside_the_limits() {

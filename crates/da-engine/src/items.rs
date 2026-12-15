@@ -376,6 +376,35 @@ pub(crate) fn add(world: &mut World, game: &GameData, item: u16, events: &mut Ve
     events.push(Event::ItemAdded { item });
 }
 
+/// The tile flags of the items that the hero takes on a hotspot of `kind`
+/// ([`hotspot_pass`]); one of the flags is enough. None for other kinds.
+const fn taken_flags(kind: u32) -> Option<u32> {
+    match kind {
+        0 | 2 | 6 | 8 => Some(flags::ITEM | flags::WEAPON),
+        5 => Some(flags::ITEM | flags::MAP),
+        _ => None,
+    }
+}
+
+/// The hero takes the tile on the object layer of `cell` when he walks onto it: an enabled
+/// item hotspot is there and the tile has a flag that the hotspot takes ([`hotspot_pass`]).
+#[must_use]
+pub fn takes_item_at(world: &World, game: &GameData, cell: Position) -> bool {
+    let state = world.zone_state();
+    let Some(tile) = state
+        .tile(cell, OBJECT_LAYER)
+        .and_then(|tile| game.tiles.get(usize::from(tile)))
+    else {
+        return false;
+    };
+    state.hotspots.iter().any(|hotspot| {
+        hotspot.enabled != 0
+            && usize::from(hotspot.x) == cell.x
+            && usize::from(hotspot.y) == cell.y
+            && taken_flags(hotspot.kind).is_some_and(|wanted| tile.flags & wanted != 0)
+    })
+}
+
 /// The pass over the item hotspots of the zone (`seg4:0x3198`). The original runs it in
 /// each tick of the standing mode, before each walk step, and after a push. For each
 /// enabled hotspot, in order:
@@ -406,10 +435,9 @@ pub(crate) fn hotspot_pass(world: &mut World, game: &GameData, events: &mut Vec<
             continue;
         }
         let tile = state.tile(cell, OBJECT_LAYER);
-        let wanted = match hotspot.kind {
-            0 | 2 | 6 | 8 => flags::ITEM | flags::WEAPON,
-            5 => flags::ITEM | flags::MAP,
-            WORLD_ITEM_KIND => {
+        let wanted = match (hotspot.kind, taken_flags(hotspot.kind)) {
+            (_, Some(wanted)) => wanted,
+            (WORLD_ITEM_KIND, None) => {
                 let item = world
                     .map
                     .as_ref()
@@ -419,7 +447,7 @@ pub(crate) fn hotspot_pass(world: &mut World, game: &GameData, events: &mut Vec<
                 }
                 continue;
             }
-            _ => continue,
+            (_, None) => continue,
         };
         if cell != hero {
             if tile.is_none() {
@@ -643,6 +671,29 @@ mod tests {
                 }
             ]
         );
+    }
+
+    /// A weapon in the data has only [`flags::WEAPON`]; the hero takes it on a hotspot of
+    /// kind 8 as an item. With the hotspot off, the tile is only a part of the scene.
+    #[test]
+    fn the_hero_takes_a_weapon_only_tile_on_an_item_hotspot() {
+        let mut game = test_game::game();
+        game.hotspots.clear();
+        game.tiles[usize::from(test_game::ITEM)].flags = flags::OBJECT | flags::WEAPON;
+        let mut world = World::new(&game, 0).unwrap();
+        let cell = Position { x: 0, y: 2 };
+        world.zone_state_mut().hotspots.push(Hotspot {
+            kind: 8,
+            x: 0,
+            y: 2,
+            enabled: 1,
+            argument: Some(test_game::ITEM),
+        });
+        hotspot_pass(&mut world, &game, &mut Vec::new());
+        assert!(takes_item_at(&world, &game, cell));
+        assert!(!takes_item_at(&world, &game, Position { x: 1, y: 2 }));
+        world.zone_state_mut().hotspots[0].enabled = 0;
+        assert!(!takes_item_at(&world, &game, cell));
     }
 
     #[test]
