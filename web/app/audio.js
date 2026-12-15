@@ -2,7 +2,7 @@
 // samples until a little after that clock. Browsers start Web Audio only after a key or a
 // click on the page.
 //
-// The SoundFont of the modern synthesizer is not in the WebAssembly file (about 45 MB):
+// The SoundFont of the modern synthesizer is not in the WebAssembly file (about 5 MB):
 // the page fetches it from pkg/ (`da-web` puts it there) when the game first wants it.
 
 import { WebGame } from "./wasm.js";

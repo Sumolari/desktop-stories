@@ -221,7 +221,9 @@ fn small_parts_give_the_same_samples_as_one_render() {
     use da_audio::midi::{self, Arrangement};
     use std::sync::Arc;
     let pack = std::fs::read(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("banks/fluidr3mono-gm-22050.sf2pack"),
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("banks")
+            .join(da_audio::soundfont::FLUID_FILE_NAME),
     )
     .unwrap();
     let sf = da_audio::soundfont::load(&pack).unwrap();
@@ -266,4 +268,24 @@ fn small_parts_give_the_same_samples_as_one_render() {
             );
         }
     }
+}
+
+/// The bundled SoundFont has all that the music of the game plays, and nothing more: it is
+/// its own subset for the six MIDI files.
+#[test]
+#[ignore = "needs the original game files"]
+fn the_bundled_soundfont_is_the_subset_for_the_music_of_the_game() {
+    use da_audio::{sf2_pack, sf2_subset, soundfont};
+
+    let files: Vec<Vec<u8>> = ["defeat", "eerie", "flourish", "theme", "themw3", "victory"]
+        .iter()
+        .map(|name| read(&format!("{name}.mi_")))
+        .collect();
+    let files: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+    let needs = sf2_subset::needs(&files).expect("MIDI files");
+    let bundled = sf2_pack::unpack(soundfont::FLUID_PACKED).expect("bundled SoundFont");
+    assert_eq!(
+        sf2_subset::subset(&bundled, &needs).expect("subset"),
+        bundled
+    );
 }

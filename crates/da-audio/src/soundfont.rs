@@ -12,14 +12,15 @@ use crate::track::{Source, Track};
 use crate::{Error, Pcm};
 
 /// The file name of the SoundFont of the project, in `banks/`: FluidR3Mono GM 2.315 (MIT
-/// license), resampled to 22050 Hz by [`resample_sf2`] and packed by [`crate::sf2_pack`].
+/// license), resampled to 22050 Hz by [`resample_sf2`], with only the presets that the
+/// music of the game plays ([`crate::sf2_subset`]), and packed by [`crate::sf2_pack`].
 /// See `banks/README.md`.
-pub const FLUID_FILE_NAME: &str = "fluidr3mono-gm-22050.sf2pack";
+pub const FLUID_FILE_NAME: &str = "fluidr3mono-gm-22050-game.sf2pack";
 
 /// The packed SoundFont of the project ([`FLUID_FILE_NAME`]), in the program with the
 /// feature `bundled-soundfont`.
 #[cfg(feature = "bundled-soundfont")]
-pub const FLUID_PACKED: &[u8] = include_bytes!("../banks/fluidr3mono-gm-22050.sf2pack");
+pub const FLUID_PACKED: &[u8] = include_bytes!("../banks/fluidr3mono-gm-22050-game.sf2pack");
 
 /// The license and the copyright notices of the SoundFont of the project. Programs that contain the
 /// SoundFont must show them.
@@ -181,8 +182,8 @@ fn message(kind: Kind) -> Option<(i32, i32, i32, i32)> {
 }
 
 /// The zero samples that the SoundFont 2 format puts after each sample.
-const SAMPLE_GAP: usize = 46;
-const SAMPLE_HEADER: usize = 46;
+pub(crate) const SAMPLE_GAP: usize = 46;
+pub(crate) const SAMPLE_HEADER: usize = 46;
 /// The half length of the low-pass filter of [`resample`], in output samples.
 const FILTER_HALF_TAPS: i64 = 24;
 
@@ -233,16 +234,24 @@ pub fn resample_sf2(bytes: &[u8], max_rate: u32) -> Result<Vec<u8>, Error> {
         new_shdr.extend_from_slice(&header);
     }
     let new_smpl: Vec<u8> = new_samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+    Ok(write_sf2(
+        &chunks,
+        &[(*b"smpl", &new_smpl), (*b"shdr", &new_shdr)],
+    ))
+}
+
+/// A SoundFont 2 file with the chunks of `chunks`, where each chunk of `changed` (by its
+/// id) has its new data. The `sm24` chunk is dropped: it goes with the old samples.
+pub(crate) fn write_sf2(chunks: &[Chunk<'_>], changed: &[([u8; 4], &[u8])]) -> Vec<u8> {
     let mut lists: Vec<(String, Vec<u8>)> = Vec::new();
-    for chunk in &chunks {
+    for chunk in chunks {
         if chunk.list == "sdta" && &chunk.id == b"sm24" {
             continue;
         }
-        let data: &[u8] = match (chunk.list.as_str(), &chunk.id) {
-            ("sdta", b"smpl") => &new_smpl,
-            ("pdta", b"shdr") => &new_shdr,
-            _ => chunk.data,
-        };
+        let data = changed
+            .iter()
+            .find(|(id, _)| *id == chunk.id)
+            .map_or(chunk.data, |(_, data)| *data);
         if !lists.iter().any(|(list, _)| *list == chunk.list) {
             lists.push((chunk.list.clone(), Vec::new()));
         }
@@ -258,7 +267,7 @@ pub fn resample_sf2(bytes: &[u8], max_rate: u32) -> Result<Vec<u8>, Error> {
     }
     let mut out = Vec::new();
     push_chunk(&mut out, *b"RIFF", &form);
-    Ok(out)
+    out
 }
 
 /// Resamples the sample with start, end, loop start, loop end and rate `old` to the end
@@ -388,10 +397,10 @@ fn window(x: f64) -> f64 {
     0.42 - 0.5 * angle.cos() + 0.08 * (2.0 * angle).cos()
 }
 
-struct Chunk<'a> {
-    list: String,
-    id: [u8; 4],
-    data: &'a [u8],
+pub(crate) struct Chunk<'a> {
+    pub(crate) list: String,
+    pub(crate) id: [u8; 4],
+    pub(crate) data: &'a [u8],
 }
 
 /// Where the sample data of the `smpl` chunk is in a SoundFont 2 file.
@@ -406,7 +415,7 @@ pub(crate) fn sample_data_range(bytes: &[u8]) -> Result<std::ops::Range<usize>, 
 }
 
 /// The chunks inside the `LIST` chunks of a `RIFF sfbk` file, in order.
-fn riff_lists(bytes: &[u8]) -> Result<Vec<Chunk<'_>>, Error> {
+pub(crate) fn riff_lists(bytes: &[u8]) -> Result<Vec<Chunk<'_>>, Error> {
     if bytes.get(0..4) != Some(b"RIFF") || bytes.get(8..12) != Some(b"sfbk") {
         return Err(Error::NotThisKind("SoundFont 2"));
     }
@@ -445,7 +454,7 @@ fn chunk_at(bytes: &[u8], at: usize) -> Result<([u8; 4], &[u8]), Error> {
     Ok((id, data))
 }
 
-fn push_chunk(out: &mut Vec<u8>, id: [u8; 4], data: &[u8]) {
+pub(crate) fn push_chunk(out: &mut Vec<u8>, id: [u8; 4], data: &[u8]) {
     out.extend_from_slice(&id);
     out.extend(u32::try_from(data.len()).unwrap_or(u32::MAX).to_le_bytes());
     out.extend_from_slice(data);
@@ -511,18 +520,21 @@ mod tests {
         assert!(load(b"not a SoundFont").is_err());
     }
 
-    /// A MIDI file with one note from its start.
+    /// A MIDI file with one note of `key` from its start, after a change to `program`.
     #[cfg(feature = "bundled-soundfont")]
-    fn one_note(channel: u8) -> Vec<u8> {
+    fn one_note(channel: u8, program: u8, key: u8) -> Vec<u8> {
         let track = [
             0x00,
+            0xC0 | channel,
+            program,
+            0x00,
             0x90 | channel,
-            60,
+            key,
             100,
             0x83,
             0x60,
             0x80 | channel,
-            60,
+            key,
             0,
             0x00,
             0xFF,
@@ -539,15 +551,16 @@ mod tests {
     #[cfg(feature = "bundled-soundfont")]
     fn the_bundled_soundfont_plays_the_general_midi_channels_only() {
         let sound_font = load(FLUID_PACKED).unwrap();
-        let peak = |channel: u8| {
-            let pcm = render(&one_note(channel), 22_050, &sound_font).unwrap();
+        // Strings (program 48) and the snare drum (key 40) are in the music of the game.
+        let peak = |channel: u8, key: u8| {
+            let pcm = render(&one_note(channel, 48, key), 22_050, &sound_font).unwrap();
             pcm.samples
                 .iter()
                 .fold(0.0_f32, |peak, s| peak.max(s.abs()))
         };
-        assert!(peak(0) > 0.02, "channel 1");
-        assert!(peak(9) > 0.02, "channel 10, drums");
-        assert!(peak(12) < 1e-6, "channel 13 is not General MIDI");
+        assert!(peak(0, 60) > 0.02, "channel 1");
+        assert!(peak(9, 40) > 0.02, "channel 10, drums");
+        assert!(peak(12, 60) < 1e-6, "channel 13 is not General MIDI");
         assert!(fluid_license().contains("Frank Wen"));
     }
 }

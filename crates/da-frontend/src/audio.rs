@@ -728,10 +728,9 @@ mod tests {
         assert_eq!(audio.synthesizer(), Synthesizer::Windows3);
         assert!(audio.add_sound_font(b"RIFF").is_err());
         assert!(audio.sound_font_wanted());
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../da-audio/banks/fluidr3mono-gm-22050.sf2pack"
-        );
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../da-audio/banks")
+            .join(da_audio::soundfont::FLUID_FILE_NAME);
         audio.add_sound_font(&std::fs::read(path).unwrap()).unwrap();
         assert!(!audio.sound_font_wanted());
         assert_eq!(audio.synthesizer(), Synthesizer::Modern);

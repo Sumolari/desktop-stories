@@ -13,6 +13,7 @@ pub mod midi;
 mod mixer;
 pub mod opl;
 pub mod sf2_pack;
+pub mod sf2_subset;
 pub mod soundfont;
 mod track;
 pub mod wave;
