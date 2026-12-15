@@ -1385,12 +1385,18 @@ impl World {
 }
 
 fn hero_tile(game: &GameData, hero: &Hero) -> Option<u16> {
+    hero_frame(game, hero.pose.heading, hero.pose.frame_row())
+}
+
+/// The tile of the hero frame of `heading` in `row` (0 standing, 1 and 2 the walking
+/// steps; see [`FRAMES_PER_ROW`]).
+#[must_use]
+pub fn hero_frame(game: &GameData, heading: Heading, row: usize) -> Option<u16> {
     let character = game
         .characters
         .values()
         .find(|character| character.kind == CharacterKind::Hero)?;
-    let row = hero.pose.frame_row();
-    character.frames[row * FRAMES_PER_ROW + hero.pose.heading.frame_column()]
+    character.frames[row * FRAMES_PER_ROW + heading.frame_column()]
         .or(character.frames[characters::FALLBACK_FRAME])
 }
 

@@ -17,6 +17,7 @@ mod selection;
 mod speakers;
 pub mod toggles;
 mod ui_bindings;
+mod walk_frames;
 mod walk_to;
 mod world_map;
 
@@ -239,6 +240,9 @@ pub struct Play {
     /// The cells of the hero and the characters before and after the last tick.
     cells_before: Option<Cells>,
     cells_now: Option<Cells>,
+    /// The ticks in a row in which the hero moved one cell, for
+    /// [`Toggle::CompleteAnimations`].
+    walk_ticks: u32,
     /// The smooth movement at the last [`Play::advance_to`].
     motion: Motion,
     frame_stats: FrameStats,
@@ -486,6 +490,7 @@ impl Play {
             toggles: Toggles::default(),
             cells_before: None,
             cells_now: None,
+            walk_ticks: 0,
             motion: Motion::default(),
             frame_stats: FrameStats::default(),
             frame_stats_text: String::new(),
@@ -982,6 +987,7 @@ impl Play {
         self.zone = state.world.zone;
         self.cells_before = None;
         self.cells_now = Some(Cells::of(&state.world));
+        self.walk_ticks = 0;
         self.session = Some(Session::new(state));
         self.audio.game_starts();
         self.sync_active();
@@ -2181,6 +2187,10 @@ impl Play {
             }),
             (Some(session), _) => {
                 let mut scene = session.scene(&self.game);
+                if self.toggles.is_on(Toggle::CompleteAnimations) {
+                    let world = &session.state().world;
+                    walk_frames::complete_walk(&mut scene, &self.game, world, self.walk_ticks);
+                }
                 let shifts = self.motion.apply(&mut scene);
                 Some((scene, shifts, self.text_view()))
             }
@@ -2408,6 +2418,11 @@ impl Play {
             if let Command::Tick(_) = outcome.command {
                 self.cells_before = self.cells_now.take();
                 self.cells_now = Some(Cells::of(&outcome.state.world));
+                self.walk_ticks = walk_frames::walk_ticks(
+                    self.cells_before.as_ref(),
+                    self.cells_now.as_ref(),
+                    self.walk_ticks,
+                );
             }
             if outcome.command == Command::Pause {
                 self.log.push(
@@ -3323,6 +3338,66 @@ mod tests {
         assert!(play.status().ends_with(&fastest), "{}", play.status());
         play.start(0).unwrap();
         assert!(play.status().ends_with(&fastest), "{}", play.status());
+    }
+
+    /// The frame row (0 standing, 1 and 2 walking) of the hero sprite that `play` shows.
+    fn shown_hero_row(play: &Play) -> Option<usize> {
+        let (scene, _, _) = play.shown_scene()?;
+        let hero = &play.session.as_ref()?.state().world.hero;
+        let tiles: Vec<Option<u16>> = (0..3)
+            .map(|row| da_engine::hero_frame(&play.game, hero.pose.heading, row))
+            .collect();
+        scene
+            .sprites
+            .iter()
+            .filter(|sprite| (sprite.x, sprite.y) == (hero.position.x, hero.position.y))
+            .find_map(|sprite| tiles.iter().position(|&tile| tile == Some(sprite.tile)))
+    }
+
+    /// Walks with each arrow held for 4 ticks, and gives the frame row of each tick in
+    /// which the hero moved one cell.
+    fn rows_of_steps(play: &mut Play) -> Vec<Option<usize>> {
+        let mut time = Duration::from_secs(1);
+        // The entry script of the zone runs first; the hero cannot walk then.
+        for _ in 0..=10 {
+            play.advance_to(time);
+            time += TICK;
+        }
+        let mut rows = Vec::new();
+        for arrow in [Buttons::DOWN, Buttons::LEFT, Buttons::RIGHT, Buttons::UP] {
+            act(play, Action::Button(arrow), Change::Down, time);
+            for _ in 0..4 {
+                time += TICK;
+                play.advance_to(time);
+                if play.walk_ticks > 0 {
+                    rows.push(shown_hero_row(play));
+                }
+            }
+            act(play, Action::Button(arrow), Change::Up, time);
+        }
+        rows
+    }
+
+    #[test]
+    fn complete_animations_show_the_two_walking_frames_in_turns_in_each_step() {
+        let original = rows_of_steps(&mut playing());
+        assert!(
+            original.contains(&Some(0)),
+            "the original stands in some steps: {original:?}"
+        );
+        let mut play = playing();
+        tap(&mut play, Action::FlipToggle(Toggle::CompleteAnimations));
+        assert_eq!(play.take_log(), ["complete-animations: on"]);
+        let complete = rows_of_steps(&mut play);
+        assert!(
+            complete.len() >= 2,
+            "the hero walks in a test zone: {complete:?}"
+        );
+        assert!(
+            complete.contains(&Some(1)) && complete.contains(&Some(2)),
+            "{complete:?}"
+        );
+        assert!(!complete.contains(&Some(0)), "{complete:?}");
     }
 
     #[test]

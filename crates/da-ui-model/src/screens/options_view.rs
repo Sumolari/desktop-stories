@@ -1290,14 +1290,17 @@ fn game_tab(body: &mut Body<'_>, view: &OptionsView<'_>) {
     }
     body.group("Changes that are not in the original game");
     for (index, info) in TOGGLES.iter().enumerate() {
-        if info.toggle == Toggle::SmoothMovement {
-            body.switch(
-                WidgetId(ids::TOGGLE_FIRST + index as u64),
-                "Smooth movement",
-                values.toggles.is_on(info.toggle),
-                Some(info.description),
-            );
-        }
+        let label = match info.toggle {
+            Toggle::SmoothMovement => "Smooth movement",
+            Toggle::CompleteAnimations => "Complete animations",
+            Toggle::FrameStats | Toggle::Windows95Music | Toggle::ZoneBorderLines => continue,
+        };
+        body.switch(
+            WidgetId(ids::TOGGLE_FIRST + index as u64),
+            label,
+            values.toggles.is_on(info.toggle),
+            Some(info.description),
+        );
     }
     body.group("Debug");
     body.switch(
@@ -1314,7 +1317,7 @@ fn debug_tab(body: &mut Body<'_>, view: &OptionsView<'_>) {
     body.note(DEBUG_NOTE);
     for (index, info) in TOGGLES.iter().enumerate() {
         let label = match info.toggle {
-            Toggle::SmoothMovement => continue,
+            Toggle::SmoothMovement | Toggle::CompleteAnimations => continue,
             Toggle::FrameStats => "Frame statistics",
             Toggle::Windows95Music => "Windows 95 music",
             Toggle::ZoneBorderLines => "Zone border lines",

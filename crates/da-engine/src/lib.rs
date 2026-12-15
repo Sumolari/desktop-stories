@@ -54,5 +54,5 @@ pub use world::SideZones;
 pub use world::{
     CharacterBump, DEFAULT_DIFFICULTY, Direction, GameEnd, Health, Hero, MAX_DIFFICULTY,
     MIN_DIFFICULTY, MOST_GAMES_WON, Neighbors, OBJECT_LAYER, PlacedCharacter, Position, Push,
-    ROOM_KIND, Shot, Step, World, WorldMap, WorldParts, ZoneChanges, ZoneState,
+    ROOM_KIND, Shot, Step, World, WorldMap, WorldParts, ZoneChanges, ZoneState, hero_frame,
 };

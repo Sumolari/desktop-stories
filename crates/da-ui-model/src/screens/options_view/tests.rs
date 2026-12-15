@@ -292,9 +292,13 @@ fn the_accessibility_tree_names_the_sliders_and_switches() {
     let names: Vec<_> = switches.iter().filter_map(|s| s.name.clone()).collect();
     assert_eq!(
         names,
-        ["Smooth movement", "Show the world and zone numbers"]
+        [
+            "Smooth movement",
+            "Complete animations",
+            "Show the world and zone numbers"
+        ]
     );
-    assert_eq!(switches[1].toggled, Some(false));
+    assert_eq!(switches[2].toggled, Some(false));
     let speed = find(&out.node, ids::SPEED).expect("the speed slider");
     assert!(matches!(
         speed.value,

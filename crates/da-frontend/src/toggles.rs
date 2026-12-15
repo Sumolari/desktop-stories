@@ -11,6 +11,7 @@ pub enum Toggle {
     FrameStats,
     Windows95Music,
     ZoneBorderLines,
+    CompleteAnimations,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,7 +26,7 @@ pub struct ToggleInfo {
 }
 
 /// All toggles, in the order of the [`Toggle`] values.
-pub const TOGGLES: [ToggleInfo; 4] = [
+pub const TOGGLES: [ToggleInfo; 5] = [
     ToggleInfo {
         toggle: Toggle::SmoothMovement,
         name: "smooth-movement",
@@ -62,6 +63,13 @@ pub const TOGGLES: [ToggleInfo; 4] = [
                       the next zone shows in the fog of the new UI.",
         default: false,
         key: 'z',
+    },
+    ToggleInfo {
+        toggle: Toggle::CompleteAnimations,
+        name: "complete-animations",
+        description: "Show a walking frame in each tick in which the hero moves one cell:                       the two walking frames take turns. The original shows the standing                       frame in every second step of a walk.",
+        default: false,
+        key: 'c',
     },
 ];
 
