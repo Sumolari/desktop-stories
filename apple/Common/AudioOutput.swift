@@ -4,6 +4,15 @@ import AVFoundation
 /// game mixes them (mono, at the rate of the game).
 final class AudioOutput {
     private let engine = AVAudioEngine()
+    #if DEBUG
+    /// Debug: the render calls and the loudest sample since the last `takeProbe`.
+    private var probe = (calls: 0, peak: Float(0))
+
+    func takeProbe() -> (calls: Int, peak: Float) {
+        defer { probe = (0, 0) }
+        return probe
+    }
+    #endif
 
     init?(game: Game) {
         #if os(iOS) || os(tvOS)
@@ -20,8 +29,13 @@ final class AudioOutput {
         else {
             return nil
         }
+        weak var output: AudioOutput?
         let source = AVAudioSourceNode(format: format) { _, _, frameCount, audioBufferList in
             let samples = game.mixAudio(count: frameCount)
+            #if DEBUG
+            output?.probe.calls += 1
+            output?.probe.peak = max(output?.probe.peak ?? 0, samples.map(abs).max() ?? 0)
+            #endif
             let buffers = UnsafeMutableAudioBufferListPointer(audioBufferList)
             for buffer in buffers {
                 guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else {
@@ -35,9 +49,11 @@ final class AudioOutput {
         }
         engine.attach(source)
         engine.connect(source, to: engine.mainMixerNode, format: format)
+        output = self
         do {
             try engine.start()
         } catch {
+            print("audio: the engine does not start: \(error)")
             return nil
         }
     }

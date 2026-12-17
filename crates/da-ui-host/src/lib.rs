@@ -236,6 +236,29 @@ impl UiHost {
         self.take_event_requests();
     }
 
+    /// Opens a dialog, as its button in Options does (an item of an app menu).
+    pub fn open_dialog(
+        &mut self,
+        play: &mut Play,
+        dialog: da_ui_model::dialogs::DialogId,
+        time: std::time::Duration,
+    ) {
+        self.ui.open_dialog(play, dialog, time);
+        self.take_event_requests();
+    }
+
+    /// Opens the help on a topic (the help search of an app menu).
+    pub fn open_help_topic(&mut self, play: &mut Play, topic: usize, time: std::time::Duration) {
+        self.ui.open_help_topic(play, topic, time);
+        self.take_event_requests();
+    }
+
+    /// Opens Options (an item of an app menu).
+    pub fn open_options(&mut self, play: &mut Play, time: std::time::Duration) {
+        self.ui.open_options(play, time);
+        self.take_event_requests();
+    }
+
     /// Runs the UI and the game to `time` and draws the frame if it changed. Gives whether
     /// the host has new pixels: on the CPU path, show [`Self::dirty`] then.
     pub fn frame(&mut self, play: &mut Play, time: std::time::Duration) -> bool {

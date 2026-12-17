@@ -106,6 +106,16 @@ pub enum Platform {
 }
 
 impl Platform {
+    /// The system has open and save boxes for files that the app can show at once: not a
+    /// browser (it saves into its downloads) and not tvOS (no file boxes).
+    #[must_use]
+    pub const fn has_file_boxes(&self) -> bool {
+        matches!(
+            self,
+            Self::MacOs | Self::Ios | Self::Windows | Self::Linux | Self::SteamDeck
+        )
+    }
+
     /// The key style of the prompts (answer 24): macOS symbols on Apple systems and in
     /// browsers on macOS.
     #[must_use]
@@ -305,6 +315,8 @@ impl Ui {
     #[must_use]
     pub fn new(platform: Platform, painter: Box<dyn HudPainter>) -> Self {
         let first = platform.first_input();
+        let mut modal = modal::Modal::default();
+        modal.dialogs.set_file_boxes(platform.has_file_boxes());
         Self {
             platform,
             painter,
@@ -317,7 +329,7 @@ impl Ui {
             tv_stand_in: None,
             health_roller: crate::hud::roller::Roller::default(),
             stack: ScreenStack::new(),
-            modal: modal::Modal::default(),
+            modal,
             pointers: Pointers::default(),
             hits: HitMap::new(),
             hover: Hover::default(),
@@ -975,6 +987,7 @@ impl Ui {
                 self.lay_out();
             }
             HudTarget::Options => self.open_screen(play, ScreenId::Options, time),
+            HudTarget::Paused => play.set_paused(false, time),
             HudTarget::MapButton => self.open_map(play, time),
             HudTarget::JournalButton => self.open_screen(play, ScreenId::Journal, time),
             HudTarget::View | HudTarget::Weapon | HudTarget::WalkPad | HudTarget::Volume(_) => {}

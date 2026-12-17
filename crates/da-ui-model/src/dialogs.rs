@@ -807,12 +807,20 @@ pub struct Dialogs {
     help_note: Option<usize>,
     /// About: the notices, made one time.
     notices: Option<String>,
+    /// The host has the file boxes of its system: Save and Open show them at once, with no
+    /// dialog of their own (see [`Self::open`]).
+    file_boxes: bool,
 }
 
 impl Dialogs {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The host has the file boxes of its system (a native app, not a browser or tvOS).
+    pub const fn set_file_boxes(&mut self, on: bool) {
+        self.file_boxes = on;
     }
 
     /// The world size that New game shows as chosen.
@@ -984,14 +992,27 @@ impl Dialogs {
     }
 
     /// Opens a dialog on top of the stack with the state of the game now. Options uses it
-    /// for its links.
+    /// for its links. With the file boxes of the system ([`Self::set_file_boxes`]), Save
+    /// saves at once (the host asks where) and Open gives [`DialogEffect::ChooseWorldFile`],
+    /// with no dialog. The Save dialog still opens when the game cannot save now: it tells
+    /// why.
     pub fn open<C: DialogCore + ?Sized>(
         &mut self,
         core: &mut C,
         stack: &mut ScreenStack,
         dialog: DialogId,
         time: Duration,
-    ) {
+    ) -> Option<DialogEffect> {
+        if self.file_boxes {
+            match dialog {
+                DialogId::SaveGame if core.can_save_world() => {
+                    core.save_world_command(time);
+                    return None;
+                }
+                DialogId::OpenGame => return Some(DialogEffect::ChooseWorldFile),
+                _ => {}
+            }
+        }
         match dialog {
             DialogId::NewGame => {
                 self.world_size = shown_world_size(core.world_size());
@@ -1015,6 +1036,7 @@ impl Dialogs {
             | DialogId::Items => {}
         }
         stack.open(core, dialog.screen(), time);
+        None
     }
 
     /// Opens and closes the screens that follow the state of the game: the dialog of the
@@ -1033,13 +1055,13 @@ impl Dialogs {
         } else {
             self.message.clone_from(&view.dialog);
             if !stack.is_open(message) {
-                self.open(core, stack, DialogId::GameMessage, time);
+                let _ = self.open(core, stack, DialogId::GameMessage, time);
             }
         }
         if let Some(end) = self.end_watch.update(&view)
             && !stack.is_open(end.screen())
         {
-            self.open(core, stack, end, time);
+            let _ = self.open(core, stack, end, time);
         }
         if view.ended.is_none() {
             for end in [DialogId::StoryComplete, DialogId::GameOver] {
@@ -1094,6 +1116,11 @@ impl Dialogs {
             KeyCode::PageDown => scroll(PageScroll::PageDown),
             _ => return None,
         })
+    }
+
+    /// Help: goes to the topic `index`; the contents stay in the history, for Back.
+    pub fn help_go(&mut self, index: usize) -> bool {
+        self.help_move(|help| help.go(index))
     }
 
     /// A move in the help: the note closes when the topic changes.
@@ -1203,8 +1230,8 @@ impl Dialogs {
             }
             DialogButton::NewGame => Self::start_new_game(core, stack, time),
             DialogButton::ReplayStory => Self::replay_story(core, stack, time),
-            DialogButton::SaveLink => self.open(core, stack, DialogId::SaveGame, time),
-            DialogButton::OpenLink => self.open(core, stack, DialogId::OpenGame, time),
+            DialogButton::SaveLink => return self.open(core, stack, DialogId::SaveGame, time),
+            DialogButton::OpenLink => return self.open(core, stack, DialogId::OpenGame, time),
             DialogButton::HelpBack => {
                 self.help_move(HelpNavigation::back);
             }
@@ -1229,7 +1256,7 @@ impl Dialogs {
                 self.help_move(|help| help.go(topic));
             }
             DialogButton::CloseHelpNote => self.help_note = None,
-            DialogButton::PauseItems => self.open(core, stack, DialogId::Items, time),
+            DialogButton::PauseItems => return self.open(core, stack, DialogId::Items, time),
             DialogButton::PauseMap => {
                 stack.close(core, DialogId::Pause.screen(), time);
                 return Some(DialogEffect::OpenMap);
@@ -1796,6 +1823,32 @@ mod tests {
         dialogs.follow_game(&mut core, &mut stack, T);
         assert!(!dialogs.cannot_save());
         dialogs.press(&mut core, &mut stack, DialogButton::Continue, T);
+        assert_eq!(stack.top(), None);
+        assert_eq!(core.game_calls(), [Call::Save]);
+    }
+
+    /// A native app has the file boxes of its system: Save and Open show them at once.
+    #[test]
+    fn with_system_file_boxes_save_and_open_need_no_dialog() {
+        let mut core = FakeCore::default();
+        let mut stack = ScreenStack::new();
+        let mut dialogs = Dialogs::new();
+        dialogs.set_file_boxes(true);
+        let effect = dialogs.open(&mut core, &mut stack, DialogId::OpenGame, T);
+        assert_eq!(effect, Some(DialogEffect::ChooseWorldFile));
+        assert_eq!(stack.top(), None);
+        // The game cannot save now: the dialog tells why.
+        assert_eq!(
+            dialogs.open(&mut core, &mut stack, DialogId::SaveGame, T),
+            None
+        );
+        assert_eq!(stack.top(), Some(screen(DialogId::SaveGame)));
+        stack = ScreenStack::new();
+        core.can_save = true;
+        assert_eq!(
+            dialogs.open(&mut core, &mut stack, DialogId::SaveGame, T),
+            None
+        );
         assert_eq!(stack.top(), None);
         assert_eq!(core.game_calls(), [Call::Save]);
     }

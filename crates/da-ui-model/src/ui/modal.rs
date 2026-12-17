@@ -96,6 +96,14 @@ enum Top {
 /// How long the Copy seed button says "Seed copied" after a copy.
 const SEED_COPIED: Duration = Duration::from_millis(1500);
 
+/// Whether Help, About or Options paused the game (see `Ui::pause_for_pages`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PagePause {
+    #[default]
+    None,
+    Paused,
+}
+
 /// The state of the screens in the UI.
 #[derive(Debug, Default)]
 pub(super) struct Modal {
@@ -120,6 +128,7 @@ pub(super) struct Modal {
     sound_font_note: Option<String>,
     /// The synthesizer at the last frame.
     synthesizer: Option<Synthesizer>,
+    page_pause: PagePause,
     /// Grows at each input that a screen with its own view state used.
     pages: u64,
     /// The keys whose down a screen used: their repeats and their up do not go to the game.
@@ -205,7 +214,9 @@ impl Ui {
     /// Opens a dialog or a page on top of the stack (the links of Options use it).
     pub fn open_dialog(&mut self, play: &mut Play, dialog: DialogId, time: Duration) {
         super::modern(play);
-        self.modal.dialogs.open(play, &mut self.stack, dialog, time);
+        let effect = self.modal.dialogs.open(play, &mut self.stack, dialog, time);
+        let top = self.top();
+        self.dialog_effect(play, effect, top, time);
     }
 
     /// The Map button: opens the journal on its Map section when the player has the map
@@ -232,6 +243,42 @@ impl Ui {
     #[cfg(test)]
     pub(super) const fn journal_focus(&self) -> Option<WidgetId> {
         self.modal.journal.focus()
+    }
+
+    /// Opens the help on the topic `topic` of the help file (the help search of an app
+    /// menu).
+    pub fn open_help_topic(&mut self, play: &mut Play, topic: usize, time: Duration) {
+        self.open_dialog(play, DialogId::Help, time);
+        self.modal.dialogs.help_go(topic);
+    }
+
+    /// Help, About and Options pause the game while they show, as Pause does: the sound
+    /// stops and the title shows "Paused" (any open screen only stops the ticks). Their
+    /// close ends only that pause, not a pause of the player from before.
+    fn pause_for_pages(&mut self, play: &mut Play, time: Duration) {
+        let page_open = [
+            ScreenId::Dialog(DialogId::Help),
+            ScreenId::Dialog(DialogId::About),
+            ScreenId::Options,
+        ]
+        .into_iter()
+        .any(|page| self.stack.is_open(page));
+        let paused_by_page = self.modal.page_pause == PagePause::Paused;
+        if page_open && !paused_by_page && !play.paused() {
+            play.set_paused(true, time);
+            if play.paused() {
+                self.modal.page_pause = PagePause::Paused;
+            }
+        } else if !page_open && paused_by_page {
+            self.modal.page_pause = PagePause::None;
+            play.set_paused(false, time);
+        }
+    }
+
+    /// Opens Options (the Options item of an app menu).
+    pub fn open_options(&mut self, play: &mut Play, time: Duration) {
+        super::modern(play);
+        self.open_screen(play, ScreenId::Options, time);
     }
 
     /// Opens Options or the journal.
@@ -360,6 +407,7 @@ impl Ui {
                 _ => {}
             }
         }
+        self.pause_for_pages(play, time);
         if !changes.is_empty() {
             self.modal.focus_first = true;
             self.modal.press = None;
@@ -822,7 +870,9 @@ impl Ui {
                 self.stack.close(play, ScreenId::Options, time);
             }
             OptionsInput::Open(dialog) => {
-                self.modal.dialogs.open(play, &mut self.stack, dialog, time);
+                let effect = self.modal.dialogs.open(play, &mut self.stack, dialog, time);
+                let top = self.top();
+                self.dialog_effect(play, effect, top, time);
             }
             OptionsInput::DebugTool { name, close } => {
                 play.debug_action(&name, time);

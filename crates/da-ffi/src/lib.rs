@@ -27,7 +27,8 @@ use da_input::{
 mod ui;
 
 pub use ui::{
-    UiCursor, UiFrameSize, UiPixels, UiPlatform, UiPointerKind, UiPointerPhase, UiRequest,
+    UiCursor, UiFrameSize, UiHelpTopic, UiMenuCommand, UiPixels, UiPlatform, UiPointerKind,
+    UiPointerPhase, UiRequest,
 };
 
 uniffi::setup_scaffolding!();

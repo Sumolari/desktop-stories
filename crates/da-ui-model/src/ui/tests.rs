@@ -1899,3 +1899,71 @@ fn a_gamepad_on_a_phone_keeps_the_touch_layout_without_its_controls() {
         "a touch shows the controls again"
     );
 }
+
+/// A click on the "Paused" label of the title ends the pause (the user, 2026-12-17).
+#[test]
+fn a_click_on_the_paused_label_resumes_the_game() {
+    let mut play = play();
+    let mut ui = ui(Viewport::new(1440.0, 900.0, 1.0));
+    let mut time = Duration::ZERO;
+    // After the start frames of the zone: the game cannot pause during them.
+    while time < Duration::from_secs(5) {
+        time += Duration::from_millis(20);
+        ui.frame(&mut play, time);
+    }
+    play.set_paused(true, time);
+    time += Duration::from_millis(20);
+    ui.frame(&mut play, time);
+    assert!(play.paused());
+    let at = center(&ui, widget_id::PAUSED);
+    click(&mut ui, &mut play, at, time);
+    time += Duration::from_millis(20);
+    ui.frame(&mut play, time);
+    assert!(!play.paused());
+    assert!(ui.hits.region(widget_id::PAUSED).is_none(), "no label");
+}
+
+/// Help, About and Options pause the game while they show; their close ends only that
+/// pause (the user, 2026-12-17).
+#[test]
+fn help_about_and_options_pause_the_game_until_they_close() {
+    let mut play = play();
+    let mut ui = ui(Viewport::new(1440.0, 900.0, 1.0));
+    let mut time = Duration::ZERO;
+    let mut frames = |ui: &mut Ui, play: &mut Play, ms: u64| {
+        let end = time + Duration::from_millis(ms);
+        while time < end {
+            time += Duration::from_millis(20);
+            ui.frame(play, time);
+        }
+        time
+    };
+    // After the start frames of the zone: the game cannot pause during them.
+    frames(&mut ui, &mut play, 5000);
+    for page in [
+        ScreenId::Dialog(DialogId::Help),
+        ScreenId::Dialog(DialogId::About),
+        ScreenId::Options,
+    ] {
+        let at = frames(&mut ui, &mut play, 0);
+        match page {
+            ScreenId::Dialog(dialog) => ui.open_dialog(&mut play, dialog, at),
+            _ => ui.open_options(&mut play, at),
+        }
+        frames(&mut ui, &mut play, 100);
+        assert!(play.paused(), "{page:?}");
+        let at = frames(&mut ui, &mut play, 0);
+        ui.stack.close(&mut play, page, at);
+        frames(&mut ui, &mut play, 100);
+        assert!(!play.paused(), "{page:?}");
+    }
+    let at = frames(&mut ui, &mut play, 0);
+    play.set_paused(true, at);
+    ui.open_dialog(&mut play, DialogId::Help, at);
+    frames(&mut ui, &mut play, 100);
+    let at = frames(&mut ui, &mut play, 0);
+    ui.stack
+        .close(&mut play, ScreenId::Dialog(DialogId::Help), at);
+    frames(&mut ui, &mut play, 100);
+    assert!(play.paused(), "the pause of the player stays");
+}

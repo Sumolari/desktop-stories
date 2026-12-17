@@ -147,7 +147,7 @@ final class GameView: NSView {
 
     // MARK: Keys
 
-    /// Edit > Paste: the seed field of New game takes the digits of the text.
+    /// ⌘V: the seed field of New game takes the digits of the text.
     @objc func paste(_ sender: Any?) {
         if let text = NSPasteboard.general.string(forType: .string) {
             host?.game.uiTextEntered(text: text)
@@ -162,6 +162,16 @@ final class GameView: NSView {
             down: down, repeat: repeating, shift: flags.contains(.shift),
             ctrl: flags.contains(.control), alt: flags.contains(.option),
             meta: flags.contains(.command), timeMs: GameHost.now)
+    }
+
+    /// ⌘V pastes: the app has no Edit menu.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags == .command, event.charactersIgnoringModifiers == "v" {
+            paste(nil)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
     }
 
     override func keyDown(with event: NSEvent) {

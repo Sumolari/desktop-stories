@@ -87,6 +87,9 @@ use body::{
 /// The scene part of Options.
 pub const PART: PartId = PartId(280);
 
+/// The CSS px of the focus ring outside its element (see [`focus_ring`]), and 1 more.
+const FOCUS_RING_ROOM: f32 = 4.0;
+
 /// The widget ids of Options.
 pub mod ids {
     use crate::WidgetId;
@@ -647,8 +650,11 @@ impl OptionsPage {
         (items, hits, list)
     }
 
-    /// The rows of the selected tab and the links, into `body`.
+    /// The rows of the selected tab and the links, into `body`. The content has room for
+    /// the focus ring at its top and bottom: the body clip does not cut the ring of the
+    /// first row or of the links.
     fn fill(&self, body: &mut Body<'_>, view: &OptionsView<'_>, tab: OptionsTab, in_sheet: bool) {
+        body.space(FOCUS_RING_ROOM);
         match tab {
             OptionsTab::Sound => sound_tab(body, view),
             OptionsTab::Game => game_tab(body, view),
@@ -663,6 +669,7 @@ impl OptionsPage {
             })
             .collect();
         body.links(&links);
+        body.space(FOCUS_RING_ROOM);
     }
 
     fn shown_family(&self, view: &OptionsView<'_>) -> PadFamily {

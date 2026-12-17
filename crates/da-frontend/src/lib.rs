@@ -2049,9 +2049,11 @@ impl Play {
         }
     }
 
-    /// The buttons of the active actions.
+    /// The buttons of the active actions. In [`UiMode::Modern`], Talk/use also takes a
+    /// found item, as Attack and a click (the original takes it only with Attack).
     fn held_buttons(&self) -> Buttons {
-        self.mixer
+        let held = self
+            .mixer
             .active()
             .into_iter()
             .filter(|&action| !self.ui_stops_hold(action))
@@ -2061,7 +2063,16 @@ impl Play {
                     .ui_held_button(action)
                     .map_or(held, |button| held.with(button)),
                 _ => held,
-            })
+            });
+        let found_item = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.state().found_item.is_some());
+        if self.ui_mode() == UiMode::Modern && found_item && held.contains(Buttons::ACTION) {
+            held.with(Buttons::ATTACK)
+        } else {
+            held
+        }
     }
 
     /// Gives the buttons of the active actions to the game.
@@ -2196,6 +2207,25 @@ impl Play {
         self.session
             .as_ref()
             .is_some_and(|session| session.state().controls.paused)
+    }
+
+    /// Pauses the game or lets it go on, as "Pausa" ([`UiAction::Pause`]) does, but only
+    /// when the state is not `paused` already (for the Pause and Resume items of a menu).
+    /// The game does not pause while it cannot (see `GameState::can_pause`).
+    pub fn set_paused(&mut self, paused: bool, time: Duration) {
+        if self.paused() == paused {
+            return;
+        }
+        if let Some(session) = &mut self.session {
+            let outcomes = session.advance_to(&self.game, time);
+            self.report(&outcomes);
+        }
+        if let Some(session) = &mut self.session {
+            session.queue(Command::Pause);
+            let outcomes = session.advance_to(&self.game, time);
+            self.report(&outcomes);
+        }
+        self.redraw = true;
     }
 
     /// Whether the mouse cursor is hidden: the original calls `SetCursor(NULL)` when an
@@ -3191,6 +3221,29 @@ mod tests {
             play.profile_text()
                 .contains("Difficulty=70\r\nGameSpeed=120\r\n")
         );
+    }
+
+    /// The Pause and Resume items of an app menu set the pause, and do not flip it.
+    #[test]
+    fn set_paused_sets_the_pause_and_does_not_flip_it() {
+        let mut play = Play::new(test_game::game(), 0);
+        play.start(0).unwrap();
+        let mut time = Duration::ZERO;
+        while time < Duration::from_secs(5) {
+            time += Duration::from_millis(20);
+            play.advance_to(time);
+        }
+        // After the start frames of the zone: the game cannot pause during them.
+        for (paused, again) in [(true, true), (false, false)] {
+            play.set_paused(paused, time);
+            time += Duration::from_millis(100);
+            play.advance_to(time);
+            assert_eq!(play.paused(), paused);
+            play.set_paused(again, time);
+            time += Duration::from_millis(100);
+            play.advance_to(time);
+            assert_eq!(play.paused(), paused, "a second call does not flip it");
+        }
     }
 
     #[test]

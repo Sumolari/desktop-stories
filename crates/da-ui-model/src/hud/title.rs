@@ -191,6 +191,9 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
         });
         let line = Text::new(ctx, "Paused", FontRole::UiBold, 13.0, panel::P0);
         items.push(ctx.text(pill.x + ctx.px(10.0), pill.center().y, line));
+        if state.focus == Some(widget_id::PAUSED) {
+            items.push(focus_ring(ctx, pill, pill.height / 2.0));
+        }
     }
     sound_button(&mut items, state, ctx, g.sound);
     let options_on = matches!(state.hover.or(state.focus), Some(widget_id::OPTIONS));
@@ -203,6 +206,13 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
         .push(hit_circle(widget_id::SOUND, g.sound, 1, Some(10)));
     out.hits
         .push(hit(widget_id::OPTIONS, g.options, 1, Some(11)));
+    if let Some(pill) = g.pill {
+        // A narrow title pushes the label past its left edge: only the part in the title
+        // takes clicks.
+        let left = pill.x.max(g.rect.x);
+        let on_title = RectF::new(left, pill.y, pill.x + pill.width - left, pill.height);
+        out.hits.push(hit(widget_id::PAUSED, on_title, 1, Some(9)));
+    }
     out.a11y.push(a11y(state, &g));
 }
 
@@ -246,11 +256,12 @@ fn a11y(state: &HudState, g: &Geometry) -> A11yNode {
         );
     }
     if let Some(pill) = g.pill {
-        children.push(
-            A11yNode::new(widget_id::PAUSED, A11yRole::Status)
-                .with_name("Paused")
-                .with_bounds(pill.round_out()),
-        );
+        let mut paused = A11yNode::new(widget_id::PAUSED, A11yRole::Button)
+            .with_name("Paused: resume")
+            .with_bounds(pill.round_out());
+        paused.clickable = true;
+        paused.live = Some(crate::a11y::A11yLive::Polite);
+        children.push(paused);
     }
     let mut sound = A11yNode::new(widget_id::SOUND, A11yRole::Button)
         .with_name(sound_label(state.sound.muted))

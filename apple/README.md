@@ -64,6 +64,15 @@ DA_SNAPSHOT=/tmp/frame.png NSUnbufferedIO=YES \
   "apple/build/DerivedData/Build/Products/Debug/Aventuras de Despacho.app/Contents/MacOS/Aventuras de Despacho"
 ```
 
+## Muted run (macOS)
+
+A debug build keeps the sound off for the whole run with the argument `--muted` or with
+`DA_MUTED=1`. The sound setting of the game does not change:
+
+```sh
+open "apple/build/DerivedData/Build/Products/Debug/Aventuras de Despacho.app" --args --muted
+```
+
 ## Presentation of the old iOS and tvOS app
 
 The game gives two kinds of output:

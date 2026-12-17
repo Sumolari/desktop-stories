@@ -97,6 +97,28 @@ pub enum UiRequest {
     Quit,
 }
 
+/// An item of the menu of the app: it does what its button in Options does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum UiMenuCommand {
+    NewGame,
+    Save,
+    Open,
+    Help,
+    About,
+    Options,
+    Pause,
+    Resume,
+}
+
+/// A topic of the help file, for the help search of the app menu.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct UiHelpTopic {
+    pub index: u32,
+    pub title: String,
+    /// The words of the topic, with no pictures.
+    pub text: String,
+}
+
 /// The size of the last frame in device pixels, and its scale on the screen.
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
 pub struct UiFrameSize {
@@ -135,7 +157,11 @@ impl Game {
         host.ui_mut().set_pointers(touch_screen, fine_pointer);
         // The app has the classic window: the Debug tab of Options shows its switch.
         host.ui_mut().set_classic_switch(Some(false));
-        self.lock().play.set_debug_mode(debug);
+        let mut inner = self.lock();
+        inner.play.set_debug_mode(debug);
+        // Before the first world: the modern UI has no music guard, so the start music plays.
+        inner.play.set_ui_mode(da_frontend::UiMode::Modern);
+        drop(inner);
         *self.ui_slot() = Some(MainThread::new(host));
     }
 
@@ -333,6 +359,74 @@ impl Game {
     /// The app got (`active`) or lost the focus.
     pub fn ui_focus(&self, active: bool, time_ms: f64) {
         self.ui_event(InputEvent::Focus { active }, time_ms);
+    }
+
+    /// An item of the menu of the app.
+    pub fn ui_menu(&self, command: UiMenuCommand, time_ms: f64) {
+        use da_ui_model::dialogs::DialogId;
+        self.with_ui(|host, inner| {
+            let (play, time) = (&mut inner.play, duration(time_ms));
+            match command {
+                UiMenuCommand::NewGame => host.open_dialog(play, DialogId::NewGame, time),
+                UiMenuCommand::Save => host.open_dialog(play, DialogId::SaveGame, time),
+                UiMenuCommand::Open => host.open_dialog(play, DialogId::OpenGame, time),
+                UiMenuCommand::Help => host.open_dialog(play, DialogId::Help, time),
+                UiMenuCommand::About => host.open_dialog(play, DialogId::About, time),
+                UiMenuCommand::Options => host.open_options(play, time),
+                UiMenuCommand::Pause => play.set_paused(true, time),
+                UiMenuCommand::Resume => play.set_paused(false, time),
+            }
+            inner.collect_requests();
+        });
+    }
+
+    /// The topics of the help file, with their text. Empty with no help file.
+    pub fn ui_help_topics(&self) -> Vec<UiHelpTopic> {
+        use da_formats::help::Span;
+        let inner = self.lock();
+        let Some(help) = inner.play.help_file() else {
+            return Vec::new();
+        };
+        help.topics
+            .iter()
+            .enumerate()
+            .map(|(index, topic)| {
+                let text = topic
+                    .paragraphs
+                    .iter()
+                    .map(|paragraph| {
+                        paragraph
+                            .iter()
+                            .map(|span| match span {
+                                Span::Text(text) | Span::Link { text, .. } => text.as_str(),
+                                Span::LineBreak | Span::Tab => " ",
+                                Span::Picture(_) => "",
+                            })
+                            .collect::<String>()
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                UiHelpTopic {
+                    index: u32::try_from(index).unwrap_or(u32::MAX),
+                    title: topic.title.clone(),
+                    text,
+                }
+            })
+            .collect()
+    }
+
+    /// Opens the help on the topic `index` of [`Self::ui_help_topics`].
+    pub fn ui_help_topic(&self, index: u32, time_ms: f64) {
+        self.with_ui(|host, inner| {
+            let topic = usize::try_from(index).unwrap_or(usize::MAX);
+            host.open_help_topic(&mut inner.play, topic, duration(time_ms));
+            inner.collect_requests();
+        });
+    }
+
+    /// The game is paused (for the Pause and Resume items of the menu).
+    pub fn ui_paused(&self) -> bool {
+        self.lock().play.paused()
     }
 
     /// Runs the UI and the game to `time_ms` and draws the frame if it changed. Gives whether
@@ -612,6 +706,20 @@ mod tests {
         assert_eq!((frame.width, frame.height), (1600, 1000));
         assert_eq!(frame.rgba.len(), 1600 * 1000 * 4);
         assert!(game.ui_renderer().starts_with("CPU"));
+    }
+
+    /// After a run that did not end cleanly, the classic game starts with the music off;
+    /// the new UI turns it on before the first world, so its start music plays.
+    #[test]
+    fn the_ui_start_turns_the_music_on_before_the_first_world() {
+        let game = game();
+        game.load_profile("[OPTIONS]\r\nPlayMusic=1\r\nMIDILoad=-1\r\n");
+        assert!(
+            game.profile_text().contains("PlayMusic=0\r\n"),
+            "the guard fired"
+        );
+        game.ui_start(UiPlatform::MacOs, false, true, false);
+        assert!(game.profile_text().contains("PlayMusic=1\r\n"));
     }
 
     #[test]

@@ -44,6 +44,10 @@ final class GameHost: NSObject {
         // The original starts a game in a new world at its start, without a key.
         try? game.startWorld()
         audio = AudioOutput(game: game)
+        if audio == nil {
+            print("audio: no output")
+        }
+        audio?.muted = Self.alwaysMuted
         view.host = self
     }
 
@@ -85,6 +89,12 @@ final class GameHost: NSObject {
         }
         viewChanged()
         startFrames()
+        // The first file box of a process takes about half a second to make (measured
+        // 2026-12-17: 504 ms, then 179 ms for each new one): the boxes are made one time,
+        // after the first frames, and shown again at each Save and Open.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            self?.makeFileBoxes()
+        }
     }
 
     private func drawableSize() -> (UInt32, UInt32) {
@@ -148,11 +158,24 @@ final class GameHost: NSObject {
         }
         #if DEBUG
         snapshotIfAsked(now: now)
+        probeAudio(now: now)
         #endif
     }
 
     #if DEBUG
     private var started: Double?
+    private var lastProbe = 0.0
+
+    /// Debug builds: with `DA_AUDIO_PROBE`, logs the audio render calls and the loudest
+    /// sample each 2 seconds.
+    private func probeAudio(now: Double) {
+        guard ProcessInfo.processInfo.environment["DA_AUDIO_PROBE"] != nil,
+              now - lastProbe >= 2000, let audio
+        else { return }
+        lastProbe = now
+        let probe = audio.takeProbe()
+        print("audio: \(probe.calls) calls, peak \(probe.peak), muted \(audio.muted)")
+    }
     private var snapshotDone = false
 
     /// Debug builds: with `DA_SNAPSHOT=<file.png>`, writes the frame to that file once,
@@ -199,6 +222,16 @@ final class GameHost: NSObject {
         }
     }
 
+    /// Debug builds: `DA_MUTED=1` or the argument `--muted` keeps the sound off for the
+    /// whole run, for tests. The sound setting of the game does not change.
+    #if DEBUG
+    private static let alwaysMuted =
+        ProcessInfo.processInfo.environment["DA_MUTED"] == "1"
+        || ProcessInfo.processInfo.arguments.contains("--muted")
+    #else
+    private static let alwaysMuted = false
+    #endif
+
     // MARK: Requests
 
     private func serveRequests() {
@@ -220,7 +253,7 @@ final class GameHost: NSObject {
                     window.toggleFullScreen(nil)
                 }
             case .mute(let on):
-                audio?.muted = on
+                audio?.muted = on || Self.alwaysMuted
             case .classic:
                 print("UI: the classic window is not in the macOS app yet")
             case .copyText(let text):
@@ -246,13 +279,33 @@ final class GameHost: NSObject {
         }
     }
 
+    private var openBox: NSOpenPanel?
+    private var saveBox: NSSavePanel?
+
+    private func makeFileBoxes() {
+        let world = UTType(filenameExtension: "wld", conformingTo: .data) ?? .data
+        if openBox == nil {
+            let box = NSOpenPanel()
+            box.allowsMultipleSelection = false
+            box.canChooseDirectories = false
+            box.allowedContentTypes = [world]
+            openBox = box
+        }
+        if saveBox == nil {
+            let box = NSSavePanel()
+            box.allowedContentTypes = [world]
+            saveBox = box
+        }
+    }
+
     private func openWorld(_ done: @escaping (Data) -> Void) {
         guard let window = view.window else { return }
-        let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        panel.beginSheetModal(for: window) { response in
-            guard response == .OK, let url = panel.url,
+        makeFileBoxes()
+        guard let box = openBox else { return }
+        let resume = pauseForPanel()
+        box.beginSheetModal(for: window) { response in
+            resume()
+            guard response == .OK, let url = box.url,
                   let bytes = try? Data(contentsOf: url)
             else { return }
             done(bytes)
@@ -261,17 +314,60 @@ final class GameHost: NSObject {
 
     private func save(name: String, bytes: Data) {
         guard let window = view.window else { return }
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = name
-        panel.beginSheetModal(for: window) { response in
-            guard response == .OK, let url = panel.url else { return }
+        makeFileBoxes()
+        guard let box = saveBox else { return }
+        box.nameFieldStringValue = name
+        let resume = pauseForPanel()
+        box.beginSheetModal(for: window) { response in
+            resume()
+            guard response == .OK, let url = box.url else { return }
             try? bytes.write(to: url)
         }
     }
 
+    /// The game pauses while a file box shows. The returned block ends that pause, but not
+    /// a pause of the player from before the box.
+    private func pauseForPanel() -> () -> Void {
+        let wasPaused = game.uiPaused()
+        menu(.pause)
+        return { [weak self] in
+            if !wasPaused {
+                self?.menu(.resume)
+            }
+        }
+    }
+
+    // MARK: Menu
+
+    /// An item of the menu of the app: it does what its button in Options does.
+    func menu(_ command: UiMenuCommand) {
+        game.uiMenu(command: command, timeMs: Self.now)
+        serveRequests()
+    }
+
+    var paused: Bool { game.uiPaused() }
+
+    /// Opens the help on a topic that the search of the Help menu found.
+    func helpTopic(_ index: UInt32) {
+        game.uiHelpTopic(index: index, timeMs: Self.now)
+        serveRequests()
+    }
+
     // MARK: App events
 
+    /// The focus loss paused the game: the focus return ends that pause.
+    private var pausedByFocusLoss = false
+
+    /// A window without the focus pauses the game. When the window gets the focus again,
+    /// the game goes on, but a pause from before the focus loss stays.
     func setActive(_ active: Bool) {
+        if !active && !paused {
+            menu(.pause)
+            pausedByFocusLoss = paused
+        } else if active && pausedByFocusLoss {
+            pausedByFocusLoss = false
+            menu(.resume)
+        }
         game.uiFocus(active: active, timeMs: Self.now)
     }
 

@@ -1705,6 +1705,39 @@ mod tests {
         );
     }
 
+    /// A found item (as the item of Marcus) waits until the player takes it. In the new UI
+    /// Talk/use (E) takes it too, as Attack and a click; the original takes it only with
+    /// Attack.
+    #[test]
+    fn talk_takes_a_found_item_only_in_the_new_ui() {
+        let found = (1, Position { x: 1, y: 1 });
+        let after_e = |mode: UiMode| {
+            let (mut play, start) = modern_playing();
+            play.set_ui_mode(mode);
+            play.session.as_mut().unwrap().state_mut().found_item = Some(found);
+            play.key(
+                Device::KEYBOARD,
+                Some(KeyCode::KeyE),
+                Some('e'),
+                Change::Down,
+                start,
+            );
+            let end = start + Duration::from_millis(200);
+            play.advance_to(end);
+            play.key(
+                Device::KEYBOARD,
+                Some(KeyCode::KeyE),
+                Some('e'),
+                Change::Up,
+                end,
+            );
+            play.advance_to(end + Duration::from_millis(200));
+            play.session.as_ref().unwrap().state().found_item
+        };
+        assert_eq!(after_e(UiMode::Modern), None, "taken");
+        assert_eq!(after_e(UiMode::Classic), Some(found), "the original rule");
+    }
+
     #[test]
     fn key_caps_have_names_or_mac_symbols() {
         let caps = |chord: Chord, key_style| chord.key_caps(key_style, GamepadStyle::Xbox);

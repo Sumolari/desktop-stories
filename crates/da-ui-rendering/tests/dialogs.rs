@@ -98,7 +98,9 @@ fn dialogs(dialog: DialogId, can_save: bool) -> Dialogs {
             ];
             dialogs.follow_game(&mut core, &mut stack, time);
         }
-        _ => dialogs.open(&mut core, &mut stack, dialog, time),
+        _ => {
+            let _ = dialogs.open(&mut core, &mut stack, dialog, time);
+        }
     }
     dialogs
 }

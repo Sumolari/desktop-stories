@@ -79,6 +79,8 @@ impl WebGame {
         host.ui_mut().set_pointers(primary_coarse, any_fine);
         self.play
             .set_debug_mode(debug && cfg!(feature = "dev-tools"));
+        // Before the first world: the modern UI has no music guard, so the start music plays.
+        self.play.set_ui_mode(da_frontend::UiMode::Modern);
         // The page has the classic view: the Debug tab of Options shows its switch.
         host.ui_mut().set_classic_switch(Some(false));
         self.ui = Some(host);

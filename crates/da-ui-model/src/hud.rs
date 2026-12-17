@@ -401,6 +401,8 @@ pub enum HudTarget {
     Attack,
     /// The bubble text: continue (a click on the bubble continues).
     BubbleContinue,
+    /// The "Paused" label of the title: a click ends the pause.
+    Paused,
     /// The too-small screen: "Continue with smaller tiles".
     ContinueSmaller,
 }
@@ -413,6 +415,7 @@ pub fn target(id: WidgetId) -> Option<HudTarget> {
         w::VIEW => HudTarget::View,
         w::SOUND => HudTarget::Sound,
         w::OPTIONS => HudTarget::Options,
+        w::PAUSED => HudTarget::Paused,
         w::WEAPON => HudTarget::Weapon,
         w::MAP_BUTTON => HudTarget::MapButton,
         w::JOURNAL_BUTTON => HudTarget::JournalButton,

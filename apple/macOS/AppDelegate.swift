@@ -2,21 +2,46 @@ import AppKit
 
 /// The macOS app: one window with the game view, and the standard app menu. The Rust UI
 /// draws everything else (answer 54 of `docs/ui-rework/decisions/answers-2026-12-10.md`).
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
+    NSMenuItemValidation, NSUserInterfaceItemSearching {
     private var window: NSWindow?
+    /// The topics of the help file, for the search field of the Help menu. Set one time,
+    /// on the main thread, before the search handler is registered.
+    private var helpTopics: [UiHelpTopic] = []
+    /// The name of the saved place and size of the window. A new default size needs a new
+    /// name, else the size of the last run stays.
+    private static let frameName = "GameWindow2"
     private var host: GameHost?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApplication.shared.mainMenu = Self.menu()
+        // One game window: no tab bar and no tab items in the View and Window menus.
+        NSWindow.allowsAutomaticWindowTabbing = false
+        NSApplication.shared.mainMenu = menu()
+        // At this size the space under the control prompts is the space under the sidebar
+        // (16 points; measured with `DA_SNAPSHOT`).
+        var size = NSSize(width: 1100, height: 804)
+        #if DEBUG
+        // Debug builds: `DA_WINDOW_SIZE=1100x740` sets the first size of the window, and
+        // the saved size is not used.
+        let asked = ProcessInfo.processInfo.environment["DA_WINDOW_SIZE"]?
+            .split(separator: "x").compactMap { Double($0) }
+        if let asked, asked.count == 2 {
+            size = NSSize(width: asked[0], height: asked[1])
+        }
+        #else
+        let asked: [Double]? = nil
+        #endif
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1100, height: 720),
+            contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false)
         window.title = "Aventuras de Despacho"
         window.collectionBehavior = [.fullScreenPrimary]
         window.delegate = self
-        window.setFrameAutosaveName("Game")
-        if !window.setFrameUsingName("Game") {
+        if asked == nil {
+            window.setFrameAutosaveName(Self.frameName)
+        }
+        if asked != nil || !window.setFrameUsingName(Self.frameName) {
             window.center()
         }
         let view = GameView(frame: window.contentLayoutRect)
@@ -41,6 +66,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let host = GameHost(game: game, files: files, view: view)
             self.host = host
             host.start()
+            helpTopics = game.uiHelpTopics()
+            NSApplication.shared.registerUserInterfaceItemSearchHandler(self)
         } catch {
             let alert = NSAlert()
             alert.messageText = "No se pueden leer los archivos del juego"
@@ -91,6 +118,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         host?.setActive(false)
     }
 
+    /// The game has one window: its close ends the app.
+    func windowWillClose(_ notification: Notification) {
+        NSApplication.shared.terminate(nil)
+    }
+
     func windowDidMiniaturize(_ notification: Notification) {
         host?.setMinimized(true)
     }
@@ -99,9 +131,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         host?.setMinimized(false)
     }
 
-    /// The standard menus of a Mac app: the app menu (About, Hide, Quit), Edit (for the
-    /// paste of a seed), View (full screen) and Window.
-    private static func menu() -> NSMenu {
+    // MARK: Menu
+
+    @objc private func newGame(_ sender: Any?) { host?.menu(.newGame) }
+    @objc private func openGame(_ sender: Any?) { host?.menu(.open) }
+    @objc private func saveGame(_ sender: Any?) { host?.menu(.save) }
+    @objc private func pauseGame(_ sender: Any?) { host?.menu(.pause) }
+    @objc private func resumeGame(_ sender: Any?) { host?.menu(.resume) }
+    @objc private func showOptions(_ sender: Any?) { host?.menu(.options) }
+    @objc private func showHelp(_ sender: Any?) { host?.menu(.help) }
+    @objc private func showAbout(_ sender: Any?) { host?.menu(.about) }
+
+    // MARK: Help search
+
+    /// The search field of the Help menu: topics with the words in their title come
+    /// first, then topics with the words in their text.
+    func searchForItems(withSearch searchString: String, resultLimit: Int,
+                        matchedItemHandler handleMatchedItems: @escaping ([Any]) -> Void) {
+        let words = searchString.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !words.isEmpty else {
+            handleMatchedItems([])
+            return
+        }
+        func has(_ text: String) -> Bool {
+            words.allSatisfy {
+                text.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+            }
+        }
+        let inTitle = helpTopics.filter { has($0.title) }
+        let inText = helpTopics.filter { !has($0.title) && has($0.title + " " + $0.text) }
+        handleMatchedItems(Array((inTitle + inText).prefix(resultLimit)))
+    }
+
+    func localizedTitles(forItem item: Any) -> [String] {
+        guard let topic = item as? UiHelpTopic else { return [] }
+        return [topic.title]
+    }
+
+    func performAction(forItem item: Any) {
+        guard let topic = item as? UiHelpTopic else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.host?.helpTopic(topic.index)
+        }
+    }
+
+    func showAllHelpTopics(forSearch searchString: String) {
+        DispatchQueue.main.async { [weak self] in
+            self?.host?.menu(.help)
+        }
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        guard let host else { return false }
+        switch item.action {
+        case #selector(pauseGame(_:)): return !host.paused
+        case #selector(resumeGame(_:)): return host.paused
+        default: return true
+        }
+    }
+
+    /// The menus of the app: the app menu (About and Options of the game, Hide, Quit),
+    /// Game (the items of Options and the pause), View (full screen), Window and Help
+    /// (with the search of the help file). No Edit menu: the game view pastes on ⌘V.
+    private func menu() -> NSMenu {
         let name = "Aventuras de Despacho"
         let main = NSMenu()
         func submenu(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
@@ -118,29 +210,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             item.keyEquivalentModifierMask = modifiers
             return item
         }
+        /// An item that this delegate serves.
+        func own(_ title: String, _ action: Selector, _ key: String,
+                 _ modifiers: NSEvent.ModifierFlags = .command) -> NSMenuItem {
+            let item = item(title, action, key, modifiers)
+            item.target = self
+            return item
+        }
         _ = submenu(name, [
-            item("Acerca de \(name)",
-                 #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""),
+            own("About \(name)", #selector(showAbout(_:)), ""),
             .separator(),
-            item("Ocultar \(name)", #selector(NSApplication.hide(_:)), "h"),
-            item("Ocultar otros", #selector(NSApplication.hideOtherApplications(_:)), "h",
+            own("Options…", #selector(showOptions(_:)), ","),
+            .separator(),
+            item("Hide \(name)", #selector(NSApplication.hide(_:)), "h"),
+            item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h",
                  [.command, .option]),
-            item("Mostrar todo", #selector(NSApplication.unhideAllApplications(_:)), ""),
+            item("Show All", #selector(NSApplication.unhideAllApplications(_:)), ""),
             .separator(),
-            item("Salir de \(name)", #selector(NSApplication.terminate(_:)), "q"),
+            item("Quit \(name)", #selector(NSApplication.terminate(_:)), "q"),
         ])
-        _ = submenu("Edición", [
-            item("Pegar", #selector(NSText.paste(_:)), "v"),
+        _ = submenu("Game", [
+            own("New Game…", #selector(newGame(_:)), "n"),
+            own("Load Game…", #selector(openGame(_:)), "o"),
+            own("Save Game…", #selector(saveGame(_:)), "s"),
+            .separator(),
+            own("Pause", #selector(pauseGame(_:)), "p"),
+            own("Resume", #selector(resumeGame(_:)), "p", [.command, .shift]),
         ])
-        _ = submenu("Visualización", [
-            item("Pantalla completa", #selector(NSWindow.toggleFullScreen(_:)), "f",
+        _ = submenu("View", [
+            item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f",
                  [.command, .control]),
         ])
-        let window = submenu("Ventana", [
-            item("Minimizar", #selector(NSWindow.performMiniaturize(_:)), "m"),
+        let window = submenu("Window", [
+            item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
             item("Zoom", #selector(NSWindow.performZoom(_:)), ""),
         ])
         NSApplication.shared.windowsMenu = window.submenu
+        let help = submenu("Help", [
+            own("\(name) Help", #selector(showHelp(_:)), "?"),
+        ])
+        NSApplication.shared.helpMenu = help.submenu
         return main
     }
 }
