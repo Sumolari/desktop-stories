@@ -163,6 +163,10 @@
               # Runs the web page in real browsers (Chromium, Firefox, WebKit) for checks.
               # PLAYWRIGHT_BROWSERS_PATH (below) points it to the browsers of nixpkgs.
               pkgs.playwright-test
+              # Makes the license notices of the Rust crates in the programs
+              # (`tools/notices/rust-crates.sh`).
+              pkgs.cargo-about
+              pkgs.jq
               da-cli
               da-web
               da-qemu

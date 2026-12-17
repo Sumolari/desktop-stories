@@ -5,6 +5,13 @@
 use std::path::Path;
 use std::time::Instant;
 
+/// The bank of the Freedoom project (`banks/README.md`), to compare with the banks of the
+/// original. Only the tests have it: the programs do not contain it.
+fn freedoom() -> da_audio::fm::Bank {
+    da_audio::fm::Bank::from_genmidi(include_bytes!("../banks/freedoom-genmidi.op2"))
+        .expect("Freedoom bank")
+}
+
 /// A synthesizer name and a function that renders the file with it.
 type Render<'a> = (&'a str, Box<dyn Fn() -> da_audio::Pcm + 'a>);
 
@@ -34,10 +41,10 @@ fn all_wave_files_are_mono_8_bit_at_11025_hertz() {
 #[test]
 #[ignore = "needs the original game files"]
 fn all_midi_files_give_music() {
-    use da_audio::fm::{self, Bank};
+    use da_audio::fm;
     use da_audio::midi::{self, Arrangement};
 
-    let bank = Bank::freedoom();
+    let bank = freedoom();
     let sound_font =
         da_audio::soundfont::load(da_audio::soundfont::FLUID_PACKED).expect("SoundFont");
     for name in ["defeat", "eerie", "flourish", "theme", "themw3", "victory"] {
@@ -110,7 +117,7 @@ fn the_ad_lib_driver_bank_renders_the_theme() {
     let bank = Bank::from_adlib(resource(256), resource(257))
         .and_then(|bank| bank.with_adlib_transpose(&driver))
         .expect("bank");
-    let freedoom = Bank::freedoom();
+    let freedoom = freedoom();
     for name in ["flourish", "themw3"] {
         for (label, bank, driver) in [
             ("adlib", &bank, fm::Driver::AdLib),
@@ -151,7 +158,7 @@ fn the_sound_blaster_16_bank_renders_the_theme() {
         return;
     };
     let bank = Bank::from_sb16_vxd(&std::fs::read(driver).expect("SB16.VXD")).expect("bank");
-    let freedoom = Bank::freedoom();
+    let freedoom = freedoom();
     for (label, bank, arrangement, driver) in [
         ("all", &bank, Arrangement::All, fm::Driver::Sb16),
         ("all-generic", &bank, Arrangement::All, fm::Driver::Generic),
@@ -217,7 +224,7 @@ fn the_bundled_soundfont_renders_the_theme() {
 #[test]
 #[ignore = "needs the original game files"]
 fn small_parts_give_the_same_samples_as_one_render() {
-    use da_audio::fm::{self, Bank, Driver};
+    use da_audio::fm::{self, Driver};
     use da_audio::midi::{self, Arrangement};
     use std::sync::Arc;
     let pack = std::fs::read(
@@ -227,7 +234,7 @@ fn small_parts_give_the_same_samples_as_one_render() {
     )
     .unwrap();
     let sf = da_audio::soundfont::load(&pack).unwrap();
-    let bank = Arc::new(Bank::freedoom());
+    let bank = Arc::new(freedoom());
     for name in ["flourish", "eerie"] {
         let bytes = read(&format!("{name}.mi_"));
         let sources = || -> Vec<Box<dyn da_audio::Source>> {

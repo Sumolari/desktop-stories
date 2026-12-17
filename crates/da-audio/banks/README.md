@@ -9,8 +9,9 @@ matches the checksum file of the release. The SHA-256 of the lump is
 The lump has the DMX format: the text `#OPL_II#`, 175 instruments of 36 bytes (128 General
 MIDI programs, then the drum keys 35 to 81), and 175 names of 32 bytes.
 
-The Freedoom license (BSD 3-Clause) is in `FREEDOOM-COPYING.txt`. A program that contains
-the bank must show that license.
+The Freedoom license (BSD 3-Clause) is in `FREEDOOM-COPYING.txt`. Only the tests use the
+bank, so the programs do not contain it. A program that contains the bank must show that
+license.
 
 ## SoundFont
 

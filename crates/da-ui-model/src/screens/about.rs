@@ -1,5 +1,5 @@
 //! The About page (answer 23): what the program is, its license with a link, and the notices
-//! of the projects whose data and fonts it uses ([`crate::dialogs::Dialogs::notices`], with
+//! of the projects whose data, fonts and code it uses ([`crate::dialogs::Dialogs::notices`], with
 //! the line ends of the license files removed inside paragraphs), in a box that scrolls. A
 //! port of `createAbout` of the deleted `web/ui/screens/dialogs/pages.js`.
 //!
@@ -61,7 +61,7 @@ pub const SUMMARY: &str = "Desktop Adventures is a new program for the 1996 Luca
 pub const LICENSE_NAME: &str = "GNU General Public License, version 3 or later";
 pub const LICENSE_URL: &str = "https://www.gnu.org/licenses/gpl-3.0.html";
 pub const NOTE: &str =
-    "This program uses the data and fonts of these other projects, under their licenses.";
+    "This program uses the data, fonts and code of these other projects, under their licenses.";
 
 const LICENSE_SLOT: u32 = 1;
 const NOTES_SLOT: u32 = 2;

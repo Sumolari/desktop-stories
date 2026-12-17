@@ -173,19 +173,53 @@ const FONTS: [(&str, &str); 4] = [
     ),
 ];
 
-/// The notices of the data of other projects in the program: the SoundFont of the modern
-/// synthesizer is FluidR3Mono GM, and the fonts of the new UI are [`FONTS`].
+/// The bitmap font of `da-render` (`fonts/helvB12.bdf`): the copyright and permission
+/// notice of its license, and the trademark notice of the font file.
+const BITMAP_FONT_LICENSE: &str = include_str!("../../da-render/fonts/COPYING.adobe-75dpi");
+const BITMAP_FONT_TRADEMARK: &str =
+    "Helvetica is a trademark of Linotype-Hell AG and/or its subsidiaries.";
+
+/// The license notices of the Rust crates in the programs, from
+/// `tools/notices/rust-crates.sh`.
+const RUST_CRATES: &str = include_str!("../notices/rust-crates.txt");
+
+/// A font license file of [`FONTS`] in two parts: the copyright line of the font, and the
+/// text of the license (from the line of dashes over its title).
+fn font_license_parts(file: &str) -> (&str, &str) {
+    let copyright = file
+        .split_once("\n\nThis Font Software is licensed")
+        .map_or(file, |(copyright, _)| copyright);
+    let text = file.find("\n---").map_or(file, |at| &file[at + 1..]);
+    (copyright.trim(), text.trim())
+}
+
+/// The notices of the data, fonts and code of other projects in the program, each license
+/// text one time: the SoundFont of the modern synthesizer (FluidR3Mono GM), the fonts of
+/// the new UI ([`FONTS`], which have the same license), the bitmap font of `da-render`
+/// and the Rust crates.
 #[must_use]
 pub fn notices() -> String {
-    let fonts: Vec<String> = FONTS
+    let (names, last) = FONTS.split_at(FONTS.len() - 1);
+    let names: Vec<&str> = names.iter().map(|(name, _)| *name).collect();
+    let copyrights: Vec<&str> = FONTS
         .iter()
-        .map(|(name, license)| format!("The interface uses the font {name}.\n\n{}", license.trim()))
+        .map(|(_, file)| font_license_parts(file).0)
         .collect();
     format!(
         "The modern music synthesizer uses the SoundFont FluidR3Mono GM, version 2.315, \
-         resampled to 22050 Hz, with only the instruments of the music of the game.\n\n{}\n\n{}",
-        da_audio::soundfont::fluid_license(),
-        fonts.join("\n\n")
+         resampled to 22050 Hz, with only the instruments of the music of the game.\n\n\
+         {fluid}\n\n\
+         The interface uses the fonts {names} and {last}, under the SIL Open Font License, \
+         Version 1.1.\n\n{copyrights}\n\n{ofl}\n\n\
+         The program has the bitmap font helvB12 of the X.Org fonts (Adobe Helvetica Bold, \
+         12 pixels). {BITMAP_FONT_TRADEMARK}\n\n{bitmap}\n\n{rust}",
+        fluid = da_audio::soundfont::fluid_license().trim(),
+        names = names.join(", "),
+        last = last[0].0,
+        copyrights = copyrights.join("\n\n"),
+        ofl = font_license_parts(FONTS[0].1).1,
+        bitmap = BITMAP_FONT_LICENSE.trim(),
+        rust = RUST_CRATES.trim(),
     )
 }
 
@@ -2648,6 +2682,58 @@ mod tests {
 
     /// The usual time between two ticks at the default game speed: 3 BIOS ticks.
     const TICK: Duration = da_engine::timer::BIOS_TICK.saturating_mul(3);
+
+    #[test]
+    fn the_fonts_have_one_license_text_and_each_its_copyright() {
+        let (_, first) = font_license_parts(FONTS[0].1);
+        assert!(
+            first.contains("SIL OPEN FONT LICENSE Version 1.1"),
+            "{first}"
+        );
+        let notices = notices();
+        assert_eq!(
+            notices.matches("SIL OPEN FONT LICENSE Version 1.1").count(),
+            1
+        );
+        for (name, file) in FONTS {
+            let (copyright, text) = font_license_parts(file);
+            assert_eq!(text, first, "{name}: the same license text");
+            assert!(copyright.starts_with("Copyright"), "{name}: {copyright}");
+            assert_eq!(notices.matches(copyright).count(), 1, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_bitmap_font_notices_are_those_of_its_file() {
+        let font = include_str!("../../da-render/fonts/helvB12.bdf");
+        assert!(font.contains(BITMAP_FONT_TRADEMARK));
+        assert!(font.contains("See COPYING.adobe-75dpi."));
+        assert!(BITMAP_FONT_LICENSE.contains("Permission to use, copy, modify, distribute"));
+        assert_eq!(notices().matches(BITMAP_FONT_LICENSE.trim()).count(), 1);
+    }
+
+    /// The crates of `notices/rust-crates.txt` are those of Cargo.lock: after a crate update,
+    /// run `tools/notices/rust-crates.sh` again.
+    #[test]
+    fn the_crate_notices_name_the_crate_versions_of_cargo_lock() {
+        let lock =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"))
+                .expect("Cargo.lock");
+        let mut count = 0;
+        for line in RUST_CRATES.lines() {
+            let Some((_, crates)) = line.split_once("), for the crates ") else {
+                continue;
+            };
+            let crates = crates.split(". The source code").next().unwrap_or(crates);
+            for named in crates.trim_end_matches('.').split(", ") {
+                let (name, version) = named.split_once(' ').expect("name and version");
+                let entry = format!("name = \"{name}\"\nversion = \"{version}\"\n");
+                assert!(lock.contains(&entry), "{named} is not in Cargo.lock");
+                count += 1;
+            }
+        }
+        assert!(count > 100, "{count} crates");
+    }
 
     fn playing() -> Play {
         let mut play = Play::new(test_game::game(), 0);

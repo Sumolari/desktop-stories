@@ -104,7 +104,7 @@ pub mod text {
     pub const LICENSE_URL: &str = "https://www.gnu.org/licenses/gpl-3.0.html";
     pub const NOTICES_TITLE: &str = "Notices";
     pub const NOTICES_NOTE: &str =
-        "This program uses the data and fonts of these other projects, under their licenses.";
+        "This program uses the data, fonts and code of these other projects, under their licenses.";
     pub const PAUSED: &str = "Paused";
     pub const RESUME: &str = "Resume";
     pub const ITEMS: &str = "Items";
@@ -1573,13 +1573,20 @@ mod tests {
     }
 
     #[test]
-    fn about_shows_each_font_notice_one_time() {
+    fn about_shows_each_notice_one_time() {
         let notices = about_notices();
-        for font in ["Josefin Sans", "Spectral", "Alegreya"] {
-            let line = format!("The interface uses the font {font}.");
-            assert_eq!(notices.matches(&line).count(), 1, "{font}");
+        for font in ["Josefin Sans", "Spectral", "Alegreya", "JetBrains Mono"] {
+            let copyright = format!("The {font} Project Authors");
+            assert_eq!(notices.matches(&copyright).count(), 1, "{font}");
         }
-        assert_eq!(notices.matches("FluidR3Mono GM").count(), 1);
+        for once in [
+            "FluidR3Mono GM, version 2.315",
+            "SIL OPEN FONT LICENSE Version 1.1",
+            "Copyright 1984-1989, 1994 Adobe Systems Incorporated.",
+            "The program uses these Rust crates, under their licenses.",
+        ] {
+            assert_eq!(notices.matches(once).count(), 1, "{once}");
+        }
         assert!(
             !notices.contains("Freedoom"),
             "the program has no Freedoom bank"

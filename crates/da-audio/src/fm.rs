@@ -2,9 +2,10 @@
 //!
 //! A [`Bank`] gives the register values of each General MIDI program and drum key. Three
 //! formats load:
-//! - The DMX `GENMIDI` format. [`Bank::freedoom`] is the bank of the Freedoom project
-//!   (BSD license, see `banks/README.md`): 2-operator voices, one or two for each note,
-//!   and the drums as melodic voices with a fixed note.
+//! - The DMX `GENMIDI` format ([`Bank::from_genmidi`]). The tests use the bank of the
+//!   Freedoom project in this format (BSD license, see `banks/README.md`; the programs do
+//!   not contain it): 2-operator voices, one or two for each note, and the drums as
+//!   melodic voices with a fixed note.
 //! - The Ad Lib `BNK` format with a drum map: the resources 256 and 257 of the Windows 3.1
 //!   driver `MSADLIB.DRV` ([`Bank::from_adlib`]). Its drums use the rhythm mode of the
 //!   chip, so 6 channels stay for the melodic notes.
@@ -24,12 +25,13 @@ use crate::opl::{self, Opl2};
 use crate::track::{Source, Track};
 use crate::{Error, Pcm};
 
-/// The Freedoom bank in the DMX format.
-pub const FREEDOOM_GENMIDI: &[u8] = include_bytes!("../banks/freedoom-genmidi.op2");
+/// The Freedoom bank in the DMX format. Only the tests have it.
+#[cfg(test)]
+const FREEDOOM_GENMIDI: &[u8] = include_bytes!("../banks/freedoom-genmidi.op2");
 
-/// The license of the Freedoom bank. Programs that contain the bank must show it.
-#[must_use]
-pub fn freedoom_license() -> &'static str {
+/// The license of the Freedoom bank.
+#[cfg(test)]
+fn freedoom_license() -> &'static str {
     include_str!("../banks/FREEDOOM-COPYING.txt").trim_start_matches('\u{feff}')
 }
 
@@ -239,12 +241,9 @@ fn default_sb16_steps() -> [u8; 32] {
 }
 
 impl Bank {
-    /// The bank of the Freedoom project.
-    ///
-    /// # Panics
-    /// Never: a test reads the bundled bank.
-    #[must_use]
-    pub fn freedoom() -> Self {
+    /// The bank of the Freedoom project, for the tests.
+    #[cfg(test)]
+    fn freedoom() -> Self {
         Self::from_genmidi(FREEDOOM_GENMIDI).unwrap_or_else(|error| panic!("{error}"))
     }
 
