@@ -362,6 +362,19 @@ impl<'c> Body<'c> {
         );
         self.y += head + self.px(6.0);
         let track = RectF::new(self.left, self.abs(self.y), self.width, self.px(16.0));
+        // The marks go under the slider, so that the knob covers them.
+        if spec.marks > 0 {
+            let from = self.left + self.px(7.0);
+            let span = (self.width - self.px(14.0) - self.px(2.0)).max(0.0);
+            let top = track.y + track.height - self.px(2.0);
+            for mark in 0..spec.marks {
+                let x = from + span * count(mark) / count(spec.marks.saturating_sub(1).max(1));
+                self.items.push(DrawItem::Fill {
+                    shape: round_rect(RectF::new(x, top, self.px(2.0), self.px(8.0)), self.px(1.0)),
+                    paint: Paint::Solid(panel::LINE_DASHED),
+                });
+            }
+        }
         slider(&mut self.items, &self.ctx, track, spec.fraction);
         let node = A11yNode::new(spec.id, A11yRole::Slider)
             .with_name(spec.label)
@@ -372,18 +385,7 @@ impl<'c> Body<'c> {
         self.tracks.push((spec.id, track));
         self.y += self.px(16.0);
         if spec.marks > 0 {
-            self.y -= self.px(2.0);
-            let from = self.left + self.px(7.0);
-            let span = (self.width - self.px(14.0) - self.px(2.0)).max(0.0);
-            let top = self.abs(self.y);
-            for mark in 0..spec.marks {
-                let x = from + span * count(mark) / count(spec.marks.saturating_sub(1).max(1));
-                self.items.push(DrawItem::Fill {
-                    shape: round_rect(RectF::new(x, top, self.px(2.0), self.px(8.0)), self.px(1.0)),
-                    paint: Paint::Solid(panel::LINE_DASHED),
-                });
-            }
-            self.y += self.px(8.0);
+            self.y += self.px(6.0);
         }
         if let Some((low, high)) = spec.ends {
             self.y += self.px(6.0);
@@ -995,6 +997,28 @@ fn slider(items: &mut Vec<DrawItem>, ctx: &Ctx<'_>, rect: RectF, fraction: f32) 
         shape: round_rect(done, track_h / 2.0),
         paint: Paint::Solid(gold::GOLD),
     });
+    // An edge in the color of the popover round the knob, under the track only: it covers
+    // the marks under the knob and leaves the track whole.
+    // The marks start 2 px over the bottom of the knob and are 8 px long (`Body::slider`):
+    // with a 2 px edge, the lower half of the mark under the knob shows.
+    let edge = ctx.px(2.0);
+    let below = track.y + track.height;
+    items.push(DrawItem::PushClip(Shape::Rect(RectF::new(
+        knob_x - edge,
+        below,
+        knob + 2.0 * edge,
+        mid + knob / 2.0 + edge - below,
+    ))));
+    items.push(DrawItem::Fill {
+        shape: Shape::Ellipse(RectF::new(
+            knob_x - edge,
+            mid - knob / 2.0 - edge,
+            knob + 2.0 * edge,
+            knob + 2.0 * edge,
+        )),
+        paint: Paint::Solid(panel::P2),
+    });
+    items.push(DrawItem::PopClip);
     items.push(DrawItem::Fill {
         shape: Shape::Ellipse(RectF::new(knob_x, mid - knob / 2.0, knob, knob)),
         paint: Paint::Solid(gold::GOLD),
