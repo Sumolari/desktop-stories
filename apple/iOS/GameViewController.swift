@@ -22,7 +22,10 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
     override var prefersStatusBarHidden: Bool { true }
     override var prefersHomeIndicatorAutoHidden: Bool { true }
     /// A swipe from an edge goes to the game first, and to the system on a second swipe.
-    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .all }
+    /// On an iPad the top edge stays with the system: one swipe down shows the menu bar.
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge {
+        traitCollection.userInterfaceIdiom == .pad ? [.left, .bottom, .right] : .all
+    }
     override var canBecomeFirstResponder: Bool { true }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -198,11 +201,31 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-        if action == #selector(paste(_:)) {
+        switch action {
+        case #selector(paste(_:)):
             return session != nil && UIPasteboard.general.hasStrings
+        case #selector(pauseGame(_:)):
+            return session.map { !$0.paused } ?? false
+        case #selector(resumeGame(_:)):
+            return session?.paused ?? false
+        case #selector(newGame(_:)), #selector(openGame(_:)), #selector(saveGame(_:)),
+             #selector(showOptions(_:)), #selector(showHelp(_:)), #selector(showAbout(_:)):
+            return session != nil
+        default:
+            return super.canPerformAction(action, withSender: sender)
         }
-        return super.canPerformAction(action, withSender: sender)
     }
+
+    // MARK: Menu bar (iPad; the same commands as the macOS menus, see `AppDelegate.buildMenu`)
+
+    @objc func newGame(_ sender: Any?) { session?.menu(.newGame) }
+    @objc func openGame(_ sender: Any?) { session?.menu(.open) }
+    @objc func saveGame(_ sender: Any?) { session?.menu(.save) }
+    @objc func pauseGame(_ sender: Any?) { session?.menu(.pause) }
+    @objc func resumeGame(_ sender: Any?) { session?.menu(.resume) }
+    @objc func showOptions(_ sender: Any?) { session?.menu(.options) }
+    @objc func showHelp(_ sender: Any?) { session?.menu(.help) }
+    @objc func showAbout(_ sender: Any?) { session?.menu(.about) }
 
     // MARK: Requests
 
