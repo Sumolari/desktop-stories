@@ -39,9 +39,11 @@ pub const TOGGLES: [ToggleInfo; 5] = [
     ToggleInfo {
         toggle: Toggle::FrameStats,
         name: "frame-stats",
-        description: "Show the frames per second on the picture: now (last second), \
-                      average and 1% low (the slowest 1% of the frames) of the last 10 \
-                      seconds.",
+        description: "Debug mode: show a graph of the last 120 frame times in place of the \
+                      controls legend, with the frames per second of the last second, the \
+                      1% low (the slowest 1% of the frames of the last 10 seconds) and the \
+                      longest frame; and the zone, the hero cell and the tick in place of \
+                      the item hint.",
         default: false,
         key: 'f',
     },

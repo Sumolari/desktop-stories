@@ -96,6 +96,16 @@ struct ScrollPress {
     next_repeat: Duration,
 }
 
+/// The zone, the hero cell and the tick of a running game ([`Play::game_place`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GamePlace {
+    pub zone: u16,
+    pub hero_x: usize,
+    pub hero_y: usize,
+    /// The ticks since the start of the game.
+    pub tick: u64,
+}
+
 /// A picture with 4 bytes (red, green, blue, alpha) for each pixel, row by row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Picture {
@@ -545,6 +555,23 @@ impl Play {
     #[must_use]
     pub fn frame_rates(&self) -> Option<FrameRates> {
         self.frame_stats.rates()
+    }
+
+    /// The times between the last `count` frames of [`Play::count_frame`], oldest first.
+    pub fn recent_frame_times(&self, count: usize) -> impl Iterator<Item = Duration> + '_ {
+        self.frame_stats.recent(count)
+    }
+
+    /// The place of the running game, for the debug views; `None` without a game.
+    #[must_use]
+    pub fn game_place(&self) -> Option<GamePlace> {
+        let state = self.session.as_ref()?.state();
+        Some(GamePlace {
+            zone: state.world.zone,
+            hero_x: state.world.hero.position.x,
+            hero_y: state.world.hero.position.y,
+            tick: state.tick,
+        })
     }
 
     #[must_use]

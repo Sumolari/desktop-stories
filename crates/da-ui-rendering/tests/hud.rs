@@ -686,3 +686,59 @@ fn hud_paused() {
         check_golden(name, &draw_state(viewport(w, h, dpr, input), &state));
     }
 }
+
+/// Debug mode with the frame statistics: the frame graph in place of the controls legend
+/// (or of the walk hint), the game place in place of the item hint (option B of the debug
+/// view explorations, the user, 2026-12-17).
+#[test]
+fn hud_frame_graph() {
+    let frame_ms: Vec<f32> = (0..120_u16)
+        .map(|frame| match frame {
+            31 | 88 => 29.0,
+            57 => 24.0,
+            104 => 41.0,
+            _ => 16.7 + f32::from(frame % 5) * 0.2 - 0.4,
+        })
+        .collect();
+    let graph = hud::frame_graph::FrameGraph {
+        frame_ms,
+        rates: Some(da_frontend::FrameRates {
+            now: 59.8,
+            average: 59.5,
+            one_percent_low: 43.2,
+        }),
+        place: Some(da_frontend::GamePlace {
+            zone: 120,
+            hero_x: 6,
+            hero_y: 7,
+            tick: 1834,
+        }),
+    };
+    for (w, h, dpr, input, name) in [
+        (
+            1440.0,
+            900.0,
+            1.0,
+            InputKind::Mouse,
+            "hud-frame-graph-1440x900-mouse",
+        ),
+        (
+            844.0,
+            390.0,
+            3.0,
+            InputKind::Touch,
+            "hud-frame-graph-844x390-touch",
+        ),
+        (
+            390.0,
+            844.0,
+            3.0,
+            InputKind::Keyboard,
+            "hud-frame-graph-390x844-keyboard",
+        ),
+    ] {
+        let mut state = state(input);
+        state.frame_graph = Some(graph.clone());
+        check_golden(name, &draw_state(viewport(w, h, dpr, input), &state));
+    }
+}

@@ -45,6 +45,12 @@ impl FrameStats {
         }
     }
 
+    /// The times between the last `count` frames (fewer at the start), oldest first.
+    pub fn recent(&self, count: usize) -> impl Iterator<Item = Duration> + '_ {
+        let skip = self.frame_times.len().saturating_sub(count);
+        self.frame_times.iter().skip(skip).copied()
+    }
+
     /// `None` before two frames.
     #[must_use]
     pub fn rates(&self) -> Option<FrameRates> {

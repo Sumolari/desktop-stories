@@ -689,6 +689,13 @@ fn foot_hints(state: &HudState, mode: InventoryMode) -> Vec<Hint> {
         InputKind::Mouse => vec![Symbol::Mouse(crate::input::symbols::MouseSymbol::Left)],
     };
     let keys = matches!(state.input, InputKind::Keyboard | InputKind::Gamepad);
+    if let Some(place) = state
+        .frame_graph
+        .as_ref()
+        .and_then(super::frame_graph::FrameGraph::place_text)
+    {
+        return vec![Hint::new(Vec::new(), &place)];
+    }
     if state.push_mode {
         hints.push(Hint {
             gold: true,

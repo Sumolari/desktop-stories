@@ -3,7 +3,7 @@
 //!
 //! The parts: title block (game name, sound button and panel, Options button, Paused pill,
 //! debug badge), health and weapon, inventory (rows with names, icon tiles, one row) with its
-//! prompt line, controls legend, walk hint, Map and Journal corner buttons, touch controls
+//! prompt line, controls legend or debug frame graph, walk hint, Map and Journal corner buttons, touch controls
 //! (walk pad, Attack), speech bubble, the play area (one picture with its fog ring), and the
 //! too-small screen. A port of the deleted `web/ui/parts/*.js` and `web/ui/too-small.js` (read
 //! them with `git show 43f7f98:web/ui/parts/<file>.js`).
@@ -40,6 +40,7 @@
 pub(crate) mod bubble;
 mod corner;
 pub(crate) mod draw;
+pub mod frame_graph;
 mod health;
 pub(crate) mod inventory;
 mod legend;
@@ -238,6 +239,10 @@ pub struct HudState {
     pub touch: TouchState,
     /// Debug mode: the badge shows this zone number.
     pub debug_zone: Option<u16>,
+    /// Debug mode with [`da_frontend::Toggle::FrameStats`]: the frame graph shows in place of
+    /// the controls legend (or of the walk hint), and the game place in place of the item
+    /// hint.
+    pub frame_graph: Option<frame_graph::FrameGraph>,
     /// The element under the pointer and the element with the keyboard focus.
     pub hover: Option<WidgetId>,
     pub focus: Option<WidgetId>,
@@ -280,6 +285,7 @@ impl Default for HudState {
             bubble: None,
             touch: TouchState::default(),
             debug_zone: None,
+            frame_graph: None,
             hover: None,
             focus: None,
             drag: None,
@@ -344,6 +350,7 @@ pub mod part_id {
     pub const TOO_SMALL: PartId = PartId(115);
     pub const PAUSED_BLUR: PartId = PartId(116);
     pub const PAUSED_BADGE: PartId = PartId(117);
+    pub const FRAME_GRAPH: PartId = PartId(118);
 }
 
 /// The ids of the HUD elements, for hit regions and accessibility nodes. The HUD uses 1000
@@ -374,6 +381,7 @@ pub mod widget_id {
     pub const CONTINUE_SMALLER: WidgetId = WidgetId(1022);
     pub const TITLE_BLOCK: WidgetId = WidgetId(1023);
     pub const HEALTH_RING: WidgetId = WidgetId(1024);
+    pub const FRAME_GRAPH: WidgetId = WidgetId(1027);
     /// Legend item `i` is `LEGEND_ITEM_FIRST + i` (at most 16).
     pub const LEGEND_ITEM_FIRST: WidgetId = WidgetId(1050);
     pub const ITEM_LIST: WidgetId = WidgetId(1026);
@@ -476,7 +484,11 @@ pub fn build(state: &HudState, layout: &Layout, painter: &dyn HudPainter) -> Hud
     title::build(&mut out, state, &ctx);
     health::build(&mut out, state, &ctx);
     inventory::build(&mut out, state, &ctx);
-    legend::build(&mut out, state, &ctx);
+    if state.frame_graph.is_some() {
+        frame_graph::build(&mut out, state, &ctx);
+    } else {
+        legend::build(&mut out, state, &ctx);
+    }
     corner::build(&mut out, state, &ctx);
     touch::build(&mut out, state, &ctx);
     bubble::build(&mut out, state, &ctx);

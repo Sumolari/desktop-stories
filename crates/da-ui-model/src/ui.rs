@@ -58,7 +58,8 @@ use std::time::Duration;
 
 use accesskit::{ActionRequest, TreeUpdate};
 use da_frontend::{
-    Play, PlayAreaRing, PlayAreaTiles, RingStyle, RingZone, Toggles, UiAction, UiContext, UiMode,
+    Play, PlayAreaRing, PlayAreaTiles, RingStyle, RingZone, Toggle, Toggles, UiAction, UiContext,
+    UiMode,
 };
 use da_input::{Change, Device, KeyCode, Transition, w3c_key};
 
@@ -66,6 +67,7 @@ use crate::a11y::{A11yAction, A11yNode, A11yRole, A11yTree, ScrollDirection};
 use crate::dialogs::DialogId;
 use crate::fog::{GameWalls, PlayCanvas, SideRegion, ring_walls};
 use crate::hit::{HitMap, Hover};
+use crate::hud::frame_graph::FrameGraph;
 use crate::hud::{self, HudOut, HudPainter, HudState, HudTarget};
 use crate::input::detect::{InputKind, InputTracker};
 use crate::input::gamepad_ids::{PadFamily, RemoteKind, gamepad_family};
@@ -237,6 +239,9 @@ pub struct GamePicture {
     pub rgba: Vec<u8>,
 }
 
+/// The frame graph takes a new snapshot at most this often.
+const FRAME_GRAPH_STEP: Duration = Duration::from_millis(100);
+
 /// The state of the UI of the game screen.
 #[expect(
     clippy::struct_excessive_bools,
@@ -257,6 +262,8 @@ pub struct Ui {
     tv_stand_in: Option<RemoteKind>,
     /// The rolls of the health percent ([`crate::hud::roller`]).
     health_roller: crate::hud::roller::Roller,
+    /// The last snapshot of the frame graph and its time ([`FRAME_GRAPH_STEP`]).
+    frame_graph: Option<(Duration, FrameGraph)>,
     stack: ScreenStack,
     modal: modal::Modal,
     pointers: Pointers,
@@ -326,6 +333,7 @@ impl Ui {
             remote: RemoteInput::default(),
             tv_stand_in: None,
             health_roller: crate::hud::roller::Roller::default(),
+            frame_graph: None,
             stack: ScreenStack::new(),
             modal,
             pointers: Pointers::default(),
@@ -807,7 +815,25 @@ impl Ui {
         let percent =
             crate::hud_geometry::health_state(state.health_level, state.health_points).percent;
         state.health_roll = self.health_roller.update(percent, time);
+        state.frame_graph = self.frame_graph(play, time);
         state
+    }
+
+    /// The frame graph in debug mode with [`Toggle::FrameStats`]. It changes at most each
+    /// [`FRAME_GRAPH_STEP`], so that the graph does not draw the HUD again in each frame.
+    fn frame_graph(&mut self, play: &Play, time: Duration) -> Option<FrameGraph> {
+        if !(play.debug_mode() && play.toggles().is_on(Toggle::FrameStats)) {
+            self.frame_graph = None;
+            return None;
+        }
+        let due = self
+            .frame_graph
+            .as_ref()
+            .is_none_or(|(at, _)| time.saturating_sub(*at) >= FRAME_GRAPH_STEP);
+        if due {
+            self.frame_graph = Some((time, FrameGraph::new(play)));
+        }
+        self.frame_graph.as_ref().map(|(_, graph)| graph.clone())
     }
 
     /// The symbols and the translation of the gamepad with the id `pad_id`.

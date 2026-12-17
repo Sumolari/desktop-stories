@@ -1967,3 +1967,35 @@ fn help_about_and_options_pause_the_game_until_they_close() {
     frames(&mut ui, &mut play, 100);
     assert!(play.paused(), "the pause of the player stays");
 }
+
+/// The frame graph shows only in debug mode with the frame statistics toggle, and it takes
+/// a new snapshot at most each `FRAME_GRAPH_STEP`, so that it does not draw the HUD again
+/// in each frame.
+#[test]
+fn the_frame_graph_needs_debug_mode_and_changes_at_most_each_step() {
+    let (mut ui, mut play, _) = desktop();
+    play.set_toggle(da_frontend::Toggle::FrameStats, true);
+    ui.frame(&mut play, ms(10));
+    assert_eq!(
+        ui.hud_state(&play, ms(10)).frame_graph,
+        None,
+        "no debug mode"
+    );
+    play.set_debug_mode(true);
+    for time in (20..=200).step_by(10) {
+        ui.frame(&mut play, ms(time));
+    }
+    let before = ui.hud_state(&play, ms(205)).frame_graph.unwrap();
+    assert!(before.place.is_some(), "a game runs");
+    // Snapshots at 20 and 120 ms: the next is due at 220 ms.
+    ui.frame(&mut play, ms(220));
+    let after = ui.hud_state(&play, ms(220)).frame_graph.unwrap();
+    assert!(
+        after.frame_ms.len() > before.frame_ms.len(),
+        "a new snapshot after the step"
+    );
+    let again = ui.hud_state(&play, ms(250)).frame_graph.unwrap();
+    assert_eq!(again, after, "no new snapshot inside the step");
+    play.set_toggle(da_frontend::Toggle::FrameStats, false);
+    assert_eq!(ui.hud_state(&play, ms(400)).frame_graph, None, "toggle off");
+}
