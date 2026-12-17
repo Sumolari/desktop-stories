@@ -74,6 +74,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.deskadv.app
         PRODUCT_NAME: DeskAdv
+        # The icon set of iOS/Assets.xcassets: one 1024 px square, iOS rounds the corners.
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         # The one team of the developer account (an individual team).
         DEVELOPMENT_TEAM: YOUR_TEAM_ID
         TARGETED_DEVICE_FAMILY: "1,2"
