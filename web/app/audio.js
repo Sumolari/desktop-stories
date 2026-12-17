@@ -14,17 +14,12 @@ const AUDIO_AHEAD_SECONDS = 0.1;
 let audio = null;
 let master = null;
 let muted = false;
+// The page with `?muted` (development server only): no sound for the whole run.
+let alwaysMuted = false;
+const gainValue = () => (muted || alwaysMuted ? 0 : 1);
 let audioTime = 0;
 let lastFrameTime = null;
 let audioRan = false;
-let peak = 0;
-
-/** For the ?debug line: the Web Audio state, and the loudest sample since the last call. */
-export function audioStats() {
-  const text = `audio ${audio?.state ?? "none"} ran ${audioRan} peak ${peak.toFixed(2)} ${soundFont} ${soundFontText}`;
-  peak *= 0.98;
-  return text;
-}
 
 let soundFont = "none";
 let soundFontLoad = Promise.resolve();
@@ -38,7 +33,7 @@ export function startAudio() {
   if (!audio) {
     audio = new AudioContext();
     master = audio.createGain();
-    master.gain.value = muted ? 0 : 1;
+    master.gain.value = gainValue();
     master.connect(audio.destination);
   }
   if (audio.state === "suspended") audio.resume();
@@ -47,7 +42,14 @@ export function startAudio() {
 /** The mute of the page (the sound button of the new UI). The volumes of the game stay. */
 export function setMuted(on) {
   muted = on;
-  if (master) master.gain.value = on ? 0 : 1;
+  if (master) master.gain.value = gainValue();
+}
+
+/** Keeps the sound off for the whole run, for tests (`?muted`). The sound setting of the
+ * game does not change. */
+export function keepMuted() {
+  alwaysMuted = true;
+  if (master) master.gain.value = gainValue();
 }
 
 export const isMuted = () => muted;
@@ -69,7 +71,6 @@ export function playAudio(game, time) {
   if (count <= 0) return;
   const buffer = audio.createBuffer(1, count, rate);
   const samples = game.mix_audio(count);
-  for (const sample of samples) peak = Math.max(peak, Math.abs(sample));
   buffer.copyToChannel(samples, 0);
   const source = audio.createBufferSource();
   source.buffer = buffer;

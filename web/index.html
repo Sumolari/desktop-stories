@@ -29,10 +29,6 @@
   #a11y * { position: absolute; box-sizing: border-box; margin: 0; padding: 0; border: 0;
             background: none; color: transparent; opacity: 0; overflow: hidden;
             pointer-events: none; }
-  /* The debug overlay (only with ?debug). */
-  #debug { position: fixed; right: .5rem; bottom: .5rem; z-index: 1; font: 12px system-ui;
-           background: #000c; color: #fff; padding: .25rem .5rem; border-radius: 4px; }
-  #pad-state { margin: 0; white-space: pre-wrap; max-width: 60vw; }
   #bench-result { position: fixed; left: .5rem; top: .5rem; z-index: 2; margin: 0; font: 12px system-ui;
                   white-space: pre-wrap; max-width: 90vw; background: #000c; color: #fff;
                   padding: .25rem .5rem; border-radius: 4px; }
@@ -78,17 +74,8 @@
 
 <!-- The state and the results of the benchmark (app/bench.js), only with ?bench. -->
 <pre id="bench-result" hidden></pre>
-<!-- The live frame rate chart (app/fps-chart.js), with ?debug and ?bench. -->
+<!-- The live frame rate chart of the benchmark (app/fps-chart.js), only with ?bench. -->
 <canvas id="fps-chart" hidden></canvas>
-
-<!-- The debug overlay (main.js), only with ?debug: the renderer, the frame times, the
-     gamepads and the safe-area insets. -->
-<div id="debug" hidden>
-  <span id="renderer"></span>
-  <pre id="pad-state"></pre>
-  <div id="inset-probe" style="position:fixed;visibility:hidden;pointer-events:none;
-       padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)"></div>
-</div>
 
 <input type="file" id="world-file" accept=".wld" hidden>
 

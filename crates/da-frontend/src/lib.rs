@@ -657,6 +657,18 @@ impl Play {
 
     /// Selects the synthesizer of the profile in debug mode, when it can play; else, and
     /// out of debug mode, [`Synthesizer::Modern`].
+    /// In debug mode, [`Toggle::FrameStats`] is on when the profile has no saved value for
+    /// it; out of debug mode, its usual default applies.
+    pub(crate) fn apply_debug_toggle_defaults(&mut self) {
+        let info = Toggle::FrameStats.info();
+        let default = info.default || self.debug_mode();
+        let on = self
+            .profile
+            .int(TOGGLES_SECTION, info.name, i32::from(default))
+            != 0;
+        self.apply_toggle(Toggle::FrameStats, on);
+    }
+
     pub(crate) fn select_saved_synthesizer(&mut self) {
         let saved = self
             .profile
@@ -809,6 +821,7 @@ impl Play {
         self.profile = profile;
         self.music_guard = MusicGuard::Quiet;
         self.select_saved_synthesizer();
+        self.apply_debug_toggle_defaults();
         if self.toggles.is_on(Toggle::Windows95Music) {
             return;
         }

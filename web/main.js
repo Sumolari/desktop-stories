@@ -4,10 +4,14 @@
 // the help texts; the page only gives the events.
 //
 // The page shows the Rust UI (app/ui-host.js): one canvas that Rust draws. `?debug` (for
-// example http://localhost:8000/?debug) shows the debug overlay and the Debug tab of Options.
+// example http://localhost:8000/?debug) turns on debug mode, as a debug build of the native
+// apps: the Debug tab of Options and the debug overlays that Rust draws (for example the
+// frame graph of the Frame statistics toggle).
 // It works only with the build of the development server (`da-web serve`,
 // `WebGame.debug_allowed()`): the release build has no debug mode. In debug mode the file form also takes the driver
-// files of the Windows synthesizers and a synthesizer choice. `?cpu` makes the
+// files of the Windows synthesizers and a synthesizer choice. `?muted` (also only with the
+// development server, as `--muted` of a debug build of the Mac app) keeps the sound off
+// for the whole run, for tests; the sound setting of the game does not change. `?cpu` makes the
 // Rust UI draw with the CPU. `?tv` makes the Rust UI act as on tvOS (Siri Remote, layout
 // T1) and a gamepad stands in for the remote: A is the press, X is Play/Pause, Start is
 // Back, the D-pad and the left stick are the directions. `?tv=touch` is the 1st
@@ -18,7 +22,7 @@ import { addFile, fetchBytes, loadServedFiles, serveWorldFiles } from "./app/fil
 import * as audio from "./app/audio.js";
 import { keepWorld, keptWorld } from "./app/autosave.js";
 import { createUiHost } from "./app/ui-host.js";
-import { createBench, histogram, histogramText } from "./app/bench.js";
+import { createBench, histogram } from "./app/bench.js";
 import { createFpsChart } from "./app/fps-chart.js";
 import { keepScreenOn, screenLockState } from "./app/wake-lock.js";
 
@@ -26,6 +30,7 @@ const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const debug = params.has("debug") && WebGame.debug_allowed();
 const forceCpu = params.has("cpu");
+if (params.has("muted") && WebGame.debug_allowed()) audio.keepMuted();
 const benchSeconds = params.has("bench") ? Number(params.get("bench")) || 60 : 0;
 let bench = null;
 let fpsChart = null;
@@ -174,13 +179,9 @@ async function begin(daw, exe) {
       },
     });
   }
-  if (debug || bench) {
+  if (bench) {
     $("fps-chart").hidden = false;
     fpsChart = createFpsChart($("fps-chart"));
-  }
-  if (debug) {
-    $("debug").hidden = false;
-    $("renderer").textContent = host.choice;
   }
   requestAnimationFrame(frame);
 }
@@ -257,7 +258,7 @@ window.addEventListener("gamepaddisconnected", (event) => {
 
 // With ?debug: the mean time in ms of the parts of a frame over the last second, to find
 // what makes a slow device slow.
-const timing = { frames: 0, since: 0, draw: 0, audio: 0, work: 0, text: "", rust: "" };
+const timing = { frames: 0, since: 0, draw: 0, audio: 0, work: 0, rust: "" };
 
 function timed(part, run) {
   const start = performance.now();
@@ -289,10 +290,8 @@ function countFrame(time, start) {
   if (time - timing.since < 1000) return;
   const fps = (timing.frames * 1000) / (time - timing.since);
   const mean = (part) => (timing[part] / timing.frames).toFixed(1);
-  timing.text = `${fps.toFixed(0)} fps; ms per frame: draw ${mean("draw")} audio ${mean("audio")} all ${mean("work")}`;
   timing.rust = game.ui_timing();
   timing.histogram = histogram(metrics.intervals);
-  timing.hist = `frame times in the last second: ${histogramText(timing.histogram)}`;
   keepMetrics(time, fps, mean);
   Object.assign(timing, { frames: 0, since: time, draw: 0, audio: 0, work: 0 });
 }
@@ -315,7 +314,7 @@ function keepMetrics(time, fps, mean) {
     draw: Number(mean("draw")),
     audio: Number(mean("audio")),
     rust: timing.rust,
-    renderer: $("renderer").textContent,
+    renderer: host?.choice ?? "",
     gpu_notes: host?.gpuNotes ?? [],
     screen_lock: screenLockState(),
     viewport: `${innerWidth}x${innerHeight}@${devicePixelRatio}`,
@@ -338,28 +337,6 @@ function uploadMetrics() {
   fetch("upload?path=/metrics", { method: "POST", body, redirect: "manual" }).catch(() => {});
 }
 
-/** With ?debug: what the browser gives for each gamepad, to find where its input stops. */
-function showPadState() {
-  const lines = [];
-  for (const pad of navigator.getGamepads()) {
-    if (!pad) continue;
-    const pressed = pad.buttons.flatMap((button, i) => (button.pressed || button.value > 0 ? [i] : []));
-    const axes = Array.from(pad.axes, (axis) => axis.toFixed(1)).join(" ");
-    lines.push(`#${pad.index} ${pad.id} [${pad.mapping || "no mapping"}] buttons ${pad.buttons.length}: ${pressed.join(",") || "-"} axes ${axes}`);
-  }
-  const inset = getComputedStyle($("inset-probe"));
-  const insets = ["Top", "Right", "Bottom", "Left"].map((side) => parseFloat(inset[`padding${side}`])).join(" ");
-  lines.unshift(timing.hist ?? "");
-  lines.unshift(`${audio.audioStats()} wasm ${Math.round(wasmMemoryBytes() / 1048576)} MB`);
-  lines.unshift(timing.rust);
-  lines.unshift(timing.text);
-  const ui = $("ui");
-  lines.unshift(`viewport ${innerWidth}x${innerHeight} ui ${ui.clientWidth}x${ui.clientHeight} @${devicePixelRatio} insets ${insets}`);
-  const text = lines.join("\n");
-  const state = $("pad-state");
-  if (state.textContent !== text) state.textContent = text;
-}
-
 function frame(time) {
   if (stopped) return;
   try {
@@ -374,7 +351,6 @@ function frame(time) {
 
 function runFrame(time) {
   const start = performance.now();
-  if (debug) showPadState();
   host.pollGamepads(time);
   timed("draw", () => host.frame(time));
   audio.loadSoundFont(game);

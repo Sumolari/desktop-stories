@@ -861,7 +861,8 @@ impl Play {
     /// Debug mode, a development tool that players cannot turn on: the front end turns it
     /// on in a debug build, and the web page only from the development server (`?debug`).
     /// In [`UiMode::Modern`], the debug keys work only in debug mode; the synthesizer can be
-    /// chosen only in debug mode. It is off at the start, and the profile does not keep it.
+    /// chosen only in debug mode, and [`Toggle::FrameStats`] is on when the player has not
+    /// set it. It is off at the start, and the profile does not keep it.
     #[must_use]
     pub fn debug_mode(&self) -> bool {
         self.ui_input.debug_mode
@@ -870,6 +871,7 @@ impl Play {
     pub fn set_debug_mode(&mut self, on: bool) {
         self.ui_input.debug_mode = on;
         self.select_saved_synthesizer();
+        self.apply_debug_toggle_defaults();
     }
 
     /// Does the debug tool with the name `name` (see [`DebugTool::name`]) at `time` of the
@@ -1531,6 +1533,35 @@ mod tests {
     }
 
     #[test]
+    fn frame_stats_are_on_by_default_only_in_debug_mode_and_a_saved_value_wins() {
+        let frame_stats = |play: &Play| play.toggles().is_on(Toggle::FrameStats);
+        let mut play = modern();
+        assert!(!frame_stats(&play));
+        play.set_debug_mode(true);
+        assert!(frame_stats(&play), "debug mode");
+        play.set_debug_mode(false);
+        assert!(!frame_stats(&play), "out of debug mode again");
+
+        play.set_debug_mode(true);
+        play.set_toggle(Toggle::FrameStats, false);
+        let saved = play.profile_text();
+        let mut again = modern();
+        again.set_debug_mode(true);
+        again.load_profile(&saved);
+        assert!(
+            !frame_stats(&again),
+            "the saved value, loaded after debug mode"
+        );
+        let mut later = modern();
+        later.load_profile(&saved);
+        later.set_debug_mode(true);
+        assert!(
+            !frame_stats(&later),
+            "the saved value, loaded before debug mode"
+        );
+    }
+
+    #[test]
     fn debug_keys_need_debug_mode_and_ctrl_shift_in_the_modern_mode() {
         let mut play = modern();
         let frame_stats = |play: &Play| play.toggles().is_on(Toggle::FrameStats);
@@ -1543,15 +1574,16 @@ mod tests {
         press(&mut play, KeyCode::KeyF, Some('F'), Change::Up);
         assert!(!frame_stats(&play), "no debug mode");
         play.set_debug_mode(true);
+        assert!(frame_stats(&play), "on by default in debug mode");
         press(&mut play, KeyCode::KeyF, None, Change::Down);
         press(&mut play, KeyCode::KeyF, None, Change::Up);
         assert!(
-            frame_stats(&play),
+            !frame_stats(&play),
             "debug mode, Ctrl+Shift, a key without a character"
         );
         press(&mut play, KeyCode::ShiftLeft, None, Change::Up);
         press(&mut play, KeyCode::KeyF, Some('f'), Change::Down);
-        assert!(frame_stats(&play), "Ctrl without Shift");
+        assert!(!frame_stats(&play), "Ctrl without Shift");
 
         let mut classic = Play::new(test_game::game(), 0);
         classic.start(0).unwrap();
