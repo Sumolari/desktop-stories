@@ -116,9 +116,10 @@ fn rect_of(shape: &HitShape) -> crate::IntRect {
     }
 }
 
-/// The regions that may lie on the clear view: the view, and the bubble that points into it.
+/// The regions that may lie on the clear view: the view, the bubble that points into it, and
+/// the badge of the pause in its middle.
 fn over_view_allowed(id: WidgetId) -> bool {
-    matches!(id, widget_id::VIEW | widget_id::BUBBLE)
+    matches!(id, widget_id::VIEW | widget_id::BUBBLE | widget_id::PAUSED)
 }
 
 #[test]

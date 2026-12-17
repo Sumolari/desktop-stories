@@ -43,6 +43,7 @@ pub(crate) mod draw;
 mod health;
 pub(crate) mod inventory;
 mod legend;
+mod paused;
 mod play;
 pub mod roller;
 pub(crate) mod title;
@@ -341,6 +342,8 @@ pub mod part_id {
     pub const TOOLTIP: PartId = PartId(113);
     pub const DRAG: PartId = PartId(114);
     pub const TOO_SMALL: PartId = PartId(115);
+    pub const PAUSED_BLUR: PartId = PartId(116);
+    pub const PAUSED_BADGE: PartId = PartId(117);
 }
 
 /// The ids of the HUD elements, for hit regions and accessibility nodes. The HUD uses 1000
@@ -469,6 +472,7 @@ pub fn build(state: &HudState, layout: &Layout, painter: &dyn HudPainter) -> Hud
     }
     let ctx = draw::Ctx::new(layout, painter);
     play::build(&mut out, state, &ctx);
+    paused::build_blur(&mut out, state, &ctx);
     title::build(&mut out, state, &ctx);
     health::build(&mut out, state, &ctx);
     inventory::build(&mut out, state, &ctx);
@@ -476,6 +480,7 @@ pub fn build(state: &HudState, layout: &Layout, painter: &dyn HudPainter) -> Hud
     corner::build(&mut out, state, &ctx);
     touch::build(&mut out, state, &ctx);
     bubble::build(&mut out, state, &ctx);
+    paused::build_badge(&mut out, state, &ctx);
     title::build_sound_panel(&mut out, state, &ctx);
     inventory::build_drag(&mut out, state, &ctx);
     out

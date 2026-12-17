@@ -1,6 +1,6 @@
-//! The title block: the game name and the top bar (debug badge, Paused pill, sound button,
-//! Options button), and the volume panel of the sound button. Port of `parts/title.js` and
-//! `parts/paused.js`.
+//! The title block: the game name and the top bar (debug badge, sound button, Options
+//! button), and the volume panel of the sound button. Port of `parts/title.js`. The pause
+//! shows over the play area (see `super::paused`).
 
 use super::draw::{
     Ctx, LINE_HEIGHT_EM, Text, boxed, dark_panel, focus_ring, hit, hit_circle, outset, shadow,
@@ -29,7 +29,6 @@ struct Geometry {
     sound: RectF,
     options: RectF,
     options_css: f32,
-    pill: Option<RectF>,
     badge: Option<RectF>,
 }
 
@@ -106,15 +105,7 @@ fn geometry(state: &HudState, ctx: &Ctx<'_>, rect: RectF) -> Geometry {
     let options = RectF::new(right - options_w, bar_top, options_w, ctx.px(button));
     let sound_x = options.x - ctx.px(gap + button);
     let sound = RectF::new(sound_x, bar_top, ctx.px(button), ctx.px(button));
-    let mut left_end = sound.x - ctx.px(gap);
-    let pill = state.paused.then(|| {
-        let pill_text = Text::new(ctx, "Paused", FontRole::UiBold, 13.0, panel::P0);
-        let width = ctx.text_width(&pill_text) + ctx.px(20.0);
-        let height = ctx.px(size::PILL_HEIGHT);
-        let pill = RectF::new(left_end - width, bar_mid - height / 2.0, width, height);
-        left_end = pill.x - ctx.px(gap);
-        pill
-    });
+    let left_end = sound.x - ctx.px(gap);
     let name_max = if stacked {
         right - start
     } else {
@@ -149,7 +140,6 @@ fn geometry(state: &HudState, ctx: &Ctx<'_>, rect: RectF) -> Geometry {
         sound,
         options,
         options_css,
-        pill,
         badge,
     }
 }
@@ -184,17 +174,6 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
             Text::new(ctx, &label, FontRole::Ui, 12.0, text::MUTED).max(badge.width - ctx.px(16.0));
         items.push(ctx.text(badge.x + ctx.px(8.0), badge.center().y, line));
     }
-    if let Some(pill) = g.pill {
-        items.push(DrawItem::Fill {
-            shape: super::draw::round_rect(pill, pill.height / 2.0),
-            paint: Paint::Solid(gold::PALE),
-        });
-        let line = Text::new(ctx, "Paused", FontRole::UiBold, 13.0, panel::P0);
-        items.push(ctx.text(pill.x + ctx.px(10.0), pill.center().y, line));
-        if state.focus == Some(widget_id::PAUSED) {
-            items.push(focus_ring(ctx, pill, pill.height / 2.0));
-        }
-    }
     sound_button(&mut items, state, ctx, g.sound);
     let options_on = matches!(state.hover.or(state.focus), Some(widget_id::OPTIONS));
     items.extend(options_button(ctx, &g, options_on));
@@ -206,13 +185,6 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
         .push(hit_circle(widget_id::SOUND, g.sound, 1, Some(10)));
     out.hits
         .push(hit(widget_id::OPTIONS, g.options, 1, Some(11)));
-    if let Some(pill) = g.pill {
-        // A narrow title pushes the label past its left edge: only the part in the title
-        // takes clicks.
-        let left = pill.x.max(g.rect.x);
-        let on_title = RectF::new(left, pill.y, pill.x + pill.width - left, pill.height);
-        out.hits.push(hit(widget_id::PAUSED, on_title, 1, Some(9)));
-    }
     out.a11y.push(a11y(state, &g));
 }
 
@@ -254,14 +226,6 @@ fn a11y(state: &HudState, g: &Geometry) -> A11yNode {
                 .with_name(format!("Debug · Zone {zone}"))
                 .with_bounds(badge.round_out()),
         );
-    }
-    if let Some(pill) = g.pill {
-        let mut paused = A11yNode::new(widget_id::PAUSED, A11yRole::Button)
-            .with_name("Paused: resume")
-            .with_bounds(pill.round_out());
-        paused.clickable = true;
-        paused.live = Some(crate::a11y::A11yLive::Polite);
-        children.push(paused);
     }
     let mut sound = A11yNode::new(widget_id::SOUND, A11yRole::Button)
         .with_name(sound_label(state.sound.muted))

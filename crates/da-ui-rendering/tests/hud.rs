@@ -660,3 +660,29 @@ fn hud_health_roll_1440x900() {
         &draw_state(Viewport::new(1440.0, 900.0, 1.0), &state),
     );
 }
+
+/// The pause blurs the play area and shows a "Paused" badge in its middle, at every size
+/// (the user, 2026-12-17).
+#[test]
+fn hud_paused() {
+    for (w, h, dpr, input, name) in [
+        (
+            1100.0,
+            804.0,
+            1.0,
+            InputKind::Keyboard,
+            "hud-paused-1100x804",
+        ),
+        (
+            844.0,
+            390.0,
+            3.0,
+            InputKind::Touch,
+            "hud-paused-844x390-touch",
+        ),
+    ] {
+        let mut state = state(input);
+        state.paused = true;
+        check_golden(name, &draw_state(viewport(w, h, dpr, input), &state));
+    }
+}
