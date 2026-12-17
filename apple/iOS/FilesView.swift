@@ -1,0 +1,385 @@
+import UIKit
+import UniformTypeIdentifiers
+
+/// The full screen that asks for the files of the original game (design B of the files
+/// screen): a drop place that also opens the file box, a checklist of the files that the
+/// player gave, and Play, which starts the game when both needed files are there. The
+/// whole screen takes dropped files and folders (for example from the Files app in Split
+/// View); the app keeps only the game files.
+final class FilesView: UIView, UIDropInteractionDelegate {
+    /// The player dropped files or folders: the app kept the game files in them, and
+    /// gives the count of the kept files.
+    var onDropped: (Int) -> Void = { _ in }
+    /// The player tapped the drop place.
+    var onChoose: () -> Void = {}
+    /// The player tapped Play.
+    var onPlay: () -> Void = {}
+
+    private let drop = DropPlace()
+    private let data = CheckRow(name: "Game data")
+    private let program = CheckRow(name: "Program")
+    private let sounds = CheckRow(name: "Sounds")
+    private let music = CheckRow(name: "Music")
+    private let help = CheckRow(name: "Help")
+    private let message = UILabel()
+    private let play = GameButton(title: "Play")
+
+    init() {
+        super.init(frame: .zero)
+        backgroundColor = Palette.background
+        addInteraction(UIDropInteraction(delegate: self))
+
+        let title = UILabel()
+        title.attributedText = NSAttributedString(
+            string: "ADD THE GAME FILES",
+            attributes: [.font: Fonts.title(26), .foregroundColor: Palette.title, .kern: 26 * 0.1])
+        title.numberOfLines = 0
+        let text = label(
+            "The app plays the files of the original game. They stay on this device.",
+            Fonts.text(17), Palette.secondary)
+        drop.addAction(UIAction { [weak self] _ in self?.onChoose() }, for: .primaryActionTriggered)
+        let note = label("Sounds, music and help are optional.", Fonts.text(15), Palette.secondary)
+        message.font = Fonts.text(15)
+        message.textColor = Palette.error
+        message.numberOfLines = 0
+        play.addAction(UIAction { [weak self] _ in self?.onPlay() }, for: .primaryActionTriggered)
+
+        let header = UIStackView(arrangedSubviews: [title, text])
+        header.axis = .vertical
+        header.spacing = 8
+        let rows: [UIView] = [data, Divider(), program, Divider(), sounds, Divider(), music, Divider(), help]
+        let list = UIStackView(arrangedSubviews: rows + [note])
+        list.axis = .vertical
+        list.setCustomSpacing(12, after: help)
+        // The header stays at the top and Play at the bottom; equal spaces of at least 20
+        // points spread the drop place and the checklist between them.
+        let spaces = (0..<3).map { _ in UIView() }
+        let column = UIStackView(
+            arrangedSubviews: [header, spaces[0], drop, spaces[1], list, spaces[2], message, play])
+        column.axis = .vertical
+        column.setCustomSpacing(12, after: message)
+        column.translatesAutoresizingMaskIntoConstraints = false
+        for space in spaces {
+            space.heightAnchor.constraint(greaterThanOrEqualToConstant: 20).isActive = true
+            space.heightAnchor.constraint(equalTo: spaces[0].heightAnchor).isActive = true
+        }
+        let scroll = UIScrollView()
+        scroll.alwaysBounceVertical = false
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(column)
+        addSubview(scroll)
+        let content = scroll.contentLayoutGuide
+        let frame = scroll.frameLayoutGuide
+        let readable = column.widthAnchor.constraint(equalToConstant: 560)
+        readable.priority = .defaultHigh
+        let fill = content.heightAnchor.constraint(equalTo: frame.heightAnchor)
+        fill.priority = .defaultLow
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor),
+            // In the middle of the screen, at most 560 points wide, from the top to the
+            // bottom of the screen; it scrolls when it is higher than the screen.
+            column.centerXAnchor.constraint(equalTo: frame.centerXAnchor),
+            column.widthAnchor.constraint(lessThanOrEqualTo: frame.widthAnchor, constant: -48),
+            readable,
+            column.topAnchor.constraint(equalTo: content.topAnchor, constant: 24),
+            column.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -16),
+            content.heightAnchor.constraint(greaterThanOrEqualTo: frame.heightAnchor),
+            fill,
+            content.widthAnchor.constraint(equalTo: frame.widthAnchor),
+            drop.heightAnchor.constraint(equalToConstant: 190),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("the files view is made in code")
+    }
+
+    /// Shows the files that the player gave until now, and an error, if any.
+    func show(_ given: GameFiles.Given, error: String? = nil) {
+        data.show(given.data.map(CheckRow.State.file) ?? .needed)
+        program.show(given.program.map(CheckRow.State.file) ?? .needed)
+        sounds.show(given.sounds > 0 ? .count(given.sounds) : .optional)
+        music.show(given.music > 0 ? .count(given.music) : .optional)
+        help.show(given.help.map(CheckRow.State.file) ?? .optional)
+        message.text = error
+        message.isHidden = error == nil
+        play.isEnabled = given.ready
+    }
+
+    // MARK: Drop
+
+    func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
+        session.hasItemsConforming(toTypeIdentifiers: [UTType.item.identifier])
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction,
+                         sessionDidUpdate session: UIDropSession) -> UIDropProposal {
+        drop.dropping = true
+        return UIDropProposal(operation: .copy)
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidExit session: UIDropSession) {
+        drop.dropping = false
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: UIDropSession) {
+        drop.dropping = false
+    }
+
+    /// Each dropped item comes as its file in place (a folder too), or else as a copy in a
+    /// temporary folder. The URL is valid only in the callback, so the app keeps the game
+    /// files there, and tells `onDropped` one time, after all items.
+    func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var kept = 0
+        for item in session.items {
+            let provider = item.itemProvider
+            let folder = provider.hasItemConformingToTypeIdentifier(UTType.folder.identifier)
+            guard let type = folder
+                ? UTType.folder.identifier : provider.registeredTypeIdentifiers.first
+            else { continue }
+            group.enter()
+            provider.loadInPlaceFileRepresentation(forTypeIdentifier: type) { url, _, _ in
+                defer { group.leave() }
+                guard let url else { return }
+                lock.lock()
+                kept += GameFiles.store([url])
+                lock.unlock()
+            }
+        }
+        group.notify(queue: .main) { [weak self] in self?.onDropped(kept) }
+    }
+}
+
+/// A text that wraps, with the line box of the Rust UI (1.3 em, `LINE_HEIGHT_EM`).
+private func label(_ text: String, _ font: UIFont, _ color: UIColor,
+                   _ alignment: NSTextAlignment = .natural) -> UILabel {
+    let lines = NSMutableParagraphStyle()
+    lines.lineSpacing = font.pointSize * 0.3
+    lines.alignment = alignment
+    let label = UILabel()
+    label.attributedText = NSAttributedString(
+        string: text, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: lines])
+    label.numberOfLines = 0
+    return label
+}
+
+/// The drop place: a dashed frame with a folder and the words. A tap opens the file box.
+private final class DropPlace: UIControl {
+    private let border = CAShapeLayer()
+    /// Files are dragged over the screen.
+    var dropping = false { didSet { update() } }
+
+    init() {
+        super.init(frame: .zero)
+        layer.cornerRadius = 16
+        border.fillColor = nil
+        border.lineWidth = 2
+        border.lineDashPattern = [8, 6]
+        layer.addSublayer(border)
+        let icon = UIImageView(image: UIImage(
+            systemName: "folder.badge.plus",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 40, weight: .light)))
+        icon.tintColor = Palette.gold
+        icon.contentMode = .center
+        let title = label("Choose the game folder", Fonts.heading(18), Palette.text, .center)
+        let hint = label("or drop it here from Files", Fonts.text(16), Palette.secondary, .center)
+        let column = UIStackView(arrangedSubviews: [icon, title, hint])
+        column.axis = .vertical
+        column.alignment = .center
+        column.spacing = 8
+        column.isUserInteractionEnabled = false
+        column.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(column)
+        NSLayoutConstraint.activate([
+            column.centerXAnchor.constraint(equalTo: centerXAnchor),
+            column.centerYAnchor.constraint(equalTo: centerYAnchor),
+            column.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 12),
+        ])
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+        accessibilityLabel = "Choose the game folder"
+        update()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("made in code")
+    }
+
+    override var isHighlighted: Bool {
+        didSet { update() }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        border.frame = bounds
+        border.path = UIBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), cornerRadius: 16).cgPath
+    }
+
+    private func update() {
+        let lit = dropping || isHighlighted
+        border.strokeColor = (lit ? Palette.gold : Palette.dashed).cgColor
+        backgroundColor = lit ? Palette.dropTarget : Palette.well
+    }
+}
+
+/// One row of the checklist: a mark, the name, and the state at the right (a file name,
+/// a count, NEEDED or Optional).
+private final class CheckRow: UIView {
+    enum State {
+        case file(String)
+        case count(Int)
+        case needed
+        case optional
+    }
+
+    private let mark = UIImageView()
+    private let nameLabel = UILabel()
+    private let value = UILabel()
+    private let badge = UILabel()
+
+    init(name: String) {
+        super.init(frame: .zero)
+        nameLabel.text = name
+        nameLabel.textColor = Palette.text
+        mark.preferredSymbolConfiguration = .init(pointSize: 18, weight: .medium)
+        badge.attributedText = NSAttributedString(
+            string: "NEEDED",
+            attributes: [.font: Fonts.heading(12), .foregroundColor: Palette.background, .kern: 12 * 0.08])
+        badge.backgroundColor = Palette.title
+        badge.textAlignment = .center
+        badge.layer.cornerRadius = 4
+        badge.clipsToBounds = true
+        let space = UIView()
+        space.setContentHuggingPriority(.init(1), for: .horizontal)
+        let row = UIStackView(arrangedSubviews: [mark, nameLabel, space, value, badge])
+        row.spacing = 12
+        row.alignment = .center
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.topAnchor.constraint(equalTo: topAnchor, constant: 12),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            badge.widthAnchor.constraint(equalToConstant: 74),
+            badge.heightAnchor.constraint(equalToConstant: 24),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("made in code")
+    }
+
+    func show(_ state: State) {
+        var done = false
+        var needed = false
+        switch state {
+        case .file(let name):
+            done = true
+            value.text = name
+            value.font = Fonts.mono(14)
+            value.textColor = Palette.doneText
+        case .count(let count):
+            done = true
+            value.text = "\(count) found"
+            value.font = Fonts.text(16)
+            value.textColor = Palette.secondary
+        case .needed:
+            needed = true
+        case .optional:
+            value.text = "Optional"
+            value.font = Fonts.text(16)
+            value.textColor = Palette.secondary
+        }
+        badge.isHidden = !needed
+        value.isHidden = needed
+        nameLabel.font = Fonts.text(17, weight: needed ? 600 : 400)
+        mark.image = UIImage(systemName: done ? "checkmark.circle" : "circle.dashed")
+        mark.tintColor = done ? Palette.done : needed ? Palette.title : Palette.dashed
+        isAccessibilityElement = true
+        accessibilityLabel = [nameLabel.text, needed ? "needed" : value.text].compactMap { $0 }.joined(separator: ", ")
+    }
+}
+
+private final class Divider: UIView {
+    init() {
+        super.init(frame: .zero)
+        backgroundColor = Palette.line
+        heightAnchor.constraint(equalToConstant: 1).isActive = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("made in code")
+    }
+}
+
+/// The main button as the Rust UI draws it (`ButtonKind::Primary` in
+/// `da-ui-model/src/screens/sheet.rs`): gold, 48 points high, corner 12, dark Josefin Sans
+/// in capitals with a tracking of 0.06 em; at 45 % opacity while disabled.
+private final class GameButton: UIButton {
+    init(title: String) {
+        super.init(frame: .zero)
+        setAttributedTitle(NSAttributedString(
+            string: title.uppercased(),
+            attributes: [.font: Fonts.heading(16), .foregroundColor: Palette.background, .kern: 16 * 0.06]),
+            for: .normal)
+        backgroundColor = Palette.gold
+        layer.cornerRadius = 12
+        heightAnchor.constraint(equalToConstant: 48).isActive = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("made in code")
+    }
+
+    override var isEnabled: Bool {
+        didSet { alpha = isEnabled ? 1 : 0.45 }
+    }
+
+    /// The title with its capitals in the middle of the button (`GameFonts.capitalsShift`).
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        titleLabel?.frame.origin.y += GameFonts.capitalsShift(Fonts.heading(16))
+    }
+}
+
+/// The fonts of the Rust UI (`FontRole` in `da-ui-model/src/theme.rs`).
+private enum Fonts {
+    static func title(_ size: CGFloat) -> UIFont { GameFonts.font(.josefinSans, size: size, weight: 700) }
+    static func heading(_ size: CGFloat) -> UIFont { GameFonts.font(.josefinSans, size: size, weight: 700) }
+    /// The `Ui` role: the interface text of the dialogs.
+    static func text(_ size: CGFloat, weight: CGFloat = 400) -> UIFont {
+        GameFonts.font(.josefinSans, size: size, weight: weight)
+    }
+    static func mono(_ size: CGFloat) -> UIFont { GameFonts.font(.jetBrainsMono, size: size) }
+}
+
+/// The colours of the Rust UI (`da-ui-model/src/theme.rs`).
+private enum Palette {
+    static let background = rgb(0x17, 0x13, 0x0F)
+    static let well = rgb(0x1A, 0x15, 0x11)
+    static let line = rgb(0x3A, 0x2F, 0x22)
+    static let dashed = rgb(0x6B, 0x5A, 0x3E)
+    static let title = rgb(0xF0, 0xC4, 0x6A)
+    static let gold = rgb(0xD9, 0xA4, 0x41)
+    static let text = rgb(0xF2, 0xE8, 0xD5)
+    static let secondary = rgb(0xBF, 0xAE, 0x90)
+    static let done = rgb(0x7F, 0xAE, 0x6A)
+    static let doneText = rgb(0xB9, 0xE0, 0xA5)
+    static let error = rgb(0xE8, 0x82, 0x6A)
+    static let dropTarget = UIColor(red: 0xD9 / 255, green: 0xA4 / 255, blue: 0x41 / 255, alpha: 0.1)
+
+    private static func rgb(_ r: Int, _ g: Int, _ b: Int) -> UIColor {
+        UIColor(red: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(b) / 255, alpha: 1)
+    }
+}

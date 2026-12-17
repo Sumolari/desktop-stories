@@ -17,6 +17,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         // One game window: no tab bar and no tab items in the View and Window menus.
         NSWindow.allowsAutomaticWindowTabbing = false
         NSApplication.shared.mainMenu = menu()
+        startOrAsk()
+        NSApplication.shared.activate(ignoringOtherApps: true)
+    }
+
+    /// Starts the game in its window when the game files are there, else shows the files
+    /// window. The game window opens only with the game.
+    private func startOrAsk() {
+        guard host == nil else { return }
+        guard let files = GameFiles.find(), let data = files.data, let program = files.program
+        else {
+            showFilesWindow()
+            return
+        }
+        let game: Game
+        do {
+            game = try Game(
+                daw: try Data(contentsOf: data), exe: try Data(contentsOf: program), firstZone: 0)
+        } catch {
+            showFilesWindow(error: "The game files cannot be read: \(error)")
+            return
+        }
+        let view = makeGameWindow()
+        let host = GameHost(game: game, files: files, view: view)
+        self.host = host
+        host.start()
+        helpTopics = game.uiHelpTopics()
+        NSApplication.shared.registerUserInterfaceItemSearchHandler(self)
+        filesWindow?.close()
+        filesWindow = nil
+        filesView = nil
+    }
+
+    /// Makes the game window and its view.
+    private func makeGameWindow() -> GameView {
         // At this size the space under the control prompts is the space under the sidebar
         // (16 points; measured with `DA_SNAPSHOT`).
         var size = NSSize(width: 1100, height: 804)
@@ -49,57 +83,68 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(view)
         self.window = window
-        start(view: view)
-        NSApplication.shared.activate(ignoringOtherApps: true)
+        return view
     }
 
-    /// Reads the game files and starts the game, or asks for the files.
-    private func start(view: GameView) {
-        guard let files = GameFiles.find(), let data = files.data, let program = files.program
-        else {
-            askForFiles(view: view)
-            return
+    // MARK: Game files
+
+    private var filesWindow: NSWindow?
+    private var filesView: FilesView?
+
+    /// The files of the original game are not in the app: the player gives them once (a
+    /// drop on the files window or on the app icon, or the file box), and the app keeps a
+    /// copy. Closing this window quits the app.
+    private func showFilesWindow(error: String? = nil) {
+        if filesWindow == nil {
+            let view = FilesView()
+            view.onFiles = { [weak self] urls in self?.take(urls) }
+            view.onChoose = { [weak self] in self?.chooseFiles() }
+            view.onPlay = { [weak self] in self?.startOrAsk() }
+            let window = NSWindow(
+                contentRect: NSRect(origin: .zero, size: view.fittingSize),
+                styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+            window.title = "Aventuras de Despacho"
+            window.appearance = NSAppearance(named: .darkAqua)
+            window.isReleasedWhenClosed = false
+            window.contentView = view
+            window.center()
+            filesWindow = window
+            filesView = view
         }
-        do {
-            let game = try Game(
-                daw: try Data(contentsOf: data), exe: try Data(contentsOf: program), firstZone: 0)
-            let host = GameHost(game: game, files: files, view: view)
-            self.host = host
-            host.start()
-            helpTopics = game.uiHelpTopics()
-            NSApplication.shared.registerUserInterfaceItemSearchHandler(self)
-        } catch {
-            let alert = NSAlert()
-            alert.messageText = "No se pueden leer los archivos del juego"
-            alert.informativeText = "\(error)"
-            alert.runModal()
-            askForFiles(view: view)
+        filesView?.show(GameFiles.given, error: error)
+        if let view = filesView {
+            filesWindow?.setContentSize(view.fittingSize)
         }
+        filesWindow?.makeKeyAndOrderFront(nil)
     }
 
-    /// The files of the original game are not in the app: the player chooses them once, and
-    /// the app keeps a copy.
-    private func askForFiles(view: GameView) {
-        let alert = NSAlert()
-        alert.messageText = "Faltan los archivos del juego"
-        alert.informativeText =
-            "Elige desktop.daw (o desktop.da_) y deskadv.exe (o deskadv.ex_), con los sonidos "
-            + "y la ayuda de su carpeta."
-        alert.addButton(withTitle: "Elegir…")
-        alert.addButton(withTitle: "Salir")
-        guard alert.runModal() == .alertFirstButtonReturn else {
-            NSApplication.shared.terminate(nil)
-            return
-        }
+    /// The player gave files or folders: the app keeps the game files in them, and shows
+    /// them in the checklist. Play starts the game.
+    private func take(_ urls: [URL]) {
+        guard host == nil else { return }
+        let copied = GameFiles.store(urls)
+        showFilesWindow(error: copied == 0 ? "There are no game files there." : nil)
+    }
+
+    /// The file box, on the files window. A cancel goes back to the files window.
+    private func chooseFiles() {
+        guard let window = filesWindow else { return }
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
-        panel.canChooseDirectories = false
-        guard panel.runModal() == .OK else {
-            NSApplication.shared.terminate(nil)
-            return
+        panel.canChooseDirectories = true
+        panel.allowedContentTypes = GameFiles.contentTypes
+        panel.message = "Choose the game files, or the folder of the game."
+        panel.beginSheetModal(for: window) { [weak self] response in
+            if response == .OK {
+                self?.take(panel.urls)
+            }
         }
-        _ = GameFiles.store(panel.urls)
-        start(view: view)
+    }
+
+    /// Files and folders dropped on the app icon (the kinds of CFBundleDocumentTypes in
+    /// project.yml), before the game starts.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        take(urls)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

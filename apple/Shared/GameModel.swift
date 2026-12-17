@@ -117,11 +117,8 @@ final class GameModel: ObservableObject {
 
     /// Keeps the files that the player chose, and starts the game with them.
     func use(files urls: [URL]) {
-        let failed = GameFiles.store(urls)
+        GameFiles.store(urls)
         load()
-        if !failed.isEmpty, case .missingFiles(let text) = phase {
-            phase = .missingFiles(text + " No se pudieron copiar: " + failed.joined(separator: ", "))
-        }
     }
 
     private func startFrames() {

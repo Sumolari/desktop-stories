@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 /// The files of the original game. The app does not include them: debug builds copy the
 /// files of `binary/` into the app (folder `GameFiles`), and else the player chooses them
@@ -12,7 +13,7 @@ struct GameFiles {
     /// The folders with game files, in the order of use.
     static var folders: [URL] {
         var folders = [storedFolder]
-        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("GameFiles") {
+        if !askForFiles, let bundled = Bundle.main.resourceURL?.appendingPathComponent("GameFiles") {
             folders.insert(bundled, at: 0)
         }
         return folders
@@ -20,8 +21,24 @@ struct GameFiles {
 
     /// The copies of the files that the player chose.
     static var storedFolder: URL {
-        appSupport.appendingPathComponent("GameFiles", isDirectory: true)
+        askForFiles ? testFolder : appSupport.appendingPathComponent("GameFiles", isDirectory: true)
     }
+
+    /// Debug builds: with the argument `--ask-for-files`, the app uses neither the files of
+    /// the app nor the copies of an earlier choice, so it asks for the files, as a release
+    /// build without files. The chosen files go to an empty test folder, which the next run
+    /// with the argument empties again.
+    #if DEBUG
+    static let askForFiles = ProcessInfo.processInfo.arguments.contains("--ask-for-files")
+    #else
+    static let askForFiles = false
+    #endif
+
+    private static let testFolder: URL = {
+        let folder = appSupport.appendingPathComponent("TestGameFiles", isDirectory: true)
+        try? FileManager.default.removeItem(at: folder)
+        return folder
+    }()
 
     /// The options of the game (`DESKADV.INI` of the original).
     static var profileURL: URL {
@@ -33,6 +50,20 @@ struct GameFiles {
         let folder = base.appendingPathComponent("DeskAdv", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder
+    }
+
+    /// The kinds of the files that the game can use, for the file box: the data, the
+    /// program, the sounds, the music, the help and the drivers, each unpacked and packed
+    /// (the last letter of the extension is `_`).
+    static let contentTypes: [UTType] = extensions.compactMap { UTType(filenameExtension: $0) }
+
+    /// The extensions of the files that the game can use, unpacked and packed.
+    static let extensions = ["daw", "exe", "wav", "mid", "hlp", "drv", "vxd"]
+        .flatMap { [$0, String($0.dropLast()) + "_"] }
+
+    /// Whether the game can use a file with the extension of `url` (in any case).
+    static func isGameFile(_ url: URL) -> Bool {
+        extensions.contains(url.pathExtension.lowercased())
     }
 
     /// The files of one folder by their lowercase names.
@@ -69,27 +100,69 @@ struct GameFiles {
         return files[String(name.dropLast()) + "_"]
     }
 
-    /// Copies the files that the player chose into the app folder. Returns the names of
-    /// the files that could not be copied.
-    static func store(_ urls: [URL]) -> [String] {
+    /// The files that the player gave until now, for the files screen: the names of the
+    /// game data, the program and the help, if there, and the counts of the sound and
+    /// music files.
+    struct Given {
+        let data: String?
+        let program: String?
+        let sounds: Int
+        let music: Int
+        let help: String?
+
+        /// The game can start: both needed files are there.
+        var ready: Bool { data != nil && program != nil }
+    }
+
+    static var given: Given {
+        let stored = GameFiles(folder: storedFolder)
+        let names = stored.files.keys
+        func count(_ extensions: [String]) -> Int {
+            names.filter { extensions.contains(URL(fileURLWithPath: $0).pathExtension) }.count
+        }
+        return Given(
+            data: stored.data?.lastPathComponent, program: stored.program?.lastPathComponent,
+            sounds: count(["wav", "wa_"]), music: count(["mid", "mi_"]),
+            help: stored.file(named: "deskadv.hlp")?.lastPathComponent)
+    }
+
+    /// Copies the game files that the player gave (dropped or chosen files, and the game
+    /// files in dropped or chosen folders, with their subfolders) into the app folder. Other
+    /// files stay out. Returns the count of the copied files.
+    @discardableResult
+    static func store(_ urls: [URL]) -> Int {
         let manager = FileManager.default
         try? manager.createDirectory(at: storedFolder, withIntermediateDirectories: true)
-        var failed: [String] = []
+        var copied = 0
         for url in urls {
             let scoped = url.startAccessingSecurityScopedResource()
             defer {
                 if scoped { url.stopAccessingSecurityScopedResource() }
             }
-            let target = storedFolder.appendingPathComponent(url.lastPathComponent.lowercased())
-            do {
-                if manager.fileExists(atPath: target.path) {
-                    try manager.removeItem(at: target)
+            for file in gameFiles(at: url) {
+                let target = storedFolder.appendingPathComponent(file.lastPathComponent.lowercased())
+                do {
+                    if manager.fileExists(atPath: target.path) {
+                        try manager.removeItem(at: target)
+                    }
+                    try manager.copyItem(at: file, to: target)
+                    copied += 1
+                } catch {
+                    print("game files: \(file.lastPathComponent) not copied (\(error))")
                 }
-                try manager.copyItem(at: url, to: target)
-            } catch {
-                failed.append(url.lastPathComponent)
             }
         }
-        return failed
+        return copied
+    }
+
+    /// The game files at `url`: the file itself, or the files in the folder and its
+    /// subfolders.
+    private static func gameFiles(at url: URL) -> [URL] {
+        let isFolder = (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
+        guard isFolder else { return isGameFile(url) ? [url] : [] }
+        let found = FileManager.default.enumerator(
+            at: url, includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles, .skipsPackageDescendants])
+        return (found?.allObjects as? [URL] ?? []).filter(isGameFile)
     }
 }

@@ -28,6 +28,11 @@ targetTemplates:
     sources:
       - path: Common
       - path: Generated
+      # The fonts of the Rust UI, for the native screens (GameFonts.swift).
+      - path: ../crates/da-ui-rendering/fonts/josefin-sans/JosefinSans-wght.ttf
+        buildPhase: resources
+      - path: ../crates/da-ui-rendering/fonts/jetbrains-mono/JetBrainsMono-wght.ttf
+        buildPhase: resources
     dependencies:
       - framework: build/DaFFI.xcframework
         embed: false
@@ -114,6 +119,25 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         # Game Mode (macOS 26 and later).
         LSSupportsGameMode: true
+        # The files of the original game, so that the app icon in the Dock takes them
+        # (and their folder) before the game starts. "Alternate": the app is never the
+        # default app for these files. The system has its own types for .exe, .wav and .mid.
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: dev.deskadv.game-file
+            UTTypeDescription: Desktop Adventures game file
+            UTTypeConformsTo: [public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [daw, da_, ex_, wa_, mi_, hlp, hl_, drv, dr_, vxd, vx_]
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Desktop Adventures game files
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - dev.deskadv.game-file
+              - com.microsoft.windows-executable
+              - com.microsoft.waveform-audio
+              - public.midi-audio
+              - public.folder
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.deskadv.app

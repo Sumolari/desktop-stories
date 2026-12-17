@@ -57,6 +57,10 @@ The app does not include the files of the original game.
   its Application Support folder. Choose `desktop.daw` (or `desktop.da_`),
   `deskadv.exe` (or `deskadv.ex_`), and the sound and help files.
 - tvOS has no file picker. On tvOS, use a debug build.
+- To test the question for the files in a debug build, give it the argument
+  `--ask-for-files`. The app then uses neither its own files nor the copies of an earlier
+  choice. It keeps the chosen files in an empty test folder (`TestGameFiles`), which the
+  next run with the argument empties again.
 
 ## Debug snapshot (macOS and iOS)
 

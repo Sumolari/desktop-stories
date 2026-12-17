@@ -9,7 +9,8 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
     private let gameView = GameView()
     private var session: GameSession?
     private var displayLink: CADisplayLink?
-    private var askingForFiles = false
+    /// The full screen that asks for the game files, while they are not there.
+    private var filesView: FilesView?
     /// What to do with the files of the open file box, and when the player cancels it.
     private var picked: (([URL]) -> Void)?
     private var cancelled: (() -> Void)?
@@ -27,7 +28,7 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         becomeFirstResponder()
-        if session == nil && !askingForFiles {
+        if session == nil && filesView == nil {
             start()
         }
     }
@@ -38,7 +39,7 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
     private func start() {
         guard let files = GameFiles.find(), let data = files.data, let program = files.program
         else {
-            askForFiles()
+            showFiles()
             return
         }
         do {
@@ -53,39 +54,42 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
             let (width, height) = gameView.drawableSize
             session.attach(layer: gameView.metalLayer, width: width, height: height)
             gameView.viewportChanged()
+            filesView?.removeFromSuperview()
+            filesView = nil
             startFrames()
         } catch {
-            alert("No se pueden leer los archivos del juego", "\(error)", button: "Elegir…") {
-                [weak self] in self?.askForFiles()
-            }
+            showFiles(error: "The game files cannot be read: \(error)")
         }
     }
 
-    /// The files of the original game are not in the app: the player chooses them once,
-    /// and the app keeps a copy.
-    private func askForFiles() {
-        askingForFiles = true
-        alert(
-            "Faltan los archivos del juego",
-            "Elige desktop.daw (o desktop.da_) y deskadv.exe (o deskadv.ex_), con los sonidos "
-                + "y la ayuda de su carpeta.",
-            button: "Elegir…"
-        ) { [weak self] in
-            self?.pick(types: [.item], many: true, done: { urls in
-                _ = GameFiles.store(urls)
-                self?.askingForFiles = false
-                self?.start()
-            }, cancel: {
-                self?.askForFiles()
-            })
+    /// The files of the original game are not in the app: the player gives them once (a
+    /// drop on the files screen, or the file box), and the app keeps a copy.
+    private func showFiles(error: String? = nil) {
+        if filesView == nil {
+            let files = FilesView()
+            files.onDropped = { [weak self] kept in self?.gave(kept) }
+            files.onChoose = { [weak self] in self?.chooseFiles() }
+            files.onPlay = { [weak self] in self?.start() }
+            files.frame = view.bounds
+            files.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            view.addSubview(files)
+            filesView = files
         }
+        filesView?.show(GameFiles.given, error: error)
     }
 
-    private func alert(_ title: String, _ message: String, button: String,
-                       _ action: @escaping () -> Void) {
-        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: button, style: .default) { _ in action() })
-        present(alert, animated: true)
+    /// The app kept `kept` game files: the checklist shows them. Play starts the game.
+    private func gave(_ kept: Int) {
+        showFiles(error: kept == 0 ? "There are no game files there." : nil)
+    }
+
+    /// The file box, for files and folders. The files stay in place (a folder cannot be
+    /// copied), and `GameFiles.store` copies the game files in them. A cancel goes back to
+    /// the files screen.
+    private func chooseFiles() {
+        pick(types: GameFiles.contentTypes + [.folder], many: true, asCopy: false, done: {
+            [weak self] urls in self?.gave(GameFiles.store(urls))
+        }, cancel: {})
     }
 
     // MARK: Frames
@@ -267,9 +271,9 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
 
     /// Shows an open file box. With `asCopy`, the app gets its own copies of the files,
     /// which it can read without a security scope.
-    private func pick(types: [UTType], many: Bool, done: @escaping ([URL]) -> Void,
-                      cancel: @escaping () -> Void) {
-        let box = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
+    private func pick(types: [UTType], many: Bool, asCopy: Bool = true,
+                      done: @escaping ([URL]) -> Void, cancel: @escaping () -> Void) {
+        let box = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: asCopy)
         box.allowsMultipleSelection = many
         show(box, done: done, cancel: cancel)
     }
