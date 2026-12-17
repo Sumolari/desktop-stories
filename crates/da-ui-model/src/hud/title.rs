@@ -29,11 +29,15 @@ pub struct TitleArt {
     pub size: (f32, f32),
     /// The draw items of the art in a place (device px) with the aspect of `size`.
     pub draw: fn(RectF) -> Vec<DrawItem>,
+    /// The license notice of the art, which About shows first (empty: no notice).
+    pub notice: &'static str,
 }
 
 impl PartialEq for TitleArt {
     fn eq(&self, other: &Self) -> bool {
-        self.size == other.size && std::ptr::fn_addr_eq(self.draw, other.draw)
+        self.size == other.size
+            && std::ptr::fn_addr_eq(self.draw, other.draw)
+            && self.notice == other.notice
     }
 }
 

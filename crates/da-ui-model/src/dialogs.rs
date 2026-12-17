@@ -489,9 +489,14 @@ pub fn dialog_answer_for_chord(table: &BindingTable, chord: Chord) -> Option<Dia
 
 /// The notices with the line ends of the license files removed inside a paragraph, so
 /// that the text wraps to the width of the page. A line that starts with a space, a list
-/// mark or a number with a point stays on its own line.
+/// mark or a number with a point stays on its own line, as a rule line (only `-` or `=`)
+/// and the line after it.
 #[must_use]
 pub fn reflow_notices(text: &str) -> String {
+    let rule = |line: &str| {
+        let line = line.trim();
+        line.len() >= 3 && line.chars().all(|letter| matches!(letter, '-' | '='))
+    };
     let own_line = |line: &str| {
         let numbered = line
             .find(|letter: char| !letter.is_ascii_digit())
@@ -504,12 +509,16 @@ pub fn reflow_notices(text: &str) -> String {
         let first = letters.next();
         let marked = matches!(first, Some('*' | '•' | '-'))
             && letters.next().is_some_and(char::is_whitespace);
-        line.trim().is_empty() || first.is_some_and(char::is_whitespace) || marked || numbered
+        line.trim().is_empty()
+            || first.is_some_and(char::is_whitespace)
+            || marked
+            || numbered
+            || rule(line)
     };
     let mut result: Vec<String> = Vec::new();
     for line in text.split('\n') {
         match result.last_mut() {
-            Some(last) if !last.trim().is_empty() && !own_line(line) => {
+            Some(last) if !last.trim().is_empty() && !rule(last) && !own_line(line) => {
                 let joined = format!("{} {}", last.trim_end(), line.trim());
                 *last = joined;
             }
@@ -523,7 +532,18 @@ pub fn reflow_notices(text: &str) -> String {
 /// About shows only these notices, each one time.
 #[must_use]
 pub fn about_notices() -> String {
-    reflow_notices(&da_frontend::notices())
+    about_notices_with("")
+}
+
+/// [`about_notices`] with the notice of the title art of the host first (empty: none).
+#[must_use]
+pub fn about_notices_with(art_notice: &str) -> String {
+    let notices = da_frontend::notices();
+    if art_notice.is_empty() {
+        reflow_notices(&notices)
+    } else {
+        reflow_notices(&format!("{}\n\n{notices}", art_notice.trim()))
+    }
 }
 
 /// Where a dialog shows: from the bottom (a sheet) or near the top (a popup), as the
@@ -807,6 +827,8 @@ pub struct Dialogs {
     help_note: Option<usize>,
     /// About: the notices, made one time.
     notices: Option<String>,
+    /// The license notice of the title art ([`Self::set_art_notice`]).
+    art_notice: &'static str,
     /// The host has the file boxes of its system: Save and Open show them at once, with no
     /// dialog of their own (see [`Self::open`]).
     file_boxes: bool,
@@ -816,6 +838,15 @@ impl Dialogs {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The license notice of the title art of the host, which About shows first (empty:
+    /// none).
+    pub fn set_art_notice(&mut self, notice: &'static str) {
+        if self.art_notice != notice {
+            self.art_notice = notice;
+            self.notices = None;
+        }
     }
 
     /// The host has the file boxes of its system (a native app, not a browser or tvOS).
@@ -1025,7 +1056,9 @@ impl Dialogs {
                 self.help_note = None;
             }
             DialogId::About => {
-                self.notices.get_or_insert_with(about_notices);
+                let art_notice = self.art_notice;
+                self.notices
+                    .get_or_insert_with(|| about_notices_with(art_notice));
             }
             DialogId::OpenGame
             | DialogId::StoryComplete
@@ -1357,9 +1390,9 @@ mod tests {
     use super::{
         DialogAnswer, DialogButton, DialogCore, DialogEffect, DialogId, DialogInput,
         DialogPlacement, Dialogs, EndWatch, GameView, HelpNavigation, HelpPart,
-        LARGEST_RANDOM_SEED, PageScroll, SEED_DIGITS, about_notices, dialog_answer_for_chord,
-        dialog_key, dialog_placement, end_screen, help_paragraphs, message_lines,
-        message_paragraphs, reflow_notices, shown_world_size,
+        LARGEST_RANDOM_SEED, PageScroll, SEED_DIGITS, about_notices, about_notices_with,
+        dialog_answer_for_chord, dialog_key, dialog_placement, end_screen, help_paragraphs,
+        message_lines, message_paragraphs, reflow_notices, shown_world_size,
     };
     use crate::layout::OptionsPopup;
     use crate::screens::{ScreenCore, ScreenId, ScreenKey, ScreenStack};
@@ -1569,6 +1602,11 @@ mod tests {
         assert_eq!(
             reflow_notices(text),
             "Copyright 2024 Contributors.\n\nRedistribution is permitted:\n\n  * Keep the\n    notice.\n1. First"
+        );
+        let ruled = "Intro\nline.\n-----\nTerms of Use\n=====\nText\nhere.";
+        assert_eq!(
+            reflow_notices(ruled),
+            "Intro line.\n-----\nTerms of Use\n=====\nText here."
         );
     }
 
@@ -2028,5 +2066,26 @@ mod tests {
         dialogs.open(&mut core, &mut stack, DialogId::About, T);
         assert_eq!(dialogs.notices(), first);
         assert_eq!(first, about_notices());
+    }
+
+    #[test]
+    fn about_shows_the_notice_of_the_title_art_first_and_once() {
+        let mut core = FakeCore::default();
+        let mut stack = ScreenStack::new();
+        let mut dialogs = Dialogs::new();
+        dialogs.open(&mut core, &mut stack, DialogId::About, T);
+        assert!(!dialogs.notices().contains("Logo notice."));
+        dialogs.answer(
+            &mut core,
+            &mut stack,
+            DialogId::About,
+            DialogAnswer::Close,
+            T,
+        );
+        dialogs.set_art_notice("Logo notice.");
+        dialogs.open(&mut core, &mut stack, DialogId::About, T);
+        assert!(dialogs.notices().starts_with("Logo notice.\n\n"));
+        assert_eq!(dialogs.notices().matches("Logo notice.").count(), 1);
+        assert_eq!(dialogs.notices(), about_notices_with("Logo notice."));
     }
 }

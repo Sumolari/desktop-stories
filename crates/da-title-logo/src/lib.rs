@@ -21,7 +21,12 @@ use da_ui_model::{
 pub const ART: TitleArt = TitleArt {
     size: shapes::SIZE,
     draw: items,
+    notice: NOTICE,
 };
+
+/// The license of this crate (the folder `LICENSE`: the source of the letter shapes and the
+/// `ShyFonts` terms), for the About page.
+pub const NOTICE: &str = include_str!("../LICENSE");
 
 /// The colors of "ADVENTURES", from the top of each letter to its bottom.
 const FIRE: [(f32, Rgba); 5] = [

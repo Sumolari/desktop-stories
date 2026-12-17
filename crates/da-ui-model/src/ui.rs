@@ -386,6 +386,9 @@ impl Ui {
     /// name as text. The art of a game comes from the host, not from this crate.
     pub fn set_title_art(&mut self, art: Option<crate::hud::TitleArt>) {
         self.title_art = art;
+        self.modal
+            .dialogs
+            .set_art_notice(art.map_or("", |art| art.notice));
     }
 
     /// Tells the pointers of the device: whether its primary pointer is coarse (a touch

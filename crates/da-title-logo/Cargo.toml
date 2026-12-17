@@ -3,7 +3,8 @@ name = "da-title-logo"
 description = "The title logo of Desktop Adventures for the UI. Its letter shapes come from the SF Fedora fonts (ShyFonts), free for non-commercial use only: keep it out of other programs"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+# Not the workspace license: see LICENSE in this folder.
+license-file = "LICENSE"
 publish.workspace = true
 
 [dependencies]

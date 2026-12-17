@@ -691,6 +691,7 @@ fn the_title_shows_the_name_as_text_without_art_and_the_art_in_its_room() {
     let art = TitleArt {
         size: (4.0, 1.0),
         draw: test_art,
+        notice: "",
     };
     for viewport in viewports() {
         let layout = compute_layout(viewport);

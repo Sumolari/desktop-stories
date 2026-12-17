@@ -417,10 +417,15 @@ impl Game {
             .map_err(GameError::Failed)
     }
 
-    /// The licenses of the data of other projects in the program.
+    /// The licenses of the data of other projects in the program, with the license of the
+    /// title logo first.
     #[must_use]
     pub fn notices(&self) -> String {
-        da_frontend::notices()
+        format!(
+            "{}\n\n{}",
+            da_title_logo::NOTICE.trim(),
+            da_frontend::notices()
+        )
     }
 
     /// The names of the music synthesizers that can play (see `Play::synthesizers`).
