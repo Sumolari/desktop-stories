@@ -189,8 +189,6 @@ pub enum HostRequest {
     /// The map shows the zone picture of `zone` for the first time: get it with
     /// [`Ui::map_miniature`] and upload it as the texture of [`GamePicture::texture`].
     UploadMiniature(u16),
-    /// Change to the classic window of the host (`true`) or back (Options, Debug tab).
-    Classic(bool),
     /// The player chose another synthesizer: after a failed load, the host may load the
     /// SoundFont again.
     RetrySoundFont,

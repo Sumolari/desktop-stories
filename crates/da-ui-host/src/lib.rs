@@ -139,7 +139,7 @@ impl UiHost {
         }
     }
 
-    /// The UI model, for the settings of the host (pointers, classic switch, notes).
+    /// The UI model, for the settings of the host (pointers, notes).
     #[must_use]
     pub const fn ui(&self) -> &Ui {
         &self.ui

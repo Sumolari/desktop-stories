@@ -81,23 +81,6 @@ impl HelpView {
         lines
     }
 
-    /// The pictures that show: the dialog line of the top of each one (less than 1 when it
-    /// starts above the text lines) and its number.
-    pub fn pictures(&self, help: &Help) -> Vec<(isize, u16)> {
-        let signed = |value: usize| isize::try_from(value).unwrap_or(isize::MAX);
-        self.layout(help)
-            .pictures
-            .into_iter()
-            .filter(|&(line, number)| {
-                let height = help.pictures.get(&number).map_or(0, |picture| {
-                    picture.height.div_ceil(da_render::DIALOG_LINE_HEIGHT)
-                });
-                line + height > self.top && line < self.top + TEXT_LINES
-            })
-            .map(|(line, number)| (1 + signed(line) - signed(self.top), number))
-            .collect()
-    }
-
     pub fn key(&mut self, help: &Help, code: KeyCode, shift: bool) -> HelpKey {
         let layout = self.layout(help);
         let bottom = layout.lines.len().saturating_sub(TEXT_LINES);
@@ -368,15 +351,6 @@ mod tests {
         let mut view = HelpView::default();
         view.show(2);
         assert_eq!(view.lines(&help)[1..6], ["antes", "", "", "", "después"]);
-        assert_eq!(view.pictures(&help), [(2, 7)]);
-        view.top = 2;
-        assert_eq!(
-            view.pictures(&help),
-            [(0, 7)],
-            "the picture starts above the text"
-        );
-        view.top = 4;
-        assert_eq!(view.pictures(&help), []);
     }
 
     #[test]

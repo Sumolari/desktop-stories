@@ -123,8 +123,7 @@ pub(super) struct Modal {
     /// The help pictures and the zone pictures that the host has.
     pictures: Vec<u16>,
     miniatures: Vec<u16>,
-    /// The classic window switch of the host (web only), and the SoundFont note.
-    classic: Option<bool>,
+    /// The SoundFont note.
     sound_font_note: Option<String>,
     /// The synthesizer at the last frame.
     synthesizer: Option<Synthesizer>,
@@ -322,12 +321,6 @@ impl Ui {
     #[must_use]
     pub fn map_miniature(&self, play: &Play, zone: u16) -> Option<GamePicture> {
         miniature_picture(play, zone)
-    }
-
-    /// The host shows a switch to its classic window (web only): `Some(on)`. The Debug tab
-    /// of Options shows it; a change gives [`HostRequest::Classic`].
-    pub fn set_classic_switch(&mut self, classic: Option<bool>) {
-        self.modal.classic = classic;
     }
 
     /// The state of the SoundFont load of the host, for the Debug tab ("" or `None`: no
@@ -613,7 +606,6 @@ impl Ui {
                         table,
                         key_style,
                         connected,
-                        classic: self.modal.classic,
                         sound_font_note: self.modal.sound_font_note.as_deref(),
                         seed: play.world_seed(),
                         copy: self.platform != super::Platform::TvOs,
@@ -883,10 +875,6 @@ impl Ui {
             OptionsInput::Copy(text) => {
                 self.requests.push(HostRequest::CopyText(text));
                 self.modal.seed_copied_until = Some(time + SEED_COPIED);
-            }
-            OptionsInput::Classic(on) => {
-                self.requests.push(HostRequest::Classic(on));
-                self.stack.close(play, ScreenId::Options, time);
             }
         }
         self.modal.pages += 1;

@@ -81,8 +81,6 @@ impl WebGame {
             .set_debug_mode(debug && cfg!(feature = "dev-tools"));
         // Before the first world: the modern UI has no music guard, so the start music plays.
         self.play.set_ui_mode(da_frontend::UiMode::Modern);
-        // The page has the classic view: the Debug tab of Options shows its switch.
-        host.ui_mut().set_classic_switch(Some(false));
         self.ui = Some(host);
     }
 
@@ -619,8 +617,7 @@ mod request {
 
     /// A request of the UI to the page. `kind` is `openFile`, `saveFile` (with `name` and
     /// `bytes`), `openUrl` (with `url`), `fullscreen` (with `on`), `mute` (with `on`),
-    /// `classic` (with `on`: change to the classic view), `retrySoundFont`, `quit`,
-    /// or `copyText` (with `text`: put it on the clipboard).
+    /// `retrySoundFont`, `quit`, or `copyText` (with `text`: put it on the clipboard).
     #[wasm_bindgen(getter_with_clone)]
     pub struct UiRequest {
         pub kind: String,
@@ -663,10 +660,6 @@ mod request {
                 HostRequest::Mute(on) => {
                     out.on = on;
                     "mute"
-                }
-                HostRequest::Classic(on) => {
-                    out.on = on;
-                    "classic"
                 }
                 HostRequest::RetrySoundFont => "retrySoundFont",
                 HostRequest::CopyText(text) => {

@@ -10,12 +10,9 @@ mod ring;
 mod window;
 mod zone;
 
-use std::ops::Range;
-
 use da_engine::generator::SIDE;
 use da_engine::{Command, MapScene, Point, Scene, SlideScene, map_view};
 use da_formats::GameData;
-use da_formats::help::Picture;
 use da_formats::image::IndexedImage;
 use da_formats::palette::Palette;
 use da_formats::tile::TILE_SIZE;
@@ -26,7 +23,7 @@ pub use ring::{
     BlockedTiles, Edge, OldZone, RING_SIZE, RingEdges, RingFrame, RingPicture, RingRect, RingStep,
     RingStyle, RingTiles, RingZone, play_area_ring_frame, ring_tiles,
 };
-pub use window::{play_area_frame, tile_rgba, window_frame, window_palette};
+pub use window::{play_area_frame, tile_rgba, window_palette};
 pub use zone::{
     MissingTile, Shift, TRANSPARENT_INDEX, render_cells, render_zone, render_zone_with, tile_atlas,
 };
@@ -49,10 +46,6 @@ const TEXT_SCALE: usize = 2;
 const TEXT_MARGIN: usize = 8;
 const LINE_SPACING: usize = 18;
 const TEXT_COLOR: [u8; 3] = [255, 255, 255];
-/// The debug lines are on the play area, which is small: smaller text.
-const DEBUG_TEXT_SCALE: usize = 1;
-const DEBUG_MARGIN: usize = 4;
-const DEBUG_LINE_SPACING: usize = 9;
 
 /// An image with 3 bytes (red, green, blue) for each pixel, row by row.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -415,139 +408,11 @@ fn draw_scaled_text(
 /// The pixels from one line of a front-end dialog to the next: the height of the bubble
 /// font.
 pub const DIALOG_LINE_HEIGHT: usize = 13;
-const DIALOG_MARGIN: usize = 8;
 
-/// The width of `text` in pixels in a dialog of [`draw_dialog`].
+/// The width of `text` in pixels in the font of the text bubbles.
 #[must_use]
 pub fn dialog_text_width(text: &str) -> usize {
     usize::try_from(bdf_font::BUBBLE.width(text)).unwrap_or(0)
-}
-
-/// A picture in a dialog of [`draw_dialog`]: its top is at the top of dialog line `line`
-/// (less than 0 when it starts above the first line), and it shows only in the dialog
-/// lines `lines`.
-pub struct DialogPicture<'a> {
-    pub line: isize,
-    pub lines: Range<usize>,
-    pub picture: &'a Picture,
-}
-
-/// Draws a modal dialog of the front ends: `lines` in black, in the font of the text
-/// bubbles, on a white box with a black border in the middle of RGBA pixels in rows of
-/// `width` pixels, and the `pictures` in their lines.
-pub fn draw_dialog(
-    rgba: &mut [u8],
-    width: usize,
-    lines: &[String],
-    pictures: &[DialogPicture<'_>],
-) {
-    const PAPER: u8 = 0;
-    const INK: u8 = 1;
-    let font = &*bdf_font::BUBBLE;
-    let height = rgba.len() / (width * 4).max(1);
-    let text_width = lines
-        .iter()
-        .map(|line| usize::try_from(font.width(line)).unwrap_or(0))
-        .max()
-        .unwrap_or(0);
-    let box_width = (text_width + 2 * DIALOG_MARGIN).min(width);
-    let box_height = (lines.len() * DIALOG_LINE_HEIGHT + 2 * DIALOG_MARGIN).min(height);
-    let mut image = IndexedImage {
-        width: box_width,
-        height: box_height,
-        pixels: vec![PAPER; box_width * box_height],
-    };
-    for y in 0..box_height {
-        for x in 0..box_width {
-            if x == 0 || y == 0 || x + 1 == box_width || y + 1 == box_height {
-                image.pixels[y * box_width + x] = INK;
-            }
-        }
-    }
-    for (index, line) in lines.iter().enumerate() {
-        let top = DIALOG_MARGIN + index * DIALOG_LINE_HEIGHT;
-        let (Ok(x), Ok(y)) = (i32::try_from(DIALOG_MARGIN), i32::try_from(top)) else {
-            continue;
-        };
-        font.draw(&mut image, x, y, line, INK);
-    }
-    let left = (width - box_width) / 2;
-    let top = (height - box_height) / 2;
-    for (row, pixels) in image.pixels.chunks_exact(box_width.max(1)).enumerate() {
-        for (column, &pixel) in pixels.iter().enumerate() {
-            let start = ((top + row) * width + left + column) * 4;
-            let value = if pixel == INK { 0 } else { u8::MAX };
-            rgba[start..start + 4].copy_from_slice(&[value, value, value, u8::MAX]);
-        }
-    }
-    for picture in pictures {
-        draw_dialog_picture(rgba, width, (left, top), (box_width, box_height), picture);
-    }
-}
-
-fn draw_dialog_picture(
-    rgba: &mut [u8],
-    width: usize,
-    (left, top): (usize, usize),
-    (box_width, box_height): (usize, usize),
-    shown: &DialogPicture<'_>,
-) {
-    let picture = shown.picture;
-    let first = shown.lines.start * DIALOG_LINE_HEIGHT;
-    let end = shown.lines.end * DIALOG_LINE_HEIGHT;
-    let line_top = shown.line * isize::try_from(DIALOG_LINE_HEIGHT).unwrap_or(0);
-    for (row, pixels) in picture
-        .pixels
-        .chunks_exact(picture.width.max(1))
-        .enumerate()
-    {
-        let Ok(y) = usize::try_from(line_top + isize::try_from(row).unwrap_or(isize::MAX)) else {
-            continue;
-        };
-        if y < first || y >= end || DIALOG_MARGIN + y + 1 >= box_height {
-            continue;
-        }
-        for (column, &[red, green, blue]) in pixels.iter().enumerate() {
-            if DIALOG_MARGIN + column + 1 >= box_width {
-                break;
-            }
-            let start = ((top + DIALOG_MARGIN + y) * width + left + DIALOG_MARGIN + column) * 4;
-            rgba[start..start + 4].copy_from_slice(&[red, green, blue, u8::MAX]);
-        }
-    }
-}
-
-/// Draws debug lines in white on a black box at the top left of RGBA pixels in rows of
-/// `width` pixels.
-pub fn draw_debug_lines(rgba: &mut [u8], width: usize, lines: &[String]) {
-    if width == 0 {
-        return;
-    }
-    let advance = (font::GLYPH_WIDTH + 1) * DEBUG_TEXT_SCALE;
-    let longest = lines
-        .iter()
-        .map(|line| line.chars().count())
-        .max()
-        .unwrap_or(0);
-    let box_width = (2 * DEBUG_MARGIN + longest * advance).min(width);
-    let box_height = 2 * DEBUG_MARGIN + lines.len() * DEBUG_LINE_SPACING;
-    for row in rgba.chunks_exact_mut(width * 4).take(box_height) {
-        for pixel in row[..box_width * 4].as_chunks_mut::<4>().0 {
-            *pixel = [0, 0, 0, u8::MAX];
-        }
-    }
-    for (line, text) in lines.iter().enumerate() {
-        let top = DEBUG_MARGIN + line * DEBUG_LINE_SPACING;
-        let white = [u8::MAX; 4];
-        draw_scaled_text(
-            rgba,
-            width,
-            &white,
-            (DEBUG_MARGIN, top),
-            text,
-            DEBUG_TEXT_SCALE,
-        );
-    }
 }
 
 #[cfg(test)]
@@ -645,23 +510,6 @@ mod tests {
             [254, 255, 256, 287].map(|y| exact(down, (0, 0), 0, y)),
             [old, old, 100, 131]
         );
-    }
-
-    #[test]
-    fn debug_lines_are_white_on_a_black_box_and_use_only_characters_of_the_font() {
-        let text = "fps 59.9  avg 60.0  1% low 48.2".to_owned();
-        assert!(
-            text.chars()
-                .all(|character| font::glyph(character).is_some())
-        );
-        let width = 400;
-        let mut rgba = vec![7; width * 100 * 4];
-        draw_debug_lines(&mut rgba, width, &[text]);
-        let pixels = rgba.as_chunks::<4>().0;
-        assert_eq!(pixels[0], [0, 0, 0, 255], "the box");
-        assert!(pixels.contains(&[255; 4]), "the text");
-        assert_eq!(pixels[pixels.len() - 1], [7; 4], "outside the box");
-        draw_debug_lines(&mut [], 0, &["no width".to_owned()]);
     }
 
     #[test]

@@ -84,7 +84,6 @@ fn draw_with(
         table: &table,
         key_style: KeyStyle::Names,
         connected: None,
-        classic: Some(false),
         sound_font_note: None,
         seed: Some(SEED),
         copy: true,

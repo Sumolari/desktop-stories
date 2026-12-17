@@ -180,8 +180,8 @@
             '';
           };
 
-          # Builds `da-viewer` for 64-bit Windows with MinGW:
-          # `nix develop .#windows --command cargo build --package da-viewer --release`.
+          # Builds for 64-bit Windows with MinGW, with SDL3:
+          # `nix develop .#windows --command cargo build --package <crate> --release`.
           # Put `SDL3.dll` (in `$SDL3_DLL_DIR`) next to the program.
           windows =
             let

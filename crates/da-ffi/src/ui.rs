@@ -87,10 +87,6 @@ pub enum UiRequest {
     Mute {
         on: bool,
     },
-    /// Change to the classic window (`on`) or back.
-    Classic {
-        on: bool,
-    },
     CopyText {
         text: String,
     },
@@ -155,8 +151,6 @@ impl Game {
         };
         let mut host = UiHost::new(platform, clock, debug);
         host.ui_mut().set_pointers(touch_screen, fine_pointer);
-        // The app has the classic window: the Debug tab of Options shows its switch.
-        host.ui_mut().set_classic_switch(Some(false));
         let mut inner = self.lock();
         inner.play.set_debug_mode(debug);
         // Before the first world: the modern UI has no music guard, so the start music plays.
@@ -579,7 +573,6 @@ fn request(request: HostRequest) -> Option<UiRequest> {
         HostRequest::OpenUrl(url) => UiRequest::OpenUrl { url },
         HostRequest::Fullscreen(on) => UiRequest::Fullscreen { on },
         HostRequest::Mute(on) => UiRequest::Mute { on },
-        HostRequest::Classic(on) => UiRequest::Classic { on },
         HostRequest::CopyText(text) => UiRequest::CopyText { text },
         HostRequest::Quit => UiRequest::Quit,
     })

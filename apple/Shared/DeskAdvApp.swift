@@ -17,17 +17,6 @@ struct DeskAdvApp: App {
             }
         }
         #if os(macOS)
-        .commands {
-            CommandMenu("Vista") {
-                Picker("Presentación", selection: $model.presentation) {
-                    ForEach(Presentation.allCases) { presentation in
-                        Text(presentation.title).tag(presentation)
-                    }
-                }
-            }
-        }
-        #endif
-        #if os(macOS)
         Settings {
             VolumeView(model: model)
         }

@@ -14,10 +14,9 @@ import { createA11yMirror } from "./a11y-mirror.js";
 /**
  * Makes the host in `container` (an element that fills the window), with the hidden input
  * for world files `fileInput`. `forceCpu` (`?cpu`) skips the GPU. `log` gets lines for the
- * log. `onClassic(on)` changes to the classic view (Options, Debug tab). Gives the host after
- * the choice of the renderer.
+ * log. Gives the host after the choice of the renderer.
  */
-export async function createUiHost(game, { container, a11yLayer, fileInput, forceCpu, log, onClassic }) {
+export async function createUiHost(game, { container, a11yLayer, fileInput, forceCpu, log }) {
   let canvas = null;
   let context = null;
   let touch = false;
@@ -158,9 +157,6 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
           break;
         case "mute":
           setMuted(request.on);
-          break;
-        case "classic":
-          onClassic?.(request.on);
           break;
         case "retrySoundFont":
           retrySoundFont();
@@ -382,12 +378,6 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
     },
     focus(active) {
       game.ui_focus(active, performance.now());
-    },
-    /** Draws all again (after the classic view was on the screen). */
-    redraw() {
-      setViewport();
-      mirror.clear();
-      mirror.apply(game.ui_a11y_full());
     },
   };
 }

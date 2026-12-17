@@ -158,7 +158,6 @@ fn build_at(page: &mut OptionsPage, core: &FakeCore, layout: &Layout) -> PageOut
         table: &core.table,
         key_style: KeyStyle::Names,
         connected: None,
-        classic: Some(false),
         sound_font_note: None,
         seed: Some(SEED),
         copy: true,
@@ -530,16 +529,7 @@ fn the_debug_tab_has_the_debug_panel_switches_and_tools() {
     let names: Vec<_> = switches.iter().filter_map(|s| s.name.clone()).collect();
     assert_eq!(
         names,
-        [
-            "Frame statistics",
-            "Windows 95 music",
-            "Zone border lines",
-            "Classic Windows 3.1 window"
-        ]
-    );
-    assert_eq!(
-        page.click(&mut core, ids::CLASSIC, PointF::new(0.0, 0.0)),
-        OptionsInput::Classic(true)
+        ["Frame statistics", "Windows 95 music", "Zone border lines",]
     );
     assert_eq!(
         page.click(

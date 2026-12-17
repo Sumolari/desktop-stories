@@ -3,23 +3,6 @@ import QuartzCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// How the app shows the game.
-enum Presentation: String, CaseIterable, Identifiable {
-    /// The window of the original, drawn by the game.
-    case classic
-    /// The play area, drawn by the game, with native controls for the other parts.
-    case native
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .classic: return "Ventana original"
-        case .native: return "Controles nativos"
-        }
-    }
-}
-
 #if !os(tvOS)
 /// A world file of "Guardar Mundo", for the save box of the system. tvOS has no file
 /// boxes, so it has no world files.
@@ -50,9 +33,6 @@ final class GameModel: ObservableObject {
     }
 
     @Published private(set) var phase: Phase = .missingFiles("")
-    @Published var presentation: Presentation = .classic {
-        didSet { needsPicture = true }
-    }
     /// The window parts for the native controls; it changes only when they change.
     @Published private(set) var hud: Hud?
     @Published private(set) var status = ""
@@ -178,19 +158,12 @@ final class GameModel: ObservableObject {
     }
 
     private func showPicture(_ game: Game) {
-        switch presentation {
-        case .classic:
-            if let picture = try? game.picture() {
-                surface.show(picture)
-            }
-        case .native:
-            if let picture = try? game.playArea(withText: false) {
-                surface.show(picture)
-            }
-            let hud = game.hud()
-            if hud != self.hud {
-                self.hud = hud
-            }
+        if let picture = try? game.playArea(withText: false) {
+            surface.show(picture)
+        }
+        let hud = game.hud()
+        if hud != self.hud {
+            self.hud = hud
         }
         let status = game.status()
         if status != self.status {
@@ -252,16 +225,11 @@ final class GameModel: ObservableObject {
 
     // MARK: Input from the views
 
-    /// A pointer event at a pixel of the picture that shows.
+    /// A pointer event at a pixel of the play area.
     func pointer(_ kind: PointerKind, x: Int32, y: Int32) {
         guard let game, let layout else { return }
-        switch presentation {
-        case .classic:
-            game.pointer(kind: kind, x: x, y: y, timeMs: Self.now)
-        case .native:
-            game.pointer(
-                kind: kind, x: x + layout.playLeft, y: y + layout.playTop, timeMs: Self.now)
-        }
+        game.pointer(
+            kind: kind, x: x + layout.playLeft, y: y + layout.playTop, timeMs: Self.now)
     }
 
     /// A key event with its W3C names. Returns whether the game uses the key.

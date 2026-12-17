@@ -1,7 +1,6 @@
 //! The parts of the main window other than the play area, as values: a shell that draws
 //! its own controls (native or in its own style) shows these next to
-//! [`crate::Play::play_area`]. A shell that shows the window of the original uses
-//! [`crate::Play::picture`] and does not need them.
+//! [`crate::Play::play_area`].
 
 use da_engine::{GameEnd, Neighbors, Scene};
 

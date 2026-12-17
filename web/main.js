@@ -3,12 +3,10 @@
 // input at the time when it happened. The game decides what each control means and gives
 // the help texts; the page only gives the events.
 //
-// The page has two views. The default is the Rust UI (app/ui-host.js): one canvas that
-// Rust draws. The classic view (classic.js), with the picture of the Windows 3.1 window and
-// the side panel, is a debug view: only with `?debug` (for example
-// http://localhost:8000/?debug), and then a button switches the views. `?debug` works only
-// with the build of the development server (`da-web serve`, `WebGame.debug_allowed()`):
-// the release build has no debug mode. In debug mode the file form also takes the driver
+// The page shows the Rust UI (app/ui-host.js): one canvas that Rust draws. `?debug` (for
+// example http://localhost:8000/?debug) shows the debug overlay and the Debug tab of Options.
+// It works only with the build of the development server (`da-web serve`,
+// `WebGame.debug_allowed()`): the release build has no debug mode. In debug mode the file form also takes the driver
 // files of the Windows synthesizers and a synthesizer choice. `?cpu` makes the
 // Rust UI draw with the CPU. `?tv` makes the Rust UI act as on tvOS (Siri Remote, layout
 // T1) and a gamepad stands in for the remote: A is the press, X is Play/Pause, Start is
@@ -23,7 +21,6 @@ import { createUiHost } from "./app/ui-host.js";
 import { createBench, histogram, histogramText } from "./app/bench.js";
 import { createFpsChart } from "./app/fps-chart.js";
 import { keepScreenOn, screenLockState } from "./app/wake-lock.js";
-import { createClassic, firstZone, log, startWith } from "./classic.js";
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -33,6 +30,9 @@ const benchSeconds = params.has("bench") ? Number(params.get("bench")) || 60 : 0
 let bench = null;
 let fpsChart = null;
 let lastFrame = 0;
+
+/** The log of the game and the page goes to the console of the browser. */
+const log = (line) => console.log(line);
 
 /** Shows on the page that the game stopped, and why: the frame loop stops then. */
 function showStop(message) {
@@ -51,10 +51,7 @@ globalThis.daShowPanic = showStop;
 let stopped = false;
 
 let game = null;
-let classic = null;
 let host = null;
-// The classic view is on the screen (debug mode only).
-let classicView = false;
 // The page keeps DESKADV.INI of the game (options, games won, history of the world
 // generator) in the storage of the browser.
 const PROFILE_KEY = "DESKADV.INI";
@@ -106,11 +103,13 @@ if (!game) {
 function startProgram() {
   keepScreenOn(log);
   const kept = bench ? null : keptWorld();
-  startWith(() => {
+  try {
     if (bench) bench.start();
     else if (kept) game.open_world(kept, performance.now());
     else game.start_world();
-  });
+  } catch (error) {
+    showStop(error?.stack ?? String(error));
+  }
   if (debug && params.has("speech")) {
     const words = "Hola, Dr. Jones. Soy un autor americano que está investigando los templos mayas. ";
     setTimeout(() => game.debug_show_text(words.repeat(8)), 8000);
@@ -124,11 +123,10 @@ function platformName() {
 
 /** Starts the page with the bytes of the two game files. */
 async function begin(daw, exe) {
-  game = new WebGame(daw, exe, firstZone());
+  game = new WebGame(daw, exe, 0);
   addFile(game, "deskadv.exe", exe, log);
   game.load_profile(localStorage.getItem(PROFILE_KEY) ?? "");
   savedProfileChanges = game.profile_changes();
-  classic = createClassic(game);
   $("load").hidden = true;
   game.ui_start(
     platformName(),
@@ -137,17 +135,13 @@ async function begin(daw, exe) {
     debug,
   );
   if (params.has("tv")) game.ui_set_tv_stand_in(params.get("tv") || "clickpad");
-  showView(false);
+  $("ui").hidden = false;
   host = await createUiHost(game, {
     container: $("ui"),
     a11yLayer: $("a11y"),
     fileInput: $("world-file"),
     forceCpu,
     log,
-    onClassic: (on) => {
-      showView(on);
-      if (!on) host.redraw();
-    },
   });
   if (benchSeconds > 0) {
     let soundFont = "";
@@ -187,21 +181,8 @@ async function begin(daw, exe) {
   if (debug) {
     $("debug").hidden = false;
     $("renderer").textContent = host.choice;
-    $("switch-view").addEventListener("click", () => {
-      showView(!classicView);
-      if (!classicView) host.redraw();
-    });
   }
   requestAnimationFrame(frame);
-}
-
-/** Shows the classic view (`on`) or the Rust UI. */
-function showView(on) {
-  classicView = on;
-  document.body.dataset.view = on ? "classic" : "ui";
-  $("ui").hidden = on;
-  classic.show(on);
-  $("switch-view").textContent = on ? "Rust UI" : "Classic view";
 }
 
 // Any key, press or release on the page lets Web Audio start, also on the buttons around the
@@ -215,19 +196,13 @@ window.addEventListener("keydown", (event) => {
   const input = event.target instanceof HTMLInputElement && !("gameKeys" in event.target.dataset);
   if (!host || input || event.target instanceof HTMLSelectElement) return;
   audio.startAudio();
-  const used = classicView
-    ? game.key(event.code, event.key, true, event.timeStamp)
-    : host.key(event, true);
-  if (used) event.preventDefault();
+  if (host.key(event, true)) event.preventDefault();
   serveWorldFiles(game, $("world-file"));
 });
 
 window.addEventListener("keyup", (event) => {
   if (!host) return;
-  const used = classicView
-    ? game.key(event.code, event.key, false, event.timeStamp)
-    : host.key(event, false);
-  if (used) event.preventDefault();
+  if (host.key(event, false)) event.preventDefault();
 });
 
 $("world-file").addEventListener("change", async (event) => {
@@ -236,21 +211,18 @@ $("world-file").addEventListener("change", async (event) => {
   if (!file) return;
   const bytes = new Uint8Array(await file.arrayBuffer());
   // The Rust UI closes its screens and shows the no-journal note when it must.
-  if (classicView) game.open_world(bytes, performance.now());
-  else game.ui_open_file(bytes, performance.now());
+  game.ui_open_file(bytes, performance.now());
 });
 
 // The original pauses while its window is not active.
 window.addEventListener("blur", () => {
   if (!host) return;
   game.release_keyboard(performance.now());
-  if (classicView) game.set_window_active(false, performance.now());
-  else host.focus(false);
+  host.focus(false);
 });
 window.addEventListener("focus", () => {
   if (!host) return;
-  if (classicView) game.set_window_active(true, performance.now());
-  else host.focus(true);
+  host.focus(true);
 });
 // A hidden page is as a minimized window of the original: the sounds wait.
 document.addEventListener("visibilitychange", () => {
@@ -266,16 +238,6 @@ window.addEventListener("pagehide", () => {
   if (!bench) keepWorld(game, performance.now(), true);
 });
 
-// The browser gives the state of a gamepad only when the page asks for it, so each frame
-// gives a poll of each gamepad with the standard mapping.
-function pollGamepads(time) {
-  for (const pad of navigator.getGamepads()) {
-    if (pad?.mapping !== "standard") continue;
-    const buttons = Uint8Array.from(pad.buttons, (button) => (button.pressed ? 1 : 0));
-    game.gamepad(pad.index, buttons, Float32Array.from(pad.axes), time);
-  }
-}
-
 window.addEventListener("gamepadconnected", (event) => {
   if (!game) return;
   const pad = event.gamepad;
@@ -284,7 +246,6 @@ window.addEventListener("gamepadconnected", (event) => {
     return;
   }
   log(`gamepad ${pad.index}: ${pad.id}`);
-  classic.showGamepad(event.gamepad.id);
 });
 
 window.addEventListener("gamepaddisconnected", (event) => {
@@ -357,7 +318,6 @@ function keepMetrics(time, fps, mean) {
     renderer: $("renderer").textContent,
     gpu_notes: host?.gpuNotes ?? [],
     screen_lock: screenLockState(),
-    view: classicView ? "classic" : "new",
     viewport: `${innerWidth}x${innerHeight}@${devicePixelRatio}`,
     agent: navigator.userAgent,
   }));
@@ -415,14 +375,8 @@ function frame(time) {
 function runFrame(time) {
   const start = performance.now();
   if (debug) showPadState();
-  if (classicView) {
-    pollGamepads(time);
-    if (game.frame(time)) classic.draw();
-    classic.frame();
-  } else {
-    host.pollGamepads(time);
-    timed("draw", () => host.frame(time));
-  }
+  host.pollGamepads(time);
+  timed("draw", () => host.frame(time));
   audio.loadSoundFont(game);
   serveWorldFiles(game, $("world-file"));
   timed("audio", () => audio.playAudio(game, time));

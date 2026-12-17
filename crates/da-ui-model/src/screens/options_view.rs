@@ -41,8 +41,7 @@
 //!
 //! Each input gives an [`OptionsInput`]: `Used` needs only a new frame; `Close` closes
 //! Options; `Open` opens a dialog on top of Options ([`crate::ui::Ui::open_dialog`]);
-//! `DebugTool` asks for [`Play::debug_action`] (and closes Options when `close` is true);
-//! `Classic` asks the host to change to the classic window and closes Options.
+//! `DebugTool` asks for [`Play::debug_action`] (and closes Options when `close` is true).
 //!
 //! # Ids
 //!
@@ -99,7 +98,6 @@ pub mod ids {
     /// The tab panel: the scroll area.
     pub const PANEL: WidgetId = WidgetId(7003);
     pub const RESET_ALL: WidgetId = WidgetId(7004);
-    pub const CLASSIC: WidgetId = WidgetId(7006);
     pub const DIFFICULTY: WidgetId = WidgetId(7007);
     pub const SPEED: WidgetId = WidgetId(7008);
     /// The Copy button of the world seed (Game tab).
@@ -301,9 +299,6 @@ pub struct OptionsView<'a> {
     pub key_style: KeyStyle,
     /// The family of the connected standard gamepad, if any.
     pub connected: Option<PadFamily>,
-    /// The classic window switch of the host (web only): `Some(on)` shows it in the Debug
-    /// tab.
-    pub classic: Option<bool>,
     /// The state of the SoundFont of the modern synthesizer, for the Sound tab.
     pub sound_font_note: Option<&'a str>,
     /// The seed of the world now (`Play::world_seed`), for the Game tab.
@@ -330,8 +325,6 @@ pub enum OptionsInput {
     Open(DialogId),
     /// Do the debug tool `name` ([`Play::debug_action`]); then close Options if `close`.
     DebugTool { name: String, close: bool },
-    /// Close Options and change to the classic window (`true`) or back.
-    Classic(bool),
     /// Put this text on the clipboard of the system (the Copy button of the seed).
     Copy(String),
 }
@@ -368,7 +361,6 @@ pub struct OptionsPage {
     order: Vec<WidgetId>,
     places: Vec<Focusable>,
     tracks: Vec<(WidgetId, RectF)>,
-    classic: Option<bool>,
     /// The world seed at the last build, for the Copy button.
     seed: Option<i32>,
 }
@@ -460,7 +452,6 @@ impl OptionsPage {
         )]
         let k = layout.viewport.dpr as f32;
         self.k = k;
-        self.classic = view.classic;
         self.seed = view.seed;
         let tab = self.logic.shown_tab(view.values.debug);
         let in_sheet = view.sheet.placement == DialogPlacement::Sheet;
@@ -1029,11 +1020,6 @@ impl OptionsPage {
             self.logic.reset_all_bindings(core);
             return OptionsInput::Used;
         }
-        if id == ids::CLASSIC {
-            return self
-                .classic
-                .map_or(OptionsInput::Unused, |on| OptionsInput::Classic(!on));
-        }
         if let Some(index) = tab_index(id) {
             let names = tabs(core.debug_mode());
             if let Some(&tab) = names.get(index) {
@@ -1324,9 +1310,6 @@ fn debug_tab(body: &mut Body<'_>, view: &OptionsView<'_>) {
             values.toggles.is_on(info.toggle),
             Some(info.description),
         );
-    }
-    if let Some(on) = view.classic {
-        body.switch(ids::CLASSIC, "Classic Windows 3.1 window", on, None);
     }
     body.group("Music synthesizer");
     // The Windows synthesizers show only with their driver files (msadlib.drv, sb16.vxd).

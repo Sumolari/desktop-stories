@@ -65,8 +65,7 @@ fn a_chosen_seed_alone_decides_the_world() {
     assert_eq!(used.world_map(), fresh.world_map());
 }
 
-/// The menu of the original has "Nuevo Mundo" off while a speech is open, and so does the
-/// classic view. The New game dialog of the new UI starts the world also then.
+/// The menu of the original has "Nuevo Mundo" off while a speech is open. The New game dialog of the new UI starts the world also then.
 #[test]
 #[ignore = "needs the original game files in binary/"]
 fn the_new_ui_starts_a_chosen_world_while_a_speech_is_open() {
@@ -785,13 +784,13 @@ fn a_new_world_closes_the_view_first() {
     run.play.advance_to(start);
     assert_eq!(run.play.status(), "world start");
     let center = |run: &Run| {
-        let picture = run.play.picture().unwrap();
-        let at = ((12 + 144) * picture.width + 12 + 144) * 4;
+        let picture = run.play.play_area(false).unwrap();
+        let at = (144 * picture.width + 144) * 4;
         picture.rgba[at..at + 3].to_vec()
     };
     let corner = |run: &Run| {
-        let picture = run.play.picture().unwrap();
-        let at = (14 * picture.width + 14) * 4;
+        let picture = run.play.play_area(false).unwrap();
+        let at = (2 * picture.width + 2) * 4;
         picture.rgba[at..at + 3].to_vec()
     };
     assert_eq!(corner(&run), [0, 0, 0], "pass 0 covers the edge ring");

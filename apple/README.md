@@ -75,16 +75,10 @@ open "apple/build/DerivedData/Build/Products/Debug/Aventuras de Despacho.app" --
 
 ## Presentation of the old iOS and tvOS app
 
-The game gives two kinds of output:
-
-- The classic window: the full window of the original, drawn by the game (`picture`).
-- Layers: the play area alone (`play_area`), and a model of the other window parts
-  (`hud`), with the item pictures (`item_picture`). The app draws the window parts with
-  native controls.
-
-The app has both. On macOS, select the presentation in the menu "Vista". On iOS and tvOS,
-use the button at the top right. The native controls are a first version. Each platform
-gets its own controls later.
+The game gives the play area alone (`play_area`), and a model of the other window parts
+(`hud`), with the item pictures (`item_picture`). The app draws the window parts with
+native controls. The button at the top right opens the volume. The native controls are a
+first version. Each platform gets its own controls later.
 
 The picture keeps its shape in a window of any size, with black bars. When there is room,
 each game pixel is a whole number of screen pixels. All windows can change size,

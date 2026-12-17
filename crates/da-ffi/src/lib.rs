@@ -588,14 +588,6 @@ impl Game {
         self.lock().play.open_world(bytes, duration(time_ms));
     }
 
-    /// The picture of the window of the original.
-    ///
-    /// # Errors
-    /// Returns an error when the game data does not have a tile of the zone.
-    pub fn picture(&self) -> Result<Picture, GameError> {
-        Picture::new(self.lock().play.picture().map_err(failed)?)
-    }
-
     /// The play area alone; with `with_text`, with the text bubble of the original.
     ///
     /// # Errors

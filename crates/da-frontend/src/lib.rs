@@ -96,10 +96,6 @@ struct ScrollPress {
     next_repeat: Duration,
 }
 
-/// The debug text of [`Toggle::FrameStats`] changes at most this often, so that it can
-/// be read.
-const FRAME_STATS_UPDATE: Duration = Duration::from_millis(250);
-
 /// A picture with 4 bytes (red, green, blue, alpha) for each pixel, row by row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Picture {
@@ -253,9 +249,6 @@ pub struct Play {
     /// The smooth movement at the last [`Play::advance_to`].
     motion: Motion,
     frame_stats: FrameStats,
-    /// The debug text of [`Toggle::FrameStats`], and when it changed last.
-    frame_stats_text: String,
-    frame_stats_time: Option<Duration>,
     /// The held controls of all devices.
     mixer: Mixer<Action>,
     /// Two neighbor D-pad arrows walk diagonally (the user, 2026-12-13).
@@ -511,8 +504,6 @@ impl Play {
             walk_ticks: 0,
             motion: Motion::default(),
             frame_stats: FrameStats::default(),
-            frame_stats_text: String::new(),
-            frame_stats_time: None,
             mixer: Mixer::new(default_bindings()),
             d_pad: DPadDiagonals::default(),
             world_options: generator::Options {
@@ -549,26 +540,6 @@ impl Play {
     /// [`Play::advance_to`].
     pub fn count_frame(&mut self, now: Duration) {
         self.frame_stats.record(now);
-        if !self.toggles.is_on(Toggle::FrameStats) {
-            return;
-        }
-        let due = self
-            .frame_stats_time
-            .is_none_or(|time| now.saturating_sub(time) >= FRAME_STATS_UPDATE);
-        if !due {
-            return;
-        }
-        self.frame_stats_time = Some(now);
-        let text = self.frame_stats.rates().map_or_default(|rates| {
-            format!(
-                "fps {:.1}  avg {:.1}  1% low {:.1}",
-                rates.now, rates.average, rates.one_percent_low
-            )
-        });
-        if text != self.frame_stats_text {
-            self.frame_stats_text = text;
-            self.redraw = true;
-        }
     }
 
     #[must_use]
@@ -2137,8 +2108,9 @@ impl Play {
         motion
     }
 
-    /// Gives a pointer event, with the pointer at a pixel of [`Play::picture`]. The game
-    /// gets it as a mouse message. Nothing happens on the start-up image.
+    /// Gives a pointer event, with the pointer at a pixel of the client area of the main
+    /// window of the original ([`da_engine::window::CLIENT`]). The game gets it as a mouse
+    /// message. Nothing happens on the start-up image.
     pub fn pointer(&mut self, event: PointerEvent) {
         self.scroll_timer(event.time);
         let in_window = Point {
@@ -2326,39 +2298,10 @@ impl Play {
         }
     }
 
-    /// The picture of the current page: the start-up image, or the client area of the main
-    /// window of the original, with the play area as in the videos of `da-cli render`.
-    ///
-    /// # Errors
-    /// Returns an error when the game data does not have a tile of the zone.
-    pub fn picture(&self) -> Result<Picture, MissingTile> {
-        let (image, palette) = match self.shown_scene() {
-            Some((scene, shifts, text)) => (
-                da_render::window_frame(&self.game, &scene, &shifts, text)?,
-                da_render::window_palette(&da_render::scene_palette(&self.game, &scene)),
-            ),
-            None => (self.game.startup_image.clone(), self.game.palette.clone()),
-        };
-        let mut rgba = image.to_rgba(&palette);
-        if self.toggles.is_on(Toggle::FrameStats) && !self.frame_stats_text.is_empty() {
-            let lines = std::slice::from_ref(&self.frame_stats_text);
-            da_render::draw_debug_lines(&mut rgba, image.width, lines);
-        }
-        if let Some(dialog) = &self.dialog {
-            let pictures = self.dialog_pictures();
-            da_render::draw_dialog(&mut rgba, image.width, &dialog.lines, &pictures);
-        }
-        Ok(Picture {
-            width: image.width,
-            height: image.height,
-            rgba,
-        })
-    }
-
-    /// The play area of [`Play::picture`] alone: the zone, the world map or the start-up
-    /// image. With `with_text` the text bubble of the original shows in it; without, a
-    /// shell shows [`Hud::text`] with its own controls. The dialogs of the front end do
-    /// not show: they are in [`Hud::dialog`].
+    /// The play area alone: the zone, the world map or the start-up image. With `with_text`
+    /// the text bubble of the original shows in it; without, a shell shows [`Hud::text`]
+    /// with its own controls. The dialogs of the front end do not show: they are in
+    /// [`Hud::dialog`].
     ///
     /// # Errors
     /// Returns an error when the game data does not have a tile of the zone.
@@ -2403,31 +2346,6 @@ impl Play {
             height: TILE_SIZE,
             rgba: da_render::tile_rgba(&self.game, item, &palette)?,
         })
-    }
-
-    /// The pictures of the help topic that shows.
-    fn dialog_pictures(&self) -> Vec<da_render::DialogPicture<'_>> {
-        let (
-            Some(help),
-            Some(view),
-            Some(Dialog {
-                kind: DialogKind::Help,
-                ..
-            }),
-        ) = (&self.help, &self.help_view, &self.dialog)
-        else {
-            return Vec::new();
-        };
-        view.pictures(help)
-            .into_iter()
-            .filter_map(|(line, number)| {
-                Some(da_render::DialogPicture {
-                    line,
-                    lines: 1..1 + help::TEXT_LINES,
-                    picture: help.pictures.get(&number)?,
-                })
-            })
-            .collect()
     }
 
     fn action(&mut self, key: Action, time: Duration) {
@@ -2728,19 +2646,8 @@ mod tests {
         });
         let mut play = Play::new(game, 0);
         play.start(0).unwrap();
-        let window = play.picture().unwrap();
         let area = play.play_area(false).unwrap();
         assert_eq!((area.width, area.height), (288, 288));
-        let left = usize::try_from(da_engine::window::PLAY_AREA.left).unwrap();
-        let top = usize::try_from(da_engine::window::PLAY_AREA.top).unwrap();
-        for y in 0..area.height {
-            let start = ((top + y) * window.width + left) * 4;
-            assert_eq!(
-                window.rgba[start..start + area.width * 4],
-                area.rgba[y * area.width * 4..(y + 1) * area.width * 4],
-                "row {y} of the play area"
-            );
-        }
         play.session.as_mut().unwrap().state_mut().message = Some(Message {
             anchor: Point { x: 100, y: 120 },
             text: "Hola".into(),
@@ -3648,9 +3555,7 @@ mod tests {
         assert_eq!(play.motion.hero, Shift::NONE, "without the toggle");
     }
     #[test]
-    fn frame_stats_make_a_text_only_with_the_toggle() {
-        // The test game has no hero tiles, so this test checks the text, not the picture;
-        // `da-render` checks the drawing of the text.
+    fn the_frames_give_the_frame_rates() {
         let mut play = playing();
         let mut now = Duration::ZERO;
         for _ in 0..30 {
@@ -3658,22 +3563,9 @@ mod tests {
             play.count_frame(now);
             play.advance_to(now);
         }
-        assert_eq!(play.frame_stats_text, "", "no text without the toggle");
         assert!(
             play.frame_rates()
                 .is_some_and(|rates| (rates.average - 100.0).abs() < 0.01)
-        );
-        play.set_toggle(Toggle::FrameStats, true);
-        play.advance_to(now);
-        now += Duration::from_millis(10);
-        play.count_frame(now);
-        assert!(play.advance_to(now), "the new text needs a new picture");
-        assert_eq!(play.frame_stats_text, "fps 100.0  avg 100.0  1% low 100.0");
-        now += Duration::from_millis(10);
-        play.count_frame(now);
-        assert!(
-            !play.advance_to(now),
-            "the text changes at most every 250 ms"
         );
     }
 

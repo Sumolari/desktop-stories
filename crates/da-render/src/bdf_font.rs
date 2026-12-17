@@ -1,24 +1,16 @@
-//! Bitmap fonts in place of the Windows fonts of the original, which are not free. They
-//! are Helvetica bitmap fonts of X.Org (`fonts/*.bdf`, license in
-//! `fonts/COPYING.adobe-75dpi`), with the same ascent as the font that they replace.
+//! A bitmap font in place of the Windows font of the original text bubbles, which is not
+//! free. It is a Helvetica bitmap font of X.Org (`fonts/helvB12.bdf`, license in
+//! `fonts/COPYING.adobe-75dpi`), with the same ascent as the font that it replaces.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use da_formats::image::IndexedImage;
 
-/// The font of the inventory names: the original asks Windows for "MS Sans Serif" with a
-/// character height of 14 pixels (`seg4:0x34B4`).
-pub static ITEM_NAMES: LazyLock<Font> =
-    LazyLock::new(|| Font::parse(include_str!("../fonts/helvR14.bdf"), 13));
 /// The font of the text bubbles: the font of their dialog is MS Sans Serif 8 bold, 13
 /// pixels high.
 pub static BUBBLE: LazyLock<Font> =
     LazyLock::new(|| Font::parse(include_str!("../fonts/helvB12.bdf"), 11));
-/// The font of the score: the Windows "System" font of Windows 3.11 (`VGASYS.FON`) is
-/// bold, 16 pixels high, with an ascent of 13 pixels.
-pub static SCORE: LazyLock<Font> =
-    LazyLock::new(|| Font::parse(include_str!("../fonts/helvB14.bdf"), 13));
 
 pub struct Font {
     /// The pixels from the top of the character cell to the baseline.
@@ -146,9 +138,7 @@ mod tests {
     #[test]
     fn the_font_has_the_letters_of_the_spanish_item_names() {
         for character in "AZaz09 ¡¿áéíóúñüÁÉÍÓÚÑÜ".chars() {
-            for font in [&ITEM_NAMES, &BUBBLE] {
-                assert!(font.glyphs.contains_key(&character), "{character:?}");
-            }
+            assert!(BUBBLE.glyphs.contains_key(&character), "{character:?}");
         }
     }
 
@@ -159,12 +149,15 @@ mod tests {
             height: 20,
             pixels: vec![0; 400],
         };
-        ITEM_NAMES.draw(&mut image, 2, 1, "I", 9);
+        BUBBLE.draw(&mut image, 2, 1, "I", 9);
         let lit_rows: Vec<usize> = (0..20)
             .filter(|&y| image.pixels[y * 20..y * 20 + 20].contains(&9))
             .collect();
-        let capital_height = 11;
-        assert_eq!(lit_rows.first(), Some(&(1 + 13 - capital_height)));
-        assert_eq!(lit_rows.last(), Some(&13));
+        assert!(lit_rows.first().is_some_and(|&top| top > 1), "{lit_rows:?}");
+        assert_eq!(
+            lit_rows.last(),
+            Some(&(1 + 11 - 1)),
+            "the ascent of the bubble font is 11"
+        );
     }
 }

@@ -254,8 +254,6 @@ final class GameHost: NSObject {
                 }
             case .mute(let on):
                 audio?.muted = on || Self.alwaysMuted
-            case .classic:
-                print("UI: the classic window is not in the macOS app yet")
             case .copyText(let text):
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(text, forType: .string)

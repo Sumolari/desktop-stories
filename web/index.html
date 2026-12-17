@@ -8,23 +8,6 @@
 <meta name="theme-color" content="#17130f">
 <title>Desktop Adventures</title>
 <style>
-  /* The classic view (classic.js): the page of the first port, with no change. */
-  [data-view="classic"] { color-scheme: light dark; font-family: system-ui, sans-serif; }
-  [data-view="classic"] #classic { margin: 0 auto; padding: 1rem; max-width: 60rem; display: grid;
-         gap: 1rem; grid-template-columns: auto 1fr; align-items: start; }
-  #classic header { grid-column: 1 / -1; }
-  #classic h1 { font-size: 1.2rem; margin: 0; }
-  #classic canvas { width: min(36rem, 90vw); image-rendering: pixelated; background: #000;
-           display: block;
-           touch-action: none; user-select: none; -webkit-user-select: none;
-           -webkit-touch-callout: none; }
-  #status { font-variant-numeric: tabular-nums; margin: .5rem 0 0; }
-  #side { display: grid; gap: 1rem; min-width: 14rem; }
-  #notices { white-space: pre-wrap; font-size: 0.8rem; }
-  #log { height: 14rem; overflow-y: auto; white-space: pre-wrap; margin: 0;
-         border: 1px solid #8884; padding: .5rem; font-size: .9rem; }
-  #classic kbd { border: 1px solid #8886; border-radius: 3px; padding: 0 .25rem; }
-  .keys { font-size: .85rem; line-height: 1.6; margin: 0; }
   .loader { max-width: 40rem; margin: 10vh auto 0; padding: 1rem; }
   /* The Rust UI (app/ui-host.js): one canvas over all the window. */
   /* No text selection, callout or tap flash on the game: a long press of a finger on the
@@ -46,7 +29,7 @@
   #a11y * { position: absolute; box-sizing: border-box; margin: 0; padding: 0; border: 0;
             background: none; color: transparent; opacity: 0; overflow: hidden;
             pointer-events: none; }
-  /* The debug switch (only with ?debug). */
+  /* The debug overlay (only with ?debug). */
   #debug { position: fixed; right: .5rem; bottom: .5rem; z-index: 1; font: 12px system-ui;
            background: #000c; color: #fff; padding: .25rem .5rem; border-radius: 4px; }
   #pad-state { margin: 0; white-space: pre-wrap; max-width: 60vw; }
@@ -98,65 +81,13 @@
 <!-- The live frame rate chart (app/fps-chart.js), with ?debug and ?bench. -->
 <canvas id="fps-chart" hidden></canvas>
 
-<!-- The debug switch between the views (main.js), only with ?debug. -->
+<!-- The debug overlay (main.js), only with ?debug: the renderer, the frame times, the
+     gamepads and the safe-area insets. -->
 <div id="debug" hidden>
   <span id="renderer"></span>
-  <button type="button" id="switch-view">Classic view</button>
   <pre id="pad-state"></pre>
   <div id="inset-probe" style="position:fixed;visibility:hidden;pointer-events:none;
        padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)"></div>
-</div>
-
-<!-- The classic view (classic.js): a debug view, only with ?debug. -->
-<div id="classic" hidden>
-<header>
-  <h1>Desktop Adventures</h1>
-</header>
-
-<main id="game">
-  <canvas id="screen" width="288" height="288"></canvas>
-  <p id="status"></p>
-</main>
-
-<aside id="side">
-  <form id="zone-form">
-    <label>Zone <input type="number" id="zone" min="0" value="69" size="4"></label>
-    <button>Start</button>
-    <button type="button" id="new-world">New world</button>
-    <label>size
-      <select id="world-size">
-        <option value="1">1 smallest</option>
-        <option value="2" selected>2 middle</option>
-        <option value="3">3 largest</option>
-      </select>
-    </label>
-    <button type="button" id="debug-world"
-      title="The goal zone is right of the start zone, and Marcus gives the item that it needs">Debug world</button>
-    <output id="zone-error"></output>
-  </form>
-  <section>
-    <strong>Inventory</strong> (press 1 to 9 to drop an item on the hero)
-    <button id="test-items">Give test items</button>
-    <button id="give-map">Give map</button>
-  </section>
-  <fieldset id="volumes">
-    <legend>Volume</legend>
-  </fieldset>
-  <fieldset id="toggles">
-    <legend>Toggles (changes that are not in the original game)</legend>
-  </fieldset>
-  <pre id="log" aria-live="polite"></pre>
-  <p class="keys">
-    Left mouse button walk to the cursor · right mouse button attack · number pad with Num
-    Lock off walk, 0 attack ·
-    <span id="key-help"></span>
-  </p>
-  <p class="keys" id="gamepad-help" hidden></p>
-  <details>
-    <summary>Licenses</summary>
-    <pre id="notices"></pre>
-  </details>
-</aside>
 </div>
 
 <input type="file" id="world-file" accept=".wld" hidden>

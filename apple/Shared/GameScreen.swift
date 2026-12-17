@@ -55,50 +55,20 @@ struct GameScreen: View {
         #endif
     }
 
-    @ViewBuilder
     private var running: some View {
-        switch model.presentation {
-        case .classic:
-            SurfaceRepresentable(surface: model.surface)
-                .ignoresSafeArea()
-                .overlay(alignment: .topTrailing) { presentationMenu }
-        case .native:
-            NativeLayout(model: model)
-                .overlay(alignment: .topTrailing) { presentationMenu }
-        }
+        NativeLayout(model: model)
+            .overlay(alignment: .topTrailing) { volumeButton }
     }
 
-    /// The choice of presentation and the volume; macOS has them in the menu "Vista" and in
-    /// the settings window.
-    @ViewBuilder
-    private var presentationMenu: some View {
-        #if os(iOS)
-        Menu {
-            Picker("Presentación", selection: $model.presentation) {
-                ForEach(Presentation.allCases) { presentation in
-                    Text(presentation.title).tag(presentation)
-                }
-            }
-            Button("Volumen…") { showingVolume = true }
+    /// The button of the volume sheet.
+    private var volumeButton: some View {
+        Button {
+            showingVolume = true
         } label: {
-            Image(systemName: "rectangle.3.group")
+            Image(systemName: "speaker.wave.2")
                 .padding(8)
                 .foregroundColor(.white.opacity(0.6))
         }
-        #elseif os(tvOS)
-        HStack {
-            Button {
-                model.presentation = model.presentation == .classic ? .native : .classic
-            } label: {
-                Image(systemName: "rectangle.3.group")
-            }
-            Button {
-                showingVolume = true
-            } label: {
-                Image(systemName: "speaker.wave.2")
-            }
-        }
-        #endif
     }
 
     private func missingFiles(_ text: String) -> some View {
