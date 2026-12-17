@@ -192,6 +192,7 @@ fn state_for(input: InputKind, family: PadFamily) -> HudState {
             last_scroll: 0,
         }),
         debug_zone: None,
+        title_art: Some(da_title_logo::ART),
         ..HudState::default()
     }
 }
@@ -384,6 +385,25 @@ fn the_tv_layout_has_one_sidebar_and_96_point_tiles() {
     let safe = apple_tv().safe_box();
     for part in [health, inventory, legend] {
         assert!(part.is_inside(safe), "{part:?} in the safe area");
+    }
+}
+
+/// Without the title art of the host, the title block shows the game name as text (a
+/// program for another game with no logo).
+#[test]
+fn hud_title_as_text() {
+    let state = HudState {
+        title_art: None,
+        ..state(InputKind::Mouse)
+    };
+    for (name, viewport) in [
+        ("hud-title-text-1440x900", Viewport::new(1440.0, 900.0, 1.0)),
+        (
+            "hud-title-text-390x844",
+            Viewport::new(390.0, 844.0, 3.0).with_touch(true),
+        ),
+    ] {
+        check_golden(name, &draw_state(viewport, &state));
     }
 }
 

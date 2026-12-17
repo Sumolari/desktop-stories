@@ -21,6 +21,8 @@ da-engine = { path = "../da-engine", features = ["test-support"] }
 da-formats = { path = "../da-formats" }
 da-input = { path = "../da-input" }
 da-frontend = { path = "../da-frontend", default-features = false }
+# The goldens show the title logo of the programs.
+da-title-logo = { path = "../da-title-logo" }
 pollster = "1"
 
 [lints]

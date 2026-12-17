@@ -44,7 +44,6 @@ pub mod frame_graph;
 mod health;
 pub(crate) mod inventory;
 mod legend;
-mod logo;
 mod paused;
 mod play;
 pub mod roller;
@@ -64,6 +63,7 @@ use crate::layout::{Layout, Viewport};
 use crate::{DrawItem, IntRect, Part, PartId, PointF, RectF, TextMeasure, WidgetId};
 
 pub use da_frontend::ItemKind;
+pub use title::TitleArt;
 
 /// The tile of the map item "Mapa" (`map_view::LOCATOR` in `crates/da-engine`).
 pub const MAP_TILE: u16 = 443;
@@ -240,6 +240,8 @@ pub struct HudState {
     pub touch: TouchState,
     /// Debug mode: the badge shows this zone number.
     pub debug_zone: Option<u16>,
+    /// The picture of the game name in the title block; `None` shows the name as text.
+    pub title_art: Option<TitleArt>,
     /// Debug mode with [`da_frontend::Toggle::FrameStats`]: the frame graph shows in place of
     /// the controls legend (or of the walk hint), and the game place in place of the item
     /// hint.
@@ -286,6 +288,7 @@ impl Default for HudState {
             bubble: None,
             touch: TouchState::default(),
             debug_zone: None,
+            title_art: None,
             frame_graph: None,
             hover: None,
             focus: None,

@@ -1,6 +1,9 @@
-//! The title block: the game logo and the top bar (debug badge, sound button, Options
+//! The title block: the game name and the top bar (debug badge, sound button, Options
 //! button), and the volume panel of the sound button. Port of `parts/title.js`. The pause
 //! shows over the play area (see `super::paused`).
+//!
+//! The name is a picture of the game when the host gives one ([`TitleArt`], through
+//! `Ui::set_title_art`), else text. So the UI has no art of a game.
 
 use super::draw::{
     Ctx, LINE_HEIGHT_EM, Text, boxed, dark_panel, focus_ring, hit, hit_circle, outset, shadow,
@@ -18,11 +21,50 @@ const NAME_LINES: [&str; 2] = ["Desktop", "Adventures"];
 /// The smallest round button.
 const MIN_BUTTON: f32 = 24.0;
 
+/// A picture of the game name that the title block shows in place of the text: vector art
+/// that keeps its aspect and fills the room of the name.
+#[derive(Clone, Copy, Debug)]
+pub struct TitleArt {
+    /// The width and height of the art in its own units.
+    pub size: (f32, f32),
+    /// The draw items of the art in a place (device px) with the aspect of `size`.
+    pub draw: fn(RectF) -> Vec<DrawItem>,
+}
+
+impl PartialEq for TitleArt {
+    fn eq(&self, other: &Self) -> bool {
+        self.size == other.size && std::ptr::fn_addr_eq(self.draw, other.draw)
+    }
+}
+
+impl TitleArt {
+    /// The place of the art in `room` (device px): as large as fits, at the left side and
+    /// in the middle from top to bottom.
+    fn fit(&self, room: RectF) -> RectF {
+        let (width, height) = self.size;
+        let k = (room.width / width).min(room.height / height);
+        RectF::new(
+            room.x,
+            room.y + (room.height - height * k) / 2.0,
+            width * k,
+            height * k,
+        )
+    }
+}
+
 /// The places of the title block items, in device px.
 struct Geometry {
     rect: RectF,
-    /// The place of the logo, in the room of the name on one or two lines.
-    logo: RectF,
+    /// The place of the art (`HudState::title_art`), in the room of the name on one or two
+    /// lines; `None`: the name is text.
+    logo: Option<RectF>,
+    /// The text of the name, when there is no art: each line with the y of its middle.
+    name_x: f32,
+    name_lines: Vec<(&'static str, f32)>,
+    name_css: f32,
+    name_max: f32,
+    /// The place of the name (the art or the text), for the accessibility heading.
+    heading: RectF,
     sound: RectF,
     options: RectF,
     options_css: f32,
@@ -118,7 +160,28 @@ fn geometry(state: &HudState, ctx: &Ctx<'_>, rect: RectF) -> Geometry {
     } else {
         bar_mid - name_h / 2.0
     };
-    let logo = super::logo::fit(RectF::new(start, name_top, name_max, name_h));
+    let room = RectF::new(start, name_top, name_max, name_h);
+    let logo = state.title_art.map(|art| art.fit(room));
+    let line_h = ctx.px(name_css * LINE_HEIGHT_EM);
+    let text_w = lines
+        .iter()
+        .map(|words| {
+            ctx.text_width(&Text::new(
+                ctx,
+                words,
+                FontRole::Title,
+                name_css,
+                gold::GOLD,
+            ))
+        })
+        .fold(0.0, f32::max)
+        .min(name_max);
+    let heading = logo.unwrap_or(RectF::new(start, name_top, text_w, name_h));
+    let name_lines = lines
+        .into_iter()
+        .enumerate()
+        .map(|(index, words)| (words, name_top + line_h * (index as f32 + 0.5)))
+        .collect();
     let badge_room = if stacked { left_end - start } else { 0.0 };
     let badge = (state.debug_zone.is_some() && badge_room >= ctx.px(40.0)).then(|| {
         let height = ctx.px(24.0);
@@ -127,6 +190,11 @@ fn geometry(state: &HudState, ctx: &Ctx<'_>, rect: RectF) -> Geometry {
     Geometry {
         rect,
         logo,
+        name_x: start,
+        name_lines,
+        name_css,
+        name_max,
+        heading,
         sound,
         options,
         options_css,
@@ -140,7 +208,16 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     };
     let g = geometry(state, ctx, rect);
     let mut items = dark_panel(ctx, g.rect);
-    items.extend(super::logo::items(g.logo));
+    match (state.title_art, g.logo) {
+        (Some(art), Some(place)) => items.extend((art.draw)(place)),
+        _ => {
+            for (words, mid) in &g.name_lines {
+                let name =
+                    Text::new(ctx, words, FontRole::Title, g.name_css, gold::GOLD).max(g.name_max);
+                items.push(ctx.text(g.name_x, *mid, name));
+            }
+        }
+    }
     if let (Some(badge), Some(zone)) = (g.badge, state.debug_zone) {
         items.push(DrawItem::Stroke {
             shape: super::draw::round_rect(
@@ -205,7 +282,7 @@ fn a11y(state: &HudState, g: &Geometry) -> A11yNode {
     let mut children = vec![
         A11yNode::new(widget_id::TITLE, A11yRole::Heading)
             .with_name(GAME_NAME)
-            .with_bounds(g.logo.round_out()),
+            .with_bounds(g.heading.round_out()),
     ];
     if let (Some(badge), Some(zone)) = (g.badge, state.debug_zone) {
         children.push(

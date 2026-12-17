@@ -677,3 +677,72 @@ fn a_selected_weapon_shows_in_the_weapon_box_with_the_way_to_equip_it() {
         assert!(words.contains(&"whip".to_owned()), "{input:?}: {words:?}");
     }
 }
+
+/// A title art for the tests: one fill of its place.
+fn test_art(place: RectF) -> Vec<DrawItem> {
+    vec![DrawItem::Fill {
+        shape: Shape::Rect(place),
+        paint: Paint::Solid(Rgba::rgb(9, 8, 7)),
+    }]
+}
+
+#[test]
+fn the_title_shows_the_name_as_text_without_art_and_the_art_in_its_room() {
+    let art = TitleArt {
+        size: (4.0, 1.0),
+        draw: test_art,
+    };
+    for viewport in viewports() {
+        let layout = compute_layout(viewport);
+        let title_items = |state: &HudState| {
+            build(state, &layout, &FakePainter)
+                .parts
+                .into_iter()
+                .find(|part| part.id == part_id::TITLE)
+                .map(|part| part.items)
+        };
+        let Some(text_items) = title_items(&sample_state()) else {
+            continue;
+        };
+        let name: Vec<String> = text_items
+            .iter()
+            .filter_map(|item| match item {
+                DrawItem::Text(line) => Some(line.spans[0].text.to_lowercase()),
+                _ => None,
+            })
+            .filter(|text| text.contains("desktop") || text.contains("adventures"))
+            .collect();
+        assert_eq!(
+            name.join(" "),
+            title::GAME_NAME.to_lowercase(),
+            "{viewport:?}"
+        );
+
+        let with_art = HudState {
+            title_art: Some(art),
+            ..sample_state()
+        };
+        let art_items = title_items(&with_art).expect("the title");
+        let place = art_items
+            .iter()
+            .find_map(|item| match item {
+                DrawItem::Fill {
+                    shape: Shape::Rect(rect),
+                    paint: Paint::Solid(color),
+                } if *color == Rgba::rgb(9, 8, 7) => Some(*rect),
+                _ => None,
+            })
+            .expect("the art");
+        assert!(
+            (place.width / place.height - 4.0).abs() < 0.01,
+            "{viewport:?}"
+        );
+        assert!(
+            !art_items
+                .iter()
+                .any(|item| matches!(item, DrawItem::Text(line)
+                if line.spans[0].text.to_lowercase().contains("adventures"))),
+            "{viewport:?}: no name text with the art"
+        );
+    }
+}

@@ -1,12 +1,27 @@
-//! The title logo: "Desktop" in cream over "ADVENTURES" in red to cream, with a black
-//! outline and shadow. The letter shapes are in `shapes`.
+//! The title logo of this game: "Desktop" in cream over "ADVENTURES" in red to cream, with
+//! a black outline and shadow, for the title block of the UI ([`ART`], which the hosts give
+//! to `da_ui_model::ui::Ui::set_title_art`).
+//!
+//! The letter shapes (`shapes`) come from the SF Fedora fonts of `ShyFonts`, which are
+//! free for non-commercial use only. So this crate is apart from the engine and the UI,
+//! which use only licenses that allow commercial use: a program for another game leaves it
+//! out and gives its own art, or none (the UI then shows the name as text).
 
 #[rustfmt::skip]
 mod shapes;
 
 use shapes::Seg;
 
-use crate::{DrawItem, GradientStop, LineJoin, Paint, PathCmd, PointF, RectF, Rgba, Shape, Stroke};
+use da_ui_model::hud::TitleArt;
+use da_ui_model::{
+    DrawItem, GradientStop, LineJoin, Paint, PathCmd, PointF, RectF, Rgba, Shape, Stroke,
+};
+
+/// The logo for the title block.
+pub const ART: TitleArt = TitleArt {
+    size: shapes::SIZE,
+    draw: items,
+};
 
 /// The colors of "ADVENTURES", from the top of each letter to its bottom.
 const FIRE: [(f32, Rgba); 5] = [
@@ -19,21 +34,8 @@ const FIRE: [(f32, Rgba); 5] = [
 const CREAM: Rgba = Rgba::rgb(0xF2, 0xE8, 0xD5);
 const BLACK: Rgba = Rgba::rgb(0, 0, 0);
 
-/// The place of the logo in `room` (device px): as large as fits, at the left side and in the
-/// middle from top to bottom.
-pub fn fit(room: RectF) -> RectF {
-    let (width, height) = shapes::SIZE;
-    let k = (room.width / width).min(room.height / height);
-    RectF::new(
-        room.x,
-        room.y + (room.height - height * k) / 2.0,
-        width * k,
-        height * k,
-    )
-}
-
-/// The logo in `place` (device px), a rect from [`fit`].
-pub fn items(place: RectF) -> Vec<DrawItem> {
+/// The logo in `place` (device px), a rect with the aspect of [`shapes::SIZE`].
+fn items(place: RectF) -> Vec<DrawItem> {
     let k = place.width / shapes::SIZE.0;
     let (left, top) = (place.x, place.y);
     let at = |dx: f32, dy: f32| {

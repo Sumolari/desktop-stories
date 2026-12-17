@@ -151,6 +151,7 @@ impl Game {
         };
         let mut host = UiHost::new(platform, clock, debug);
         host.ui_mut().set_pointers(touch_screen, fine_pointer);
+        host.ui_mut().set_title_art(Some(da_title_logo::ART));
         let mut inner = self.lock();
         inner.play.set_debug_mode(debug);
         // Before the first world: the modern UI has no music guard, so the start music plays.

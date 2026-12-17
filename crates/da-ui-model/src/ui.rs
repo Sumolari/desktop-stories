@@ -254,6 +254,8 @@ pub struct Ui {
     window: Option<WindowLayout>,
     /// The player chose "Continue with smaller tiles".
     continue_smaller: bool,
+    /// The picture of the game name in the title block ([`Self::set_title_art`]).
+    title_art: Option<crate::hud::TitleArt>,
     tracker: InputTracker,
     core_input: CoreInput,
     /// The Siri Remote: layout A and push mode (decisions/input-siri-remote.md).
@@ -328,6 +330,7 @@ impl Ui {
             viewport: None,
             window: None,
             continue_smaller: false,
+            title_art: None,
             tracker: InputTracker::new(first),
             core_input: CoreInput::default(),
             remote: RemoteInput::default(),
@@ -377,6 +380,12 @@ impl Ui {
     #[must_use]
     pub fn layout(&self) -> Option<&Layout> {
         self.window.as_ref().map(|window| &window.layout)
+    }
+
+    /// Sets the picture of the game name in the title block; `None` (the start) shows the
+    /// name as text. The art of a game comes from the host, not from this crate.
+    pub fn set_title_art(&mut self, art: Option<crate::hud::TitleArt>) {
+        self.title_art = art;
     }
 
     /// Tells the pointers of the device: whether its primary pointer is coarse (a touch

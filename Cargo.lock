@@ -528,6 +528,7 @@ dependencies = [
  "da-formats",
  "da-frontend",
  "da-input",
+ "da-title-logo",
  "da-ui-host",
  "da-ui-model",
  "da-ui-rendering",
@@ -625,6 +626,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "da-title-logo"
+version = "0.1.0"
+dependencies = [
+ "da-ui-model",
+]
+
+[[package]]
 name = "da-ui-host"
 version = "0.1.0"
 dependencies = [
@@ -656,6 +664,7 @@ dependencies = [
  "da-formats",
  "da-frontend",
  "da-input",
+ "da-title-logo",
  "da-ui-model",
  "lyon_tessellation",
  "pollster",
@@ -672,6 +681,7 @@ dependencies = [
  "da-formats",
  "da-frontend",
  "da-input",
+ "da-title-logo",
  "da-ui-host",
  "da-ui-model",
  "da-ui-rendering",

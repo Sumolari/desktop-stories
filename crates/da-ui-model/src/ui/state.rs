@@ -67,6 +67,7 @@ pub(super) fn hud_state(play: &Play, ui: &Ui) -> HudState {
         bubble,
         touch: touch_state(ui, play, hud.weapon.is_some(), hud.found_item.is_some()),
         debug_zone: play.debug_mode().then(|| play.zone()),
+        title_art: ui.title_art,
         frame_graph: None,
         hover: ui.hover.current(),
         focus: ui.focus,
