@@ -44,6 +44,7 @@ pub mod frame_graph;
 mod health;
 pub(crate) mod inventory;
 mod legend;
+mod logo;
 mod paused;
 mod play;
 pub mod roller;

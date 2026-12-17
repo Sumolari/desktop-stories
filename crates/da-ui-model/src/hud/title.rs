@@ -1,4 +1,4 @@
-//! The title block: the game name and the top bar (debug badge, sound button, Options
+//! The title block: the game logo and the top bar (debug badge, sound button, Options
 //! button), and the volume panel of the sound button. Port of `parts/title.js`. The pause
 //! shows over the play area (see `super::paused`).
 
@@ -13,7 +13,7 @@ use crate::{Dash, DrawItem, LineCap, LineJoin, Paint, PathCmd, PointF, RectF, Sh
 
 /// The name in the title block.
 pub const GAME_NAME: &str = "Desktop Adventures";
-/// The name on two lines.
+/// The name on two lines, for the size of the logo box.
 const NAME_LINES: [&str; 2] = ["Desktop", "Adventures"];
 /// The smallest round button.
 const MIN_BUTTON: f32 = 24.0;
@@ -21,11 +21,8 @@ const MIN_BUTTON: f32 = 24.0;
 /// The places of the title block items, in device px.
 struct Geometry {
     rect: RectF,
-    name_x: f32,
-    /// The text and the middle of each line of the name.
-    name_lines: Vec<(&'static str, f32)>,
-    name_css: f32,
-    name_max: f32,
+    /// The place of the logo, in the room of the name on one or two lines.
+    logo: RectF,
     sound: RectF,
     options: RectF,
     options_css: f32,
@@ -115,17 +112,13 @@ fn geometry(state: &HudState, ctx: &Ctx<'_>, rect: RectF) -> Geometry {
         let max_css = (height - 2.0 * pad_y) / (2.0 * LINE_HEIGHT_EM);
         name_lines(ctx, name_max, css, max_css, true)
     });
-    let line_h = ctx.px(name_css * LINE_HEIGHT_EM);
-    let first_mid = if stacked {
-        rect.y + ctx.px(pad_y) + line_h / 2.0
+    let name_h = lines.len() as f32 * ctx.px(name_css * LINE_HEIGHT_EM);
+    let name_top = if stacked {
+        rect.y + ctx.px(pad_y)
     } else {
-        bar_mid - (lines.len() as f32 - 1.0) * line_h / 2.0
+        bar_mid - name_h / 2.0
     };
-    let name_lines = lines
-        .into_iter()
-        .enumerate()
-        .map(|(index, words)| (words, first_mid + index as f32 * line_h))
-        .collect();
+    let logo = super::logo::fit(RectF::new(start, name_top, name_max, name_h));
     let badge_room = if stacked { left_end - start } else { 0.0 };
     let badge = (state.debug_zone.is_some() && badge_room >= ctx.px(40.0)).then(|| {
         let height = ctx.px(24.0);
@@ -133,10 +126,7 @@ fn geometry(state: &HudState, ctx: &Ctx<'_>, rect: RectF) -> Geometry {
     });
     Geometry {
         rect,
-        name_x: start,
-        name_lines,
-        name_css,
-        name_max,
+        logo,
         sound,
         options,
         options_css,
@@ -150,10 +140,7 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     };
     let g = geometry(state, ctx, rect);
     let mut items = dark_panel(ctx, g.rect);
-    for (words, mid) in &g.name_lines {
-        let name = Text::new(ctx, words, FontRole::Title, g.name_css, gold::GOLD).max(g.name_max);
-        items.push(ctx.text(g.name_x, *mid, name));
-    }
+    items.extend(super::logo::items(g.logo));
     if let (Some(badge), Some(zone)) = (g.badge, state.debug_zone) {
         items.push(DrawItem::Stroke {
             shape: super::draw::round_rect(
@@ -218,7 +205,7 @@ fn a11y(state: &HudState, g: &Geometry) -> A11yNode {
     let mut children = vec![
         A11yNode::new(widget_id::TITLE, A11yRole::Heading)
             .with_name(GAME_NAME)
-            .with_bounds(g.rect.round_out()),
+            .with_bounds(g.logo.round_out()),
     ];
     if let (Some(badge), Some(zone)) = (g.badge, state.debug_zone) {
         children.push(

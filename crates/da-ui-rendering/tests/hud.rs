@@ -22,7 +22,7 @@ use da_ui_model::input::gamepad_ids::PadFamily;
 use da_ui_model::input::prompts::{action_prompt, legend_items};
 use da_ui_model::layout::{Insets, LayoutKind, Viewport, compute_layout, title_rule};
 use da_ui_model::theme::FontRole;
-use da_ui_model::{Damage, DrawItem, Scene, TextMeasure, TextureId};
+use da_ui_model::{Damage, DrawItem, IntRect, Scene, TextMeasure, TextureId};
 use da_ui_rendering::fog::FogRenderer;
 use da_ui_rendering::hud::Painter;
 use da_ui_rendering::{CpuRenderer, Renderer, Text, Texture};
@@ -460,9 +460,10 @@ const SWEEP_HEIGHTS: [f64; 9] = [
     384.0, 390.0, 414.0, 480.0, 568.0, 640.0, 667.0, 780.0, 844.0,
 ];
 
-/// The name of the game is never cut with "…" (answer A13): at each review size, and at each
-/// supported size of a sweep from 320 px wide up (all inputs, DPR 1 and 3, with and without
-/// the Paused pill), each line of the name fits.
+/// The logo with the name of the game is never cut or covered (answer A13): at each review
+/// size, and at each supported size of a sweep from 320 px wide up (all inputs, DPR 1 and 3,
+/// with and without the Paused pill), it is inside the title block, clear of the sound and
+/// Options buttons, and at least [`LOGO_MIN_HEIGHT`] CSS px high.
 #[test]
 fn title_is_never_cut() {
     let sweep = (320_u16..=1100).step_by(10).flat_map(|width| {
@@ -470,7 +471,16 @@ fn title_is_never_cut() {
             .into_iter()
             .flat_map(move |height| [1.0, 3.0].map(|dpr| (f64::from(width), height, dpr)))
     });
+    let inside = |inner: IntRect, outer: IntRect| {
+        inner.x >= outer.x
+            && inner.y >= outer.y
+            && i64::from(inner.x) + i64::from(inner.width)
+                <= i64::from(outer.x) + i64::from(outer.width)
+            && i64::from(inner.y) + i64::from(inner.height)
+                <= i64::from(outer.y) + i64::from(outer.height)
+    };
     let mut checked = 0;
+    let mut smallest = f64::MAX;
     for (width, height, dpr) in REVIEW_SIZES.into_iter().chain(sweep) {
         let text = Rc::new(Text::new());
         #[expect(clippy::cast_possible_truncation, reason = "a device pixel ratio")]
@@ -490,38 +500,45 @@ fn title_is_never_cut() {
                     &layout,
                     &painter,
                 );
-                let title = out
-                    .parts
+                let block = out
+                    .a11y
                     .iter()
-                    .find(|part| part.id == hud::part_id::TITLE)
-                    .expect("a title part");
-                let mut lines = Vec::new();
-                for item in &title.items {
-                    let DrawItem::Text(line) = item else { continue };
-                    let words = &line.spans[0].text;
-                    if !["DESKTOP ADVENTURES", "DESKTOP", "ADVENTURES"].contains(&words.as_str()) {
-                        continue;
-                    }
-                    lines.push(words.as_str());
-                    let used = text.width(words, &line.spans[0].style);
-                    let room = line.max_width.expect("the name has a width");
+                    .find(|node| node.id == hud::widget_id::TITLE_BLOCK)
+                    .expect("a title block");
+                let bounds = |id| {
+                    block
+                        .children
+                        .iter()
+                        .find(|node| node.id == id)
+                        .and_then(|node| node.bounds)
+                        .expect("a title item with bounds")
+                };
+                let logo = bounds(hud::widget_id::TITLE);
+                let at = format!("{width} × {height} @ {dpr} {input:?} paused {paused}");
+                assert!(
+                    inside(logo, block.bounds.expect("block bounds")),
+                    "{at}: the logo is out of the block"
+                );
+                for button in [hud::widget_id::SOUND, hud::widget_id::OPTIONS] {
                     assert!(
-                        used <= room,
-                        "{width} × {height} @ {dpr} {input:?} paused {paused}: {words} is \
-                         {used} px in {room} px"
+                        !logo.intersects(&bounds(button)),
+                        "{at}: the logo covers a button"
                     );
                 }
-                assert_eq!(
-                    lines.join(" "),
-                    "DESKTOP ADVENTURES",
-                    "{width} × {height} @ {dpr} {input:?}: the whole name"
-                );
+                smallest = smallest.min(f64::from(logo.height) / (dpr * layout.scale));
                 checked += 1;
             }
         }
     }
     assert!(checked > 1000, "{checked} supported sizes");
+    assert!(
+        smallest >= LOGO_MIN_HEIGHT,
+        "the smallest logo is {smallest} CSS px high"
+    );
 }
+
+/// The smallest height of the logo in the title block, in CSS px.
+const LOGO_MIN_HEIGHT: f64 = 20.0;
 
 /// The text widths that the layout uses for the height of the title block are the widths
 /// of the fonts.
