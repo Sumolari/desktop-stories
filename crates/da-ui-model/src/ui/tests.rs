@@ -1900,6 +1900,33 @@ fn a_gamepad_on_a_phone_keeps_the_touch_layout_without_its_controls() {
     );
 }
 
+/// An iPad with a keyboard case starts with the keyboard prompts and no touch controls, at
+/// full size and in a small window, where it keeps the touch layout (2026-12-17).
+#[test]
+fn a_touch_screen_with_a_keyboard_starts_with_the_keyboard() {
+    let mut play = play();
+    let mut start = |viewport: Viewport| {
+        let mut ui = ui(viewport);
+        ui.set_keyboard_on_touch_screen();
+        ui.frame(&mut play, ms(1));
+        let window = ui.window.as_ref().unwrap();
+        (
+            ui.input(),
+            window.too_small,
+            window.layout.rects.walk_pad.is_some(),
+        )
+    };
+    let ipad = Viewport::new(1180.0, 820.0, 2.0);
+    assert_eq!(start(ipad), (InputKind::Keyboard, false, false));
+    let small_window = Viewport::new(400.0, 700.0, 2.0);
+    assert!(crate::layout::window_layout(small_window, false).too_small);
+    assert_eq!(
+        start(small_window),
+        (InputKind::Keyboard, false, false),
+        "the touch layout, with no warning and no touch controls"
+    );
+}
+
 /// A click on the "Paused" label of the title ends the pause (the user, 2026-12-17).
 #[test]
 fn a_click_on_the_paused_label_resumes_the_game() {

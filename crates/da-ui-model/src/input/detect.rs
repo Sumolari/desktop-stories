@@ -102,6 +102,21 @@ impl InputTracker {
         true
     }
 
+    /// Sets a touch screen with a keyboard before the first event (an iPad with a keyboard
+    /// case): the keyboard prompts with no touch controls, but the device stays a touch
+    /// screen (see [`Self::touch_screen`]). Returns whether it changed something.
+    pub fn start_with_keyboard_on_touch_screen(&mut self) -> bool {
+        if self.used
+            || (self.kind == InputKind::Keyboard && self.fallback == InputKind::Touch)
+        {
+            return false;
+        }
+        *self = Self::new(InputKind::Touch);
+        self.kind = InputKind::Keyboard;
+        self.touch = false;
+        true
+    }
+
     #[must_use]
     pub fn gamepad_id(&self) -> &str {
         &self.gamepad_id

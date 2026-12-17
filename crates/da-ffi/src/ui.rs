@@ -22,7 +22,7 @@ use da_ui_model::input::{
     InputEvent, Mods, PointerButton, PointerButtons, PointerKind, PointerPhase, WheelUnit,
 };
 use da_ui_model::layout::{Insets, Viewport};
-use da_ui_model::ui::{Cursor, HostRequest, Platform};
+use da_ui_model::ui::{Cursor, HostRequest, Platform, Ui};
 
 use crate::{Game, GameError, duration, failed};
 
@@ -132,10 +132,22 @@ pub struct UiPixels {
     pub rgba: Vec<u8>,
 }
 
+/// The native hosts know their devices: unlike a web page (see
+/// [`da_ui_model::ui::Ui::set_pointers`]), a touch screen with a fine pointer has one.
+fn set_pointers(ui: &mut Ui, touch_screen: bool, fine_pointer: bool) {
+    if touch_screen && fine_pointer {
+        ui.set_keyboard_on_touch_screen();
+    } else {
+        ui.set_pointers(touch_screen, fine_pointer);
+    }
+}
+
 #[uniffi::export]
 impl Game {
     /// Starts the Rust UI for `platform`. `touch_screen` tells that the main pointer is a
-    /// touch screen, and `fine_pointer` that the device has a mouse or a trackpad.
+    /// touch screen, and `fine_pointer` that the device has a mouse, a trackpad or a
+    /// keyboard. Both together: a tablet with a keyboard, which starts with the keyboard
+    /// prompts and keeps the touch layout where the desktop layout does not fit.
     /// `debug` is the debug mode of the build (a debug build of the app).
     pub fn ui_start(
         &self,
@@ -150,7 +162,7 @@ impl Game {
             UiPlatform::TvOs => Platform::TvOs,
         };
         let mut host = UiHost::new(platform, clock, debug);
-        host.ui_mut().set_pointers(touch_screen, fine_pointer);
+        set_pointers(host.ui_mut(), touch_screen, fine_pointer);
         host.ui_mut().set_title_art(Some(da_title_logo::ART));
         let mut inner = self.lock();
         inner.play.set_debug_mode(debug);
@@ -158,6 +170,13 @@ impl Game {
         inner.play.set_ui_mode(da_frontend::UiMode::Modern);
         drop(inner);
         *self.ui_slot() = Some(MainThread::new(host));
+    }
+
+    /// Tells the pointers of the device again, as [`Game::ui_start`] does: for a mouse, a
+    /// trackpad or a keyboard that connects after the start. As there, it has an effect only
+    /// before the first input.
+    pub fn ui_set_pointers(&self, touch_screen: bool, fine_pointer: bool) {
+        self.with_ui(|host, _| set_pointers(host.ui_mut(), touch_screen, fine_pointer));
     }
 
     /// Draws with the GPU on `layer`, the address of the `CAMetalLayer` of the game view

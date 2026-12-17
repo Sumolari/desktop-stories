@@ -51,18 +51,19 @@ final class FilesView: UIView, UIDropInteractionDelegate {
         let list = UIStackView(arrangedSubviews: rows + [note])
         list.axis = .vertical
         list.setCustomSpacing(12, after: help)
-        // The header stays at the top and Play at the bottom; equal spaces of at least 20
-        // points spread the drop place and the checklist between them.
-        let spaces = (0..<3).map { _ in UIView() }
-        let column = UIStackView(
-            arrangedSubviews: [header, spaces[0], drop, spaces[1], list, spaces[2], message, play])
+        body.addArrangedSubview(drop)
+        body.addArrangedSubview(middle)
+        body.addArrangedSubview(list)
+        body.spacing = 0
+        body.alignment = .fill
+        actions.addArrangedSubview(actionsSpace)
+        actions.addArrangedSubview(play)
+        let column = UIStackView(arrangedSubviews: [
+            above, header, spaces[0], body, spaces[1], message, actions, below,
+        ])
         column.axis = .vertical
         column.setCustomSpacing(12, after: message)
         column.translatesAutoresizingMaskIntoConstraints = false
-        for space in spaces {
-            space.heightAnchor.constraint(greaterThanOrEqualToConstant: 20).isActive = true
-            space.heightAnchor.constraint(equalTo: spaces[0].heightAnchor).isActive = true
-        }
         let scroll = UIScrollView()
         scroll.alwaysBounceVertical = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
@@ -70,7 +71,7 @@ final class FilesView: UIView, UIDropInteractionDelegate {
         addSubview(scroll)
         let content = scroll.contentLayoutGuide
         let frame = scroll.frameLayoutGuide
-        let readable = column.widthAnchor.constraint(equalToConstant: 560)
+        readable = column.widthAnchor.constraint(equalToConstant: 560)
         readable.priority = .defaultHigh
         let fill = content.heightAnchor.constraint(equalTo: frame.heightAnchor)
         fill.priority = .defaultLow
@@ -79,8 +80,8 @@ final class FilesView: UIView, UIDropInteractionDelegate {
             scroll.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor),
             scroll.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor),
-            // In the middle of the screen, at most 560 points wide, from the top to the
-            // bottom of the screen; it scrolls when it is higher than the screen.
+            // In the middle of the screen, from the top to the bottom of the screen; it
+            // scrolls when it is higher than the screen.
             column.centerXAnchor.constraint(equalTo: frame.centerXAnchor),
             column.widthAnchor.constraint(lessThanOrEqualTo: frame.widthAnchor, constant: -48),
             readable,
@@ -89,8 +90,66 @@ final class FilesView: UIView, UIDropInteractionDelegate {
             content.heightAnchor.constraint(greaterThanOrEqualTo: frame.heightAnchor),
             fill,
             content.widthAnchor.constraint(equalTo: frame.widthAnchor),
-            drop.heightAnchor.constraint(equalToConstant: 190),
+            above.heightAnchor.constraint(equalTo: below.heightAnchor),
         ])
+        for space in spaces + [middle] {
+            space.heightAnchor.constraint(greaterThanOrEqualToConstant: 20).isActive = true
+        }
+        phoneLayout = [
+            drop.heightAnchor.constraint(equalToConstant: 190),
+            spaces[1].heightAnchor.constraint(equalTo: spaces[0].heightAnchor),
+            middle.heightAnchor.constraint(equalTo: spaces[0].heightAnchor),
+        ]
+        wideLayout = [
+            drop.heightAnchor.constraint(equalTo: list.heightAnchor),
+            drop.widthAnchor.constraint(equalTo: list.widthAnchor),
+            spaces[0].heightAnchor.constraint(equalToConstant: 24),
+            spaces[1].heightAnchor.constraint(equalToConstant: 24),
+            play.widthAnchor.constraint(equalToConstant: 200),
+        ]
+        setWide(false)
+    }
+
+    // MARK: Layout
+
+    /// The phone layout: one column, the header at the top, Play at the bottom, and equal
+    /// spaces between them. The wide layout (iPad, a large window): the desktop layout of
+    /// design B in the middle of the screen, the drop place beside the checklist, and Play
+    /// at the right.
+    private static func isWide(_ size: CGSize) -> Bool { size.width >= 700 && size.height >= 560 }
+
+    private let body = UIStackView()
+    /// The space between the drop place and the checklist: vertical in the phone layout.
+    private let middle = UIView()
+    private let spaces = [UIView(), UIView()]
+    /// The spaces above and below the content, which put it in the middle of a wide screen.
+    private let above = UIView()
+    private let below = UIView()
+    private let actions = UIStackView()
+    private let actionsSpace = UIView()
+    /// The width of the content: 560 points, or 680 in the wide layout.
+    private var readable = NSLayoutConstraint()
+    private var phoneLayout: [NSLayoutConstraint] = []
+    private var wideLayout: [NSLayoutConstraint] = []
+    private var wide: Bool?
+
+    override func layoutSubviews() {
+        setWide(Self.isWide(bounds.size))
+        super.layoutSubviews()
+    }
+
+    private func setWide(_ wide: Bool) {
+        guard wide != self.wide else { return }
+        self.wide = wide
+        NSLayoutConstraint.deactivate(wide ? phoneLayout : wideLayout)
+        NSLayoutConstraint.activate(wide ? wideLayout : phoneLayout)
+        body.axis = wide ? .horizontal : .vertical
+        body.spacing = wide ? 20 : 0
+        middle.isHidden = wide
+        above.isHidden = !wide
+        below.isHidden = !wide
+        actionsSpace.isHidden = !wide
+        readable.constant = wide ? 680 : 560
     }
 
     @available(*, unavailable)

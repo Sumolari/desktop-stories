@@ -418,6 +418,17 @@ impl Ui {
         }
     }
 
+    /// Tells that the device is a touch screen with a keyboard, a mouse or a trackpad (an
+    /// iPad with a keyboard case): the UI starts with the keyboard prompts and no touch
+    /// controls, and where the desktop layout does not fit, it keeps the touch layout with
+    /// no touch controls. The first touch shows them. It has an effect only before the
+    /// first input, and not on tvOS.
+    pub fn set_keyboard_on_touch_screen(&mut self) {
+        if self.platform != Platform::TvOs && self.tracker.start_with_keyboard_on_touch_screen() {
+            self.lay_out();
+        }
+    }
+
     /// The input that the prompts show now (answer F1: the last used keyboard or gamepad,
     /// else the last mouse or touch).
     #[must_use]

@@ -1,3 +1,4 @@
+import GameController
 import UIKit
 import UniformTypeIdentifiers
 
@@ -49,8 +50,8 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
             let game = try Game(
                 daw: try Data(contentsOf: data), exe: try Data(contentsOf: program), firstZone: 0)
             let session = GameSession(
-                game: game, files: files, platform: .ios, touchScreen: true, finePointer: false,
-                keepsGame: true)
+                game: game, files: files, platform: .ios, touchScreen: true,
+                finePointer: Self.hasKeyboardOrPointer, keepsGame: true)
             session.serveRequests = { [weak self] in self?.serveRequests() }
             self.session = session
             gameView.session = session
@@ -60,6 +61,7 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
             filesView?.removeFromSuperview()
             filesView = nil
             startFrames()
+            watchKeyboardsAndPointers()
         } catch {
             showFiles(error: "The game files cannot be read: \(error)")
         }
@@ -93,6 +95,27 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
         pick(types: GameFiles.contentTypes + [.folder], many: true, asCopy: false, done: {
             [weak self] urls in self?.gave(GameFiles.store(urls))
         }, cancel: {})
+    }
+
+    // MARK: Keyboard, mouse and trackpad
+
+    /// A keyboard, a mouse or a trackpad is connected (an iPad with a Magic Keyboard): the
+    /// UI then starts with the keyboard prompts and not the touch controls, also in a small
+    /// window. The first touch gives the touch controls again.
+    private static var hasKeyboardOrPointer: Bool {
+        GCKeyboard.coalesced != nil || GCMouse.current != nil
+    }
+
+    /// The Game Controller framework finds a keyboard or a mouse some time after the start:
+    /// the UI hears of one that comes later (until the first input, see `uiSetPointers`).
+    private func watchKeyboardsAndPointers() {
+        for name in [Notification.Name.GCKeyboardDidConnect, .GCMouseDidConnect] {
+            NotificationCenter.default.addObserver(
+                forName: name, object: nil, queue: .main
+            ) { [weak self] _ in
+                self?.session?.game.uiSetPointers(touchScreen: true, finePointer: true)
+            }
+        }
     }
 
     // MARK: Frames
