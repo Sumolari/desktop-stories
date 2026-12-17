@@ -428,6 +428,9 @@ impl Game {
     /// there are new pixels: on the CPU path, show [`Game::ui_cpu_frame`] then.
     pub fn ui_frame(&self, time_ms: f64) -> bool {
         self.with_ui(|host, inner| {
+            if let Some(bench) = &mut inner.bench {
+                inner.play.autoplay(bench, duration(time_ms));
+            }
             let changed = host.frame(&mut inner.play, duration(time_ms));
             inner.collect_requests();
             changed

@@ -45,7 +45,8 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
             let game = try Game(
                 daw: try Data(contentsOf: data), exe: try Data(contentsOf: program), firstZone: 0)
             let session = GameSession(
-                game: game, files: files, platform: .ios, touchScreen: true, finePointer: false)
+                game: game, files: files, platform: .ios, touchScreen: true, finePointer: false,
+                keepsGame: true)
             session.serveRequests = { [weak self] in self?.serveRequests() }
             self.session = session
             gameView.session = session
@@ -92,7 +93,10 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
     private func startFrames() {
         let link = CADisplayLink(target: self, selector: #selector(step))
         // The refresh rate of the screen, up to 120 Hz on a ProMotion screen, as the web page.
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 120)
+        // Debug builds: `--fps 60` sets a lower highest rate, for the benchmark.
+        let highest = Bench.maximumFrameRate ?? 120
+        link.preferredFrameRateRange = CAFrameRateRange(
+            minimum: min(30, highest), maximum: highest, preferred: highest)
         link.add(to: .main, forMode: .common)
         displayLink = link
     }
@@ -113,12 +117,27 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
     /// `GameSession.setActive`).
     func setActive(_ active: Bool) {
         session?.setActive(active)
+        if !active {
+            keepGame()
+        }
     }
 
     func setBackground(_ background: Bool) {
         session?.setMinimized(background)
         if background {
             session?.saveProfile()
+            keepGame()
+        }
+    }
+
+    /// Writes the kept game now. iOS can stop the app soon after it leaves the screen: the
+    /// background task asks for the time to finish the write.
+    private func keepGame() {
+        guard let session else { return }
+        let task = UIApplication.shared.beginBackgroundTask(withName: "Keep the game")
+        session.keepGame(now: GameSession.now, at: true)
+        if task != .invalid {
+            UIApplication.shared.endBackgroundTask(task)
         }
     }
 

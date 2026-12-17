@@ -78,6 +78,36 @@ SIMCTL_CHILD_DA_SNAPSHOT=/tmp/frame.png xcrun simctl launch --console-pty booted
 The GPU of the simulator does not meet WebGPU, so there the CPU draws (see
 `crates/da-ffi/src/ui.rs`). Real devices draw with the GPU.
 
+## Kept game (iOS)
+
+iOS can stop an app in the background at any time. The iOS app keeps the game: it writes
+the world file of "Guardar Mundo" (with the journal) to `kept-game.wld` in its
+Application Support folder every 5 seconds when the game changed, and at once when the
+app leaves the screen. At the next start it opens that file in place of a new world. The
+game cannot be saved during a speech, with the map open, during a zone change or at the
+end of a world: then the last kept file stays. This is not in the original; the macOS app
+starts a new world, as the original.
+
+## Benchmark (iOS)
+
+A debug build plays the benchmark seeds with the scripted player of the web benchmark
+(`?bench`) when it gets `--bench`. It measures the frames, the CPU time, the memory, the
+battery and the heat, and writes `Documents/bench-<label>.json`. Arguments:
+`--bench-seconds N` (the seconds of each seed, default 60), `--bench-label NAME` and
+`--fps N` (the highest frame rate).
+
+`tools/apple/bench-ios.sh` runs it on a device at 120 and 60 Hz, with Game Mode on and
+off, while Instruments records Power Profiler and Activity Monitor;
+`tools/apple/bench-report.mjs` prints the summary. Run both outside the development shell:
+
+```sh
+tools/apple/bench-ios.sh <device UDID> /tmp/bench
+node tools/apple/bench-report.mjs /tmp/bench
+```
+
+A device on its cable charges: then the battery level does not go down, and the system
+power use reads 0. For the battery, connect the device over the network and unplug it.
+
 ## Signing
 
 The iOS app uses the team `YOUR_TEAM_ID` (`DEVELOPMENT_TEAM` in `project.yml`), with

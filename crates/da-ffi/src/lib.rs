@@ -16,7 +16,7 @@ use std::time::Duration;
 use da_engine::window::{CLIENT, PLAY_AREA};
 use da_formats::GameData;
 use da_frontend::{
-    AUDIO_RATE, Action, DRIVER_FILES, HELP_FILE, MAX_VOLUME, MENU_KEYS, Play, Request, Synthesizer,
+    AUDIO_RATE, Action, Autoplay, BENCHMARK_SEEDS, DRIVER_FILES, HELP_FILE, MAX_VOLUME, MENU_KEYS, Play, Request, Synthesizer,
     TOGGLES, Toggle, Volume, help_lines,
 };
 use da_input::{
@@ -262,6 +262,8 @@ struct Inner {
     requests: Vec<ShellRequest>,
     /// The log lines of the UI, for [`Game::take_log`].
     log: Vec<String>,
+    /// The scripted player of the benchmark ([`Game::bench_start`]).
+    bench: Option<Autoplay>,
 }
 
 impl Inner {
@@ -296,6 +298,7 @@ impl Game {
                 gamepads: HashMap::new(),
                 requests: Vec::new(),
                 log: Vec::new(),
+                bench: None,
             }),
             ui: std::sync::Mutex::new(None),
         }
@@ -593,6 +596,62 @@ impl Game {
         self.lock().play.open_world(bytes, duration(time_ms));
     }
 
+    /// The world file of the game now (with the journal), to keep the game when the system
+    /// stops the app; `None` when the game cannot be saved now (a speech, a zone change,
+    /// the end of a world). Give it to [`Game::open_world`] at the next start.
+    #[must_use]
+    pub fn world_file_now(&self) -> Option<Vec<u8>> {
+        self.lock().play.world_file_now()
+    }
+
+    /// The number of benchmark seeds.
+    #[must_use]
+    pub fn bench_seed_count(&self) -> u32 {
+        u32::try_from(BENCHMARK_SEEDS.len()).unwrap_or(u32::MAX)
+    }
+
+    /// The benchmark: starts the world of benchmark seed `index` with the scripted player
+    /// of the native benchmark (`da_ui_rendering/tests/benchmark.rs`), as `?bench` of the
+    /// web page. Each frame of the UI then gives its input first. Gives the seed.
+    ///
+    /// # Errors
+    /// Returns an error when the index has no seed or the seed gives no world.
+    pub fn bench_start(&self, index: u32) -> Result<i32, GameError> {
+        let seed = *usize::try_from(index)
+            .ok()
+            .and_then(|index| BENCHMARK_SEEDS.get(index))
+            .ok_or_else(|| failed("no benchmark seed with this index"))?;
+        let mut inner = self.lock();
+        inner.play.set_world_seed(seed);
+        inner.play.start_world().map_err(GameError::Failed)?;
+        inner.bench = Some(Autoplay::new(seed.unsigned_abs()));
+        Ok(seed)
+    }
+
+    /// What the scripted player did, as JSON (the counts of `da_frontend::AutoplayStats`);
+    /// empty without a benchmark.
+    #[must_use]
+    pub fn bench_stats(&self) -> String {
+        self.lock().bench.as_ref().map_or_else(String::new, |bench| {
+            let stats = bench.stats();
+            format!(
+                "{{\"texts\":{},\"items\":{},\"zone_changes\":{},\"zones\":{},\"attacks\":{},\"pushes\":{},\"armed\":{}}}",
+                stats.texts,
+                stats.items,
+                stats.zone_changes,
+                stats.zones.len(),
+                stats.attacks,
+                stats.pushes,
+                stats.armed
+            )
+        })
+    }
+
+    /// Ends the benchmark: the scripted player stops.
+    pub fn bench_stop(&self) {
+        self.lock().bench = None;
+    }
+
     /// The play area alone; with `with_text`, with the text bubble of the original.
     ///
     /// # Errors
@@ -756,6 +815,16 @@ mod tests {
                 .iter()
                 .any(|toggle| toggle.name == "smooth-movement" && toggle.on)
         );
+    }
+
+    #[test]
+    fn without_a_game_there_is_no_world_file_and_no_benchmark() {
+        let game = game();
+        assert_eq!(game.world_file_now(), None);
+        assert_eq!(game.bench_stats(), "");
+        assert_eq!(game.bench_seed_count(), 3);
+        assert!(game.bench_start(3).is_err(), "no seed with index 3");
+        assert_eq!(game.bench_stats(), "");
     }
 
     #[test]
