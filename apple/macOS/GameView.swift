@@ -3,7 +3,7 @@ import QuartzCore
 
 /// The view of the game: a `CAMetalLayer` that the Rust UI draws on with the GPU, or a
 /// layer with the pictures of the CPU back end. It gives all its input to the Rust UI in
-/// points, with the time of `GameHost.now`.
+/// points, with the time of `GameSession.now`.
 final class GameView: NSView {
     weak var host: GameHost?
     let metalLayer = CAMetalLayer()
@@ -59,26 +59,13 @@ final class GameView: NSView {
 
     /// Shows a frame of the CPU back end (premultiplied RGBA in device pixels) at `scale`.
     func show(cpuFrame frame: UiPixels, scale: Double) {
-        guard let image = Self.image(frame) else { return }
+        guard let image = GameSession.image(frame) else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         cpuLayer.isHidden = false
         cpuLayer.contentsScale = CGFloat(backingScale / scale)
         cpuLayer.contents = image
         CATransaction.commit()
-    }
-
-    private static func image(_ frame: UiPixels) -> CGImage? {
-        let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
-        guard let provider = CGDataProvider(data: Data(frame.rgba) as CFData) else {
-            return nil
-        }
-        return CGImage(
-            width: Int(frame.width), height: Int(frame.height), bitsPerComponent: 8,
-            bitsPerPixel: 32, bytesPerRow: Int(frame.width) * 4,
-            space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: info, provider: provider, decode: nil, shouldInterpolate: false,
-            intent: .defaultIntent)
     }
 
     // MARK: Pointer

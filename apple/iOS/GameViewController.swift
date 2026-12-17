@@ -1,0 +1,280 @@
+import UIKit
+import UniformTypeIdentifiers
+
+/// The game on the screen: it reads the game files, starts the Rust UI on the game view,
+/// runs a frame at each refresh of the screen, gives it the keys, and serves the requests
+/// of the UI. The Rust UI draws everything; UIKit shows only the file boxes and the alerts
+/// (answer 54 of `docs/ui-rework/decisions/answers-2026-12-10.md`).
+final class GameViewController: UIViewController, UIDocumentPickerDelegate {
+    private let gameView = GameView()
+    private var session: GameSession?
+    private var displayLink: CADisplayLink?
+    private var askingForFiles = false
+    /// What to do with the files of the open file box, and when the player cancels it.
+    private var picked: (([URL]) -> Void)?
+    private var cancelled: (() -> Void)?
+
+    override func loadView() {
+        view = gameView
+    }
+
+    override var prefersStatusBarHidden: Bool { true }
+    override var prefersHomeIndicatorAutoHidden: Bool { true }
+    /// A swipe from an edge goes to the game first, and to the system on a second swipe.
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .all }
+    override var canBecomeFirstResponder: Bool { true }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        becomeFirstResponder()
+        if session == nil && !askingForFiles {
+            start()
+        }
+    }
+
+    // MARK: Start
+
+    /// Reads the game files and starts the game, or asks for the files.
+    private func start() {
+        guard let files = GameFiles.find(), let data = files.data, let program = files.program
+        else {
+            askForFiles()
+            return
+        }
+        do {
+            let game = try Game(
+                daw: try Data(contentsOf: data), exe: try Data(contentsOf: program), firstZone: 0)
+            let session = GameSession(
+                game: game, files: files, platform: .ios, touchScreen: true, finePointer: false)
+            session.serveRequests = { [weak self] in self?.serveRequests() }
+            self.session = session
+            gameView.session = session
+            let (width, height) = gameView.drawableSize
+            session.attach(layer: gameView.metalLayer, width: width, height: height)
+            gameView.viewportChanged()
+            startFrames()
+        } catch {
+            alert("No se pueden leer los archivos del juego", "\(error)", button: "Elegir…") {
+                [weak self] in self?.askForFiles()
+            }
+        }
+    }
+
+    /// The files of the original game are not in the app: the player chooses them once,
+    /// and the app keeps a copy.
+    private func askForFiles() {
+        askingForFiles = true
+        alert(
+            "Faltan los archivos del juego",
+            "Elige desktop.daw (o desktop.da_) y deskadv.exe (o deskadv.ex_), con los sonidos "
+                + "y la ayuda de su carpeta.",
+            button: "Elegir…"
+        ) { [weak self] in
+            self?.pick(types: [.item], many: true, done: { urls in
+                _ = GameFiles.store(urls)
+                self?.askingForFiles = false
+                self?.start()
+            }, cancel: {
+                self?.askForFiles()
+            })
+        }
+    }
+
+    private func alert(_ title: String, _ message: String, button: String,
+                       _ action: @escaping () -> Void) {
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: button, style: .default) { _ in action() })
+        present(alert, animated: true)
+    }
+
+    // MARK: Frames
+
+    private func startFrames() {
+        let link = CADisplayLink(target: self, selector: #selector(step))
+        // The refresh rate of the screen, up to 120 Hz on a ProMotion screen, as the web page.
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 120)
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    @objc private func step() {
+        guard let session else { return }
+        let now = GameSession.now
+        if let frame = session.frame(now: now) {
+            gameView.show(cpuFrame: frame, scale: session.game.uiFrameSize().scale)
+        }
+        serveRequests()
+        session.finishFrame(now: now)
+    }
+
+    // MARK: App events
+
+    /// An app in the background or behind another app pauses the game (see
+    /// `GameSession.setActive`).
+    func setActive(_ active: Bool) {
+        session?.setActive(active)
+    }
+
+    func setBackground(_ background: Bool) {
+        session?.setMinimized(background)
+        if background {
+            session?.saveProfile()
+        }
+    }
+
+    /// The end of the program: the game ends, and the options stay in the profile.
+    func exit() {
+        displayLink?.invalidate()
+        displayLink = nil
+        session?.exit()
+    }
+
+    // MARK: Keys
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let others = presses.filter { !key($0, down: true) }
+        if !others.isEmpty {
+            super.pressesBegan(others, with: event)
+        }
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let others = presses.filter { !key($0, down: false) }
+        if !others.isEmpty {
+            super.pressesEnded(others, with: event)
+        }
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let others = presses.filter { !key($0, down: false) }
+        if !others.isEmpty {
+            super.pressesCancelled(others, with: event)
+        }
+    }
+
+    /// Gives a key of a hardware keyboard to the game. Returns false for a press that is
+    /// not a known key.
+    private func key(_ press: UIPress, down: Bool) -> Bool {
+        guard let session, let key = press.key,
+              let code = KeyNames.code(hidUsage: key.keyCode.rawValue)
+        else { return false }
+        let flags = key.modifierFlags
+        session.game.uiKey(
+            code: code, key: KeyNames.key(code: code, characters: key.characters),
+            down: down, repeat: false, shift: flags.contains(.shift),
+            ctrl: flags.contains(.control), alt: flags.contains(.alternate),
+            meta: flags.contains(.command), timeMs: GameSession.now)
+        return true
+    }
+
+    /// ⌘V of a hardware keyboard: the seed field of New game takes the digits of the text.
+    override func paste(_ sender: Any?) {
+        if let text = UIPasteboard.general.string {
+            session?.game.uiTextEntered(text: text)
+        }
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)) {
+            return session != nil && UIPasteboard.general.hasStrings
+        }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    // MARK: Requests
+
+    private func serveRequests() {
+        guard let session else { return }
+        for request in session.game.uiTakeRequests() {
+            switch request {
+            case .openFile:
+                openWorld { session.game.uiOpenFile(bytes: $0, timeMs: GameSession.now) }
+            case .saveFile(let name, let bytes):
+                save(name: name, bytes: bytes)
+            case .openUrl(let url):
+                if let url = URL(string: url) {
+                    UIApplication.shared.open(url)
+                }
+            case .fullscreen:
+                // The app always fills the screen or its window.
+                break
+            case .mute(let on):
+                session.setMuted(on)
+            case .copyText(let text):
+                UIPasteboard.general.string = text
+            case .quit:
+                // An iOS app does not quit itself.
+                break
+            }
+        }
+        for request in session.game.takeRequests() {
+            switch request {
+            case .minimize, .quit:
+                break
+            case .saveWorld(let name, let bytes):
+                save(name: name, bytes: bytes)
+            case .openWorld:
+                openWorld { session.game.openWorld(bytes: $0, timeMs: GameSession.now) }
+            }
+        }
+    }
+
+    private static let world = UTType(filenameExtension: "wld", conformingTo: .data) ?? .data
+
+    private func openWorld(_ done: @escaping (Data) -> Void) {
+        guard let resume = session?.pauseForPanel() else { return }
+        pick(types: [Self.world], many: false, done: { urls in
+            resume()
+            if let url = urls.first, let bytes = try? Data(contentsOf: url) {
+                done(bytes)
+            }
+        }, cancel: resume)
+    }
+
+    /// Writes the file in the temporary folder, and the player chooses where to keep a
+    /// copy.
+    private func save(name: String, bytes: Data) {
+        guard let resume = session?.pauseForPanel() else { return }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        do {
+            try bytes.write(to: url)
+        } catch {
+            resume()
+            return
+        }
+        let box = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
+        show(box, done: { _ in resume() }, cancel: resume)
+    }
+
+    /// Shows an open file box. With `asCopy`, the app gets its own copies of the files,
+    /// which it can read without a security scope.
+    private func pick(types: [UTType], many: Bool, done: @escaping ([URL]) -> Void,
+                      cancel: @escaping () -> Void) {
+        let box = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
+        box.allowsMultipleSelection = many
+        show(box, done: done, cancel: cancel)
+    }
+
+    private func show(_ box: UIDocumentPickerViewController,
+                      done: @escaping ([URL]) -> Void, cancel: @escaping () -> Void) {
+        box.delegate = self
+        picked = done
+        cancelled = cancel
+        present(box, animated: true)
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController,
+                        didPickDocumentsAt urls: [URL]) {
+        let done = picked
+        picked = nil
+        cancelled = nil
+        done?(urls)
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        let cancel = cancelled
+        picked = nil
+        cancelled = nil
+        cancel?()
+    }
+}

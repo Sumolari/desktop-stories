@@ -652,6 +652,14 @@ mod metal {
         }
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = wgpu::Backends::METAL;
+        // The Metal of the iOS and tvOS simulators stops the app at the test of indirect
+        // command buffers that wgpu-hal 31 runs when it opens a device. That test does not
+        // run with this flag. The flag also limits wgpu to the WebGPU features, which the
+        // renderer of the web page uses too.
+        #[cfg(target_abi = "sim")]
+        {
+            descriptor.flags |= wgpu::InstanceFlags::STRICT_WEBGPU_COMPLIANCE;
+        }
         let instance = wgpu::Instance::new(descriptor);
         // SAFETY: Swift gives the address of the `CAMetalLayer` of its game view on the main
         // thread, and keeps the view (and so the layer) while the game draws. wgpu checks

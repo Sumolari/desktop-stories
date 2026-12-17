@@ -53,12 +53,29 @@ targets:
   DeskAdv-iOS:
     templates: [App]
     platform: iOS
-    # The SwiftUI app, until the iOS host of the Rust UI comes (plan, Phase 6).
-    sources: [Shared]
+    # The UIKit host of the Rust UI.
+    sources: [iOS]
+    # XcodeGen writes this file; Xcode adds the keys of the INFOPLIST_KEY settings.
+    info:
+      path: iOS/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # iPhone: the display link may run above 60 Hz on a ProMotion screen (Apple,
+        # "Optimizing iPhone and iPad apps to support ProMotion displays").
+        CADisableMinimumFrameDurationOnPhone: true
+        # Game Mode: LSSupportsGameMode from iOS 18.6, GCSupportsGameMode before.
+        LSSupportsGameMode: true
+        GCSupportsGameMode: true
+        # One scene: each window of an iPad would run its own game.
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.deskadv.app
         PRODUCT_NAME: DeskAdv
+        # The one team of the developer account (an individual team).
+        DEVELOPMENT_TEAM: YOUR_TEAM_ID
         TARGETED_DEVICE_FAMILY: "1,2"
         SUPPORTS_MACCATALYST: NO
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
@@ -87,6 +104,14 @@ targets:
     platform: macOS
     # The AppKit host of the Rust UI.
     sources: [macOS]
+    # XcodeGen writes this file; Xcode adds the keys of the INFOPLIST_KEY settings.
+    info:
+      path: macOS/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # Game Mode (macOS 26 and later).
+        LSSupportsGameMode: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.deskadv.app

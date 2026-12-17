@@ -1,19 +1,14 @@
 import AppKit
 import CoreVideo
-import ImageIO
 import QuartzCore
 import UniformTypeIdentifiers
 
-/// The game in the window: it reads the game files and the profile, starts the Rust UI on
-/// the view, runs a frame at each refresh of the screen, and serves the requests of the UI.
-/// All its work is on the main thread, which the Rust UI needs.
+/// The game in the window: it starts the Rust UI on the view, runs a frame at each refresh
+/// of the screen, and serves the requests of the UI. The parts of all Apple platforms are
+/// in `GameSession`. All its work is on the main thread, which the Rust UI needs.
 final class GameHost: NSObject {
-    let game: Game
+    let session: GameSession
     let view: GameView
-    private var audio: AudioOutput?
-    private let pads = PadPoller()
-    private var savedProfileChanges: UInt64
-    private var gpu = false
     private var cursor = UiCursor.arrow
     private var cursorHidden = false
     /// macOS 14 and later: a display link of the view, at the rate of its screen.
@@ -24,53 +19,18 @@ final class GameHost: NSObject {
     /// main queue while a frame runs.
     private var lastFrame = 0.0
 
+    var game: Game { session.game }
+
     /// The clock of all game times, in milliseconds.
-    static var now: Double { CACurrentMediaTime() * 1000 }
+    static var now: Double { GameSession.now }
 
     init(game: Game, files: GameFiles, view: GameView) {
-        self.game = game
+        session = GameSession(
+            game: game, files: files, platform: .macOs, touchScreen: false, finePointer: true)
         self.view = view
-        let profile = (try? String(contentsOf: GameFiles.profileURL, encoding: .utf8)) ?? ""
-        game.loadProfile(text: profile)
-        savedProfileChanges = game.profileChanges()
         super.init()
-        Self.addFiles(game: game, files: files)
-        #if DEBUG
-        let debug = true
-        #else
-        let debug = false
-        #endif
-        game.uiStart(platform: .macOs, touchScreen: false, finePointer: true, debug: debug)
-        // The original starts a game in a new world at its start, without a key.
-        try? game.startWorld()
-        audio = AudioOutput(game: game)
-        if audio == nil {
-            print("audio: no output")
-        }
-        audio?.muted = Self.alwaysMuted
+        session.serveRequests = { [weak self] in self?.serveRequests() }
         view.host = self
-    }
-
-    /// Gives the game the sound, driver and help files of `files`.
-    private static func addFiles(game: Game, files: GameFiles) {
-        #if DEBUG
-        // Debug builds only: the instruments of the Windows 3.11 and Windows 95
-        // synthesizers, which only debug mode can select.
-        for name in game.driverFileNames() {
-            if let url = files.file(named: name), let bytes = try? Data(contentsOf: url) {
-                try? game.addDriverFile(name: name, bytes: bytes)
-            }
-        }
-        #endif
-        for name in game.soundFiles() {
-            if let url = files.file(named: name), let bytes = try? Data(contentsOf: url) {
-                try? game.addSoundFile(name: name, bytes: bytes)
-            }
-        }
-        if let url = files.file(named: game.helpFileName()),
-           let bytes = try? Data(contentsOf: url) {
-            try? game.addHelpFile(bytes: bytes)
-        }
     }
 
     /// Connects the renderer to the view and starts the frames. Call it when the view is in
@@ -78,15 +38,7 @@ final class GameHost: NSObject {
     func start() {
         view.metalLayer.contentsScale = CGFloat(view.backingScale)
         let (width, height) = drawableSize()
-        let layer = UInt64(UInt(bitPattern: Unmanaged.passUnretained(view.metalLayer).toOpaque()))
-        do {
-            let choice = try game.uiAttachMetalLayer(layer: layer, width: width, height: height)
-            print("UI: GPU \(choice)")
-            gpu = true
-        } catch {
-            print("UI: no GPU (\(error)); the CPU draws")
-            game.uiUseCpu(reason: "\(error)")
-        }
+        session.attach(layer: view.metalLayer, width: width, height: height)
         viewChanged()
         startFrames()
         // The first file box of a process takes about half a second to make (measured
@@ -144,66 +96,13 @@ final class GameHost: NSObject {
     private func step() {
         let now = Self.now
         lastFrame = now
-        pads.poll(game: game, timeMs: now)
-        if game.uiFrame(timeMs: now) && !gpu, let frame = game.uiCpuFrame() {
+        if let frame = session.frame(now: now) {
             view.show(cpuFrame: frame, scale: game.uiFrameSize().scale)
         }
         updateCursor()
         serveRequests()
-        if game.profileChanges() != savedProfileChanges {
-            saveProfile()
-        }
-        for line in game.takeLog() {
-            print(line)
-        }
-        #if DEBUG
-        snapshotIfAsked(now: now)
-        probeAudio(now: now)
-        #endif
+        session.finishFrame(now: now)
     }
-
-    #if DEBUG
-    private var started: Double?
-    private var lastProbe = 0.0
-
-    /// Debug builds: with `DA_AUDIO_PROBE`, logs the audio render calls and the loudest
-    /// sample each 2 seconds.
-    private func probeAudio(now: Double) {
-        guard ProcessInfo.processInfo.environment["DA_AUDIO_PROBE"] != nil,
-              now - lastProbe >= 2000, let audio
-        else { return }
-        lastProbe = now
-        let probe = audio.takeProbe()
-        print("audio: \(probe.calls) calls, peak \(probe.peak), muted \(audio.muted)")
-    }
-    private var snapshotDone = false
-
-    /// Debug builds: with `DA_SNAPSHOT=<file.png>`, writes the frame to that file once,
-    /// `DA_SNAPSHOT_DELAY` ms (default 4000) after the first frame. The terminal of the
-    /// development Mac cannot take screenshots.
-    private func snapshotIfAsked(now: Double) {
-        let environment = ProcessInfo.processInfo.environment
-        guard !snapshotDone, let path = environment["DA_SNAPSHOT"] else { return }
-        let start = started ?? now
-        started = start
-        let delay = Double(environment["DA_SNAPSHOT_DELAY"] ?? "") ?? 4000
-        guard now - start >= delay, let frame = game.uiSnapshot() else { return }
-        snapshotDone = true
-        let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
-        guard let provider = CGDataProvider(data: Data(frame.rgba) as CFData),
-              let image = CGImage(
-                width: Int(frame.width), height: Int(frame.height), bitsPerComponent: 8,
-                bitsPerPixel: 32, bytesPerRow: Int(frame.width) * 4,
-                space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: info, provider: provider, decode: nil, shouldInterpolate: false,
-                intent: .defaultIntent),
-              let file = CGImageDestinationCreateWithURL(
-                URL(fileURLWithPath: path) as CFURL, UTType.png.identifier as CFString, 1, nil)
-        else { return }
-        CGImageDestinationAddImage(file, image, nil)
-        print(CGImageDestinationFinalize(file) ? "UI: snapshot \(path)" : "UI: no snapshot")
-    }
-    #endif
 
     private func updateCursor() {
         let cursor = game.uiCursor()
@@ -221,16 +120,6 @@ final class GameHost: NSObject {
         case .notAllowed: NSCursor.operationNotAllowed.set()
         }
     }
-
-    /// Debug builds: `DA_MUTED=1` or the argument `--muted` keeps the sound off for the
-    /// whole run, for tests. The sound setting of the game does not change.
-    #if DEBUG
-    private static let alwaysMuted =
-        ProcessInfo.processInfo.environment["DA_MUTED"] == "1"
-        || ProcessInfo.processInfo.arguments.contains("--muted")
-    #else
-    private static let alwaysMuted = false
-    #endif
 
     // MARK: Requests
 
@@ -253,7 +142,7 @@ final class GameHost: NSObject {
                     window.toggleFullScreen(nil)
                 }
             case .mute(let on):
-                audio?.muted = on || Self.alwaysMuted
+                session.setMuted(on)
             case .copyText(let text):
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(text, forType: .string)
@@ -300,7 +189,7 @@ final class GameHost: NSObject {
         guard let window = view.window else { return }
         makeFileBoxes()
         guard let box = openBox else { return }
-        let resume = pauseForPanel()
+        let resume = session.pauseForPanel()
         box.beginSheetModal(for: window) { response in
             resume()
             guard response == .OK, let url = box.url,
@@ -315,7 +204,7 @@ final class GameHost: NSObject {
         makeFileBoxes()
         guard let box = saveBox else { return }
         box.nameFieldStringValue = name
-        let resume = pauseForPanel()
+        let resume = session.pauseForPanel()
         box.beginSheetModal(for: window) { response in
             resume()
             guard response == .OK, let url = box.url else { return }
@@ -323,68 +212,22 @@ final class GameHost: NSObject {
         }
     }
 
-    /// The game pauses while a file box shows. The returned block ends that pause, but not
-    /// a pause of the player from before the box.
-    private func pauseForPanel() -> () -> Void {
-        let wasPaused = game.uiPaused()
-        menu(.pause)
-        return { [weak self] in
-            if !wasPaused {
-                self?.menu(.resume)
-            }
-        }
-    }
-
     // MARK: Menu
 
     /// An item of the menu of the app: it does what its button in Options does.
-    func menu(_ command: UiMenuCommand) {
-        game.uiMenu(command: command, timeMs: Self.now)
-        serveRequests()
-    }
-
-    var paused: Bool { game.uiPaused() }
-
+    func menu(_ command: UiMenuCommand) { session.menu(command) }
+    var paused: Bool { session.paused }
     /// Opens the help on a topic that the search of the Help menu found.
-    func helpTopic(_ index: UInt32) {
-        game.uiHelpTopic(index: index, timeMs: Self.now)
-        serveRequests()
-    }
-
-    // MARK: App events
-
-    /// The focus loss paused the game: the focus return ends that pause.
-    private var pausedByFocusLoss = false
-
-    /// A window without the focus pauses the game. When the window gets the focus again,
-    /// the game goes on, but a pause from before the focus loss stays.
-    func setActive(_ active: Bool) {
-        if !active && !paused {
-            menu(.pause)
-            pausedByFocusLoss = paused
-        } else if active && pausedByFocusLoss {
-            pausedByFocusLoss = false
-            menu(.resume)
-        }
-        game.uiFocus(active: active, timeMs: Self.now)
-    }
-
-    func setMinimized(_ minimized: Bool) {
-        game.setMinimized(minimized: minimized)
-    }
-
-    private func saveProfile() {
-        try? game.profileText().write(to: GameFiles.profileURL, atomically: true, encoding: .utf8)
-        savedProfileChanges = game.profileChanges()
-    }
+    func helpTopic(_ index: UInt32) { session.helpTopic(index) }
+    /// A window without the focus pauses the game (see `GameSession.setActive`).
+    func setActive(_ active: Bool) { session.setActive(active) }
+    func setMinimized(_ minimized: Bool) { session.setMinimized(minimized) }
 
     /// The end of the program: the game ends, and the options stay in the profile.
     func exit() {
         if let cvDisplayLink {
             CVDisplayLinkStop(cvDisplayLink)
         }
-        audio?.stop()
-        game.exit()
-        saveProfile()
+        session.exit()
     }
 }

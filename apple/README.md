@@ -8,11 +8,13 @@ Xcode 27 builds for, so the app runs on all the devices that Xcode supports.
 - `crates/da-ffi`: the Rust core of the app. It gives the game and the Rust UI to Swift
   through UniFFI. The part of the UI host that is the same on all platforms is in
   `crates/da-ui-host`.
-- `apple/Common`: the Swift parts of all platforms: audio, game files, key names, gamepads.
+- `apple/Common`: the Swift parts of all platforms: the shared part of the host
+  (`GameSession`), audio, game files, key names, gamepads.
 - `apple/macOS`: the macOS app. It is an AppKit app: the Rust UI draws all of the window
   with Metal, and the app has only the standard menu.
-- `apple/Shared`: the old SwiftUI app of iOS and tvOS, until these platforms get the
-  Rust UI too.
+- `apple/iOS`: the iOS and iPadOS app. It is a UIKit app: the Rust UI draws all of the
+  screen with Metal. UIKit shows only the file boxes and the alerts.
+- `apple/Shared`: the old SwiftUI app of tvOS, until tvOS gets the Rust UI too.
 - `apple/project.yml`: the Xcode project, for XcodeGen.
 - `tools/apple`: the build scripts.
 
@@ -22,6 +24,8 @@ These parts are made by the build, and git does not keep them:
   and module map of the bindings.
 - `apple/Generated/da_ffi.swift`: the Swift side of the bindings.
 - `apple/DeskAdv.xcodeproj`: the Xcode project.
+- `apple/iOS/Info.plist`: the Info.plist of the iOS app, which XcodeGen writes from
+  `project.yml`.
 
 ## Build
 
@@ -54,7 +58,7 @@ The app does not include the files of the original game.
   `deskadv.exe` (or `deskadv.ex_`), and the sound and help files.
 - tvOS has no file picker. On tvOS, use a debug build.
 
-## Debug snapshot (macOS)
+## Debug snapshot (macOS and iOS)
 
 A debug build writes the frame to a PNG file when `DA_SNAPSHOT` names the file, 4 seconds
 after the first frame (`DA_SNAPSHOT_DELAY` changes the delay in ms):
@@ -64,7 +68,22 @@ DA_SNAPSHOT=/tmp/frame.png NSUnbufferedIO=YES \
   "apple/build/DerivedData/Build/Products/Debug/Aventuras de Despacho.app/Contents/MacOS/Aventuras de Despacho"
 ```
 
-## Muted run (macOS)
+In the iOS simulator, give the variables with the prefix `SIMCTL_CHILD_`:
+
+```sh
+xcrun simctl install booted apple/build/DerivedData/Build/Products/Debug-iphonesimulator/DeskAdv.app
+SIMCTL_CHILD_DA_SNAPSHOT=/tmp/frame.png xcrun simctl launch --console-pty booted dev.deskadv.app --muted
+```
+
+The GPU of the simulator does not meet WebGPU, so there the CPU draws (see
+`crates/da-ffi/src/ui.rs`). Real devices draw with the GPU.
+
+## Signing
+
+The iOS app uses the team `YOUR_TEAM_ID` (`DEVELOPMENT_TEAM` in `project.yml`), with
+automatic signing. `da-apple build` builds for the simulators, without signing.
+
+## Muted run (macOS and iOS)
 
 A debug build keeps the sound off for the whole run with the argument `--muted` or with
 `DA_MUTED=1`. The sound setting of the game does not change:
@@ -73,7 +92,7 @@ A debug build keeps the sound off for the whole run with the argument `--muted` 
 open "apple/build/DerivedData/Build/Products/Debug/Aventuras de Despacho.app" --args --muted
 ```
 
-## Presentation of the old iOS and tvOS app
+## Presentation of the old tvOS app
 
 The game gives the play area alone (`play_area`), and a model of the other window parts
 (`hud`), with the item pictures (`item_picture`). The app draws the window parts with
@@ -87,13 +106,15 @@ including the iPad windows of multitasking.
 ## Volume
 
 The game has three volume controls: overall, music and effects. On macOS they are in
-Options and in the sound button of the Rust UI. On iOS, use "Volumen…" in the menu at the top right; on tvOS,
-use the speaker button. The profile (`DESKADV.INI`, section `[Volume]`) keeps them.
+Options and in the sound button of the Rust UI on macOS and iOS. On tvOS, use the
+speaker button. The profile (`DESKADV.INI`, section `[Volume]`) keeps them.
 
 ## Input
 
-- Pointer: mouse, trackpad and touch. A touch is a left click. On iPad, a secondary click
-  of a mouse or trackpad is a right click.
+- Pointer: mouse, trackpad, touch and Apple Pencil. On iOS each touch has its own id, so
+  the walk pad and the buttons work at the same time. On iPad, a mouse or trackpad is one
+  pointer with hover and scroll, and its secondary click is a right click. The hover of a
+  Pencil acts as a mouse.
 - Keys: the app gives the keys with their W3C `KeyboardEvent.code` names, as the web page.
 - Gamepads: the app reads them with GameController, in the W3C standard order. On macOS
   it gives the button values (0 to 1) and a name with the kind and the maker of the pad,

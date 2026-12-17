@@ -15,3 +15,5 @@ binary
 /apple/build/
 /apple/Generated/
 /apple/DeskAdv.xcodeproj/
+/apple/iOS/Info.plist
+/apple/macOS/Info.plist

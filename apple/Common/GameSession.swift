@@ -1,0 +1,266 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import QuartzCore
+import UniformTypeIdentifiers
+#if canImport(UIKit)
+import UIKit
+#endif
+
+/// The part of the game host that is the same on all Apple platforms: it gives the game
+/// its files and the profile, starts the Rust UI, plays the sound, reads the gamepads,
+/// and runs the frames. The view, the cursor and the requests of the UI stay in the host
+/// of each platform, which sets `serveRequests`. All the work is on the main thread,
+/// which the Rust UI needs.
+final class GameSession {
+    let game: Game
+    private var audio: AudioOutput?
+    private let pads = PadPoller()
+    private var savedProfileChanges: UInt64
+    private var gpu = false
+    /// The host serves the requests of the UI: after a frame, and after a menu command.
+    var serveRequests: () -> Void = {}
+
+    /// The clock of all game times, in milliseconds.
+    static var now: Double { CACurrentMediaTime() * 1000 }
+
+    #if DEBUG
+    static let debug = true
+    #else
+    static let debug = false
+    #endif
+
+    /// Starts the game and the Rust UI. `touchScreen` tells that the main pointer is a
+    /// touch screen, and `finePointer` that the device has a mouse or a trackpad.
+    init(game: Game, files: GameFiles, platform: UiPlatform, touchScreen: Bool,
+         finePointer: Bool) {
+        self.game = game
+        let profile = (try? String(contentsOf: GameFiles.profileURL, encoding: .utf8)) ?? ""
+        game.loadProfile(text: profile)
+        savedProfileChanges = game.profileChanges()
+        Self.addFiles(game: game, files: files)
+        game.uiStart(
+            platform: platform, touchScreen: touchScreen, finePointer: finePointer,
+            debug: Self.debug)
+        // The original starts a game in a new world at its start, without a key.
+        try? game.startWorld()
+        audio = AudioOutput(game: game)
+        if audio == nil {
+            print("audio: no output")
+        }
+        audio?.muted = Self.alwaysMuted
+    }
+
+    /// Gives the game the sound, driver and help files of `files`.
+    private static func addFiles(game: Game, files: GameFiles) {
+        #if DEBUG
+        // Debug builds only: the instruments of the Windows 3.11 and Windows 95
+        // synthesizers, which only debug mode can select.
+        for name in game.driverFileNames() {
+            if let url = files.file(named: name), let bytes = try? Data(contentsOf: url) {
+                try? game.addDriverFile(name: name, bytes: bytes)
+            }
+        }
+        #endif
+        for name in game.soundFiles() {
+            if let url = files.file(named: name), let bytes = try? Data(contentsOf: url) {
+                try? game.addSoundFile(name: name, bytes: bytes)
+            }
+        }
+        if let url = files.file(named: game.helpFileName()),
+           let bytes = try? Data(contentsOf: url) {
+            try? game.addHelpFile(bytes: bytes)
+        }
+    }
+
+    /// Draws with the GPU on `layer`, at `width × height` device pixels, or with the CPU
+    /// when the GPU cannot draw (then show the pixels that `frame` returns).
+    func attach(layer: CAMetalLayer, width: UInt32, height: UInt32) {
+        let address = UInt64(UInt(bitPattern: Unmanaged.passUnretained(layer).toOpaque()))
+        do {
+            let choice = try game.uiAttachMetalLayer(layer: address, width: width, height: height)
+            print("UI: GPU \(choice)")
+            gpu = true
+        } catch {
+            print("UI: no GPU (\(error)); the CPU draws")
+            game.uiUseCpu(reason: "\(error)")
+        }
+    }
+
+    // MARK: Frames
+
+    /// The first part of a frame: the gamepads, then the frame of the UI. Returns the new
+    /// pixels of the CPU back end, if it drew.
+    func frame(now: Double) -> UiPixels? {
+        pads.poll(game: game, timeMs: now)
+        guard game.uiFrame(timeMs: now), !gpu else { return nil }
+        return game.uiCpuFrame()
+    }
+
+    /// The last part of a frame, after the host served the requests: the profile and the
+    /// log, and the debug tools.
+    func finishFrame(now: Double) {
+        keepScreenOn(!paused)
+        if game.profileChanges() != savedProfileChanges {
+            saveProfile()
+        }
+        for line in game.takeLog() {
+            print(line)
+        }
+        #if DEBUG
+        snapshotIfAsked(now: now)
+        probeAudio(now: now)
+        #endif
+    }
+
+    func setMuted(_ on: Bool) {
+        audio?.muted = on || Self.alwaysMuted
+    }
+
+    /// Debug builds: `DA_MUTED=1` or the argument `--muted` keeps the sound off for the
+    /// whole run, for tests. The sound setting of the game does not change.
+    #if DEBUG
+    private static let alwaysMuted =
+        ProcessInfo.processInfo.environment["DA_MUTED"] == "1"
+        || ProcessInfo.processInfo.arguments.contains("--muted")
+    #else
+    private static let alwaysMuted = false
+    #endif
+
+    // MARK: Menu and pause
+
+    /// A command of the app menu or of a key: it does what its button in Options does.
+    func menu(_ command: UiMenuCommand) {
+        game.uiMenu(command: command, timeMs: Self.now)
+        serveRequests()
+    }
+
+    var paused: Bool { game.uiPaused() }
+
+    /// Opens the help on a topic that a search of the help found.
+    func helpTopic(_ index: UInt32) {
+        game.uiHelpTopic(index: index, timeMs: Self.now)
+        serveRequests()
+    }
+
+    /// The game pauses while a file box shows. The returned block ends that pause, but not
+    /// a pause of the player from before the box.
+    func pauseForPanel() -> () -> Void {
+        let wasPaused = paused
+        menu(.pause)
+        return { [weak self] in
+            if !wasPaused {
+                self?.menu(.resume)
+            }
+        }
+    }
+
+    /// The focus loss paused the game: the focus return ends that pause.
+    private var pausedByFocusLoss = false
+
+    /// An app without the focus pauses the game. When the app gets the focus again, the
+    /// game goes on, but a pause from before the focus loss stays.
+    func setActive(_ active: Bool) {
+        if !active && !paused {
+            menu(.pause)
+            pausedByFocusLoss = paused
+        } else if active && pausedByFocusLoss {
+            pausedByFocusLoss = false
+            menu(.resume)
+        }
+        game.uiFocus(active: active, timeMs: Self.now)
+    }
+
+    func setMinimized(_ minimized: Bool) {
+        game.setMinimized(minimized: minimized)
+    }
+
+    #if os(macOS)
+    /// The activity that keeps the display on.
+    private var awakeActivity: NSObjectProtocol?
+    #endif
+    private var screenKeptOn = false
+
+    /// While the game runs, the screen does not dim or sleep; when it pauses, the system
+    /// rules apply again.
+    private func keepScreenOn(_ on: Bool) {
+        guard on != screenKeptOn else { return }
+        screenKeptOn = on
+        #if os(macOS)
+        if on {
+            awakeActivity = ProcessInfo.processInfo.beginActivity(
+                options: .idleDisplaySleepDisabled, reason: "The game runs")
+        } else if let awakeActivity {
+            ProcessInfo.processInfo.endActivity(awakeActivity)
+            self.awakeActivity = nil
+        }
+        #else
+        UIApplication.shared.isIdleTimerDisabled = on
+        #endif
+    }
+
+    func saveProfile() {
+        try? game.profileText().write(to: GameFiles.profileURL, atomically: true, encoding: .utf8)
+        savedProfileChanges = game.profileChanges()
+    }
+
+    /// The end of the program: the game ends, and the options stay in the profile.
+    func exit() {
+        keepScreenOn(false)
+        audio?.stop()
+        game.exit()
+        saveProfile()
+    }
+
+    // MARK: Pictures
+
+    /// A picture of a frame (premultiplied RGBA in device pixels).
+    static func image(_ frame: UiPixels) -> CGImage? {
+        let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
+        guard let provider = CGDataProvider(data: Data(frame.rgba) as CFData) else {
+            return nil
+        }
+        return CGImage(
+            width: Int(frame.width), height: Int(frame.height), bitsPerComponent: 8,
+            bitsPerPixel: 32, bytesPerRow: Int(frame.width) * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: info, provider: provider, decode: nil, shouldInterpolate: false,
+            intent: .defaultIntent)
+    }
+
+    #if DEBUG
+    private var started: Double?
+    private var snapshotDone = false
+    private var lastProbe = 0.0
+
+    /// Debug builds: with `DA_SNAPSHOT=<file.png>`, writes the frame to that file once,
+    /// `DA_SNAPSHOT_DELAY` ms (default 4000) after the first frame. The terminal of the
+    /// development Mac cannot take screenshots.
+    private func snapshotIfAsked(now: Double) {
+        let environment = ProcessInfo.processInfo.environment
+        guard !snapshotDone, let path = environment["DA_SNAPSHOT"] else { return }
+        let start = started ?? now
+        started = start
+        let delay = Double(environment["DA_SNAPSHOT_DELAY"] ?? "") ?? 4000
+        guard now - start >= delay, let frame = game.uiSnapshot() else { return }
+        snapshotDone = true
+        guard let image = Self.image(frame),
+              let file = CGImageDestinationCreateWithURL(
+                URL(fileURLWithPath: path) as CFURL, UTType.png.identifier as CFString, 1, nil)
+        else { return }
+        CGImageDestinationAddImage(file, image, nil)
+        print(CGImageDestinationFinalize(file) ? "UI: snapshot \(path)" : "UI: no snapshot")
+    }
+
+    /// Debug builds: with `DA_AUDIO_PROBE`, logs the audio render calls and the loudest
+    /// sample each 2 seconds.
+    private func probeAudio(now: Double) {
+        guard ProcessInfo.processInfo.environment["DA_AUDIO_PROBE"] != nil,
+              now - lastProbe >= 2000, let audio
+        else { return }
+        lastProbe = now
+        let probe = audio.takeProbe()
+        print("audio: \(probe.calls) calls, peak \(probe.peak), muted \(audio.muted)")
+    }
+    #endif
+}
