@@ -27,5 +27,6 @@ resulting work.  Corresponding Source for a non-source form of such a
 combination shall include the source code for the parts of da-title-logo
 used as well as that of the covered work.
 
-This permission applies to all the files of this program outside the
-folder crates/da-title-logo.
+This permission applies to all the files of this program except the
+letter shapes in crates/da-title-logo/src/shapes.rs, which are under the
+terms in crates/da-title-logo/LICENSE.
