@@ -150,7 +150,7 @@ final class Bench {
         return result == KERN_SUCCESS ? info.phys_footprint : 0
     }
 
-    /// The battery level from 0 to 1 (in steps of 0.01 on iOS), or -1 when unknown.
+    /// The battery level from 0 to 1, or -1 when unknown. iOS 27 gives it in steps of 0.05.
     private static var battery: Float {
         #if os(iOS)
         return UIDevice.current.batteryLevel
