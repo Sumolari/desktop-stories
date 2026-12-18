@@ -11,7 +11,7 @@
 
 use std::time::Duration;
 
-use da_engine::{Buttons, Command, MouseAction, MouseEvent};
+use da_engine::{Buttons, Command, GameEnd, MouseAction, MouseEvent};
 use da_formats::profile::Profile;
 use da_input::{
     Bindings, Change, Control, ControlKind, Device, Direction8, GamepadButton, GamepadStyle,
@@ -703,6 +703,10 @@ pub enum DebugTool {
     /// Each teleporter of the world becomes a teleport target (see
     /// [`da_engine::World::unblock_teleporters`]). It changes the game.
     UnblockTeleporters,
+    /// The game ends at the next tick, won or lost, as after the script instructions "win
+    /// game" and "lose game" (see [`da_engine::World::ending`]): the end screen and the
+    /// end dialog show. It changes the game.
+    EndGame(GameEnd),
 }
 
 impl DebugTool {
@@ -734,6 +738,8 @@ impl DebugTool {
                 Self::StateInformation,
                 Self::RevealMap,
                 Self::UnblockTeleporters,
+                Self::EndGame(GameEnd::Won),
+                Self::EndGame(GameEnd::Lost),
             ])
             .collect()
     }
@@ -760,6 +766,8 @@ impl DebugTool {
             Self::StateInformation => "state-information",
             Self::RevealMap => "reveal-map",
             Self::UnblockTeleporters => "unblock-teleporters",
+            Self::EndGame(GameEnd::Won) => "win-game",
+            Self::EndGame(GameEnd::Lost) => "lose-game",
             Self::Action(_) => "",
         };
         name.to_owned()
@@ -781,6 +789,10 @@ impl DebugTool {
             Self::UnblockTeleporters => {
                 "make each teleporter a teleport target (marks its cell as visited)".to_owned()
             }
+            Self::EndGame(GameEnd::Won) => {
+                "win the game now (the end screen and the score)".to_owned()
+            }
+            Self::EndGame(GameEnd::Lost) => "lose the game now (the end screen)".to_owned(),
         }
     }
 }
@@ -894,6 +906,7 @@ impl Play {
                 ));
             }
             DebugTool::UnblockTeleporters => self.unblock_teleporters(time),
+            DebugTool::EndGame(end) => self.end_game(end, time),
         }
         true
     }
@@ -920,6 +933,19 @@ impl Play {
         self.log.push(format!(
             "unblock teleporters: {enabled} enabled, {visited} cells marked as visited"
         ));
+    }
+
+    fn end_game(&mut self, end: GameEnd, time: Duration) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        let outcomes = session.advance_to(&self.game, time);
+        self.report(&outcomes);
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        session.state_mut().world.ending = Some(end);
+        self.log.push(format!("end game: {end:?}"));
     }
 
     /// The front end shows the journal, or not: the actions of [`UiContext::Journal`]
@@ -1848,7 +1874,7 @@ mod tests {
     #[test]
     fn each_debug_tool_has_a_name_and_works_by_name() {
         let tools = DebugTool::all();
-        assert_eq!(tools.len(), DebugTool::ACTIONS.len() + TOGGLES.len() + 3);
+        assert_eq!(tools.len(), DebugTool::ACTIONS.len() + TOGGLES.len() + 5);
         for tool in &tools {
             assert!(!tool.name().is_empty(), "{tool:?}");
             assert_eq!(DebugTool::from_name(&tool.name()), Some(*tool));

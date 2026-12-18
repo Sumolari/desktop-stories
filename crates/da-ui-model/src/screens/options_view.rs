@@ -1060,10 +1060,11 @@ impl OptionsPage {
                 _ => OptionsInput::Used,
             };
         } else if let Some(at) = in_range(ids::TOOL_FIRST, 100) {
+            // The end of the game shows at once, behind no Options.
             return debug_tools().get(at).map_or(OptionsInput::Unused, |tool| {
                 OptionsInput::DebugTool {
                     name: tool.name(),
-                    close: false,
+                    close: matches!(tool, DebugTool::EndGame(_)),
                 }
             });
         } else if let Some(at) = in_range(ids::LINK_FIRST, LINKS.len()) {

@@ -106,9 +106,7 @@ impl InputTracker {
     /// case): the keyboard prompts with no touch controls, but the device stays a touch
     /// screen (see [`Self::touch_screen`]). Returns whether it changed something.
     pub fn start_with_keyboard_on_touch_screen(&mut self) -> bool {
-        if self.used
-            || (self.kind == InputKind::Keyboard && self.fallback == InputKind::Touch)
-        {
+        if self.used || (self.kind == InputKind::Keyboard && self.fallback == InputKind::Touch) {
             return false;
         }
         *self = Self::new(InputKind::Touch);
