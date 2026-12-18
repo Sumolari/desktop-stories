@@ -88,6 +88,12 @@
             build_web simd "-C target-feature=+simd128" --enable-simd
             build_web base ""
             ln -sf "$PROJECT_ROOT/crates/da-audio/banks/fluidr3mono-gm-22050-game.sf2pack" "$PROJECT_ROOT/web/pkg/"
+            # The fonts of the files screen of the page, with their licences.
+            mkdir "$pkg/fonts"
+            for font in josefin-sans/JosefinSans-wght jetbrains-mono/JetBrainsMono-wght; do
+              ln -s "$PROJECT_ROOT/crates/da-ui-rendering/fonts/$font.ttf" "$pkg/fonts/"
+              ln -s "$PROJECT_ROOT/crates/da-ui-rendering/fonts/$(dirname "$font")/OFL.txt" "$pkg/fonts/$(dirname "$font")-OFL.txt"
+            done
             if [ "''${1:-}" = serve ]; then
               first_file() {
                 for name in "$@"; do

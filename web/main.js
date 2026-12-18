@@ -8,8 +8,10 @@
 // apps: the Debug tab of Options and the debug overlays that Rust draws (for example the
 // frame graph of the Frame statistics toggle).
 // It works only with the build of the development server (`da-web serve`,
-// `WebGame.debug_allowed()`): the release build has no debug mode. In debug mode the file form also takes the driver
-// files of the Windows synthesizers and a synthesizer choice. `?muted` (also only with the
+// `WebGame.debug_allowed()`): the release build has no debug mode. In debug mode the files screen also takes the
+// driver files of the Windows synthesizers and a synthesizer choice. `?ask-for-files` (also
+// only with the development server) shows the files screen also when the server gives the
+// game files. `?muted` (also only with the
 // development server, as `--muted` of a debug build of the Mac app) keeps the sound off
 // for the whole run, for tests; the sound setting of the game does not change. `?cpu` makes the
 // Rust UI draw with the CPU. `?tv` makes the Rust UI act as on tvOS (Siri Remote, layout
@@ -21,6 +23,7 @@ import { WebGame, wasmMemoryBytes } from "./app/wasm.js";
 import { addFile, fetchBytes, loadServedFiles, serveWorldFiles } from "./app/files.js";
 import * as audio from "./app/audio.js";
 import { keepWorld, keptWorld } from "./app/autosave.js";
+import { createFilesScreen } from "./app/files-screen.js";
 import { createUiHost } from "./app/ui-host.js";
 import { createBench, histogram } from "./app/bench.js";
 import { createFpsChart } from "./app/fps-chart.js";
@@ -62,30 +65,33 @@ let host = null;
 const PROFILE_KEY = "DESKADV.INI";
 let savedProfileChanges = null;
 
-$("load").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  $("load-error").textContent = "";
+/** Starts the game with the files that the player gave on the files screen. */
+async function play(screen, { daw, exe, others, synthesizer }) {
+  screen.showError(null);
   try {
-    const [daw, exe] = await Promise.all(
-      [$("daw"), $("exe")].map(async (input) => new Uint8Array(await input.files[0].arrayBuffer())),
-    );
-    await begin(daw, exe);
-    for (const file of $("sounds").files) addFile(game, file.name, new Uint8Array(await file.arrayBuffer()), log);
-    if (debug) {
-      for (const file of $("drivers").files) addFile(game, file.name, new Uint8Array(await file.arrayBuffer()), log);
-      game.set_synthesizer($("synthesizer").value);
-    }
+    const bytes = (file) => file.arrayBuffer().then((buffer) => new Uint8Array(buffer));
+    const [dawBytes, exeBytes, ...otherBytes] = await Promise.all([daw, exe, ...others].map(bytes));
+    await begin(dawBytes, exeBytes);
+    screen.hide();
+    others.forEach((file, index) => addFile(game, file.name, otherBytes[index], log));
+    if (debug) game.set_synthesizer(synthesizer);
     startProgram();
   } catch (error) {
-    $("load-error").textContent = `Cannot read the files: ${error.message ?? error}`;
+    game = null;
+    host = null;
+    document.body.dataset.view = "files";
+    $("ui").hidden = true;
+    screen.showError(`The game cannot use these files: ${error.message ?? error}`);
   }
-});
+}
 
 // `da-web serve` links the game files of the computer into game/ when it finds them. Then
 // the page loads them, and the player does not choose files.
-const served = await Promise.all(["game/desktop.daw", "game/deskadv.exe"].map(fetchBytes)).catch(
-  () => null,
-);
+const askForFiles = params.has("ask-for-files") && WebGame.debug_allowed();
+const served = askForFiles
+  ? null
+  : await Promise.all(["game/desktop.daw", "game/deskadv.exe"].map(fetchBytes)).catch(() => null);
+let servedError = null;
 try {
   if (served) {
     await begin(...served);
@@ -95,11 +101,16 @@ try {
     loadServedFiles(game, log).then(startProgram);
   }
 } catch (error) {
-  $("load-error").textContent = `Cannot read the files of the server: ${error.message ?? error}`;
+  game = null;
+  servedError = `The game cannot use the files of the server: ${error.message ?? error}`;
 }
 if (!game) {
-  $("load").hidden = false;
-  $("debug-files").hidden = !debug;
+  const screen = createFilesScreen({
+    root: $("files"),
+    debug,
+    onPlay: (files) => play(screen, files),
+  });
+  if (servedError) screen.showError(servedError);
 }
 
 /** The start of the original: a game in a new world, without a key. The browser plays the
@@ -132,7 +143,7 @@ async function begin(daw, exe) {
   addFile(game, "deskadv.exe", exe, log);
   game.load_profile(localStorage.getItem(PROFILE_KEY) ?? "");
   savedProfileChanges = game.profile_changes();
-  $("load").hidden = true;
+  document.body.dataset.view = "ui";
   game.ui_start(
     platformName(),
     matchMedia("(pointer: coarse)").matches,
