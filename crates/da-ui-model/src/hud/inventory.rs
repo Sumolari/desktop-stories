@@ -946,12 +946,7 @@ fn tooltip(
     };
     let width = ctx.text_width(&line) + ctx.px(20.0);
     let height = ctx.px(13.0 * LINE_HEIGHT_EM + 10.0);
-    let tip = RectF::new(
-        place.center().x - width / 2.0,
-        place.y - ctx.px(8.0) - height,
-        width,
-        height,
-    );
+    let tip = ctx.popup_rect(*place, width, height, ctx.px(8.0));
     let shape = super::draw::round_rect(tip, ctx.px(8.0));
     let items = vec![
         shadow(
@@ -1008,6 +1003,51 @@ pub fn build_drag(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
 mod fit_tests {
     use super::*;
     use crate::layout::{Viewport, compute_layout};
+
+    /// The user saw item tooltips go out of the screen (2026-12-18): a popup stays inside
+    /// the safe box, and goes below its anchor when there is no space above.
+    #[test]
+    fn a_popup_stays_inside_the_screen() {
+        let viewport = Viewport::new(440.0, 796.0, 2.0).with_safe_area(crate::layout::Insets {
+            top: 20.0,
+            right: 10.0,
+            bottom: 0.0,
+            left: 10.0,
+        });
+        let layout = compute_layout(viewport);
+        let ctx = Ctx::new(&layout, &super::super::tests::FakePainter);
+        let safe = ctx.device(viewport.safe_box());
+        let inside = |rect: RectF| {
+            rect.x >= safe.x
+                && rect.y >= safe.y
+                && rect.x + rect.width <= safe.x + safe.width
+                && rect.y + rect.height <= safe.y + safe.height
+        };
+        let (width, height, gap) = (300.0, 50.0, 16.0);
+        let middle = RectF::new(380.0, 800.0, 80.0, 80.0);
+        let placed = ctx.popup_rect(middle, width, height, gap);
+        assert_eq!(placed.y, middle.y - gap - height, "above the anchor");
+        assert_eq!(
+            placed.center().x,
+            middle.center().x,
+            "in the middle of the anchor"
+        );
+        for anchor in [
+            RectF::new(safe.x, 800.0, 80.0, 80.0),
+            RectF::new(safe.x + safe.width - 80.0, 800.0, 80.0, 80.0),
+            RectF::new(380.0, safe.y, 80.0, 80.0),
+            RectF::new(380.0, safe.y + safe.height - 80.0, 80.0, 80.0),
+        ] {
+            let placed = ctx.popup_rect(anchor, width, height, gap);
+            assert!(inside(placed), "{placed:?} for {anchor:?} inside {safe:?}");
+        }
+        let top = RectF::new(380.0, safe.y, 80.0, 80.0);
+        assert_eq!(
+            ctx.popup_rect(top, width, height, gap).y,
+            top.y + 80.0 + gap,
+            "below the anchor"
+        );
+    }
 
     #[test]
     fn the_use_hint_drops_the_name_then_the_picture_to_fit() {

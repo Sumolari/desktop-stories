@@ -33,6 +33,9 @@ const HOLD_RADIUS: f32 = 4.0;
 const HOLD_BORDER: f32 = 1.2;
 
 /// What all parts of one frame need.
+/// The space between a popup and the edges of the safe box (CSS px).
+const POPUP_MARGIN: f32 = 4.0;
+
 pub struct Ctx<'a> {
     pub layout: &'a Layout,
     pub dpr: f64,
@@ -79,6 +82,30 @@ impl<'a> Ctx<'a> {
     /// `css` CSS px of the HUD parts, in device px.
     pub fn px(&self, css: f32) -> f32 {
         css * self.s
+    }
+
+    /// The place of a popup of `width × height` for `anchor` (device px), `gap` from it:
+    /// above it, or below it when the space above is too small, and moved sideways so that
+    /// it stays inside the safe box of the viewport (a popup never goes out of the screen).
+    #[must_use]
+    pub fn popup_rect(&self, anchor: RectF, width: f32, height: f32, gap: f32) -> RectF {
+        let safe = self.device(self.layout.viewport.safe_box());
+        let margin = self.px(POPUP_MARGIN);
+        let (left, right) = (safe.x + margin, safe.x + safe.width - margin);
+        let (top, bottom) = (safe.y + margin, safe.y + safe.height - margin);
+        let x = (anchor.center().x - width / 2.0)
+            .min(right - width)
+            .max(left);
+        let above = anchor.y - gap - height;
+        let below = anchor.y + anchor.height + gap;
+        let y = if above >= top {
+            above
+        } else if below + height <= bottom {
+            below
+        } else {
+            above.max(top)
+        };
+        RectF::new(x, y, width, height)
     }
 
     /// The text style of a role at `css` px.
