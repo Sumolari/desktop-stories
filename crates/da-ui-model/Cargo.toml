@@ -11,6 +11,7 @@ accesskit = "0.25"
 da-engine = { path = "../da-engine" }
 da-formats = { path = "../da-formats" }
 da-frontend = { path = "../da-frontend", default-features = false }
+da-i18n = { path = "../da-i18n" }
 da-input = { path = "../da-input" }
 
 [dev-dependencies]

@@ -85,6 +85,18 @@ impl WebGame {
         self.ui = Some(host);
     }
 
+    /// Tells the languages of the browser (`navigator.languages`, most preferred first):
+    /// the UI uses the first that it has while the player chose the language of the system.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "wasm-bindgen gives arrays as owned vectors"
+    )]
+    pub fn ui_set_system_languages(&mut self, tags: Vec<String>) {
+        if let Some(web) = self.ui.as_mut() {
+            web.ui_mut().set_system_languages(&tags);
+        }
+    }
+
     /// Debug (`?tv`): the page acts as tvOS and a gamepad stands in for a Siri Remote.
     /// `remote` is `""` (off), `"touch"` (1st generation) or any other word (2nd
     /// generation, the clickpad).

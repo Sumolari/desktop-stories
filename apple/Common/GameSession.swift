@@ -32,6 +32,8 @@ final class GameSession {
 
     /// Debug builds: the benchmark of the arguments (`Bench`), else nil.
     let bench: Bench?
+    /// Tells the Rust UI the languages of the system again when they change.
+    private var languageObserver: NSObjectProtocol?
 
     /// Starts the game and the Rust UI. `touchScreen` tells that the main pointer is a
     /// touch screen, and `finePointer` that the device has a mouse or a trackpad. With
@@ -48,6 +50,9 @@ final class GameSession {
         game.uiStart(
             platform: platform, touchScreen: touchScreen, finePointer: finePointer,
             debug: Self.debug)
+        // The languages of the system for this app: on iOS the language of the app in
+        // Settings comes first.
+        game.uiSetSystemLanguages(tags: Locale.preferredLanguages)
         if let bench {
             bench.start(now: Self.now)
         } else if self.keepsGame, let bytes = try? Data(contentsOf: Self.keptGameURL) {
@@ -63,6 +68,11 @@ final class GameSession {
             print("audio: no output")
         }
         audio?.muted = Self.alwaysMuted
+        languageObserver = NotificationCenter.default.addObserver(
+            forName: NSLocale.currentLocaleDidChangeNotification, object: nil, queue: .main
+        ) { [weak game] _ in
+            game?.uiSetSystemLanguages(tags: Locale.preferredLanguages)
+        }
     }
 
     /// Gives the game the sound, driver and help files of `files`.

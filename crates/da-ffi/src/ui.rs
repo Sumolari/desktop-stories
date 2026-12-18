@@ -179,6 +179,17 @@ impl Game {
         self.with_ui(|host, _| set_pointers(host.ui_mut(), touch_screen, fine_pointer));
     }
 
+    /// Tells the languages of the system for the app, most preferred first (BCP 47 tags):
+    /// the UI uses the first that it has while the player chose the language of the system.
+    /// The app gives them at the start and when they change.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "UniFFI gives sequences as owned vectors"
+    )]
+    pub fn ui_set_system_languages(&self, tags: Vec<String>) {
+        self.with_ui(|host, _| host.ui_mut().set_system_languages(&tags));
+    }
+
     /// Draws with the GPU on `layer`, the address of the `CAMetalLayer` of the game view
     /// (`Unmanaged.passUnretained(layer).toOpaque()`), at `width × height` device pixels.
     /// Call it on the main thread, before the first frame. Gives the adapter and the back

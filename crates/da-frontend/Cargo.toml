@@ -16,6 +16,7 @@ da-audio = { path = "../da-audio", default-features = false }
 da-engine = { path = "../da-engine" }
 da-enhancements = { path = "../da-enhancements" }
 da-formats = { path = "../da-formats" }
+da-i18n = { path = "../da-i18n" }
 da-input = { path = "../da-input" }
 da-render = { path = "../da-render" }
 da-session = { path = "../da-session" }

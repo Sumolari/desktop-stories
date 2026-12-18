@@ -187,6 +187,25 @@ fn a_new_viewport_gives_a_full_scene_again() {
     assert!(out.requests.contains(&HostRequest::UploadGamePicture));
 }
 
+/// The language follows the system while the player chose it, else the choice of the
+/// player; a change draws all again.
+#[test]
+fn a_language_change_draws_all_again() {
+    use da_i18n::{Language, LanguageChoice, current};
+    let (mut ui, mut play, _) = desktop();
+    let full = Damage::full(1440, 900);
+    ui.frame(&mut play, ms(1));
+    assert!(ui.frame(&mut play, ms(2)).scene.is_none(), "nothing changed");
+    assert_eq!(current(), Language::English);
+    ui.set_system_languages(&["es-ES", "en-US"]);
+    let out = ui.frame(&mut play, ms(3));
+    assert_eq!(current(), Language::Spanish);
+    assert_eq!(out.damage, full);
+    play.set_language_choice(LanguageChoice::Fixed(Language::English));
+    assert_eq!(ui.frame(&mut play, ms(4)).damage, full);
+    assert_eq!(current(), Language::English);
+}
+
 #[test]
 fn a_click_on_an_item_selects_it_and_a_click_in_the_view_uses_it() {
     let (mut ui, mut play, _) = desktop();

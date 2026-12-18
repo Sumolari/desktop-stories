@@ -150,6 +150,7 @@ async function begin(daw, exe) {
     matchMedia("(any-pointer: fine)").matches,
     debug,
   );
+  game.ui_set_system_languages([...navigator.languages]);
   if (params.has("tv")) game.ui_set_tv_stand_in(params.get("tv") || "clickpad");
   $("ui").hidden = false;
   host = await createUiHost(game, {
@@ -225,6 +226,9 @@ $("world-file").addEventListener("change", async (event) => {
   // The Rust UI closes its screens and shows the no-journal note when it must.
   game.ui_open_file(bytes, performance.now());
 });
+
+// The languages of the browser can change while the page is open.
+window.addEventListener("languagechange", () => game?.ui_set_system_languages([...navigator.languages]));
 
 // The original pauses while its window is not active.
 window.addEventListener("blur", () => {

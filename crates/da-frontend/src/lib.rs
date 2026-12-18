@@ -63,6 +63,7 @@ pub use da_audio::soundfont::FLUID_FILE_NAME as SOUND_FONT_FILE;
 pub use da_engine::map_overview::{CellMark, MapCell, MapOverview};
 pub use da_enhancements::ITEM_PLACEHOLDER;
 use da_formats::help::Help as HelpFile;
+pub use da_i18n::{Language, LanguageChoice};
 pub use da_render::{
     BlockedTiles, Edge, OldZone, RING_SIZE, RingEdges, RingFrame, RingPicture, RingRect, RingStep,
     RingStyle, RingTiles, RingZone, TRANSPARENT_INDEX,
@@ -259,6 +260,11 @@ const VOLUME_SECTION: &str = "Volume";
 const SYNTHESIZER_KEY: &str = "Synthesizer";
 /// The key of the mute (1 or 0) in [`VOLUME_SECTION`].
 const MUTED_KEY: &str = "Muted";
+/// A section of `DESKADV.INI` that the original does not have: the settings of the
+/// interface, written when they change.
+const INTERFACE_SECTION: &str = "Interface";
+/// The key of the [`LanguageChoice`] (`system`, `en` or `es`) in [`INTERFACE_SECTION`].
+const LANGUAGE_KEY: &str = "Language";
 
 #[derive(Debug)]
 pub struct Play {
@@ -674,6 +680,23 @@ impl Play {
             .into_iter()
             .filter(|&synthesizer| self.audio.available(synthesizer))
             .collect()
+    }
+
+    /// The language of the UI that the player chose. The profile keeps it.
+    #[must_use]
+    pub fn language_choice(&self) -> LanguageChoice {
+        self.profile
+            .string(INTERFACE_SECTION, LANGUAGE_KEY)
+            .map_or(LanguageChoice::System, LanguageChoice::from_code)
+    }
+
+    pub fn set_language_choice(&mut self, choice: LanguageChoice) {
+        if choice == self.language_choice() {
+            return;
+        }
+        self.profile
+            .set(INTERFACE_SECTION, LANGUAGE_KEY, choice.code());
+        self.profile_changes += 1;
     }
 
     /// Selects the synthesizer of the music, a debug tool: only in debug mode (see
@@ -3117,6 +3140,23 @@ mod tests {
         assert_eq!(again.volume(Volume::Overall), 0);
         assert_eq!(again.volume(Volume::Music), 50);
         assert_eq!(again.volume(Volume::Effects), MAX_VOLUME);
+    }
+
+    #[test]
+    fn the_profile_keeps_the_language_choice() {
+        let mut play = Play::new(test_game::game(), 0);
+        assert_eq!(play.language_choice(), LanguageChoice::System);
+        let changes = play.profile_changes();
+        play.set_language_choice(LanguageChoice::Fixed(Language::Spanish));
+        assert_eq!(play.profile_changes(), changes + 1);
+        play.set_language_choice(LanguageChoice::Fixed(Language::Spanish));
+        assert_eq!(play.profile_changes(), changes + 1, "no change, no write");
+        let mut again = Play::new(test_game::game(), 0);
+        again.load_profile(&play.profile_text());
+        assert_eq!(
+            again.language_choice(),
+            LanguageChoice::Fixed(Language::Spanish)
+        );
     }
 
     #[test]

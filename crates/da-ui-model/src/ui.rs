@@ -307,6 +307,8 @@ pub struct Ui {
     mods: Mods,
     /// Mouse presses in the game that Ctrl made right-button presses, by pointer id.
     ctrl_clicks: std::collections::HashSet<u64>,
+    /// The language of the system for the UI (see [`Self::set_system_languages`]).
+    system_language: da_i18n::Language,
 }
 
 /// The safe area of tvOS in points (the margins that the TV may cut off), for the TV debug
@@ -358,6 +360,7 @@ impl Ui {
             inventory_scroll: 0.0,
             bubble_step: None,
             tooltip: None,
+            system_language: da_i18n::Language::English,
             atlas_tiles: Vec::new(),
             mods: Mods::default(),
             ctrl_clicks: std::collections::HashSet::new(),
@@ -648,6 +651,7 @@ impl Ui {
             self.toggles = play.toggles();
             self.upload = true;
         }
+        self.follow_language(play);
         self.follow_screens(play, time);
         if self.tooltip.is_some_and(|(_, end)| time >= end) {
             self.tooltip = None;
@@ -863,6 +867,23 @@ impl Ui {
     fn pad_family(&self, pad_id: &str) -> PadFamily {
         self.tv_stand_in
             .map_or_else(|| self.platform.pad_family(pad_id), RemoteKind::family)
+    }
+
+    /// Tells the languages of the system, most preferred first (BCP 47 tags, as `es-ES`):
+    /// the UI uses the first that it has while the player chose the language of the
+    /// system, and English when it has none.
+    pub fn set_system_languages<S: AsRef<str>>(&mut self, tags: &[S]) {
+        self.system_language = da_i18n::Language::negotiate(tags);
+    }
+
+    /// Uses the language that the player chose ([`Play::language_choice`]), or the one of
+    /// the system. After a change, the next frame draws all again.
+    fn follow_language(&mut self, play: &Play) {
+        let language = play.language_choice().language(self.system_language);
+        if language != da_i18n::current() {
+            da_i18n::set_current(language);
+            self.previous = None;
+        }
     }
 
     fn lay_out(&mut self) {
