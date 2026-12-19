@@ -195,7 +195,10 @@ fn a_language_change_draws_all_again() {
     let (mut ui, mut play, _) = desktop();
     let full = Damage::full(1440, 900);
     ui.frame(&mut play, ms(1));
-    assert!(ui.frame(&mut play, ms(2)).scene.is_none(), "nothing changed");
+    assert!(
+        ui.frame(&mut play, ms(2)).scene.is_none(),
+        "nothing changed"
+    );
     assert_eq!(current(), Language::English);
     ui.set_system_languages(&["es-ES", "en-US"]);
     let out = ui.frame(&mut play, ms(3));

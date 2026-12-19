@@ -241,6 +241,20 @@ fn new_game_blocks<'a>(
     two(choices)
 }
 
+/// Makes `spec` wide enough for its row of buttons, so that the two buttons of the end
+/// cards stay in one row with labels of the usual size in all languages. The screen width
+/// still limits the sheet.
+fn widen_for_buttons(ctx: &SheetCtx<'_>, spec: &mut Sheet<'_>, blocks: &[Block<'_>]) {
+    for block in blocks {
+        if let Block::Buttons(buttons) = block {
+            let row = sheet::buttons_width(ctx, spec, buttons);
+            // Rounded up to 8 px, as New game.
+            let needed = ((row + 2.0 * spec.padding) / 8.0).ceil() * 8.0;
+            spec.width = spec.width.max(needed);
+        }
+    }
+}
+
 /// The sheet of `dialog`, or `None` for Help and About.
 #[must_use]
 #[expect(
@@ -261,10 +275,10 @@ pub fn build(
     };
     let close = Close {
         id: widget_id::CLOSE,
-        label: "Close",
+        label: text::close(),
     };
-    let cancel = Button::secondary(widget_id::CLOSE, text::CANCEL).pad(PadKey::Back);
-    let save_body: Vec<&str> = text::SAVE_BODY.splitn(2, "{file}").collect();
+    let cancel = Button::secondary(widget_id::CLOSE, text::cancel()).pad(PadKey::Back);
+    let (save_before, save_after) = text::save_body();
     let file = Dialogs::world_file_name();
     let score = dialogs.score().map(|score| score.to_string());
     let message = dialogs.message_paragraphs();
@@ -273,16 +287,16 @@ pub fn build(
             ctx,
             &mut spec,
             [
-                title(text::NEW_GAME_TITLE),
-                sheet::text(text::NEW_GAME_BODY),
+                title(text::new_game_title()),
+                sheet::text(text::new_game_body()),
                 Block::Choices {
-                    legend: text::WORLD_SIZE,
+                    legend: text::world_size(),
                     choices: WORLD_SIZES
                         .iter()
                         .map(|size| Choice {
                             id: WidgetId(widget_id::WORLD_SIZE_FIRST.0 + u64::from(size.size)),
-                            name: size.name,
-                            note: size.note,
+                            name: size.name(),
+                            note: size.note(),
                             checked: size.size == dialogs.world_size(),
                         })
                         .collect(),
@@ -290,28 +304,28 @@ pub fn build(
                 },
                 Block::Field(Field {
                     id: widget_id::SEED,
-                    legend: text::SEED,
+                    legend: text::seed(),
                     value: dialogs.seed_text(),
-                    empty: text::SEED_EMPTY,
-                    note: text::SEED_NOTE,
+                    empty: text::seed_empty(),
+                    note: text::seed_note(),
                     cursor: extras.seed_spotlight && dialogs.seed_text().len() < sheet::SEED_SLOTS,
                     spotlight: extras.seed_spotlight,
                     warning: dialogs.seed_too_large(),
                 }),
                 Block::Buttons(vec![
-                    Button::primary(widget_id::CONTINUE, text::START_NEW_GAME),
+                    Button::primary(widget_id::CONTINUE, text::start_new_game()),
                     cancel,
                 ]),
                 Block::Links(vec![
                     Link {
                         id: widget_id::SAVE_LINK,
-                        label: text::SAVE_LINK,
+                        label: text::save_link(),
                         keys: link_keys(extras, "G", SAVE_PAD),
                         disabled: !extras.can_save,
                     },
                     Link {
                         id: widget_id::OPEN_LINK,
-                        label: text::OPEN_LINK,
+                        label: text::open_link(),
                         keys: link_keys(extras, "A", OPEN_PAD),
                         disabled: false,
                     },
@@ -319,35 +333,35 @@ pub fn build(
             ],
         ),
         DialogId::SaveGame => {
-            let mut runs = vec![Run {
-                text: save_body.first().copied().unwrap_or_default(),
-                strong: false,
-            }];
-            if let Some(rest) = save_body.get(1) {
-                runs.push(Run {
+            let runs = vec![
+                Run {
+                    text: &save_before,
+                    strong: false,
+                },
+                Run {
                     text: file,
                     strong: true,
-                });
-                runs.push(Run {
-                    text: rest,
+                },
+                Run {
+                    text: &save_after,
                     strong: false,
-                });
-            }
-            let mut blocks = vec![title(text::SAVE_TITLE), Block::Text(runs)];
+                },
+            ];
+            let mut blocks = vec![title(text::save_title()), Block::Text(runs)];
             if dialogs.cannot_save() {
-                blocks.push(Block::Note(text::CANNOT_SAVE));
+                blocks.push(Block::Note(text::cannot_save()));
             }
             blocks.push(Block::Buttons(vec![
-                Button::primary(widget_id::CONTINUE, text::SAVE).disabled(dialogs.cannot_save()),
+                Button::primary(widget_id::CONTINUE, text::save()).disabled(dialogs.cannot_save()),
                 cancel,
             ]));
             blocks
         }
         DialogId::OpenGame => vec![
-            title(text::OPEN_TITLE),
-            sheet::text(text::OPEN_BODY),
+            title(text::open_title()),
+            sheet::text(text::open_body()),
             Block::Buttons(vec![
-                Button::primary(widget_id::CONTINUE, text::CHOOSE_FILE),
+                Button::primary(widget_id::CONTINUE, text::choose_file()),
                 cancel,
             ]),
         ],
@@ -356,9 +370,12 @@ pub fn build(
                 spec.close = Some(close);
             }
             vec![
-                title(text::NO_JOURNAL_TITLE),
-                sheet::text(text::NO_JOURNAL_BODY),
-                Block::Buttons(vec![Button::primary(widget_id::CONTINUE, text::CONTINUE)]),
+                title(text::no_journal_title()),
+                sheet::text(text::no_journal_body()),
+                Block::Buttons(vec![Button::primary(
+                    widget_id::CONTINUE,
+                    text::continue_(),
+                )]),
             ]
         }
         DialogId::StoryComplete => {
@@ -366,9 +383,9 @@ pub fn build(
             spec.centered = true;
             spec.gap = 18.0;
             let mut blocks = vec![
-                Block::Kicker(text::STORY_COMPLETE_KICKER),
+                Block::Kicker(text::story_complete_kicker()),
                 Block::Title {
-                    text: text::STORY_COMPLETE_TITLE,
+                    text: text::story_complete_title(),
                     size: 28.0,
                     color: text_color::LIGHT,
                 },
@@ -376,12 +393,12 @@ pub fn build(
             if let Some(score) = &score {
                 blocks.push(Block::Score {
                     value: score,
-                    note: text::SCORE_NOTE,
+                    note: text::score_note(),
                 });
             }
             blocks.push(Block::Buttons(vec![
-                Button::primary(widget_id::CONTINUE, text::NEW_GAME),
-                Button::secondary(widget_id::REPLAY_STORY, text::REPLAY_STORY)
+                Button::primary(widget_id::CONTINUE, text::new_game()),
+                Button::secondary(widget_id::REPLAY_STORY, text::replay_story())
                     .grow()
                     .pad(PadKey::Second),
             ]));
@@ -389,14 +406,14 @@ pub fn build(
         }
         DialogId::GameOver => vec![
             Block::Title {
-                text: text::GAME_OVER_TITLE,
+                text: text::game_over_title(),
                 size: 22.0,
                 color: ink::NO_ENTRY,
             },
-            sheet::text(text::GAME_OVER_BODY),
+            sheet::text(text::game_over_body()),
             Block::Buttons(vec![
-                Button::primary(widget_id::CONTINUE, text::REPLAY_STORY),
-                Button::secondary(widget_id::NEW_GAME, text::NEW_GAME)
+                Button::primary(widget_id::CONTINUE, text::replay_story()),
+                Button::secondary(widget_id::NEW_GAME, text::new_game())
                     .grow()
                     .pad(PadKey::Second),
             ]),
@@ -411,7 +428,10 @@ pub fn build(
                     lines: &message,
                     gap: 2.0,
                 },
-                Block::Buttons(vec![Button::primary(widget_id::CONTINUE, text::CONTINUE)]),
+                Block::Buttons(vec![Button::primary(
+                    widget_id::CONTINUE,
+                    text::continue_(),
+                )]),
             ]
         }
         DialogId::Pause => {
@@ -420,32 +440,38 @@ pub fn build(
                 Block::Buttons(vec![Button::secondary(id, label).grow().disabled(disabled)])
             };
             vec![
-                title(text::PAUSED),
-                Block::Buttons(vec![Button::primary(widget_id::CONTINUE, text::RESUME)]),
-                row(widget_id::PAUSE_ITEMS, text::ITEMS, false),
-                row(widget_id::PAUSE_MAP, text::MAP, !extras.has_map),
-                row(widget_id::PAUSE_JOURNAL, text::JOURNAL, false),
-                row(widget_id::PAUSE_OPTIONS, text::OPTIONS, false),
+                title(text::paused()),
+                Block::Buttons(vec![Button::primary(widget_id::CONTINUE, text::resume())]),
+                row(widget_id::PAUSE_ITEMS, text::items(), false),
+                row(widget_id::PAUSE_MAP, text::map(), !extras.has_map),
+                row(widget_id::PAUSE_JOURNAL, text::journal(), false),
+                row(widget_id::PAUSE_OPTIONS, text::options(), false),
             ]
         }
         DialogId::Items => {
             spec.width = 420.0;
             if extras.items.is_empty() {
                 vec![
-                    title(text::ITEMS),
-                    sheet::text(text::NO_ITEMS),
-                    Block::Buttons(vec![Button::primary(widget_id::CLOSE, text::BACK_TO_MENU)]),
+                    title(text::items()),
+                    sheet::text(text::no_items()),
+                    Block::Buttons(vec![Button::primary(
+                        widget_id::CLOSE,
+                        text::back_to_menu(),
+                    )]),
                 ]
             } else {
                 let rows = extras.items.len().min(MAX_LISTED_ITEMS);
                 #[expect(clippy::cast_precision_loss, reason = "at most 70 rows")]
                 let list = rows as f32 * ITEM_ROW_HEIGHT + (rows - 1) as f32 * ITEM_ROW_GAP;
                 spec.height = Some(2.0 * spec.padding + 23.0 * 1.2 + spec.gap + list);
-                vec![title(text::ITEMS), Block::Fill { key: ITEMS_SLOT }]
+                vec![title(text::items()), Block::Fill { key: ITEMS_SLOT }]
             }
         }
         DialogId::Help | DialogId::About => return None,
     };
+    if matches!(dialog, DialogId::StoryComplete | DialogId::GameOver) {
+        widen_for_buttons(ctx, &mut spec, &blocks);
+    }
     let mut out = sheet::build(ctx, &spec, &blocks);
     if dialog == DialogId::Items {
         items_list(ctx, &mut out, extras, spec.z + 1);

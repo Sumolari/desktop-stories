@@ -45,19 +45,19 @@ pub enum DialogId {
 impl DialogId {
     /// The name for the accessibility tree (the `aria-label` of the JS UI).
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::NewGame => "New game",
-            Self::SaveGame => "Save this game",
-            Self::OpenGame => "Open a game file",
-            Self::Help => "Help",
-            Self::About => "About",
-            Self::StoryComplete => "Story complete",
-            Self::GameOver => "Game over",
-            Self::NoJournal => "No journal in this file",
-            Self::GameMessage => "Message of the game",
-            Self::Pause => "Paused",
-            Self::Items => "Items",
+            Self::NewGame => text::new_game(),
+            Self::SaveGame => text::save_title(),
+            Self::OpenGame => text::open_title(),
+            Self::Help => text::help(),
+            Self::About => text::about(),
+            Self::StoryComplete => text::story_complete_kicker(),
+            Self::GameOver => text::game_over(),
+            Self::NoJournal => text::no_journal_title(),
+            Self::GameMessage => text::game_message(),
+            Self::Pause => text::paused(),
+            Self::Items => text::items(),
         }
     }
 
@@ -66,78 +66,108 @@ impl DialogId {
     }
 }
 
-/// The texts of the dialogs, as the JS UI had them.
+/// The texts of the dialogs in the language of the UI (see `da_i18n`).
 pub mod text {
-    pub const NEW_GAME_TITLE: &str = "Start a new game?";
-    pub const NEW_GAME_BODY: &str =
-        "The game you play now ends. Save it first if you want to play it again later.";
-    pub const WORLD_SIZE: &str = "World size";
-    pub const SEED: &str = "World seed";
-    pub const SEED_NOTE: &str = "The same seed and size make the same world. Clear it for a world as the original game makes it.";
-    pub const SEED_EMPTY: &str = "None";
-    pub const START_NEW_GAME: &str = "Start new game";
-    pub const CANCEL: &str = "Cancel";
-    pub const SAVE_LINK: &str = "Save game…";
-    pub const OPEN_LINK: &str = "Load game…";
-    pub const SAVE_TITLE: &str = "Save this game";
-    pub const SAVE_BODY: &str = "The game goes into the file {file} in the downloads of your browser. The original game can open it too.";
-    pub const SAVE: &str = "Save";
-    pub const CANNOT_SAVE: &str = "You cannot save now. The game saves only while the hero is alive and plays: not during a text, a zone change or the end of the game. Close this dialog and try again later.";
-    pub const OPEN_TITLE: &str = "Open a game file";
-    pub const OPEN_BODY: &str = "The game you play now ends. Choose a game file (.wld) that this game or the original game saved.";
-    pub const CHOOSE_FILE: &str = "Choose a file…";
-    pub const NO_JOURNAL_TITLE: &str = "No journal in this file";
-    pub const NO_JOURNAL_BODY: &str = "The game opened. The file has no journal, because the original game or an older version of this game saved it. The journal starts empty now.";
-    pub const CONTINUE: &str = "Continue";
-    pub const STORY_COMPLETE_KICKER: &str = "Story complete";
-    pub const STORY_COMPLETE_TITLE: &str = "You did it!";
-    pub const SCORE_NOTE: &str = "Score of this game";
-    pub const NEW_GAME: &str = "New game";
-    pub const REPLAY_STORY: &str = "Replay story";
-    pub const GAME_OVER_TITLE: &str = "The hero is dead";
-    pub const GAME_OVER_BODY: &str =
-        "Start a new game, or replay this story: a new world with the same goal.";
-    pub const NO_HELP_TITLE: &str = "No help file";
-    pub const NO_HELP_BODY: &str = "The page did not get the help file of the game (DESKADV.HLP). Give it with the other game files to read the help here.";
-    pub const ABOUT_SUMMARY: &str = "Desktop Adventures is a new program for the 1996 LucasArts game Indiana Jones and His Desktop Adventures. It plays the files of the original game, which you give to it. It includes no file of the original game, and your files stay on your device.";
-    pub const LICENSE_NAME: &str = "GNU General Public License, version 3 or later";
-    pub const LICENSE_URL: &str = "https://www.gnu.org/licenses/gpl-3.0.html";
-    pub const NOTICES_TITLE: &str = "Notices";
-    pub const NOTICES_NOTE: &str =
-        "This program uses the data, fonts and code of these other projects, under their licenses.";
-    pub const PAUSED: &str = "Paused";
-    pub const RESUME: &str = "Resume";
-    pub const ITEMS: &str = "Items";
-    pub const MAP: &str = "Map";
-    pub const JOURNAL: &str = "Journal";
-    pub const OPTIONS: &str = "Options";
-    pub const NO_ITEMS: &str = "The hero carries no items yet.";
-    pub const BACK_TO_MENU: &str = "Back to the menu";
+    macro_rules! texts {
+        ($($name:ident = $id:literal,)*) => {
+            $(
+                #[must_use]
+                pub fn $name() -> &'static str {
+                    da_i18n::text($id)
+                }
+            )*
+        };
+    }
+
+    texts! {
+        new_game_title = "dialog-new-game-title",
+        new_game_body = "dialog-new-game-body",
+        world_size = "dialog-world-size",
+        seed = "dialog-seed",
+        seed_note = "dialog-seed-note",
+        seed_empty = "dialog-seed-empty",
+        start_new_game = "dialog-start-new-game",
+        cancel = "dialog-cancel",
+        close = "dialog-close",
+        save_link = "dialog-save-link",
+        open_link = "dialog-open-link",
+        save_title = "dialog-save-title",
+        save = "dialog-save",
+        cannot_save = "dialog-cannot-save",
+        open_title = "dialog-open-title",
+        open_body = "dialog-open-body",
+        choose_file = "dialog-choose-file",
+        no_journal_title = "dialog-no-journal-title",
+        no_journal_body = "dialog-no-journal-body",
+        continue_ = "dialog-continue",
+        story_complete_kicker = "dialog-story-complete-kicker",
+        story_complete_title = "dialog-story-complete-title",
+        score_note = "dialog-score-note",
+        new_game = "dialog-new-game",
+        replay_story = "dialog-replay-story",
+        game_over = "dialog-game-over",
+        game_over_title = "dialog-game-over-title",
+        game_over_body = "dialog-game-over-body",
+        help = "dialog-help",
+        about = "dialog-about",
+        game_message = "dialog-game-message",
+        paused = "dialog-paused",
+        resume = "dialog-resume",
+        items = "dialog-items",
+        map = "dialog-map",
+        journal = "dialog-journal",
+        options = "dialog-options",
+        no_items = "dialog-no-items",
+        back_to_menu = "dialog-back-to-menu",
+    }
+
+    /// The body of Save this game, split at the file name: the text before it and after it.
+    #[must_use]
+    pub fn save_body() -> (String, String) {
+        const MARK: &str = "\u{1}";
+        let body = da_i18n::text_with("dialog-save-body", &[("file", MARK.into())]);
+        match body.split_once(MARK) {
+            Some((before, after)) => (before.to_owned(), after.to_owned()),
+            None => (body, String::new()),
+        }
+    }
 }
 
 /// One world size of the New game dialog; the core takes 1 (smallest) to 3 (largest).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorldSize {
     pub size: u16,
-    pub name: &'static str,
-    pub note: &'static str,
+    name_id: &'static str,
+    note_id: &'static str,
+}
+
+impl WorldSize {
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        da_i18n::text(self.name_id)
+    }
+
+    #[must_use]
+    pub fn note(&self) -> &'static str {
+        da_i18n::text(self.note_id)
+    }
 }
 
 pub const WORLD_SIZES: [WorldSize; 3] = [
     WorldSize {
         size: 1,
-        name: "Small",
-        note: "Smallest world",
+        name_id: "world-size-small",
+        note_id: "world-size-small-note",
     },
     WorldSize {
         size: 2,
-        name: "Middle",
-        note: "The default",
+        name_id: "world-size-middle",
+        note_id: "world-size-middle-note",
     },
     WorldSize {
         size: 3,
-        name: "Large",
-        note: "Largest world",
+        name_id: "world-size-large",
+        note_id: "world-size-large-note",
     },
 ];
 

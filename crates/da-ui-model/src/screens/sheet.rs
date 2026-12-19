@@ -496,7 +496,7 @@ pub fn buttons_width(ctx: &SheetCtx<'_>, sheet: &Sheet<'_>, buttons: &[Button<'_
     };
     buttons
         .iter()
-        .map(|button| b.button_width(button))
+        .map(|button| b.button_width(button, BUTTON_LABEL))
         .sum::<f32>()
         + 10.0 * gaps(buttons.len())
 }
@@ -858,12 +858,13 @@ impl Builder<'_, '_> {
     /// The height of a block in CSS px for the content width `width`.
     fn height(&self, block: &Block<'_>, width: f32) -> f32 {
         match block {
-            Block::Title { size, .. } => {
-                let line = size * 1.2;
+            Block::Title { text, size, .. } => {
+                let lines = self.title_lines(text, *size, self.title_width(width)).len();
+                let height = size * TITLE_LINE_EM * count_f32(lines.max(1));
                 if self.sheet.close.is_some() {
-                    line.max(44.0)
+                    height.max(44.0)
                 } else {
-                    line
+                    height
                 }
             }
             Block::Kicker(_) => 13.0 * NORMAL_EM,
@@ -900,7 +901,7 @@ impl Builder<'_, '_> {
                 13.0 * NORMAL_EM + 8.0 + FIELD_HEIGHT + 6.0 + note * 14.0 * 1.45
             }
             Block::Buttons(buttons) => {
-                let rows = self.button_rows(buttons, width).len();
+                let rows = self.button_rows(buttons, width).0.len();
                 48.0 * count_f32(rows) + 10.0 * gaps(rows)
             }
             Block::Links(links) => 1.0 + 16.0 + self.link_row(links) + 2.0 * 8.0,
@@ -1126,30 +1127,52 @@ impl Builder<'_, '_> {
         }
     }
 
+    /// The width of the title text in a content width `width`: the close button takes room.
+    fn title_width(&self, width: f32) -> f32 {
+        let close_w = self.sheet.close.map_or(0.0, |_| self.close_width());
+        (width - if close_w > 0.0 { close_w + 12.0 } else { 0.0 }).max(0.0)
+    }
+
+    fn title_style(&self, size: f32) -> TextStyle {
+        TextStyle {
+            weight: 800,
+            ..self.style(FontRole::Title, size)
+        }
+    }
+
+    /// The lines of a title in `width` CSS px: a long title (as in Spanish) goes on more
+    /// lines, not out of the sheet.
+    fn title_lines(&self, words: &str, size: f32, width: f32) -> Vec<String> {
+        let cased = FontRole::Title.case(words);
+        let parts = [(cased.as_str(), self.title_style(size), BODY)];
+        wrap(self.ctx.painter, &parts, self.px(width))
+            .into_iter()
+            .map(|line| line.into_iter().map(|span| span.text).collect())
+            .collect()
+    }
+
     fn title(&mut self, words: &str, size: f32, color: Rgba, rect: RectF) {
         let close_w = self.sheet.close.map_or(0.0, |_| self.close_width());
-        let text_rect = RectF::new(
-            rect.x,
-            rect.y,
-            (rect.width - if close_w > 0.0 { close_w + 12.0 } else { 0.0 }).max(0.0),
-            rect.height,
-        );
-        let t = Text {
-            style: TextStyle {
-                weight: 800,
-                ..self.style(FontRole::Title, size)
-            },
-            ..Text::new(self.draw, words, FontRole::Title, size, color)
+        let text_rect = RectF::new(rect.x, rect.y, self.title_width(rect.width), rect.height);
+        let lines = self.title_lines(words, size, text_rect.width);
+        let line_h = size * TITLE_LINE_EM;
+        let top = rect.y + (rect.height - line_h * count_f32(lines.len())) / 2.0;
+        for (index, line) in lines.iter().enumerate() {
+            let t = Text {
+                style: self.title_style(size),
+                ..Text::new(self.draw, line, FontRole::Title, size, color)
+            }
+            .max(self.px(text_rect.width));
+            let w = self.draw.text_width(&t).min(self.px(text_rect.width));
+            let x = if self.sheet.centered {
+                self.px(text_rect.x) + (self.px(text_rect.width) - w) / 2.0
+            } else {
+                self.px(text_rect.x)
+            };
+            let mid_y = top + line_h * (count_f32(index) + 0.5);
+            let item = self.draw.text(x, self.px(mid_y), t);
+            self.out.items.push(item);
         }
-        .max(self.px(text_rect.width));
-        let w = self.draw.text_width(&t).min(self.px(text_rect.width));
-        let x = if self.sheet.centered {
-            self.px(text_rect.x) + (self.px(text_rect.width) - w) / 2.0
-        } else {
-            self.px(text_rect.x)
-        };
-        let item = self.draw.text(x, self.px(rect.y + rect.height / 2.0), t);
-        self.out.items.push(item);
         self.label_node(A11yRole::Heading, words, text_rect);
         if let Some(close) = self.sheet.close {
             let button = RectF::new(
@@ -1508,8 +1531,9 @@ impl Builder<'_, '_> {
     }
 
     /// The natural width of a button in CSS px.
-    fn button_width(&self, button: &Button<'_>) -> f32 {
-        let (t, pad) = self.button_text(button);
+    /// The width of `button` with its label at `size` CSS px.
+    fn button_width(&self, button: &Button<'_>, size: f32) -> f32 {
+        let (t, pad) = self.button_text(button, size);
         let mut w = self.draw.text_width(&t) / self.s() + 2.0 * pad;
         let symbols = self.button_symbols(button);
         if !symbols.is_empty() {
@@ -1530,15 +1554,15 @@ impl Builder<'_, '_> {
         prompt.map_or_else(Vec::new, Ctx::prompt_symbols)
     }
 
-    fn button_text<'w>(&self, button: &Button<'w>) -> (Text<'w>, f32) {
+    fn button_text<'w>(&self, button: &Button<'w>, size: f32) -> (Text<'w>, f32) {
         match button.kind {
             ButtonKind::Primary => (
                 Text {
                     style: TextStyle {
                         weight: 700,
-                        ..self.style(FontRole::Button, 16.0)
+                        ..self.style(FontRole::Button, size)
                     },
-                    ..Text::new(self.draw, button.label, FontRole::Button, 16.0, ON_GOLD)
+                    ..Text::new(self.draw, button.label, FontRole::Button, size, ON_GOLD)
                 },
                 16.0,
             ),
@@ -1547,7 +1571,7 @@ impl Builder<'_, '_> {
                     self.draw,
                     button.label,
                     FontRole::Button,
-                    16.0,
+                    size,
                     text_color::LIGHT,
                 ),
                 18.0,
@@ -1556,15 +1580,43 @@ impl Builder<'_, '_> {
     }
 
     /// The buttons in rows (`flex-wrap: wrap`, gap 10), with their widths in CSS px.
+    /// The rows of `buttons` in `width` CSS px, and the size of their labels. Two buttons
+    /// stay in one row with a smaller label (down to [`MIN_BUTTON_LABEL`]) when their
+    /// labels are long, as in Spanish; else a button that does not fit starts a new row.
     fn button_rows<'b>(
         &self,
         buttons: &'b [Button<'b>],
         width: f32,
+    ) -> (Vec<Vec<(&'b Button<'b>, f32)>>, f32) {
+        let fits = |size: f32| {
+            let total: f32 = buttons
+                .iter()
+                .map(|button| self.button_width(button, size))
+                .sum();
+            total + 10.0 * gaps(buttons.len()) <= width
+        };
+        let size = if buttons.len() == 2 && !fits(BUTTON_LABEL) {
+            let mut size = BUTTON_LABEL;
+            while size > MIN_BUTTON_LABEL && !fits(size) {
+                size -= 0.5;
+            }
+            if fits(size) { size } else { BUTTON_LABEL }
+        } else {
+            BUTTON_LABEL
+        };
+        (self.rows_of(buttons, width, size), size)
+    }
+
+    fn rows_of<'b>(
+        &self,
+        buttons: &'b [Button<'b>],
+        width: f32,
+        size: f32,
     ) -> Vec<Vec<(&'b Button<'b>, f32)>> {
         let mut rows: Vec<Vec<(&Button<'_>, f32)>> = Vec::new();
         let mut used = 0.0;
         for button in buttons {
-            let w = self.button_width(button).min(width);
+            let w = self.button_width(button, size).min(width);
             match rows.last_mut() {
                 Some(row) if used + 10.0 + w <= width => {
                     row.push((button, w));
@@ -1593,19 +1645,19 @@ impl Builder<'_, '_> {
     }
 
     fn buttons(&mut self, buttons: &[Button<'_>], rect: RectF) {
-        let rows = self.button_rows(buttons, rect.width);
+        let (rows, size) = self.button_rows(buttons, rect.width);
         let mut y = rect.y;
         for row in rows {
             let mut x = rect.x;
             for (button, w) in row {
-                self.button(button, RectF::new(x, y, w, 48.0));
+                self.button(button, RectF::new(x, y, w, 48.0), size);
                 x += w + 10.0;
             }
             y += 48.0 + 10.0;
         }
     }
 
-    fn button(&mut self, button: &Button<'_>, rect_css: RectF) {
+    fn button(&mut self, button: &Button<'_>, rect_css: RectF, size: f32) {
         let rect = scale(rect_css, self.s());
         let radius = self.px(12.0);
         if button.disabled {
@@ -1634,7 +1686,7 @@ impl Builder<'_, '_> {
                 Some((self.px(1.0), panel::LINE_STRONG)),
             )),
         }
-        let (t, _) = self.button_text(button);
+        let (t, _) = self.button_text(button, size);
         let symbols = self.button_symbols(button);
         let symbols_w = if symbols.is_empty() {
             0.0
@@ -1803,6 +1855,13 @@ fn wrap(measure: &dyn HudPainter, parts: &[(&str, TextStyle, Rgba)], width: f32)
     lines.retain(|line| !line.is_empty());
     lines
 }
+
+/// The size of a button label in CSS px, and the smallest that keeps two buttons in a row.
+const BUTTON_LABEL: f32 = 16.0;
+const MIN_BUTTON_LABEL: f32 = 13.0;
+
+/// The line height of a title, in ems of its size.
+const TITLE_LINE_EM: f32 = 1.2;
 
 fn line_count(lines: &[Vec<Span>]) -> f32 {
     count_f32(lines.len())
