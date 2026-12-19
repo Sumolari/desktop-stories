@@ -521,8 +521,11 @@ pub fn finish(
 
     let mut panel = A11yNode::new(ids::PANEL, A11yRole::TabPanel).with_name(state.section.title());
     let names: &[&str] = match frame.form {
-        Form::Book => &["Left page", "Right page"],
-        Form::Page => &["Page"],
+        Form::Book => &[
+            da_i18n::text("journal-left-page"),
+            da_i18n::text("journal-right-page"),
+        ],
+        Form::Page => &[da_i18n::text("journal-page")],
     };
     let mut pages = body.pages;
     pages.resize(names.len(), Vec::new());
@@ -534,10 +537,11 @@ pub fn finish(
         panel.children.push(group);
     }
     let mut tab_list = A11yNode::new(ids::TABS, A11yRole::TabList)
-        .with_name("Journal sections")
+        .with_name(da_i18n::text("journal-sections"))
         .with_children(tabs);
     tab_list.description = None;
-    let mut node = A11yNode::new(ids::SCREEN, A11yRole::Dialog).with_name("Journal");
+    let mut node =
+        A11yNode::new(ids::SCREEN, A11yRole::Dialog).with_name(da_i18n::text("journal-title"));
     node.modal = true;
     node.bounds = Some(
         RectF::new(
@@ -616,7 +620,8 @@ fn top_bar(
     let mid = bar.y + bar.height / 2.0;
     let dev = |rect: RectF| RectF::new(rect.x * d, rect.y * d, rect.width * d, rect.height * d);
     let keyed = matches!(state.input, InputKind::Keyboard | InputKind::Gamepad);
-    let close_label = "Close the journal and resume";
+    let close_label = da_i18n::text("journal-close");
+    let (journal, paused) = (da_i18n::text("journal-title"), da_i18n::text("hud-paused"));
     let close = if keyed {
         let symbols: Vec<Symbol> = state
             .prompts
@@ -626,7 +631,7 @@ fn top_bar(
         let mut style = ctx.style(FontRole::Ui, 15.0);
         style.weight = 600;
         let back = Text {
-            words: "Back",
+            words: da_i18n::text("common-back"),
             role: FontRole::Ui,
             style,
             color: text::LIGHT,
@@ -669,8 +674,8 @@ fn top_bar(
         hits.push(hit_circle(ids::CLOSE, dev(rect), 3, Some(0)));
         rect
     };
-    let paused = Text::new(&ctx, "Paused", FontRole::UiBold, 12.0, panel::P0);
-    let pill_w = ctx.text_width(&paused) / d + 20.0;
+    let paused_line = Text::new(&ctx, paused, FontRole::UiBold, 12.0, panel::P0);
+    let pill_w = ctx.text_width(&paused_line) / d + 20.0;
     let pill_h = 12.0 * LINE_HEIGHT_EM + 8.0;
     let pill = RectF::new(close.x - 12.0 - pill_w, mid - pill_h / 2.0, pill_w, pill_h);
     items.extend(boxed(
@@ -679,9 +684,9 @@ fn top_bar(
         Paint::Solid(gold::PALE),
         None,
     ));
-    items.push(ctx.text((pill.x + 10.0) * d, mid * d, paused));
+    items.push(ctx.text((pill.x + 10.0) * d, mid * d, paused_line));
     let size = if frame.form == Form::Book { 22.0 } else { 20.0 };
-    let title = Text::new(&ctx, "Journal", FontRole::Title, size, text::LIGHT)
+    let title = Text::new(&ctx, journal, FontRole::Title, size, text::LIGHT)
         .max((pill.x - 12.0 - bar.x) * d);
     items.push(ctx.text(bar.x * d, mid * d, title));
 
@@ -690,8 +695,8 @@ fn top_bar(
     close_node.focusable = true;
     close_node.clickable = true;
     vec![
-        A11yNode::new(ids::TITLE, A11yRole::Heading).with_name("Journal"),
-        A11yNode::new(ids::PAUSED, A11yRole::Label).with_name("Paused"),
+        A11yNode::new(ids::TITLE, A11yRole::Heading).with_name(journal),
+        A11yNode::new(ids::PAUSED, A11yRole::Label).with_name(paused),
         close_node,
     ]
 }
@@ -1903,7 +1908,13 @@ fn fade(items: &mut Vec<DrawItem>, frame: &Frame, state: &FrameState<'_>, ctx: &
         return;
     };
     let symbols = Ctx::prompt_symbols(prompt);
-    let words = Text::new(ctx, "Scroll", FontRole::Ui, 13.0, text::LIGHT);
+    let words = Text::new(
+        ctx,
+        da_i18n::text("journal-scroll"),
+        FontRole::Ui,
+        13.0,
+        text::LIGHT,
+    );
     let symbols_w = ctx.symbols_width(&symbols, 4.0) / k;
     let height = symbols
         .iter()

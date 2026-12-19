@@ -306,19 +306,21 @@ impl HelpScreen {
             gap: if short { 10.0 } else { 14.0 },
             close: Some(Close {
                 id: ids::CLOSE,
-                label: "Close help",
+                label: da_i18n::text("help-close"),
             }),
-            ..Sheet::new(ids::DIALOG, "Help")
+            ..Sheet::new(ids::DIALOG, da_i18n::text("dialog-help"))
         };
         let blocks = [
             Block::Title {
-                text: "Help",
+                text: da_i18n::text("dialog-help"),
                 size: 23.0,
                 color: text_color::LIGHT,
             },
             Block::Buttons(vec![
-                Button::secondary(ids::BACK, "Back").disabled(!nav.can_back()),
-                Button::secondary(ids::CONTENTS, "Contents").disabled(topic_index == 0),
+                Button::secondary(ids::BACK, da_i18n::text("common-back"))
+                    .disabled(!nav.can_back()),
+                Button::secondary(ids::CONTENTS, da_i18n::text("help-contents"))
+                    .disabled(topic_index == 0),
                 Button::secondary(ids::PREVIOUS, ARROW_ROOM).disabled(topic_index == 0),
                 Button::secondary(ids::NEXT, ARROW_ROOM).disabled(topic_index + 1 >= count),
             ]),
@@ -329,8 +331,12 @@ impl HelpScreen {
             .node
             .take()
             .unwrap_or_else(|| A11yNode::new(ids::DIALOG, A11yRole::Dialog));
-        rename(&mut dialog, ids::PREVIOUS, "Previous topic");
-        rename(&mut dialog, ids::NEXT, "Next topic");
+        rename(
+            &mut dialog,
+            ids::PREVIOUS,
+            da_i18n::text("help-previous-topic"),
+        );
+        rename(&mut dialog, ids::NEXT, da_i18n::text("help-next-topic"));
         let mut items = std::mem::take(&mut out.items);
         for (id, left, enabled) in [
             (ids::PREVIOUS, true, topic_index > 0),
@@ -354,7 +360,7 @@ impl HelpScreen {
         let room = paper.width - 2.0 * metrics.pad_side * k;
         let width = room.min(max_width).max(1.0);
         let left = paper.x + metrics.pad_side * k + (room - width).max(0.0) / 2.0;
-        let title = topic.map_or("No help file", |topic| topic.title.as_str());
+        let title = topic.map_or(da_i18n::text("help-no-file"), |topic| topic.title.as_str());
         let paragraphs = topic.map_or_else(no_file_paragraphs, |t| help_paragraphs(Some(t)));
         let key = (Some(topic_index), width, k, metrics.font);
         let cached = match self.page_text.take() {
@@ -604,7 +610,7 @@ impl HelpScreen {
         node.scrollable = true;
         node.children.push(
             A11yNode::new(ids::NOTE_CLOSE, A11yRole::Button)
-                .with_name("Close the note")
+                .with_name(da_i18n::text("help-close-note"))
                 .with_bounds(close.round_out()),
         );
         node.children.push(
@@ -916,9 +922,7 @@ fn contains(rect: RectF, point: PointF) -> bool {
 /// The text of the page when the help file is missing (`render` of `pages.js`).
 fn no_file_paragraphs() -> Vec<Vec<HelpPart>> {
     vec![vec![HelpPart::Text(
-        "The page did not get the help file of the game (DESKADV.HLP). Give it with the \
-         other game files to read the help here."
-            .to_owned(),
+        da_i18n::text("help-no-file-body").to_owned(),
     )]]
 }
 

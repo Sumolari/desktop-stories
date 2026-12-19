@@ -210,7 +210,7 @@ pub(super) fn mini_map(
             },
             stroke: Stroke::new(2.0 * k, Paint::Solid(gold::GOLD)),
         });
-        format!("Map: where you talked to {who}")
+        da_i18n::text_with("journal-talk-map", &[("who", who.into())])
     } else {
         let shape = Shape::RoundRect {
             rect,
@@ -246,7 +246,7 @@ pub(super) fn mini_map(
             size_px: font * k,
             letter_spacing_em: 0.06,
         };
-        let words = "NO MAP YET";
+        let words = da_i18n::text("journal-talk-no-map-stamp");
         let inner = RectF::new(
             rect.x + 4.0 * k,
             rect.y,
@@ -276,7 +276,7 @@ pub(super) fn mini_map(
             }));
             y += line_h;
         }
-        format!("No map yet: find the map to see where you talked to {who}")
+        da_i18n::text_with("journal-talk-no-map", &[("who", who.into())])
     };
     let badge = (size * 0.5).round() * k;
     let badge_rect = RectF::new(
@@ -499,6 +499,25 @@ impl NodeIds {
     }
 }
 
+/// The caption under the pages: "Page 2 of 5", or "Pages 2–3 of 5" for a book.
+fn page_caption(page: usize, shown_last: usize, count: usize) -> String {
+    if shown_last > page + 1 {
+        da_i18n::text_with(
+            "journal-pages-of",
+            &[
+                ("first", (page + 1).into()),
+                ("last", shown_last.into()),
+                ("count", count.into()),
+            ],
+        )
+    } else {
+        da_i18n::text_with(
+            "journal-page-of",
+            &[("page", (page + 1).into()), ("count", count.into())],
+        )
+    }
+}
+
 /// The People section.
 #[must_use]
 pub fn build(view: &PeopleView<'_>) -> PeopleOut {
@@ -513,7 +532,7 @@ pub fn build(view: &PeopleView<'_>) -> PeopleOut {
     if entries.is_empty() {
         let content = frame.content(false)[0];
         empty(&mut out, ctx, frame.rect(content));
-        "People".clone_into(&mut out.caption);
+        da_i18n::text("journal-people").clone_into(&mut out.caption);
         return PeopleOut {
             out,
             page: 0,
@@ -585,11 +604,7 @@ pub fn build(view: &PeopleView<'_>) -> PeopleOut {
     }
     footers(&mut out, view, page, pages.len());
     let shown_last = (page + page_count_shown).min(pages.len());
-    out.caption = if shown_last > page + 1 {
-        format!("Pages {}–{} of {}", page + 1, shown_last, pages.len())
-    } else {
-        format!("Page {} of {}", page + 1, pages.len())
-    };
+    out.caption = page_caption(page, shown_last, pages.len());
     PeopleOut {
         out,
         page,
@@ -603,7 +618,7 @@ fn empty(out: &mut SectionOut, ctx: &Ctx<'_>, content: RectF) {
     let mut title_style = ctx.style(FontRole::UiBold, 15.0);
     title_style.letter_spacing_em = crate::theme::tracking::LABEL;
     let title = Text {
-        words: "People",
+        words: da_i18n::text("journal-people"),
         role: FontRole::UiBold,
         style: title_style,
         color: ink::RUST,
@@ -612,10 +627,16 @@ fn empty(out: &mut SectionOut, ctx: &Ctx<'_>, content: RectF) {
     let mut y = content.y;
     out.items.push(ctx.text(content.x, y + 9.0 * k, title));
     y += 18.0 * k + 2.0 * k;
-    let sub = Text::new(ctx, "No talks yet", FontRole::Ui, 14.0, ink::TEXT);
+    let sub = Text::new(
+        ctx,
+        da_i18n::text("journal-no-talks"),
+        FontRole::Ui,
+        14.0,
+        ink::TEXT,
+    );
     out.items.push(ctx.text(content.x, y + 8.5 * k, sub));
     y += 17.0 * k + 14.0 * k;
-    let words = "Talk to the people that you meet. What they say goes in this journal.";
+    let words = da_i18n::text("journal-no-talks-note");
     let style = ctx.style(FontRole::Paper, 17.1);
     let line_h = 17.1 * 1.45 * k;
     for line in wrap_text(words, content.width, &style, &style, ctx.painter) {
@@ -635,8 +656,10 @@ fn empty(out: &mut SectionOut, ctx: &Ctx<'_>, content: RectF) {
         y += line_h;
     }
     out.pages[0] = vec![
-        A11yNode::new(WidgetId(ids::ENTRY_FIRST), A11yRole::Heading).with_name("People"),
-        A11yNode::new(WidgetId(ids::ENTRY_FIRST + 1), A11yRole::Label).with_name("No talks yet"),
+        A11yNode::new(WidgetId(ids::ENTRY_FIRST), A11yRole::Heading)
+            .with_name(da_i18n::text("journal-people")),
+        A11yNode::new(WidgetId(ids::ENTRY_FIRST + 1), A11yRole::Label)
+            .with_name(da_i18n::text("journal-no-talks")),
         A11yNode::new(WidgetId(ids::ENTRY_FIRST + 2), A11yRole::Label).with_name(words),
     ];
 }
@@ -884,7 +907,16 @@ fn footers(out: &mut SectionOut, view: &PeopleView<'_>, page: usize, count: usiz
         Form::Book => {
             let (left, right) = (rows[0], rows[1]);
             let mid = left.y + left.height / 2.0;
-            let width = button(out, ids::NEWER, "Newer", page > 0, true, left.x, false, mid);
+            let width = button(
+                out,
+                ids::NEWER,
+                da_i18n::text("journal-newer"),
+                page > 0,
+                true,
+                left.x,
+                false,
+                mid,
+            );
             let words = (page + 1).to_string();
             let at = frame.pt(left.x + width + 12.0, mid);
             out.items.push(ctx.text(at.x, at.y, number(&words)));
@@ -892,7 +924,7 @@ fn footers(out: &mut SectionOut, view: &PeopleView<'_>, page: usize, count: usiz
             let width = button(
                 out,
                 ids::OLDER,
-                "Older",
+                da_i18n::text("journal-older"),
                 page + 1 < last,
                 false,
                 right_end,
@@ -910,11 +942,20 @@ fn footers(out: &mut SectionOut, view: &PeopleView<'_>, page: usize, count: usiz
         Form::Page => {
             let row = rows[0];
             let mid = row.y + row.height / 2.0;
-            button(out, ids::NEWER, "Newer", page > 0, true, row.x, false, mid);
+            button(
+                out,
+                ids::NEWER,
+                da_i18n::text("journal-newer"),
+                page > 0,
+                true,
+                row.x,
+                false,
+                mid,
+            );
             button(
                 out,
                 ids::OLDER,
-                "Older",
+                da_i18n::text("journal-older"),
                 page < last,
                 false,
                 row.x + row.width,

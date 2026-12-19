@@ -54,14 +54,19 @@ pub mod ids {
 }
 
 /// The text over the license.
-pub const SUMMARY: &str = "Desktop Adventures is a new program for the 1996 LucasArts game \
-    Indiana Jones and His Desktop Adventures. It plays the files of the original game, which \
-    you give to it. It includes no file of the original game, and your files stay on your \
-    device.";
+#[must_use]
+pub fn summary() -> &'static str {
+    da_i18n::text("about-summary")
+}
+
+/// The official name of the license, in English in all languages.
 pub const LICENSE_NAME: &str = "GNU General Public License, version 3 or later";
 pub const LICENSE_URL: &str = "https://www.gnu.org/licenses/gpl-3.0.html";
-pub const NOTE: &str =
-    "This program uses the data, fonts and code of these other projects, under their licenses.";
+/// The note over the notices.
+#[must_use]
+pub fn note() -> &'static str {
+    da_i18n::text("about-note")
+}
 
 const LICENSE_SLOT: u32 = 1;
 const NOTES_SLOT: u32 = 2;
@@ -165,9 +170,9 @@ impl AboutScreen {
             gap: 16.0,
             close: Some(Close {
                 id: ids::CLOSE,
-                label: "Close about",
+                label: da_i18n::text("about-close"),
             }),
-            ..Sheet::new(ids::DIALOG, "About")
+            ..Sheet::new(ids::DIALOG, da_i18n::text("dialog-about"))
         };
         #[expect(
             clippy::cast_possible_truncation,
@@ -186,11 +191,11 @@ impl AboutScreen {
         let blocks = |notes_height: f32| {
             [
                 Block::Title {
-                    text: "About",
+                    text: da_i18n::text("dialog-about"),
                     size: 23.0,
                     color: text_color::LIGHT,
                 },
-                sheet::text(SUMMARY),
+                sheet::text(summary()),
                 Block::Slot {
                     key: LICENSE_SLOT,
                     height: 16.0 * 1.5,
@@ -209,7 +214,7 @@ impl AboutScreen {
         // gap of 16 px leaves 4 px).
         let notes_height = |width: f32| {
             let mut builder = RichBuilder::new(painter, width, None);
-            builder.plain(NOTE, &note_style);
+            builder.plain(note(), &note_style);
             13.0 + 8.0 + 4.0 + builder.finish().height / k
         };
         let first = sheet::build(&ctx, &frame, &blocks(13.0 + 12.0 + 14.0 * 1.4));
@@ -227,14 +232,14 @@ impl AboutScreen {
         // License: <link>.
         let license = out.slot(LICENSE_SLOT).unwrap_or_default();
         let body = josefin(16.0, k);
-        let label = "License: ";
-        let label_w = painter.width(label, &body);
+        let label = format!("{} ", da_i18n::text("about-license"));
+        let label_w = painter.width(&label, &body);
         let link_w = painter.width(LICENSE_NAME, &body);
         let text_top = license.y + (license.height - body.size_px * 1.3) / 2.0;
         items.push(DrawItem::Text(TextLine {
             origin: PointF::new(license.x, text_top),
             spans: vec![
-                span(label, body, sheet::BODY),
+                span(&label, body, sheet::BODY),
                 span(LICENSE_NAME, body, gold::GOLD),
                 span(".", body, sheet::BODY),
             ],
@@ -259,7 +264,10 @@ impl AboutScreen {
         }
         node.children.push(
             A11yNode::new(ids::LICENSE_LINE, A11yRole::Label)
-                .with_name(format!("License: {LICENSE_NAME}."))
+                .with_name(da_i18n::text_with(
+                    "about-license-line",
+                    &[("license", LICENSE_NAME.into())],
+                ))
                 .with_bounds(license.round_out())
                 .with_child(
                     A11yNode::new(ids::LICENSE, A11yRole::Link)
@@ -276,11 +284,15 @@ impl AboutScreen {
                 notes.x,
                 notes.y + (13.0 * k - legend_style.size_px * 1.3) / 2.0,
             ),
-            spans: vec![span("NOTICES", legend_style, text_color::MUTED)],
+            spans: vec![span(
+                &da_i18n::text("about-notices").to_uppercase(),
+                legend_style,
+                text_color::MUTED,
+            )],
             max_width: None,
         }));
         let mut builder = RichBuilder::new(painter, notes.width, None);
-        builder.plain(NOTE, &note_style);
+        builder.plain(note(), &note_style);
         let note_text = builder.finish();
         let note_top = notes.y + 25.0 * k;
         note_text.draw(
@@ -289,10 +301,11 @@ impl AboutScreen {
             notes.y,
             notes.y + notes.height,
         );
+        node.children.push(
+            A11yNode::new(ids::LEGEND, A11yRole::Heading).with_name(da_i18n::text("about-notices")),
+        );
         node.children
-            .push(A11yNode::new(ids::LEGEND, A11yRole::Heading).with_name("Notices"));
-        node.children
-            .push(A11yNode::new(ids::NOTE, A11yRole::Label).with_name(NOTE));
+            .push(A11yNode::new(ids::NOTE, A11yRole::Label).with_name(note()));
 
         // The notices box: `.dlg-notices`, padding 12 px 14 px, radius 10 px.
         let rect = out.slot(NOTICES_SLOT).unwrap_or_default();
@@ -367,7 +380,7 @@ impl AboutScreen {
             items.push(focus_ring(rect, k));
         }
         let mut notices = A11yNode::new(ids::NOTICES, A11yRole::Group)
-            .with_name("Notices")
+            .with_name(da_i18n::text("about-notices"))
             .with_value(A11yValue::Text(view.notices.to_owned()))
             .with_bounds(rect.round_out());
         notices.scrollable = true;

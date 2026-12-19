@@ -142,7 +142,13 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     let head_h = if tv {
         let row_h = ctx.px(super::health::ITEM_ROW_HEIGHT);
         let row = RectF::new(inner.x, inner.y, inner.width, row_h);
-        super::health::item_row(&mut items, ctx, row, "Item", selected_item);
+        super::health::item_row(
+            &mut items,
+            ctx,
+            row,
+            da_i18n::text("hud-item"),
+            selected_item,
+        );
         let rule_y = inner.y + row_h + ctx.px(TV_RULE_GAP);
         items.push(DrawItem::FillRect {
             rect: RectF::new(inner.x, rule_y, inner.width, ctx.px(1.0)).round_out(),
@@ -153,7 +159,13 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
         ctx.px(18.0)
     };
     let head_mid = inner.y + head_h / 2.0;
-    let label = Text::new(ctx, "Inventory", FontRole::Label, 11.0, text::MUTED);
+    let label = Text::new(
+        ctx,
+        da_i18n::text("hud-inventory"),
+        FontRole::Label,
+        11.0,
+        text::MUTED,
+    );
     if !tv {
         items.push(ctx.text(inner.x, head_mid, label));
     }
@@ -281,7 +293,7 @@ fn a11y(state: &HudState, rect: RectF, plan: &ListPlan) -> A11yNode {
         .enumerate()
         .map(|(index, (item, place))| {
             let name = if item.name.trim().is_empty() {
-                format!("Item {}", index + 1)
+                da_i18n::text_with("hud-item-number", &[("number", (index + 1).into())])
             } else {
                 item.name.clone()
             };
@@ -294,12 +306,12 @@ fn a11y(state: &HudState, rect: RectF, plan: &ListPlan) -> A11yNode {
             node
         });
     let mut list = A11yNode::new(widget_id::ITEM_LIST, A11yRole::List)
-        .with_name("Items")
+        .with_name(da_i18n::text("hud-items"))
         .with_bounds(plan.view.round_out())
         .with_children(items);
     list.scrollable = plan.max_scroll > 0.0;
     A11yNode::new(widget_id::INVENTORY, A11yRole::Group)
-        .with_name("Inventory")
+        .with_name(da_i18n::text("hud-inventory"))
         .with_bounds(rect.round_out())
         .with_child(list)
 }
@@ -678,7 +690,7 @@ fn foot_hints(state: &HudState, mode: InventoryMode) -> Vec<Hint> {
             symbols.extend(to_symbols(&state.item_prompts.next));
             // The Siri Remote has no select keys: it selects in the pause menu.
             if !mode.row && !symbols.is_empty() {
-                hints.push(Hint::new(symbols, "Select"));
+                hints.push(Hint::new(symbols, da_i18n::text("hud-select")));
             }
             to_symbols(&state.item_prompts.use_item)
         }
@@ -699,7 +711,7 @@ fn foot_hints(state: &HudState, mode: InventoryMode) -> Vec<Hint> {
     if state.push_mode {
         hints.push(Hint {
             gold: true,
-            ..Hint::new(use_symbols, "Pushing · stop to end")
+            ..Hint::new(use_symbols, da_i18n::text("hud-pushing"))
         });
         return hints;
     }
@@ -711,7 +723,7 @@ fn foot_hints(state: &HudState, mode: InventoryMode) -> Vec<Hint> {
         },
         None => Hint {
             dimmed: keys,
-            ..Hint::new(use_symbols, "Use item")
+            ..Hint::new(use_symbols, da_i18n::text("hud-use-item"))
         },
     });
     hints

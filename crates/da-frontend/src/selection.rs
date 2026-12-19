@@ -60,22 +60,22 @@ impl ItemKind {
     /// The text of the use action.
     #[must_use]
     pub fn label(self) -> &'static str {
-        match self {
-            Self::Weapon => "Equip",
-            Self::Consumable => "Take it",
-            Self::Other => "Use it",
-        }
+        da_i18n::text(match self {
+            Self::Weapon => "hud-equip",
+            Self::Consumable => "hud-take-it",
+            Self::Other => "hud-use-it",
+        })
     }
 
     /// The verb of the use action before the item name ("Take BOTIQUÍN", not "Take it
     /// BOTIQUÍN").
     #[must_use]
     pub fn verb(self) -> &'static str {
-        match self {
-            Self::Weapon => "Equip",
-            Self::Consumable => "Take",
-            Self::Other => "Use",
-        }
+        da_i18n::text(match self {
+            Self::Weapon => "hud-equip",
+            Self::Consumable => "hud-take",
+            Self::Other => "hud-use",
+        })
     }
 }
 

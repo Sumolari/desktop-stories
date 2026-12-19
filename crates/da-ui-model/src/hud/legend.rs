@@ -6,7 +6,7 @@ use super::draw::{Ctx, Text, boxed, outset};
 use super::{HudOut, HudState, Symbol, part_id, widget_id};
 use crate::a11y::{A11yNode, A11yRole};
 use crate::input::detect::InputKind;
-use crate::input::prompts::{HintPart, LegendItem, PromptSymbol, WALK_HINT};
+use crate::input::prompts::{HintPart, LegendItem, PromptSymbol, walk_hint_parts};
 use crate::layout::{LayoutKind, Part as Region};
 use crate::theme::{FontRole, panel, rgba, text};
 use crate::{DrawItem, Paint, RectF};
@@ -262,7 +262,7 @@ fn legend(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
         .collect();
     out.a11y.push(
         A11yNode::new(widget_id::LEGEND, A11yRole::List)
-            .with_name("Controls")
+            .with_name(da_i18n::text("prompt-controls"))
             .with_bounds(frame.round_out())
             .with_children(children),
     );
@@ -387,7 +387,9 @@ fn legend_label(item: &LegendItem) -> String {
             .collect::<Vec<_>>()
             .join(", "),
         PromptSymbol::Pad(glyph) => glyph.label(),
-        PromptSymbol::Hold(glyph) => format!("hold {}", glyph.label()),
+        PromptSymbol::Hold(glyph) => {
+            da_i18n::text_with("prompt-hold", &[("control", glyph.label().as_str().into())])
+        }
         PromptSymbol::Mouse(button) => button.label().to_owned(),
     };
     format!("{symbol}: {}", item.text)
@@ -407,7 +409,8 @@ fn walk_hint(out: &mut HudOut, ctx: &Ctx<'_>) {
         dark: true,
     };
     let space = ctx.px(4.0);
-    let widths: Vec<f32> = WALK_HINT
+    let hint = walk_hint_parts();
+    let widths: Vec<f32> = hint
         .iter()
         .map(|part| match part {
             HintPart::Text(words) => {
@@ -425,7 +428,7 @@ fn walk_hint(out: &mut HudOut, ctx: &Ctx<'_>) {
     };
     let mid = rect.center().y;
     let mut items = Vec::new();
-    for (part, width) in WALK_HINT.iter().zip(widths) {
+    for (part, width) in hint.iter().zip(widths) {
         match part {
             HintPart::Text(words) => {
                 items.push(ctx.text(
@@ -444,7 +447,7 @@ fn walk_hint(out: &mut HudOut, ctx: &Ctx<'_>) {
     out.push_part(part_id::WALK_HINT, outset(rect, ctx.px(4.0)), items);
     out.a11y.push(
         A11yNode::new(widget_id::WALK_HINT, A11yRole::Label)
-            .with_name("Or tap a tile to walk to it")
+            .with_name(da_i18n::text("prompt-tap-tile-walk"))
             .with_bounds(rect.round_out()),
     );
 }

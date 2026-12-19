@@ -24,6 +24,7 @@ import { addFile, fetchBytes, loadServedFiles, serveWorldFiles } from "./app/fil
 import * as audio from "./app/audio.js";
 import { keepWorld, keptWorld } from "./app/autosave.js";
 import { createFilesScreen } from "./app/files-screen.js";
+import { pageLanguage, text } from "./app/texts.js";
 import { createUiHost } from "./app/ui-host.js";
 import { createBench, histogram } from "./app/bench.js";
 import { createFpsChart } from "./app/fps-chart.js";
@@ -81,7 +82,7 @@ async function play(screen, { daw, exe, others, synthesizer }) {
     host = null;
     document.body.dataset.view = "files";
     $("ui").hidden = true;
-    screen.showError(`The game cannot use these files: ${error.message ?? error}`);
+    screen.showError(text(screen.language(), "files-error", { error: error.message ?? error }));
   }
 }
 
@@ -109,6 +110,7 @@ if (!game) {
     root: $("files"),
     debug,
     onPlay: (files) => play(screen, files),
+    language: () => pageLanguage(localStorage.getItem(PROFILE_KEY)),
   });
   if (servedError) screen.showError(servedError);
 }
@@ -162,8 +164,8 @@ async function begin(daw, exe) {
   });
   if (benchSeconds > 0) {
     let soundFont = "";
-    audio.onSoundFontNote((text) => {
-      soundFont = text || "none or done";
+    audio.onSoundFontNote((state, error) => {
+      soundFont = [state, error].filter(Boolean).join(": ") || "none or done";
     });
     // A tap on the box (not on the game, which the scripted player plays) gives the page
     // the user activation that the screen wake lock needs.

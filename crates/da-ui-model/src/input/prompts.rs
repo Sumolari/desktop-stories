@@ -18,11 +18,11 @@ const WALK_PROMPT_ORDER: [Direction8; 4] = [
     Direction8::Right,
 ];
 
-/// The actions of the legend after Walk, in the order of the boards, with their text.
+/// The actions of the legend after Walk, in the order of the boards, with their text ids.
 const GAME_ACTIONS: [(UiAction, &str); 3] = [
-    (UiAction::Interact, "Talk, use"),
-    (UiAction::Attack, "Attack"),
-    (UiAction::Push, "Push"),
+    (UiAction::Interact, "prompt-talk-use"),
+    (UiAction::Attack, "prompt-attack"),
+    (UiAction::Push, "prompt-push"),
 ];
 
 /// The symbol of a prompt.
@@ -79,10 +79,10 @@ const fn remote_prompt(action: UiAction, kind: RemoteKind) -> Option<PadGlyph> {
 /// The legend of a Siri Remote (board `TvLayouts`, T1).
 fn remote_items(kind: RemoteKind) -> Vec<LegendItem> {
     [
-        (RemotePart::Directions, "Walk"),
-        (RemotePart::Press, "Attack"),
-        (RemotePart::PlayPause, "Push"),
-        (RemotePart::Back, "Menu"),
+        (RemotePart::Directions, "prompt-walk"),
+        (RemotePart::Press, "prompt-attack"),
+        (RemotePart::PlayPause, "prompt-push"),
+        (RemotePart::Back, "prompt-menu"),
     ]
     .into_iter()
     .map(|(part, text)| {
@@ -94,7 +94,7 @@ fn remote_items(kind: RemoteKind) -> Vec<LegendItem> {
             } else {
                 PromptSymbol::Pad(glyph)
             },
-            text,
+            text: da_i18n::text(text),
         }
     })
     .collect()
@@ -109,14 +109,14 @@ fn keyboard_items(table: &BindingTable, key_style: KeyStyle) -> Vec<LegendItem> 
     if !walk.is_empty() {
         items.push(LegendItem {
             symbol: PromptSymbol::Keys(walk),
-            text: "Walk",
+            text: da_i18n::text("prompt-walk"),
         });
     }
     for (action, text) in GAME_ACTIONS {
         if let Some(caps) = key_prompt(table, action, key_style) {
             items.push(LegendItem {
                 symbol: PromptSymbol::Keys(vec![caps]),
-                text,
+                text: da_i18n::text(text),
             });
         }
     }
@@ -126,12 +126,12 @@ fn keyboard_items(table: &BindingTable, key_style: KeyStyle) -> Vec<LegendItem> 
 fn gamepad_items(table: &BindingTable, family: PadFamily) -> Vec<LegendItem> {
     let walk = pad_prompt(table, UiAction::Walk(Direction8::Up), family).map(|glyph| LegendItem {
         symbol: PromptSymbol::Pad(glyph),
-        text: "Walk",
+        text: da_i18n::text("prompt-walk"),
     });
     let actions = GAME_ACTIONS.iter().filter_map(|&(action, text)| {
         pad_prompt(table, action, family).map(|glyph| LegendItem {
             symbol: PromptSymbol::Pad(glyph),
-            text,
+            text: da_i18n::text(text),
         })
     });
     walk.into_iter().chain(actions).collect()
@@ -157,11 +157,11 @@ pub fn legend_items(
         InputKind::Mouse => vec![
             LegendItem {
                 symbol: PromptSymbol::Mouse(MouseSymbol::Left),
-                text: "Hold: walk toward the pointer",
+                text: da_i18n::text("prompt-hold-walk"),
             },
             LegendItem {
                 symbol: PromptSymbol::Mouse(MouseSymbol::Right),
-                text: "Attack",
+                text: da_i18n::text("prompt-attack"),
             },
         ],
         InputKind::Touch => Vec::new(),
@@ -195,11 +195,14 @@ pub enum HintPart {
 }
 
 /// The walk hint of the touch layouts: "Or [tap] a tile to walk to it".
-pub const WALK_HINT: [HintPart; 3] = [
-    HintPart::Text("Or"),
-    HintPart::Tap,
-    HintPart::Text("a tile to walk to it"),
-];
+#[must_use]
+pub fn walk_hint_parts() -> [HintPart; 3] {
+    [
+        HintPart::Text(da_i18n::text("prompt-or")),
+        HintPart::Tap,
+        HintPart::Text(da_i18n::text("prompt-tile-walk")),
+    ]
+}
 
 #[cfg(test)]
 mod tests {

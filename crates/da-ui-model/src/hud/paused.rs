@@ -45,7 +45,13 @@ pub fn build_badge(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     let (true, Some(view)) = (state.paused, ctx.region(Region::View)) else {
         return;
     };
-    let line = Text::new(ctx, "Paused", FontRole::UiBold, TEXT_CSS, panel::P0);
+    let line = Text::new(
+        ctx,
+        da_i18n::text("hud-paused"),
+        FontRole::UiBold,
+        TEXT_CSS,
+        panel::P0,
+    );
     let width = ctx.text_width(&line) + 2.0 * ctx.px(BADGE_PAD);
     let height = ctx.px(BADGE_HEIGHT);
     let center = view.center();
@@ -70,7 +76,7 @@ pub fn build_badge(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     );
     out.hits.push(hit(widget_id::PAUSED, badge, 2, Some(9)));
     let mut node = A11yNode::new(widget_id::PAUSED, A11yRole::Button)
-        .with_name("Paused: resume")
+        .with_name(da_i18n::text("hud-paused-resume"))
         .with_bounds(badge.round_out());
     node.clickable = true;
     node.live = Some(A11yLive::Polite);

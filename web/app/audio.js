@@ -24,7 +24,8 @@ let audioRan = false;
 let soundFont = "none";
 let soundFontLoad = Promise.resolve();
 const soundFontListeners = new Set();
-let soundFontText = "";
+let soundFontState = "";
+let soundFontError = "";
 
 export function startAudio() {
   if (navigator.audioSession && navigator.audioSession.type !== "playback") {
@@ -79,17 +80,19 @@ export function playAudio(game, time) {
   audioTime += count / rate;
 }
 
-/** Calls `listener` with the text about the SoundFont load ("" when there is nothing to say),
- * now and at each change. Returns a function that stops the calls. */
+/** Calls `listener` with the state of the SoundFont load ("loading", "failed" with the error,
+ * or "" when there is nothing to say), now and at each change. Returns a function that stops
+ * the calls. */
 export function onSoundFontNote(listener) {
   soundFontListeners.add(listener);
-  listener(soundFontText);
+  listener(soundFontState, soundFontError);
   return () => soundFontListeners.delete(listener);
 }
 
-function note(text) {
-  soundFontText = text;
-  for (const listener of soundFontListeners) listener(text);
+function note(state, error = "") {
+  soundFontState = state;
+  soundFontError = error;
+  for (const listener of soundFontListeners) listener(state, error);
 }
 
 /** After a failed load, a new choice of the synthesizer lets the page try again. */
@@ -102,7 +105,7 @@ export function retrySoundFont() {
 export function loadSoundFont(game) {
   if (soundFont !== "none" || !game.sound_font_wanted()) return soundFontLoad;
   soundFont = "loading";
-  note("Loading the SoundFont…");
+  note("loading");
   soundFontLoad = fetchBytes(`pkg/${WebGame.sound_font_file_name()}`)
     .then((bytes) => {
       game.add_sound_font(bytes);
@@ -111,7 +114,7 @@ export function loadSoundFont(game) {
     })
     .catch((error) => {
       soundFont = "failed";
-      note(`Cannot load the SoundFont: ${error.message ?? error}`);
+      note("failed", String(error.message ?? error));
     });
   return soundFontLoad;
 }

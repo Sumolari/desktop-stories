@@ -206,6 +206,9 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
     }
     container.style.cursor = game.ui_cursor();
     setPageColor(game.ui_page_color());
+    // The language of the UI, for the screen readers of the accessibility mirror.
+    const language = game.ui_language();
+    if (document.documentElement.lang !== language) document.documentElement.lang = language;
     serveRequests();
     mirror.apply(game.ui_a11y());
     placePasteField();
@@ -342,7 +345,7 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
   });
 
   // The Debug tab of Options shows the state of the SoundFont load.
-  onSoundFontNote((text) => game.ui_set_sound_font_note(text));
+  onSoundFontNote((state, error) => game.ui_set_sound_font_state(state, error));
 
   return {
     choice: game.ui_renderer(),

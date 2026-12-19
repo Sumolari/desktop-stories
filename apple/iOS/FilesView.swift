@@ -16,13 +16,13 @@ final class FilesView: UIView, UIDropInteractionDelegate {
     var onPlay: () -> Void = {}
 
     private let drop = DropPlace()
-    private let data = CheckRow(name: "Game data")
-    private let program = CheckRow(name: "Program")
-    private let sounds = CheckRow(name: "Sounds")
-    private let music = CheckRow(name: "Music")
-    private let help = CheckRow(name: "Help")
+    private let data = CheckRow(name: Texts.text("apple-files-data"))
+    private let program = CheckRow(name: Texts.text("apple-files-program"))
+    private let sounds = CheckRow(name: Texts.text("apple-files-sounds"))
+    private let music = CheckRow(name: Texts.text("apple-files-music"))
+    private let help = CheckRow(name: Texts.text("apple-files-help"))
     private let message = UILabel()
-    private let play = GameButton(title: "Play")
+    private let play = GameButton(title: Texts.text("apple-files-play"))
 
     init() {
         super.init(frame: .zero)
@@ -31,14 +31,14 @@ final class FilesView: UIView, UIDropInteractionDelegate {
 
         let title = UILabel()
         title.attributedText = NSAttributedString(
-            string: "ADD THE GAME FILES",
+            string: Texts.text("apple-files-title").uppercased(),
             attributes: [.font: Fonts.title(26), .foregroundColor: Palette.title, .kern: 26 * 0.1])
         title.numberOfLines = 0
         let text = label(
-            "The app plays the files of the original game. They stay on this device.",
+            Texts.text("apple-files-intro-device"),
             Fonts.text(17), Palette.secondary)
         drop.addAction(UIAction { [weak self] _ in self?.onChoose() }, for: .primaryActionTriggered)
-        let note = label("Sounds, music and help are optional.", Fonts.text(15), Palette.secondary)
+        let note = label(Texts.text("apple-files-optional-note"), Fonts.text(15), Palette.secondary)
         message.font = Fonts.text(15)
         message.textColor = Palette.error
         message.numberOfLines = 0
@@ -246,8 +246,8 @@ private final class DropPlace: UIControl {
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 40, weight: .light)))
         icon.tintColor = Palette.gold
         icon.contentMode = .center
-        let title = label("Choose the game folder", Fonts.heading(18), Palette.text, .center)
-        let hint = label("or drop it here from Files", Fonts.text(16), Palette.secondary, .center)
+        let title = label(Texts.text("apple-files-choose-folder"), Fonts.heading(18), Palette.text, .center)
+        let hint = label(Texts.text("apple-files-drop-from-files"), Fonts.text(16), Palette.secondary, .center)
         let column = UIStackView(arrangedSubviews: [icon, title, hint])
         column.axis = .vertical
         column.alignment = .center
@@ -262,7 +262,7 @@ private final class DropPlace: UIControl {
         ])
         isAccessibilityElement = true
         accessibilityTraits = .button
-        accessibilityLabel = "Choose the game folder"
+        accessibilityLabel = Texts.text("apple-files-choose-folder")
         update()
     }
 
@@ -309,7 +309,7 @@ private final class CheckRow: UIView {
         nameLabel.textColor = Palette.text
         mark.preferredSymbolConfiguration = .init(pointSize: 18, weight: .medium)
         badge.attributedText = NSAttributedString(
-            string: "NEEDED",
+            string: Texts.text("apple-files-needed").uppercased(),
             attributes: [.font: Fonts.heading(12), .foregroundColor: Palette.background, .kern: 12 * 0.08])
         badge.backgroundColor = Palette.title
         badge.textAlignment = .center
@@ -348,13 +348,13 @@ private final class CheckRow: UIView {
             value.textColor = Palette.doneText
         case .count(let count):
             done = true
-            value.text = "\(count) found"
+            value.text = Texts.text("apple-files-found", String(count))
             value.font = Fonts.text(16)
             value.textColor = Palette.secondary
         case .needed:
             needed = true
         case .optional:
-            value.text = "Optional"
+            value.text = Texts.text("apple-files-optional")
             value.font = Fonts.text(16)
             value.textColor = Palette.secondary
         }
@@ -364,7 +364,7 @@ private final class CheckRow: UIView {
         mark.image = UIImage(systemName: done ? "checkmark.circle" : "circle.dashed")
         mark.tintColor = done ? Palette.done : needed ? Palette.title : Palette.dashed
         isAccessibilityElement = true
-        accessibilityLabel = [nameLabel.text, needed ? "needed" : value.text].compactMap { $0 }.joined(separator: ", ")
+        accessibilityLabel = [nameLabel.text, needed ? Texts.text("apple-files-needed").lowercased() : value.text].compactMap { $0 }.joined(separator: ", ")
     }
 }
 

@@ -121,18 +121,14 @@ impl Chord {
     pub fn key_caps(self, key_style: KeyStyle, style: GamepadStyle) -> Vec<String> {
         let mut caps = Vec::new();
         if self.modifiers.ctrl {
-            caps.push(key_style.word("Ctrl"));
+            caps.push(key_style.cap("Ctrl"));
         }
         if self.modifiers.shift {
-            caps.push(key_style.word("Shift"));
+            caps.push(key_style.cap("Shift"));
         }
         let label = self.control.label(style);
         caps.push(match self.control {
-            Control::Key(_) => label
-                .split(' ')
-                .map(|word| key_style.word(word))
-                .collect::<Vec<_>>()
-                .join(" "),
+            Control::Key(_) => key_style.cap(&label),
             _ => label,
         });
         caps
@@ -152,24 +148,57 @@ pub enum KeyStyle {
 }
 
 impl KeyStyle {
-    /// The cap text of the word `word` of a key label.
-    fn word(self, word: &str) -> String {
-        if self == Self::Names {
-            return word.to_owned();
+    /// The cap text of the key label `label` (a [`KeyCode`] label, as `Page Up`): with
+    /// [`Self::MacSymbols`] the symbols of its words, else its name in the current language.
+    fn cap(self, label: &str) -> String {
+        if self == Self::MacSymbols {
+            let words: Vec<String> = label.split(' ').map(mac_symbol).collect();
+            if words.join(" ") != label {
+                return words.join(" ");
+            }
         }
-        match word {
-            "Esc" => "⎋",
-            "Enter" => "↩",
-            "Shift" => "⇧",
-            "Ctrl" => "⌃",
-            "Alt" => "⌥",
-            "Meta" => "⌘",
-            "Tab" => "⇥",
-            "Backspace" => "⌫",
-            other => other,
-        }
-        .to_owned()
+        key_name(label).to_owned()
     }
+}
+
+/// The name of the key label `label` in the current language: the words on the keys of a
+/// keyboard of that language. The labels without a text stay as they are.
+fn key_name(label: &str) -> &str {
+    let id = match label {
+        "Home" => "key-home",
+        "End" => "key-end",
+        "Page Up" => "key-page-up",
+        "Page Down" => "key-page-down",
+        "Insert" => "key-insert",
+        "Delete" => "key-delete",
+        "Space" => "key-space",
+        "Enter" => "key-enter",
+        "Backspace" => "key-backspace",
+        "Shift" => "key-shift",
+        "Right Shift" => "key-right-shift",
+        "Right Ctrl" => "key-right-ctrl",
+        "Right Alt" => "key-right-alt",
+        "Right Meta" => "key-right-meta",
+        "Num Enter" => "key-num-enter",
+        _ => return label,
+    };
+    da_i18n::text(id)
+}
+
+/// The symbol of the macOS menus for the word `word` of a key label, else the word.
+fn mac_symbol(word: &str) -> String {
+    match word {
+        "Esc" => "⎋",
+        "Enter" => "↩",
+        "Shift" => "⇧",
+        "Ctrl" => "⌃",
+        "Alt" => "⌥",
+        "Meta" => "⌘",
+        "Tab" => "⇥",
+        "Backspace" => "⌫",
+        other => other,
+    }
+    .to_owned()
 }
 
 /// Where an action of the new user interface has an effect.
@@ -289,25 +318,31 @@ impl UiAction {
     #[must_use]
     pub fn description(self) -> String {
         match self {
-            Self::Walk(direction) => format!("walk {}", direction.name().replace('-', " and ")),
-            Self::SelectItem(index) => format!("select inventory item {}", index + 1),
-            Self::Interact => "talk, use, next text".to_owned(),
-            Self::Attack => "attack, take a found item".to_owned(),
-            Self::Push => "hold to push and pull".to_owned(),
-            Self::CloseDialog => "close a text or the journal".to_owned(),
-            Self::Journal => "open the journal".to_owned(),
-            Self::Map => "open the map of the journal".to_owned(),
-            Self::Options => "open the options".to_owned(),
-            Self::Pause => "pause, or go on".to_owned(),
-            Self::PreviousItem => "select the previous item".to_owned(),
-            Self::NextItem => "select the next item".to_owned(),
-            Self::UseItem => "use the selected item on the hero".to_owned(),
-            Self::ScrollUp => "scroll up".to_owned(),
-            Self::ScrollDown => "scroll down".to_owned(),
-            Self::JournalPreviousSection => "previous journal section".to_owned(),
-            Self::JournalNextSection => "next journal section".to_owned(),
-            Self::JournalPreviousPage => "previous journal page".to_owned(),
-            Self::JournalNextPage => "next journal page".to_owned(),
+            Self::Walk(direction) => {
+                da_i18n::text_with("action-walk", &[("direction", direction.name().into())])
+            }
+            Self::SelectItem(index) => {
+                da_i18n::text_with("action-select-item", &[("number", (index + 1).into())])
+            }
+            Self::Interact => da_i18n::text("action-interact").to_owned(),
+            Self::Attack => da_i18n::text("action-attack").to_owned(),
+            Self::Push => da_i18n::text("action-push").to_owned(),
+            Self::CloseDialog => da_i18n::text("action-close-dialog").to_owned(),
+            Self::Journal => da_i18n::text("action-journal").to_owned(),
+            Self::Map => da_i18n::text("action-map").to_owned(),
+            Self::Options => da_i18n::text("action-options").to_owned(),
+            Self::Pause => da_i18n::text("action-pause").to_owned(),
+            Self::PreviousItem => da_i18n::text("action-previous-item").to_owned(),
+            Self::NextItem => da_i18n::text("action-next-item").to_owned(),
+            Self::UseItem => da_i18n::text("action-use-item").to_owned(),
+            Self::ScrollUp => da_i18n::text("action-scroll-up").to_owned(),
+            Self::ScrollDown => da_i18n::text("action-scroll-down").to_owned(),
+            Self::JournalPreviousSection => {
+                da_i18n::text("action-journal-previous-section").to_owned()
+            }
+            Self::JournalNextSection => da_i18n::text("action-journal-next-section").to_owned(),
+            Self::JournalPreviousPage => da_i18n::text("action-journal-previous-page").to_owned(),
+            Self::JournalNextPage => da_i18n::text("action-journal-next-page").to_owned(),
         }
     }
 

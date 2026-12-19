@@ -569,16 +569,19 @@ fn title_widths_of_the_layout_match_the_fonts() {
         |words: &str, role: FontRole| f64::from(text.width(words, &role.style(100.0, 1.0))) / 100.0;
     let name = em("DESKTOP ADVENTURES", FontRole::Title);
     let long_line = em("ADVENTURES", FontRole::Title);
-    let options = em("OPTIONS", FontRole::Button);
     assert!((name - title_rule::NAME_EM).abs() < 0.01, "name {name} em");
     assert!(
         (long_line - title_rule::LONG_LINE_EM).abs() < 0.01,
         "long line {long_line} em"
     );
-    assert!(
-        (options - title_rule::OPTIONS_EM).abs() < 0.01,
-        "options {options} em"
-    );
+    for language in da_i18n::Language::ALL {
+        let label = FontRole::Button.case(da_i18n::text_in(language, "hud-options"));
+        let options = em(&label, FontRole::Button);
+        assert!(
+            (options - title_rule::options_em(language)).abs() < 0.01,
+            "{language:?}: options {options} em"
+        );
+    }
 }
 
 /// At 390 × 844 with touch, the whole use hint (tap, "Use", the picture and the name) fits on

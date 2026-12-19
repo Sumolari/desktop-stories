@@ -97,8 +97,15 @@ pub mod title_rule {
     pub const NAME_EM: f64 = 13.85;
     /// "ADVENTURES", the longer line of the name on two lines, in the title font.
     pub const LONG_LINE_EM: f64 = 7.95;
-    /// "OPTIONS" in the button font.
-    pub const OPTIONS_EM: f64 = 5.07;
+    /// The label of the Options button in `language` ("OPTIONS", "OPCIONES"), in the
+    /// button font.
+    #[must_use]
+    pub const fn options_em(language: da_i18n::Language) -> f64 {
+        match language {
+            da_i18n::Language::English => 5.07,
+            da_i18n::Language::Spanish => 5.90,
+        }
+    }
 }
 
 /// The looks of the title block, as `hud::title` draws them for a block height.
@@ -135,12 +142,13 @@ impl TitleLook {
     }
 
     /// The narrowest block of the bar look: the 12 px pads, the longer line of the name at
-    /// 16 px, 8 px gaps, the 44 px sound button and the Options button (15 px label, 32 px
-    /// of pads).
+    /// 16 px, 8 px gaps, the 44 px sound button and the Options button (15 px label in the
+    /// current language, 32 px of pads).
     #[must_use]
     pub fn bar_width() -> f64 {
-        use title_rule::{LONG_LINE_EM, OPTIONS_EM};
-        (24.0 + LONG_LINE_EM * 16.0 + 8.0 + 44.0 + 8.0 + OPTIONS_EM * 15.0 + 32.0).ceil()
+        use title_rule::{LONG_LINE_EM, options_em};
+        let options = options_em(da_i18n::current());
+        (24.0 + LONG_LINE_EM * 16.0 + 8.0 + 44.0 + 8.0 + options * 15.0 + 32.0).ceil()
     }
 
     /// The look of a title block in a side column `width` points wide: the bar when it fits,

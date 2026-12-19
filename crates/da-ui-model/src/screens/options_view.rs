@@ -54,8 +54,8 @@ mod tests;
 use std::time::Duration;
 
 use da_frontend::{
-    BindingTable, Chord, DebugTool, KeyStyle, MAX_VOLUME, Play, Synthesizer, TOGGLES, Toggle,
-    Toggles, UiAction, Volume,
+    BindingTable, Chord, DebugTool, KeyStyle, Language, LanguageChoice, MAX_VOLUME, Play,
+    Synthesizer, TOGGLES, Toggle, Toggles, UiAction, Volume,
 };
 use da_input::{ControlKind, GamepadStyle, KeyCode};
 
@@ -113,6 +113,8 @@ pub mod ids {
     pub const SYNTH_FIRST: u64 = 7060;
     pub const EXAMPLE_FIRST: u64 = 7070;
     pub const LINK_FIRST: u64 = 7080;
+    /// In the order of `LanguageChoice::ALL`.
+    pub const LANGUAGE_FIRST: u64 = 7090;
     /// The debug tools that are not toggles, in the order of `DebugTool::all`.
     pub const TOOL_FIRST: u64 = 7100;
     /// The binding cells, the reset buttons and the rows: `+ index` in `UiAction::ALL`.
@@ -129,7 +131,7 @@ const BODY_SLOT: u32 = 2;
 /// The height of the fade at a scroll edge of a tab (CSS px).
 const EDGE_FADE: f32 = 24.0;
 
-/// The button symbols of the Controls tab, with their names.
+/// The button symbols of the Controls tab, with their names (a brand, or a text id).
 const FAMILIES: [(PadFamily, &str); 7] = [
     (PadFamily::Xbox, "Xbox"),
     (PadFamily::DualSense, "PlayStation 5"),
@@ -137,16 +139,16 @@ const FAMILIES: [(PadFamily, &str); 7] = [
     (PadFamily::Nintendo, "Nintendo"),
     (PadFamily::SteamDeck, "Steam Deck"),
     (PadFamily::SteamController, "Steam Controller"),
-    (PadFamily::Generic, "Generic"),
+    (PadFamily::Generic, "options-generic-gamepad"),
 ];
 
-/// The dialogs that Options links to.
+/// The dialogs that Options links to, with the text ids of the links.
 const LINKS: [(DialogId, &str); 5] = [
-    (DialogId::NewGame, "New game"),
-    (DialogId::SaveGame, "Save…"),
-    (DialogId::OpenGame, "Open…"),
-    (DialogId::Help, "Help"),
-    (DialogId::About, "About"),
+    (DialogId::NewGame, "dialog-new-game"),
+    (DialogId::SaveGame, "options-link-save"),
+    (DialogId::OpenGame, "options-link-open"),
+    (DialogId::Help, "dialog-help"),
+    (DialogId::About, "dialog-about"),
 ];
 
 /// The example worlds of the board `DialogsDebug`: name, note and the debug tool that starts
@@ -188,8 +190,6 @@ const DEBUG_NOTE: &str = "Debug mode is on. Players never see this tab: only a d
                           the page of the development server with ?debug in its address, is in \
                           debug mode.";
 
-const CAPTURE_HINT: &str = "Click a key or a button to change it. Esc stops the wait.";
-
 /// The calls of Options to the core: read and write the settings.
 pub trait OptionsCore: BindingCore {
     fn volume(&self, control: Volume) -> u8;
@@ -205,6 +205,8 @@ pub trait OptionsCore: BindingCore {
     /// The synthesizers that can play (the FM ones need their driver files).
     fn synthesizers(&self) -> Vec<Synthesizer>;
     fn set_synthesizer(&mut self, synthesizer: Synthesizer);
+    fn language_choice(&self) -> LanguageChoice;
+    fn set_language_choice(&mut self, choice: LanguageChoice);
 }
 
 impl OptionsCore for Play {
@@ -255,6 +257,14 @@ impl OptionsCore for Play {
     fn set_synthesizer(&mut self, synthesizer: Synthesizer) {
         Self::set_synthesizer(self, synthesizer);
     }
+
+    fn language_choice(&self) -> LanguageChoice {
+        Self::language_choice(self)
+    }
+
+    fn set_language_choice(&mut self, choice: LanguageChoice) {
+        Self::set_language_choice(self, choice);
+    }
 }
 
 /// The settings that a build shows, read from the core.
@@ -270,6 +280,7 @@ pub struct OptionsValues {
     pub synthesizer: Synthesizer,
     /// Whether each synthesizer of `Synthesizer::ALL` can play.
     pub synthesizers: [bool; Synthesizer::ALL.len()],
+    pub language: LanguageChoice,
 }
 
 impl OptionsValues {
@@ -286,6 +297,7 @@ impl OptionsValues {
                 let available = core.synthesizers();
                 Synthesizer::ALL.map(|synthesizer| available.contains(&synthesizer))
             },
+            language: core.language_choice(),
         }
     }
 }
@@ -301,6 +313,8 @@ pub struct OptionsView<'a> {
     pub connected: Option<PadFamily>,
     /// The state of the SoundFont of the modern synthesizer, for the Sound tab.
     pub sound_font_note: Option<&'a str>,
+    /// The language of the system, for the System choice of the Game tab.
+    pub system_language: Language,
     /// The seed of the world now (`Play::world_seed`), for the Game tab.
     pub seed: Option<i32>,
     /// The host has a clipboard (not tvOS): the Game tab shows the Copy button of the seed.
@@ -473,15 +487,15 @@ impl OptionsPage {
             gap: if in_sheet { 14.0 } else { 22.0 },
             close: Some(Close {
                 id: ids::CLOSE,
-                label: "Close settings",
+                label: da_i18n::text("options-close"),
             }),
             anchor: view.opener.map(|(rect, _)| rect),
             above_backdrop: view.opener.map_or(&[], |(_, items)| items),
-            ..Sheet::new(ids::DIALOG, "Settings")
+            ..Sheet::new(ids::DIALOG, da_i18n::text("options-title"))
         };
         let blocks = [
             Block::Title {
-                text: "Settings",
+                text: da_i18n::text("options-title"),
                 size: if short { 19.0 } else { 23.0 },
                 color: text_color::LIGHT,
             },
@@ -600,7 +614,7 @@ impl OptionsPage {
         let pad = 4.0 * k;
         let width = (strip.width - 2.0 * pad - pad * count(names.len() - 1)) / count(names.len());
         let mut list = A11yNode::new(ids::TAB_LIST, A11yRole::TabList)
-            .with_name("Settings")
+            .with_name(da_i18n::text("options-title"))
             .with_bounds(strip.round_out());
         for (index, &name) in names.iter().enumerate() {
             let id = WidgetId(ids::TAB_FIRST + index as u64);
@@ -656,7 +670,10 @@ impl OptionsPage {
             .iter()
             .enumerate()
             .map(|(index, &(_, label))| {
-                ButtonSpec::new(WidgetId(ids::LINK_FIRST + index as u64), label)
+                ButtonSpec::new(
+                    WidgetId(ids::LINK_FIRST + index as u64),
+                    da_i18n::text(label),
+                )
             })
             .collect();
         body.links(&links);
@@ -672,25 +689,35 @@ impl OptionsPage {
         body.list(12.0);
         let family = self.shown_family(view);
         let note = view.connected.map_or_else(
-            || "No gamepad found".to_owned(),
+            || da_i18n::text("options-no-gamepad").to_owned(),
             |connected| {
                 let name = FAMILIES
                     .iter()
                     .find(|(value, _)| *value == connected)
-                    .map_or("unknown gamepad", |(_, name)| name);
-                format!("Connected: {name}")
+                    .map_or(da_i18n::text("options-unknown-gamepad"), |&(_, name)| {
+                        family_name(name)
+                    });
+                da_i18n::text_with("options-connected", &[("name", name.into())])
             },
         );
-        body.group_with_note("Button symbols", &note);
+        body.group_with_note(da_i18n::text("options-button-symbols"), &note);
         let families: Vec<ButtonSpec<'_>> = FAMILIES
             .iter()
             .enumerate()
             .map(|(index, &(value, label))| ButtonSpec {
                 pressed: Some(value == family),
-                ..ButtonSpec::new(WidgetId(ids::FAMILY_FIRST + index as u64), label)
+                ..ButtonSpec::new(
+                    WidgetId(ids::FAMILY_FIRST + index as u64),
+                    family_name(label),
+                )
             })
             .collect();
-        body.choices("Button symbols", &families, FAMILY, None);
+        body.choices(
+            da_i18n::text("options-button-symbols"),
+            &families,
+            FAMILY,
+            None,
+        );
         let columns = if in_sheet {
             Columns {
                 keyboard: 120.0,
@@ -717,7 +744,10 @@ impl OptionsPage {
                     .iter()
                     .map(|other| action_label(&other.description()))
                     .collect();
-                format!("Same control as: {}", labels.join(", "))
+                da_i18n::text_with(
+                    "options-same-control",
+                    &[("actions", labels.join(", ").as_str().into())],
+                )
             });
             let cell = |kind: ControlKind, first: u64| {
                 let chords: Vec<Chord> = view.table.chords_of_kind(action, kind).collect();
@@ -747,8 +777,15 @@ impl OptionsPage {
             };
             body.binding_row(&row, columns);
         }
-        let hint = self.logic.capture.message().unwrap_or(CAPTURE_HINT);
-        body.foot(hint, &ButtonSpec::new(ids::RESET_ALL, "Reset all"));
+        let hint = self
+            .logic
+            .capture
+            .message()
+            .unwrap_or_else(|| da_i18n::text("options-capture-hint"));
+        body.foot(
+            hint,
+            &ButtonSpec::new(ids::RESET_ALL, da_i18n::text("options-reset-all")),
+        );
     }
 
     /// A key event while Options is on top. See the module doc.
@@ -1051,6 +1088,8 @@ impl OptionsPage {
             self.logic.reset_binding(core, UiAction::ALL[at]);
         } else if let Some(at) = in_range(ids::SYNTH_FIRST, Synthesizer::ALL.len()) {
             core.set_synthesizer(Synthesizer::ALL[at]);
+        } else if let Some(at) = in_range(ids::LANGUAGE_FIRST, LanguageChoice::ALL.len()) {
+            core.set_language_choice(LanguageChoice::ALL[at]);
         } else if let Some(at) = in_range(ids::EXAMPLE_FIRST, EXAMPLE_WORLDS.len()) {
             return match EXAMPLE_WORLDS[at].2 {
                 Some(name) if DebugTool::from_name(name).is_some() => OptionsInput::DebugTool {
@@ -1204,11 +1243,11 @@ fn sound_tab(body: &mut Body<'_>, view: &OptionsView<'_>) {
     body.list(18.0);
     for (index, control) in Volume::CONTROLS.into_iter().enumerate() {
         let value = values.volumes[index];
-        let label = if control == Volume::Overall {
-            "Overall volume"
-        } else {
-            control.name()
-        };
+        let label = da_i18n::text(match control {
+            Volume::Overall => "options-volume-overall",
+            Volume::Music => "options-volume-music",
+            Volume::Effects => "options-volume-effects",
+        });
         body.slider(&SliderSpec {
             id: WidgetId(ids::VOLUME_FIRST + index as u64),
             label,
@@ -1238,14 +1277,18 @@ fn seed_digits(seed: i32) -> String {
 fn game_tab(body: &mut Body<'_>, view: &OptionsView<'_>) {
     let values = view.values;
     body.list(18.0);
+    language_choices(body, view);
     let (low, high) = (*DIFFICULTY.start(), *DIFFICULTY.end());
     body.slider(&SliderSpec {
         id: ids::DIFFICULTY,
-        label: "Combat difficulty",
+        label: da_i18n::text("options-difficulty"),
         fraction: f32::from(values.difficulty.saturating_sub(low))
             / f32::from(high.saturating_sub(low).max(1)),
         shown: values.difficulty.to_string(),
-        ends: Some(("Easy", "Hard")),
+        ends: Some((
+            da_i18n::text("options-difficulty-easy"),
+            da_i18n::text("options-difficulty-hard"),
+        )),
         marks: 0,
         value: A11yValue::Number {
             value: f64::from(values.difficulty),
@@ -1258,10 +1301,13 @@ fn game_tab(body: &mut Body<'_>, view: &OptionsView<'_>) {
     let step_shown = speed_shown(1);
     body.slider(&SliderSpec {
         id: ids::SPEED,
-        label: "Game speed",
+        label: da_i18n::text("options-speed"),
         fraction: count(values.speed_step) / count(SPEED_STEPS - 1),
         shown: shown.to_string(),
-        ends: Some(("Slow", "Fast")),
+        ends: Some((
+            da_i18n::text("options-speed-slow"),
+            da_i18n::text("options-speed-fast"),
+        )),
         marks: SPEED_STEPS,
         value: A11yValue::Number {
             value: f64::from(count(shown)),
@@ -1270,26 +1316,29 @@ fn game_tab(body: &mut Body<'_>, view: &OptionsView<'_>) {
             step: f64::from(count(step_shown)),
         },
     });
-    body.group("World");
+    body.group(da_i18n::text("options-world"));
     match view.seed {
         Some(seed) => {
-            let copy = ButtonSpec::new(ids::COPY_SEED, "Copy seed");
+            let copy = ButtonSpec::new(ids::COPY_SEED, da_i18n::text("options-copy-seed"));
             body.seed_field(&seed_digits(seed), view.copy.then_some(&copy), view.copied);
         }
-        None => body.muted("This game has no world seed: it did not start in a new world."),
+        None => body.muted(da_i18n::text("options-no-seed")),
     }
-    body.group("Changes that are not in the original game");
+    body.group(da_i18n::text("options-changes"));
     for (index, info) in TOGGLES.iter().enumerate() {
-        let label = match info.toggle {
-            Toggle::SmoothMovement => "Smooth movement",
-            Toggle::CompleteAnimations => "Complete animations",
+        let (label, note) = match info.toggle {
+            Toggle::SmoothMovement => ("options-smooth-movement", "options-smooth-movement-note"),
+            Toggle::CompleteAnimations => (
+                "options-complete-animations",
+                "options-complete-animations-note",
+            ),
             Toggle::FrameStats | Toggle::Windows95Music | Toggle::ZoneBorderLines => continue,
         };
         body.switch(
             WidgetId(ids::TOGGLE_FIRST + index as u64),
-            label,
+            da_i18n::text(label),
             values.toggles.is_on(info.toggle),
-            Some(info.description),
+            Some(da_i18n::text(note)),
         );
     }
 }
@@ -1352,6 +1401,49 @@ fn debug_tab(body: &mut Body<'_>, view: &OptionsView<'_>) {
     body.buttons(&buttons, TOOL, None);
 }
 
+/// The name of a gamepad family: a brand as it is, or the text of a text id.
+fn family_name(name: &'static str) -> &'static str {
+    if name.starts_with("options-") {
+        da_i18n::text(name)
+    } else {
+        name
+    }
+}
+
+/// The name of a language, in that language.
+fn language_name(language: Language) -> &'static str {
+    da_i18n::text(match language {
+        Language::English => "language-name-en",
+        Language::Spanish => "language-name-es",
+    })
+}
+
+/// The Language choices of the Game tab: the language of the system, or a fixed one. A
+/// choice changes the language of the UI at once.
+fn language_choices(body: &mut Body<'_>, view: &OptionsView<'_>) {
+    let system = da_i18n::text_with(
+        "language-system",
+        &[("language", language_name(view.system_language).into())],
+    );
+    let choices: Vec<ButtonSpec<'_>> = LanguageChoice::ALL
+        .iter()
+        .enumerate()
+        .map(|(index, &choice)| ButtonSpec {
+            pressed: Some(choice == view.values.language),
+            ..ButtonSpec::new(
+                WidgetId(ids::LANGUAGE_FIRST + index as u64),
+                match choice {
+                    LanguageChoice::System => system.as_str(),
+                    LanguageChoice::Fixed(language) => language_name(language),
+                },
+            )
+        })
+        .collect();
+    let words = da_i18n::text("options-language");
+    body.group(words);
+    body.choices(words, &choices, CHOICE, None);
+}
+
 /// What a binding cell needs.
 struct CellInput<'a> {
     id: WidgetId,
@@ -1368,11 +1460,11 @@ fn binding_cell(input: &CellInput<'_>, key_style: KeyStyle, family: PadFamily) -
     let keyboard = input.kind == ControlKind::Keyboard;
     let mut pieces = Vec::new();
     if input.waiting {
-        let words = if keyboard {
-            "Press a key"
+        let words = da_i18n::text(if keyboard {
+            "options-press-key"
         } else {
-            "Press a button"
-        };
+            "options-press-button"
+        });
         pieces.push(Piece::Word(words.to_owned(), crate::theme::gold::LIGHT));
     } else if input.chords.is_empty() {
         pieces.push(Piece::Word("—".to_owned(), text_color::MUTED));
@@ -1412,17 +1504,35 @@ fn binding_cell(input: &CellInput<'_>, key_style: KeyStyle, family: PadFamily) -
             }
         })
         .collect();
-    let names = if names.is_empty() {
-        "none".to_owned()
+    let names = names
+        .into_iter()
+        .reduce(|first, second| {
+            da_i18n::text_with(
+                "options-binding-or",
+                &[
+                    ("first", first.as_str().into()),
+                    ("second", second.as_str().into()),
+                ],
+            )
+        })
+        .unwrap_or_else(|| da_i18n::text("options-binding-none").to_owned());
+    let device = da_i18n::text(if keyboard {
+        "options-binding-keyboard"
     } else {
-        names.join(" or ")
-    };
-    let device = if keyboard { "keyboard" } else { "gamepad" };
+        "options-binding-gamepad"
+    });
     CellSpec {
         id: input.id,
         pieces,
         waiting: input.waiting,
         conflict: input.conflict,
-        label: format!("{}, {device}: {names}. Change", input.name),
+        label: da_i18n::text_with(
+            "options-binding-cell",
+            &[
+                ("action", input.name.into()),
+                ("device", device.into()),
+                ("controls", names.as_str().into()),
+            ],
+        ),
     }
 }

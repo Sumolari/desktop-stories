@@ -26,7 +26,7 @@ use super::{Form, JournalInput, JournalView, SectionBody, SectionOut, SectionVie
 use crate::a11y::{A11yAction, A11yNode, A11yRole};
 use crate::hud::Symbol;
 use crate::hud::draw::{
-    CLOSE_ICON, CLOSE_ICON_NAME, Ctx, LINE_HEIGHT_EM, Text, hit, inset, round_rect, shadow,
+    CLOSE_ICON, Ctx, LINE_HEIGHT_EM, Text, close_icon_name, hit, inset, round_rect, shadow,
 };
 use crate::input::WheelUnit;
 use crate::input::detect::InputKind;
@@ -267,16 +267,16 @@ fn hint_items(
 ) -> Vec<(Vec<Symbol>, &'static str)> {
     match input {
         InputKind::Keyboard | InputKind::Gamepad => {
-            let toggle = if details {
-                "Close details"
+            let toggle = da_i18n::text(if details {
+                "map-close-details"
             } else {
-                "View details"
-            };
+                "map-view-details"
+            });
             [
                 prompts
                     .select
                     .as_ref()
-                    .map(|s| (Ctx::prompt_symbols(s), "Select a place")),
+                    .map(|s| (Ctx::prompt_symbols(s), da_i18n::text("map-select-place"))),
                 prompts
                     .details
                     .as_ref()
@@ -288,19 +288,19 @@ fn hint_items(
         }
         InputKind::Mouse => vec![(
             Vec::new(),
-            if details {
-                "Click the ✕ or outside the note to close it"
+            da_i18n::text(if details {
+                "map-click-close"
             } else {
-                "Click a place to see who is there"
-            },
+                "map-click-place"
+            }),
         )],
         InputKind::Touch => vec![(
             Vec::new(),
-            if details {
-                "Tap the ✕ or outside the note to close it"
+            da_i18n::text(if details {
+                "map-tap-close"
             } else {
-                "Tap a place to see who is there"
-            },
+                "map-tap-place"
+            }),
         )],
     }
 }
@@ -422,11 +422,17 @@ fn draw_no_map(out: &mut Vec<DrawItem>, ctx: &Ctx<'_>, rect: RectF) {
     let color = rgba(74, 53, 32, 0.8);
     let mut mark = Text::new(ctx, "?", FontRole::Paper, 48.0, rgba(74, 53, 32, 0.45));
     mark.style.weight = 700;
-    let mut title = Text::new(ctx, "No map yet", FontRole::UiBold, 16.0, color);
+    let mut title = Text::new(
+        ctx,
+        da_i18n::text("map-no-map"),
+        FontRole::UiBold,
+        16.0,
+        color,
+    );
     title.style.weight = 700;
     let sub = Text::new(
         ctx,
-        "Find the map: the world shows here.",
+        da_i18n::text("map-find-map"),
         FontRole::Ui,
         14.0,
         color,
@@ -472,7 +478,7 @@ impl SectionBody for MapSheet {
         let gap = PAGE_GAP * k;
         let mut out = SectionOut {
             pages: vec![Vec::new(); view.pages.len()],
-            caption: "Map".to_owned(),
+            caption: da_i18n::text("journal-map").to_owned(),
             ..SectionOut::default()
         };
         if view.pages.is_empty() {
@@ -587,23 +593,25 @@ impl SectionBody for MapSheet {
                 let at = PointF::new(rect.x, rect.y + y - offset);
                 match part {
                     Part::KeyHead => {
-                        page_head(&mut items, ctx, at, "Key", None);
+                        page_head(&mut items, ctx, at, da_i18n::text("map-key"), None);
                         nodes.push(
-                            A11yNode::new(sheet_ids::KEY_HEAD, A11yRole::Heading).with_name("Key"),
+                            A11yNode::new(sheet_ids::KEY_HEAD, A11yRole::Heading)
+                                .with_name(da_i18n::text("map-key")),
                         );
                     }
                     Part::Key => {
                         let entries = draw_key(&mut items, ctx, at, rect.width, metrics.key_size);
                         nodes.push(
                             A11yNode::new(sheet_ids::KEY, A11yRole::List)
-                                .with_name("Map key")
+                                .with_name(da_i18n::text("map-key-list"))
                                 .with_children(entries),
                         );
                     }
                     Part::MapHead => {
-                        page_head(&mut items, ctx, at, "Map", None);
+                        page_head(&mut items, ctx, at, da_i18n::text("journal-map"), None);
                         nodes.push(
-                            A11yNode::new(sheet_ids::MAP_HEAD, A11yRole::Heading).with_name("Map"),
+                            A11yNode::new(sheet_ids::MAP_HEAD, A11yRole::Heading)
+                                .with_name(da_i18n::text("journal-map")),
                         );
                     }
                     Part::Sheet => {
@@ -615,7 +623,7 @@ impl SectionBody for MapSheet {
                             draw_no_map(&mut items, ctx, boxed_rect);
                             nodes.push(
                                 A11yNode::new(sheet_ids::NO_MAP, A11yRole::Label)
-                                    .with_name("No map yet. Find the map: the world shows here.")
+                                    .with_name(da_i18n::text("map-no-map-full"))
                                     .with_bounds(boxed_rect.round_out()),
                             );
                             y += height + gap;
@@ -693,7 +701,7 @@ impl SectionBody for MapSheet {
                         }
                         nodes.push(
                             A11yNode::new(sheet_ids::CHART, A11yRole::List)
-                                .with_name("World map: each square is a zone")
+                                .with_name(da_i18n::text("map-chart"))
                                 .with_bounds(paper_rect.round_out())
                                 .with_children(cells),
                         );
@@ -714,7 +722,7 @@ impl SectionBody for MapSheet {
                         draw_hint(&mut items, ctx, &hint, at, rect.width);
                         let words: Vec<String> = hint
                             .iter()
-                            .map(|(_, words)| words.replace(CLOSE_ICON, CLOSE_ICON_NAME))
+                            .map(|(_, words)| words.replace(CLOSE_ICON, close_icon_name()))
                             .collect();
                         nodes.push(
                             A11yNode::new(sheet_ids::PROMPTS, A11yRole::Label)

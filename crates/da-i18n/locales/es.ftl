@@ -54,3 +54,345 @@ world-size-middle = Mediano
 world-size-middle-note = El tamaño normal
 world-size-large = Grande
 world-size-large-note = El mundo más grande
+
+## Options
+
+options-title = Ajustes
+options-language = Idioma
+options-close = Cerrar los ajustes
+options-tab-sound = Sonido
+options-tab-game = Juego
+options-tab-controls = Controles
+options-volume-overall = Volumen general
+options-volume-music = Música
+options-volume-effects = Efectos
+options-difficulty = Dificultad de los combates
+options-difficulty-easy = Fácil
+options-difficulty-hard = Difícil
+options-speed = Velocidad del juego
+options-speed-slow = Lento
+options-speed-fast = Rápido
+options-world = Mundo
+options-copy-seed = Copiar semilla
+options-seed-copied = Semilla copiada
+options-seed-of-world = Semilla de este mundo: { $seed }
+options-no-seed = Esta partida no tiene semilla: no empezó en un mundo nuevo.
+options-changes = Cambios que no están en el juego original
+options-smooth-movement = Movimiento suave
+options-smooth-movement-note = Mueve al héroe con suavidad de casilla en casilla, entre dos ticks. El original mueve al héroe por casillas enteras, así que el héroe se ve hasta un tick después del estado del juego.
+options-complete-animations = Animaciones completas
+options-complete-animations-note = Muestra un fotograma de andar en cada tick en el que el héroe avanza una casilla: los dos fotogramas de andar se alternan. El original muestra el fotograma de pie en uno de cada dos pasos.
+options-link-save = Guardar…
+options-link-open = Cargar…
+options-no-gamepad = No hay ningún mando
+options-unknown-gamepad = mando desconocido
+options-connected = Conectado: { $name }
+options-button-symbols = Símbolos de los botones
+options-generic-gamepad = Genérico
+options-same-control = El mismo control que: { $actions }
+options-reset-all = Restablecer todo
+options-soundfont-loading = Cargando la SoundFont…
+options-soundfont-failed = No se puede cargar la SoundFont: { $error }
+options-capture-hint = Haz clic en una tecla o un botón para cambiarlo. Esc cancela la espera.
+options-unknown-key = El juego no puede usar esta tecla. Pulsa otra tecla.
+options-press-key = Pulsa una tecla
+options-press-button = Pulsa un botón
+options-column-action = Acción
+options-column-keyboard = Teclado
+options-column-gamepad = Mando
+options-reset-action = Restablecer esta acción
+options-binding-none = ninguno
+options-binding-or = { $first } o { $second }
+options-binding-keyboard = teclado
+options-binding-gamepad = mando
+options-binding-cell = { $action }, { $device }: { $controls }. Cambiar
+common-back = Atrás
+
+## The actions of the controls
+
+action-walk = { $direction ->
+    [up-right] andar arriba a la derecha
+    [right] andar a la derecha
+    [down-right] andar abajo a la derecha
+    [down] andar hacia abajo
+    [down-left] andar abajo a la izquierda
+    [left] andar a la izquierda
+    [up-left] andar arriba a la izquierda
+   *[up] andar hacia arriba
+}
+action-select-item = elegir el objeto { $number } del inventario
+action-interact = hablar, usar, siguiente texto
+action-attack = atacar, coger un objeto encontrado
+action-push = mantener para empujar y tirar
+action-close-dialog = cerrar un texto o el diario
+action-journal = abrir el diario
+action-map = abrir el mapa del diario
+action-options = abrir las opciones
+action-pause = pausar o seguir
+action-previous-item = elegir el objeto anterior
+action-next-item = elegir el objeto siguiente
+action-use-item = usar en el héroe el objeto elegido
+action-scroll-up = desplazar hacia arriba
+action-scroll-down = desplazar hacia abajo
+action-journal-previous-section = sección anterior del diario
+action-journal-next-section = sección siguiente del diario
+action-journal-previous-page = página anterior del diario
+action-journal-next-page = página siguiente del diario
+
+## HUD
+
+hud-continue = Continuar
+hud-game-text = Texto del juego
+hud-map = Mapa
+hud-world-map = Mapa del mundo
+hud-journal = Diario
+hud-health = Salud
+hud-health-percent = Salud al { $percent } por ciento, { $state }
+hud-healthy = Sano
+hud-hurt = Herido
+hud-badly-hurt = Malherido
+hud-health-and-weapon = Salud y arma
+hud-weapon = Arma
+hud-weapon-named = Arma: { $name }
+hud-weapon-none = Ninguna
+hud-weapon-none-lower = ninguna
+hud-weapon-drop = Arma · suelta para equipar
+hud-weapon-dot = Arma ·
+hud-weapon-use = Arma · usa para equipar
+hud-weapon-drag = Arma · arrastra aquí para equipar
+hud-to-equip = para equipar
+hud-item = Objeto
+hud-item-number = Objeto { $number }
+hud-items = Objetos
+hud-inventory = Inventario
+hud-select = Elegir
+hud-pushing = Empujando · para y termina
+hud-use-item = Usar objeto
+hud-equip = Equipar
+hud-take-it = Tomar
+hud-use-it = Usar
+hud-take = Tomar
+hud-use = Usar
+hud-paused = Pausa
+hud-paused-resume = Pausa: reanudar
+hud-play-area = Zona de juego
+hud-play-area-note = Haz clic o toca un lugar para ir allí o para usar el objeto elegido
+hud-options = Opciones
+hud-title = Título
+hud-mute = Silenciar el sonido
+hud-unmute = Activar el sonido
+hud-sound = Sonido
+hud-sound-note = Haz clic en el altavoz para silenciar
+hud-walk-pad = Control de movimiento
+hud-make-larger = Agranda la ventana
+hud-smaller-tiles = Continuar con casillas más pequeñas
+hud-window-size = Esta ventana mide { $width } × { $height } píxeles.
+hud-window-needs = El juego necesita una ventana de al menos { $width } × { $height } píxeles con el zoom al 100 %. En un teléfono o una tableta, gira el dispositivo.
+
+## Prompts and controls
+
+prompt-walk = Andar
+prompt-talk-use = Hablar, usar
+prompt-attack = Atacar
+prompt-push = Empujar
+prompt-take = Tomar
+prompt-menu = Menú
+prompt-hold-walk = Mantén: anda hacia el puntero
+prompt-hold = mantén { $control }
+prompt-hold-tag = MANTÉN
+prompt-controls = Controles
+prompt-or = O
+prompt-tile-walk = una casilla para ir allí
+prompt-tap-tile-walk = O toca una casilla para ir allí
+pad-cross = Equis
+pad-circle = Círculo
+pad-square = Cuadrado
+pad-triangle = Triángulo
+pad-view = Vista
+pad-menu = Menú
+pad-minus = Menos
+pad-plus = Más
+pad-back = Atrás
+pad-bottom = Botón inferior
+pad-right = Botón derecho
+pad-left = Botón izquierdo
+pad-top = Botón superior
+pad-d-pad = Cruceta
+pad-left-stick = Stick izquierdo
+pad-right-stick = Stick derecho
+remote-clickpad-edges = Bordes del clickpad
+remote-thumb-edge = Pulgar cerca de un borde
+remote-clickpad-press = Pulsar el clickpad
+remote-touch-press = Pulsar la superficie táctil
+remote-play-pause = Reproducir/Pausa
+mouse-left = Botón izquierdo del ratón
+mouse-right = Botón derecho del ratón
+mouse-wheel = Rueda del ratón
+key-home = Inicio
+key-end = Fin
+key-page-up = Re Pág
+key-page-down = Av Pág
+key-insert = Insert
+key-delete = Supr
+key-space = Espacio
+key-enter = Intro
+key-backspace = Retroceso
+key-shift = Mayús
+key-right-shift = Mayús dcha.
+key-right-ctrl = Ctrl dcha.
+key-right-alt = Alt Gr
+key-right-meta = Meta dcha.
+key-num-enter = Intro num.
+hud-too-small-warning = Las ventanas más pequeñas no son compatibles, ni lo serán. Puedes continuar con casillas más pequeñas, pero el pixel art no se verá nítido y algunas partes pueden ser difíciles de leer o de usar.
+
+## Journal and map
+
+journal-people = Personas
+journal-hints = Pistas
+journal-map = Mapa
+journal-someone = Alguien
+journal-talk = Conversación { $number }
+journal-left-page = Página izquierda
+journal-right-page = Página derecha
+journal-page = Página
+journal-sections = Secciones del diario
+journal-title = Diario
+journal-close = Cerrar el diario y reanudar
+journal-scroll = Desplazar
+journal-teleport-here = Teletransportarse aquí
+journal-read-in-people = Leer en Personas
+journal-close-details = Cerrar los detalles
+journal-done-stamp = Hecho
+journal-note-to-self = Nota personal
+journal-then-inline = Después: { $then }
+journal-then = Después
+journal-open-requests = Encargos abiertos
+journal-to-do = { $count } por hacer
+journal-nobody-asks = Ahora nadie te pide nada.
+journal-done-head = Completado
+journal-done-count = { $count ->
+    [one] { $count } completado
+   *[other] { $count } completados
+}
+journal-no-request-done = Aún no has completado ningún encargo.
+journal-requests = Encargos
+journal-requests-count = { $open ->
+    [one] { $open } abierto
+   *[other] { $open } abiertos
+} · { $done ->
+    [one] { $done } hecho
+   *[other] { $done } hechos
+}
+journal-requests-empty = Cuando alguien te pida algo, el encargo aparecerá aquí.
+journal-hints-caption = Pistas · Encargos
+journal-done-requests = Encargos hechos
+journal-pages-of = Páginas { $first }–{ $last } de { $count }
+journal-page-of = Página { $page } de { $count }
+journal-no-talks = Aún no has hablado con nadie
+journal-no-talks-note = Habla con las personas que encuentres. Lo que digan se anota en este diario.
+journal-newer = Más recientes
+journal-older = Más antiguas
+journal-talk-map = Mapa: dónde hablaste con { $who }
+journal-talk-no-map-stamp = AÚN SIN MAPA
+journal-talk-no-map = Aún no hay mapa: encuentra el mapa para ver dónde hablaste con { $who }
+map-here = Estás aquí.
+map-not-visited-yet = Aún sin visitar
+map-way-opened = Paso abierto
+map-blocked-way = Paso bloqueado
+map-start-town = Pueblo inicial
+map-done = Hecho
+map-something-to-do = Algo por hacer
+map-passage = Pasadizo
+map-goal-reached = Objetivo alcanzado
+map-goal = Objetivo
+map-teleporter = Teletransportador
+map-visited-place = Lugar visitado
+map-not-visited = Sin visitar
+map-passage-closed = Pasadizo, cerrado
+map-passage-open = Pasadizo, abierto
+map-needs-item = Necesita un objeto
+map-you-are-here = Estás aquí
+map-place = { $place }, fila { $row }, columna { $column }
+map-place-needs-item = { $place }, necesita un objeto
+map-place-here = { $place }, estás aquí
+map-close-details = Cerrar detalles
+map-view-details = Ver detalles
+map-select-place = Elegir un lugar
+map-click-close = Haz clic en ✕ o fuera de la nota para cerrarla
+map-click-place = Haz clic en un lugar para ver quién está allí
+map-tap-close = Toca ✕ o fuera de la nota para cerrarla
+map-tap-place = Toca un lugar para ver quién está allí
+map-no-map = Aún no hay mapa
+map-find-map = Encuentra el mapa: aquí se verá el mundo.
+map-no-map-full = Aún no hay mapa. Encuentra el mapa: aquí se verá el mundo.
+map-key = Leyenda
+map-key-list = Leyenda del mapa
+map-chart = Mapa del mundo: cada cuadro es una zona
+journal-done-sentence = Hecho.
+
+## About, help and the seed pad
+
+about-close = Cerrar Acerca de
+about-summary = Desktop Adventures es un nuevo motor para el juego de LucasArts de 1996 Indiana Jones y sus Aventuras de Despacho. Juega con los archivos del juego original, que tú le das. No incluye ningún archivo del juego original, y tus archivos se quedan en tu dispositivo.
+about-license = Licencia:
+about-license-line = Licencia: { $license }.
+about-note = Este programa usa datos, fuentes y código de estos otros proyectos, bajo sus licencias.
+about-notices = Avisos
+help-close = Cerrar la ayuda
+help-contents = Contenido
+help-previous-topic = Tema anterior
+help-next-topic = Tema siguiente
+help-no-file = No hay archivo de ayuda
+help-no-file-body = La página no recibió el archivo de ayuda del juego (DESKADV.HLP). Dáselo con los otros archivos del juego para leer la ayuda aquí.
+help-close-note = Cerrar la nota
+seed-digits = Dígitos de la semilla
+seed-delete = Borrar el último dígito
+seed-done = Hecho
+hud-close-icon = el botón de cerrar
+hud-volume-overall = General
+
+## The menus and the files screen of the Apple apps (Swift). `da-apple core` writes them to
+## apple/Generated/Localizable.xcstrings: change them here. Only variables, no selects.
+apple-about = Acerca de { $app }
+apple-options = Opciones…
+apple-hide = Ocultar { $app }
+apple-hide-others = Ocultar otros
+apple-show-all = Mostrar todo
+apple-quit-app = Salir de { $app }
+apple-game = Partida
+apple-new-game = Nueva Partida…
+apple-load-game = Cargar Partida…
+apple-save-game = Guardar Partida…
+apple-pause = Pausa
+apple-resume = Reanudar
+apple-view = Visualización
+apple-full-screen = Entrar en pantalla completa
+apple-window = Ventana
+apple-minimize = Minimizar
+apple-zoom = Zoom
+apple-help = Ayuda
+apple-app-help = Ayuda de { $app }
+apple-files-title = Añade los archivos del juego
+apple-files-intro-computer = La app usa los archivos del juego original. Se quedan en este ordenador.
+apple-files-intro-device = La app usa los archivos del juego original. Se quedan en este dispositivo.
+apple-files-optional-note = Los sonidos, la música y la ayuda son opcionales.
+apple-files-data = Datos del juego
+apple-files-program = Programa
+apple-files-sounds = Sonidos
+apple-files-music = Música
+apple-files-help = Ayuda
+apple-files-play = Jugar
+apple-files-quit = Salir
+apple-files-choose = Elegir…
+apple-files-choose-folder = Elige la carpeta del juego
+apple-files-choose-prompt = Elige los archivos del juego o su carpeta.
+apple-files-drop-folder = Suelta la carpeta del juego
+apple-files-drop-from-files = o suéltala aquí desde Archivos
+apple-files-drop-hint = o los archivos, aquí o en el icono de la app
+apple-files-needed = Necesario
+apple-files-optional = Opcional
+apple-files-added = Añadido
+apple-files-not-added = No añadido
+apple-files-found = Encontrados: { $count }
+apple-files-cannot-read = No se pueden leer los archivos del juego: { $error }
+apple-files-none = Ahí no hay archivos del juego.

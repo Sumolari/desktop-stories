@@ -59,10 +59,9 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     if let Some(view) = ctx.region(Region::View) {
         out.hits.push(hit(widget_id::VIEW, view, 0, None));
         let mut node = A11yNode::new(widget_id::VIEW, A11yRole::Image)
-            .with_name("Play area")
+            .with_name(da_i18n::text("hud-play-area"))
             .with_bounds(view.round_out());
-        node.description =
-            Some("Click or tap a place to walk there or to use the selected item".into());
+        node.description = Some(da_i18n::text("hud-play-area-note").into());
         out.a11y.push(node);
     }
 }

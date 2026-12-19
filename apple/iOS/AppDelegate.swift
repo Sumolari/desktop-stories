@@ -26,20 +26,20 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             UIKeyCommand(title: title, action: action, input: key, modifierFlags: modifiers)
         }
         builder.replaceChildren(ofMenu: .about) { _ in
-            [UICommand(title: "About \(name)", action: #selector(Game.showAbout(_:)))]
+            [UICommand(title: Texts.text("apple-about", name), action: #selector(Game.showAbout(_:)))]
         }
         builder.replaceChildren(ofMenu: .preferences) { _ in
-            [command("Options…", #selector(Game.showOptions(_:)), ",")]
+            [command(Texts.text("apple-options"), #selector(Game.showOptions(_:)), ",")]
         }
-        let game = UIMenu(title: "Game", identifier: UIMenu.Identifier("dev.deskadv.app.game"), children: [
+        let game = UIMenu(title: Texts.text("apple-game"), identifier: UIMenu.Identifier("dev.deskadv.app.game"), children: [
             UIMenu(options: .displayInline, children: [
-                command("New Game…", #selector(Game.newGame(_:)), "n"),
-                command("Load Game…", #selector(Game.openGame(_:)), "o"),
-                command("Save Game…", #selector(Game.saveGame(_:)), "s"),
+                command(Texts.text("apple-new-game"), #selector(Game.newGame(_:)), "n"),
+                command(Texts.text("apple-load-game"), #selector(Game.openGame(_:)), "o"),
+                command(Texts.text("apple-save-game"), #selector(Game.saveGame(_:)), "s"),
             ]),
             UIMenu(options: .displayInline, children: [
-                command("Pause", #selector(Game.pauseGame(_:)), "p"),
-                command("Resume", #selector(Game.resumeGame(_:)), "p", [.command, .shift]),
+                command(Texts.text("apple-pause"), #selector(Game.pauseGame(_:)), "p"),
+                command(Texts.text("apple-resume"), #selector(Game.resumeGame(_:)), "p", [.command, .shift]),
             ]),
         ])
         // The game has no documents and no text: its Game menu takes the place of File,
@@ -47,7 +47,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         builder.replace(menu: .file, with: game)
         builder.remove(menu: .format)
         builder.replaceChildren(ofMenu: .help) { _ in
-            [command("\(name) Help", #selector(Game.showHelp(_:)), "?")]
+            [command(Texts.text("apple-app-help", name), #selector(Game.showHelp(_:)), "?")]
         }
     }
 }

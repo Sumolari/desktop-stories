@@ -58,7 +58,14 @@ pub(super) fn hud_state(play: &Play, ui: &Ui) -> HudState {
             panel_open: false,
             volumes: Volume::CONTROLS
                 .iter()
-                .map(|&control| (control.name().to_owned(), play.volume(control)))
+                .map(|&control| {
+                    let name = da_i18n::text(match control {
+                        Volume::Overall => "hud-volume-overall",
+                        Volume::Music => "options-volume-music",
+                        Volume::Effects => "options-volume-effects",
+                    });
+                    (name.to_owned(), play.volume(control))
+                })
                 .collect(),
             max_volume: MAX_VOLUME,
         },
@@ -111,7 +118,7 @@ fn mouse_push(
                     crate::input::symbols::MouseSymbol::Right,
                 )
             {
-                item.text = "Push";
+                item.text = da_i18n::text("prompt-push");
             }
         }
     }

@@ -34,7 +34,7 @@ use std::time::Duration;
 use da_frontend::{Chord, Play, Request, Speaker, Synthesizer, UiAction};
 use da_input::{Change, Control, Device, Direction8, GamepadButton, KeyCode, Stick};
 
-use super::{GamePicture, HostRequest, Ui};
+use super::{GamePicture, HostRequest, SoundFontNote, Ui};
 use crate::a11y::A11yAction;
 use crate::dialogs::{
     DialogAnswer, DialogEffect, DialogId, Dialogs, dialog_answer_for_chord, dialog_placement,
@@ -123,8 +123,8 @@ pub(super) struct Modal {
     /// The help pictures and the zone pictures that the host has.
     pictures: Vec<u16>,
     miniatures: Vec<u16>,
-    /// The SoundFont note.
-    sound_font_note: Option<String>,
+    /// The state of the SoundFont load, for a note.
+    sound_font_note: Option<SoundFontNote>,
     /// The synthesizer at the last frame.
     synthesizer: Option<Synthesizer>,
     page_pause: PagePause,
@@ -323,10 +323,9 @@ impl Ui {
         miniature_picture(play, zone)
     }
 
-    /// The state of the SoundFont load of the host, for the Debug tab ("" or `None`: no
-    /// note).
-    pub fn set_sound_font_note(&mut self, note: Option<String>) {
-        self.modal.sound_font_note = note.filter(|text| !text.is_empty());
+    /// The state of the SoundFont load of the host, for the Sound tab (`None`: no note).
+    pub fn set_sound_font_note(&mut self, note: Option<SoundFontNote>) {
+        self.modal.sound_font_note = note;
         self.modal.pages += 1;
     }
 
@@ -595,6 +594,8 @@ impl Ui {
                 }
                 ScreenId::Options => {
                     let values = OptionsValues::read(play);
+                    let sound_font_note =
+                        self.modal.sound_font_note.as_ref().map(SoundFontNote::text);
                     // A popover under the Options button, except on tvOS (no pointer).
                     let opener = (layout.kind != crate::layout::LayoutKind::TvRails
                         && ctx.placement == crate::dialogs::DialogPlacement::Popup)
@@ -606,7 +607,8 @@ impl Ui {
                         table,
                         key_style,
                         connected,
-                        sound_font_note: self.modal.sound_font_note.as_deref(),
+                        sound_font_note: sound_font_note.as_deref(),
+                        system_language: self.system_language,
                         seed: play.world_seed(),
                         copy: self.platform != super::Platform::TvOs,
                         copied: self.modal.seed_copied_until.is_some(),

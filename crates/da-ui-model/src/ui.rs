@@ -51,6 +51,28 @@ impl GameRing {
     }
 }
 
+/// The state of the SoundFont load of a host, for a note in the Sound tab of Options.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SoundFontNote {
+    Loading,
+    /// The load failed, with the error of the host.
+    Failed(String),
+}
+
+impl SoundFontNote {
+    /// The note in the current language.
+    #[must_use]
+    pub fn text(&self) -> String {
+        match self {
+            Self::Loading => da_i18n::text("options-soundfont-loading").to_owned(),
+            Self::Failed(error) => da_i18n::text_with(
+                "options-soundfont-failed",
+                &[("error", error.as_str().into())],
+            ),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -877,11 +899,13 @@ impl Ui {
     }
 
     /// Uses the language that the player chose ([`Play::language_choice`]), or the one of
-    /// the system. After a change, the next frame draws all again.
+    /// the system. After a change, the layout is new (the texts have other widths) and the
+    /// next frame draws all again.
     fn follow_language(&mut self, play: &Play) {
         let language = play.language_choice().language(self.system_language);
         if language != da_i18n::current() {
             da_i18n::set_current(language);
+            self.lay_out();
             self.previous = None;
         }
     }

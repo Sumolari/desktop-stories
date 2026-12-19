@@ -4,6 +4,8 @@
 // whole page takes dropped files and folders, with their subfolders; the screen keeps only
 // the game files.
 
+import { text, translate } from "./texts.js";
+
 const DATA_NAMES = ["desktop.daw", "desktop.da_"];
 const PROGRAM_NAMES = ["deskadv.exe", "deskadv.ex_"];
 /** The extensions of the game files, unpacked and packed (the last letter is `_`). */
@@ -22,20 +24,21 @@ const extension = (name) => name.slice(name.lastIndexOf(".") + 1).toLowerCase();
 
 /**
  * Shows the files screen in `root` (the `#files` element of index.html) and returns
- * `{ hide, showError }`. `onPlay({ daw, exe, others, synthesizer })` gets the chosen `File`s
+ * `{ hide, showError }`. `language()` gives the language of its texts (`pageLanguage` of
+ * texts.js); the screen asks again when the languages of the browser change. `onPlay({ daw, exe, others, synthesizer })` gets the chosen `File`s
  * (`others`: sounds, music, help, and in debug mode the driver files) and the synthesizer
  * choice of debug mode.
  */
-export function createFilesScreen({ root, debug, onPlay }) {
+export function createFilesScreen({ root, debug, onPlay, language }) {
   const $ = (id) => root.querySelector(`#${id}`);
   /** The given game files by lowercase name; a later file with the same name wins. */
   const files = new Map();
   const rows = [
-    { name: "Game data", needed: true, file: () => DATA_NAMES.map((n) => files.get(n)).find(Boolean) },
-    { name: "Program", needed: true, file: () => PROGRAM_NAMES.map((n) => files.get(n)).find(Boolean) },
-    { name: "Sounds", kind: "sounds" },
-    { name: "Music", kind: "music" },
-    { name: "Help", kind: "help" },
+    { name: "files-data", needed: true, file: () => DATA_NAMES.map((n) => files.get(n)).find(Boolean) },
+    { name: "files-program", needed: true, file: () => PROGRAM_NAMES.map((n) => files.get(n)).find(Boolean) },
+    { name: "files-sounds", kind: "sounds" },
+    { name: "files-music", kind: "music" },
+    { name: "files-help", kind: "help" },
     ...(debug ? [{ name: "Debug: synthesizer drivers", kind: "drivers" }] : []),
   ];
   const count = (kind) => [...files.keys()].filter((n) => EXTENSIONS[kind].includes(extension(n))).length;
@@ -47,7 +50,10 @@ export function createFilesScreen({ root, debug, onPlay }) {
     .join(",");
   $("pick-files").accept = accept;
   $("synthesizer-choice").hidden = !debug;
-  if (!matchMedia("(any-pointer: fine)").matches) $("drop-hint").textContent = "or choose its files";
+  const touch = !matchMedia("(any-pointer: fine)").matches;
+  if (touch) $("drop-hint").dataset.text = "files-drop-hint-touch";
+  let words = language();
+  translate(root, words);
 
   function take(list) {
     for (const file of list) {
@@ -76,21 +82,22 @@ export function createFilesScreen({ root, debug, onPlay }) {
         item.append(mark(done, needed));
         const name = document.createElement("span");
         name.className = "name";
-        name.textContent = row.name;
+        // Debug texts stay in English.
+        name.textContent = row.name.startsWith("files-") ? text(words, row.name) : row.name;
         item.append(name);
         const value = document.createElement("span");
         if (needed) {
           value.className = "badge";
-          value.textContent = "Needed";
+          value.textContent = text(words, "files-needed");
         } else if (given) {
           value.className = "value file";
           value.textContent = given.name.toLowerCase();
         } else {
           value.className = "value";
-          value.textContent = found > 0 ? `${found} found` : "Optional";
+          value.textContent = found > 0 ? text(words, "files-found", { count: found }) : text(words, "files-optional");
         }
         item.append(value);
-        item.setAttribute("aria-label", `${row.name}, ${value.textContent.toLowerCase()}`);
+        item.setAttribute("aria-label", `${name.textContent}, ${value.textContent.toLowerCase()}`);
         return item;
       }),
     );
@@ -101,6 +108,13 @@ export function createFilesScreen({ root, debug, onPlay }) {
     $("files-error").textContent = message ?? "";
     $("files-error").hidden = !message;
   }
+
+  const relabel = () => {
+    words = language();
+    translate(root, words);
+    show();
+  };
+  window.addEventListener("languagechange", relabel);
 
   for (const [button, input] of [["choose-folder", "pick-folder"], ["choose-files", "pick-files"]]) {
     $(button).addEventListener("click", () => $(input).click());
@@ -152,8 +166,11 @@ export function createFilesScreen({ root, debug, onPlay }) {
 
   return {
     showError,
+    /** The language of the texts now. */
+    language: () => words,
     hide() {
       for (const [name, handler] of Object.entries(handlers)) window.removeEventListener(name, handler);
+      window.removeEventListener("languagechange", relabel);
       root.hidden = true;
     },
   };

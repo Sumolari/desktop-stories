@@ -373,13 +373,14 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     // No close button (W4): a click, a tap or the Continue prompt advances the text.
     let children = vec![
         text,
-        A11yNode::new(widget_id::BUBBLE_CONTINUE, A11yRole::Button).with_name("Continue"),
+        A11yNode::new(widget_id::BUBBLE_CONTINUE, A11yRole::Button)
+            .with_name(da_i18n::text("hud-continue")),
     ];
     // A modal dialog for screen readers (A16): they keep the reading in the bubble until it
     // closes. Only the accessibility tree changes: the game keys still go to the game, which
     // advances and closes the text.
     let node = A11yNode::new(widget_id::BUBBLE, A11yRole::Dialog)
-        .with_name("Game text")
+        .with_name(da_i18n::text("hud-game-text"))
         .with_bounds(paper_rect.round_out())
         .with_children(children);
     out.a11y.push(node);
@@ -683,7 +684,13 @@ fn prompt(items: &mut Vec<DrawItem>, state: &HudState, ctx: &Ctx<'_>, right: f32
             .as_ref()
             .map_or_else(Vec::new, Ctx::prompt_symbols),
     };
-    let mut line = Text::new(ctx, "Continue", FontRole::Label, 13.0, ink::BUBBLE);
+    let mut line = Text::new(
+        ctx,
+        da_i18n::text("hud-continue"),
+        FontRole::Label,
+        13.0,
+        ink::BUBBLE,
+    );
     line.style.letter_spacing_em = 0.08;
     let text_w = ctx.text_width(&line);
     let symbols_w = ctx.symbols_width(&symbols, 3.0);

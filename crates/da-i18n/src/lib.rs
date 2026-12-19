@@ -8,8 +8,8 @@
 //! [`current`] language of its thread with [`set_current`]. [`text`] and [`text_with`] give the texts in
 //! that language.
 
-use std::collections::HashMap;
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use fluent_bundle::concurrent::FluentBundle;
@@ -57,7 +57,8 @@ impl Language {
     }
 
     /// The Fluent source of the texts.
-    const fn source(self) -> &'static str {
+    #[must_use]
+    pub const fn source(self) -> &'static str {
         match self {
             Self::English => include_str!("../locales/en.ftl"),
             Self::Spanish => include_str!("../locales/es.ftl"),
@@ -207,6 +208,16 @@ impl<'a> From<&'a str> for Value<'a> {
 impl From<u32> for Value<'_> {
     fn from(number: u32) -> Self {
         Self::Number(f64::from(number))
+    }
+}
+
+impl From<usize> for Value<'_> {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "the counts and numbers of the UI are small"
+    )]
+    fn from(number: usize) -> Self {
+        Self::Number(number as f64)
     }
 }
 

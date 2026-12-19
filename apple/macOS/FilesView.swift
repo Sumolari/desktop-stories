@@ -15,13 +15,13 @@ final class FilesView: NSView {
     var onPlay: () -> Void = {}
 
     private let drop = DropPlace()
-    private let data = CheckRow(name: "Game data")
-    private let program = CheckRow(name: "Program")
-    private let sounds = CheckRow(name: "Sounds")
-    private let music = CheckRow(name: "Music")
-    private let help = CheckRow(name: "Help")
+    private let data = CheckRow(name: Texts.text("apple-files-data"))
+    private let program = CheckRow(name: Texts.text("apple-files-program"))
+    private let sounds = CheckRow(name: Texts.text("apple-files-sounds"))
+    private let music = CheckRow(name: Texts.text("apple-files-music"))
+    private let help = CheckRow(name: Texts.text("apple-files-help"))
     private let message = NSTextField(wrappingLabelWithString: "")
-    private let play = GameButton(title: "Play", primary: true)
+    private let play = GameButton(title: Texts.text("apple-files-play"), primary: true)
 
     /// The view has the height of its content: give the window `fittingSize`.
     init() {
@@ -32,10 +32,10 @@ final class FilesView: NSView {
 
         let title = NSTextField(labelWithString: "")
         title.attributedStringValue = NSAttributedString(
-            string: "ADD THE GAME FILES",
+            string: Texts.text("apple-files-title").uppercased(),
             attributes: [.font: Fonts.title(22), .foregroundColor: Palette.title, .kern: 22 * 0.1])
         let text = label(
-            "The app plays the files of the original game. They stay on this computer.",
+            Texts.text("apple-files-intro-computer"),
             Fonts.text(16), Palette.secondary)
         let header = NSStackView(views: [title, text])
         header.orientation = .vertical
@@ -44,7 +44,7 @@ final class FilesView: NSView {
 
         drop.choose.target = self
         drop.choose.action = #selector(choose(_:))
-        let note = label("Sounds, music and help are optional.", Fonts.text(14), Palette.secondary)
+        let note = label(Texts.text("apple-files-optional-note"), Fonts.text(14), Palette.secondary)
         let rows: [NSView] = [
             data, Divider(), program, Divider(), sounds, Divider(), music, Divider(), help, note,
         ]
@@ -65,7 +65,7 @@ final class FilesView: NSView {
         message.textColor = Palette.error
         message.setContentHuggingPriority(.defaultLow, for: .horizontal)
         message.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let quit = GameButton(title: "Quit", primary: false)
+        let quit = GameButton(title: Texts.text("apple-files-quit"), primary: false)
         quit.target = NSApplication.shared
         quit.action = #selector(NSApplication.terminate(_:))
         play.target = self
@@ -162,7 +162,7 @@ private func label(_ text: String, _ font: NSFont, _ color: NSColor,
 /// The drop place: a dashed frame with a folder, the words, and the Choose button.
 private final class DropPlace: NSView {
     private let border = CAShapeLayer()
-    let choose = GameButton(title: "Choose…", primary: true)
+    let choose = GameButton(title: Texts.text("apple-files-choose"), primary: true)
     var highlighted = false { didSet { update() } }
 
     init() {
@@ -177,9 +177,9 @@ private final class DropPlace: NSView {
         icon.image = NSImage(systemSymbolName: "folder.badge.plus", accessibilityDescription: nil)
         icon.symbolConfiguration = .init(pointSize: 40, weight: .light)
         icon.contentTintColor = Palette.gold
-        let title = label("Drop the game folder", Fonts.heading(17), Palette.text, .center)
+        let title = label(Texts.text("apple-files-drop-folder"), Fonts.heading(17), Palette.text, .center)
         let hint = label(
-            "or files, here or on the app icon", Fonts.text(15), Palette.secondary, .center)
+            Texts.text("apple-files-drop-hint"), Fonts.text(15), Palette.secondary, .center)
         let column = NSStackView(views: [icon, title, hint, choose])
         column.orientation = .vertical
         column.spacing = 8
@@ -227,7 +227,7 @@ private final class CheckRow: NSView {
     private let mark = NSImageView()
     private let nameLabel = NSTextField(labelWithString: "")
     private let value = NSTextField(labelWithString: "")
-    private let badge = Badge(text: "NEEDED")
+    private let badge = Badge(text: Texts.text("apple-files-needed").uppercased())
 
     init(name: String) {
         super.init(frame: .zero)
@@ -262,13 +262,13 @@ private final class CheckRow: NSView {
             value.textColor = Palette.doneText
         case .count(let count):
             done = true
-            value.stringValue = "\(count) found"
+            value.stringValue = Texts.text("apple-files-found", String(count))
             value.font = Fonts.text(15)
             value.textColor = Palette.secondary
         case .needed:
             needed = true
         case .optional:
-            value.stringValue = "Optional"
+            value.stringValue = Texts.text("apple-files-optional")
             value.font = Fonts.text(15)
             value.textColor = Palette.secondary
         }
@@ -277,7 +277,7 @@ private final class CheckRow: NSView {
         nameLabel.font = Fonts.text(16, weight: needed ? 600 : 400)
         mark.image = NSImage(
             systemSymbolName: done ? "checkmark.circle" : "circle.dashed",
-            accessibilityDescription: done ? "Added" : needed ? "Needed" : "Not added")
+            accessibilityDescription: done ? Texts.text("apple-files-added") : needed ? Texts.text("apple-files-needed") : Texts.text("apple-files-not-added"))
         mark.contentTintColor = done ? Palette.done : needed ? Palette.title : Palette.dashed
     }
 }

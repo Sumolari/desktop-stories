@@ -1206,7 +1206,13 @@ impl Builder<'_, '_> {
         if symbols.is_empty() {
             return 44.0;
         }
-        let t = Text::new(self.draw, "Back", FontRole::Button, 15.0, text_color::LIGHT);
+        let t = Text::new(
+            self.draw,
+            da_i18n::text("common-back"),
+            FontRole::Button,
+            15.0,
+            text_color::LIGHT,
+        );
         let content =
             self.draw.symbols_width(&symbols, 6.0) + self.px(8.0) + self.draw.text_width(&t);
         (content / self.s() + 24.0).max(44.0)
@@ -1225,7 +1231,13 @@ impl Builder<'_, '_> {
         if symbols.is_empty() {
             self.cross(rect.center(), self.px(6.0));
         } else {
-            let t = Text::new(self.draw, "Back", FontRole::Button, 15.0, text_color::LIGHT);
+            let t = Text::new(
+                self.draw,
+                da_i18n::text("common-back"),
+                FontRole::Button,
+                15.0,
+                text_color::LIGHT,
+            );
             let content =
                 self.draw.symbols_width(&symbols, 6.0) + self.px(8.0) + self.draw.text_width(&t);
             let x = rect.x + (rect.width - content) / 2.0;

@@ -8,12 +8,13 @@ use crate::layout::{SMALLEST_LANDSCAPE, Viewport};
 use crate::theme::{FontRole, gold, ink, panel, size, text};
 use crate::{DrawItem, Paint, PointF, RectF, Rgba, TextLine, TextSpan, TextStyle};
 
-pub const TITLE: &str = "Make the window larger";
-pub const BUTTON: &str = "Continue with smaller tiles";
-const RULE: &str = "pixels at 100 % zoom. On a phone or a tablet, turn the device.";
-const WARNING: &str = "Smaller windows are not supported, and they won't be. You can continue \
-     with smaller tiles, but the pixel art will not be sharp, and some parts can be hard to read \
-     or to use.";
+fn title_label() -> &'static str {
+    da_i18n::text("hud-make-larger")
+}
+
+fn button_label() -> &'static str {
+    da_i18n::text("hud-smaller-tiles")
+}
 
 /// `text` in lines of at most `width` (breaks at spaces only).
 pub fn wrap_words(
@@ -74,21 +75,32 @@ pub fn build(viewport: &Viewport, painter: &dyn HudPainter) -> HudOut {
     let body_line = 15.0 * 1.45 * k;
     let paragraphs = [
         (
-            format!(
-                "This window is {} × {} pixels.",
-                viewport.width.round(),
-                viewport.height.round()
+            da_i18n::text_with(
+                "hud-window-size",
+                &[
+                    ("width", viewport.width.round().to_string().as_str().into()),
+                    (
+                        "height",
+                        viewport.height.round().to_string().as_str().into(),
+                    ),
+                ],
             ),
             text::LIGHT,
         ),
         (
-            format!(
-                "The game needs a window of at least {} × {} {RULE}",
-                SMALLEST_LANDSCAPE.w, SMALLEST_LANDSCAPE.h
+            da_i18n::text_with(
+                "hud-window-needs",
+                &[
+                    ("width", SMALLEST_LANDSCAPE.w.to_string().as_str().into()),
+                    ("height", SMALLEST_LANDSCAPE.h.to_string().as_str().into()),
+                ],
             ),
             text::LIGHT,
         ),
-        (WARNING.to_owned(), ink::NO_ENTRY),
+        (
+            da_i18n::text("hud-too-small-warning").to_owned(),
+            ink::NO_ENTRY,
+        ),
     ];
     let wrapped: Vec<_> = paragraphs
         .iter()
@@ -118,7 +130,7 @@ pub fn build(viewport: &Viewport, painter: &dyn HudPainter) -> HudOut {
     let mut y = panel_rect.y + 20.0 * k;
     items.push(line(
         PointF::new(x, y),
-        FontRole::Title.case(TITLE),
+        FontRole::Title.case(title_label()),
         title_style,
         gold::GOLD,
     ));
@@ -134,7 +146,7 @@ pub fn build(viewport: &Viewport, painter: &dyn HudPainter) -> HudOut {
         y += 8.0 * k;
     }
     y += 12.0 * k;
-    let label = FontRole::Button.case(BUTTON);
+    let label = FontRole::Button.case(button_label());
     let button_w = painter.width(&label, &button_style) + 32.0 * k;
     let button = RectF::new(x, y, button_w.min(inner), button_h);
     items.extend(boxed(
@@ -156,11 +168,11 @@ pub fn build(viewport: &Viewport, painter: &dyn HudPainter) -> HudOut {
     out.hits
         .push(hit(widget_id::CONTINUE_SMALLER, button, 1, Some(0)));
     let mut dialog = A11yNode::new(widget_id::TOO_SMALL, A11yRole::AlertDialog)
-        .with_name(TITLE)
+        .with_name(title_label())
         .with_bounds(panel_rect.round_out())
         .with_child(
             A11yNode::new(widget_id::CONTINUE_SMALLER, A11yRole::Button)
-                .with_name(BUTTON)
+                .with_name(button_label())
                 .with_bounds(button.round_out()),
         );
     dialog.description = Some(all_text.join(" "));

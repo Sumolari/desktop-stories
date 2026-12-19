@@ -63,7 +63,7 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
             startFrames()
             watchKeyboardsAndPointers()
         } catch {
-            showFiles(error: "The game files cannot be read: \(error)")
+            showFiles(error: Texts.text("apple-files-cannot-read", String(describing: error)))
         }
     }
 
@@ -85,7 +85,7 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
 
     /// The app kept `kept` game files: the checklist shows them. Play starts the game.
     private func gave(_ kept: Int) {
-        showFiles(error: kept == 0 ? "There are no game files there." : nil)
+        showFiles(error: kept == 0 ? Texts.text("apple-files-none") : nil)
     }
 
     /// The file box, for files and folders. The files stay in place (a folder cannot be

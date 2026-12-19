@@ -3,6 +3,9 @@
 name: DeskAdv
 options:
   bundleIdPrefix: dev.deskadv
+  # The texts of the Swift code come from crates/da-i18n/locales/*.ftl (Common/Texts.swift),
+  # through Generated/Localizable.xcstrings, which `da-apple core` writes.
+  developmentLanguage: en
   createIntermediateGroups: true
   deploymentTarget:
     # The oldest systems that Xcode 27 builds for (SDKSettings.plist,
@@ -66,6 +69,8 @@ targets:
       properties:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # The languages of the app: iOS shows the language choice of the app in Settings.
+        CFBundleLocalizations: [en, es]
         # iPhone: the display link may run above 60 Hz on a ProMotion screen (Apple,
         # "Optimizing iPhone and iPad apps to support ProMotion displays").
         CADisableMinimumFrameDurationOnPhone: true
@@ -117,6 +122,8 @@ targets:
       properties:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # The languages of the app: iOS shows the language choice of the app in Settings.
+        CFBundleLocalizations: [en, es]
         # Game Mode (macOS 26 and later).
         LSSupportsGameMode: true
         # The files of the original game, so that the app icon in the Dock takes them

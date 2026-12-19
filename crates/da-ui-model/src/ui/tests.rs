@@ -204,9 +204,18 @@ fn a_language_change_draws_all_again() {
     let out = ui.frame(&mut play, ms(3));
     assert_eq!(current(), Language::Spanish);
     assert_eq!(out.damage, full);
+    let names = |ui: &mut Ui| -> Vec<String> {
+        let tree = ui.a11y_full_tree().expect("the tree");
+        tree.nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().map(str::to_owned))
+            .collect()
+    };
+    assert!(names(&mut ui).iter().any(|name| name == "Opciones"));
     play.set_language_choice(LanguageChoice::Fixed(Language::English));
     assert_eq!(ui.frame(&mut play, ms(4)).damage, full);
     assert_eq!(current(), Language::English);
+    assert!(names(&mut ui).iter().any(|name| name == "Options"));
 }
 
 #[test]

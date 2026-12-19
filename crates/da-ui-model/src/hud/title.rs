@@ -143,7 +143,13 @@ fn geometry(state: &HudState, ctx: &Ctx<'_>, rect: RectF) -> Geometry {
     };
     let bar_mid = bar_top + ctx.px(button) / 2.0;
     let options_css = if button >= 40.0 { 15.0 } else { 13.0 };
-    let label = Text::new(ctx, "Options", FontRole::Button, options_css, text::LIGHT);
+    let label = Text::new(
+        ctx,
+        da_i18n::text("hud-options"),
+        FontRole::Button,
+        options_css,
+        text::LIGHT,
+    );
     let options_w = ctx.text_width(&label) + ctx.px(if button >= 40.0 { 32.0 } else { 20.0 });
     let options = RectF::new(right - options_w, bar_top, options_w, ctx.px(button));
     let sound_x = options.x - ctx.px(gap + button);
@@ -267,7 +273,13 @@ fn options_button(ctx: &Ctx<'_>, g: &Geometry, on: bool) -> Vec<DrawItem> {
             if on { gold::GOLD } else { panel::LINE_STRONG },
         )),
     );
-    let label = Text::new(ctx, "Options", FontRole::Button, g.options_css, text::LIGHT);
+    let label = Text::new(
+        ctx,
+        da_i18n::text("hud-options"),
+        FontRole::Button,
+        g.options_css,
+        text::LIGHT,
+    );
     let label_x = g.options.center().x - ctx.text_width(&label) / 2.0;
     items.push(ctx.text(label_x, g.options.center().y, label));
     items
@@ -302,21 +314,17 @@ fn a11y(state: &HudState, g: &Geometry) -> A11yNode {
     children.push(sound);
     children.push(
         A11yNode::new(widget_id::OPTIONS, A11yRole::Button)
-            .with_name("Options")
+            .with_name(da_i18n::text("hud-options"))
             .with_bounds(g.options.round_out()),
     );
     A11yNode::new(widget_id::TITLE_BLOCK, A11yRole::Group)
-        .with_name("Title")
+        .with_name(da_i18n::text("hud-title"))
         .with_bounds(g.rect.round_out())
         .with_children(children)
 }
 
-const fn sound_label(muted: bool) -> &'static str {
-    if muted {
-        "Unmute the sound"
-    } else {
-        "Mute the sound"
-    }
+fn sound_label(muted: bool) -> &'static str {
+    da_i18n::text(if muted { "hud-unmute" } else { "hud-mute" })
 }
 
 /// The round sound button with the speaker icon (waves, or a cross when muted).
@@ -400,6 +408,7 @@ pub fn build_sound_panel(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
         return;
     };
     let g = geometry(state, ctx, rect);
+    let sound = da_i18n::text("hud-sound");
     let width = ctx.px(300.0);
     let pad = ctx.px(18.0);
     let row_h = ctx.px(14.0 * super::draw::LINE_HEIGHT_EM);
@@ -433,14 +442,11 @@ pub fn build_sound_panel(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     let left = panel_rect.x + pad;
     let right = panel_rect.x + panel_rect.width - pad;
     let head_mid = panel_rect.y + pad + head_h / 2.0;
-    items.push(ctx.text(
-        left,
-        head_mid,
-        Text::new(ctx, "Sound", FontRole::Label, 12.0, text::MUTED),
-    ));
+    let head = Text::new(ctx, sound, FontRole::Label, 12.0, text::MUTED);
+    items.push(ctx.text(left, head_mid, head));
     let note = Text::new(
         ctx,
-        "Click the speaker to mute",
+        da_i18n::text("hud-sound-note"),
         FontRole::Ui,
         13.0,
         text::MUTED,
@@ -489,7 +495,7 @@ pub fn build_sound_panel(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
         .push(hit(widget_id::SOUND_PANEL, panel_rect, 19, None));
     out.a11y.push(
         A11yNode::new(widget_id::SOUND_PANEL, A11yRole::Group)
-            .with_name("Sound")
+            .with_name(sound)
             .with_bounds(panel_rect.round_out())
             .with_children(sliders),
     );

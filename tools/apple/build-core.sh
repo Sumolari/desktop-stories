@@ -3,7 +3,9 @@
 # app, and writes:
 # - apple/build/DaFFI.xcframework: the static libraries, with the C header and module map
 #   of the bindings;
-# - apple/Generated/da_ffi.swift: the Swift side of the bindings.
+# - apple/Generated/da_ffi.swift: the Swift side of the bindings;
+# - apple/Generated/Localizable.xcstrings: the texts of the Swift code, from the `apple-`
+#   messages of crates/da-i18n/locales/*.ftl.
 #
 # Run it in the development shell (`da-apple core`). PROFILE=debug builds without
 # optimization. TARGETS (for example "aarch64-apple-darwin x86_64-apple-darwin") builds only
@@ -54,6 +56,8 @@ bindgen=(cargo run --quiet --manifest-path "$root/Cargo.toml" --package da-ffi
   --module-name da_ffiFFI --modulemap-filename module.modulemap
 mkdir -p "$root/apple/Generated"
 "${bindgen[@]}" "$(library aarch64-apple-darwin)" "$root/apple/Generated" --swift-sources
+cargo run --quiet --manifest-path "$root/Cargo.toml" --package da-i18n --bin apple-strings -- \
+  "$root/apple/Generated/Localizable.xcstrings"
 
 # The XCFramework, with the layout and Info.plist of `xcodebuild -create-xcframework`.
 # That command of Xcode 27.2 writes the XCFramework but does not stop.
@@ -99,4 +103,4 @@ cat > "$framework/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 plutil -lint "$framework/Info.plist" >/dev/null
-echo "da-apple: wrote apple/build/DaFFI.xcframework and apple/Generated/da_ffi.swift"
+echo "da-apple: wrote apple/build/DaFFI.xcframework, apple/Generated/da_ffi.swift and apple/Generated/Localizable.xcstrings"

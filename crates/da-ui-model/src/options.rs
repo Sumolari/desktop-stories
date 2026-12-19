@@ -27,11 +27,12 @@ pub enum OptionsTab {
 
 impl OptionsTab {
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Sound => "Sound",
-            Self::Game => "Game",
-            Self::Controls => "Controls",
+            Self::Sound => da_i18n::text("options-tab-sound"),
+            Self::Game => da_i18n::text("options-tab-game"),
+            Self::Controls => da_i18n::text("options-tab-controls"),
+            // Debug texts stay in English.
             Self::Debug => "Debug",
         }
     }
@@ -351,8 +352,8 @@ impl BindingCore for Play {
     }
 }
 
-/// The message of the Controls tab after a key that the game does not know.
-pub const UNKNOWN_KEY_MESSAGE: &str = "The game cannot use this key. Press another key.";
+/// The message id of the Controls tab after a key that the game does not know.
+const UNKNOWN_KEY_MESSAGE: &str = "options-unknown-key";
 
 #[derive(Debug, Clone, PartialEq)]
 struct Target {
@@ -417,7 +418,7 @@ impl BindingCapture {
     /// The message for the player after the last capture, if any.
     #[must_use]
     pub fn message(&self) -> Option<&'static str> {
-        self.message
+        self.message.map(da_i18n::text)
     }
 
     pub fn clear_message(&mut self) {

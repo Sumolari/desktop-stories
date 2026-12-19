@@ -369,7 +369,8 @@ fn stamp(ctx: &Ctx<'_>) -> (TextStyle, f32, f32) {
     let k = ctx.s;
     let mut style = ctx.style(FontRole::UiBold, 14.0);
     style.letter_spacing_em = 0.14;
-    let width = ctx.width("DONE", &style) + (10.0 + 11.0 + 5.0) * k;
+    let words = da_i18n::text("journal-done-stamp").to_uppercase();
+    let width = ctx.width(&words, &style) + (10.0 + 11.0 + 5.0) * k;
     let height = (14.0 + 5.0 + 3.0 + 5.0) * k;
     (style, width, height)
 }
@@ -431,7 +432,7 @@ fn draw_stamp(out: &mut Vec<DrawItem>, ctx: &Ctx<'_>, left: f32, mid: f32, entry
         rect.x + 13.5 * k,
         rect.y + (2.5 + 5.0 + 7.0) * k,
         Text {
-            words: "Done",
+            words: da_i18n::text("journal-done-stamp"),
             role: FontRole::UiBold,
             style,
             color: rgba(122, 62, 28, 0.85),
@@ -503,7 +504,7 @@ impl<'a> Card<'a> {
     /// hero (a request of Indy).
     fn who(&self) -> String {
         if self.request.key == da_frontend::Speaker::Hero {
-            "Note to self".to_owned()
+            da_i18n::text("journal-note-to-self").to_owned()
         } else {
             self.request.label.name.clone()
         }
@@ -517,10 +518,15 @@ impl<'a> Card<'a> {
             crate::mention::plain(&self.request.ask.join(" "))
         );
         if self.done {
-            name.push_str(" Done.");
+            name.push(' ');
+            name.push_str(da_i18n::text("journal-done-sentence"));
             if !self.request.then.is_empty() {
-                name.push_str(" Then: ");
-                name.push_str(&crate::mention::plain(&self.request.then.join(" ")));
+                let then = crate::mention::plain(&self.request.then.join(" "));
+                name.push(' ');
+                name.push_str(&da_i18n::text_with(
+                    "journal-then-inline",
+                    &[("then", then.as_str().into())],
+                ));
             }
         }
         name
@@ -612,7 +618,7 @@ impl<'a> Card<'a> {
                 x,
                 y + metrics.talk_line_height / 2.0,
                 Text {
-                    words: "Then",
+                    words: da_i18n::text("journal-then"),
                     role: FontRole::Label,
                     style: metrics.talk,
                     color: Rgba::rgb(0x8A, 0x72, 0x55),
@@ -688,19 +694,19 @@ fn page_blocks<'a>(
     match form {
         Form::Book => {
             let mut left = vec![Block::Head {
-                title: "Open requests",
-                sub: format!("{} to do", open.len()),
+                title: da_i18n::text("journal-open-requests"),
+                sub: da_i18n::text_with("journal-to-do", &[("count", open.len().into())]),
             }];
             if open.is_empty() {
-                left.push(Block::Empty("Nobody asks you for anything now."));
+                left.push(Block::Empty(da_i18n::text("journal-nobody-asks")));
             }
             push_cards(&mut left, ctx, first, open, false, 0);
             let mut right = vec![Block::Head {
-                title: "Done",
-                sub: format!("{} done", done.len()),
+                title: da_i18n::text("journal-done-head"),
+                sub: da_i18n::text_with("journal-done-count", &[("count", done.len().into())]),
             }];
             if done.is_empty() {
-                right.push(Block::Empty("No request done yet."));
+                right.push(Block::Empty(da_i18n::text("journal-no-request-done")));
             }
             let second = metrics.get(1).unwrap_or(first);
             push_cards(&mut right, ctx, second, done, true, open.len());
@@ -708,16 +714,17 @@ fn page_blocks<'a>(
         }
         Form::Page => {
             let mut one = vec![Block::Head {
-                title: "Requests",
-                sub: format!("{} open · {} done", open.len(), done.len()),
+                title: da_i18n::text("journal-requests"),
+                sub: da_i18n::text_with(
+                    "journal-requests-count",
+                    &[("open", open.len().into()), ("done", done.len().into())],
+                ),
             }];
             if open.is_empty() && done.is_empty() {
-                one.push(Block::Empty(
-                    "When someone asks you for something, the request goes here.",
-                ));
+                one.push(Block::Empty(da_i18n::text("journal-requests-empty")));
             } else {
                 if open.is_empty() {
-                    one.push(Block::Empty("Nobody asks you for anything now."));
+                    one.push(Block::Empty(da_i18n::text("journal-nobody-asks")));
                 }
                 push_cards(&mut one, ctx, first, open, false, 0);
                 if !done.is_empty() {
@@ -745,7 +752,7 @@ impl SectionBody for HintsSection {
         let journal = view.journal;
         let mut out = SectionOut {
             pages: vec![Vec::new(); view.pages.len()],
-            caption: "Hints · Requests".to_owned(),
+            caption: da_i18n::text("journal-hints-caption").to_owned(),
             ..SectionOut::default()
         };
         if view.pages.is_empty() {
@@ -879,9 +886,9 @@ impl SectionBody for HintsSection {
             items.push(DrawItem::PopClip);
             out.items.extend(items);
             let list_name = match (view.form, page) {
-                (Form::Page, _) => "Requests",
-                (Form::Book, 0) => "Open requests",
-                (Form::Book, _) => "Done requests",
+                (Form::Page, _) => da_i18n::text("journal-requests"),
+                (Form::Book, 0) => da_i18n::text("journal-open-requests"),
+                (Form::Book, _) => da_i18n::text("journal-done-requests"),
             };
             let mut list = A11yNode::new(page_widget(hint_ids::LIST, page), A11yRole::List)
                 .with_name(list_name)

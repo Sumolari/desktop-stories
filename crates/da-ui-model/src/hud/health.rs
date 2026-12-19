@@ -165,7 +165,12 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
         &mut items,
         ctx,
         (text_x, text_w, health_row.center().y),
-        (!narrow_line).then(|| (label_text(ctx, "Health", z.label, look), text::MUTED)),
+        (!narrow_line).then(|| {
+            (
+                label_text(ctx, da_i18n::text("hud-health"), z.label, look),
+                text::MUTED,
+            )
+        }),
         value,
     );
     // Weapon row. A dragged weapon, or else a selected weapon, shows in the box as the
@@ -193,7 +198,7 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     let name = match (to_equip, &state.weapon) {
         (Some(index), _) => state.items[index].name.clone(),
         (None, Some(weapon)) => weapon.name.clone(),
-        (None, None) => "None".to_owned(),
+        (None, None) => da_i18n::text("hud-weapon-none").to_owned(),
     };
     // With keys or a gamepad, the prompt of "use item" shows between the two parts.
     let use_symbols = match &state.item_prompts.use_item {
@@ -206,13 +211,13 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
         }
         _ => Vec::new(),
     };
-    let label = match (dragged, ghost, state.input) {
-        (Some(_), _, _) => "Weapon · drop to equip",
-        (None, None, _) => "Weapon",
-        (None, Some(_), _) if !use_symbols.is_empty() => "Weapon ·",
-        (None, Some(_), InputKind::Keyboard | InputKind::Gamepad) => "Weapon · use to equip",
-        (None, Some(_), InputKind::Mouse | InputKind::Touch) => "Weapon · drag here to equip",
-    };
+    let label = da_i18n::text(match (dragged, ghost, state.input) {
+        (Some(_), _, _) => "hud-weapon-drop",
+        (None, None, _) => "hud-weapon",
+        (None, Some(_), _) if !use_symbols.is_empty() => "hud-weapon-dot",
+        (None, Some(_), InputKind::Keyboard | InputKind::Gamepad) => "hud-weapon-use",
+        (None, Some(_), InputKind::Mouse | InputKind::Touch) => "hud-weapon-drag",
+    });
     let label_color = if ghost.is_some() {
         gold::GOLD
     } else {
@@ -240,7 +245,7 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
         let end = ctx.symbols(&mut items, &use_symbols, end + gap, mid, HINT_GAP);
         let to_equip_text = Text {
             color: label_color,
-            ..label_text(ctx, "to equip", z.label, look)
+            ..label_text(ctx, da_i18n::text("hud-to-equip"), z.label, look)
         }
         .max((text_x + text_w - end - gap).max(0.0));
         items.push(ctx.text(end + gap, mid, to_equip_text));
@@ -248,10 +253,10 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     out.push_part(part_id::HEALTH, outset(rect, ctx.px(12.0)), items);
     out.hits.push(hit(widget_id::WEAPON, weapon_row, 1, None));
     let weapon_name = state.weapon.as_ref().map_or_else(
-        || "none".to_owned(),
+        || da_i18n::text("hud-weapon-none-lower").to_owned(),
         |weapon| {
             if weapon.name.trim().is_empty() {
-                "Weapon".to_owned()
+                da_i18n::text("hud-weapon").to_owned()
             } else {
                 weapon.name.clone()
             }
@@ -259,17 +264,23 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     );
     out.a11y.push(
         A11yNode::new(widget_id::HEALTH, A11yRole::Group)
-            .with_name("Health and weapon")
+            .with_name(da_i18n::text("hud-health-and-weapon"))
             .with_bounds(rect.round_out())
             .with_children([
                 A11yNode::new(widget_id::HEALTH_RING, A11yRole::Image)
-                    .with_name(format!(
-                        "Health {} percent, {}",
-                        health.percent, health.word
+                    .with_name(da_i18n::text_with(
+                        "hud-health-percent",
+                        &[
+                            ("percent", u32::from(health.percent).into()),
+                            ("state", health.word.into()),
+                        ],
                     ))
                     .with_bounds(ring.round_out()),
                 A11yNode::new(widget_id::WEAPON, A11yRole::Label)
-                    .with_name(format!("Weapon: {weapon_name}"))
+                    .with_name(da_i18n::text_with(
+                        "hud-weapon-named",
+                        &[("name", weapon_name.as_str().into())],
+                    ))
                     .with_bounds(weapon_row.round_out()),
             ]),
     );
@@ -301,9 +312,10 @@ pub(crate) fn item_row(
     let side = ctx.px(z.ring);
     let slot = RectF::new(row.x, row.center().y - side / 2.0, side, side);
     weapon_slot(items, ctx, slot, &z, item, None);
-    let (name, color) = item.map_or(("None", faded(text::LIGHT, 0.4)), |item| {
-        (item.name.as_str(), text::LIGHT)
-    });
+    let (name, color) = item.map_or(
+        (da_i18n::text("hud-weapon-none"), faded(text::LIGHT, 0.4)),
+        |item| (item.name.as_str(), text::LIGHT),
+    );
     let text_x = slot.x + side + ctx.px(z.row_gap);
     label_value(
         items,

@@ -3,7 +3,9 @@
 
 use std::time::Duration;
 
-use da_frontend::{BindingTable, Chord, Synthesizer, Toggle, Toggles, UiAction, Volume};
+use da_frontend::{
+    BindingTable, Chord, Language, LanguageChoice, Synthesizer, Toggle, Toggles, UiAction, Volume,
+};
 use da_input::{Control, ControlKind, GamepadButton, KeyCode};
 
 use super::*;
@@ -43,6 +45,7 @@ struct FakeCore {
     toggles: Toggles,
     debug: bool,
     synthesizer: Synthesizer,
+    language: LanguageChoice,
 }
 
 impl Default for FakeCore {
@@ -55,6 +58,7 @@ impl Default for FakeCore {
             toggles: Toggles::default(),
             debug: false,
             synthesizer: Synthesizer::Modern,
+            language: LanguageChoice::System,
         }
     }
 }
@@ -134,6 +138,14 @@ impl OptionsCore for FakeCore {
     fn set_synthesizer(&mut self, synthesizer: Synthesizer) {
         self.synthesizer = synthesizer;
     }
+
+    fn language_choice(&self) -> LanguageChoice {
+        self.language
+    }
+
+    fn set_language_choice(&mut self, choice: LanguageChoice) {
+        self.language = choice;
+    }
 }
 
 fn layout(width: f64, height: f64) -> Layout {
@@ -159,6 +171,7 @@ fn build_at(page: &mut OptionsPage, core: &FakeCore, layout: &Layout) -> PageOut
         key_style: KeyStyle::Names,
         connected: None,
         sound_font_note: None,
+        system_language: Language::English,
         seed: Some(SEED),
         copy: true,
         copied: false,
@@ -642,4 +655,35 @@ fn the_game_tab_shows_the_world_seed_with_a_copy_button() {
         page.click(&mut core, ids::COPY_SEED, PointF::new(0.0, 0.0)),
         OptionsInput::Copy("0123456789".to_owned())
     );
+}
+
+/// The Game tab has the Language choices: the language of the system (with its name), and
+/// each language with its own name. A click saves the choice.
+#[test]
+fn the_game_tab_chooses_the_language() {
+    let mut core = FakeCore::default();
+    let (mut page, _) = open(&core);
+    let out = go_to_tab(&mut page, &mut core, OptionsTab::Game);
+    let mut groups = Vec::new();
+    find_role(&out.node, A11yRole::RadioGroup, &mut groups);
+    let group = groups
+        .iter()
+        .find(|group| group.name.as_deref() == Some("Language"))
+        .expect("the Language radio group");
+    let names: Vec<_> = group
+        .children
+        .iter()
+        .map(|choice| (choice.name.as_deref(), choice.toggled))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            (Some("System (English)"), Some(true)),
+            (Some("English"), Some(false)),
+            (Some("Español"), Some(false)),
+        ]
+    );
+    let spanish = WidgetId(ids::LANGUAGE_FIRST + 2);
+    page.click(&mut core, spanish, PointF::new(0.0, 0.0));
+    assert_eq!(core.language, LanguageChoice::Fixed(Language::Spanish));
 }

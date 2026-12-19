@@ -25,7 +25,10 @@ pub const MIN_CELL_SIZE: u32 = 8;
 pub const MINIATURE_PIXELS_PER_TILE: usize = 8;
 
 /// The line of the zone bubble on the cell of the hero.
-pub const HERE_TEXT: &str = "You are here.";
+#[must_use]
+pub fn here_text() -> &'static str {
+    da_i18n::text("map-here")
+}
 
 /// The ink symbols of the marks (journal catalog "Map cells and markers").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,25 +141,25 @@ pub fn place_title(view: &CellView) -> &'static str {
         return "";
     }
     if !view.visited {
-        return "Not visited yet";
+        return da_i18n::text("map-not-visited-yet");
     }
     if let Some(edge) = view.edge {
-        return if edge.open {
-            "Way opened"
+        return da_i18n::text(if edge.open {
+            "map-way-opened"
         } else {
-            "Blocked way"
-        };
+            "map-blocked-way"
+        });
     }
-    match view.symbol {
-        Some(Symbol::Town) => "Start town",
-        Some(Symbol::Puzzle) if view.filled => "Done",
-        Some(Symbol::Puzzle) => "Something to do",
-        Some(Symbol::Passage) => "Passage",
-        Some(Symbol::Goal) if view.filled => "Goal reached",
-        Some(Symbol::Goal) => "Goal",
-        Some(Symbol::Teleporter) => "Teleporter",
-        None => "Visited place",
-    }
+    da_i18n::text(match view.symbol {
+        Some(Symbol::Town) => "map-start-town",
+        Some(Symbol::Puzzle) if view.filled => "map-done",
+        Some(Symbol::Puzzle) => "map-something-to-do",
+        Some(Symbol::Passage) => "map-passage",
+        Some(Symbol::Goal) if view.filled => "map-goal-reached",
+        Some(Symbol::Goal) => "map-goal",
+        Some(Symbol::Teleporter) => "map-teleporter",
+        None => "map-visited-place",
+    })
 }
 
 /// A text of the original as a title: with no dots and spaces at its start and no spaces at
@@ -191,7 +194,7 @@ pub struct BubbleInfo {
     /// The character tiles of the zone; only for a visited zone (the core gives them also
     /// before a visit).
     pub people: Vec<u16>,
-    /// The hero is in the cell: the bubble shows [`HERE_TEXT`].
+    /// The hero is in the cell: the bubble shows [`here_text`].
     pub here: bool,
 }
 
@@ -263,8 +266,8 @@ pub fn map_key() -> Vec<Vec<KeyEntry>> {
         edge: None,
         seal: false,
     };
-    let entry = |label, view| KeyEntry {
-        label,
+    let entry = |id, view| KeyEntry {
+        label: da_i18n::text(id),
         sample: KeySample::Cell(view),
     };
     let symbol = |symbol, filled| CellView {
@@ -281,9 +284,9 @@ pub fn map_key() -> Vec<Vec<KeyEntry>> {
     };
     vec![
         vec![
-            entry("Visited place", visited),
+            entry("map-visited-place", visited),
             entry(
-                "Not visited",
+                "map-not-visited",
                 CellView {
                     visited: false,
                     ..visited
@@ -291,35 +294,35 @@ pub fn map_key() -> Vec<Vec<KeyEntry>> {
             ),
         ],
         vec![
-            entry("Something to do", symbol(Symbol::Puzzle, false)),
-            entry("Done", symbol(Symbol::Puzzle, true)),
+            entry("map-something-to-do", symbol(Symbol::Puzzle, false)),
+            entry("map-done", symbol(Symbol::Puzzle, true)),
         ],
         vec![
-            entry("Passage, closed", symbol(Symbol::Passage, false)),
-            entry("Passage, open", symbol(Symbol::Passage, true)),
+            entry("map-passage-closed", symbol(Symbol::Passage, false)),
+            entry("map-passage-open", symbol(Symbol::Passage, true)),
         ],
         vec![
-            entry("Blocked way", edge(false)),
-            entry("Way opened", edge(true)),
+            entry("map-blocked-way", edge(false)),
+            entry("map-way-opened", edge(true)),
         ],
         vec![
-            entry("Goal", symbol(Symbol::Goal, false)),
-            entry("Goal reached", symbol(Symbol::Goal, true)),
+            entry("map-goal", symbol(Symbol::Goal, false)),
+            entry("map-goal-reached", symbol(Symbol::Goal, true)),
         ],
         vec![
-            entry("Start town", symbol(Symbol::Town, false)),
-            entry("Teleporter", symbol(Symbol::Teleporter, false)),
+            entry("map-start-town", symbol(Symbol::Town, false)),
+            entry("map-teleporter", symbol(Symbol::Teleporter, false)),
         ],
         vec![
             entry(
-                "Needs an item",
+                "map-needs-item",
                 CellView {
                     seal: true,
                     ..symbol(Symbol::Puzzle, false)
                 },
             ),
             KeyEntry {
-                label: "You are here",
+                label: da_i18n::text("map-you-are-here"),
                 sample: KeySample::HeroPin,
             },
         ],

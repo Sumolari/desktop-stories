@@ -17,7 +17,10 @@ pub const LINE_HEIGHT_EM: f32 = 1.3;
 /// The mark of the close icon in the words of [`Ctx::icon_text`].
 pub const CLOSE_ICON: char = '✕';
 /// The words of [`CLOSE_ICON`] in accessible names.
-pub const CLOSE_ICON_NAME: &str = "close button";
+#[must_use]
+pub fn close_icon_name() -> &'static str {
+    da_i18n::text("hud-close-icon")
+}
 /// The width of the close icon of [`Ctx::icon_text`], in em.
 const ICON_EM: f32 = 0.7;
 
@@ -240,7 +243,7 @@ impl<'a> Ctx<'a> {
     fn hold_text(&self) -> Text<'static> {
         Text::new(
             self,
-            "HOLD",
+            da_i18n::text("prompt-hold-tag"),
             FontRole::UiBold,
             HOLD_TEXT,
             crate::theme::text::LIGHT,

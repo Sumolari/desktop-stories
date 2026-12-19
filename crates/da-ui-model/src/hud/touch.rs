@@ -27,7 +27,7 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
         out.hits.push(hit_circle(widget_id::WALK_PAD, pad, 2, None));
         out.a11y.push(
             A11yNode::new(widget_id::WALK_PAD, A11yRole::Button)
-                .with_name("Walk pad")
+                .with_name(da_i18n::text("hud-walk-pad"))
                 .with_bounds(pad.round_out()),
         );
     }
@@ -47,13 +47,13 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     }
 }
 
-const fn attack_label(state: &HudState) -> &'static str {
-    match state.touch.attack {
-        AttackMode::Continue => "Continue",
-        AttackMode::Push => "Push",
-        AttackMode::Take => "Take",
-        AttackMode::Attack | AttackMode::Off => "Attack",
-    }
+fn attack_label(state: &HudState) -> &'static str {
+    da_i18n::text(match state.touch.attack {
+        AttackMode::Continue => "hud-continue",
+        AttackMode::Push => "prompt-push",
+        AttackMode::Take => "prompt-take",
+        AttackMode::Attack | AttackMode::Off => "prompt-attack",
+    })
 }
 
 /// The round Attack key: a 1 px edge, 4 px at the bottom; pressed: 1 px and 3 px lower text.

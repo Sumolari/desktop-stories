@@ -19,7 +19,7 @@ use crate::hud::draw::{Ctx, LINE_HEIGHT_EM, Text, boxed, hit, shadow};
 use crate::hud::tile_source;
 use crate::input::detect::InputKind;
 use crate::input::prompts::PromptSymbol;
-use crate::map::{BubbleInfo, HERE_TEXT, KeySample, Rect, place_bubble};
+use crate::map::{BubbleInfo, KeySample, Rect, here_text, place_bubble};
 use crate::theme::{FontRole, ink, rgba};
 use crate::{DrawItem, Image, LineCap, Paint, PathCmd, PointF, RectF, Shape, Stroke, TextureId};
 
@@ -245,9 +245,9 @@ pub fn build(ctx: &Ctx<'_>, input: &BubbleInput<'_>) -> BubbleOut {
         rows.push(Row::Here);
     }
     if input.teleport {
-        rows.push(Row::Read("Teleport here"));
+        rows.push(Row::Read(da_i18n::text("journal-teleport-here")));
     } else if !input.people.is_empty() {
-        rows.push(Row::Read("Read in People"));
+        rows.push(Row::Read(da_i18n::text("journal-read-in-people")));
     }
     let close_prompt = prompt_symbols(input.prompts.details.as_ref());
     let show_prompt = !close_button && !close_prompt.is_empty();
@@ -360,10 +360,10 @@ pub fn build(ctx: &Ctx<'_>, input: &BubbleInput<'_>) -> BubbleOut {
                 }
             }
             Row::Here => {
-                let here = Text::new(ctx, HERE_TEXT, FontRole::Ui, SMALL_FONT, ink::TEXT);
+                let here = Text::new(ctx, here_text(), FontRole::Ui, SMALL_FONT, ink::TEXT);
                 items.push(ctx.text(left, mid, here));
                 children
-                    .push(A11yNode::new(ids::BUBBLE_HERE, A11yRole::Label).with_name(HERE_TEXT));
+                    .push(A11yNode::new(ids::BUBBLE_HERE, A11yRole::Label).with_name(here_text()));
             }
             Row::Read(words) => {
                 let symbols = if close_button {
@@ -435,7 +435,7 @@ pub fn build(ctx: &Ctx<'_>, input: &BubbleInput<'_>) -> BubbleOut {
         });
         hits.push(hit(ids::BUBBLE_CLOSE, close, 6, Some(2)));
         let mut node = A11yNode::new(ids::BUBBLE_CLOSE, A11yRole::Button)
-            .with_name("Close the details")
+            .with_name(da_i18n::text("journal-close-details"))
             .with_bounds(close.round_out());
         node.focusable = true;
         node.clickable = true;
@@ -477,7 +477,13 @@ fn read_button_width(ctx: &Ctx<'_>, symbols: &[Symbol], words: &str, content: f3
 
 /// The words of the Close prompt.
 fn close_words<'a>(ctx: &Ctx<'_>) -> Text<'a> {
-    Text::new(ctx, "Close", FontRole::Ui, 14.0, ink::BUBBLE)
+    Text::new(
+        ctx,
+        da_i18n::text("dialog-close"),
+        FontRole::Ui,
+        14.0,
+        ink::BUBBLE,
+    )
 }
 
 /// The width of the Close prompt with `symbols`.

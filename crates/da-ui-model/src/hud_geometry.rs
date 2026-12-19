@@ -44,7 +44,8 @@ pub const METER_COLORS: [MeterColors; 3] = [
 ];
 
 const POINTS_PER_LEVEL: i16 = 100;
-const HEALTH_WORDS: [&str; 3] = ["Healthy", "Hurt", "Badly hurt"];
+/// The text ids of the health words.
+const HEALTH_WORDS: [&str; 3] = ["hud-healthy", "hud-hurt", "hud-badly-hurt"];
 
 /// The health meter for one health level.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -73,7 +74,7 @@ pub fn health_state(level: i16, points: i16) -> HealthState {
         colors: METER_COLORS[index],
         damage_fraction: f64::from(in_level) / per_level,
         percent: percent_to_u8(percent),
-        word: HEALTH_WORDS[index],
+        word: da_i18n::text(HEALTH_WORDS[index]),
     }
 }
 

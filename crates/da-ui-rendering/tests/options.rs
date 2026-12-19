@@ -9,7 +9,7 @@ mod common;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use da_frontend::{BindingTable, KeyStyle, Synthesizer, Toggles};
+use da_frontend::{BindingTable, KeyStyle, Language, LanguageChoice, Synthesizer, Toggles};
 use da_ui_model::dialogs::dialog_placement;
 use da_ui_model::layout::{Viewport, compute_layout};
 use da_ui_model::options::OptionsTab;
@@ -38,6 +38,7 @@ fn values(debug: bool) -> OptionsValues {
         synthesizer: Synthesizer::Modern,
         // With the driver file of Windows 3.11 only.
         synthesizers: Synthesizer::ALL.map(|synthesizer| synthesizer != Synthesizer::Windows95),
+        language: LanguageChoice::System,
     }
 }
 
@@ -85,6 +86,7 @@ fn draw_with(
         key_style: KeyStyle::Names,
         connected: None,
         sound_font_note: None,
+        system_language: Language::English,
         seed: Some(SEED),
         copy: true,
         copied,

@@ -619,7 +619,11 @@ impl<'c> Body<'c> {
         // label after a copy, so the row does not move.
         let button_w = copy.map_or(0.0, |button| {
             let label = self.text_width(button.label, CHOICE.role, CHOICE.font);
-            let copied = self.text_width("Seed copied", CHOICE.role, CHOICE.font) + self.px(20.0);
+            let copied = self.text_width(
+                da_i18n::text("options-seed-copied"),
+                CHOICE.role,
+                CHOICE.font,
+            ) + self.px(20.0);
             (label.max(copied) + self.px(2.0 * 20.0 + 2.0)).min(self.width / 2.0)
         });
         let field_w = self.width - button_w - if copy.is_some() { gap } else { 0.0 };
@@ -659,7 +663,10 @@ impl<'c> Body<'c> {
             let x = rect.x + pad + slot * count(index) + (slot - width) / 2.0;
             self.items.push(self.ctx.text(x, rect.center().y, digit));
         }
-        self.label_node(&format!("Seed of this world: {seed}"), rect);
+        self.label_node(
+            &da_i18n::text_with("options-seed-of-world", &[("seed", seed.into())]),
+            rect,
+        );
         if let Some(button) = copy {
             let at = RectF::new(rect.x + field_w + gap, rect.y, button_w, height);
             if copied {
@@ -674,7 +681,7 @@ impl<'c> Body<'c> {
     /// The Copy seed button after a copy: a check and "Seed copied" in green. Screen readers
     /// read the new name.
     fn copied_button(&mut self, id: WidgetId, rect: RectF) {
-        const WORDS: &str = "Seed copied";
+        let words = da_i18n::text("options-seed-copied");
         self.items.extend(boxed(
             rect,
             self.px(CHOICE.radius),
@@ -683,7 +690,7 @@ impl<'c> Body<'c> {
         ));
         let check_w = self.px(14.0);
         let space = self.px(6.0);
-        let width = check_w + space + self.text_width(WORDS, CHOICE.role, CHOICE.font);
+        let width = check_w + space + self.text_width(words, CHOICE.role, CHOICE.font);
         let x = rect.x + (rect.width - width).max(0.0) / 2.0;
         let y = rect.center().y;
         let p = |dx: f32, dy: f32| PointF::new(x + self.px(dx), y + self.px(dy));
@@ -699,9 +706,9 @@ impl<'c> Body<'c> {
                 ..Stroke::new(self.px(2.0), Paint::Solid(done::TEXT))
             },
         });
-        let text = Text::new(&self.ctx, WORDS, CHOICE.role, CHOICE.font, done::TEXT);
+        let text = Text::new(&self.ctx, words, CHOICE.role, CHOICE.font, done::TEXT);
         self.items.push(self.ctx.text(x + check_w + space, y, text));
-        let mut node = A11yNode::new(id, A11yRole::Button).with_name(WORDS);
+        let mut node = A11yNode::new(id, A11yRole::Button).with_name(words);
         node.live = Some(A11yLive::Polite);
         node.focusable = true;
         node.clickable = true;
@@ -738,13 +745,16 @@ impl<'c> Body<'c> {
         self.text(
             self.left,
             mid,
-            "Action",
+            da_i18n::text("options-column-action"),
             FontRole::Label,
             13.0,
             text_color::MUTED,
         );
         let mut x = self.left + name_w + self.px(columns.gap);
-        for (words, column) in [("Keyboard", columns.keyboard), ("Gamepad", columns.gamepad)] {
+        for (words, column) in [
+            (da_i18n::text("options-column-keyboard"), columns.keyboard),
+            (da_i18n::text("options-column-gamepad"), columns.gamepad),
+        ] {
             let width = self.text_width(words, FontRole::Label, 13.0);
             let column = self.px(column);
             self.text(
@@ -836,7 +846,7 @@ impl<'c> Body<'c> {
                 A11yNode::new(reset, A11yRole::Button).with_name(format!("{}: reset", row.name));
             node.focusable = true;
             node.clickable = true;
-            node.description = Some("Reset this action".to_owned());
+            node.description = Some(da_i18n::text("options-reset-action").to_owned());
             self.control(reset, rect, size / 2.0, node);
         }
         group.children = std::mem::replace(&mut self.nodes, outer_nodes);

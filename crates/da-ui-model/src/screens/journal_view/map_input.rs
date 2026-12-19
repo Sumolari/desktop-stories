@@ -98,17 +98,19 @@ pub fn miniature_picture(play: &Play, zone: u16) -> Option<GamePicture> {
 
 /// The accessible name of a place: its state, its row and column, and the hero.
 pub(crate) fn place_name(view: CellView, index: usize, hero: bool) -> String {
-    let mut name = format!(
-        "{}, row {}, column {}",
-        place_title(&view),
-        index / SIDE + 1,
-        index % SIDE + 1
+    let mut name = da_i18n::text_with(
+        "map-place",
+        &[
+            ("place", place_title(&view).into()),
+            ("row", (index / SIDE + 1).into()),
+            ("column", (index % SIDE + 1).into()),
+        ],
     );
     if view.seal {
-        name.push_str(", needs an item");
+        name = da_i18n::text_with("map-place-needs-item", &[("place", name.as_str().into())]);
     }
     if hero {
-        name.push_str(", you are here");
+        name = da_i18n::text_with("map-place-here", &[("place", name.as_str().into())]);
     }
     name
 }

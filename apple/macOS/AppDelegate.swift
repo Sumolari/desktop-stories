@@ -35,7 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             game = try Game(
                 daw: try Data(contentsOf: data), exe: try Data(contentsOf: program), firstZone: 0)
         } catch {
-            showFilesWindow(error: "The game files cannot be read: \(error)")
+            showFilesWindow(error: Texts.text("apple-files-cannot-read", String(describing: error)))
             return
         }
         let view = makeGameWindow()
@@ -123,7 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private func take(_ urls: [URL]) {
         guard host == nil else { return }
         let copied = GameFiles.store(urls)
-        showFilesWindow(error: copied == 0 ? "There are no game files there." : nil)
+        showFilesWindow(error: copied == 0 ? Texts.text("apple-files-none") : nil)
     }
 
     /// The file box, on the files window. A cancel goes back to the files window.
@@ -133,7 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = true
         panel.allowedContentTypes = GameFiles.contentTypes
-        panel.message = "Choose the game files, or the folder of the game."
+        panel.message = Texts.text("apple-files-choose-prompt")
         panel.beginSheetModal(for: window) { [weak self] response in
             if response == .OK {
                 self?.take(panel.urls)
@@ -263,36 +263,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             return item
         }
         _ = submenu(name, [
-            own("About \(name)", #selector(showAbout(_:)), ""),
+            own(Texts.text("apple-about", name), #selector(showAbout(_:)), ""),
             .separator(),
-            own("Options…", #selector(showOptions(_:)), ","),
+            own(Texts.text("apple-options"), #selector(showOptions(_:)), ","),
             .separator(),
-            item("Hide \(name)", #selector(NSApplication.hide(_:)), "h"),
-            item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h",
+            item(Texts.text("apple-hide", name), #selector(NSApplication.hide(_:)), "h"),
+            item(Texts.text("apple-hide-others"), #selector(NSApplication.hideOtherApplications(_:)), "h",
                  [.command, .option]),
-            item("Show All", #selector(NSApplication.unhideAllApplications(_:)), ""),
+            item(Texts.text("apple-show-all"), #selector(NSApplication.unhideAllApplications(_:)), ""),
             .separator(),
-            item("Quit \(name)", #selector(NSApplication.terminate(_:)), "q"),
+            item(Texts.text("apple-quit-app", name), #selector(NSApplication.terminate(_:)), "q"),
         ])
-        _ = submenu("Game", [
-            own("New Game…", #selector(newGame(_:)), "n"),
-            own("Load Game…", #selector(openGame(_:)), "o"),
-            own("Save Game…", #selector(saveGame(_:)), "s"),
+        _ = submenu(Texts.text("apple-game"), [
+            own(Texts.text("apple-new-game"), #selector(newGame(_:)), "n"),
+            own(Texts.text("apple-load-game"), #selector(openGame(_:)), "o"),
+            own(Texts.text("apple-save-game"), #selector(saveGame(_:)), "s"),
             .separator(),
-            own("Pause", #selector(pauseGame(_:)), "p"),
-            own("Resume", #selector(resumeGame(_:)), "p", [.command, .shift]),
+            own(Texts.text("apple-pause"), #selector(pauseGame(_:)), "p"),
+            own(Texts.text("apple-resume"), #selector(resumeGame(_:)), "p", [.command, .shift]),
         ])
-        _ = submenu("View", [
-            item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f",
+        _ = submenu(Texts.text("apple-view"), [
+            item(Texts.text("apple-full-screen"), #selector(NSWindow.toggleFullScreen(_:)), "f",
                  [.command, .control]),
         ])
-        let window = submenu("Window", [
-            item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
-            item("Zoom", #selector(NSWindow.performZoom(_:)), ""),
+        let window = submenu(Texts.text("apple-window"), [
+            item(Texts.text("apple-minimize"), #selector(NSWindow.performMiniaturize(_:)), "m"),
+            item(Texts.text("apple-zoom"), #selector(NSWindow.performZoom(_:)), ""),
         ])
         NSApplication.shared.windowsMenu = window.submenu
-        let help = submenu("Help", [
-            own("\(name) Help", #selector(showHelp(_:)), "?"),
+        let help = submenu(Texts.text("apple-help"), [
+            own(Texts.text("apple-app-help", name), #selector(showHelp(_:)), "?"),
         ])
         NSApplication.shared.helpMenu = help.submenu
         return main

@@ -32,9 +32,9 @@ impl Section {
     #[must_use]
     pub fn title(self) -> &'static str {
         match self {
-            Self::People => "People",
-            Self::Hints => "Hints",
-            Self::Map => "Map",
+            Self::People => da_i18n::text("journal-people"),
+            Self::Hints => da_i18n::text("journal-hints"),
+            Self::Map => da_i18n::text("journal-map"),
         }
     }
 
@@ -72,7 +72,7 @@ pub fn speaker_label(line: &JournalEntry) -> SpeakerLabel {
             .name
             .clone()
             .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| "Someone".to_owned()),
+            .unwrap_or_else(|| da_i18n::text("journal-someone").to_owned()),
     }
 }
 
@@ -242,7 +242,8 @@ pub fn people_entries(lines: &[JournalEntry]) -> Vec<PersonEntry> {
             + 1;
         let talk = Talk {
             talk: *talk_number,
-            label: (talks.len() >= 2).then(|| format!("Talk {number}")),
+            label: (talks.len() >= 2)
+                .then(|| da_i18n::text_with("journal-talk", &[("number", number.into())])),
             lines: run
                 .iter()
                 .map(|line| TalkLine {

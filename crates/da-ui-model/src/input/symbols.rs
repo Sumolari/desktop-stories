@@ -158,6 +158,28 @@ const PLAYSTATION_FACE: [FaceSymbol; 4] = [
     face("□", Some(rgb(0xE5_9B_C8)), "Square"),
     face("△", Some(rgb(0x4F_D1_B4)), "Triangle"),
 ];
+/// The name of a gamepad control in the current language. The names that are printed on
+/// the pads (A, Options, Share, Create, Select, Start) stay as they are.
+fn pad_name(name: &'static str) -> &'static str {
+    let id = match name {
+        "Cross" => "pad-cross",
+        "Circle" => "pad-circle",
+        "Square" => "pad-square",
+        "Triangle" => "pad-triangle",
+        "View" => "pad-view",
+        "Menu" => "pad-menu",
+        "Minus" => "pad-minus",
+        "Plus" => "pad-plus",
+        "Back" => "pad-back",
+        "Bottom button" => "pad-bottom",
+        "Right button" => "pad-right",
+        "Left button" => "pad-left",
+        "Top button" => "pad-top",
+        _ => return name,
+    };
+    da_i18n::text(id)
+}
+
 const ROUND_VIEW: CenterKey = center(CenterShape::Round, "⧉", "View");
 const ROUND_MENU: CenterKey = center(CenterShape::Round, "≡", "Menu");
 const OPTIONS: CenterKey = center(CenterShape::Pill, "Options", "Options");
@@ -297,21 +319,21 @@ impl PadGlyph {
     #[must_use]
     pub fn label(self) -> String {
         match self {
-            Self::Face { symbol, .. } => symbol.name.to_owned(),
+            Self::Face { symbol, .. } => pad_name(symbol.name).to_owned(),
             Self::Key { text, .. } => text.to_uppercase(),
-            Self::Center(key) => key.name.to_owned(),
-            Self::DPad => "D-pad".to_owned(),
-            Self::Stick(Stick::Left) => "Left stick".to_owned(),
-            Self::Stick(Stick::Right) => "Right stick".to_owned(),
-            Self::Remote { kind, part } => match (kind, part) {
-                (RemoteKind::Clickpad, RemotePart::Directions) => "Clickpad edges",
-                (RemoteKind::Touch, RemotePart::Directions) => "Thumb near an edge",
-                (RemoteKind::Clickpad, RemotePart::Press) => "Clickpad press",
-                (RemoteKind::Touch, RemotePart::Press) => "Touch surface press",
-                (RemoteKind::Clickpad, RemotePart::Back) => "Back",
-                (RemoteKind::Touch, RemotePart::Back) => "Menu",
-                (_, RemotePart::PlayPause) => "Play/Pause",
-            }
+            Self::Center(key) => pad_name(key.name).to_owned(),
+            Self::DPad => da_i18n::text("pad-d-pad").to_owned(),
+            Self::Stick(Stick::Left) => da_i18n::text("pad-left-stick").to_owned(),
+            Self::Stick(Stick::Right) => da_i18n::text("pad-right-stick").to_owned(),
+            Self::Remote { kind, part } => da_i18n::text(match (kind, part) {
+                (RemoteKind::Clickpad, RemotePart::Directions) => "remote-clickpad-edges",
+                (RemoteKind::Touch, RemotePart::Directions) => "remote-thumb-edge",
+                (RemoteKind::Clickpad, RemotePart::Press) => "remote-clickpad-press",
+                (RemoteKind::Touch, RemotePart::Press) => "remote-touch-press",
+                (RemoteKind::Clickpad, RemotePart::Back) => "pad-back",
+                (RemoteKind::Touch, RemotePart::Back) => "pad-menu",
+                (_, RemotePart::PlayPause) => "remote-play-pause",
+            })
             .to_owned(),
         }
     }
@@ -430,12 +452,12 @@ pub enum MouseSymbol {
 impl MouseSymbol {
     /// The accessible label.
     #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Left => "Left mouse button",
-            Self::Right => "Right mouse button",
-            Self::Wheel => "Mouse wheel",
-        }
+    pub fn label(self) -> &'static str {
+        da_i18n::text(match self {
+            Self::Left => "mouse-left",
+            Self::Right => "mouse-right",
+            Self::Wheel => "mouse-wheel",
+        })
     }
 }
 

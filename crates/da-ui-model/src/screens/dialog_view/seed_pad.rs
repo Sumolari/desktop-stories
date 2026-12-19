@@ -137,7 +137,7 @@ fn draw_pad(
     if let Some(dialog) = out.node.as_mut() {
         dialog.children.push(
             A11yNode::new(widget_id::SEED_PAD, A11yRole::Group)
-                .with_name("Digits of the seed")
+                .with_name(da_i18n::text("seed-digits"))
                 .with_bounds(rect.round_out())
                 .with_children(children),
         );
@@ -145,14 +145,14 @@ fn draw_pad(
 }
 
 /// The accessible name of `key`.
-const fn key_name(key: SeedKey) -> &'static str {
+fn key_name(key: SeedKey) -> &'static str {
     match key {
         SeedKey::Digit(digit) => {
             const DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
             DIGITS[(digit % 10) as usize]
         }
-        SeedKey::Delete => "Delete the last digit",
-        SeedKey::Done => "Done",
+        SeedKey::Delete => da_i18n::text("seed-delete"),
+        SeedKey::Done => da_i18n::text("seed-done"),
     }
 }
 
@@ -196,7 +196,13 @@ fn draw_key(draw: &Ctx<'_>, items: &mut Vec<DrawItem>, key: SeedKey, rect: RectF
             } else {
                 faded(text_color::LIGHT, OFF)
             };
-            let text = Text::new(draw, "Done", FontRole::Button, 15.0, color);
+            let text = Text::new(
+                draw,
+                da_i18n::text("seed-done"),
+                FontRole::Button,
+                15.0,
+                color,
+            );
             let width = draw.text_width(&text);
             items.push(draw.text(mid.x - width / 2.0, mid.y, text));
         }

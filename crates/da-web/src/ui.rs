@@ -29,7 +29,7 @@ use da_ui_model::input::{
     InputEvent, Mods, PointerButton, PointerButtons, PointerKind, PointerPhase, WheelUnit,
 };
 use da_ui_model::layout::{Insets, Viewport};
-use da_ui_model::ui::{Cursor, Platform};
+use da_ui_model::ui::{Cursor, Platform, SoundFontNote};
 use wasm_bindgen::Clamped;
 use wasm_bindgen::prelude::*;
 
@@ -95,6 +95,12 @@ impl WebGame {
         if let Some(web) = self.ui.as_mut() {
             web.ui_mut().set_system_languages(&tags);
         }
+    }
+
+    /// The code of the language of the UI now (`en` or `es`), for `<html lang>`.
+    #[must_use]
+    pub fn ui_language(&self) -> String {
+        da_i18n::current().code().to_owned()
     }
 
     /// Debug (`?tv`): the page acts as tvOS and a gamepad stands in for a Siri Remote.
@@ -501,11 +507,17 @@ impl WebGame {
         }
     }
 
-    /// The text about the SoundFont load of the page (`onSoundFontNote` of `audio.js`; ""
-    /// for none), for the Debug tab of Options.
-    pub fn ui_set_sound_font_note(&mut self, text: &str) {
+    /// The state of the SoundFont load of the page (`onSoundFontNote` of `audio.js`):
+    /// `loading`, `failed` with its `error`, or "" for no note. The Sound tab of Options
+    /// shows a note in the language of the UI.
+    pub fn ui_set_sound_font_state(&mut self, state: &str, error: &str) {
+        let note = match state {
+            "loading" => Some(SoundFontNote::Loading),
+            "failed" => Some(SoundFontNote::Failed(error.to_owned())),
+            _ => None,
+        };
         if let Some(web) = self.ui.as_mut() {
-            web.ui_mut().set_sound_font_note(Some(text.to_owned()));
+            web.ui_mut().set_sound_font_note(note);
         }
     }
 
