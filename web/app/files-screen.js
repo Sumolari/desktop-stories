@@ -34,11 +34,11 @@ export function createFilesScreen({ root, debug, onPlay, language }) {
   /** The given game files by lowercase name; a later file with the same name wins. */
   const files = new Map();
   const rows = [
-    { name: "files-data", needed: true, file: () => DATA_NAMES.map((n) => files.get(n)).find(Boolean) },
-    { name: "files-program", needed: true, file: () => PROGRAM_NAMES.map((n) => files.get(n)).find(Boolean) },
-    { name: "files-sounds", kind: "sounds" },
-    { name: "files-music", kind: "music" },
-    { name: "files-help", kind: "help" },
+    { name: "web-files-data", needed: true, file: () => DATA_NAMES.map((n) => files.get(n)).find(Boolean) },
+    { name: "web-files-program", needed: true, file: () => PROGRAM_NAMES.map((n) => files.get(n)).find(Boolean) },
+    { name: "web-files-sounds", kind: "sounds" },
+    { name: "web-files-music", kind: "music" },
+    { name: "web-files-help", kind: "help" },
     ...(debug ? [{ name: "Debug: synthesizer drivers", kind: "drivers" }] : []),
   ];
   const count = (kind) => [...files.keys()].filter((n) => EXTENSIONS[kind].includes(extension(n))).length;
@@ -51,7 +51,7 @@ export function createFilesScreen({ root, debug, onPlay, language }) {
   $("pick-files").accept = accept;
   $("synthesizer-choice").hidden = !debug;
   const touch = !matchMedia("(any-pointer: fine)").matches;
-  if (touch) $("drop-hint").dataset.text = "files-drop-hint-touch";
+  if (touch) $("drop-hint").dataset.text = "web-files-drop-hint-touch";
   let words = language();
   translate(root, words);
 
@@ -83,18 +83,18 @@ export function createFilesScreen({ root, debug, onPlay, language }) {
         const name = document.createElement("span");
         name.className = "name";
         // Debug texts stay in English.
-        name.textContent = row.name.startsWith("files-") ? text(words, row.name) : row.name;
+        name.textContent = row.name.startsWith("web-files-") ? text(words, row.name) : row.name;
         item.append(name);
         const value = document.createElement("span");
         if (needed) {
           value.className = "badge";
-          value.textContent = text(words, "files-needed");
+          value.textContent = text(words, "web-files-needed");
         } else if (given) {
           value.className = "value file";
           value.textContent = given.name.toLowerCase();
         } else {
           value.className = "value";
-          value.textContent = found > 0 ? text(words, "files-found", { count: found }) : text(words, "files-optional");
+          value.textContent = found > 0 ? text(words, "web-files-found", { count: found }) : text(words, "web-files-optional");
         }
         item.append(value);
         item.setAttribute("aria-label", `${name.textContent}, ${value.textContent.toLowerCase()}`);

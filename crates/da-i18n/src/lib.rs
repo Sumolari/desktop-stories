@@ -225,6 +225,13 @@ impl From<usize> for Value<'_> {
 /// [`current`] language; else in English; else `id`.
 #[must_use]
 pub fn text_with(id: &str, values: &[(&str, Value<'_>)]) -> String {
+    text_in_with(current(), id, values)
+}
+
+/// The text `id` with the named `values` (for `{ $name }` in the message), in `language`;
+/// else in English; else `id`.
+#[must_use]
+pub fn text_in_with(language: Language, id: &str, values: &[(&str, Value<'_>)]) -> String {
     let mut args = FluentArgs::new();
     for (name, value) in values {
         let value = match value {
@@ -233,7 +240,7 @@ pub fn text_with(id: &str, values: &[(&str, Value<'_>)]) -> String {
         };
         args.set(*name, value);
     }
-    [current(), Language::English]
+    [language, Language::English]
         .into_iter()
         .find_map(|language| format(&Texts::of(language).bundle, id, Some(&args)))
         .unwrap_or_else(|| id.to_owned())

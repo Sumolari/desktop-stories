@@ -15,22 +15,34 @@ const TEXT_WIDTH: usize = 470;
 /// line (the keys).
 pub(crate) const TEXT_LINES: usize = 20;
 const TAB: &str = "    ";
-const KEYS: &str = "Tab: vínculo · Enter: ir · Retroceso: atrás · Izq./Der.: tema · Esc: cerrar";
+
+/// The last line of the dialog: the keys of the viewer.
+fn keys() -> &'static str {
+    da_i18n::text("help-classic-keys")
+}
 
 /// The lines of "Uso de la Ayuda" (Ctrl+U). The original shows the help on help of
 /// Windows (`HELP_HELPONHELP`, MFC `ID_HELP_USING`, `0xE143`): `WINHELP.HLP` is a file of
-/// Windows, not of the game. These lines tell the keys of this viewer.
-pub const USING_HELP: [&str; 9] = [
-    "Uso de la Ayuda",
-    "F1 abre la ayuda en el tema \"Contenidos\".",
-    "Arriba, Abajo, RePág, AvPág, Inicio y Fin desplazan el texto.",
-    "Tab y Mayús+Tab seleccionan un vínculo: «así».",
-    "Enter va al tema del vínculo seleccionado.",
-    "Retroceso vuelve al tema anterior.",
-    "Izquierda y Derecha van al tema anterior y siguiente del fichero.",
-    "Esc cierra la ayuda.",
-    "Aceptar: Enter",
-];
+/// Windows, not of the game. These lines tell the keys of this viewer. The last line has
+/// the key line of the dialogs of the original (in Spanish, as theirs): the new UI knows it
+/// by that text and shows its own prompts.
+#[must_use]
+pub fn using_help() -> Vec<String> {
+    [
+        "help-using-title",
+        "help-using-f1",
+        "help-using-scroll",
+        "help-using-links",
+        "help-using-enter",
+        "help-using-back",
+        "help-using-topics",
+        "help-using-esc",
+    ]
+    .into_iter()
+    .map(|id| da_i18n::text(id).to_owned())
+    .chain(["Aceptar: Enter".to_owned()])
+    .collect()
+}
 
 /// What the viewer shows now.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -71,13 +83,26 @@ impl HelpView {
         let total = layout.lines.len();
         let mut lines = vec![if total > TEXT_LINES {
             let last = (self.top + TEXT_LINES).min(total);
-            format!("{title}   ({}-{last} de {total})", self.top + 1)
+            let (first, last, total) = (
+                (self.top + 1).to_string(),
+                last.to_string(),
+                total.to_string(),
+            );
+            da_i18n::text_with(
+                "help-classic-lines",
+                &[
+                    ("title", title.into()),
+                    ("first", first.as_str().into()),
+                    ("last", last.as_str().into()),
+                    ("total", total.as_str().into()),
+                ],
+            )
         } else {
             title.to_owned()
         }];
         lines.extend(layout.lines.into_iter().skip(self.top).take(TEXT_LINES));
         lines.resize(TEXT_LINES + 1, String::new());
-        lines.push(KEYS.to_owned());
+        lines.push(keys().to_owned());
         lines
     }
 
@@ -301,12 +326,15 @@ mod tests {
         let lines = view.lines(&help);
         assert_eq!(lines.len(), TEXT_LINES + 2);
         let client = usize::try_from(da_engine::window::CLIENT.width()).unwrap();
-        assert!(
-            da_render::dialog_text_width(KEYS) + 16 <= client,
-            "the keys fit"
-        );
+        for language in da_i18n::Language::ALL {
+            let keys = da_i18n::text_in(language, "help-classic-keys");
+            assert!(
+                da_render::dialog_text_width(keys) + 16 <= client,
+                "{language:?}: the keys fit"
+            );
+        }
         assert_eq!(lines[..3], ["Contenidos", "[Uno]", "[Dos]"]);
-        assert_eq!(lines[TEXT_LINES + 1], KEYS);
+        assert_eq!(lines[TEXT_LINES + 1], keys());
         view.key(&help, KeyCode::Tab, false);
         view.key(&help, KeyCode::Tab, false);
         assert_eq!(view.lines(&help)[1..3], ["[Uno]", "«Dos»"]);
@@ -359,12 +387,12 @@ mod tests {
         let mut view = HelpView::default();
         view.key(&help, KeyCode::ArrowRight, false);
         let lines = view.lines(&help);
-        assert!(lines[0].starts_with("Uno   (1-20 de "), "{}", lines[0]);
+        assert!(lines[0].starts_with("Uno   (1-20 of "), "{}", lines[0]);
         assert!(
             lines
                 .iter()
                 .all(|line| da_render::dialog_text_width(line) <= TEXT_WIDTH
-                    || line == KEYS
+                    || line == keys()
                     || line == &lines[0])
         );
         view.key(&help, KeyCode::End, false);
@@ -377,7 +405,7 @@ mod tests {
             .parse()
             .unwrap();
         assert!(end[0].starts_with(&format!(
-            "Uno   ({}-{total} de {total})",
+            "Uno   ({}-{total} of {total})",
             total - TEXT_LINES + 1
         )));
         view.key(&help, KeyCode::PageUp, false);

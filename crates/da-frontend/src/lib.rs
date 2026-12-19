@@ -1268,10 +1268,7 @@ impl Play {
                 Some(KeyCode::KeyU) => {
                     self.catch_up(time);
                     self.log.push("Uso de la Ayuda".to_owned());
-                    let lines = help::USING_HELP
-                        .iter()
-                        .map(|line| (*line).to_owned())
-                        .collect();
+                    let lines = help::using_help();
                     self.open_dialog(lines, DialogKind::Information);
                     return true;
                 }

@@ -387,3 +387,50 @@ apple-files-not-added = Not added
 apple-files-found = { $count } found
 apple-files-cannot-read = The game files cannot be read: { $error }
 apple-files-none = There are no game files there.
+
+## The old screens of the tvOS app (apple/Shared, Swift), as the other `apple-` texts.
+apple-tv-missing-files = The game files are missing: desktop.daw (or desktop.da_) and deskadv.exe (or deskadv.ex_), with the sounds and the help of their folder.
+apple-tv-no-file-picker = Apple TV has no file picker. Install a development build, which has the files of binary/.
+apple-tv-choose-files = Choose the game files…
+apple-tv-health = Health
+apple-tv-close = Close
+apple-tv-ok = OK
+apple-tv-cancel = Cancel
+apple-tv-volume-overall = Overall volume
+apple-tv-volume-music = Music
+apple-tv-volume-effects = Effects
+apple-tv-show-licenses = Licenses…
+apple-tv-hide-licenses = Hide the licenses
+
+## The files screen of the web page (web/). The page gets them from the WebAssembly module.
+web-files-title = Add the game files
+web-files-intro = The page plays the files of the original game. They stay on this device: the page sends them to no server.
+web-files-drop-label = Game files
+web-files-drop = Drop the game folder here
+web-files-drop-hint = or its files, anywhere on this page
+web-files-drop-hint-touch = or choose its files
+web-files-choose-folder = Choose folder…
+web-files-choose-files = Choose files
+web-files-optional-note = Sounds, music and help are optional.
+web-files-play = Play
+web-files-data = Game data
+web-files-program = Program
+web-files-sounds = Sounds
+web-files-music = Music
+web-files-help = Help
+web-files-needed = Needed
+web-files-optional = Optional
+web-files-found = { $count } found
+web-files-error = The game cannot use these files: { $error }
+
+## The help window of the classic view (crates/da-frontend/src/help.rs)
+help-classic-keys = Tab: link · Enter: go · Backspace: back · Left/Right: topic · Esc: close
+help-classic-lines = { $title }   ({ $first }-{ $last } of { $total })
+help-using-title = Using Help
+help-using-f1 = F1 opens the help at the topic "Contenidos".
+help-using-scroll = Up, Down, Page Up, Page Down, Home and End scroll the text.
+help-using-links = Tab and Shift+Tab select a link: «like this».
+help-using-enter = Enter goes to the topic of the selected link.
+help-using-back = Backspace goes back to the previous topic.
+help-using-topics = Left and Right go to the previous and next topic of the file.
+help-using-esc = Esc closes the help.

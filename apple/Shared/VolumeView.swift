@@ -6,9 +6,9 @@ extension VolumeControl: CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .overall: return "Volumen general"
-        case .music: return "Música"
-        case .effects: return "Efectos"
+        case .overall: return Texts.text("apple-tv-volume-overall")
+        case .music: return Texts.text("apple-tv-volume-music")
+        case .effects: return Texts.text("apple-tv-volume-effects")
         }
     }
 }
@@ -29,7 +29,7 @@ struct VolumeView: View {
             }
             #if DEBUG
             Picker(
-                "Sintetizador",
+                "Synthesizer",
                 selection: Binding(get: { model.synthesizer }, set: { model.setSynthesizer($0) })
             ) {
                 ForEach(model.synthesizerNames, id: \.self) { name in
@@ -37,7 +37,7 @@ struct VolumeView: View {
                 }
             }
             #endif
-            Button(showingNotices ? "Ocultar las licencias" : "Licencias…") {
+            Button(showingNotices ? Texts.text("apple-tv-hide-licenses") : Texts.text("apple-tv-show-licenses")) {
                 showingNotices.toggle()
             }
             if showingNotices {

@@ -68,7 +68,7 @@ fn texts_come_in_the_language_with_their_values() {
 
 /// The first parts of the text ids. A string literal of the code with one of them is a text
 /// id.
-const ID_PREFIXES: [&str; 18] = [
+const ID_PREFIXES: [&str; 19] = [
     "about-",
     "action-",
     "apple-",
@@ -86,48 +86,49 @@ const ID_PREFIXES: [&str; 18] = [
     "prompt-",
     "remote-",
     "seed-",
+    "web-",
     "world-size-",
 ];
 
-/// String literals that look like text ids but are not: the names of actions in the saved
-/// settings.
-const NOT_TEXT_IDS: [&str; 4] = [
+/// String literals that look like text ids but are not: the icon link of the web page and
+/// the names of actions in the saved settings.
+const NOT_TEXT_IDS: [&str; 5] = [
+    "apple-touch-icon",
     "journal-next-page",
     "journal-next-section",
     "journal-previous-page",
     "journal-previous-section",
 ];
 
-/// The string literals of the Rust and Swift files under `dir` that are text ids. The
-/// generator of the Apple catalog (`bin/apple-strings.rs`) is not UI code: its tests use
-/// made-up ids.
-fn used_ids(dir: &std::path::Path, ids: &mut BTreeSet<String>) {
-    for entry in std::fs::read_dir(dir).expect("a source folder") {
-        let path = entry.expect("a folder entry").path();
-        if path.is_dir() {
-            used_ids(&path, ids);
-        } else if !path.ends_with("bin/apple-strings.rs")
-            && path
-                .extension()
-                .is_some_and(|extension| extension == "rs" || extension == "swift")
-        {
-            let source = std::fs::read_to_string(&path).expect("a source file");
-            ids.extend(
-                source
-                    .split('"')
-                    .skip(1)
-                    .step_by(2)
-                    .filter(|literal| {
-                        ID_PREFIXES.iter().any(|prefix| literal.starts_with(prefix))
-                            && !literal.ends_with('-')
-                            && !NOT_TEXT_IDS.contains(literal)
-                            && literal
-                                .chars()
-                                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-                    })
-                    .map(str::to_owned),
-            );
+/// The string literals of the source file `path`, or of the source files under the folder
+/// `path`, that are text ids. The generator of the Apple catalog (`bin/apple-strings.rs`) is
+/// not UI code: its tests use made-up ids.
+fn used_ids(path: &std::path::Path, ids: &mut BTreeSet<String>) {
+    if path.is_dir() {
+        for entry in std::fs::read_dir(path).expect("a source folder") {
+            used_ids(&entry.expect("a folder entry").path(), ids);
         }
+    } else if !path.ends_with("bin/apple-strings.rs")
+        && path.extension().is_some_and(|extension| {
+            ["rs", "swift", "js", "html"].contains(&extension.to_string_lossy().as_ref())
+        })
+    {
+        let source = std::fs::read_to_string(path).expect("a source file");
+        ids.extend(
+            source
+                .split('"')
+                .skip(1)
+                .step_by(2)
+                .filter(|literal| {
+                    ID_PREFIXES.iter().any(|prefix| literal.starts_with(prefix))
+                        && !literal.ends_with('-')
+                        && !NOT_TEXT_IDS.contains(literal)
+                        && literal
+                            .chars()
+                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+                })
+                .map(str::to_owned),
+        );
     }
 }
 
@@ -138,8 +139,11 @@ fn the_code_uses_each_text_and_each_text_is_in_the_files() {
     for name in ["da-i18n", "da-ui-model", "da-frontend", "da-ffi", "da-web"] {
         used_ids(&crates.join(name).join("src"), &mut used);
     }
-    for name in ["Common", "iOS", "macOS"] {
+    for name in ["Common", "Shared", "iOS", "macOS"] {
         used_ids(&crates.join("../apple").join(name), &mut used);
+    }
+    for name in ["app", "main.js", "index.html"] {
+        used_ids(&crates.join("../web").join(name), &mut used);
     }
     let known = ids(Language::English);
     let missing: Vec<_> = used.difference(&known).collect();

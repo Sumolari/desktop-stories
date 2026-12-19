@@ -82,7 +82,7 @@ async function play(screen, { daw, exe, others, synthesizer }) {
     host = null;
     document.body.dataset.view = "files";
     $("ui").hidden = true;
-    screen.showError(text(screen.language(), "files-error", { error: error.message ?? error }));
+    screen.showError(text(screen.language(), "web-files-error", { error: error.message ?? error }));
   }
 }
 

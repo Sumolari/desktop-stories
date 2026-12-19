@@ -53,7 +53,7 @@ struct NativeHud: View {
         let points = Double(hud?.healthPoints ?? 1)
         let damage = min(max(((level - 1) * 100 + points - 1) / 299, 0), 1)
         return VStack(alignment: .leading) {
-            Text("Salud")
+            Text(Texts.text("apple-tv-health"))
                 .font(.caption)
             ProgressView(value: 1 - damage)
                 .frame(width: 100)
@@ -85,7 +85,7 @@ struct TextOverlay: View {
                 VStack(alignment: .trailing, spacing: 8) {
                     Text(text.text)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Button("Cerrar") {
+                    Button(Texts.text("apple-tv-close")) {
                         model.tap(code: "Space", key: " ")
                     }
                 }
@@ -111,8 +111,8 @@ struct DialogOverlay: View {
                 Text(line).font(.system(.body, design: .monospaced))
             }
             HStack {
-                Button("Aceptar") { model.tap(code: "Enter", key: "") }
-                Button("Cancelar") { model.tap(code: "Escape", key: "") }
+                Button(Texts.text("apple-tv-ok")) { model.tap(code: "Enter", key: "") }
+                Button(Texts.text("apple-tv-cancel")) { model.tap(code: "Escape", key: "") }
             }
         }
         .padding(8)

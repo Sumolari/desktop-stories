@@ -396,3 +396,50 @@ apple-files-not-added = No añadido
 apple-files-found = Encontrados: { $count }
 apple-files-cannot-read = No se pueden leer los archivos del juego: { $error }
 apple-files-none = Ahí no hay archivos del juego.
+
+## The old screens of the tvOS app (apple/Shared, Swift), as the other `apple-` texts.
+apple-tv-missing-files = Faltan los archivos del juego: desktop.daw (o desktop.da_) y deskadv.exe (o deskadv.ex_), con los sonidos y la ayuda de su carpeta.
+apple-tv-no-file-picker = El Apple TV no tiene selector de archivos. Instala una versión de desarrollo, que lleva los archivos de binary/.
+apple-tv-choose-files = Elegir los archivos del juego…
+apple-tv-health = Salud
+apple-tv-close = Cerrar
+apple-tv-ok = Aceptar
+apple-tv-cancel = Cancelar
+apple-tv-volume-overall = Volumen general
+apple-tv-volume-music = Música
+apple-tv-volume-effects = Efectos
+apple-tv-show-licenses = Licencias…
+apple-tv-hide-licenses = Ocultar las licencias
+
+## The files screen of the web page (web/). The page gets them from the WebAssembly module.
+web-files-title = Añade los archivos del juego
+web-files-intro = La página usa los archivos del juego original. Se quedan en este dispositivo: la página no los envía a ningún servidor.
+web-files-drop-label = Archivos del juego
+web-files-drop = Suelta aquí la carpeta del juego
+web-files-drop-hint = o sus archivos, en cualquier parte de esta página
+web-files-drop-hint-touch = o elige sus archivos
+web-files-choose-folder = Elegir carpeta…
+web-files-choose-files = Elegir archivos
+web-files-optional-note = Los sonidos, la música y la ayuda son opcionales.
+web-files-play = Jugar
+web-files-data = Datos del juego
+web-files-program = Programa
+web-files-sounds = Sonidos
+web-files-music = Música
+web-files-help = Ayuda
+web-files-needed = Necesario
+web-files-optional = Opcional
+web-files-found = Encontrados: { $count }
+web-files-error = El juego no puede usar estos archivos: { $error }
+
+## The help window of the classic view (crates/da-frontend/src/help.rs)
+help-classic-keys = Tab: vínculo · Enter: ir · Retroceso: atrás · Izq./Der.: tema · Esc: cerrar
+help-classic-lines = { $title }   ({ $first }-{ $last } de { $total })
+help-using-title = Uso de la Ayuda
+help-using-f1 = F1 abre la ayuda en el tema "Contenidos".
+help-using-scroll = Arriba, Abajo, RePág, AvPág, Inicio y Fin desplazan el texto.
+help-using-links = Tab y Mayús+Tab seleccionan un vínculo: «así».
+help-using-enter = Enter va al tema del vínculo seleccionado.
+help-using-back = Retroceso vuelve al tema anterior.
+help-using-topics = Izquierda y Derecha van al tema anterior y siguiente del fichero.
+help-using-esc = Esc cierra la ayuda.

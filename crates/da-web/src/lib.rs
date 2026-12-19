@@ -296,6 +296,38 @@ impl WebGame {
         cfg!(feature = "dev-tools")
     }
 
+    /// The codes of the languages of the UI, for example `["en", "es"]`.
+    #[must_use]
+    pub fn languages() -> Vec<String> {
+        da_i18n::Language::ALL
+            .iter()
+            .map(|language| language.code().to_owned())
+            .collect()
+    }
+
+    /// The text `id` of the page (a `web-` message of the Fluent files) in the language with
+    /// the code `language` (else English), with `values[i]` for the variable `names[i]`. A
+    /// value that is a number is a number for Fluent (for plural forms).
+    #[must_use]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "wasm-bindgen gives arrays as owned vectors"
+    )]
+    pub fn page_text(language: &str, id: &str, names: Vec<String>, values: Vec<String>) -> String {
+        let language = da_i18n::Language::from_code(language).unwrap_or(da_i18n::Language::English);
+        let values: Vec<(&str, da_i18n::Value<'_>)> = names
+            .iter()
+            .zip(&values)
+            .map(|(name, value)| {
+                let value = value
+                    .parse::<f64>()
+                    .map_or(da_i18n::Value::Text(value), da_i18n::Value::Number);
+                (name.as_str(), value)
+            })
+            .collect();
+        da_i18n::text_in_with(language, id, &values)
+    }
+
     /// Selects the music synthesizer by its name, only in debug mode; the profile keeps it.
     ///
     /// # Errors

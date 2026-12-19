@@ -1,52 +1,12 @@
-// The texts of the page outside the Rust UI (the files screen), in English and Spanish. The
-// Rust UI has its own texts (crates/da-i18n). The language is the one that the player chose
-// in the game (the Language key of DESKADV.INI), else the first language of the browser that
-// the page has, else English.
+// The texts of the page outside the Rust UI (the files screen): the `web-` messages of
+// crates/da-i18n/locales/*.ftl, which the WebAssembly module gives. The language is the one
+// that the player chose in the game (the Language key of DESKADV.INI), else the first
+// language of the browser that the game has, else English.
 
-const TEXTS = {
-  en: {
-    "files-title": "Add the game files",
-    "files-intro": "The page plays the files of the original game. They stay on this device: the page sends them to no server.",
-    "files-drop-label": "Game files",
-    "files-drop": "Drop the game folder here",
-    "files-drop-hint": "or its files, anywhere on this page",
-    "files-drop-hint-touch": "or choose its files",
-    "files-choose-folder": "Choose folder…",
-    "files-choose-files": "Choose files",
-    "files-optional-note": "Sounds, music and help are optional.",
-    "files-play": "Play",
-    "files-data": "Game data",
-    "files-program": "Program",
-    "files-sounds": "Sounds",
-    "files-music": "Music",
-    "files-help": "Help",
-    "files-needed": "Needed",
-    "files-optional": "Optional",
-    "files-found": "{count} found",
-    "files-error": "The game cannot use these files: {error}",
-  },
-  es: {
-    "files-title": "Añade los archivos del juego",
-    "files-intro": "La página usa los archivos del juego original. Se quedan en este dispositivo: la página no los envía a ningún servidor.",
-    "files-drop-label": "Archivos del juego",
-    "files-drop": "Suelta aquí la carpeta del juego",
-    "files-drop-hint": "o sus archivos, en cualquier parte de esta página",
-    "files-drop-hint-touch": "o elige sus archivos",
-    "files-choose-folder": "Elegir carpeta…",
-    "files-choose-files": "Elegir archivos",
-    "files-optional-note": "Los sonidos, la música y la ayuda son opcionales.",
-    "files-play": "Jugar",
-    "files-data": "Datos del juego",
-    "files-program": "Programa",
-    "files-sounds": "Sonidos",
-    "files-music": "Música",
-    "files-help": "Ayuda",
-    "files-needed": "Necesario",
-    "files-optional": "Opcional",
-    "files-found": "Encontrados: {count}",
-    "files-error": "El juego no puede usar estos archivos: {error}",
-  },
-};
+import { WebGame } from "./wasm.js";
+
+/** The codes of the languages of the game, for example `["en", "es"]`. */
+const LANGUAGES = WebGame.languages();
 
 /** The Language value of the [Interface] section of the saved DESKADV.INI, if any. */
 function chosenLanguage(profile) {
@@ -63,18 +23,18 @@ function chosenLanguage(profile) {
 /** The language of the page: `en` or `es`. `profile`: the text of the saved DESKADV.INI. */
 export function pageLanguage(profile) {
   const chosen = chosenLanguage(profile);
-  if (chosen in TEXTS) return chosen;
+  if (LANGUAGES.includes(chosen)) return chosen;
   for (const tag of navigator.languages ?? [navigator.language]) {
     const code = tag.toLowerCase().split(/[-_]/)[0];
-    if (code in TEXTS) return code;
+    if (LANGUAGES.includes(code)) return code;
   }
   return "en";
 }
 
-/** The text `id` in `language`, with the `{name}` parts set from `values`. */
+/** The text `id` in `language`, with the values of `values` for its `{ $name }` parts. */
 export function text(language, id, values = {}) {
-  const words = TEXTS[language]?.[id] ?? TEXTS.en[id] ?? id;
-  return words.replace(/\{(\w+)\}/g, (all, name) => (name in values ? String(values[name]) : all));
+  const names = Object.keys(values);
+  return WebGame.page_text(language, id, names, names.map((name) => String(values[name])));
 }
 
 /** Sets the language of the document, and the texts of the elements with a `data-text`

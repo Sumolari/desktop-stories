@@ -21,7 +21,7 @@ struct GameScreen: View {
         .sheet(isPresented: $showingVolume) {
             VStack {
                 VolumeView(model: model)
-                Button("Cerrar") { showingVolume = false }
+                Button(Texts.text("apple-tv-close")) { showingVolume = false }
             }
         }
         #endif
@@ -78,10 +78,10 @@ struct GameScreen: View {
             Text(text)
                 .multilineTextAlignment(.center)
             #if os(tvOS)
-            Text("El Apple TV no tiene selector de archivos. Instala una versión de desarrollo, que lleva los archivos de binary/.")
+            Text(Texts.text("apple-tv-no-file-picker"))
                 .multilineTextAlignment(.center)
             #else
-            Button("Elegir los archivos del juego…") {
+            Button(Texts.text("apple-tv-choose-files")) {
                 choosingFiles = true
             }
             #endif

@@ -72,8 +72,7 @@ final class GameModel: ObservableObject {
               let dataURL = files.data, let programURL = files.program
         else {
             phase = .missingFiles(
-                "Faltan los archivos del juego: desktop.daw (o desktop.da_) y deskadv.exe "
-                    + "(o deskadv.ex_), con los sonidos y la ayuda de su carpeta.")
+                Texts.text("apple-tv-missing-files"))
             return
         }
         do {
@@ -111,7 +110,7 @@ final class GameModel: ObservableObject {
             phase = .running
             startFrames()
         } catch {
-            phase = .missingFiles("No se pueden leer los archivos del juego: \(error)")
+            phase = .missingFiles(Texts.text("apple-files-cannot-read", String(describing: error)))
         }
     }
 
