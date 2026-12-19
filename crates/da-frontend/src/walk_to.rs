@@ -1,5 +1,5 @@
-//! "Tap a tile to walk to it": in [`UiMode::Modern`], [`Play::walk_to`] walks the hero to
-//! a cell of the play area. The game does not change: the walk is the walk of the left
+//! "Tap a tile to walk to it": [`Play::walk_to`] walks the hero to a cell of the play
+//! area. The game does not change: the walk is the walk of the left
 //! mouse button held on that cell (see [`da_session::Session::walk_to`] for its steps and
 //! its end).
 
@@ -8,16 +8,14 @@ use std::time::Duration;
 use da_engine::{GameState, Point, Position};
 
 use crate::Play;
-use crate::selection::UiMode;
 
 impl Play {
-    /// In [`UiMode::Modern`]: walks the hero to the zone cell under (`x`, `y`), a pixel of
+    /// Walks the hero to the zone cell under (`x`, `y`), a pixel of
     /// the play area (0 to 287), at `time` of the front-end clock. The walk ends at the
     /// cell, at a bump, when the hero cannot go on, at a text, at a zone change, and at
-    /// new input. Nothing happens in [`UiMode::Classic`], out of normal play, and for a
-    /// pixel out of the zone.
+    /// new input. Nothing happens out of normal play, and for a pixel out of the zone.
     pub fn walk_to(&mut self, x: i32, y: i32, time: Duration) {
-        if self.ui_mode() != UiMode::Modern || self.dialog.is_some() {
+        if self.dialog.is_some() {
             return;
         }
         let Some(session) = &mut self.session else {
@@ -91,9 +89,8 @@ mod tests {
     }
 
     /// A game in normal play with the hero at (1, 1).
-    fn playing(mode: UiMode) -> Play {
+    fn playing() -> Play {
         let mut play = Play::new(game(), 0);
-        play.set_ui_mode(mode);
         play.start(0).unwrap();
         for time in (0..START).step_by(20) {
             play.advance_to(MS(time));
@@ -120,7 +117,7 @@ mod tests {
 
     #[test]
     fn a_tap_walks_the_hero_to_the_tile() {
-        let mut play = playing(UiMode::Modern);
+        let mut play = playing();
         let (x, y) = pixel(4, 1);
         play.walk_to(x, y, MS(START));
         assert_eq!(play.walk_target(), Some(Position { x: 4, y: 1 }));
@@ -131,7 +128,7 @@ mod tests {
 
     #[test]
     fn a_key_ends_the_walk() {
-        let mut play = playing(UiMode::Modern);
+        let mut play = playing();
         let (x, y) = pixel(8, 1);
         play.walk_to(x, y, MS(START));
         run(&mut play, START, 1);
@@ -153,7 +150,7 @@ mod tests {
 
     #[test]
     fn a_pointer_press_ends_the_walk() {
-        let mut play = playing(UiMode::Modern);
+        let mut play = playing();
         let (x, y) = pixel(8, 1);
         play.walk_to(x, y, MS(START));
         run(&mut play, START, 1);
@@ -173,18 +170,8 @@ mod tests {
     }
 
     #[test]
-    fn classic_mode_does_not_walk_to_a_tile() {
-        let mut play = playing(UiMode::Classic);
-        let (x, y) = pixel(4, 1);
-        play.walk_to(x, y, MS(START));
-        assert_eq!(play.walk_target(), None);
-        run(&mut play, START, 6);
-        assert_eq!(hero(&play), Position { x: 1, y: 1 });
-    }
-
-    #[test]
     fn a_pixel_out_of_the_zone_gives_no_walk() {
-        let mut play = playing(UiMode::Modern);
+        let mut play = playing();
         play.walk_to(-1, 20, MS(START));
         assert_eq!(play.walk_target(), None);
         play.walk_to(288, 20, MS(START));

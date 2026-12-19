@@ -276,15 +276,8 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
                 break
             }
         }
-        for request in session.game.takeRequests() {
-            switch request {
-            case .minimize, .quit:
-                break
-            case .saveWorld(let name, let bytes):
-                save(name: name, bytes: bytes)
-            case .openWorld:
-                openWorld { session.game.openWorld(bytes: $0, timeMs: GameSession.now) }
-            }
+        for case .saveWorld(let name, let bytes) in session.game.takeRequests() {
+            save(name: name, bytes: bytes)
         }
     }
 

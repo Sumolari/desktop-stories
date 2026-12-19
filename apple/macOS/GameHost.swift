@@ -150,19 +150,8 @@ final class GameHost: NSObject {
                 NSApplication.shared.terminate(nil)
             }
         }
-        for request in game.takeRequests() {
-            switch request {
-            case .minimize:
-                view.window?.miniaturize(nil)
-            case .quit:
-                NSApplication.shared.terminate(nil)
-            case .saveWorld(let name, let bytes):
-                save(name: name, bytes: bytes)
-            case .openWorld:
-                openWorld { [weak self] bytes in
-                    self?.game.openWorld(bytes: bytes, timeMs: Self.now)
-                }
-            }
+        for case .saveWorld(let name, let bytes) in game.takeRequests() {
+            save(name: name, bytes: bytes)
         }
     }
 

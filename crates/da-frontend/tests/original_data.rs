@@ -7,7 +7,7 @@ use std::time::Duration;
 use da_engine::Position;
 use da_engine::controls::view_origin;
 use da_formats::GameData;
-use da_frontend::{Play, Speaker, UiMode, speaker_name};
+use da_frontend::{Play, Speaker, speaker_name};
 use da_input::{Change, Device, KeyCode, PointerAction, PointerEvent};
 
 fn load() -> GameData {
@@ -70,19 +70,15 @@ fn a_chosen_seed_alone_decides_the_world() {
 #[ignore = "needs the original game files in binary/"]
 fn the_new_ui_starts_a_chosen_world_while_a_speech_is_open() {
     const SEED: i32 = 424_242;
-    for (mode, starts) in [(UiMode::Classic, false), (UiMode::Modern, true)] {
-        let mut play = Play::new(load(), 0);
-        play.start_world().unwrap();
-        play.set_ui_mode(mode);
-        play.set_debug_mode(true);
-        play.debug_show_text("Hola, Dr. Jones.");
-        assert!(play.hud().text.is_some());
-        let before = play.world_seed();
-        play.new_world_from_seed_command(SEED, Duration::ZERO);
-        play.answer_dialog(true, Duration::ZERO);
-        let made = play.world_seed() != before;
-        assert_eq!(made, starts, "{mode:?}");
-    }
+    let mut play = Play::new(load(), 0);
+    play.start_world().unwrap();
+    play.set_debug_mode(true);
+    play.debug_show_text("Hola, Dr. Jones.");
+    assert!(play.hud().text.is_some());
+    let before = play.world_seed();
+    play.new_world_from_seed_command(SEED, Duration::ZERO);
+    play.answer_dialog(true, Duration::ZERO);
+    assert_ne!(play.world_seed(), before);
 }
 
 /// `Play::seed_makes_world` tells the truth: a seed that makes its own world gives a game
@@ -469,23 +465,22 @@ fn a_key_of_a_front_end_action_ends_a_key_walk() {
     assert_eq!(run.hero(), stopped);
 }
 
-/// Ctrl+F8 writes what dialog 191 of the original shows (QEMU: zone 120, X 11, Y 5 and the
-/// goal puzzle at the start of a world).
+/// The state information (Ctrl+F8 of the original, a debug tool here) writes what dialog
+/// 191 of the original shows (QEMU: zone 120, X 11, Y 5 and the goal puzzle at the start of
+/// a world).
 #[test]
 #[ignore = "needs the original game files in binary/"]
-fn ctrl_f8_tells_the_zone_the_hero_cell_and_the_goal() {
+fn the_state_information_tells_the_zone_the_hero_cell_and_the_goal() {
     let mut run = Run::new();
     run.wait(3000);
     let hero = run.hero();
-    run.key(KeyCode::ControlLeft, Change::Down);
-    run.key(KeyCode::F8, Change::Down);
+    run.play.set_debug_mode(true);
+    assert!(run.play.debug_action("state-information", run.time));
     let log = run.play.take_log();
-    run.key(KeyCode::F8, Change::Up);
-    run.key(KeyCode::ControlLeft, Change::Up);
     run.key(KeyCode::Enter, Change::Down);
     run.key(KeyCode::Enter, Change::Up);
     run.key(KeyCode::F8, Change::Down);
-    assert_eq!(run.play.take_log(), Vec::<String>::new(), "F8 without Ctrl");
+    assert_eq!(run.play.take_log(), Vec::<String>::new(), "F8 alone");
     let expected = format!(
         "Información de Estado: La Zona Actual es la: 120 · X: {} · Y: {} · E: 105",
         hero.x, hero.y
@@ -530,76 +525,37 @@ fn the_sound_files_load_and_the_theme_plays_after_the_start_of_the_first_world()
 /// A replay keeps the goal of the world (105 in the first world).
 #[test]
 #[ignore = "needs the original game files in binary/"]
-fn ctrl_n_and_ctrl_r_ask_before_they_change_the_world() {
+fn a_new_world_and_a_replay_ask_before_they_change_the_world() {
     let mut run = Run::new();
     run.wait(3000);
-    let ctrl = |run: &mut Run, code: KeyCode| {
-        run.key(KeyCode::ControlLeft, Change::Down);
-        run.tap_key(code);
-        run.key(KeyCode::ControlLeft, Change::Up);
-    };
-    ctrl(&mut run, KeyCode::KeyN);
+    run.play.new_world_command(run.time);
     run.tap_key(KeyCode::Escape);
     run.key(KeyCode::KeyN, Change::Down);
     assert_eq!(run.play.take_log(), Vec::<String>::new(), "no new world");
     run.key(KeyCode::KeyN, Change::Up);
-    ctrl(&mut run, KeyCode::KeyR);
-    run.key(KeyCode::KeyS, Change::Down);
-    let log = run.play.take_log();
-    assert_eq!(log[0], "replay: goal puzzle 105");
-    assert!(log[1].starts_with("new world: seed 2"), "{log:?}");
-    run.key(KeyCode::KeyS, Change::Up);
-    run.wait(3000);
-    ctrl(&mut run, KeyCode::KeyL);
-    run.tap_key(KeyCode::KeyN);
-    assert_eq!(run.play.take_requests(), []);
-    ctrl(&mut run, KeyCode::KeyL);
-    run.tap_key(KeyCode::Enter);
-    assert_eq!(run.play.take_requests(), [da_frontend::Request::Quit]);
-}
-
-/// The key B and the "New world" button of the web page ask first during a game, as
-/// Ctrl+N ("Nuevo Mundo"): N keeps the world, S makes the new one.
-#[test]
-#[ignore = "needs the original game files in binary/"]
-fn the_new_world_key_asks_first_as_ctrl_n() {
-    let mut run = Run::new();
-    run.wait(3000);
-    let b = |run: &mut Run, change: Change| {
-        run.play.key(
-            Device::KEYBOARD,
-            Some(KeyCode::KeyB),
-            Some('b'),
-            change,
-            run.time,
-        );
-    };
-    b(&mut run, Change::Down);
-    b(&mut run, Change::Up);
-    run.key(KeyCode::KeyN, Change::Down);
-    assert_eq!(run.play.take_log(), Vec::<String>::new(), "no new world");
-    run.key(KeyCode::KeyN, Change::Up);
-    b(&mut run, Change::Down);
-    b(&mut run, Change::Up);
+    run.play.new_world_command(run.time);
     run.key(KeyCode::KeyS, Change::Down);
     let log = run.play.take_log();
     assert!(log[0].starts_with("new world: seed"), "{log:?}");
+    run.key(KeyCode::KeyS, Change::Up);
+    run.wait(3000);
+    run.play.replay_story_command(run.time);
+    run.key(KeyCode::KeyS, Change::Down);
+    let log = run.play.take_log();
+    assert!(log[0].starts_with("replay: goal puzzle"), "{log:?}");
+    assert!(log[1].starts_with("new world: seed"), "{log:?}");
+    run.key(KeyCode::KeyS, Change::Up);
 }
 
-/// Ctrl+G asks the front end to save the world file. Ctrl+A asks first, then asks for a
-/// file: a world file gives the game back, another file shows string `0xE008`.
+/// "Guardar Mundo" asks the front end to save the world file. A world file opens the game
+/// again, another file shows string `0xE008`.
 #[test]
 #[ignore = "needs the original game files in binary/"]
-fn ctrl_g_saves_the_world_and_ctrl_a_opens_it() {
+fn the_world_saves_and_opens_again() {
     let mut run = Run::new();
     run.wait(3000);
-    let ctrl = |run: &mut Run, code: KeyCode| {
-        run.key(KeyCode::ControlLeft, Change::Down);
-        run.tap_key(code);
-        run.key(KeyCode::ControlLeft, Change::Up);
-    };
     let hero = run.hero();
-    ctrl(&mut run, KeyCode::KeyG);
+    run.play.save_world_command(run.time);
     let requests = run.play.take_requests();
     let [da_frontend::Request::SaveWorld { name, bytes }] = requests.as_slice() else {
         panic!("one save request: {requests:?}");
@@ -620,13 +576,6 @@ fn ctrl_g_saves_the_world_and_ctrl_a_opens_it() {
 
     run.tap_key(KeyCode::ArrowRight);
     run.wait(1000);
-    ctrl(&mut run, KeyCode::KeyA);
-    run.tap_key(KeyCode::KeyN);
-    assert_eq!(run.play.take_requests(), [], "N keeps the game");
-    ctrl(&mut run, KeyCode::KeyA);
-    run.tap_key(KeyCode::KeyS);
-    assert_eq!(run.play.take_requests(), [da_frontend::Request::OpenWorld]);
-
     run.play.open_world(b"not a world", run.time);
     let log = run.play.take_log();
     assert_eq!(log, ["Abrir Mundo: the file is not a world file"]);
@@ -639,7 +588,7 @@ fn ctrl_g_saves_the_world_and_ctrl_a_opens_it() {
     assert_eq!(run.hero(), hero, "the hero is back where the file has it");
 }
 
-/// The world file of Ctrl+G is the world file of the original, then an extension block
+/// The world file of "Guardar Mundo" is the world file of the original, then an extension block
 /// with the journal. "Abrir Mundo" puts the journal back. The world file of the original
 /// (the file without the block) opens with an empty journal. A damaged block opens the
 /// world from the original data, and the log tells why.
@@ -652,9 +601,7 @@ fn the_world_file_keeps_the_journal() {
     let journal = "DA-JOURNAL 2\n0\t0\t120\t\thero\t0\t\t\tHola\n";
     run.play.load_journal(journal).unwrap();
     assert!(!run.play.opened_without_journal(), "a new game");
-    run.key(KeyCode::ControlLeft, Change::Down);
-    run.tap_key(KeyCode::KeyG);
-    run.key(KeyCode::ControlLeft, Change::Up);
+    run.play.save_world_command(run.time);
     let requests = run.play.take_requests();
     let [da_frontend::Request::SaveWorld { name, bytes }] = requests.as_slice() else {
         panic!("one save request: {requests:?}");
@@ -702,73 +649,6 @@ fn the_world_file_keeps_the_journal() {
     assert_eq!(text, "DA-JOURNAL 2\n");
 }
 
-/// Ctrl+C opens the box of dialog 100; while it is open, the keys go to the box, and Enter
-/// closes it.
-#[test]
-#[ignore = "needs the original game files in binary/"]
-fn ctrl_c_shows_the_about_box() {
-    let mut run = Run::new();
-    run.wait(3000);
-    let ctrl = |run: &mut Run, code: KeyCode| {
-        run.key(KeyCode::ControlLeft, Change::Down);
-        run.key(code, Change::Down);
-        let log = run.play.take_log();
-        run.key(code, Change::Up);
-        run.key(KeyCode::ControlLeft, Change::Up);
-        log
-    };
-    let about = ["Acerca de: Sobre las Aventuras de Despacho"];
-    assert_eq!(ctrl(&mut run, KeyCode::KeyC), about);
-    assert_eq!(
-        ctrl(&mut run, KeyCode::KeyC),
-        Vec::<String>::new(),
-        "the box is open"
-    );
-    run.tap_key(KeyCode::Enter);
-    assert_eq!(ctrl(&mut run, KeyCode::KeyC), about);
-}
-
-/// F1 shows the contents topic of the help file; Tab and Enter follow a link, Backspace
-/// goes back, Escape closes the help. Ctrl+U shows the keys of the help.
-#[test]
-#[ignore = "needs the original game files in binary/"]
-fn f1_shows_the_help_and_its_links_work() {
-    let mut run = Run::new();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
-    run.play
-        .add_help_file(&std::fs::read(root.join("deskadv.hl_")).unwrap())
-        .unwrap();
-    run.wait(3000);
-    let press = |run: &mut Run, code: KeyCode| {
-        run.key(code, Change::Down);
-        let log = run.play.take_log();
-        run.key(code, Change::Up);
-        log
-    };
-    assert_eq!(
-        press(&mut run, KeyCode::F1),
-        ["Cómo Jugar: Guia de Indy's Desktop Adventures"]
-    );
-    assert_eq!(press(&mut run, KeyCode::Tab), Vec::<String>::new());
-    assert_eq!(press(&mut run, KeyCode::Enter), ["Cómo Jugar: LA HISTORIA"]);
-    assert_eq!(
-        press(&mut run, KeyCode::ArrowRight),
-        ["Cómo Jugar: CÓMO JUGAR"]
-    );
-    assert_eq!(
-        press(&mut run, KeyCode::Backspace),
-        ["Cómo Jugar: LA HISTORIA"]
-    );
-    assert_eq!(
-        press(&mut run, KeyCode::Backspace),
-        ["Cómo Jugar: Help Contents"]
-    );
-    press(&mut run, KeyCode::Escape);
-    run.key(KeyCode::ControlLeft, Change::Down);
-    assert_eq!(press(&mut run, KeyCode::KeyU), ["Uso de la Ayuda"]);
-    run.key(KeyCode::ControlLeft, Change::Up);
-}
-
 /// A new world over a game: the rings close the play area in 5 passes of 100 ms, the game
 /// waits, then the new world starts.
 #[test]
@@ -776,9 +656,7 @@ fn f1_shows_the_help_and_its_links_work() {
 fn a_new_world_closes_the_view_first() {
     let mut run = Run::new();
     run.wait(3000);
-    run.key(KeyCode::ControlLeft, Change::Down);
-    run.tap_key(KeyCode::KeyN);
-    run.key(KeyCode::ControlLeft, Change::Up);
+    run.play.new_world_command(run.time);
     run.key(KeyCode::KeyS, Change::Down);
     let start = run.time;
     run.play.advance_to(start);

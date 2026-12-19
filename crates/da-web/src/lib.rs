@@ -59,8 +59,6 @@ pub struct WebGame {
     gamepads: HashMap<u32, GamepadPoller>,
     /// The file of the last "Guardar Mundo", for the page to download.
     world_file: Option<Vec<u8>>,
-    /// "Abrir Mundo" asks the page for a file.
-    open_world: bool,
     /// The Rust UI, after `ui_start` (`ui.rs`).
     ui: Option<ui::WebUi>,
     /// The scripted player of the benchmark (`?bench`), after [`WebGame::bench_start`].
@@ -85,7 +83,6 @@ impl WebGame {
             play,
             gamepads: HashMap::new(),
             world_file: None,
-            open_world: false,
             ui: None,
             bench: None,
         })
@@ -185,12 +182,6 @@ impl WebGame {
         da_engine::world_file::DEFAULT_NAME.to_owned()
     }
 
-    /// Whether "Abrir Mundo" (Ctrl+A) asked for a file since the last call. Give the bytes
-    /// of the file to [`WebGame::open_world`].
-    pub fn take_open_world(&mut self) -> bool {
-        std::mem::take(&mut self.open_world)
-    }
-
     /// The world file of the game now, to keep for a reload (`Play::world_file_now`);
     /// `None` when the game cannot be saved now.
     #[must_use]
@@ -203,15 +194,11 @@ impl WebGame {
         self.play.open_world(bytes, duration(time_ms));
     }
 
-    /// Keeps the requests that a page can serve. A page cannot minimize the window of the
-    /// browser ("Escóndeme") or close itself ("Salir").
+    /// Keeps the world file of a "Guardar Mundo" for the page.
     fn take_requests(&mut self) {
         for request in self.play.take_requests() {
-            match request {
-                Request::SaveWorld { bytes, .. } => self.world_file = Some(bytes),
-                Request::OpenWorld => self.open_world = true,
-                Request::Minimize | Request::Quit => {}
-            }
+            let Request::SaveWorld { bytes, .. } = request;
+            self.world_file = Some(bytes);
         }
     }
 

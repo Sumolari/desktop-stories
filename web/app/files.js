@@ -55,15 +55,10 @@ export async function loadServedFiles(game, log) {
   });
 }
 
-/**
- * "Guardar Mundo" (Ctrl+G) downloads the world file. "Abrir Mundo" (Ctrl+A) asks for a
- * file. A browser shows the file box only just after a key or a click, so the page asks
- * for the file in the key event. `fileInput` is the hidden input for world files.
- */
-export function serveWorldFiles(game, fileInput) {
+/** "Guardar Mundo" downloads the world file. */
+export function serveWorldFiles(game) {
   const bytes = game.take_world_file();
   if (bytes) downloadFile(bytes, WebGame.world_file_name());
-  if (game.take_open_world()) fileInput.click();
 }
 
 /** How long the file of a download stays readable. */

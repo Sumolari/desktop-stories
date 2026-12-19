@@ -57,7 +57,7 @@ pub struct Hud {
     pub ended: Option<GameEnd>,
     /// The lines of the open dialog of the front end (menu questions, options, help).
     pub dialog: Option<Vec<String>>,
-    /// The selected inventory item, only in [`crate::UiMode::Modern`].
+    /// The selected inventory item.
     pub selected: Option<SelectedItem>,
 }
 

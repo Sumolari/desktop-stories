@@ -6,7 +6,6 @@
 mod audio;
 mod autoplay;
 pub mod frame_stats;
-mod help;
 mod hud;
 pub mod input;
 mod journal;
@@ -29,11 +28,11 @@ use da_engine::{
     Heading, MAX_TICK_LENGTH, MIN_PROFILE_TICK_LENGTH, MIN_TICK_LENGTH, Message, MouseAction,
     MouseEvent, Outcome, Point, Random, Scene, generator, map_view,
 };
+use da_formats::GameData;
 use da_formats::character::{CharacterKind, ITEM_FRAME};
 use da_formats::profile::Profile;
 use da_formats::save_extension::{self, ChunkId, Extension, ExtensionError};
 use da_formats::tile::TILE_SIZE;
-use da_formats::{GameData, ne};
 use da_input::{
     Bindings, Change, Control, ControlEvent, DPadDiagonals, Device, KeyCode, Mixer, PointerAction,
     PointerEvent, Transition,
@@ -44,14 +43,12 @@ use da_session::Session;
 pub use crate::audio::{AUDIO_RATE, DRIVER_FILES, MAX_VOLUME, Synthesizer, Volume};
 pub use crate::autoplay::{Autoplay, AutoplayStats, BENCHMARK_SEEDS};
 pub use crate::frame_stats::{FrameRates, FrameStats};
-pub use crate::help::HELP_FILE;
-use crate::help::{HelpKey, HelpView};
 pub use crate::hud::{CarriedItem, Hud, TextBubble};
-pub use crate::input::{Action, MENU_KEYS, default_bindings, gamepad_help, help_lines, key_help};
+pub use crate::input::{Action, debug_bindings};
 pub use crate::journal::{JournalEntry, JournalRequest, Speaker};
 use crate::motion::{Cells, Motion, slide_back};
 pub use crate::ring::{PlayAreaRing, PlayAreaTiles};
-pub use crate::selection::{ItemKind, SelectedItem, UiMode};
+pub use crate::selection::{ItemKind, SelectedItem};
 pub use crate::speakers::speaker_name;
 pub use crate::toggles::{TOGGLES, Toggle, ToggleInfo, Toggles};
 pub use crate::ui_bindings::{
@@ -150,9 +147,6 @@ fn seeded_world_options(world_size: u16) -> generator::Options {
 const NEW_WORLD_QUESTION: u16 = 0xE001;
 const REPLAY_QUESTION: u16 = 0xE009;
 const NO_STORY: u16 = 0xE01C;
-const QUIT_QUESTION: u16 = 0xE01B;
-const OPEN_WORLD_QUESTION: u16 = 3;
-const MUSIC_OFF_MESSAGE: u16 = 4;
 
 /// The fonts of the new UI, each with its license file (SIL Open Font License 1.1).
 const FONTS: [(&str, &str); 4] = [
@@ -224,8 +218,8 @@ pub fn notices() -> String {
     )
 }
 
-/// The dialog of "Acerca de".
-const ABOUT_DIALOG: u16 = 100;
+/// The name of the help file of the game, unpacked.
+pub const HELP_FILE: &str = "deskadv.hlp";
 /// The longest line of a dialog, in characters of the debug font.
 const DIALOG_LINE_LENGTH: usize = 44;
 /// The world sizes of the original: "Más pequeño" (1) to "Más grande" (3). The middle size
@@ -248,7 +242,9 @@ const COUNT: &str = "Count";
 /// with the music on (`seg4:0x9215`) write 1. When the start reads `PlayMusic=1` and
 /// `MIDILoad=-1`, the last run stopped before both: it shows string 4 and turns the
 /// music off. The start does this only on Windows 3.x (`seg3:0xDA3C`), so not with
-/// [`Toggle::Windows95Music`]; the two writes of 1 have no version test.
+/// [`Toggle::Windows95Music`]; the two writes of 1 have no version test. This program
+/// keeps the writes, for the original with the same profile, but not the guard (the
+/// user, 2026-12-15): a browser on a phone often ends a page with no clean exit.
 const MIDI_LOAD: &str = "MIDILoad";
 /// A section of `DESKADV.INI` that the original does not have: the value of each toggle
 /// (key: its name, value: 1 or 0), written when it changes.
@@ -319,8 +315,6 @@ pub struct Play {
     /// The seed that the player chose for the next new world (the New game dialog): that
     /// world comes from this seed alone (see [`Play::new_world_from_seed_command`]).
     chosen_seed: Option<i32>,
-    /// What the [`MIDI_LOAD`] guard did at the last profile load.
-    music_guard: MusicGuard,
     /// The Ctrl and Shift keys that are down.
     modifiers: Modifiers,
     /// The window of the front end has the focus (the main window of the original is
@@ -330,8 +324,6 @@ pub struct Play {
     dialog: Option<Dialog>,
     /// The help file of "Cómo Jugar", from [`Play::add_help_file`].
     help: Option<HelpFile>,
-    /// The help viewer while it shows.
-    help_view: Option<HelpView>,
     /// A new world that waits for the end of the world start effect.
     world_start: Option<WorldStart>,
     /// The pass of the world start effect that the picture shows.
@@ -349,22 +341,10 @@ pub struct Play {
 /// Something that only the front end can do, for a command of the original.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
-    /// "Escóndeme" (Ctrl+E, command 0x8001, `seg4:0xADCC`): the original posts
-    /// `WM_SYSCOMMAND` `SC_MINIMIZE` to its main window. The window is then not active,
-    /// so the game pauses.
-    Minimize,
-    /// "Salir" (Ctrl+L, `seg4:0x918E`) after its question `0xE01B`: the original puts
-    /// back a carried item first (the dialog does the same here: the window is not
-    /// active), and on "Sí" it ends.
-    Quit,
     /// "Guardar Mundo" (Ctrl+G, `seg3:0xC458`): the original shows a save box with the
     /// name `name` and the filter `*.wld`, and writes `bytes` to the file chosen. The game
     /// pauses while the box is open, because its window is not active.
     SaveWorld { name: &'static str, bytes: Vec<u8> },
-    /// "Abrir Mundo" (Ctrl+A, `seg3:0xCC20`) after its question: the original shows an open
-    /// box with the filter `*.wld`. Give the bytes of the file chosen to
-    /// [`Play::open_world`].
-    OpenWorld,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -395,122 +375,18 @@ struct Dialog {
     kind: DialogKind,
 }
 
-/// What the [`MIDI_LOAD`] guard did at the last profile load.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum MusicGuard {
-    #[default]
-    Quiet,
-    /// It turned the music off and showed string 4.
-    TurnedMusicOff,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DialogKind {
     /// "Aceptar" only: Enter, Space, Escape or a click closes it.
     Information,
     /// A Yes/No box: the command runs on "Sí".
     Question(Question),
-    /// A dialog with a scroll bar, "Aceptar" and "Cancelar".
-    Slider(Slider),
-    /// The help viewer of "Cómo Jugar" ([`HelpView`]).
-    Help,
-}
-
-/// The scroll bar dialogs of the menu "Opciones". Each one keeps the value on "Aceptar"
-/// only. The dialog field starts with the option value, not limited to the range, and each
-/// scroll action puts the thumb position in it (`seg4:0xDB4F`). So "Aceptar" without a
-/// move keeps a difficulty or a world size of the profile that is outside the range. The
-/// speed dialog limits the value before it opens (`seg4:0x93A0`). The keys of the scroll bar: Left and Up one less, Right and Down one more, Page
-/// Up and Page Down a tenth of the range (`(max - min + 1) / 10`, so 0 for the world
-/// size), Home the least, End the most (`seg4:0xD73E`, `seg4:0xD948`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Setting {
-    /// "Dificultad de los Combates" (Ctrl+D, `seg4:0x924E`, dialog 111): `+0x109A`,
-    /// 1 to 100.
-    Difficulty,
-    /// "Velocidad del Juego" (Ctrl+V, `seg4:0x937C`, dialog 215): 1 to 90 for a timer
-    /// interval of 186 - value milliseconds, kept in 96 to 185.
-    Speed,
-    /// "Control del Mundo" (Ctrl+O, `seg4:0x949A`, dialog 218): the size of the next
-    /// world (`+0x109E`), 1 to 3.
-    WorldSize,
-}
-
-/// The timer interval of the speed dialog is this number less the value.
-const SPEED_SCALE: i32 = 186;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Slider {
-    setting: Setting,
-    value: i32,
-    moved: bool,
-}
-
-impl Setting {
-    fn range(self) -> (i32, i32) {
-        match self {
-            Self::Difficulty => (1, 100),
-            Self::Speed => (1, 90),
-            Self::WorldSize => (1, 3),
-        }
-    }
-
-    /// The title, the text above the scroll bar, and the labels at its two ends.
-    fn texts(self) -> [&'static str; 4] {
-        match self {
-            Self::Difficulty => ["Dificultad de los Combates", "", "Fáciles", "Difíciles"],
-            Self::Speed => ["Velocidad del Juego", "", "Lento", "Rápido"],
-            Self::WorldSize => [
-                "Control del Mundo",
-                "Crear el SIGUIENTE Mundo...",
-                "Más pequeño",
-                "Más grande",
-            ],
-        }
-    }
-}
-
-impl Slider {
-    /// The new value for a key of the scroll bar, or `None` for another key.
-    fn moved(self, code: KeyCode) -> Option<i32> {
-        let (min, max) = self.setting.range();
-        let page = (max - min + 1) / 10;
-        let value = match code {
-            KeyCode::ArrowLeft | KeyCode::ArrowUp => self.value - 1,
-            KeyCode::ArrowRight | KeyCode::ArrowDown => self.value + 1,
-            KeyCode::PageUp => self.value - page,
-            KeyCode::PageDown => self.value + page,
-            KeyCode::Home => min,
-            KeyCode::End => max,
-            _ => return None,
-        };
-        Some(value.clamp(min, max))
-    }
-
-    fn lines(self) -> Vec<String> {
-        const BAR: i32 = 20;
-        let [title, text, low, high] = self.setting.texts();
-        let (min, max) = self.setting.range();
-        let filled = (self.value - min) * BAR / (max - min).max(1);
-        let bar: String = (0..=BAR)
-            .map(|place| if place == filled { '#' } else { '-' })
-            .collect();
-        let mut lines = vec![title.to_owned()];
-        if !text.is_empty() {
-            lines.push(text.to_owned());
-        }
-        lines.push(format!("{low} {bar} {high}"));
-        lines.push("Flechas: mover   Aceptar: Enter   Cancelar: Esc".to_owned());
-        lines
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Question {
     NewWorld,
     ReplayStory,
-    OpenWorld,
-    Quit,
 }
 
 /// `text` in lines of at most `length` characters, broken between words.
@@ -554,7 +430,7 @@ impl Play {
             walk_ticks: 0,
             motion: Motion::default(),
             frame_stats: FrameStats::default(),
-            mixer: Mixer::new(default_bindings()),
+            mixer: Mixer::new(Bindings::new()),
             d_pad: DPadDiagonals::default(),
             world_options: generator::Options {
                 world_size: WORLD_SIZE,
@@ -567,12 +443,10 @@ impl Play {
             difficulty: DEFAULT_DIFFICULTY,
             next_world_seed: FIRST_WORLD_SEED,
             chosen_seed: None,
-            music_guard: MusicGuard::Quiet,
             modifiers: Modifiers::default(),
             window_active: true,
             dialog: None,
             help: None,
-            help_view: None,
             world_start: None,
             shown_world_start_pass: None,
             requests: Vec::new(),
@@ -805,7 +679,7 @@ impl Play {
         self.profile_changes += 1;
     }
 
-    /// The combat difficulty ([`Setting::Difficulty`]).
+    /// The combat difficulty.
     #[must_use]
     pub fn difficulty(&self) -> u16 {
         self.difficulty
@@ -821,7 +695,7 @@ impl Play {
         self.profile_changes += 1;
     }
 
-    /// The interval of the game timer ([`Setting::Speed`]).
+    /// The interval of the game timer.
     #[must_use]
     pub fn tick_length(&self) -> Duration {
         self.tick_length
@@ -876,46 +750,14 @@ impl Play {
             .set_muted(profile.int(VOLUME_SECTION, MUTED_KEY, 0) != 0);
         self.read_ui_bindings(&profile);
         self.profile = profile;
-        self.music_guard = MusicGuard::Quiet;
         self.select_saved_synthesizer();
         self.apply_debug_toggle_defaults();
         if self.toggles.is_on(Toggle::Windows95Music) {
             return;
         }
-        let midi_load = self.profile.int(OPTIONS, MIDI_LOAD, -1);
-        if self.profile.int(OPTIONS, PLAY_MUSIC, -1) == 1 && midi_load == -1 {
-            self.profile.set_int(OPTIONS, PLAY_MUSIC, 0);
-            self.audio.set_play_music(false);
-            self.profile_changes += 1;
-            self.music_guard = MusicGuard::TurnedMusicOff;
-            let mut lines = wrap(self.string(MUSIC_OFF_MESSAGE), DIALOG_LINE_LENGTH);
-            lines.push("Aceptar: Enter".to_owned());
-            self.open_dialog(lines, DialogKind::Information);
-        } else if midi_load == 1 {
+        if self.profile.int(OPTIONS, MIDI_LOAD, -1) == 1 {
             self.profile.set_int(OPTIONS, MIDI_LOAD, -1);
             self.profile_changes += 1;
-        }
-    }
-
-    /// The new UI has no [`MIDI_LOAD`] guard (the user, 2026-12-15): a browser on a phone
-    /// often ends a page with no clean exit, so the guard turned the music off at the next
-    /// start. The guard runs at the profile load, before the UI sets its mode: this turns
-    /// the music on again and closes string 4.
-    pub(crate) fn undo_music_guard(&mut self) {
-        if std::mem::take(&mut self.music_guard) == MusicGuard::Quiet {
-            return;
-        }
-        self.profile.set_int(OPTIONS, PLAY_MUSIC, 1);
-        self.audio.set_play_music(true);
-        self.profile_changes += 1;
-        if self
-            .dialog
-            .as_ref()
-            .is_some_and(|dialog| dialog.kind == DialogKind::Information)
-        {
-            self.dialog = None;
-            self.sync_active();
-            self.redraw = true;
         }
     }
 
@@ -1163,17 +1005,6 @@ impl Play {
         }
     }
 
-    #[must_use]
-    pub fn bindings(&self) -> &Bindings<Action> {
-        self.mixer.bindings()
-    }
-
-    /// Uses other bindings from `time` of the front-end clock on.
-    pub fn set_bindings(&mut self, bindings: Bindings<Action>, time: Duration) {
-        let transitions = self.mixer.set_bindings(bindings, Device::KEYBOARD, time);
-        self.run(&transitions);
-    }
-
     /// Gives a keyboard key of `device` at `time` of the front-end clock: `code` is its
     /// place, if the platform knows it, and `character` the character that it types. A
     /// repeat of a held key is a [`Change::Down`] again. Returns whether the key has an
@@ -1200,80 +1031,6 @@ impl Play {
         self.sync_bindings(time);
         if let Some(used) = self.modern_key(device, code, character, change, time) {
             return used;
-        }
-        if code == Some(KeyCode::F1) && change == Change::Down && !self.modifiers.ctrl {
-            self.open_help(time);
-            return true;
-        }
-        if code == Some(KeyCode::F8)
-            && change == Change::Down
-            && self.modifiers.ctrl
-            && self.ui_mode() == UiMode::Classic
-        {
-            self.state_information(time);
-            return true;
-        }
-        if change == Change::Down && self.modifiers.ctrl {
-            match code {
-                Some(KeyCode::KeyS) => {
-                    self.audio.play_sound = !self.audio.play_sound;
-                    self.option_changed("sound", self.audio.play_sound);
-                    return true;
-                }
-                Some(KeyCode::KeyM) => {
-                    self.audio.set_play_music(!self.audio.play_music);
-                    self.option_changed("music", self.audio.play_music);
-                    return true;
-                }
-                Some(KeyCode::KeyN) => {
-                    self.menu_command(Question::NewWorld, true, time);
-                    return true;
-                }
-                Some(KeyCode::KeyL) => {
-                    self.menu_command(Question::Quit, true, time);
-                    return true;
-                }
-                Some(KeyCode::KeyD) => {
-                    self.open_slider(Setting::Difficulty, time);
-                    return true;
-                }
-                Some(KeyCode::KeyV) => {
-                    self.open_slider(Setting::Speed, time);
-                    return true;
-                }
-                Some(KeyCode::KeyO) => {
-                    self.open_slider(Setting::WorldSize, time);
-                    return true;
-                }
-                Some(KeyCode::KeyE) => {
-                    self.minimize(time);
-                    return true;
-                }
-                Some(KeyCode::KeyR) => {
-                    self.menu_command(Question::ReplayStory, true, time);
-                    return true;
-                }
-                Some(KeyCode::KeyA) => {
-                    self.menu_command(Question::OpenWorld, true, time);
-                    return true;
-                }
-                Some(KeyCode::KeyG) => {
-                    self.save_world(time);
-                    return true;
-                }
-                Some(KeyCode::KeyC) => {
-                    self.about(time);
-                    return true;
-                }
-                Some(KeyCode::KeyU) => {
-                    self.catch_up(time);
-                    self.log.push("Uso de la Ayuda".to_owned());
-                    let lines = help::using_help();
-                    self.open_dialog(lines, DialogKind::Information);
-                    return true;
-                }
-                _ => {}
-            }
         }
         let Some(transitions) = self.mixer.key(device, code, character, change, time) else {
             if device == Device::KEYBOARD {
@@ -1333,90 +1090,6 @@ impl Play {
         self.help.as_ref()
     }
 
-    /// "Cómo Jugar" (F1): the contents topic of the help file.
-    fn open_help(&mut self, time: Duration) {
-        self.catch_up(time);
-        let Some(help) = &self.help else {
-            self.log
-                .push(format!("Cómo Jugar: no help file {HELP_FILE}"));
-            let lines = vec![
-                "Cómo Jugar".to_owned(),
-                format!(
-                    "No se encuentra el fichero de ayuda {}.",
-                    HELP_FILE.to_uppercase()
-                ),
-                "Aceptar: Enter".to_owned(),
-            ];
-            self.open_dialog(lines, DialogKind::Information);
-            return;
-        };
-        let view = HelpView::default();
-        let lines = view.lines(help);
-        self.log.push(format!("Cómo Jugar: {}", help.title));
-        self.help_view = Some(view);
-        self.open_dialog(lines, DialogKind::Help);
-    }
-
-    fn help_key(&mut self, code: KeyCode, time: Duration) {
-        let (Some(help), Some(view), Some(dialog)) =
-            (&self.help, &mut self.help_view, &mut self.dialog)
-        else {
-            return;
-        };
-        let topic = view.topic;
-        match view.key(help, code, self.modifiers.shift) {
-            HelpKey::Changed => {
-                dialog.lines = view.lines(help);
-                if view.topic != topic
-                    && let Some(shown) = help.topics.get(view.topic)
-                {
-                    self.log.push(format!("Cómo Jugar: {}", shown.title));
-                }
-                self.redraw = true;
-            }
-            HelpKey::Close => {
-                self.help_view = None;
-                self.close_dialog(time);
-            }
-            HelpKey::Nothing => {}
-        }
-    }
-
-    /// "Acerca de" (Ctrl+C): the texts of dialog 100 of the program, without its icon.
-    fn about(&mut self, time: Duration) {
-        self.catch_up(time);
-        let Some(dialog) = self.game.dialogs.get(&ABOUT_DIALOG) else {
-            return;
-        };
-        let mut controls: Vec<_> = dialog
-            .controls
-            .iter()
-            .filter_map(|control| match &control.text {
-                ne::Id::Name(text) if !text.is_empty() => Some((control, text.as_str())),
-                _ => None,
-            })
-            .collect();
-        controls.sort_by_key(|(control, _)| {
-            (control.class == "button", control.rect[1], control.rect[0])
-        });
-        let mut lines = vec![dialog.caption.clone()];
-        for (control, text) in controls {
-            if control.class == "button" {
-                lines.push(format!("{text}: Enter"));
-                continue;
-            }
-            for line in text.split('\n').map(str::trim_end) {
-                if line.chars().count() <= DIALOG_LINE_LENGTH {
-                    lines.push(line.to_owned());
-                } else {
-                    lines.extend(wrap(line, DIALOG_LINE_LENGTH));
-                }
-            }
-        }
-        self.log.push(format!("Acerca de: {}", dialog.caption));
-        self.open_dialog(lines, DialogKind::Information);
-    }
-
     fn open_dialog(&mut self, lines: Vec<String>, kind: DialogKind) {
         self.dialog = Some(Dialog { lines, kind });
         self.sync_active();
@@ -1469,37 +1142,13 @@ impl Play {
                     self.close_dialog(time);
                 }
             }
-            DialogKind::Help => self.help_key(code, time),
-            DialogKind::Slider(slider) => {
-                if let Some(value) = slider.moved(code) {
-                    let slider = Slider {
-                        value,
-                        moved: true,
-                        ..slider
-                    };
-                    dialog.kind = DialogKind::Slider(slider);
-                    dialog.lines = slider.lines();
-                    self.redraw = true;
-                } else if accept {
-                    self.close_dialog(time);
-                    self.set_setting(slider);
-                } else if code == KeyCode::Escape {
-                    self.close_dialog(time);
-                }
-            }
         }
     }
 
-    /// "Escóndeme": its menu item is off in the modes 1 and 6 (`seg5:0x0C52`).
-    fn minimize(&mut self, time: Duration) {
-        self.catch_up(time);
-        let allowed = self
-            .session
-            .as_ref()
-            .is_none_or(|session| !session.state().in_zone_change());
-        if allowed {
-            self.requests.push(Request::Minimize);
-        }
+    /// The bindings of the mixer: the table of the controls, as the mixer has it.
+    #[must_use]
+    pub fn bindings(&self) -> &Bindings<Action> {
+        self.mixer.bindings()
     }
 
     /// Runs the ticks of the game until `time`.
@@ -1510,71 +1159,11 @@ impl Play {
         }
     }
 
-    /// Opens the dialog of an option with its value of now.
-    fn open_slider(&mut self, setting: Setting, time: Duration) {
-        self.catch_up(time);
-        let tick = i32::try_from(self.tick_length.as_millis()).unwrap_or(0);
-        let value = match setting {
-            Setting::Difficulty => i32::from(self.difficulty),
-            Setting::Speed => SPEED_SCALE - tick,
-            Setting::WorldSize => i32::from(self.world_options.world_size),
-        };
-        let (min, max) = setting.range();
-        let slider = Slider {
-            setting,
-            value: value.clamp(min, max),
-            moved: false,
-        };
-        self.open_dialog(slider.lines(), DialogKind::Slider(slider));
-    }
-
-    /// "Aceptar" of an option dialog.
-    fn set_setting(
-        &mut self,
-        Slider {
-            setting,
-            value,
-            moved,
-        }: Slider,
-    ) {
-        if !moved && setting != Setting::Speed {
-            return;
-        }
-        let value = u16::try_from(value).unwrap_or(0);
-        match setting {
-            Setting::Difficulty => {
-                self.difficulty = value;
-                if let Some(session) = &mut self.session {
-                    session.state_mut().world.set_difficulty(value);
-                }
-                self.log.push(format!("difficulty: {value}"));
-            }
-            Setting::Speed => {
-                let millis = SPEED_SCALE - i32::from(value);
-                let length = Duration::from_millis(u64::try_from(millis).unwrap_or(0));
-                self.tick_length = length.clamp(MIN_TICK_LENGTH, MAX_TICK_LENGTH);
-                if let Some(session) = &mut self.session {
-                    session.state_mut().set_tick_length(self.tick_length);
-                }
-                self.log
-                    .push(format!("tick length: {} ms", self.tick_length.as_millis()));
-            }
-            Setting::WorldSize => {
-                self.set_world_size(value);
-                self.log.push(format!("world size: {value}"));
-            }
-        }
-        self.profile_changes += 1;
-    }
-
-    /// "Nuevo Mundo" (Ctrl+N, `seg3:0xC308`), "Repetir Historia" (Ctrl+R, `seg5:0x0DC8`),
-    /// "Abrir Mundo" (Ctrl+A, `seg3:0xCC20`) or "Salir" (Ctrl+L). While a game runs and has
-    /// not ended (`+0x50` = 0), the original first asks (for "Salir" always) with a Yes/No
-    /// box, string `0xE001`, `0xE009`, 3 or `0xE01B`. `MB_YESNO`: Enter, Space, S of a
-    /// Spanish Windows or Y of an English one is "Sí", N is "No", Escape does nothing
-    /// (QEMU).
-    /// "Nuevo Mundo" as the menu gives it (Ctrl+N): during a game, the Yes/No question
-    /// first. For the buttons and keys of the front ends that start a new world.
+    /// "Nuevo Mundo" (Ctrl+N, `seg3:0xC308`) as the menu gives it. While a game runs and
+    /// has not ended (`+0x50` = 0), the original first asks with a Yes/No box, string
+    /// `0xE001`. `MB_YESNO`: Enter, Space, S of a Spanish Windows or Y of an English one is
+    /// "Sí", N is "No", Escape does nothing (QEMU). For the buttons and keys of the front
+    /// ends that start a new world.
     pub fn new_world_command(&mut self, time: Duration) {
         self.menu_command(Question::NewWorld, true, time);
     }
@@ -1626,19 +1215,17 @@ impl Play {
     }
 
     /// Closes the open dialog of the front end as its "OK" button (`ok`) or its "Cancel"
-    /// button does: the command of a question runs only on OK ("Sí"), and a setting
-    /// changes only on OK.
+    /// button does: the command of a question runs only on OK ("Sí").
     pub fn answer_dialog(&mut self, ok: bool, time: Duration) {
         let Some(dialog) = &self.dialog else {
             return;
         };
         let kind = dialog.kind;
-        self.help_view = None;
         self.close_dialog(time);
-        match kind {
-            DialogKind::Question(question) if ok => self.menu_command(question, false, time),
-            DialogKind::Slider(slider) if ok => self.set_setting(slider),
-            _ => {}
+        if let DialogKind::Question(question) = kind
+            && ok
+        {
+            self.menu_command(question, false, time);
         }
         if matches!(kind, DialogKind::Question(Question::NewWorld)) && !ok {
             self.chosen_seed = None;
@@ -1647,32 +1234,16 @@ impl Play {
 
     fn menu_command(&mut self, command: Question, ask: bool, time: Duration) {
         self.catch_up(time);
-        // The new UI has no menu: its dialogs replace the whole game state, so they need no
-        // menu item that is on (a speech, a carried or found item, the map, a zone change).
-        let modern = self.ui_mode() == UiMode::Modern && command != Question::Quit;
-        let allowed = modern
-            || self.session.as_ref().is_none_or(|session| {
-                let state = session.state();
-                match command {
-                    Question::Quit => !state.in_zone_change(),
-                    Question::NewWorld | Question::ReplayStory | Question::OpenWorld => {
-                        state.world_commands_allowed()
-                    }
-                }
-            });
-        if !allowed {
-            return;
-        }
+        // The UI has no menu: its dialogs replace the whole game state, so they need no menu
+        // item that is on (a speech, a carried or found item, the map, a zone change).
         let in_game = self
             .session
             .as_ref()
             .is_some_and(|session| session.state().world.ended.is_none());
-        if ask && (in_game || command == Question::Quit) {
+        if ask && in_game {
             let string = match command {
                 Question::NewWorld => NEW_WORLD_QUESTION,
                 Question::ReplayStory => REPLAY_QUESTION,
-                Question::OpenWorld => OPEN_WORLD_QUESTION,
-                Question::Quit => QUIT_QUESTION,
             };
             let mut lines = wrap(self.string(string), DIALOG_LINE_LENGTH);
             lines.push("Sí: Enter, S o Y   No: N".to_owned());
@@ -1682,15 +1253,6 @@ impl Play {
         let started = match command {
             Question::NewWorld => self.start_world(),
             Question::ReplayStory => self.replay_story(),
-            Question::OpenWorld => {
-                self.requests.push(Request::OpenWorld);
-                Ok(())
-            }
-            Question::Quit => {
-                self.exit();
-                self.requests.push(Request::Quit);
-                Ok(())
-            }
         };
         if let Err(error) = started {
             self.log.push(error);
@@ -1828,14 +1390,6 @@ impl Play {
     /// A string of the string table of the program.
     fn string(&self, id: u16) -> &str {
         self.game.strings.get(&id).map_or("", String::as_str)
-    }
-
-    /// "Sonido Activado" (Ctrl+S, `seg3:0xC0B2`) or "Música Activada" (Ctrl+M,
-    /// `seg3:0xC140`) changed.
-    fn option_changed(&mut self, name: &str, on: bool) {
-        self.profile_changes += 1;
-        self.log
-            .push(format!("{name} {}", if on { "on" } else { "off" }));
     }
 
     /// "Aceptar" of the Ctrl+F8 dialog, or an answer to a question.
@@ -2114,7 +1668,7 @@ impl Play {
         }
     }
 
-    /// The buttons of the active actions. In [`UiMode::Modern`], Talk/use also takes a
+    /// The buttons of the active actions. Talk/use also takes a
     /// found item, as Attack and a click (the original takes it only with Attack).
     fn held_buttons(&self) -> Buttons {
         let held = self
@@ -2133,7 +1687,7 @@ impl Play {
             .session
             .as_ref()
             .is_some_and(|session| session.state().found_item.is_some());
-        if self.ui_mode() == UiMode::Modern && found_item && held.contains(Buttons::ACTION) {
+        if found_item && held.contains(Buttons::ACTION) {
             held.with(Buttons::ATTACK)
         } else {
             held
@@ -2474,7 +2028,7 @@ impl Play {
                 self.log
                     .push(format!("synthesizer: {}", self.synthesizer().name()));
             }
-            Action::DropItem(index) if self.select_with_key(index) => {}
+            Action::DropItem(index) => self.select_item(index),
             Action::UseSelectedItem => self.use_selected_on_hero(time),
             Action::DeselectItem => self.deselect_item(),
             Action::Ui(action) => self.ui_action(action),
@@ -2505,10 +2059,6 @@ impl Play {
             }
             Action::Inventory => self.log_inventory(),
             Action::Pause => session.queue(Command::Pause),
-            Action::DropItem(index) => match state.world.inventory.get(index) {
-                Some(&item) => session.queue(Command::DropItemOnHero { item }),
-                None => self.log.push(format!("no item {}", index + 1)),
-            },
             Action::Faster | Action::Slower => {
                 let length = state.tick_length();
                 let changed = if key == Action::Faster {
@@ -2523,6 +2073,7 @@ impl Play {
                     .push(format!("tick length: {} ms", self.tick_length.as_millis()));
             }
             Action::Button(_)
+            | Action::DropItem(_)
             | Action::StartupImage
             | Action::NextZone
             | Action::PreviousZone
@@ -2817,7 +2368,7 @@ mod tests {
         assert_eq!(item.rgba.len(), TILE_SIZE * TILE_SIZE * 4);
     }
 
-    /// As the original in QEMU: Down and Up scroll a long text by one line, until its last
+    /// As Down and Up of the original in QEMU: the scroll actions scroll a long text by one line, until its last
     /// line shows; a new text starts at its first line.
     #[test]
     fn up_and_down_scroll_the_open_text() {
@@ -2833,13 +2384,13 @@ mod tests {
         };
         let long = ["a"; 7].join("\n");
         open(&mut play, &long);
-        tap(&mut play, Action::Button(Buttons::DOWN));
+        tap(&mut play, Action::Ui(UiAction::ScrollDown));
         assert_eq!(play.text_scroll(), 1);
         for _ in 0..5 {
-            tap(&mut play, Action::Button(Buttons::DOWN));
+            tap(&mut play, Action::Ui(UiAction::ScrollDown));
         }
         assert_eq!(play.text_scroll(), 2, "7 lines, 5 show");
-        tap(&mut play, Action::Button(Buttons::UP));
+        tap(&mut play, Action::Ui(UiAction::ScrollUp));
         assert_eq!(play.text_scroll(), 1);
         open(&mut play, &format!("{long}\nb"));
         assert_eq!(play.text_scroll(), 0);
@@ -3162,18 +2713,6 @@ mod tests {
         play.load_profile("[OPTIONS]\r\nWorldSize=7\r\n");
         assert_eq!(play.world_size(), 7);
         assert!(play.profile_text().contains("WorldSize=7\r\n"));
-        play.open_slider(Setting::WorldSize, Duration::ZERO);
-        assert!(matches!(
-            play.dialog.as_ref().map(|dialog| &dialog.kind),
-            Some(DialogKind::Slider(Slider { value: 3, .. }))
-        ));
-        // QEMU 2026-12-09: "Aceptar" without a move writes WorldSize=7 again.
-        key(&mut play, KeyCode::Enter, Change::Down, Duration::ZERO);
-        assert_eq!(play.world_size(), 7);
-        play.open_slider(Setting::WorldSize, Duration::ZERO);
-        key(&mut play, KeyCode::ArrowRight, Change::Down, Duration::ZERO);
-        key(&mut play, KeyCode::Enter, Change::Down, Duration::ZERO);
-        assert_eq!(play.world_size(), 3);
     }
 
     #[test]
@@ -3181,17 +2720,19 @@ mod tests {
         let mut play = Play::new(test_game::game(), 0);
         play.load_profile("");
         play.start(0).unwrap();
-        play.open_slider(Setting::WorldSize, Duration::ZERO);
-        key(&mut play, KeyCode::ArrowLeft, Change::Down, Duration::ZERO);
+        let seed = play.world_seed();
+        play.new_world_command(Duration::ZERO);
+        assert!(play.dialog.is_some(), "the question");
         play.answer_dialog(false, Duration::ZERO);
         assert!(play.dialog.is_none());
-        assert_eq!(play.world_size(), WORLD_SIZE);
-        play.open_slider(Setting::WorldSize, Duration::ZERO);
-        key(&mut play, KeyCode::ArrowLeft, Change::Down, Duration::ZERO);
-        play.answer_dialog(true, Duration::ZERO);
-        assert_eq!(play.world_size(), 1);
+        assert_eq!(play.world_seed(), seed, "Cancel keeps the world");
+        play.set_debug_mode(true);
+        assert!(play.debug_action("state-information", Duration::ZERO));
+        assert!(play.dialog.is_some());
         play.answer_dialog(true, Duration::ZERO);
         assert!(play.dialog.is_none());
+        play.answer_dialog(true, Duration::ZERO);
+        assert!(play.dialog.is_none(), "no dialog, no change");
     }
 
     #[test]
@@ -3212,59 +2753,6 @@ mod tests {
             "[OPTIONS]\r\nPlayMusic=0\r\nMIDILoad=-1\r\nDifficulty=80\r\nGameSpeed=95\r\n\
              WorldSize=3\r\nCount=4\r\nPlaySound=1\r\n\r\n[Recent File List]\r\n\
              File1=C:\\DESKTOP.DAW\r\n"
-        );
-    }
-
-    #[test]
-    fn the_option_dialogs_keep_a_value_on_aceptar_only() {
-        let mut play = Play::new(test_game::game(), 0);
-        play.load_profile("");
-        play.start(0).unwrap();
-        let at = Duration::ZERO;
-        let dialog = |play: &mut Play, letter: KeyCode, keys: &[KeyCode]| {
-            key(play, KeyCode::ControlLeft, Change::Down, at);
-            key(play, letter, Change::Down, at);
-            key(play, letter, Change::Up, at);
-            key(play, KeyCode::ControlLeft, Change::Up, at);
-            for &code in keys {
-                key(play, code, Change::Down, at);
-                key(play, code, Change::Up, at);
-            }
-            assert!(play.dialog.is_none());
-        };
-        dialog(
-            &mut play,
-            KeyCode::KeyV,
-            &[KeyCode::ArrowRight, KeyCode::Enter],
-        );
-        assert_eq!(play.tick_length, Duration::from_millis(139));
-        dialog(&mut play, KeyCode::KeyV, &[KeyCode::End, KeyCode::Enter]);
-        assert_eq!(play.tick_length, MIN_TICK_LENGTH);
-        dialog(
-            &mut play,
-            KeyCode::KeyD,
-            &[KeyCode::PageDown, KeyCode::Escape],
-        );
-        assert_eq!(play.difficulty, 50);
-        dialog(
-            &mut play,
-            KeyCode::KeyD,
-            &[KeyCode::PageDown, KeyCode::Enter],
-        );
-        assert_eq!(play.difficulty, 60);
-        let state = play.session.as_ref().unwrap().state();
-        assert_eq!(state.world.difficulty(), 60);
-        dialog(
-            &mut play,
-            KeyCode::KeyO,
-            &[KeyCode::PageDown, KeyCode::Enter],
-        );
-        assert_eq!(play.world_size(), 2, "the page of the world size is 0");
-        dialog(&mut play, KeyCode::KeyO, &[KeyCode::Home, KeyCode::Enter]);
-        assert_eq!(play.world_size(), 1);
-        assert!(
-            play.profile_text()
-                .contains("Difficulty=60\r\nGameSpeed=96\r\nWorldSize=1")
         );
     }
 
@@ -3330,8 +2818,8 @@ mod tests {
         };
         wait(&mut play, 1000);
         let at = wait(&mut play, 0);
-        key(&mut play, KeyCode::ControlLeft, Change::Down, at);
-        key(&mut play, KeyCode::F8, Change::Down, at);
+        play.set_debug_mode(true);
+        assert!(play.debug_action("state-information", at));
         let at = wait(&mut play, 100);
         assert!(paused(&play));
         assert!(
@@ -3368,7 +2856,7 @@ mod tests {
     }
 
     #[test]
-    fn the_midi_load_guard_turns_the_music_off_after_a_run_that_stopped_early() {
+    fn the_midi_load_key_is_kept_and_the_music_stays_on() {
         let mut play = Play::new(test_game::game(), 0);
         play.load_profile("[OPTIONS]\r\nPlayMusic=1\r\nMIDILoad=1\r\n");
         assert!(play.dialog.is_none());
@@ -3378,39 +2866,11 @@ mod tests {
 
         let mut stopped = Play::new(test_game::game(), 0);
         stopped.load_profile("[OPTIONS]\r\nPlayMusic=1\r\nMIDILoad=-1\r\n");
-        assert!(stopped.dialog.is_some(), "string 4");
-        assert!(!stopped.audio.play_music);
-        assert!(
-            stopped
-                .profile_text()
-                .contains("PlayMusic=0\r\nMIDILoad=-1\r\n")
-        );
+        assert!(stopped.dialog.is_none(), "no string 4");
+        assert!(stopped.audio.play_music);
+        assert!(stopped.profile_text().contains("PlayMusic=1\r\n"));
         stopped.exit();
-        assert!(
-            stopped.profile_text().contains("MIDILoad=-1\r\n"),
-            "the music is off"
-        );
-    }
-
-    /// The new UI undoes the guard: the music stays on and string 4 closes. The classic
-    /// view keeps it.
-    #[test]
-    fn the_new_ui_has_no_midi_load_guard() {
-        let stopped = "[OPTIONS]\r\nPlayMusic=1\r\nMIDILoad=-1\r\n";
-        let mut classic = Play::new(test_game::game(), 0);
-        classic.load_profile(stopped);
-        classic.set_ui_mode(UiMode::Classic);
-        assert!(!classic.audio.play_music);
-        assert!(classic.dialog.is_some());
-
-        let mut modern = Play::new(test_game::game(), 0);
-        modern.load_profile(stopped);
-        modern.set_ui_mode(UiMode::Modern);
-        assert!(modern.audio.play_music);
-        assert!(modern.dialog.is_none(), "no string 4");
-        assert!(modern.profile_text().contains("PlayMusic=1\r\n"));
-        modern.exit();
-        assert!(modern.profile_text().contains("MIDILoad=1\r\n"));
+        assert!(stopped.profile_text().contains("MIDILoad=1\r\n"));
     }
 
     #[test]
@@ -3524,15 +2984,16 @@ mod tests {
     #[test]
     fn keys_without_an_action_are_not_used() {
         let mut play = playing();
-        assert!(!key(&mut play, KeyCode::KeyQ, Change::Down, Duration::ZERO));
-        assert!(play.key(
+        let zone = play.zone();
+        assert!(!key(&mut play, KeyCode::KeyK, Change::Down, Duration::ZERO));
+        assert!(!play.key(
             Device::KEYBOARD,
             None,
             Some('N'),
             Change::Down,
             Duration::ZERO
         ));
-        assert_eq!(play.zone(), play.last_zone());
+        assert_eq!(play.zone(), zone, "a debug key without debug mode");
     }
 
     #[test]
@@ -3547,10 +3008,10 @@ mod tests {
         key(&mut play, KeyCode::ArrowLeft, Change::Down, Duration::ZERO);
         ticks(&mut play, 1, 20);
         assert!(walking(&play));
-        key(&mut play, KeyCode::KeyQ, Change::Down, TICK * 20);
+        key(&mut play, KeyCode::KeyK, Change::Down, TICK * 20);
         ticks(&mut play, 21, 21);
         assert!(walking(&play), "a key down without an action");
-        key(&mut play, KeyCode::KeyQ, Change::Up, TICK * 21);
+        key(&mut play, KeyCode::KeyK, Change::Up, TICK * 21);
         ticks(&mut play, 22, 23);
         assert!(!walking(&play));
     }
@@ -3559,13 +3020,13 @@ mod tests {
     fn two_devices_hold_a_button_until_both_let_it_go() {
         let mut play = playing();
         let pad = Device::gamepad(3);
-        let south = Control::Gamepad(GamepadButton::South);
+        let west = Control::Gamepad(GamepadButton::West);
         let attack = Action::Button(Buttons::ATTACK);
         let time = Duration::ZERO;
         key(&mut play, KeyCode::Space, Change::Down, time);
         play.control(ControlEvent {
             device: pad,
-            control: south,
+            control: west,
             change: Change::Down,
             time,
         });
@@ -3583,8 +3044,6 @@ mod tests {
         play.advance_to(TICK);
         assert_eq!(play.take_log(), ["cannot drop 9999  now"]);
         assert_eq!(play.take_log(), Vec::<String>::new());
-        tap(&mut play, Action::DropItem(0));
-        assert_eq!(play.take_log(), ["no item 1"]);
     }
 
     #[test]

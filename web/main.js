@@ -212,7 +212,7 @@ window.addEventListener("keydown", (event) => {
   if (!host || input || event.target instanceof HTMLSelectElement) return;
   audio.startAudio();
   if (host.key(event, true)) event.preventDefault();
-  serveWorldFiles(game, $("world-file"));
+  serveWorldFiles(game);
 });
 
 window.addEventListener("keyup", (event) => {
@@ -371,7 +371,7 @@ function runFrame(time) {
   host.pollGamepads(time);
   timed("draw", () => host.frame(time));
   audio.loadSoundFont(game);
-  serveWorldFiles(game, $("world-file"));
+  serveWorldFiles(game);
   timed("audio", () => audio.playAudio(game, time));
   saveProfile();
   if (!bench) keepWorld(game, time);

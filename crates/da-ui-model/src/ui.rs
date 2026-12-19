@@ -81,9 +81,8 @@ use std::time::Duration;
 use accesskit::{ActionRequest, TreeUpdate};
 use da_frontend::{
     Play, PlayAreaRing, PlayAreaTiles, RingStyle, RingZone, Toggle, Toggles, UiAction, UiContext,
-    UiMode,
 };
-use da_input::{Change, Device, KeyCode, Transition, w3c_key};
+use da_input::{Change, Device, Transition, w3c_key};
 
 use crate::a11y::{A11yAction, A11yNode, A11yRole, A11yTree, ScrollDirection};
 use crate::dialogs::DialogId;
@@ -160,13 +159,6 @@ impl Platform {
         } else {
             gamepad_family(pad_id)
         }
-    }
-
-    /// Whether the program can end itself. A page cannot, so the web shows no Quit
-    /// control (A21): the menu key Ctrl+L, which asks to quit, does nothing there.
-    #[must_use]
-    pub const fn can_quit(&self) -> bool {
-        !matches!(self, Self::Web { .. })
     }
 
     /// The input that the prompts show before the first event.
@@ -470,7 +462,6 @@ impl Ui {
 
     /// Gives one input event to the UI at `time` of the front-end clock.
     pub fn event(&mut self, play: &mut Play, event: InputEvent, time: Duration) {
-        modern(play);
         let dpr = self.dpr();
         #[expect(clippy::cast_possible_truncation, reason = "a DPR is small")]
         if self.tracker.observe(&event, dpr as f32) {
@@ -659,7 +650,6 @@ impl Ui {
 
     /// Runs the game to `time` and makes the frame.
     pub fn frame(&mut self, play: &mut Play, time: Duration) -> FrameOut {
-        modern(play);
         play.count_frame(time);
         self.core_input.play_area.tick(play, time);
         for event in self.remote.tick(time) {
@@ -1025,9 +1015,6 @@ impl Ui {
                 return;
             }
         }
-        if down && mods.ctrl && key_code == Some(KeyCode::KeyL) && !self.platform.can_quit() {
-            return;
-        }
         self.core_input.key(play, code, key, down, time);
     }
 
@@ -1201,13 +1188,6 @@ impl Ui {
             Some(HudTarget::MapButton) if !map_available => Cursor::NotAllowed,
             Some(_) => Cursor::Hand,
         }
-    }
-}
-
-/// The UI of this crate is the modern UI of the core.
-fn modern(play: &mut Play) {
-    if play.ui_mode() != UiMode::Modern {
-        play.set_ui_mode(UiMode::Modern);
     }
 }
 

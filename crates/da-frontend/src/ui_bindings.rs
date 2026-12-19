@@ -1,10 +1,8 @@
-//! The controls of the new user interface ([`UiMode::Modern`]): a table that gives each
-//! [`UiAction`] its [`Chord`]s, with the defaults that the user decided, and a section
-//! of the profile for the changes of the player. [`UiMode::Classic`] keeps the fixed
-//! bindings of [`crate::default_bindings`].
+//! The controls of the user interface: a table that gives each [`UiAction`] its
+//! [`Chord`]s, with the defaults that the user decided, and a section of the profile for
+//! the changes of the player.
 //!
-//! In [`UiMode::Modern`], the debug keys of the classic bindings (and Ctrl+F8) work only
-//! in debug mode ([`Play::set_debug_mode`]) and with [`DEBUG_KEY_MODIFIERS`] held, so that
+//! The debug keys ([`crate::debug_bindings`], and Ctrl+F8) work only in debug mode ([`Play::set_debug_mode`]) and with [`DEBUG_KEY_MODIFIERS`] held, so that
 //! they do not clash with the new keys (W walks, F uses an item, M opens the map). P is
 //! not a debug key: it is [`UiAction::Pause`]. A front end without these keys gives the
 //! debug tools by name ([`DebugTool`], [`Play::debug_action`]).
@@ -19,7 +17,7 @@ use da_input::{
 };
 
 use crate::input::{Action, WALK};
-use crate::{Play, TOGGLES, UiMode, default_bindings};
+use crate::{Play, TOGGLES, debug_bindings};
 
 /// A section of `DESKADV.INI` that the original does not have: the chords of each
 /// [`UiAction`] that the player changed (key: [`UiAction::name`], value: the
@@ -45,9 +43,13 @@ impl KeyModifiers {
         ctrl: false,
         shift: true,
     };
+    pub const CTRL: Self = Self {
+        ctrl: true,
+        shift: false,
+    };
 }
 
-/// The modifiers that a debug key needs in [`UiMode::Modern`], with debug mode on.
+/// The modifiers that a debug key needs, with debug mode on.
 pub const DEBUG_KEY_MODIFIERS: KeyModifiers = KeyModifiers {
     ctrl: true,
     shift: true,
@@ -227,6 +229,8 @@ pub enum UiAction {
     Journal,
     Map,
     Options,
+    /// Opens the help pages.
+    Help,
     /// "Pausa" (P in the original): the game pauses, or goes on.
     Pause,
     /// Selects the inventory item at this index (0 is the first item).
@@ -245,7 +249,7 @@ pub enum UiAction {
 
 impl UiAction {
     /// All actions, in the order of a list for the player.
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 35] = [
         Self::Walk(Direction8::Up),
         Self::Walk(Direction8::Down),
         Self::Walk(Direction8::Left),
@@ -261,6 +265,7 @@ impl UiAction {
         Self::Journal,
         Self::Map,
         Self::Options,
+        Self::Help,
         Self::Pause,
         Self::SelectItem(0),
         Self::SelectItem(1),
@@ -295,6 +300,7 @@ impl UiAction {
             Self::Journal => "journal".to_owned(),
             Self::Map => "map".to_owned(),
             Self::Options => "options".to_owned(),
+            Self::Help => "help".to_owned(),
             Self::Pause => "pause".to_owned(),
             Self::PreviousItem => "previous-item".to_owned(),
             Self::NextItem => "next-item".to_owned(),
@@ -331,6 +337,7 @@ impl UiAction {
             Self::Journal => da_i18n::text("action-journal").to_owned(),
             Self::Map => da_i18n::text("action-map").to_owned(),
             Self::Options => da_i18n::text("action-options").to_owned(),
+            Self::Help => da_i18n::text("action-help").to_owned(),
             Self::Pause => da_i18n::text("action-pause").to_owned(),
             Self::PreviousItem => da_i18n::text("action-previous-item").to_owned(),
             Self::NextItem => da_i18n::text("action-next-item").to_owned(),
@@ -357,6 +364,7 @@ impl UiAction {
             | Self::Journal
             | Self::Map
             | Self::Options
+            | Self::Help
             | Self::Pause
             | Self::SelectItem(_)
             | Self::PreviousItem
@@ -372,7 +380,7 @@ impl UiAction {
     }
 
     /// The action of [`Play`] that the controls of this action give: the game button or
-    /// the number key of the classic bindings, else [`Action::Ui`].
+    /// the item key ([`Action::DropItem`]), else [`Action::Ui`].
     #[must_use]
     pub fn play_action(self) -> Action {
         let button = |button| Action::Button(button);
@@ -448,6 +456,13 @@ impl UiAction {
             Self::Journal => keys(&[KeyCode::Tab, KeyCode::KeyJ]),
             Self::Map => keys(&[KeyCode::KeyM]),
             Self::Options => keys(&[KeyCode::Escape]),
+            Self::Help => vec![
+                Chord::new(Control::Key(KeyCode::F1)),
+                Chord {
+                    modifiers: KeyModifiers::CTRL,
+                    control: Control::Key(KeyCode::KeyU),
+                },
+            ],
             Self::Pause => keys(&[KeyCode::KeyP]),
             Self::SelectItem(index) => {
                 let digit = KeyCode::from_code(&format!("Digit{}", index + 1));
@@ -477,7 +492,7 @@ impl UiAction {
             Self::JournalPreviousSection => vec![pad(GamepadButton::LeftTrigger)],
             Self::ScrollUp => vec![stick(Stick::Right, Direction8::Up)],
             Self::ScrollDown => vec![stick(Stick::Right, Direction8::Down)],
-            Self::Walk(_) | Self::SelectItem(_) | Self::Pause => Vec::new(),
+            Self::Walk(_) | Self::SelectItem(_) | Self::Pause | Self::Help => Vec::new(),
         };
         chords.extend(gamepad);
         chords
@@ -492,7 +507,7 @@ pub struct Conflict {
     pub second: UiAction,
 }
 
-/// The chords of each [`UiAction`]: the remappable bindings of [`UiMode::Modern`].
+/// The chords of each [`UiAction`]: the remappable bindings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BindingTable {
     /// The chords of each action, in the order of [`UiAction::ALL`].
@@ -667,7 +682,7 @@ impl BindingTable {
     }
 }
 
-/// The state of [`Play`] for the controls of [`UiMode::Modern`].
+/// The state of [`Play`] for the controls.
 #[derive(Debug, Clone, Default)]
 #[allow(
     clippy::struct_excessive_bools,
@@ -677,8 +692,7 @@ pub(crate) struct UiInput {
     table: BindingTable,
     /// Goes up with each change of the table.
     generation: u64,
-    /// The generation of the table that the mixer has, or `None` when the mixer has the
-    /// bindings of [`UiMode::Classic`].
+    /// The generation of the table that the mixer has, or `None` before the first one.
     in_mixer: Option<u64>,
     debug_mode: bool,
     journal_open: bool,
@@ -728,7 +742,7 @@ fn game_action_contexts(action: Action) -> Option<&'static [UiContext]> {
 /// the web, gives them with [`Play::debug_action`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DebugTool {
-    /// An action of a debug key of the classic bindings.
+    /// An action of a debug key of [`crate::debug_bindings`].
     Action(Action),
     /// Ctrl+F8: the state information ("Información de Estado").
     StateInformation,
@@ -745,7 +759,7 @@ pub enum DebugTool {
 }
 
 impl DebugTool {
-    /// The actions of the debug keys of the classic bindings.
+    /// The actions of the debug keys of [`crate::debug_bindings`].
     const ACTIONS: [Action; 12] = [
         Action::NextWeapon,
         Action::TestItems,
@@ -853,10 +867,9 @@ fn us_character(code: KeyCode) -> Option<char> {
     }
 }
 
-/// The debug action of the classic bindings for a key: by its character first, then by
-/// its place.
+/// The debug action of a key: by its character first, then by its place.
 fn debug_key_action(code: Option<KeyCode>, character: Option<char>) -> Option<Action> {
-    let classic = default_bindings();
+    let debug = debug_bindings();
     let controls = [
         character.map(|character| Control::Char(character.to_ascii_lowercase())),
         code.and_then(us_character).map(Control::Char),
@@ -865,17 +878,17 @@ fn debug_key_action(code: Option<KeyCode>, character: Option<char>) -> Option<Ac
     controls
         .into_iter()
         .flatten()
-        .find_map(|control| classic.actions(control).find(|&action| is_debug(action)))
+        .find_map(|control| debug.actions(control).find(|&action| is_debug(action)))
 }
 
 impl Play {
-    /// The remappable controls of [`UiMode::Modern`].
+    /// The remappable controls.
     #[must_use]
     pub fn binding_table(&self) -> &BindingTable {
         &self.ui_input.table
     }
 
-    /// Gives `action` the chords `chords` in [`UiMode::Modern`]; the profile keeps them.
+    /// Gives `action` the chords `chords`; the profile keeps them.
     pub fn set_ui_binding(&mut self, action: UiAction, chords: &[Chord]) {
         self.ui_input.table.set(action, chords);
         self.ui_bindings_changed();
@@ -899,7 +912,7 @@ impl Play {
         self.profile_changes += 1;
     }
 
-    /// Reads the changes of the controls of [`UiMode::Modern`] from `profile`.
+    /// Reads the changes of the controls from `profile`.
     pub(crate) fn read_ui_bindings(&mut self, profile: &Profile) {
         self.ui_input.table = BindingTable::read(profile);
         self.ui_input.generation += 1;
@@ -907,7 +920,7 @@ impl Play {
 
     /// Debug mode, a development tool that players cannot turn on: the front end turns it
     /// on in a debug build, and the web page only from the development server (`?debug`).
-    /// In [`UiMode::Modern`], the debug keys work only in debug mode; the synthesizer can be
+    /// In the debug keys work only in debug mode; the synthesizer can be
     /// chosen only in debug mode, and [`Toggle::FrameStats`] is on when the player has not
     /// set it. It is off at the start, and the profile does not keep it.
     #[must_use]
@@ -1033,7 +1046,7 @@ impl Play {
                 .is_some_and(|session| session.state().world.faces_pushable(&self.game))
     }
 
-    /// Where the actions of [`UiMode::Modern`] have an effect now.
+    /// Where the actions have an effect now.
     #[must_use]
     pub fn ui_context(&self) -> UiContext {
         if self.open_text().is_some() || self.dialog.is_some() {
@@ -1045,27 +1058,24 @@ impl Play {
         }
     }
 
-    /// In [`UiMode::Modern`], the start of the game action `action` of a control has no
+    /// In the start of the game action `action` of a control has no
     /// effect: a screen of the new UI is open, or the [`UiAction`] of the control has no
     /// effect in [`Play::ui_context`]. [`Play::ui_context`] stays [`UiContext::Game`] while
     /// the options or the map show, because the map key closes the map.
     pub(crate) fn ui_stops_start(&self, action: Action) -> bool {
-        self.ui_mode() == UiMode::Modern
-            && game_action_contexts(action).is_some_and(|contexts| {
-                self.ui_overlay_open() || !contexts.contains(&self.ui_context())
-            })
+        game_action_contexts(action).is_some_and(|contexts| {
+            self.ui_overlay_open() || !contexts.contains(&self.ui_context())
+        })
     }
 
-    /// In [`UiMode::Modern`], the game does not get the held button of the game action
+    /// In the game does not get the held button of the game action
     /// `action` of a control while a screen of the new UI is open. During a text, the game
     /// gets the held buttons, as in the original.
     pub(crate) fn ui_stops_hold(&self, action: Action) -> bool {
-        self.ui_mode() == UiMode::Modern
-            && self.ui_overlay_open()
-            && game_action_contexts(action).is_some()
+        self.ui_overlay_open() && game_action_contexts(action).is_some()
     }
 
-    /// The actions of [`UiMode::Modern`] that started since the last call, in order, for
+    /// The actions that started since the last call, in order, for
     /// the front end to do: open the journal, the map or the options, scroll or turn the
     /// journal. Only the actions with an effect in the [`Play::ui_context`] of their start
     /// are in the list.
@@ -1073,7 +1083,7 @@ impl Play {
         std::mem::take(&mut self.ui_input.actions)
     }
 
-    /// In [`UiMode::Modern`], a step onto a teleporter opens the Map section of the journal
+    /// In a step onto a teleporter opens the Map section of the journal
     /// in place of the map of the original: the map of the engine stays open, and the player
     /// picks the target there ([`Play::teleport_to`]) or closes the journal
     /// ([`Play::cancel_teleport`]).
@@ -1085,15 +1095,14 @@ impl Play {
         self.ui_input.teleport_offered = choice;
     }
 
-    /// In [`UiMode::Modern`], a teleporter opened the map of the engine and the player has
+    /// In a teleporter opened the map of the engine and the player has
     /// not picked a target yet.
     #[must_use]
     pub fn teleport_choice(&self) -> bool {
-        self.ui_mode() == UiMode::Modern
-            && self.session.as_ref().is_some_and(|session| {
-                let controls = &session.state().controls;
-                controls.map_open && controls.map_teleport
-            })
+        self.session.as_ref().is_some_and(|session| {
+            let controls = &session.state().controls;
+            controls.map_open && controls.map_teleport
+        })
     }
 
     /// A teleport to the world cell `cell` is possible now.
@@ -1138,30 +1147,19 @@ impl Play {
         }
     }
 
-    /// Gives the mixer the bindings of the user interface mode, when they changed. The
-    /// bindings of [`Play::set_bindings`] stay in [`UiMode::Classic`].
+    /// Gives the mixer the bindings of the table, when they changed.
     pub(crate) fn sync_bindings(&mut self, time: Duration) {
-        let bindings = match (self.ui_mode(), self.ui_input.in_mixer) {
-            (UiMode::Classic, None) => return,
-            (UiMode::Classic, Some(_)) => {
-                self.ui_input.in_mixer = None;
-                default_bindings()
-            }
-            (UiMode::Modern, Some(generation)) if generation == self.ui_input.generation => {
-                return;
-            }
-            (UiMode::Modern, _) => {
-                self.ui_input.in_mixer = Some(self.ui_input.generation);
-                self.ui_input.table.mixer_bindings()
-            }
-        };
+        if self.ui_input.in_mixer == Some(self.ui_input.generation) {
+            return;
+        }
+        self.ui_input.in_mixer = Some(self.ui_input.generation);
+        let bindings = self.ui_input.table.mixer_bindings();
         let transitions = self.mixer.set_bindings(bindings, Device::KEYBOARD, time);
         self.run(&transitions);
     }
 
-    /// The keys of [`UiMode::Modern`] that the mixer does not give: the debug keys, and
-    /// the chords with modifiers. Returns `None` for other keys and in
-    /// [`UiMode::Classic`]. The actions of a chord start when its key goes down and end
+    /// The keys that the mixer does not give: the debug keys, and the chords with
+    /// modifiers. Returns `None` for other keys. The actions of a chord start when its key goes down and end
     /// when the key goes up ([`Play::chord_key_change`]). A repeat of the held key starts
     /// nothing, as for a key of the mixer.
     pub(crate) fn modern_key(
@@ -1172,7 +1170,7 @@ impl Play {
         change: Change,
         time: Duration,
     ) -> Option<bool> {
-        if self.ui_mode() != UiMode::Modern || change != Change::Down {
+        if change != Change::Down {
             return None;
         }
         let modifiers = KeyModifiers {
@@ -1289,7 +1287,7 @@ impl Play {
             .then_some(Buttons::CANCEL)
     }
 
-    /// The start of an action of [`UiMode::Modern`] without a game button. While the
+    /// The start of an action without a game button. While the
     /// options or the map show, the actions on the inventory have no effect, and the
     /// options key goes to the front end, also with a selected item.
     pub(crate) fn ui_action(&mut self, action: UiAction) {
@@ -1345,7 +1343,6 @@ mod tests {
     fn modern() -> Play {
         let mut play = Play::new(test_game::game(), 0);
         play.start(0).unwrap();
-        play.set_ui_mode(UiMode::Modern);
         play.advance_to(Duration::ZERO);
         play
     }
@@ -1557,13 +1554,8 @@ mod tests {
     }
 
     #[test]
-    fn the_modes_use_their_bindings() {
-        let mut play = Play::new(test_game::game(), 0);
-        play.start(0).unwrap();
-        assert_eq!(play.ui_mode(), UiMode::Classic);
-        assert_eq!(*play.bindings(), default_bindings());
-        play.set_ui_mode(UiMode::Modern);
-        play.advance_to(Duration::ZERO);
+    fn the_mixer_uses_the_table() {
+        let mut play = modern();
         let actions = |play: &Play, code| {
             play.bindings()
                 .actions(Control::Key(code))
@@ -1588,9 +1580,6 @@ mod tests {
             actions(&play, KeyCode::Insert),
             [Action::Button(Buttons::ATTACK)]
         );
-        play.set_ui_mode(UiMode::Classic);
-        play.advance_to(Duration::ZERO);
-        assert_eq!(*play.bindings(), default_bindings());
     }
 
     #[test]
@@ -1645,11 +1634,6 @@ mod tests {
         press(&mut play, KeyCode::ShiftLeft, None, Change::Up);
         press(&mut play, KeyCode::KeyF, Some('f'), Change::Down);
         assert!(!frame_stats(&play), "Ctrl without Shift");
-
-        let mut classic = Play::new(test_game::game(), 0);
-        classic.start(0).unwrap();
-        press(&mut classic, KeyCode::KeyF, Some('f'), Change::Down);
-        assert!(frame_stats(&classic), "the classic mode does not change");
     }
 
     #[test]
@@ -1802,11 +1786,10 @@ mod tests {
     /// Talk/use (E) takes it too, as Attack and a click; the original takes it only with
     /// Attack.
     #[test]
-    fn talk_takes_a_found_item_only_in_the_new_ui() {
+    fn talk_takes_a_found_item() {
         let found = (1, Position { x: 1, y: 1 });
-        let after_e = |mode: UiMode| {
+        let after_e = || {
             let (mut play, start) = modern_playing();
-            play.set_ui_mode(mode);
             play.session.as_mut().unwrap().state_mut().found_item = Some(found);
             play.key(
                 Device::KEYBOARD,
@@ -1827,8 +1810,7 @@ mod tests {
             play.advance_to(end + Duration::from_millis(200));
             play.session.as_ref().unwrap().state().found_item
         };
-        assert_eq!(after_e(UiMode::Modern), None, "taken");
-        assert_eq!(after_e(UiMode::Classic), Some(found), "the original rule");
+        assert_eq!(after_e(), None, "taken");
     }
 
     #[test]
@@ -1915,9 +1897,9 @@ mod tests {
             assert_eq!(DebugTool::from_name(&tool.name()), Some(*tool));
         }
         assert!(!tools.contains(&DebugTool::Action(Action::Pause)));
-        let classic = default_bindings();
+        let debug_keys = debug_bindings();
         for character in ('a'..='z').chain(['+', '=', '-']) {
-            for action in classic.actions(Control::Char(character)) {
+            for action in debug_keys.actions(Control::Char(character)) {
                 let game_control = matches!(
                     action,
                     Action::Button(_) | Action::DropItem(_) | Action::Pause
@@ -1999,16 +1981,6 @@ mod tests {
         press_map(&mut play, time);
         assert_eq!(play.take_ui_actions(), [UiAction::Map]);
         assert!(!map_open(&play));
-
-        let (mut classic, start) = modern_playing();
-        classic.set_ui_mode(UiMode::Classic);
-        assert!(classic.debug_action("give-map", start));
-        press_map(&mut classic, start);
-        assert!(
-            map_open(&classic),
-            "the classic mode opens the map of the original"
-        );
-        assert_eq!(classic.take_ui_actions(), []);
     }
 
     fn held(play: &Play) -> Buttons {
@@ -2130,23 +2102,6 @@ mod tests {
         assert!(play.selected_item().is_some(), "no use of the item");
         press(&mut play, KeyCode::KeyE, Some('e'), Change::Down);
         assert_eq!(held(&play), Buttons::ACTION, "Continue works in a text");
-    }
-
-    /// The classic mode keeps its controls: a screen of the new UI does not stop them.
-    #[test]
-    fn a_screen_does_not_stop_the_classic_controls() {
-        let (mut play, start) = modern_playing();
-        play.set_ui_mode(UiMode::Classic);
-        play.advance_to(start);
-        play.set_journal_open(true);
-        play.key(
-            Device::KEYBOARD,
-            Some(KeyCode::ArrowRight),
-            None,
-            Change::Down,
-            start,
-        );
-        assert_eq!(held(&play), Buttons::RIGHT);
     }
 
     /// A chord with a modifier holds its action until its key goes up, also when the

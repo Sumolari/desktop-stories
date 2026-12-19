@@ -128,6 +128,7 @@ action-close-dialog = close a text or the journal
 action-journal = open the journal
 action-map = open the map of the journal
 action-options = open the options
+action-help = open the help
 action-pause = pause, or go on
 action-previous-item = select the previous item
 action-next-item = select the next item
@@ -422,15 +423,3 @@ web-files-needed = Needed
 web-files-optional = Optional
 web-files-found = { $count } found
 web-files-error = The game cannot use these files: { $error }
-
-## The help window of the classic view (crates/da-frontend/src/help.rs)
-help-classic-keys = Tab: link · Enter: go · Backspace: back · Left/Right: topic · Esc: close
-help-classic-lines = { $title }   ({ $first }-{ $last } of { $total })
-help-using-title = Using Help
-help-using-f1 = F1 opens the help at the topic "Contenidos".
-help-using-scroll = Up, Down, Page Up, Page Down, Home and End scroll the text.
-help-using-links = Tab and Shift+Tab select a link: «like this».
-help-using-enter = Enter goes to the topic of the selected link.
-help-using-back = Backspace goes back to the previous topic.
-help-using-topics = Left and Right go to the previous and next topic of the file.
-help-using-esc = Esc closes the help.

@@ -16,13 +16,10 @@ use std::time::Duration;
 use da_engine::window::{CLIENT, PLAY_AREA};
 use da_formats::GameData;
 use da_frontend::{
-    AUDIO_RATE, Action, Autoplay, BENCHMARK_SEEDS, DRIVER_FILES, HELP_FILE, MAX_VOLUME, MENU_KEYS, Play, Request, Synthesizer,
-    TOGGLES, Toggle, Volume, help_lines,
+    AUDIO_RATE, Action, Autoplay, BENCHMARK_SEEDS, DRIVER_FILES, HELP_FILE, MAX_VOLUME, Play,
+    Request, Synthesizer, TOGGLES, Toggle, Volume,
 };
-use da_input::{
-    Change, ControlKind, Device, GamepadPoller, GamepadStyle, PointerAction, PointerEvent,
-    Transition, w3c_key,
-};
+use da_input::{Change, Device, GamepadPoller, PointerAction, PointerEvent, Transition, w3c_key};
 
 mod ui;
 
@@ -182,17 +179,11 @@ impl From<da_frontend::Hud> for Hud {
     }
 }
 
-/// Something that only the shell can do, for a menu command of the original.
+/// Something that only the shell can do, for a command of the game.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum ShellRequest {
-    /// "Escóndeme": minimize or hide the window. The game pauses.
-    Minimize,
-    /// "Salir": end the program, after [`Game::exit`] and a save of the profile.
-    Quit,
     /// "Guardar Mundo": ask for a file with the name `name` first, and write `bytes`.
     SaveWorld { name: String, bytes: Vec<u8> },
-    /// "Abrir Mundo": ask for a file, and give its bytes to [`Game::open_world`].
-    OpenWorld,
 }
 
 /// A volume control (see [`da_frontend::Volume`]).
@@ -240,13 +231,6 @@ impl From<PointerKind> for PointerAction {
     }
 }
 
-/// The labels of the controls of one action, and the text of the action.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct HelpEntry {
-    pub labels: Vec<String>,
-    pub text: String,
-}
-
 /// A toggle of the central list, with its state.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ToggleState {
@@ -269,14 +253,10 @@ struct Inner {
 impl Inner {
     fn collect_requests(&mut self) {
         for request in self.play.take_requests() {
-            self.requests.push(match request {
-                Request::Minimize => ShellRequest::Minimize,
-                Request::Quit => ShellRequest::Quit,
-                Request::SaveWorld { name, bytes } => ShellRequest::SaveWorld {
-                    name: name.to_owned(),
-                    bytes,
-                },
-                Request::OpenWorld => ShellRequest::OpenWorld,
+            let Request::SaveWorld { name, bytes } = request;
+            self.requests.push(ShellRequest::SaveWorld {
+                name: name.to_owned(),
+                bytes,
             });
         }
     }
@@ -699,26 +679,6 @@ impl Game {
         lines
     }
 
-    /// The controls of each action: of the keyboard when `gamepad_name` is empty, else of
-    /// a gamepad with this name, with the button names of its maker.
-    #[must_use]
-    pub fn help(&self, gamepad_name: &str) -> Vec<HelpEntry> {
-        let (kind, style) = if gamepad_name.is_empty() {
-            (ControlKind::Keyboard, GamepadStyle::Generic)
-        } else {
-            (ControlKind::Gamepad, GamepadStyle::from_name(gamepad_name))
-        };
-        let menu_keys = MENU_KEYS
-            .iter()
-            .filter(|_| kind == ControlKind::Keyboard)
-            .map(|(key, text)| (vec![(*key).to_owned()], (*text).to_owned()));
-        help_lines(self.lock().play.bindings(), kind, style)
-            .into_iter()
-            .chain(menu_keys)
-            .map(|(labels, text)| HelpEntry { labels, text })
-            .collect()
-    }
-
     /// All toggles of the central list, in its order.
     #[must_use]
     pub fn toggles(&self) -> Vec<ToggleState> {
@@ -807,14 +767,8 @@ mod tests {
     #[test]
     fn keys_go_to_the_game_by_their_w3c_names() {
         let game = game();
-        assert!(game.key("KeyA", "q", true, 0.0));
-        assert!(!game.key("KeyQ", "q", true, 0.0));
-        assert!(game.key("Semicolon", "M", true, 0.0));
-        assert!(
-            game.toggles()
-                .iter()
-                .any(|toggle| toggle.name == "smooth-movement" && toggle.on)
-        );
+        assert!(game.key("KeyW", "z", true, 0.0), "a walk key by its place");
+        assert!(!game.key("KeyK", "k", true, 0.0), "no action");
     }
 
     #[test]

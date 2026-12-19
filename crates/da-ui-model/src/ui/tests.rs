@@ -1569,45 +1569,47 @@ fn a_steam_deck_starts_with_its_own_gamepad_symbols() {
     assert_eq!(Platform::Linux.pad_family(""), PadFamily::Generic);
 }
 
-/// A21: a page cannot end itself, so on the web the menu key Ctrl+L does not ask to quit.
-/// Other platforms keep the question of the original.
+/// F1 and Ctrl+U open the Help page over the game; Ctrl+U needs Ctrl.
 #[test]
-fn ctrl_l_asks_to_quit_only_out_of_the_web() {
-    for (platform, asks) in [
-        (
-            Platform::Web {
-                name: "Linux".to_owned(),
-            },
-            false,
-        ),
-        (Platform::Linux, true),
-    ] {
+fn f1_and_ctrl_u_open_the_help() {
+    let help = ScreenId::Dialog(DialogId::Help);
+    for (code, ctrl) in [("F1", false), ("KeyU", true)] {
         let mut play = play();
-        let mut ui = Ui::new(platform, Box::new(FakePainter));
-        ui.set_viewport(Viewport::new(1440.0, 900.0, 1.0));
-        for step in 0..=500 {
+        let mut ui = ui(Viewport::new(1440.0, 900.0, 1.0));
+        for step in 0..=250 {
             ui.frame(&mut play, ms(step * 20));
         }
-        for (code, down) in [
-            ("ControlLeft", true),
-            ("KeyL", true),
-            ("KeyL", false),
-            ("ControlLeft", false),
-        ] {
-            let event = InputEvent::Key {
-                code: code.to_owned(),
+        let mods = Mods {
+            ctrl,
+            ..Mods::default()
+        };
+        let press = |ui: &mut Ui, play: &mut Play, mods: Mods, at: u64| {
+            for down in [true, false] {
+                let event = InputEvent::Key {
+                    code: code.to_owned(),
+                    key: String::new(),
+                    down,
+                    repeat: false,
+                    mods,
+                };
+                ui.event(play, event, ms(at));
+            }
+            ui.frame(play, ms(at + 10));
+        };
+        if ctrl {
+            press(&mut ui, &mut play, Mods::default(), 5010);
+            assert_eq!(ui.stack.top(), None, "U without Ctrl");
+            let control = InputEvent::Key {
+                code: "ControlLeft".to_owned(),
                 key: String::new(),
-                down,
+                down: true,
                 repeat: false,
-                mods: Mods {
-                    ctrl: true,
-                    ..Mods::default()
-                },
+                mods,
             };
-            ui.event(&mut play, event, ms(10_010));
+            ui.event(&mut play, control, ms(5020));
         }
-        ui.frame(&mut play, ms(10_020));
-        assert_eq!(play.hud().dialog.is_some(), asks);
+        press(&mut ui, &mut play, mods, 5030);
+        assert_eq!(ui.stack.top(), Some(help), "{code}");
     }
 }
 

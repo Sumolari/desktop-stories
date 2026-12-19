@@ -166,8 +166,6 @@ impl Game {
         host.ui_mut().set_title_art(Some(da_title_logo::ART));
         let mut inner = self.lock();
         inner.play.set_debug_mode(debug);
-        // Before the first world: the modern UI has no music guard, so the start music plays.
-        inner.play.set_ui_mode(da_frontend::UiMode::Modern);
         drop(inner);
         *self.ui_slot() = Some(MainThread::new(host));
     }
@@ -741,20 +739,6 @@ mod tests {
         assert_eq!((frame.width, frame.height), (1600, 1000));
         assert_eq!(frame.rgba.len(), 1600 * 1000 * 4);
         assert!(game.ui_renderer().starts_with("CPU"));
-    }
-
-    /// After a run that did not end cleanly, the classic game starts with the music off;
-    /// the new UI turns it on before the first world, so its start music plays.
-    #[test]
-    fn the_ui_start_turns_the_music_on_before_the_first_world() {
-        let game = game();
-        game.load_profile("[OPTIONS]\r\nPlayMusic=1\r\nMIDILoad=-1\r\n");
-        assert!(
-            game.profile_text().contains("PlayMusic=0\r\n"),
-            "the guard fired"
-        );
-        game.ui_start(UiPlatform::MacOs, false, true, false);
-        assert!(game.profile_text().contains("PlayMusic=1\r\n"));
     }
 
     #[test]

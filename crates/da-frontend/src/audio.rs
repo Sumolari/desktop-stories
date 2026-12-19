@@ -241,7 +241,7 @@ impl Audio {
             set_up_done: false,
             volumes: [MAX_VOLUME; 3],
             muted: false,
-            quick_theme: false,
+            quick_theme: true,
         }
     }
 

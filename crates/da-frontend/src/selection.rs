@@ -1,5 +1,5 @@
-//! "Select an item, then use it": the item rule of the new user interface. In
-//! [`UiMode::Modern`], a number key or a tap on an inventory item only selects the item.
+//! "Select an item, then use it": the item rule of the user interface. A number key or a
+//! tap on an inventory item only selects the item.
 //! A click in the play area ([`Play::use_selected_at`]) or the "use on the hero" action
 //! ([`Play::use_selected_on_hero`]) then uses it. The same key, the same item or Escape
 //! puts it back.
@@ -7,7 +7,7 @@
 //! The game does not change: a use in the play area gives the game the mouse messages of
 //! the original for a drag of the item from its inventory list to that point (a click on
 //! the row, then a click on the point), and a use on the hero is the drop on the hero of
-//! the number keys of [`UiMode::Classic`].
+//! the number keys of the original.
 
 use std::time::Duration;
 
@@ -18,17 +18,6 @@ use da_formats::GameData;
 use da_formats::tile::flags;
 
 use crate::Play;
-
-/// The user interface that the shell shows.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum UiMode {
-    /// The window of the original: the number keys drop an item on the hero at once.
-    #[default]
-    Classic,
-    /// The new user interface: the number keys and the inventory select an item, and a
-    /// second input uses it.
-    Modern,
-}
 
 /// What a use of an item on the hero does, for the label of the use action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,35 +77,14 @@ pub struct SelectedItem {
     pub kind: ItemKind,
 }
 
-/// The mode and the selection of [`Play`].
+/// The selection of [`Play`].
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct ItemSelection {
-    mode: UiMode,
     /// The place and the tile of the selected item when it was selected.
     selected: Option<(usize, u16)>,
 }
 
 impl Play {
-    #[must_use]
-    pub fn ui_mode(&self) -> UiMode {
-        self.selection.mode
-    }
-
-    /// Sets the user interface. A change of the mode puts the selected item back.
-    pub fn set_ui_mode(&mut self, mode: UiMode) {
-        self.audio.quick_theme = mode == UiMode::Modern;
-        if mode == UiMode::Modern {
-            self.undo_music_guard();
-        }
-        if mode != self.selection.mode {
-            self.selection = ItemSelection {
-                mode,
-                selected: None,
-            };
-            self.redraw = true;
-        }
-    }
-
     /// What a use of `item` on the hero does.
     #[must_use]
     pub fn item_kind(&self, item: u16) -> ItemKind {
@@ -141,12 +109,9 @@ impl Play {
         })
     }
 
-    /// In [`UiMode::Modern`]: selects the inventory item at `index`, or puts it back when
-    /// it is the selected item. Nothing happens in [`UiMode::Classic`].
+    /// Selects the inventory item at `index`, or puts it back when it is the selected
+    /// item.
     pub fn select_item(&mut self, index: usize) {
-        if self.selection.mode != UiMode::Modern {
-            return;
-        }
         if self
             .selected_item()
             .is_some_and(|selected| selected.index == index)
@@ -170,7 +135,7 @@ impl Play {
         }
     }
 
-    /// In [`UiMode::Modern`]: uses the selected item at the pixel (`x`, `y`) of
+    /// Uses the selected item at the pixel (`x`, `y`) of
     /// [`Play::play_area`], at `time` of the front-end clock. The selection then goes.
     /// Without a selected item, nothing happens: the shell gives the click to
     /// [`Play::pointer`] then.
@@ -180,7 +145,7 @@ impl Play {
         }
     }
 
-    /// In [`UiMode::Modern`]: uses the selected item on the hero, at `time` of the
+    /// Uses the selected item on the hero, at `time` of the
     /// front-end clock. The selection then goes.
     pub fn use_selected_on_hero(&mut self, time: Duration) {
         if let Some(selected) = self.selected_item() {
@@ -188,15 +153,12 @@ impl Play {
         }
     }
 
-    /// In [`UiMode::Modern`]: the drop of the inventory item at `index` on the pixel
+    /// The drop of the inventory item at `index` on the pixel
     /// (`x`, `y`) of [`Play::play_area`], at `time` of the front-end clock. It has the
     /// effect of the drag of the item to that place in the window of the original: on the
     /// hero, next to the hero, or far (sound 8). For the end of a drag of a shell too.
     /// The selection goes.
     pub fn use_item_at(&mut self, index: usize, x: i32, y: i32, time: Duration) {
-        if self.selection.mode != UiMode::Modern {
-            return;
-        }
         self.deselect_item();
         let at = Point { x, y };
         if !PLAY_AREA.contains(window::from_play_area(at)) {
@@ -226,13 +188,10 @@ impl Play {
         self.log.push(line);
     }
 
-    /// In [`UiMode::Modern`]: the drop of the inventory item at `index` on the hero, at
-    /// `time` of the front-end clock, as [`crate::Action::DropItem`] in
-    /// [`UiMode::Classic`]. A weapon item equips its weapon. The selection goes.
+    /// The drop of the inventory item at `index` on the hero, at `time` of the front-end
+    /// clock, as a number key in the original. A weapon item equips its weapon. The
+    /// selection goes.
     pub fn use_item_on_hero(&mut self, index: usize, time: Duration) {
-        if self.selection.mode != UiMode::Modern {
-            return;
-        }
         self.deselect_item();
         let Some(session) = &mut self.session else {
             return;
@@ -273,16 +232,6 @@ impl Play {
             && (0..PLAY_AREA_CELLS).contains(&y.div_euclid(CELL))
             && (state.found_item.is_some_and(|(_, cell)| cell == at)
                 || da_engine::takes_item_at(world, &self.game, at))
-    }
-
-    /// The number key `index` of [`crate::Action::DropItem`] in [`UiMode::Modern`].
-    /// Returns false in [`UiMode::Classic`], where the key drops the item.
-    pub(crate) fn select_with_key(&mut self, index: usize) -> bool {
-        let modern = self.selection.mode == UiMode::Modern;
-        if modern {
-            self.select_item(index);
-        }
-        modern
     }
 }
 
@@ -390,9 +339,8 @@ mod tests {
     }
 
     /// A game in normal play, with a hurt hero and `inventory`.
-    fn playing(mode: UiMode, inventory: &[u16]) -> Play {
+    fn playing(inventory: &[u16]) -> Play {
         let mut play = Play::new(game(), 0);
-        play.set_ui_mode(mode);
         play.start(0).unwrap();
         for time in (0..START).step_by(20) {
             play.advance_to(MS(time));
@@ -440,7 +388,7 @@ mod tests {
     /// same picture with no hotspot is only a part of the scene.
     #[test]
     fn an_item_on_an_item_hotspot_is_under_the_pixels_of_its_cell() {
-        let mut play = playing(UiMode::Modern, &[]);
+        let mut play = playing(&[]);
         let (x, y) = hero_pixel(&play);
         let world = &mut play.session.as_mut().unwrap().state_mut().world;
         let hero = world.hero.position;
@@ -502,32 +450,8 @@ mod tests {
     }
 
     #[test]
-    fn the_classic_mode_is_the_default_and_a_number_key_drops_the_item_at_once() {
-        let mut play = playing(UiMode::Classic, &[MINT, WHIP]);
-        assert_eq!(Play::new(game(), 0).ui_mode(), UiMode::Classic);
-        let hurt = health(&play);
-        tap(&mut play, Action::DropItem(0));
-        assert_eq!(selected(&play), None);
-        run(&mut play);
-        assert_eq!(health(&play), hurt + 50, "the mint heals");
-        assert_eq!(state(&play).world.inventory, [WHIP]);
-        play.select_item(0);
-        tap(&mut play, Action::UseSelectedItem);
-        let (x, y) = hero_pixel(&play);
-        play.use_item_at(0, x, y, MS(START));
-        play.use_item_on_hero(0, MS(START));
-        run(&mut play);
-        assert_eq!(selected(&play), None);
-        assert_eq!(
-            state(&play).world.weapon,
-            None,
-            "no use in the classic mode"
-        );
-    }
-
-    #[test]
     fn a_number_key_only_selects_and_the_same_key_or_escape_puts_the_item_back() {
-        let mut play = playing(UiMode::Modern, &[MINT, WHIP, KEY]);
+        let mut play = playing(&[MINT, WHIP, KEY]);
         let hurt = health(&play);
         tap(&mut play, Action::DropItem(0));
         run(&mut play);
@@ -550,10 +474,6 @@ mod tests {
         tap(&mut play, Action::DropItem(5));
         assert_eq!(selected(&play), None);
         assert!(play.take_log().contains(&"no item 6".to_owned()));
-        play.select_item(0);
-        play.set_ui_mode(UiMode::Classic);
-        play.set_ui_mode(UiMode::Modern);
-        assert_eq!(selected(&play), None, "a change of the mode");
         run(&mut play);
         assert_eq!(health(&play), hurt);
         assert_eq!(state(&play).world.weapon, None);
@@ -561,7 +481,7 @@ mod tests {
 
     #[test]
     fn the_use_on_the_hero_takes_a_consumable_and_equips_a_weapon() {
-        let mut play = playing(UiMode::Modern, &[MINT, WHIP]);
+        let mut play = playing(&[MINT, WHIP]);
         let hurt = health(&play);
         tap(&mut play, Action::UseSelectedItem);
         run(&mut play);
@@ -582,7 +502,7 @@ mod tests {
 
     #[test]
     fn a_click_in_the_play_area_uses_the_selected_item_there() {
-        let mut play = playing(UiMode::Modern, &[KEY, MINT]);
+        let mut play = playing(&[KEY, MINT]);
         let hurt = health(&play);
         let (x, y) = hero_pixel(&play);
         play.use_selected_at(x, y, MS(START));
@@ -612,7 +532,7 @@ mod tests {
     fn a_drop_of_an_item_below_the_rows_that_show_scrolls_the_inventory_first() {
         let mut inventory = [KEY; 9];
         inventory[8] = MINT;
-        let mut play = playing(UiMode::Modern, &inventory);
+        let mut play = playing(&inventory);
         let hurt = health(&play);
         let (x, y) = hero_pixel(&play);
         play.use_item_at(8, x, y, MS(START));
@@ -639,7 +559,7 @@ mod tests {
 
     #[test]
     fn no_use_while_a_text_shows_and_the_item_stays() {
-        let mut play = playing(UiMode::Modern, &[MINT]);
+        let mut play = playing(&[MINT]);
         let hurt = health(&play);
         play.session.as_mut().unwrap().state_mut().message = Some(da_engine::Message {
             anchor: Point::default(),
@@ -663,7 +583,7 @@ mod tests {
 
     #[test]
     fn the_selection_follows_its_item_and_goes_with_it() {
-        let mut play = playing(UiMode::Modern, &[KEY, MINT]);
+        let mut play = playing(&[KEY, MINT]);
         play.select_item(1);
         let inventory = &mut play.session.as_mut().unwrap().state_mut().world.inventory;
         inventory.remove(0);

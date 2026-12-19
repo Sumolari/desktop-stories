@@ -20,9 +20,9 @@
 //!   R4). The Map button and the map key open the journal on its Map section, only when
 //!   the player has the map item (A57: the Map section is the only world map). "Read in
 //!   People" of the Map section opens People at the talks of that zone.
-//! - Requests of the core: "Guardar Mundo" gives [`HostRequest::SaveFile`], "Abrir Mundo"
-//!   gives [`HostRequest::OpenFile`], "Salir" gives [`HostRequest::Quit`]. A change of the
-//!   synthesizer gives [`HostRequest::RetrySoundFont`].
+//! - Requests of the core: "Guardar Mundo" gives [`HostRequest::SaveFile`]. A change of the
+//!   synthesizer gives [`HostRequest::RetrySoundFont`]. [`UiAction::Help`] (F1, Ctrl+U)
+//!   opens the Help page.
 //! - Pictures: [`HostRequest::UploadPicture`] for a help picture and
 //!   [`HostRequest::UploadMiniature`] for a zone picture of the Map section, the first time
 //!   that the journal shows it.
@@ -212,7 +212,6 @@ impl Ui {
 
     /// Opens a dialog or a page on top of the stack (the links of Options use it).
     pub fn open_dialog(&mut self, play: &mut Play, dialog: DialogId, time: Duration) {
-        super::modern(play);
         let effect = self.modal.dialogs.open(play, &mut self.stack, dialog, time);
         let top = self.top();
         self.dialog_effect(play, effect, top, time);
@@ -276,7 +275,6 @@ impl Ui {
 
     /// Opens Options (the Options item of an app menu).
     pub fn open_options(&mut self, play: &mut Play, time: Duration) {
-        super::modern(play);
         self.open_screen(play, ScreenId::Options, time);
     }
 
@@ -291,7 +289,6 @@ impl Ui {
     /// the screens close, the game opens the file, and the no-journal note shows if the
     /// file has no journal.
     pub fn open_file(&mut self, play: &mut Play, bytes: &[u8], time: Duration) {
-        super::modern(play);
         self.modal
             .dialogs
             .world_file_chosen(play, &mut self.stack, bytes, time);
@@ -344,6 +341,12 @@ impl Ui {
             if self.stack.top().is_none() && action == UiAction::Map && !play.has_map() {
                 continue;
             }
+            if action == UiAction::Help {
+                if self.stack.top().is_none() {
+                    self.open_dialog(play, DialogId::Help, time);
+                }
+                continue;
+            }
             let context = play.ui_context();
             let capturing = self.capturing();
             let outcome = self.stack.ui_action(play, time, context, capturing, action);
@@ -361,9 +364,6 @@ impl Ui {
                     name: name.to_owned(),
                     bytes,
                 }),
-                Request::OpenWorld => self.requests.push(HostRequest::OpenFile),
-                Request::Quit => self.requests.push(HostRequest::Quit),
-                Request::Minimize => {}
             }
         }
         if self.host_muted != play.muted() {

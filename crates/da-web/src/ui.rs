@@ -80,8 +80,6 @@ impl WebGame {
         host.ui_mut().set_title_art(Some(da_title_logo::ART));
         self.play
             .set_debug_mode(debug && cfg!(feature = "dev-tools"));
-        // Before the first world: the modern UI has no music guard, so the start music plays.
-        self.play.set_ui_mode(da_frontend::UiMode::Modern);
         self.ui = Some(host);
     }
 

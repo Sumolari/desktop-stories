@@ -47,11 +47,6 @@ struct GameScreen: View {
         ) { _ in
             model.worldToSave = nil
         }
-        .fileImporter(isPresented: $model.openingWorld, allowedContentTypes: [.data]) { result in
-            if case .success(let url) = result {
-                model.openWorld(url)
-            }
-        }
         #endif
     }
 

@@ -41,8 +41,6 @@ final class GameModel: ObservableObject {
     @Published var worldToSave: WorldDocument?
     #endif
     @Published var worldFileName = "SAVEGAME.WLD"
-    /// "Abrir Mundo" asked for an open box.
-    @Published var openingWorld = false
 
     let surface = PictureSurface()
     private(set) var game: Game?
@@ -169,34 +167,13 @@ final class GameModel: ObservableObject {
     }
 
     private func serveRequests(_ game: Game) {
-        for request in game.takeRequests() {
-            switch request {
-            case .minimize:
-                #if os(macOS)
-                NSApplication.shared.keyWindow?.miniaturize(nil)
-                #endif
-            case .quit:
-                quit()
-            case .saveWorld(let name, let bytes):
-                #if os(tvOS)
-                _ = (name, bytes)
-                #else
-                worldFileName = name
-                worldToSave = WorldDocument(data: bytes)
-                #endif
-            case .openWorld:
-                openingWorld = true
-            }
-        }
-    }
-
-    func openWorld(_ url: URL) {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer {
-            if scoped { url.stopAccessingSecurityScopedResource() }
-        }
-        if let bytes = try? Data(contentsOf: url) {
-            game?.openWorld(bytes: bytes, timeMs: Self.now)
+        for case .saveWorld(let name, let bytes) in game.takeRequests() {
+            #if os(tvOS)
+            _ = (name, bytes)
+            #else
+            worldFileName = name
+            worldToSave = WorldDocument(data: bytes)
+            #endif
         }
     }
 
@@ -210,13 +187,6 @@ final class GameModel: ObservableObject {
         guard let game else { return }
         game.exit()
         saveProfile(game)
-    }
-
-    private func quit() {
-        exit()
-        #if os(macOS)
-        NSApplication.shared.terminate(nil)
-        #endif
     }
 
     // MARK: Input from the views

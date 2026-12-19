@@ -220,10 +220,9 @@ const fn key_digit(code: KeyCode) -> Option<char> {
     })
 }
 
-/// The last line of a dialog of the core gives the keys of the classic window, for
-/// example "Aceptar: Enter" or "Sí: Enter, S o Y   No: N". The new UI shows its own
-/// prompts.
-const KEY_LINE_WORDS: [&str; 4] = ["Aceptar", "Sí", "Flechas", "Tab"];
+/// The last line of a dialog of the core gives its keys, for example "Aceptar: Enter" or
+/// "Sí: Enter, S o Y   No: N". The UI shows its own prompts.
+const KEY_LINE_WORDS: [&str; 2] = ["Aceptar", "Sí"];
 
 fn is_key_line(line: &str) -> bool {
     KEY_LINE_WORDS.iter().any(|word| {

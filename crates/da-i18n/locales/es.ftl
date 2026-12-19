@@ -128,6 +128,7 @@ action-close-dialog = cerrar un texto o el diario
 action-journal = abrir el diario
 action-map = abrir el mapa del diario
 action-options = abrir las opciones
+action-help = abrir la ayuda
 action-pause = pausar o seguir
 action-previous-item = elegir el objeto anterior
 action-next-item = elegir el objeto siguiente
@@ -280,12 +281,12 @@ journal-requests-count = { $open ->
     [one] { $open } abierto
    *[other] { $open } abiertos
 } · { $done ->
-    [one] { $done } hecho
-   *[other] { $done } hechos
+    [one] { $done } completado
+   *[other] { $done } completados
 }
 journal-requests-empty = Cuando alguien te pida algo, el encargo aparecerá aquí.
 journal-hints-caption = Pistas · Encargos
-journal-done-requests = Encargos hechos
+journal-done-requests = Encargos completados
 journal-pages-of = Páginas { $first }–{ $last } de { $count }
 journal-page-of = Página { $page } de { $count }
 journal-no-talks = Aún no has hablado con nadie
@@ -300,7 +301,7 @@ map-not-visited-yet = Aún sin visitar
 map-way-opened = Paso abierto
 map-blocked-way = Paso bloqueado
 map-start-town = Pueblo inicial
-map-done = Hecho
+map-done = Completado
 map-something-to-do = Algo por hacer
 map-passage = Pasadizo
 map-goal-reached = Objetivo alcanzado
@@ -328,7 +329,7 @@ map-no-map-full = Aún no hay mapa. Encuentra el mapa: aquí se verá el mundo.
 map-key = Leyenda
 map-key-list = Leyenda del mapa
 map-chart = Mapa del mundo: cada cuadro es una zona
-journal-done-sentence = Hecho.
+journal-done-sentence = Completado.
 
 ## About, help and the seed pad
 
@@ -431,15 +432,3 @@ web-files-needed = Necesario
 web-files-optional = Opcional
 web-files-found = Encontrados: { $count }
 web-files-error = El juego no puede usar estos archivos: { $error }
-
-## The help window of the classic view (crates/da-frontend/src/help.rs)
-help-classic-keys = Tab: vínculo · Enter: ir · Retroceso: atrás · Izq./Der.: tema · Esc: cerrar
-help-classic-lines = { $title }   ({ $first }-{ $last } de { $total })
-help-using-title = Uso de la Ayuda
-help-using-f1 = F1 abre la ayuda en el tema "Contenidos".
-help-using-scroll = Arriba, Abajo, RePág, AvPág, Inicio y Fin desplazan el texto.
-help-using-links = Tab y Mayús+Tab seleccionan un vínculo: «así».
-help-using-enter = Enter va al tema del vínculo seleccionado.
-help-using-back = Retroceso vuelve al tema anterior.
-help-using-topics = Izquierda y Derecha van al tema anterior y siguiente del fichero.
-help-using-esc = Esc cierra la ayuda.
