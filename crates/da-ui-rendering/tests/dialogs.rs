@@ -276,7 +276,8 @@ fn draw_picture(picture: &Picture, state: &Dialogs) -> Pixmap {
         can_save,
         menu_keys: !xbox,
         link_pads: xbox.then_some(PadFamily::Xbox),
-        ctrl: "⌃",
+        save_keys: vec!["⌃".to_owned(), "G".to_owned()],
+        open_keys: vec!["⌃".to_owned(), "A".to_owned()],
         close_button: false,
         has_map: true,
         items: if dialog == DialogId::Items {
@@ -397,6 +398,16 @@ fn check(dialog: DialogId, can_save: bool, name: &str) {
 #[test]
 fn new_game() {
     check(DialogId::NewGame, true, "new-game");
+}
+
+#[test]
+fn quit() {
+    check(DialogId::Quit, true, "quit");
+}
+
+#[test]
+fn replay_story() {
+    check(DialogId::Replay, true, "replay");
 }
 
 #[test]

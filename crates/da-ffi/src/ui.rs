@@ -90,7 +90,10 @@ pub enum UiRequest {
     CopyText {
         text: String,
     },
+    /// After the question of Quit: end the program. Only on macOS (`Platform::can_quit`).
     Quit,
+    /// Minimize the window. Only on macOS (`Platform::can_minimize`).
+    Minimize,
 }
 
 /// An item of the menu of the app: it does what its button in Options does.
@@ -607,6 +610,7 @@ fn request(request: HostRequest) -> Option<UiRequest> {
         HostRequest::Mute(on) => UiRequest::Mute { on },
         HostRequest::CopyText(text) => UiRequest::CopyText { text },
         HostRequest::Quit => UiRequest::Quit,
+        HostRequest::Minimize => UiRequest::Minimize,
     })
 }
 

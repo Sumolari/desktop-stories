@@ -139,6 +139,23 @@ impl Platform {
         )
     }
 
+    /// The app can end itself: a desktop system (Options shows Quit). Not a browser (a page
+    /// cannot close itself), iOS or tvOS (their apps do not quit).
+    #[must_use]
+    pub const fn can_quit(&self) -> bool {
+        matches!(
+            self,
+            Self::MacOs | Self::Windows | Self::Linux | Self::SteamDeck
+        )
+    }
+
+    /// The app can minimize its window: a desktop system with windows (not the game mode
+    /// of a Steam Deck).
+    #[must_use]
+    pub const fn can_minimize(&self) -> bool {
+        matches!(self, Self::MacOs | Self::Windows | Self::Linux)
+    }
+
     /// The key style of the prompts (answer 24): macOS symbols on Apple systems and in
     /// browsers on macOS.
     #[must_use]
@@ -220,8 +237,12 @@ pub enum HostRequest {
     /// Put `text` on the clipboard of the system (the Copy button of the seed in
     /// Options). The UI does not send it on tvOS, which has no clipboard.
     CopyText(String),
-    /// "Salir" of the game: the host ends the program (a page cannot).
+    /// Quit (the Quit link of Options or `UiAction::Quit`, after a question): the host ends
+    /// the program. Only on a desktop system ([`Platform::can_quit`]).
     Quit,
+    /// `UiAction::Minimize`: the host minimizes its window. Only on a desktop system
+    /// ([`Platform::can_minimize`]).
+    Minimize,
 }
 
 /// What the host does after a frame.

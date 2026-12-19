@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use accesskit::{Action, ActionRequest, TreeId};
 use da_engine::test_game;
-use da_frontend::{Action as PlayAction, Play};
+use da_frontend::{Action as PlayAction, Play, Volume};
 use da_input::{Change, Device, Transition};
 
 use super::*;
@@ -1611,6 +1611,146 @@ fn f1_and_ctrl_u_open_the_help() {
         press(&mut ui, &mut play, mods, 5030);
         assert_eq!(ui.stack.top(), Some(help), "{code}");
     }
+}
+
+/// A UI on `platform` and a game that runs, 5 s after the start.
+fn running_on(platform: Platform) -> (Ui, Play) {
+    let mut play = play();
+    let mut ui = Ui::new(platform, Box::new(FakePainter));
+    ui.set_viewport(Viewport::new(1440.0, 900.0, 1.0));
+    for step in 0..=250 {
+        ui.frame(&mut play, ms(step * 20));
+    }
+    (ui, play)
+}
+
+/// Ctrl and the key `code`, then a frame. The requests of the frame.
+fn ctrl_key(ui: &mut Ui, play: &mut Play, code: &str, at: u64) -> Vec<HostRequest> {
+    let mods = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    let event = |code: &str, down| InputEvent::Key {
+        code: code.to_owned(),
+        key: String::new(),
+        down,
+        repeat: false,
+        mods,
+    };
+    for (code, down) in [
+        ("ControlLeft", true),
+        (code, true),
+        (code, false),
+        ("ControlLeft", false),
+    ] {
+        ui.event(play, event(code, down), ms(at));
+    }
+    ui.frame(play, ms(at + 10)).requests
+}
+
+/// The keys of the menus of the original open the screens of their commands, while no
+/// screen shows.
+#[test]
+fn the_ctrl_keys_of_the_menus_open_their_screens() {
+    let (mut ui, mut play) = running_on(Platform::Web {
+        name: "Linux".to_owned(),
+    });
+    let dialog = |id| Some(ScreenId::Dialog(id));
+    let mut at = 6000;
+    for (code, screen) in [
+        ("KeyN", dialog(DialogId::NewGame)),
+        ("KeyO", dialog(DialogId::NewGame)),
+        ("KeyR", dialog(DialogId::Replay)),
+        ("KeyG", dialog(DialogId::SaveGame)),
+        ("KeyA", dialog(DialogId::OpenGame)),
+        ("KeyC", dialog(DialogId::About)),
+        ("KeyD", Some(ScreenId::Options)),
+        ("KeyV", Some(ScreenId::Options)),
+        // Not on the web.
+        ("KeyL", None),
+        ("KeyE", None),
+    ] {
+        let requests = ctrl_key(&mut ui, &mut play, code, at);
+        assert_eq!(ui.stack.top(), screen, "Ctrl+{code}");
+        assert!(
+            !requests
+                .iter()
+                .any(|r| matches!(r, HostRequest::Quit | HostRequest::Minimize)),
+            "Ctrl+{code}"
+        );
+        if code == "KeyD" || code == "KeyV" {
+            let slider = if code == "KeyD" {
+                crate::screens::options_view::ids::DIFFICULTY
+            } else {
+                crate::screens::options_view::ids::SPEED
+            };
+            assert_eq!(ui.modal.options.focus(), Some(slider), "Ctrl+{code}");
+            assert_eq!(
+                ui.modal.options.logic().tab,
+                crate::options::OptionsTab::Game
+            );
+        }
+        ui.stack.close_all(&mut play, ms(at + 20));
+        ui.frame(&mut play, ms(at + 30));
+        at += 100;
+    }
+}
+
+/// The key of Open presses the Open link of New game. (The test game cannot save: its Save
+/// link is off.)
+#[test]
+fn ctrl_a_in_new_game_presses_its_open_link() {
+    let (mut ui, mut play) = running_on(Platform::Web {
+        name: "Linux".to_owned(),
+    });
+    ctrl_key(&mut ui, &mut play, "KeyN", 6000);
+    ctrl_key(&mut ui, &mut play, "KeyA", 6100);
+    assert_eq!(
+        ui.stack.screens(),
+        [
+            ScreenId::Dialog(DialogId::NewGame),
+            ScreenId::Dialog(DialogId::OpenGame)
+        ]
+    );
+}
+
+#[test]
+fn ctrl_s_turns_the_sound_off_and_ctrl_m_the_music() {
+    let (mut ui, mut play) = running_on(Platform::Web {
+        name: "Linux".to_owned(),
+    });
+    play.set_volume(Volume::Music, 70);
+    let requests = ctrl_key(&mut ui, &mut play, "KeyS", 6000);
+    assert!(play.muted());
+    assert!(requests.contains(&HostRequest::Mute(true)));
+    ctrl_key(&mut ui, &mut play, "KeyS", 6100);
+    assert!(!play.muted());
+    ctrl_key(&mut ui, &mut play, "KeyM", 6200);
+    assert_eq!(play.volume(Volume::Music), 0);
+    ctrl_key(&mut ui, &mut play, "KeyM", 6300);
+    assert_eq!(play.volume(Volume::Music), 70, "the volume from before");
+    assert_eq!(ui.stack.top(), None);
+}
+
+#[test]
+fn quit_asks_first_and_minimize_tells_the_host_on_a_desktop() {
+    let (mut ui, mut play) = running_on(Platform::MacOs);
+    let quit = Some(ScreenId::Dialog(DialogId::Quit));
+    let requests = ctrl_key(&mut ui, &mut play, "KeyL", 6000);
+    assert_eq!(ui.stack.top(), quit);
+    assert!(!requests.contains(&HostRequest::Quit));
+    ui.event(&mut play, key("Escape", true), ms(6100));
+    ui.event(&mut play, key("Escape", false), ms(6110));
+    let requests = ui.frame(&mut play, ms(6120)).requests;
+    assert_eq!(ui.stack.top(), None, "Esc is Cancel");
+    assert!(!requests.contains(&HostRequest::Quit));
+    ctrl_key(&mut ui, &mut play, "KeyL", 6200);
+    ui.event(&mut play, key("Enter", true), ms(6300));
+    let requests = ui.frame(&mut play, ms(6310)).requests;
+    assert!(requests.contains(&HostRequest::Quit), "{requests:?}");
+    ui.event(&mut play, key("Enter", false), ms(6320));
+    let requests = ctrl_key(&mut ui, &mut play, "KeyE", 6400);
+    assert!(requests.contains(&HostRequest::Minimize), "{requests:?}");
 }
 
 /// A4: the sound button changes the mute of `Play`, and the next frame tells the host.

@@ -23,6 +23,9 @@
 //! - Requests of the core: "Guardar Mundo" gives [`HostRequest::SaveFile`]. A change of the
 //!   synthesizer gives [`HostRequest::RetrySoundFont`]. [`UiAction::Help`] (F1, Ctrl+U)
 //!   opens the Help page.
+//! - The actions of the menus of the original ([`UiAction::MENU`], the Ctrl keys) work while
+//!   no screen shows (see [`Ui::menu_action`]). In a dialog with a Save or Open link, the
+//!   keys of `SaveGame` and `OpenGame` press the link.
 //! - Pictures: [`HostRequest::UploadPicture`] for a help picture and
 //!   [`HostRequest::UploadMiniature`] for a zone picture of the Map section, the first time
 //!   that the journal shows it.
@@ -31,8 +34,12 @@
 
 use std::time::Duration;
 
-use da_frontend::{Chord, Play, Request, Speaker, Synthesizer, UiAction};
-use da_input::{Change, Control, Device, Direction8, GamepadButton, KeyCode, Stick};
+use da_frontend::{
+    BindingTable, Chord, MAX_VOLUME, Play, Request, Speaker, Synthesizer, UiAction, Volume,
+};
+use da_input::{
+    Change, Control, ControlKind, Device, Direction8, GamepadButton, GamepadStyle, KeyCode, Stick,
+};
 
 use super::{GamePicture, HostRequest, SoundFontNote, Ui};
 use crate::a11y::A11yAction;
@@ -49,6 +56,7 @@ use crate::input::to_core::PointerSample;
 use crate::input::{PointerButton, PointerKind, PointerPhase, WheelUnit};
 use crate::layout::Layout;
 use crate::map::MapSettings;
+use crate::options::OptionsTab;
 use crate::options::PadState;
 use crate::screens::about::{AboutScreen, AboutView};
 use crate::screens::dialog_view::{self, DialogExtras};
@@ -57,7 +65,7 @@ use crate::screens::journal_view::map_input::miniature_picture;
 use crate::screens::journal_view::{
     JournalInput, JournalScreen, JournalView, Section, journal_prompts, speaker_tile,
 };
-use crate::screens::options_view::{OptionsInput, OptionsPage, OptionsValues, OptionsView};
+use crate::screens::options_view::{self, OptionsInput, OptionsPage, OptionsValues, OptionsView};
 use crate::screens::sheet::{ListScroll, SheetCtx};
 use crate::screens::{ActionOutcome, ScreenContext, ScreenId, ScreenKey};
 use crate::{IntRect, Part, PartId, PointF, WidgetId};
@@ -159,6 +167,11 @@ pub(super) struct Modal {
     options_drag: Option<(u64, f32, f32)>,
     /// A finger drag on the text of Help, About or the journal.
     page_drag: Option<PageDrag>,
+    /// The Music volume before `UiAction::Music` set it to 0.
+    music_before: Option<u8>,
+    /// The control of the Game tab that gets the focus when Options opens (the keys of
+    /// `UiAction::Difficulty` and `UiAction::Speed`).
+    options_focus: Option<WidgetId>,
     /// The moves of the drag that scrolls now, and the point where it started.
     fling: (Fling, PointF),
     /// The scroll that goes on after the finger of a drag lifted, at a point of the screen.
@@ -208,6 +221,51 @@ impl Ui {
             crate::hit::HitShape::Rect(rect) => Some(rect),
             _ => None,
         }
+    }
+
+    /// Help or an action of the menus of the original ([`UiAction::MENU`]), while no screen
+    /// shows. Quit and Minimize work only on a desktop system ([`super::Platform::can_quit`],
+    /// [`super::Platform::can_minimize`]).
+    fn menu_action(&mut self, play: &mut Play, action: UiAction, time: Duration) {
+        let dialog = match action {
+            UiAction::Help => DialogId::Help,
+            UiAction::NewGame | UiAction::WorldSize => DialogId::NewGame,
+            UiAction::ReplayStory => DialogId::Replay,
+            UiAction::SaveGame => DialogId::SaveGame,
+            UiAction::OpenGame => DialogId::OpenGame,
+            UiAction::About => DialogId::About,
+            UiAction::Quit if self.platform.can_quit() => DialogId::Quit,
+            UiAction::Minimize if self.platform.can_minimize() => {
+                self.requests.push(HostRequest::Minimize);
+                return;
+            }
+            UiAction::Sound => {
+                play.set_muted(!play.muted());
+                return;
+            }
+            UiAction::Music => {
+                let volume = play.volume(Volume::Music);
+                if volume > 0 {
+                    self.modal.music_before = Some(volume);
+                    play.set_volume(Volume::Music, 0);
+                } else {
+                    let before = self.modal.music_before.take().unwrap_or(MAX_VOLUME);
+                    play.set_volume(Volume::Music, before);
+                }
+                return;
+            }
+            UiAction::Difficulty | UiAction::Speed => {
+                self.modal.options_focus = Some(if action == UiAction::Difficulty {
+                    options_view::ids::DIFFICULTY
+                } else {
+                    options_view::ids::SPEED
+                });
+                self.open_screen(play, ScreenId::Options, time);
+                return;
+            }
+            _ => return,
+        };
+        self.open_dialog(play, dialog, time);
     }
 
     /// Opens a dialog or a page on top of the stack (the links of Options use it).
@@ -341,9 +399,9 @@ impl Ui {
             if self.stack.top().is_none() && action == UiAction::Map && !play.has_map() {
                 continue;
             }
-            if action == UiAction::Help {
+            if action == UiAction::Help || UiAction::MENU.contains(&action) {
                 if self.stack.top().is_none() {
-                    self.open_dialog(play, DialogId::Help, time);
+                    self.menu_action(play, action, time);
                 }
                 continue;
             }
@@ -388,7 +446,12 @@ impl Ui {
             match (change.screen, change.shown) {
                 (ScreenId::Dialog(DialogId::Help), true) => self.modal.help.reset(),
                 (ScreenId::Dialog(DialogId::About), true) => self.modal.about.reset(),
-                (ScreenId::Options, true) => self.modal.options.reset(),
+                (ScreenId::Options, true) => {
+                    self.modal.options.reset();
+                    if let Some(id) = self.modal.options_focus.take() {
+                        self.modal.options.focus_on(OptionsTab::Game, id);
+                    }
+                }
                 (ScreenId::Options, false) => self.modal.options.hidden(),
                 (ScreenId::Journal, true) => {
                     self.modal.journal.reset();
@@ -517,10 +580,8 @@ impl Ui {
             menu_keys: matches!(input, InputKind::Keyboard | InputKind::Mouse),
             link_pads: (input == InputKind::Gamepad && family.remote().is_none()).then_some(family),
             close_button: matches!(input, InputKind::Mouse | InputKind::Touch),
-            ctrl: match key_style {
-                KeyStyle::MacSymbols => "⌃",
-                KeyStyle::Names => "Ctrl",
-            },
+            save_keys: link_caps(table, UiAction::SaveGame, key_style),
+            open_keys: link_caps(table, UiAction::OpenGame, key_style),
             has_map: play.has_map(),
             items: play
                 .hud()
@@ -611,6 +672,8 @@ impl Ui {
                         system_language: self.system_language,
                         seed: play.world_seed(),
                         copy: self.platform != super::Platform::TvOs,
+                        quit: self.platform.can_quit(),
+                        minimize: self.platform.can_minimize(),
                         copied: self.modal.seed_copied_until.is_some(),
                         opener: opener
                             .as_ref()
@@ -762,6 +825,21 @@ impl Ui {
     /// 6.3): for example the map key closes the map. True when one had an effect.
     fn screen_action(&mut self, play: &mut Play, chord: Chord, time: Duration) -> bool {
         let actions: Vec<UiAction> = play.binding_table().actions(chord).collect();
+        if let Some(ScreenId::Dialog(dialog)) = self.stack.top() {
+            let link = actions.iter().find_map(|&action| match (action, dialog) {
+                (UiAction::SaveGame, DialogId::NewGame | DialogId::Quit | DialogId::Replay) => {
+                    Some(dialog_view::widget_id::SAVE_LINK)
+                }
+                (UiAction::OpenGame, DialogId::NewGame) => Some(dialog_view::widget_id::OPEN_LINK),
+                _ => None,
+            });
+            if let Some(id) = link {
+                if !self.is_disabled(id) {
+                    self.press_screen(play, id, time);
+                }
+                return true;
+            }
+        }
         let mut used = false;
         for action in actions {
             let context = play.ui_context();
@@ -1104,6 +1182,7 @@ impl Ui {
             Some(DialogEffect::ChooseWorldFile) => self.requests.push(HostRequest::OpenFile),
             Some(DialogEffect::EditSeed) => self.edit_seed(),
             Some(DialogEffect::LeaveSeed) => self.focus = None,
+            Some(DialogEffect::Quit) => self.requests.push(HostRequest::Quit),
             Some(DialogEffect::Scroll(scroll)) => {
                 match top {
                     Some(Top::Help) => {
@@ -1174,13 +1253,19 @@ impl Ui {
         poll
     }
 
-    /// New game: the link that the gamepad button `control` presses (X saves, Y opens a
-    /// game file). None on a Siri Remote, whose Play/Pause is X.
-    fn new_game_link_of(&self, control: Control) -> Option<WidgetId> {
-        if self
-            .pad_family(self.tracker.gamepad_id())
-            .remote()
-            .is_some()
+    /// The link of New game, Quit or Replay that the gamepad button `control` presses (X
+    /// saves; Y opens a game file, in New game only). None on a Siri Remote, whose
+    /// Play/Pause is X.
+    fn link_of(&self, dialog: DialogId, control: Control) -> Option<WidgetId> {
+        let links = matches!(
+            dialog,
+            DialogId::NewGame | DialogId::Quit | DialogId::Replay
+        );
+        if !links
+            || self
+                .pad_family(self.tracker.gamepad_id())
+                .remote()
+                .is_some()
         {
             return None;
         }
@@ -1188,7 +1273,9 @@ impl Ui {
             Control::Gamepad(button) if button == dialog_view::SAVE_PAD => {
                 Some(dialog_view::widget_id::SAVE_LINK)
             }
-            Control::Gamepad(button) if button == dialog_view::OPEN_PAD => {
+            Control::Gamepad(button)
+                if button == dialog_view::OPEN_PAD && dialog == DialogId::NewGame =>
+            {
                 Some(dialog_view::widget_id::OPEN_LINK)
             }
             _ => None,
@@ -1285,7 +1372,7 @@ impl Ui {
                 self.seed_pad_button(control, answer);
                 true
             }
-            Top::Dialog(DialogId::NewGame) if let Some(id) = self.new_game_link_of(control) => {
+            Top::Dialog(dialog) if let Some(id) = self.link_of(dialog, control) => {
                 if !self.is_disabled(id) {
                     self.press_screen(play, id, time);
                 }
@@ -1675,4 +1762,14 @@ fn panel_bounds(node: &crate::a11y::A11yNode, id: WidgetId) -> Option<crate::Int
 
 fn contains_id(node: &crate::a11y::A11yNode, id: WidgetId) -> bool {
     node.id == id || node.children.iter().any(|child| contains_id(child, id))
+}
+
+/// The key caps of the first keyboard chord of `action`, for a link of a dialog (empty: no
+/// key).
+fn link_caps(table: &BindingTable, action: UiAction, key_style: KeyStyle) -> Vec<String> {
+    table
+        .prompt_chord(action, ControlKind::Keyboard)
+        .map_or_else(Vec::new, |chord| {
+            chord.key_caps(key_style, GamepadStyle::Generic)
+        })
 }

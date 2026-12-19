@@ -1,7 +1,8 @@
 //! The dialogs and pages of the new UI: New game, Save this game, Open a game file, the
 //! no-journal note (answer 39), Story complete, Game over, the dialogs of the core
 //! (`Hud::dialog`), Help (answer 19), About (answer 23), and the pause menu and the Items
-//! list of the Siri Remote (decisions/input-siri-remote.md, layout A). Each one is a screen of the
+//! list of the Siri Remote (decisions/input-siri-remote.md, layout A), and the questions
+//! before Quit and Replay story. Each one is a screen of the
 //! [`ScreenStack`], so the game pauses while it shows.
 //!
 //! Continue (E, Enter, gamepad A) is OK; Close (Q, Esc, gamepad B) is cancel (answers 8,
@@ -40,6 +41,10 @@ pub enum DialogId {
     Pause,
     /// The item list of the pause menu: a press selects the item and goes back to the game.
     Items,
+    /// The question before Quit ([`DialogEffect::Quit`]).
+    Quit,
+    /// The question before Replay story during a game.
+    Replay,
 }
 
 impl DialogId {
@@ -58,6 +63,8 @@ impl DialogId {
             Self::GameMessage => text::game_message(),
             Self::Pause => text::paused(),
             Self::Items => text::items(),
+            Self::Quit => text::quit_title(),
+            Self::Replay => text::replay_title(),
         }
     }
 
@@ -119,6 +126,11 @@ pub mod text {
         options = "dialog-options",
         no_items = "dialog-no-items",
         back_to_menu = "dialog-back-to-menu",
+        quit_title = "dialog-quit-title",
+        quit_body = "dialog-quit-body",
+        quit = "dialog-quit",
+        replay_title = "dialog-replay-title",
+        replay_body = "dialog-replay-body",
     }
 
     /// The body of Save this game, split at the file name: the text before it and after it.
@@ -742,6 +754,8 @@ pub enum DialogEffect {
     /// New game: the player pressed outside the seed field and its pad: the field loses
     /// the focus.
     LeaveSeed,
+    /// The player answered Quit: the host ends the program.
+    Quit,
 }
 
 /// The result of a key in a dialog.
@@ -1095,7 +1109,9 @@ impl Dialogs {
             | DialogId::NoJournal
             | DialogId::GameMessage
             | DialogId::Pause
-            | DialogId::Items => {}
+            | DialogId::Items
+            | DialogId::Quit
+            | DialogId::Replay => {}
         }
         stack.open(core, dialog.screen(), time);
         None
@@ -1224,7 +1240,11 @@ impl Dialogs {
                     stack.close(core, dialog.screen(), time);
                 }
                 DialogId::StoryComplete => Self::start_new_game(core, stack, time),
-                DialogId::GameOver => Self::replay_story(core, stack, time),
+                DialogId::GameOver | DialogId::Replay => Self::replay_story(core, stack, time),
+                DialogId::Quit => {
+                    stack.close_all(core, time);
+                    return used(Some(DialogEffect::Quit));
+                }
                 DialogId::GameMessage => {
                     core.answer_dialog(true, time);
                     stack.close(core, dialog.screen(), time);
@@ -2012,6 +2032,33 @@ mod tests {
         core.view = GameView::default();
         dialogs.follow_game(&mut core, &mut stack, T);
         assert_eq!(stack.top(), None);
+    }
+
+    #[test]
+    fn quit_and_replay_ask_first() {
+        let mut core = FakeCore {
+            can_save: true,
+            ..FakeCore::default()
+        };
+        let mut stack = ScreenStack::new();
+        let mut dialogs = Dialogs::new();
+        for dialog in [DialogId::Quit, DialogId::Replay] {
+            dialogs.open(&mut core, &mut stack, dialog, T);
+            let effect = dialogs.press(&mut core, &mut stack, DialogButton::Close, T);
+            assert_eq!((effect, stack.top()), (None, None), "Cancel of {dialog:?}");
+            assert_eq!(core.game_calls(), []);
+            dialogs.open(&mut core, &mut stack, dialog, T);
+            dialogs.press(&mut core, &mut stack, DialogButton::SaveLink, T);
+            assert_eq!(stack.top(), Some(screen(DialogId::SaveGame)), "{dialog:?}");
+            stack.close_all(&mut core, T);
+        }
+        dialogs.open(&mut core, &mut stack, DialogId::Replay, T);
+        let effect = dialogs.press(&mut core, &mut stack, DialogButton::Continue, T);
+        assert_eq!(core.game_calls(), [Call::ReplayStory]);
+        assert_eq!((effect, stack.top()), (None, None));
+        dialogs.open(&mut core, &mut stack, DialogId::Quit, T);
+        let effect = dialogs.press(&mut core, &mut stack, DialogButton::Continue, T);
+        assert_eq!((effect, stack.top()), (Some(DialogEffect::Quit), None));
     }
 
     fn help_file() -> HelpFile {

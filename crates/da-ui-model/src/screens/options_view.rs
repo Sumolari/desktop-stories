@@ -142,13 +142,15 @@ const FAMILIES: [(PadFamily, &str); 7] = [
     (PadFamily::Generic, "options-generic-gamepad"),
 ];
 
-/// The dialogs that Options links to, with the text ids of the links.
-const LINKS: [(DialogId, &str); 5] = [
+/// The dialogs that Options links to, with the text ids of the links. Quit is last: it shows
+/// only on a desktop system ([`OptionsView::quit`]).
+const LINKS: [(DialogId, &str); 6] = [
     (DialogId::NewGame, "dialog-new-game"),
     (DialogId::SaveGame, "options-link-save"),
     (DialogId::OpenGame, "options-link-open"),
     (DialogId::Help, "dialog-help"),
     (DialogId::About, "dialog-about"),
+    (DialogId::Quit, "options-link-quit"),
 ];
 
 /// The example worlds of the board `DialogsDebug`: name, note and the debug tool that starts
@@ -303,6 +305,10 @@ impl OptionsValues {
 }
 
 /// What [`OptionsPage::build`] needs.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag shows one separate part of Options"
+)]
 pub struct OptionsView<'a> {
     /// The frame context. Its `focus` is not used: the page has its own focus.
     pub sheet: &'a SheetCtx<'a>,
@@ -321,6 +327,11 @@ pub struct OptionsView<'a> {
     pub copy: bool,
     /// The seed was copied a short time ago: the Copy button says so.
     pub copied: bool,
+    /// The app can quit (`Platform::can_quit`): the Quit link and the row of
+    /// `UiAction::Quit` show.
+    pub quit: bool,
+    /// The app can minimize its window: the row of `UiAction::Minimize` shows.
+    pub minimize: bool,
     /// The Options button of the HUD (device px) and its picture: the popup is a popover
     /// under it when it fits there ([`Sheet::anchor`]).
     pub opener: Option<(RectF, &'a [DrawItem])>,
@@ -398,6 +409,13 @@ impl OptionsPage {
     pub fn set_tab(&mut self, tab: OptionsTab) {
         let index = tabs(true).iter().position(|&t| t == tab).unwrap_or(0);
         self.select_tab(tab, index);
+    }
+
+    /// Selects `tab` with the focus on its control `id` (the keys of the difficulty and the
+    /// speed open Options at their slider).
+    pub fn focus_on(&mut self, tab: OptionsTab, id: WidgetId) {
+        self.set_tab(tab);
+        self.focus = Some(id);
     }
 
     /// Options closes: the capture stops. The keys and controls that it took stay out of the
@@ -669,6 +687,7 @@ impl OptionsPage {
         let links: Vec<ButtonSpec<'_>> = LINKS
             .iter()
             .enumerate()
+            .filter(|&(_, &(dialog, _))| dialog != DialogId::Quit || view.quit)
             .map(|(index, &(_, label))| {
                 ButtonSpec::new(
                     WidgetId(ids::LINK_FIRST + index as u64),
@@ -685,6 +704,10 @@ impl OptionsPage {
     }
 
     /// The Controls tab: the button symbols, the binding grid and its foot.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the parts of the tab in their order on the screen"
+    )]
     fn controls_tab(&self, body: &mut Body<'_>, view: &OptionsView<'_>, in_sheet: bool) {
         body.list(12.0);
         let family = self.shown_family(view);
@@ -737,6 +760,14 @@ impl OptionsPage {
         let conflicts = ConflictMap::new(&view.table.conflicts());
         let waiting = self.logic.capture.waiting();
         for (index, (action, _)) in view.table.entries().enumerate() {
+            let shown = match action {
+                UiAction::Quit => view.quit,
+                UiAction::Minimize => view.minimize,
+                _ => true,
+            };
+            if !shown {
+                continue;
+            }
             let name = action_label(&action.description());
             let others = conflicts.others(action);
             let conflict = (!others.is_empty()).then(|| {

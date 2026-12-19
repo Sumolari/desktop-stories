@@ -1,6 +1,7 @@
 //! The look of the dialogs: New game, Save this game, Open a game file, the no-journal note,
-//! Story complete, Game over, the dialogs of the core, and the pause menu and the Items list
-//! of the Siri Remote. Each one is a [`sheet`] with the
+//! Story complete, Game over, the dialogs of the core, the pause menu and the Items list of
+//! the Siri Remote, and the questions before Quit and Replay story. Each one is a [`sheet`]
+//! with the
 //! texts of [`crate::dialogs::text`]. Port of the builders of the deleted
 //! `web/ui/screens/dialogs/dialogs.js` (read it with
 //! `git show 43f7f98:web/ui/screens/dialogs/dialogs.js`).
@@ -83,7 +84,7 @@ const ITEMS_FADE_ROOM: f32 = 40.0;
 const ITEMS_TOP_FADE: f32 = 24.0;
 
 /// The dialogs, for their node ids.
-pub const DIALOG_ORDER: [DialogId; 11] = [
+pub const DIALOG_ORDER: [DialogId; 13] = [
     DialogId::NewGame,
     DialogId::SaveGame,
     DialogId::OpenGame,
@@ -95,6 +96,8 @@ pub const DIALOG_ORDER: [DialogId; 11] = [
     DialogId::GameMessage,
     DialogId::Pause,
     DialogId::Items,
+    DialogId::Quit,
+    DialogId::Replay,
 ];
 
 /// The id of the node of `dialog`.
@@ -150,8 +153,10 @@ pub struct DialogExtras {
     /// The gamepad (not a Siri Remote) whose buttons of the links show: X saves and Y
     /// opens a game file in New game ([`SAVE_PAD`], [`OPEN_PAD`]).
     pub link_pads: Option<PadFamily>,
-    /// The caps of the Ctrl key in the key style of the platform ("Ctrl" or "⌃").
-    pub ctrl: &'static str,
+    /// The key caps of the Save and Open links: the first keyboard chord of
+    /// `UiAction::SaveGame` and `UiAction::OpenGame` (empty: no key).
+    pub save_keys: Vec<String>,
+    pub open_keys: Vec<String>,
     /// The ✕ of the dialogs with a Continue button shows (mouse and touch input). With the
     /// keyboard and the gamepad, the Continue prompt is enough (answer A55).
     pub close_button: bool,
@@ -320,13 +325,13 @@ pub fn build(
                     Link {
                         id: widget_id::SAVE_LINK,
                         label: text::save_link(),
-                        keys: link_keys(extras, "G", SAVE_PAD),
+                        keys: link_keys(extras, &extras.save_keys, SAVE_PAD),
                         disabled: !extras.can_save,
                     },
                     Link {
                         id: widget_id::OPEN_LINK,
                         label: text::open_link(),
-                        keys: link_keys(extras, "A", OPEN_PAD),
+                        keys: link_keys(extras, &extras.open_keys, OPEN_PAD),
                         disabled: false,
                     },
                 ]),
@@ -467,9 +472,34 @@ pub fn build(
                 vec![title(text::items()), Block::Fill { key: ITEMS_SLOT }]
             }
         }
+        DialogId::Quit | DialogId::Replay => {
+            let (title_text, body, ok) = if dialog == DialogId::Quit {
+                (text::quit_title(), text::quit_body(), text::quit())
+            } else {
+                (
+                    text::replay_title(),
+                    text::replay_body(),
+                    text::replay_story(),
+                )
+            };
+            vec![
+                title(title_text),
+                sheet::text(body),
+                Block::Buttons(vec![Button::primary(widget_id::CONTINUE, ok), cancel]),
+                Block::Links(vec![Link {
+                    id: widget_id::SAVE_LINK,
+                    label: text::save_link(),
+                    keys: link_keys(extras, &extras.save_keys, SAVE_PAD),
+                    disabled: !extras.can_save,
+                }]),
+            ]
+        }
         DialogId::Help | DialogId::About => return None,
     };
-    if matches!(dialog, DialogId::StoryComplete | DialogId::GameOver) {
+    if matches!(
+        dialog,
+        DialogId::StoryComplete | DialogId::GameOver | DialogId::Quit | DialogId::Replay
+    ) {
         widen_for_buttons(ctx, &mut spec, &blocks);
     }
     let mut out = sheet::build(ctx, &spec, &blocks);
@@ -629,14 +659,14 @@ pub const SAVE_PAD: GamepadButton = GamepadButton::West;
 /// The gamepad button of the Open link of New game.
 pub const OPEN_PAD: GamepadButton = GamepadButton::North;
 
-/// The keys of a link: Ctrl and `letter` as key caps when the menu keys show, or the glyph
-/// of the gamepad button `pad`.
-fn link_keys(extras: &DialogExtras, letter: &str, pad: GamepadButton) -> Vec<Symbol> {
+/// The keys of a link: the key caps `caps` when the menu keys show, or the glyph of the
+/// gamepad button `pad`.
+fn link_keys(extras: &DialogExtras, caps: &[String], pad: GamepadButton) -> Vec<Symbol> {
     if extras.menu_keys {
-        return vec![
-            Symbol::KeyCap(KeyCap::of(extras.ctrl)),
-            Symbol::KeyCap(KeyCap::of(letter)),
-        ];
+        return caps
+            .iter()
+            .map(|cap| Symbol::KeyCap(KeyCap::of(cap)))
+            .collect();
     }
     extras
         .link_pads

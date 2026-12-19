@@ -164,7 +164,6 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
         case "copyText":
           navigator.clipboard?.writeText(request.text).catch(() => {});
           break;
-        // A page cannot close itself: "quit" does nothing.
       }
       request.free();
     }

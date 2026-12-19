@@ -148,6 +148,8 @@ final class GameHost: NSObject {
                 NSPasteboard.general.setString(text, forType: .string)
             case .quit:
                 NSApplication.shared.terminate(nil)
+            case .minimize:
+                view.window?.miniaturize(nil)
             }
         }
         for case .saveWorld(let name, let bytes) in game.takeRequests() {

@@ -245,11 +245,35 @@ pub enum UiAction {
     JournalNextSection,
     JournalPreviousPage,
     JournalNextPage,
+    /// Opens New game ("Nueva Partida", Ctrl+N in the original).
+    NewGame,
+    /// Asks, then replays the story: a new world with the same goal (Ctrl+R).
+    ReplayStory,
+    /// Saves the game, as the Save link of Options (Ctrl+G).
+    SaveGame,
+    /// Opens a saved game, as the Open link of Options (Ctrl+A).
+    OpenGame,
+    /// Turns all sound off or on, as the sound button (Ctrl+S).
+    Sound,
+    /// Turns the music off or on: the Music volume goes to 0 and back (Ctrl+M).
+    Music,
+    /// Opens the Game tab of Options at the difficulty (Ctrl+D).
+    Difficulty,
+    /// Opens the Game tab of Options at the game speed (Ctrl+V).
+    Speed,
+    /// Opens New game, which has the world size (Ctrl+O).
+    WorldSize,
+    /// Opens About (Ctrl+C).
+    About,
+    /// Minimizes the window, on a desktop system only (Ctrl+E).
+    Minimize,
+    /// Asks, then ends the program, on a desktop system only (Ctrl+L).
+    Quit,
 }
 
 impl UiAction {
     /// All actions, in the order of a list for the player.
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 47] = [
         Self::Walk(Direction8::Up),
         Self::Walk(Direction8::Down),
         Self::Walk(Direction8::Left),
@@ -285,6 +309,35 @@ impl UiAction {
         Self::JournalNextSection,
         Self::JournalPreviousPage,
         Self::JournalNextPage,
+        Self::NewGame,
+        Self::ReplayStory,
+        Self::SaveGame,
+        Self::OpenGame,
+        Self::Sound,
+        Self::Music,
+        Self::Difficulty,
+        Self::Speed,
+        Self::WorldSize,
+        Self::About,
+        Self::Minimize,
+        Self::Quit,
+    ];
+
+    /// The actions of the menus of the original: they have an effect only while no screen
+    /// shows (see `Ui` of `da-ui-model`).
+    pub const MENU: [Self; 12] = [
+        Self::NewGame,
+        Self::ReplayStory,
+        Self::SaveGame,
+        Self::OpenGame,
+        Self::Sound,
+        Self::Music,
+        Self::Difficulty,
+        Self::Speed,
+        Self::WorldSize,
+        Self::About,
+        Self::Minimize,
+        Self::Quit,
     ];
 
     /// A stable name, for settings, in kebab case.
@@ -311,6 +364,18 @@ impl UiAction {
             Self::JournalNextSection => "journal-next-section".to_owned(),
             Self::JournalPreviousPage => "journal-previous-page".to_owned(),
             Self::JournalNextPage => "journal-next-page".to_owned(),
+            Self::NewGame => "new-game".to_owned(),
+            Self::ReplayStory => "replay-story".to_owned(),
+            Self::SaveGame => "save-game".to_owned(),
+            Self::OpenGame => "open-game".to_owned(),
+            Self::Sound => "sound".to_owned(),
+            Self::Music => "music".to_owned(),
+            Self::Difficulty => "difficulty".to_owned(),
+            Self::Speed => "speed".to_owned(),
+            Self::WorldSize => "world-size".to_owned(),
+            Self::About => "about".to_owned(),
+            Self::Minimize => "minimize".to_owned(),
+            Self::Quit => "quit".to_owned(),
         }
     }
 
@@ -350,6 +415,18 @@ impl UiAction {
             Self::JournalNextSection => da_i18n::text("action-journal-next-section").to_owned(),
             Self::JournalPreviousPage => da_i18n::text("action-journal-previous-page").to_owned(),
             Self::JournalNextPage => da_i18n::text("action-journal-next-page").to_owned(),
+            Self::NewGame => da_i18n::text("action-new-game").to_owned(),
+            Self::ReplayStory => da_i18n::text("action-replay-story").to_owned(),
+            Self::SaveGame => da_i18n::text("action-save-game").to_owned(),
+            Self::OpenGame => da_i18n::text("action-open-game").to_owned(),
+            Self::Sound => da_i18n::text("action-sound").to_owned(),
+            Self::Music => da_i18n::text("action-music").to_owned(),
+            Self::Difficulty => da_i18n::text("action-difficulty").to_owned(),
+            Self::Speed => da_i18n::text("action-speed").to_owned(),
+            Self::WorldSize => da_i18n::text("action-world-size").to_owned(),
+            Self::About => da_i18n::text("action-about").to_owned(),
+            Self::Minimize => da_i18n::text("action-minimize").to_owned(),
+            Self::Quit => da_i18n::text("action-quit").to_owned(),
         }
     }
 
@@ -369,7 +446,19 @@ impl UiAction {
             | Self::SelectItem(_)
             | Self::PreviousItem
             | Self::NextItem
-            | Self::UseItem => &[Game],
+            | Self::UseItem
+            | Self::NewGame
+            | Self::ReplayStory
+            | Self::SaveGame
+            | Self::OpenGame
+            | Self::Sound
+            | Self::Music
+            | Self::Difficulty
+            | Self::Speed
+            | Self::WorldSize
+            | Self::About
+            | Self::Minimize
+            | Self::Quit => &[Game],
             Self::Interact => &[Game, Text],
             Self::CloseDialog | Self::ScrollUp | Self::ScrollDown => &[Text, Journal],
             Self::JournalPreviousSection
@@ -399,6 +488,25 @@ impl UiAction {
         }
     }
 
+    /// The key of a menu action ([`Self::MENU`]) in the original, which needs Ctrl.
+    const fn menu_key(self) -> Option<KeyCode> {
+        match self {
+            Self::NewGame => Some(KeyCode::KeyN),
+            Self::ReplayStory => Some(KeyCode::KeyR),
+            Self::SaveGame => Some(KeyCode::KeyG),
+            Self::OpenGame => Some(KeyCode::KeyA),
+            Self::Sound => Some(KeyCode::KeyS),
+            Self::Music => Some(KeyCode::KeyM),
+            Self::Difficulty => Some(KeyCode::KeyD),
+            Self::Speed => Some(KeyCode::KeyV),
+            Self::WorldSize => Some(KeyCode::KeyO),
+            Self::About => Some(KeyCode::KeyC),
+            Self::Minimize => Some(KeyCode::KeyE),
+            Self::Quit => Some(KeyCode::KeyL),
+            _ => None,
+        }
+    }
+
     /// The chords that the user decided for the new user interface (2026-12-10). The
     /// first chord of each device is the one that the prompts show (see
     /// [`BindingTable::prompt_chord`]). The diagonal walks also have the keys of the
@@ -415,6 +523,10 @@ impl UiAction {
         let pad = |button| Chord::new(Control::Gamepad(button));
         let shifted = |code| Chord {
             modifiers: KeyModifiers::SHIFT,
+            control: Control::Key(code),
+        };
+        let ctrl = |code| Chord {
+            modifiers: KeyModifiers::CTRL,
             control: Control::Key(code),
         };
         let stick = |side, direction| Chord::new(Control::Stick(side, direction));
@@ -456,13 +568,7 @@ impl UiAction {
             Self::Journal => keys(&[KeyCode::Tab, KeyCode::KeyJ]),
             Self::Map => keys(&[KeyCode::KeyM]),
             Self::Options => keys(&[KeyCode::Escape]),
-            Self::Help => vec![
-                Chord::new(Control::Key(KeyCode::F1)),
-                Chord {
-                    modifiers: KeyModifiers::CTRL,
-                    control: Control::Key(KeyCode::KeyU),
-                },
-            ],
+            Self::Help => vec![Chord::new(Control::Key(KeyCode::F1)), ctrl(KeyCode::KeyU)],
             Self::Pause => keys(&[KeyCode::KeyP]),
             Self::SelectItem(index) => {
                 let digit = KeyCode::from_code(&format!("Digit{}", index + 1));
@@ -476,6 +582,8 @@ impl UiAction {
             Self::JournalPreviousPage => keys(&[KeyCode::KeyA]),
             Self::JournalNextPage => keys(&[KeyCode::KeyD]),
             Self::JournalPreviousSection | Self::JournalNextSection => Vec::new(),
+            // The menu actions: their key of the original, with Ctrl.
+            menu => menu.menu_key().map(ctrl).into_iter().collect(),
         };
         let gamepad = match self {
             Self::Interact => vec![pad(GamepadButton::South)],
@@ -492,7 +600,7 @@ impl UiAction {
             Self::JournalPreviousSection => vec![pad(GamepadButton::LeftTrigger)],
             Self::ScrollUp => vec![stick(Stick::Right, Direction8::Up)],
             Self::ScrollDown => vec![stick(Stick::Right, Direction8::Down)],
-            Self::Walk(_) | Self::SelectItem(_) | Self::Pause | Self::Help => Vec::new(),
+            _ => Vec::new(),
         };
         chords.extend(gamepad);
         chords

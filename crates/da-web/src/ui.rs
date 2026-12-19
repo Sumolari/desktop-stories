@@ -640,7 +640,7 @@ mod request {
 
     /// A request of the UI to the page. `kind` is `openFile`, `saveFile` (with `name` and
     /// `bytes`), `openUrl` (with `url`), `fullscreen` (with `on`), `mute` (with `on`),
-    /// `retrySoundFont`, `quit`, or `copyText` (with `text`: put it on the clipboard).
+    /// `retrySoundFont`, or `copyText` (with `text`: put it on the clipboard).
     #[wasm_bindgen(getter_with_clone)]
     pub struct UiRequest {
         pub kind: String,
@@ -665,7 +665,11 @@ mod request {
                 HostRequest::UploadGamePicture
                 | HostRequest::UploadTiles
                 | HostRequest::UploadPicture(_)
-                | HostRequest::UploadMiniature(_) => return None,
+                | HostRequest::UploadMiniature(_)
+                // A page cannot close or minimize itself: the UI does not send these to a
+                // browser (`Platform::can_quit`).
+                | HostRequest::Quit
+                | HostRequest::Minimize => return None,
                 HostRequest::OpenFile => "openFile",
                 HostRequest::SaveFile { name, bytes } => {
                     out.name = name;
@@ -689,7 +693,6 @@ mod request {
                     out.text = text;
                     "copyText"
                 }
-                HostRequest::Quit => "quit",
             }
             .clone_into(&mut out.kind);
             Some(out)

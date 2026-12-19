@@ -59,6 +59,9 @@ fn draw_with(
     copied: bool,
     opener: Option<(RectF, &[DrawItem])>,
 ) -> Pixmap {
+    // The 1440 × 900 window stands for a desktop system (Quit and Minimize show), the
+    // 390 × 844 sheet for a phone (they do not).
+    let desktop = viewport.width >= 1000.0;
     let layout = compute_layout(viewport);
     #[expect(clippy::cast_possible_truncation, reason = "a device pixel ratio")]
     let dpr = viewport.dpr as f32;
@@ -90,6 +93,8 @@ fn draw_with(
         seed: Some(SEED),
         copy: true,
         copied,
+        quit: desktop,
+        minimize: desktop,
         opener,
     });
     #[expect(
