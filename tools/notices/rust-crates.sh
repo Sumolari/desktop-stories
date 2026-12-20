@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Writes crates/da-frontend/notices/rust-crates.txt: the license notices of the Rust crates
-# in the programs (the web page and the Apple apps), for the About page
+# in the programs (the web page, the Apple apps and the Windows program), for the About page
 # (`da_frontend::notices`). Run it in the development shell after a change to the crates:
 # `tools/notices/rust-crates.sh`. A test of da-frontend fails when a crate version of the
 # file is not in Cargo.lock, so run the script again after a crate update. It does not find
@@ -26,6 +26,7 @@ trap 'rm -rf "$work"' EXIT
 programs=(
   "da-web wasm32-unknown-unknown"
   "da-ffi aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-tvos aarch64-apple-tvos-sim aarch64-apple-darwin x86_64-apple-darwin"
+  "da-viewer x86_64-pc-windows-gnu"
 )
 for program in "${programs[@]}"; do
   read -r crate targets <<<"$program"

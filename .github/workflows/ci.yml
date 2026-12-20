@@ -37,3 +37,37 @@ jobs:
       - run: tools/apple/da-apple.sh build ios
       - run: tools/apple/da-apple.sh build tvos
       - run: tools/apple/da-apple.sh build macos
+
+  # The Windows program, built on Linux with MinGW.
+  windows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - run: nix develop .#windows --command tools/windows/build.sh
+      - run: PROFILE=debug nix develop .#windows --command tools/windows/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: target/windows/package/*/*.zip
+
+  # Starts the Windows program on Windows up to the screen that asks for the game files (the
+  # repository does not have them), and keeps a picture of that screen.
+  windows-start:
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows
+      - shell: pwsh
+        run: |
+          Expand-Archive debug/DeskAdv-windows-x86_64.zip -DestinationPath app
+          & "app/Aventuras de Despacho/Aventuras de Despacho.exe" --muted --data-folder data --snapshot files.png 0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path files.png)) { throw "no picture of the files screen" }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-files-screen
+          path: files.png

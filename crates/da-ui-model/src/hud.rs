@@ -48,11 +48,11 @@ mod paused;
 mod play;
 pub mod roller;
 pub(crate) mod title;
-mod too_small;
+pub(crate) mod too_small;
 mod touch;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use crate::a11y::A11yNode;
 use crate::hit::HitRegion;

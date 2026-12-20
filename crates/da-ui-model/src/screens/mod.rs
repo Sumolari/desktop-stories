@@ -6,6 +6,7 @@
 
 pub mod about;
 pub mod dialog_view;
+pub mod files;
 pub mod help;
 pub mod journal_view;
 

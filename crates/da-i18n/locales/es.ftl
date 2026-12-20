@@ -433,6 +433,7 @@ web-files-intro = La página usa los archivos del juego original. Se quedan en e
 web-files-drop-label = Archivos del juego
 web-files-drop = Suelta aquí la carpeta del juego
 web-files-drop-hint = o sus archivos, en cualquier parte de esta página
+web-files-drop-hint-window = o sus archivos, en cualquier parte de esta ventana
 web-files-drop-hint-touch = o elige sus archivos
 web-files-choose-folder = Elegir carpeta…
 web-files-choose-files = Elegir archivos

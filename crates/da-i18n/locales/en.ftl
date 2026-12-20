@@ -424,6 +424,7 @@ web-files-intro = The page plays the files of the original game. They stay on th
 web-files-drop-label = Game files
 web-files-drop = Drop the game folder here
 web-files-drop-hint = or its files, anywhere on this page
+web-files-drop-hint-window = or its files, anywhere in this window
 web-files-drop-hint-touch = or choose its files
 web-files-choose-folder = Choose folder…
 web-files-choose-files = Choose files

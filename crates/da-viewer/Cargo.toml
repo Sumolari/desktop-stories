@@ -1,0 +1,35 @@
+[package]
+name = "da-viewer"
+description = "Desktop Adventures for Windows and Linux: the window, input, sound and files of the Rust UI with SDL3"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+da-formats = { path = "../da-formats" }
+da-frontend = { path = "../da-frontend" }
+da-i18n = { path = "../da-i18n" }
+da-input = { path = "../da-input" }
+# The logo of this game (non-commercial letter shapes: see its crate).
+da-title-logo = { path = "../da-title-logo" }
+da-ui-host = { path = "../da-ui-host" }
+da-ui-model = { path = "../da-ui-model" }
+da-ui-rendering = { path = "../da-ui-rendering" }
+pollster = "1"
+raw-window-handle = "0.6"
+sdl3 = { version = "0.23", features = ["raw-window-handle", "use-pkg-config"] }
+sys-locale = "0.3"
+tiny-skia = "0.12"
+wgpu = "31"
+
+# Not the workspace lints: `surface.rs` has the one unsafe call of the crate, which makes
+# the GPU surface of the window (the SDL window is not `Send`, so `wgpu` has no safe way).
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+
+[build-dependencies]
+winresource = "0.1"

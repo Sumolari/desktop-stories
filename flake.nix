@@ -198,9 +198,8 @@
             '';
           };
 
-          # Builds for 64-bit Windows with MinGW, with SDL3:
-          # `nix develop .#windows --command cargo build --package <crate> --release`.
-          # Put `SDL3.dll` (in `$SDL3_DLL_DIR`) next to the program.
+          # Builds da-viewer for 64-bit Windows with MinGW, with SDL3:
+          # `nix develop .#windows --command tools/windows/build.sh`.
           windows =
             let
               mingw = pkgs.pkgsCross.mingw-msvcrt-x86_64;
@@ -209,6 +208,7 @@
               packages = [
                 (pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml)
                 pkgs.pkg-config
+                pkgs.zip
               ];
               depsBuildBuild = [ mingw.stdenv.cc ];
               CARGO_BUILD_TARGET = "x86_64-pc-windows-gnu";
