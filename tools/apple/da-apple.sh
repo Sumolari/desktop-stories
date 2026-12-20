@@ -3,6 +3,7 @@
 #   core               build the Rust core and the Swift bindings (build-core.sh)
 #   project            make apple/DeskAdv.xcodeproj from apple/project.yml (XcodeGen)
 #   build [PLATFORM]   build the app without signing; PLATFORM is ios, tvos, macos or all
+#   release            build the release apps of macOS: universal, arm64 and x86_64
 #   open               open the project in Xcode
 set -euo pipefail
 
@@ -29,6 +30,31 @@ build() {
   echo "da-apple: built $scheme"
 }
 
+# The universal app is for the Mac App Store. The apps of one architecture are for the
+# tools that choose the download by the Mac (for example Homebrew). `ditto --arch` keeps the signature of each architecture valid.
+release_macos() {
+  local out="$apple/build/release" archive="$apple/build/release/macOS.xcarchive"
+  rm -rf "$out"
+  mkdir -p "$out"
+  xcode /usr/bin/xcodebuild -quiet -project "$apple/DeskAdv.xcodeproj" -scheme DeskAdv-macOS \
+    -configuration Release -destination "generic/platform=macOS" \
+    -derivedDataPath "$apple/build/DerivedData" -archivePath "$archive" archive
+  local app name
+  app="$(echo "$archive"/Products/Applications/*.app)"
+  name="$(basename "$app")"
+  mkdir "$out/universal"
+  /usr/bin/ditto "$app" "$out/universal/$name"
+  for arch in arm64 x86_64; do
+    mkdir "$out/$arch"
+    /usr/bin/ditto --arch "$arch" "$app" "$out/$arch/$name"
+  done
+  for variant in universal arm64 x86_64; do
+    /usr/bin/codesign --verify --strict --deep "$out/$variant/$name"
+    /usr/bin/ditto -c -k --keepParent "$out/$variant/$name" "$out/DeskAdv-macos-$variant.zip"
+  done
+  echo "da-apple: wrote the macOS apps and their zip files to apple/build/release"
+}
+
 case "${1:-}" in
   core) "$root/tools/apple/build-core.sh" ;;
   project) project ;;
@@ -46,6 +72,11 @@ case "${1:-}" in
         ;;
       *) echo "da-apple: unknown platform ${2}" >&2; exit 2 ;;
     esac
+    ;;
+  release)
+    PROFILE=release "$root/tools/apple/build-core.sh"
+    project
+    release_macos
     ;;
   open)
     [ -d "$apple/DeskAdv.xcodeproj" ] || project

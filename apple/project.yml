@@ -24,6 +24,13 @@ settings:
     GENERATE_INFOPLIST_FILE: YES
     INFOPLIST_KEY_CFBundleDisplayName: "Aventuras de Despacho"
     INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.adventure-games
+    # XcodeGen turns this on for iOS and tvOS only.
+    DEAD_CODE_STRIPPING: YES
+  configs:
+    Release:
+      # Remove the symbols in each release build, not only in an archive. The dSYM file
+      # next to the app keeps them, for the crash reports.
+      DEPLOYMENT_POSTPROCESSING: YES
 
 targetTemplates:
   App:

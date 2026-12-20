@@ -35,6 +35,7 @@ Use the development shell, on a Mac with Xcode:
 da-apple core          # build the core for all Apple platforms, and the bindings
 da-apple project       # make the Xcode project
 da-apple build all     # build the three apps without signing (ios, tvos or macos for one)
+da-apple release       # build the release apps of macOS, for each architecture
 da-apple open          # open the project in Xcode
 ```
 
@@ -111,6 +112,22 @@ node tools/apple/bench-report.mjs /tmp/bench
 
 A device on its cable charges: then the battery level does not go down, and the system
 power use reads 0. For the battery, connect the device over the network and unplug it.
+
+## Release builds and architectures
+
+Release builds have no symbols. The `.dSYM` file next to the app (or in the archive) keeps
+them: keep it for each release, because the crash reports need it.
+
+The architectures of each platform:
+
+- iOS and tvOS: the device build has one architecture, `arm64`. The core for the simulators
+  is in other parts of `DaFFI.xcframework`, and does not go into the app.
+- macOS: `da-apple release` writes three apps to `apple/build/release`, each with a zip
+  file. Use `universal` for the Mac App Store: it can refuse an app that has no `x86_64`
+  part (error ITMS-90869). Use `arm64` and `x86_64` for other downloads.
+
+The apps of `da-apple release` have an ad hoc signature. Before you give them to other
+persons, sign them with a Developer ID certificate and notarize them.
 
 ## Signing
 
