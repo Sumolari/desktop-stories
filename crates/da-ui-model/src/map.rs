@@ -1,7 +1,7 @@
 //! The model of the world maps (`docs/ui-rework/decisions/world-map.md` and
 //! `decisions/journal.md`): what each cell shows, the texts of the zone bubble, the map
-//! key, the cell geometry, the move of the selected cell, the gamepad direction with its
-//! key repeat, and the debug switch of the real zone pictures. No drawing here.
+//! key, the cell geometry, the move of the selected cell, and the gamepad direction with
+//! its key repeat. No drawing here.
 //!
 //! The cells come from [`Play::world_map`](da_frontend::Play::world_map). The core already
 //! applies answers 33 (the hero cell is visited) and 34 (a cell that is not visited has the
@@ -19,10 +19,6 @@ pub const SIDE: usize = da_engine::generator::SIDE;
 
 /// The smallest cell size of [`fit_cell_size`], in px.
 pub const MIN_CELL_SIZE: u32 = 8;
-
-/// The pixels for each tile of the real zone pictures (debug): a 9 × 9 zone is 72 px.
-/// Give it to [`Play::zone_miniature`](da_frontend::Play::zone_miniature).
-pub const MINIATURE_PIXELS_PER_TILE: usize = 8;
 
 /// The line of the zone bubble on the cell of the hero.
 #[must_use]
@@ -596,23 +592,6 @@ impl KeyRepeat {
     }
 }
 
-/// The debug switch of the real zone pictures (answer 42). The host keeps the switch
-/// between runs.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct MapSettings {
-    /// The state of the switch, also outside debug mode.
-    pub real_miniatures_wanted: bool,
-}
-
-impl MapSettings {
-    /// The maps show the real zone pictures in place of the terrain colors: debug mode
-    /// and the switch are on.
-    #[must_use]
-    pub fn real_miniatures(self, debug: bool) -> bool {
-        debug && self.real_miniatures_wanted
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -921,15 +900,5 @@ mod tests {
         assert!(below.below);
         assert!((below.left - 6.0).abs() < 1e-4);
         assert!((below.tip_x - 18.0).abs() < 1e-4);
-    }
-
-    #[test]
-    fn real_miniatures_show_only_in_debug_mode_with_the_switch_on() {
-        let on = MapSettings {
-            real_miniatures_wanted: true,
-        };
-        assert!(on.real_miniatures(true));
-        assert!(!on.real_miniatures(false));
-        assert!(!MapSettings::default().real_miniatures(true));
     }
 }

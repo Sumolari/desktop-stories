@@ -1,17 +1,16 @@
 //! The title block: the game name and the top bar (debug badge, sound button, Options
-//! button), and the volume panel of the sound button. Port of `parts/title.js`. The pause
-//! shows over the play area (see `super::paused`).
+//! button). Port of `parts/title.js`. The pause shows over the play area (see `super::paused`).
 //!
 //! The name is a picture of the game when the host gives one ([`TitleArt`], through
 //! `Ui::set_title_art`), else text. So the UI has no art of a game.
 
 use super::draw::{
-    Ctx, LINE_HEIGHT_EM, Text, boxed, dark_panel, focus_ring, hit, hit_circle, outset, shadow,
+    Ctx, LINE_HEIGHT_EM, Text, boxed, dark_panel, focus_ring, hit, hit_circle, outset,
 };
 use super::{HudOut, HudState, part_id, widget_id};
-use crate::a11y::{A11yNode, A11yRole, A11yValue};
+use crate::a11y::{A11yNode, A11yRole};
 use crate::layout::{Part as Region, TitleLook};
-use crate::theme::{FontRole, gold, ink, panel, rgba, size, text};
+use crate::theme::{FontRole, gold, ink, panel, size, text};
 use crate::{Dash, DrawItem, LineCap, LineJoin, Paint, PathCmd, PointF, RectF, Shape, Stroke};
 
 /// The name in the title block.
@@ -308,9 +307,9 @@ fn a11y(state: &HudState, g: &Geometry) -> A11yNode {
         );
     }
     let mut sound = A11yNode::new(widget_id::SOUND, A11yRole::Button)
-        .with_name(sound_label(state.sound.muted))
+        .with_name(sound_label(state.muted))
         .with_bounds(g.sound.round_out());
-    sound.toggled = Some(state.sound.muted);
+    sound.toggled = Some(state.muted);
     children.push(sound);
     children.push(
         A11yNode::new(widget_id::OPTIONS, A11yRole::Button)
@@ -329,10 +328,7 @@ fn sound_label(muted: bool) -> &'static str {
 
 /// The round sound button with the speaker icon (waves, or a cross when muted).
 fn sound_button(items: &mut Vec<DrawItem>, state: &HudState, ctx: &Ctx<'_>, rect: RectF) {
-    let on = matches!(
-        state.hover.or(state.focus),
-        Some(widget_id::SOUND | widget_id::SOUND_PANEL)
-    ) || state.sound.panel_open;
+    let on = state.hover.or(state.focus) == Some(widget_id::SOUND);
     items.push(DrawItem::Fill {
         shape: Shape::Ellipse(rect),
         paint: Paint::Solid(panel::P3),
@@ -344,7 +340,7 @@ fn sound_button(items: &mut Vec<DrawItem>, state: &HudState, ctx: &Ctx<'_>, rect
             Paint::Solid(if on { gold::GOLD } else { panel::LINE_STRONG }),
         ),
     });
-    let color = if state.sound.muted {
+    let color = if state.muted {
         ink::NO_ENTRY
     } else {
         text::LIGHT
@@ -363,7 +359,7 @@ fn sound_button(items: &mut Vec<DrawItem>, state: &HudState, ctx: &Ctx<'_>, rect
         PathCmd::LineTo(p(11.0, 19.0)),
         PathCmd::Close,
     ];
-    if state.sound.muted {
+    if state.muted {
         path.extend([
             PathCmd::MoveTo(p(22.0, 9.0)),
             PathCmd::LineTo(p(16.0, 15.0)),
@@ -397,133 +393,4 @@ fn sound_button(items: &mut Vec<DrawItem>, state: &HudState, ctx: &Ctx<'_>, rect
     if state.focus == Some(widget_id::SOUND) {
         items.push(focus_ring(ctx, rect, rect.width / 2.0));
     }
-}
-
-/// The volume panel under the sound button, while it is open.
-pub fn build_sound_panel(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
-    if !state.sound.panel_open {
-        return;
-    }
-    let Some(rect) = ctx.region(Region::Title) else {
-        return;
-    };
-    let g = geometry(state, ctx, rect);
-    let sound = da_i18n::text("hud-sound");
-    let width = ctx.px(300.0);
-    let pad = ctx.px(18.0);
-    let row_h = ctx.px(14.0 * super::draw::LINE_HEIGHT_EM);
-    let slider_h = ctx.px(16.0);
-    let volume_h = row_h + ctx.px(4.0) + slider_h;
-    let head_h = ctx.px(16.0);
-    let count = state.sound.volumes.len();
-    #[expect(clippy::cast_precision_loss, reason = "a few volumes")]
-    let height = 2.0 * pad + head_h + count as f32 * (ctx.px(14.0) + volume_h);
-    let screen_w = ctx.px(0.0).max(
-        ctx.device(crate::layout::Rect::new(
-            0.0,
-            0.0,
-            ctx.layout.viewport.width,
-            ctx.layout.viewport.height,
-        ))
-        .width,
-    );
-    let x = (g.sound.x + g.sound.width - width)
-        .max(ctx.px(8.0))
-        .min(screen_w - width);
-    let panel_rect = RectF::new(x, g.sound.y + ctx.px(52.0), width, height);
-    let mut items = vec![shadow(
-        0x50_0D_00,
-        super::draw::round_rect(panel_rect, ctx.px(size::RADIUS_PANEL)),
-        ctx.px(16.0),
-        ctx.px(40.0),
-        rgba(0, 0, 0, 0.55),
-    )];
-    items.extend(dark_panel(ctx, panel_rect));
-    let left = panel_rect.x + pad;
-    let right = panel_rect.x + panel_rect.width - pad;
-    let head_mid = panel_rect.y + pad + head_h / 2.0;
-    let head = Text::new(ctx, sound, FontRole::Label, 12.0, text::MUTED);
-    items.push(ctx.text(left, head_mid, head));
-    let note = Text::new(
-        ctx,
-        da_i18n::text("hud-sound-note"),
-        FontRole::Ui,
-        13.0,
-        text::MUTED,
-    );
-    items.push(ctx.text(right - ctx.text_width(&note), head_mid, note));
-    let mut y = panel_rect.y + pad + head_h + ctx.px(14.0);
-    let mut sliders = Vec::new();
-    for (index, (name, value)) in state.sound.volumes.iter().enumerate() {
-        let mid = y + row_h / 2.0;
-        items.push(ctx.text(
-            left,
-            mid,
-            Text::new(ctx, name, FontRole::Ui, 14.0, text::LIGHT),
-        ));
-        let number = value.to_string();
-        let number = Text::new(ctx, &number, FontRole::UiBold, 14.0, gold::LIGHT);
-        items.push(ctx.text(right - ctx.text_width(&number), mid, number));
-        let track = RectF::new(left, y + row_h + ctx.px(4.0), right - left, slider_h);
-        slider(&mut items, ctx, track, *value, state.sound.max_volume);
-        let id = crate::WidgetId(widget_id::VOLUME_FIRST.0 + index as u64);
-        out.hits.push(hit(
-            id,
-            track,
-            20,
-            Some(12 + u32::try_from(index).unwrap_or(0)),
-        ));
-        sliders.push(
-            A11yNode::new(id, A11yRole::Slider)
-                .with_name(name.clone())
-                .with_value(A11yValue::Number {
-                    value: f64::from(*value),
-                    min: 0.0,
-                    max: f64::from(state.sound.max_volume),
-                    step: 1.0,
-                })
-                .with_bounds(track.round_out()),
-        );
-        y += volume_h + ctx.px(14.0);
-    }
-    out.push_part(
-        part_id::SOUND_PANEL,
-        outset(panel_rect, ctx.px(60.0)),
-        items,
-    );
-    out.hits
-        .push(hit(widget_id::SOUND_PANEL, panel_rect, 19, None));
-    out.a11y.push(
-        A11yNode::new(widget_id::SOUND_PANEL, A11yRole::Group)
-            .with_name(sound)
-            .with_bounds(panel_rect.round_out())
-            .with_children(sliders),
-    );
-}
-
-/// A range slider with a gold fill (`accent-color: var(--gold)`).
-fn slider(items: &mut Vec<DrawItem>, ctx: &Ctx<'_>, rect: RectF, value: u8, max: u8) {
-    let fraction = if max == 0 {
-        0.0
-    } else {
-        f32::from(value.min(max)) / f32::from(max)
-    };
-    let track_h = ctx.px(4.0);
-    let mid = rect.center().y;
-    let track = RectF::new(rect.x, mid - track_h / 2.0, rect.width, track_h);
-    items.push(DrawItem::Fill {
-        shape: super::draw::round_rect(track, track_h / 2.0),
-        paint: Paint::Solid(panel::LINE_STRONG),
-    });
-    let knob = ctx.px(16.0);
-    let knob_x = rect.x + (rect.width - knob) * fraction;
-    let done = RectF::new(rect.x, track.y, knob_x + knob / 2.0 - rect.x, track_h);
-    items.push(DrawItem::Fill {
-        shape: super::draw::round_rect(done, track_h / 2.0),
-        paint: Paint::Solid(gold::GOLD),
-    });
-    items.push(DrawItem::Fill {
-        shape: Shape::Ellipse(RectF::new(knob_x, mid - knob / 2.0, knob, knob)),
-        paint: Paint::Solid(gold::GOLD),
-    });
 }

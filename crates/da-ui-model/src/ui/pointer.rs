@@ -1,12 +1,12 @@
 //! The pointers of the game screen: what each press took (a HUD element or the play area),
-//! the walk pad and Attack (hold controls, one finger each), item drag and drop, and the
-//! volume sliders. A port of `followPointer` and `heldAction` of
+//! the walk pad and Attack (hold controls, one finger each), and item drag and drop.
+//! A port of `followPointer` and `heldAction` of
 //! `web/ui/parts/touch-controls.js` and of the drag of `web/ui/parts/inventory.js`.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use da_frontend::{ItemKind, MAX_VOLUME, Play, UiAction, UiContext, Volume};
+use da_frontend::{ItemKind, Play, UiAction, UiContext};
 use da_input::{Change, Device, Direction8, Transition};
 
 use crate::hit::{HitMap, HitShape};
@@ -40,7 +40,6 @@ enum Capture {
     },
     WalkPad,
     Attack,
-    Volume(usize),
     /// A button: it acts at the release over it.
     Button(HudTarget),
     /// A finger on the speech bubble: a tap continues, a drag scrolls the text one line
@@ -269,10 +268,6 @@ impl Pointers {
                 }
                 Capture::Attack
             }
-            Some(HudTarget::Volume(index)) if primary => {
-                slide(ctx, index, point);
-                Capture::Volume(index)
-            }
             Some(HudTarget::BubbleContinue) if primary && sample.kind != PointerKind::Mouse => {
                 self.bubble_fling = Fling::default();
                 Capture::Bubble {
@@ -316,7 +311,6 @@ impl Pointers {
                 }
             }
             Some(Capture::WalkPad) => self.aim(ctx, point, sample.time),
-            Some(Capture::Volume(index)) => slide(ctx, index, point),
             Some(Capture::Bubble { anchor, dragging }) => {
                 #[expect(clippy::cast_possible_truncation, reason = "a DPR is small")]
                 let dpr = ctx.dpr as f32;
@@ -409,7 +403,7 @@ impl Pointers {
                 (!cancel && !dragging && ctx.target(point) == Some(HudTarget::BubbleContinue))
                     .then_some(HudTarget::BubbleContinue)
             }
-            Capture::Volume(_) | Capture::Nothing => None,
+            Capture::Nothing => None,
         }
     }
 
@@ -524,42 +518,5 @@ fn drop_item(ctx: &mut Ctx<'_>, index: usize, point: PointF, time: Duration) {
             }
         }
         _ => {}
-    }
-}
-
-/// Sets the volume slider `index` from the pointer place across its region.
-fn slide(ctx: &mut Ctx<'_>, index: usize, point: PointF) {
-    let id = crate::WidgetId(hud::widget_id::VOLUME_FIRST.0 + index as u64);
-    let Some(HitShape::Rect(rect)) = ctx.shape(id) else {
-        return;
-    };
-    #[expect(clippy::cast_precision_loss, reason = "screen sizes are small")]
-    let fraction = (point.x - rect.x as f32) / rect.width.max(1) as f32;
-    set_volume(
-        ctx.play,
-        index,
-        f64::from(fraction.clamp(0.0, 1.0)) * f64::from(MAX_VOLUME),
-    );
-}
-
-/// Sets the volume `index` (in the order of `Volume::CONTROLS`) to `value` (0 to
-/// `MAX_VOLUME`).
-pub(super) fn set_volume(play: &mut Play, index: usize, value: f64) {
-    if let Some(&control) = Volume::CONTROLS.get(index) {
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "the value is clamped to 0 to 100 first"
-        )]
-        let percent = value.round().clamp(0.0, f64::from(MAX_VOLUME)) as u8;
-        play.set_volume(control, percent);
-    }
-}
-
-/// Changes the volume `index` by `step`.
-pub(super) fn change_volume(play: &mut Play, index: usize, step: i16) {
-    if let Some(&control) = Volume::CONTROLS.get(index) {
-        let value = i16::from(play.volume(control)) + step;
-        set_volume(play, index, f64::from(value));
     }
 }

@@ -200,8 +200,6 @@ hud-options = Options
 hud-title = Title
 hud-mute = Mute the sound
 hud-unmute = Unmute the sound
-hud-sound = Sound
-hud-sound-note = Click the speaker to mute
 hud-walk-pad = Walk pad
 hud-make-larger = Make the window larger
 hud-smaller-tiles = Continue with smaller tiles
@@ -359,7 +357,6 @@ seed-digits = Digits of the seed
 seed-delete = Delete the last digit
 seed-done = Done
 hud-close-icon = close button
-hud-volume-overall = Overall
 
 ## The menus and the files screen of the Apple apps (Swift). `da-apple core` writes them to
 ## apple/Generated/Localizable.xcstrings: change them here. Only variables, no selects.

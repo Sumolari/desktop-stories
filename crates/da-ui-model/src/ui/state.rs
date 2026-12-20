@@ -1,9 +1,9 @@
 //! The [`HudState`] of one frame, from `Play` and the state of the UI.
 
-use da_frontend::{MAX_VOLUME, Play, UiAction, UiContext, Volume};
+use da_frontend::{Play, UiAction, UiContext};
 
 use super::Ui;
-use crate::hud::{AttackMode, BubbleState, HudItem, HudState, ItemPrompts, SoundState, TouchState};
+use crate::hud::{AttackMode, BubbleState, HudItem, HudState, ItemPrompts, TouchState};
 use crate::input::prompts::{action_prompt, legend_items};
 
 /// The HUD of this frame. `game_frame` and `game_walls` are left empty: the caller sets them.
@@ -53,22 +53,7 @@ pub(super) fn hud_state(play: &Play, ui: &Ui) -> HudState {
         journal_prompt: prompt(UiAction::Journal),
         continue_prompt: prompt(UiAction::Interact),
         map_available: play.has_map(),
-        sound: SoundState {
-            muted: play.muted(),
-            panel_open: false,
-            volumes: Volume::CONTROLS
-                .iter()
-                .map(|&control| {
-                    let name = da_i18n::text(match control {
-                        Volume::Overall => "hud-volume-overall",
-                        Volume::Music => "options-volume-music",
-                        Volume::Effects => "options-volume-effects",
-                    });
-                    (name.to_owned(), play.volume(control))
-                })
-                .collect(),
-            max_volume: MAX_VOLUME,
-        },
+        muted: play.muted(),
         paused: play.paused(),
         push_mode: ui.remote_push_mode(),
         bubble,

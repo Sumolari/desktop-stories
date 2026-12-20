@@ -667,7 +667,6 @@ impl SectionBody for MapSheet {
                             origin,
                             cell,
                             focus: ring,
-                            miniatures: journal.miniatures,
                             marks: true,
                         };
                         draw_chart(&mut items, &chart, ctx);
@@ -794,14 +793,6 @@ impl SectionBody for MapSheet {
                 .extend(people.iter().filter_map(|person| person.tile));
         }
         out.scrolls = view.form == Form::Page && self.scroll.scrolls(0);
-        if journal.miniatures
-            && let Some(map) = map
-        {
-            let mut zones: Vec<u16> = map.cells.iter().filter_map(|cell| cell.zone).collect();
-            zones.sort_unstable();
-            zones.dedup();
-            out.miniatures = zones;
-        }
         out.tiles.sort_unstable();
         out.tiles.dedup();
         out

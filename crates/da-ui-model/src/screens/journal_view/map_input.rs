@@ -1,18 +1,16 @@
 //! The input helpers of the Map section: the prompts of each input, the selection
-//! directions of the keys and the gamepad, the accessible name of a place, and the real zone
-//! pictures (debug switch). They came from the deleted world map screen (A57: the Map
+//! directions of the keys and the gamepad, and the accessible name of a place.
+//! They came from the deleted world map screen (A57: the Map
 //! section of the journal is the only world map).
 
-use da_frontend::{BindingTable, KeyStyle, Play, UiAction};
+use da_frontend::{BindingTable, KeyStyle, UiAction};
 use da_input::{Control, ControlKind, Direction8, GamepadButton, GamepadStyle, KeyCode, Stick};
 
-use super::chart::miniature_texture;
 use crate::input::detect::InputKind;
 use crate::input::gamepad_ids::PadFamily;
 use crate::input::prompts::PromptSymbol;
 use crate::input::symbols::{KeyCap, MouseSymbol, gamepad_glyph};
-use crate::map::{CellView, Direction, MINIATURE_PIXELS_PER_TILE, SIDE, place_title};
-use crate::ui::GamePicture;
+use crate::map::{CellView, Direction, SIDE, place_title};
 
 /// The prompt symbols of the Map section for one input, from [`map_prompts`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -82,18 +80,6 @@ pub fn map_prompts(
         },
         InputKind::Touch => MapPrompts::default(),
     }
-}
-
-/// The real picture of `zone` for the texture [`miniature_texture`].
-#[must_use]
-pub fn miniature_picture(play: &Play, zone: u16) -> Option<GamePicture> {
-    let picture = play.zone_miniature(zone, MINIATURE_PIXELS_PER_TILE)?;
-    Some(GamePicture {
-        texture: miniature_texture(zone),
-        width: u32::try_from(picture.width).ok()?,
-        height: u32::try_from(picture.height).ok()?,
-        rgba: picture.rgba,
-    })
 }
 
 /// The accessible name of a place: its state, its row and column, and the hero.

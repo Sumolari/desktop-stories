@@ -73,7 +73,6 @@ pub struct MiniMaps {
     map: Option<MapOverview>,
     views: Vec<CellView>,
     has_map: bool,
-    miniatures: bool,
 }
 
 impl MiniMaps {
@@ -83,7 +82,6 @@ impl MiniMaps {
     pub fn new(
         map: Option<&MapOverview>,
         has_map: bool,
-        miniatures: bool,
         terrains: &BTreeMap<u16, Option<Terrain>>,
     ) -> Self {
         let map = map.filter(|_| has_map).map(|map| {
@@ -107,22 +105,6 @@ impl MiniMaps {
             map,
             views,
             has_map,
-            miniatures,
-        }
-    }
-
-    /// The zones of the real zone pictures that a mini map shows.
-    #[must_use]
-    pub fn zones(&self) -> Vec<u16> {
-        match &self.map {
-            Some(map) if self.miniatures => map
-                .cells
-                .iter()
-                .zip(&self.views)
-                .filter(|(_, view)| view.zone)
-                .filter_map(|(cell, _)| cell.zone)
-                .collect(),
-            _ => Vec::new(),
         }
     }
 }
@@ -171,7 +153,6 @@ pub(super) fn mini_map(
                 origin,
                 cell: cell_css * k,
                 focus: None,
-                miniatures: data.miniatures,
                 // No marks in the mini map of a person (W27).
                 marks: false,
             },
@@ -554,13 +535,7 @@ pub fn build(view: &PeopleView<'_>) -> PeopleOut {
         Form::Book => (page - page % 2).min(last - last % 2),
         Form::Page => page.min(last),
     };
-    let minis = MiniMaps::new(
-        journal.map,
-        journal.has_map,
-        journal.miniatures,
-        view.terrains,
-    );
-    let mut drew_map = false;
+    let minis = MiniMaps::new(journal.map, journal.has_map, view.terrains);
     for slot in 0..page_count_shown {
         let Some(parts) = pages.get(page + slot) else {
             continue;
@@ -593,14 +568,10 @@ pub fn build(view: &PeopleView<'_>) -> PeopleOut {
                 &mut ids,
                 frame.content_form(),
             );
-            drew_map |= journal.has_map;
             out.tiles.extend(tiles);
             out.pages[slot].push(node);
             y += height;
         }
-    }
-    if drew_map {
-        out.miniatures = minis.zones();
     }
     footers(&mut out, view, page, pages.len());
     let shown_last = (page + page_count_shown).min(pages.len());

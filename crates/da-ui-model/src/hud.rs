@@ -108,18 +108,6 @@ pub struct HudItem {
     pub kind: ItemKind,
 }
 
-/// The sound button and its panel.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SoundState {
-    pub muted: bool,
-    /// The volume panel shows (hover or focus on the sound button or the panel).
-    pub panel_open: bool,
-    /// The volumes, in the order of `Play::volume_names`: (name, value).
-    pub volumes: Vec<(String, u8)>,
-    /// `Play::max_volume`.
-    pub max_volume: u8,
-}
-
 /// The speech bubble.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BubbleState {
@@ -201,6 +189,10 @@ pub struct DragState {
 
 /// Everything the HUD shows in one frame. The UI fills it from `da_frontend::Play`.
 #[derive(Clone, Debug, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent states of the game, each with its own place on the screen"
+)]
 pub struct HudState {
     /// The frame number of the play-area picture ([`TextureId::GameView`]).
     ///
@@ -232,7 +224,8 @@ pub struct HudState {
     pub continue_prompt: Option<PromptSymbol>,
     /// The player has the map item: the map button is not dimmed.
     pub map_available: bool,
-    pub sound: SoundState,
+    /// `Play::muted`.
+    pub muted: bool,
     pub paused: bool,
     /// Push mode of the Siri Remote is on (a held Play/Pause): the selected-item panel says so.
     pub push_mode: bool,
@@ -282,7 +275,7 @@ impl Default for HudState {
             journal_prompt: None,
             continue_prompt: None,
             map_available: false,
-            sound: SoundState::default(),
+            muted: false,
             paused: false,
             push_mode: false,
             bubble: None,
@@ -348,7 +341,6 @@ pub mod part_id {
     pub const JOURNAL_BUTTON: PartId = PartId(109);
     pub const TOUCH: PartId = PartId(110);
     pub const BUBBLE: PartId = PartId(111);
-    pub const SOUND_PANEL: PartId = PartId(112);
     pub const TOOLTIP: PartId = PartId(113);
     pub const DRAG: PartId = PartId(114);
     pub const TOO_SMALL: PartId = PartId(115);
@@ -364,7 +356,6 @@ pub mod widget_id {
     pub const VIEW: WidgetId = WidgetId(1000);
     pub const TITLE: WidgetId = WidgetId(1001);
     pub const SOUND: WidgetId = WidgetId(1002);
-    pub const SOUND_PANEL: WidgetId = WidgetId(1003);
     pub const OPTIONS: WidgetId = WidgetId(1004);
     pub const PAUSED: WidgetId = WidgetId(1005);
     pub const DEBUG_BADGE: WidgetId = WidgetId(1006);
@@ -389,8 +380,6 @@ pub mod widget_id {
     /// Legend item `i` is `LEGEND_ITEM_FIRST + i` (at most 16).
     pub const LEGEND_ITEM_FIRST: WidgetId = WidgetId(1050);
     pub const ITEM_LIST: WidgetId = WidgetId(1026);
-    /// Volume slider `i` is `VOLUME_FIRST + i` (at most 16).
-    pub const VOLUME_FIRST: WidgetId = WidgetId(1100);
     /// Item `i` is `ITEM_FIRST + i` (at most 800).
     pub const ITEM_FIRST: WidgetId = WidgetId(1200);
     pub const ITEM_END: WidgetId = WidgetId(2000);
@@ -403,8 +392,6 @@ pub enum HudTarget {
     View,
     /// Mute or unmute.
     Sound,
-    /// The volume slider `index` (in the order of [`SoundState::volumes`]).
-    Volume(usize),
     Options,
     /// Select the item `index`, or put it back if it is the selected one.
     Item(usize),
@@ -438,9 +425,6 @@ pub fn target(id: WidgetId) -> Option<HudTarget> {
         w::ATTACK => HudTarget::Attack,
         w::BUBBLE | w::BUBBLE_TEXT | w::BUBBLE_CONTINUE => HudTarget::BubbleContinue,
         w::CONTINUE_SMALLER => HudTarget::ContinueSmaller,
-        WidgetId(n) if (w::VOLUME_FIRST.0..w::VOLUME_FIRST.0 + 16).contains(&n) => {
-            HudTarget::Volume(usize::try_from(n - w::VOLUME_FIRST.0).ok()?)
-        }
         WidgetId(n) if (w::ITEM_FIRST.0..w::ITEM_END.0).contains(&n) => {
             HudTarget::Item(usize::try_from(n - w::ITEM_FIRST.0).ok()?)
         }
@@ -497,7 +481,6 @@ pub fn build(state: &HudState, layout: &Layout, painter: &dyn HudPainter) -> Hud
     touch::build(&mut out, state, &ctx);
     bubble::build(&mut out, state, &ctx);
     paused::build_badge(&mut out, state, &ctx);
-    title::build_sound_panel(&mut out, state, &ctx);
     inventory::build_drag(&mut out, state, &ctx);
     out
 }

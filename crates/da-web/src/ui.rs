@@ -665,7 +665,6 @@ mod request {
                 HostRequest::UploadGamePicture
                 | HostRequest::UploadTiles
                 | HostRequest::UploadPicture(_)
-                | HostRequest::UploadMiniature(_)
                 // A page cannot close or minimize itself: the UI does not send these to a
                 // browser (`Platform::can_quit`).
                 | HostRequest::Quit
@@ -1204,7 +1203,6 @@ mod tests {
             HostRequest::UploadGamePicture,
             HostRequest::UploadTiles,
             HostRequest::UploadPicture(1),
-            HostRequest::UploadMiniature(1),
             HostRequest::Quit,
             HostRequest::Minimize,
         ] {

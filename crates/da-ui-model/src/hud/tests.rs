@@ -226,9 +226,6 @@ fn scenes_are_valid_and_part_ids_unique() {
     for viewport in viewports() {
         let layout = compute_layout(viewport);
         let mut state = sample_state();
-        state.sound.panel_open = true;
-        state.sound.volumes = vec![("Music".into(), 5), ("Effects".into(), 9)];
-        state.sound.max_volume = 10;
         state.drag = Some(DragState {
             item: 0,
             at: PointF::new(10.0, 10.0),
@@ -245,14 +242,10 @@ fn scenes_are_valid_and_part_ids_unique() {
 }
 
 #[test]
-fn targets_of_items_and_volumes() {
+fn targets_of_items() {
     assert_eq!(
         target(WidgetId(widget_id::ITEM_FIRST.0 + 5)),
         Some(HudTarget::Item(5))
-    );
-    assert_eq!(
-        target(WidgetId(widget_id::VOLUME_FIRST.0 + 1)),
-        Some(HudTarget::Volume(1))
     );
     assert_eq!(target(widget_id::TITLE), None);
 }

@@ -96,7 +96,6 @@ impl Fixture {
             requests: &[],
             map: None,
             has_map: false,
-            miniatures: false,
             terrain: &|_| None,
             item_name: &|_| String::new(),
             teleports: &[],

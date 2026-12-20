@@ -171,7 +171,6 @@ impl Fixture {
             requests: &self.requests,
             map: self.map.as_ref(),
             has_map: self.map.is_some(),
-            miniatures: false,
             terrain: &|zone| {
                 Some(if zone % 2 == 0 {
                     Terrain::Forest

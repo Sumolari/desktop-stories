@@ -600,7 +600,6 @@ fn request(request: HostRequest) -> Option<UiRequest> {
         HostRequest::UploadGamePicture
         | HostRequest::UploadTiles
         | HostRequest::UploadPicture(_)
-        | HostRequest::UploadMiniature(_)
         // The web page loads the SoundFont; the app has it in the program.
         | HostRequest::RetrySoundFont => return None,
         HostRequest::OpenFile => UiRequest::OpenFile,
@@ -1069,7 +1068,6 @@ mod tests {
             HostRequest::UploadGamePicture,
             HostRequest::UploadTiles,
             HostRequest::UploadPicture(1),
-            HostRequest::UploadMiniature(1),
             HostRequest::RetrySoundFont,
         ] {
             assert_eq!(request(upload), None);

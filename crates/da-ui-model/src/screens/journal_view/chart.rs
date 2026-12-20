@@ -11,11 +11,11 @@ use std::f32::consts::{FRAC_PI_2, PI, SQRT_2, TAU};
 use da_frontend::{MapOverview, Terrain};
 
 use crate::hud::draw::{Ctx, Text};
-use crate::map::{CellView, EdgeMark, Ground, KeySample, MINIATURE_PIXELS_PER_TILE, SIDE, Side};
+use crate::map::{CellView, EdgeMark, Ground, KeySample, SIDE, Side};
 use crate::theme::{FontRole, gold, ink, rgba, text};
 use crate::{
-    CacheKey, DrawItem, Image, IntRect, LineJoin, LinePattern, Paint, PathCmd, PointF, RectF, Rgba,
-    Shadow, Shape, Stroke, TextureId,
+    CacheKey, DrawItem, LineJoin, LinePattern, Paint, PathCmd, PointF, RectF, Rgba, Shadow, Shape,
+    Stroke,
 };
 
 /// The paper disc under the ink symbols.
@@ -24,25 +24,6 @@ const DISC: Rgba = Rgba::rgb(0xF3, 0xE6, 0xC4);
 const UNVISITED_PAPER: Rgba = Rgba::rgb(0xE6, 0xD3, 0xA8);
 /// The ground of the map key tiles (`terrain.neutral`).
 const NEUTRAL: Rgba = Rgba::rgb(0xA3, 0x9A, 0x86);
-/// The first texture id of the real zone pictures: [`miniature_texture`].
-const MINIATURE_TEXTURE_BASE: u32 = 0x4D50_0000;
-
-/// The texture of the real picture of `zone` (debug switch, answer 42): 9 × 9 tiles of
-/// [`MINIATURE_PIXELS_PER_TILE`] px, from `Play::zone_miniature`.
-#[must_use]
-pub const fn miniature_texture(zone: u16) -> TextureId {
-    TextureId::Picture {
-        id: MINIATURE_TEXTURE_BASE + zone as u32,
-        version: 0,
-    }
-}
-
-/// The side in px of the real zone pictures.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "9 tiles × 8 px is a small value"
-)]
-pub const MINIATURE_SIDE: u32 = (9 * MINIATURE_PIXELS_PER_TILE) as u32;
 
 /// The color of a terrain (`Terrain::rgb`, the colors of `decisions/journal.md`).
 fn terrain_color(terrain: Terrain) -> Rgba {
@@ -69,8 +50,6 @@ pub struct Chart<'a> {
     pub cell: f32,
     /// The cell with the selection ring.
     pub focus: Option<usize>,
-    /// The real zone pictures in place of the terrain colors.
-    pub miniatures: bool,
     /// The marks of the cells: symbols, ways and seals.
     pub marks: bool,
 }
@@ -125,13 +104,10 @@ pub fn draw_chart(items: &mut Vec<DrawItem>, chart: &Chart<'_>, ctx: &Ctx<'_>) {
         shape: Shape::Path(grid),
         stroke: Stroke::new(k, Paint::Solid(rgba(74, 53, 32, 0.10))),
     });
-    for (index, (cell, view)) in chart.map.cells.iter().zip(chart.views).enumerate() {
-        if !view.zone {
-            continue;
+    for (index, view) in chart.views.iter().enumerate().take(chart.map.cells.len()) {
+        if view.zone {
+            ground(items, chart.cell_rect(index), *view, k);
         }
-        let rect = chart.cell_rect(index);
-        let picture = cell.zone.filter(|_| chart.miniatures);
-        ground(items, rect, *view, picture, k);
     }
     // The selection ring goes under the marks and the pin (W15).
     if let Some(focus) = chart.focus.filter(|&focus| focus < chart.map.cells.len()) {
@@ -165,7 +141,7 @@ pub fn draw_sample(items: &mut Vec<DrawItem>, sample: &KeySample, rect: RectF, c
             );
         }
         KeySample::Cell(view) => {
-            ground(items, rect, *view, None, k);
+            ground(items, rect, *view, k);
             items.push(DrawItem::Stroke {
                 shape: Shape::Rect(half_inset(rect, k)),
                 stroke: Stroke::new(k, Paint::Solid(rgba(42, 29, 16, 0.45))),
@@ -185,28 +161,18 @@ fn half_inset(rect: RectF, k: f32) -> RectF {
     )
 }
 
-/// The ground of one cell: the real picture, the terrain color or the paper, the hatching
+/// The ground of one cell: the terrain color or the paper, the hatching
 /// of a zone that is not visited, and the thin cell line.
-fn ground(items: &mut Vec<DrawItem>, rect: RectF, view: CellView, picture: Option<u16>, k: f32) {
-    if let Some(zone) = picture {
-        items.push(DrawItem::Image(Image {
-            texture: miniature_texture(zone),
-            source: IntRect::new(0, 0, MINIATURE_SIDE, MINIATURE_SIDE),
-            dest: rect.round_out(),
-            rotation_deg: 0.0,
-            opacity: 255,
-        }));
+fn ground(items: &mut Vec<DrawItem>, rect: RectF, view: CellView, k: f32) {
+    let color = if view.visited {
+        ground_color(view.ground)
     } else {
-        let color = if view.visited {
-            ground_color(view.ground)
-        } else {
-            UNVISITED_PAPER
-        };
-        items.push(DrawItem::Fill {
-            shape: Shape::Rect(rect),
-            paint: Paint::Solid(color),
-        });
-    }
+        UNVISITED_PAPER
+    };
+    items.push(DrawItem::Fill {
+        shape: Shape::Rect(rect),
+        paint: Paint::Solid(color),
+    });
     if !view.visited {
         items.push(DrawItem::Fill {
             shape: Shape::Rect(rect),

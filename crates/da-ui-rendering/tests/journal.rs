@@ -23,8 +23,6 @@ use da_ui_model::hud::{TILES_PER_ROW, tile_source};
 use da_ui_model::input::detect::InputKind;
 use da_ui_model::input::gamepad_ids::PadFamily;
 use da_ui_model::layout::{Viewport, compute_layout};
-use da_ui_model::screens::journal_view::chart::miniature_texture;
-use da_ui_model::screens::journal_view::map_input::miniature_picture;
 use da_ui_model::screens::journal_view::{
     JournalScreen, JournalView, journal_prompts, speaker_tile,
 };
@@ -223,7 +221,6 @@ fn draw(shot: &Shot<'_>, textures: Textures<'_>) -> Pixmap {
         requests: &[],
         map: shot.map,
         has_map: shot.map.is_some(),
-        miniatures: false,
         terrain: shot.terrain,
         item_name: &|_| String::new(),
         teleports: &[],
@@ -430,26 +427,4 @@ fn journal_original_1440x900() {
         "final-1440x900-people.png",
         &pixels,
     );
-}
-
-/// The real zone pictures of the Map section (debug switch): each picture has the texture
-/// of its zone and all its pixels. The test came from the deleted world map screen.
-#[test]
-#[ignore = "needs the original game files in binary/"]
-fn zone_pictures_have_the_texture_of_their_zone() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
-    let read = |name: &str| std::fs::read(root.join(name)).expect("an original game file");
-    let game = da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_"))
-        .expect("the game data");
-    let mut play = Play::new(game, 0);
-    play.start_world().expect("a new world");
-    let map = play.world_map().expect("a world map");
-    let zones: Vec<u16> = map.cells.iter().filter_map(|cell| cell.zone).collect();
-    assert!(!zones.is_empty(), "the world has zones");
-    for zone in zones {
-        let picture = miniature_picture(&play, zone).expect("a zone picture");
-        assert_eq!(picture.texture, miniature_texture(zone));
-        let pixels = usize::try_from(picture.width * picture.height).unwrap();
-        assert_eq!(picture.rgba.len(), pixels * 4);
-    }
 }

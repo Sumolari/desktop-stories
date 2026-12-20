@@ -51,8 +51,6 @@ fn the_first_world_starts_in_the_center_town_with_only_the_hero_cell_visited() {
     );
     let zones = map.cells.iter().filter(|cell| cell.zone.is_some()).count();
     assert!(zones > 1, "{zones} zones");
-    let miniature = play.zone_miniature(play.zone(), 1).expect("a miniature");
-    assert!(miniature.width > 0 && miniature.height > 0);
 }
 
 /// The texts of the map bubbles are strings 0xE00D to 0xE01A of the program.

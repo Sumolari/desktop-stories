@@ -28,7 +28,7 @@
 //!   form: one page) and the widget with the focus. It gives a [`SectionOut`]: the items
 //!   (drawn over the paper, under the tabs), the hit regions, the accessibility nodes of
 //!   each page (they go into the group of that page), the caption under the book, the item
-//!   tiles and the zones of the real zone pictures to upload, the focus, and `scrolls`
+//!   tiles, the focus, and `scrolls`
 //!   (page form: the frame draws the fade and the Scroll prompt at the bottom).
 //! - In the page form, the content rect of the page goes down to the bottom of the page
 //!   (there is no footer); the body scrolls in it (JS `.jr-page-body.is-scroll`, with
@@ -66,18 +66,13 @@
 //!   [`journal_prompts`] for the current input, and call [`JournalScreen::build`] with a
 //!   [`JournalView`]: `lines` is `Play::journal`, `requests` is `Play::journal_requests`,
 //!   `map` is `Play::world_map`, `has_map` is `Play::has_map`, `terrain` is
-//!   `Play::zone_terrain`, `item_name` is `Play::item_name`, `face` is [`speaker_tile`]
-//!   with `Play::character_face` for a character, and `miniatures` is
-//!   [`crate::map::MapSettings::real_miniatures`]. Give [`JournalScreen::tick`] the time
+//!   `Play::zone_terrain`, `item_name` is `Play::item_name`, and `face` is
+//!   [`speaker_tile`] with `Play::character_face` for a character. Give [`JournalScreen::tick`] the time
 //!   of each frame.
 //! - [`JournalOut`]: put `part` in the scene, `hits` in the hit regions, `node` as the
 //!   only child of the window node, and `focus` as the AccessKit focus.
 //! - Textures: [`JournalOut::tiles`] has the item tiles of the faces (and of the bodies):
-//!   add them to the [`crate::TextureId::Tiles`] atlas. [`JournalOut::miniatures`] has the
-//!   zones of the real zone pictures (debug switch on): for each zone that the host does
-//!   not have, `Ui` sends `HostRequest::UploadMiniature`; the host gets the pixels with
-//!   [`map_input::miniature_picture`] and uploads them as the texture
-//!   [`chart::miniature_texture`].
+//!   add them to the [`crate::TextureId::Tiles`] atlas.
 //! - A key down: [`JournalScreen::key`] with the binding table (`Play::binding_table`).
 //!   Tab and Shift+Tab move the focus over the controls (the frame, then the section body:
 //!   the Map places, then the buttons of the bubble); the journal key only opens the
@@ -317,8 +312,6 @@ pub struct JournalView<'a> {
     pub map: Option<&'a MapOverview>,
     /// `Play::has_map`: the hero found the map, so the mini maps show.
     pub has_map: bool,
-    /// The real zone pictures in place of the terrain colors.
-    pub miniatures: bool,
     /// `Play::zone_terrain`. The screen keeps each result.
     pub terrain: &'a dyn Fn(u16) -> Option<Terrain>,
     /// The world cells that a teleport can reach now (`Play::can_teleport_to`); empty when
@@ -362,8 +355,6 @@ pub struct SectionOut {
     pub caption: String,
     /// The item tiles that the section shows.
     pub tiles: Vec<u16>,
-    /// The zones of the real zone pictures that the section shows.
-    pub miniatures: Vec<u16>,
     /// The AccessKit focus, if the focus is in the section.
     pub focus: Option<WidgetId>,
     /// Page form: the section scrolls, so the frame draws the fade and the Scroll prompt.
@@ -428,8 +419,6 @@ pub struct JournalOut {
     pub focus: Option<WidgetId>,
     /// The item tiles that the screen shows (the faces), sorted.
     pub tiles: Vec<u16>,
-    /// The zones of the real zone pictures that the screen shows, sorted.
-    pub miniatures: Vec<u16>,
 }
 
 /// The step of one scroll action (`SCROLL_STEP` of `journal.js`), in journal px.
@@ -988,7 +977,6 @@ impl JournalScreen {
             node: out.node,
             focus: out.focus.or(self.focus),
             tiles: out.tiles.into_iter().chain(mentioned).collect(),
-            miniatures: out.miniatures,
         }
     }
 }

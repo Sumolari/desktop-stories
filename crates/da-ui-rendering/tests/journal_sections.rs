@@ -244,7 +244,6 @@ fn draw(shot: &Shot) -> Pixmap {
         requests: &requests,
         map: Some(&map),
         has_map: true,
-        miniatures: false,
         terrain: &fake_terrain,
         item_name: &item_name,
         teleports: &[],

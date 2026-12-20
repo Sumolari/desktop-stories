@@ -437,7 +437,6 @@ pub struct Finished {
     pub node: A11yNode,
     pub focus: Option<WidgetId>,
     pub tiles: Vec<u16>,
-    pub miniatures: Vec<u16>,
     pub bounds: IntRect,
     pub focus_order: Vec<WidgetId>,
 }
@@ -574,16 +573,12 @@ pub fn finish(
     let mut tiles = body.tiles;
     tiles.sort_unstable();
     tiles.dedup();
-    let mut miniatures = body.miniatures;
-    miniatures.sort_unstable();
-    miniatures.dedup();
     Finished {
         items,
         hits,
         node,
         focus: body.focus,
         tiles,
-        miniatures,
         bounds: RectF::new(
             0.0,
             0.0,

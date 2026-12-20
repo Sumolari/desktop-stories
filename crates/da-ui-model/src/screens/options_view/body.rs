@@ -988,7 +988,7 @@ impl<'c> Body<'c> {
     }
 }
 
-/// A range slider with a gold fill (`accent-color: var(--gold)`), as the sound panel.
+/// A range slider with a gold fill (`accent-color: var(--gold)`).
 fn slider(items: &mut Vec<DrawItem>, ctx: &Ctx<'_>, rect: RectF, fraction: f32) {
     let fraction = fraction.clamp(0.0, 1.0);
     let track_h = ctx.px(6.0);

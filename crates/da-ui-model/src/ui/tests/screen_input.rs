@@ -425,22 +425,6 @@ fn a_click_and_an_accessibility_click_choose_a_tab_of_the_journal() {
     assert_eq!(ui.screens(), []);
 }
 
-/// The map has terrain colors, so it asks for no zone pictures; the host can still get them.
-#[test]
-#[ignore = "needs the original game files in binary/"]
-fn the_map_gives_the_pixels_of_a_zone_to_the_host() {
-    let (mut ui, mut play) = original_world();
-    assert!(play.debug_action("give-map", ms(5010)));
-    ui.event(&mut play, key("KeyM", true), ms(5020));
-    let out = ui.frame(&mut play, ms(5030));
-    assert_eq!(ui.journal_section(), journal_view::Section::Map);
-    let asks = |request: &HostRequest| matches!(request, HostRequest::UploadMiniature(_));
-    assert!(!out.requests.iter().any(asks));
-    let picture = ui.map_miniature(&play, play.zone()).expect("the pixels");
-    let size = usize::try_from(picture.width * picture.height * 4).unwrap();
-    assert_eq!(picture.rgba.len(), size);
-}
-
 /// Answer D3: Story complete and Game over have no Cancel. B does nothing, X presses the
 /// second button, and each button starts a new world.
 #[test]

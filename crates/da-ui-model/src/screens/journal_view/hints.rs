@@ -759,12 +759,7 @@ impl SectionBody for HintsSection {
             return out;
         }
         let requests = hint_requests(journal.lines, journal.requests);
-        let maps = MiniMaps::new(
-            journal.map,
-            journal.has_map,
-            journal.miniatures,
-            view.terrains,
-        );
+        let maps = MiniMaps::new(journal.map, journal.has_map, view.terrains);
         let metrics: Vec<PeopleMetrics> = view
             .pages
             .iter()
@@ -783,7 +778,6 @@ impl SectionBody for HintsSection {
         self.cards.clear();
 
         let mut focus_order = 0_u32;
-        let mut any_map = false;
         for (page, ((blocks, &rect), page_metrics)) in
             pages.iter().zip(view.pages).zip(&metrics).enumerate()
         {
@@ -839,7 +833,6 @@ impl SectionBody for HintsSection {
                     Block::Card(card) => {
                         let face_tile = (journal.face)(card.request.key);
                         out.tiles.extend(face_tile);
-                        any_map |= card.request.map_cell.is_some();
                         // The mini map also gives the accessible name; out of view it
                         // draws into a scratch list.
                         let mut scratch = Vec::new();
@@ -902,9 +895,6 @@ impl SectionBody for HintsSection {
         }
         self.scroll.keep_pages(view.pages.len().min(2));
         out.scrolls = view.form == Form::Page && self.scroll.scrolls(0);
-        if any_map {
-            out.miniatures = maps.zones();
-        }
         out.tiles.sort_unstable();
         out.tiles.dedup();
         out

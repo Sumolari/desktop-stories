@@ -463,11 +463,11 @@ pub struct CacheKey(pub u64);
 pub enum TextureId {
     /// The game picture. `frame` changes when the picture changes, so the scene changes too.
     GameView { frame: u64 },
-    /// The tiles of the game data (items, miniatures).
+    /// The tiles of the game data (items).
     Tiles,
     /// The art of the UI (Mapa, the journal sprite).
     Art,
-    /// Another picture of the model (for example the world map). `version` changes when the
+    /// Another picture of the model (for example a help picture). `version` changes when the
     /// picture changes.
     Picture { id: u32, version: u64 },
 }

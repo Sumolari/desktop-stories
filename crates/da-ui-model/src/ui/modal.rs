@@ -26,9 +26,8 @@
 //! - The actions of the menus of the original ([`UiAction::MENU`], the Ctrl keys) work while
 //!   no screen shows (see [`Ui::menu_action`]). In a dialog with a Save or Open link, the
 //!   keys of `SaveGame` and `OpenGame` press the link.
-//! - Pictures: [`HostRequest::UploadPicture`] for a help picture and
-//!   [`HostRequest::UploadMiniature`] for a zone picture of the Map section, the first time
-//!   that the journal shows it.
+//! - Pictures: [`HostRequest::UploadPicture`] for a help picture, the first time
+//!   that the help shows it.
 //!
 //! [`ScreenStack::ui_action`]: crate::screens::ScreenStack::ui_action
 
@@ -55,13 +54,11 @@ use crate::input::key_style::KeyStyle;
 use crate::input::to_core::PointerSample;
 use crate::input::{PointerButton, PointerKind, PointerPhase, WheelUnit};
 use crate::layout::Layout;
-use crate::map::MapSettings;
 use crate::options::OptionsTab;
 use crate::options::PadState;
 use crate::screens::about::{AboutScreen, AboutView};
 use crate::screens::dialog_view::{self, DialogExtras};
 use crate::screens::help::{HelpScreen, HelpView, PageInput, picture_rgba, picture_texture};
-use crate::screens::journal_view::map_input::miniature_picture;
 use crate::screens::journal_view::{
     JournalInput, JournalScreen, JournalView, Section, journal_prompts, speaker_tile,
 };
@@ -119,7 +116,6 @@ pub(super) struct Modal {
     pub(super) help: HelpScreen,
     pub(super) about: AboutScreen,
     pub(super) options: OptionsPage,
-    map_settings: MapSettings,
     journal: JournalScreen,
     /// The Map button or the map key opened the journal: it shows the Map section.
     open_map: bool,
@@ -128,9 +124,8 @@ pub(super) struct Modal {
     world_seed: Option<u32>,
     /// The item tiles that the map and the journal show (for the tile atlas).
     pub(super) screen_tiles: Vec<u16>,
-    /// The help pictures and the zone pictures that the host has.
+    /// The help pictures that the host has.
     pictures: Vec<u16>,
-    miniatures: Vec<u16>,
     /// The state of the SoundFont load, for a note.
     sound_font_note: Option<SoundFontNote>,
     /// The synthesizer at the last frame.
@@ -372,12 +367,6 @@ impl Ui {
         })
     }
 
-    /// The pixels of the zone picture of `zone` for [`HostRequest::UploadMiniature`].
-    #[must_use]
-    pub fn map_miniature(&self, play: &Play, zone: u16) -> Option<GamePicture> {
-        miniature_picture(play, zone)
-    }
-
     /// The state of the SoundFont load of the host, for the Sound tab (`None`: no note).
     pub fn set_sound_font_note(&mut self, note: Option<SoundFontNote>) {
         self.modal.sound_font_note = note;
@@ -388,7 +377,6 @@ impl Ui {
     /// next frame gives a full scene.
     pub fn textures_lost(&mut self) {
         self.modal.pictures.clear();
-        self.modal.miniatures.clear();
         self.upload = true;
         self.previous = None;
     }
@@ -644,14 +632,12 @@ impl Ui {
                         requests: &requests,
                         map: map.as_ref(),
                         has_map: play.has_map(),
-                        miniatures: self.modal.map_settings.real_miniatures(play.debug_mode()),
                         terrain: &terrain,
                         item_name: &item_name,
                         teleports: &teleports,
                         mention_named: &mention_named,
                         face: &face,
                     });
-                    self.upload_miniatures(&built.miniatures);
                     self.modal.screen_tiles.extend(&built.tiles);
                     (built.part, built.hits, built.node, built.focus)
                 }
@@ -741,15 +727,6 @@ impl Ui {
             self.focus = focus;
         } else if focus_first && matches!(input, InputKind::Keyboard | InputKind::Gamepad) {
             self.focus = self.modal.primary;
-        }
-    }
-
-    fn upload_miniatures(&mut self, zones: &[u16]) {
-        for &zone in zones {
-            if !self.modal.miniatures.contains(&zone) {
-                self.modal.miniatures.push(zone);
-                self.requests.push(HostRequest::UploadMiniature(zone));
-            }
         }
     }
 

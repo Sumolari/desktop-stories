@@ -219,9 +219,6 @@ pub enum HostRequest {
     /// [`Play::muted`] changed (the sound button, or the profile at the start). The output
     /// of [`Play`] is already silent; the host may also pause its own output.
     Mute(bool),
-    /// The map shows the zone picture of `zone` for the first time: get it with
-    /// [`Ui::map_miniature`] and upload it as the texture of [`GamePicture::texture`].
-    UploadMiniature(u16),
     /// The player chose another synthesizer: after a failed load, the host may load the
     /// SoundFont again.
     RetrySoundFont,
@@ -1090,7 +1087,7 @@ impl Ui {
             HudTarget::Paused => play.set_paused(false, time),
             HudTarget::MapButton => self.open_map(play, time),
             HudTarget::JournalButton => self.open_screen(play, ScreenId::Journal, time),
-            HudTarget::View | HudTarget::Weapon | HudTarget::WalkPad | HudTarget::Volume(_) => {}
+            HudTarget::View | HudTarget::Weapon | HudTarget::WalkPad => {}
         }
     }
 
@@ -1108,21 +1105,6 @@ impl Ui {
                 }
             }
             A11yAction::Focus(id) => self.focus = Some(id),
-            A11yAction::Increment(id) | A11yAction::Decrement(id) => {
-                if let Some(HudTarget::Volume(index)) = hud::target(id) {
-                    let step = if matches!(action, A11yAction::Increment(_)) {
-                        5
-                    } else {
-                        -5
-                    };
-                    pointer::change_volume(play, index, step);
-                }
-            }
-            A11yAction::SetValue { id, value } => {
-                if let Some(HudTarget::Volume(index)) = hud::target(id) {
-                    pointer::set_volume(play, index, value);
-                }
-            }
             A11yAction::Scroll { id, direction, .. } => {
                 let down = matches!(direction, ScrollDirection::Down | ScrollDirection::Right);
                 match hud::target(id) {
@@ -1140,7 +1122,10 @@ impl Ui {
                     _ => {}
                 }
             }
-            A11yAction::ScrollIntoView(_) => {}
+            A11yAction::Increment(_)
+            | A11yAction::Decrement(_)
+            | A11yAction::SetValue { .. }
+            | A11yAction::ScrollIntoView(_) => {}
         }
     }
 

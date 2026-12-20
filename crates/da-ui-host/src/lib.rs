@@ -285,11 +285,6 @@ impl UiHost {
                         upload(output, self.ui.help_picture(play, number));
                     }
                 }
-                HostRequest::UploadMiniature(zone) => {
-                    if let Some(output) = self.output.as_mut() {
-                        upload(output, self.ui.map_miniature(play, zone));
-                    }
-                }
                 request => self.requests.push(request),
             }
         }
