@@ -138,6 +138,11 @@
             fi
             exec "$PROJECT_ROOT/tools/qemu/ctl.sh" "$@"
           '';
+          # The test coverage of the workspace (tools/coverage/da-coverage.sh).
+          da-coverage = pkgs.writeShellScriptBin "da-coverage" ''
+            : "''${PROJECT_ROOT:?enter the development shell from the project root}"
+            exec "$PROJECT_ROOT/tools/coverage/da-coverage.sh" "$@"
+          '';
           # Builds the Apple app (tools/apple/da-apple.sh, apple/README.md).
           da-apple = pkgs.writeShellScriptBin "da-apple" ''
             : "''${PROJECT_ROOT:?enter the development shell from the project root}"
@@ -172,8 +177,11 @@
               # Makes the license notices of the Rust crates in the programs
               # (`tools/notices/rust-crates.sh`).
               pkgs.cargo-about
+              # Measures which lines the tests run (`cargo llvm-cov`, `da-coverage`).
+              pkgs.cargo-llvm-cov
               pkgs.jq
               da-cli
+              da-coverage
               da-web
               da-qemu
             ]
