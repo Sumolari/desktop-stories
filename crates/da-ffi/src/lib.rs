@@ -292,6 +292,14 @@ impl Game {
     }
 }
 
+/// Whether the game can read `bytes` as its file `name`; `None` when it has no use for a file
+/// with this name.
+#[must_use]
+#[uniffi::export]
+pub fn check_game_file(name: &str, bytes: &[u8]) -> Option<bool> {
+    da_frontend::check_game_file(name, bytes)
+}
+
 #[uniffi::export]
 impl Game {
     /// Reads the game from the bytes of `desktop.daw` (or `.da_`) and `deskadv.exe` (or

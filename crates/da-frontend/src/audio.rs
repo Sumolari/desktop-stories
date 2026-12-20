@@ -49,7 +49,7 @@ const EXTRA_FILES: [(&str, u16); 3] = [
     ("eerie.mid", EERIE),
 ];
 /// The name of the program file, which has the `WAVE` resources.
-const PROGRAM_FILE: &str = "deskadv.exe";
+pub const PROGRAM_FILE: &str = "deskadv.exe";
 /// The Ad Lib driver of Windows 3.1, with the instrument bank of [`Synthesizer::Windows3`].
 const ADLIB_DRIVER_FILE: &str = "msadlib.drv";
 /// The Sound Blaster 16 driver of Windows 95, with the instrument bank of

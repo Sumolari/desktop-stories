@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 final class FilesView: UIView, UIDropInteractionDelegate {
     /// The player dropped files or folders: the app kept the game files in them, and
     /// gives the count of the kept files.
-    var onDropped: (Int) -> Void = { _ in }
+    var onDropped: (GameFiles.Stored) -> Void = { _ in }
     /// The player tapped the drop place.
     var onChoose: () -> Void = {}
     /// The player tapped Play.
@@ -210,7 +210,7 @@ final class FilesView: UIView, UIDropInteractionDelegate {
     func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
         let group = DispatchGroup()
         let lock = NSLock()
-        var kept = 0
+        var stored = GameFiles.Stored()
         for item in session.items {
             let provider = item.itemProvider
             let isFolder = provider.hasItemConformingToTypeIdentifier(UTType.folder.identifier)
@@ -222,11 +222,11 @@ final class FilesView: UIView, UIDropInteractionDelegate {
                 defer { group.leave() }
                 guard let url else { return }
                 lock.lock()
-                kept += GameFiles.store([url], in: folder)
+                stored += GameFiles.store([url], in: folder)
                 lock.unlock()
             }
         }
-        group.notify(queue: .main) { [weak self] in self?.onDropped(kept) }
+        group.notify(queue: .main) { [weak self] in self?.onDropped(stored) }
     }
 }
 

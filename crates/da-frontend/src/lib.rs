@@ -6,6 +6,7 @@
 mod audio;
 mod autoplay;
 pub mod frame_stats;
+mod game_files;
 mod hud;
 pub mod input;
 mod journal;
@@ -43,6 +44,7 @@ use da_session::Session;
 pub use crate::audio::{AUDIO_RATE, DRIVER_FILES, MAX_VOLUME, Synthesizer, Volume};
 pub use crate::autoplay::{Autoplay, AutoplayStats, BENCHMARK_SEEDS};
 pub use crate::frame_stats::{FrameRates, FrameStats};
+pub use crate::game_files::check_game_file;
 pub use crate::hud::{CarriedItem, Hud, TextBubble};
 pub use crate::input::{Action, debug_bindings};
 pub use crate::journal::{JournalEntry, JournalRequest, Speaker};

@@ -191,8 +191,7 @@ impl<'a> FilesWindow<'a> {
             return;
         }
         self.screen.error = match files::store(paths, self.kept) {
-            Ok(0) => Some(da_i18n::text("apple-files-none").to_owned()),
-            Ok(_) => None,
+            Ok(stored) => stored.problem(),
             Err(error) => Some(files::cannot_read(&error.to_string())),
         };
         self.screen.given = files::given(self.kept);

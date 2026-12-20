@@ -5,6 +5,7 @@
 // the game files.
 
 import { text, translate } from "./texts.js";
+import { WebGame } from "./wasm.js";
 
 const DATA_NAMES = ["desktop.daw", "desktop.da_"];
 const PROGRAM_NAMES = ["deskadv.exe", "deskadv.ex_"];
@@ -17,6 +18,8 @@ const EXTENSIONS = {
   other: ["daw", "da_", "exe", "ex_"],
 };
 const ALL_EXTENSIONS = Object.values(EXTENSIONS).flat();
+/** The most names of refused files in the error. */
+const SHOWN_NAMES = 3;
 
 const SVG = "http://www.w3.org/2000/svg";
 
@@ -62,15 +65,25 @@ export function createFilesScreen({ root, debug, onPlay, onCancel, language }) {
   let words = language();
   translate(root, words);
 
-  function take(list) {
-    for (const file of list) {
+  /** Keeps the files that the game can read, and names the others in the error. */
+  async function take(list) {
+    const refused = new Set();
+    let taken = 0;
+    for (const file of [...list]) {
       const name = file.name.toLowerCase();
       if (!ALL_EXTENSIONS.includes(extension(name))) continue;
       if (!debug && EXTENSIONS.drivers.includes(extension(name))) continue;
-      if (EXTENSIONS.other.includes(extension(name)) && ![...DATA_NAMES, ...PROGRAM_NAMES].includes(name)) continue;
-      files.set(name, file);
+      const bytes = await file.arrayBuffer().catch(() => new ArrayBuffer(0));
+      const valid = WebGame.check_game_file(name, new Uint8Array(bytes));
+      if (valid) {
+        files.set(name, file);
+        taken += 1;
+      } else if (valid === false) refused.add(name);
     }
-    showError(null);
+    const names = [...refused].sort();
+    const shown = names.slice(0, SHOWN_NAMES).join(", ") + (names.length > SHOWN_NAMES ? "…" : "");
+    if (names.length > 0) showError(text(words, "web-files-refused", { files: shown }));
+    else showError(taken > 0 ? null : text(words, "web-files-none"));
     show();
     if (data() && program()) $("play").focus();
   }
@@ -132,7 +145,8 @@ export function createFilesScreen({ root, debug, onPlay, onCancel, language }) {
   for (const [button, input] of [["choose-folder", "pick-folder"], ["choose-files", "pick-files"]]) {
     listen($(button), "click", () => $(input).click());
     listen($(input), "change", (event) => {
-      take(event.target.files);
+      // The list empties with the input.
+      take([...event.target.files]);
       event.target.value = "";
     });
   }

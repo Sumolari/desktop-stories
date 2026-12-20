@@ -69,11 +69,92 @@ impl FilesAction {
 }
 
 /// The state of a row of the checklist.
+#[derive(Clone, Copy)]
 enum RowState<'a> {
     File(&'a str),
     Count(usize),
     Needed,
     Optional,
+}
+
+impl<'a> RowState<'a> {
+    fn file(name: Option<&'a String>, missing: Self) -> Self {
+        name.map_or(missing, |name| Self::File(name))
+    }
+
+    const fn count(files: usize) -> Self {
+        match files {
+            0 => Self::Optional,
+            files => Self::Count(files),
+        }
+    }
+
+    fn words(self) -> String {
+        match self {
+            Self::File(name) => name.to_owned(),
+            Self::Count(files) => da_i18n::text_with(
+                "apple-files-found",
+                &[("count", files.to_string().as_str().into())],
+            ),
+            Self::Needed => da_i18n::text("apple-files-needed").to_owned(),
+            Self::Optional => da_i18n::text("apple-files-optional").to_owned(),
+        }
+    }
+}
+
+/// The height of the rows of the checklist, with their dividers, in CSS px.
+pub(crate) const CHECKLIST_HEIGHT: f32 = 5.0 * ROW + 4.0;
+
+/// A row of the checklist for the accessibility tree.
+pub(crate) struct ChecklistRow {
+    pub name: String,
+    pub bounds: RectF,
+}
+
+/// The checklist of `given` from the top left corner of `area` (CSS px), as wide as `area`:
+/// the rows of this screen and of the Game files window.
+pub(crate) fn checklist(
+    ctx: &Ctx<'_>,
+    given: &Given,
+    area: RectF,
+) -> (Vec<DrawItem>, Vec<ChecklistRow>) {
+    let states = [
+        (
+            "apple-files-data",
+            RowState::file(given.data.as_ref(), RowState::Needed),
+        ),
+        (
+            "apple-files-program",
+            RowState::file(given.program.as_ref(), RowState::Needed),
+        ),
+        ("apple-files-sounds", RowState::count(given.sounds)),
+        ("apple-files-music", RowState::count(given.music)),
+        (
+            "apple-files-help",
+            RowState::file(given.help.as_ref(), RowState::Optional),
+        ),
+    ];
+    let mut draw = Drawing {
+        ctx,
+        items: Vec::new(),
+    };
+    let mut rows = Vec::with_capacity(states.len());
+    let mut y = area.y;
+    for (index, (name, state)) in states.into_iter().enumerate() {
+        if index > 0 {
+            draw.divider(area.x, y, area.width);
+            y += 1.0;
+        }
+        let name = da_i18n::text(name);
+        let rect = RectF::new(area.x, y, area.width, ROW);
+        draw.row(name, state, rect);
+        rows.push(ChecklistRow {
+            name: format!("{name}: {}", state.words()),
+            bounds: draw.device(rect),
+        });
+        y += ROW;
+    }
+    (draw.items, rows)
 }
 
 #[derive(Debug, Default)]
@@ -293,44 +374,13 @@ impl FilesScreen {
 
     /// The checklist. Gives its end.
     fn list(&self, draw: &mut Drawing<'_>, x: f32, top: f32, width: f32) -> f32 {
-        fn file<'n>(name: Option<&'n String>, other: RowState<'n>) -> RowState<'n> {
-            name.map_or(other, |name| RowState::File(name))
-        }
-        let count = |count| match count {
-            0 => RowState::Optional,
-            count => RowState::Count(count),
-        };
-        let given = &self.given;
-        let rows = [
-            (
-                da_i18n::text("apple-files-data"),
-                file(given.data.as_ref(), RowState::Needed),
-            ),
-            (
-                da_i18n::text("apple-files-program"),
-                file(given.program.as_ref(), RowState::Needed),
-            ),
-            (da_i18n::text("apple-files-sounds"), count(given.sounds)),
-            (da_i18n::text("apple-files-music"), count(given.music)),
-            (
-                da_i18n::text("apple-files-help"),
-                file(given.help.as_ref(), RowState::Optional),
-            ),
-        ];
-        let mut y = top;
-        for (index, (name, state)) in rows.into_iter().enumerate() {
-            if index > 0 {
-                draw.divider(x, y, width);
-                y += 1.0;
-            }
-            draw.row(name, &state, RectF::new(x, y, width, ROW));
-            y += ROW;
-        }
+        let (mut rows, _) = checklist(draw.ctx, &self.given, RectF::new(x, top, width, 0.0));
+        draw.items.append(&mut rows);
         draw.paragraph(
             da_i18n::text("apple-files-optional-note"),
             14.0,
             text_color::MUTED,
-            RectF::new(x, y + 10.0, width, 0.0),
+            RectF::new(x, top + CHECKLIST_HEIGHT + 10.0, width, 0.0),
             false,
         )
     }
@@ -558,7 +608,7 @@ impl Drawing<'_> {
     }
 
     /// A row of the checklist: a mark, the name, and the state at the right.
-    fn row(&mut self, name: &str, state: &RowState<'_>, rect: RectF) {
+    fn row(&mut self, name: &str, state: RowState<'_>, rect: RectF) {
         let needed = matches!(state, RowState::Needed);
         let found = matches!(state, RowState::File(_) | RowState::Count(_));
         let mark = if found {
@@ -571,25 +621,16 @@ impl Drawing<'_> {
         let middle = rect.y + rect.height / 2.0;
         self.mark(found, mark, rect.x + 4.0, middle - 9.0);
         let end = rect.x + rect.width - 4.0;
-        let count;
-        let start = match *state {
-            RowState::Needed => self.badge(end, middle),
-            RowState::File(file) => {
-                let mut value = self.words(file, FontRole::Ui, 13.0, done::TEXT);
+        let words = state.words();
+        let start = match state {
+            RowState::Needed => self.badge(&words, end, middle),
+            RowState::File(_) => {
+                let mut value = self.words(&words, FontRole::Ui, 13.0, done::TEXT);
                 value.style.family = FontFamily::Mono;
                 self.value(value, end, middle)
             }
-            RowState::Count(files) => {
-                count = da_i18n::text_with(
-                    "apple-files-found",
-                    &[("count", files.to_string().as_str().into())],
-                );
-                let value = self.words(&count, FontRole::Ui, 15.0, text_color::MUTED);
-                self.value(value, end, middle)
-            }
-            RowState::Optional => {
-                let words = da_i18n::text("apple-files-optional");
-                let value = self.words(words, FontRole::Ui, 15.0, text_color::MUTED);
+            RowState::Count(_) | RowState::Optional => {
+                let value = self.words(&words, FontRole::Ui, 15.0, text_color::MUTED);
                 self.value(value, end, middle)
             }
         };
@@ -612,13 +653,8 @@ impl Drawing<'_> {
     }
 
     /// NEEDED: dark capitals on light gold. Gives its start.
-    fn badge(&mut self, end: f32, middle: f32) -> f32 {
-        let mut text = self.words(
-            da_i18n::text("apple-files-needed"),
-            FontRole::Button,
-            11.0,
-            panel::P0,
-        );
+    fn badge(&mut self, words: &str, end: f32, middle: f32) -> f32 {
+        let mut text = self.words(words, FontRole::Button, 11.0, panel::P0);
         text.style.weight = 700;
         let width = self.ctx.text_width(&text) / self.ctx.s + 2.0 * 7.0;
         let rect = self.device(RectF::new(end - width, middle - 9.0, width, 18.0));

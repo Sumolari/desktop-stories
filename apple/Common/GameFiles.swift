@@ -134,44 +134,81 @@ struct GameFiles {
         var ready: Bool { data != nil && program != nil }
     }
 
+    /// The files that the game can read.
     var given: Given {
-        let names = files.keys
+        let names = files.filter { Self.check($0.key, at: $0.value) == true }.keys
+        func name(_ url: URL?) -> String? {
+            url.map { $0.lastPathComponent.lowercased() }.flatMap { names.contains($0) ? $0 : nil }
+        }
         func count(_ extensions: [String]) -> Int {
             names.filter { extensions.contains(URL(fileURLWithPath: $0).pathExtension) }.count
         }
         return Given(
-            data: data?.lastPathComponent, program: program?.lastPathComponent,
+            data: name(data), program: name(program),
             sounds: count(["wav", "wa_"]), music: count(["mid", "mi_"]),
-            help: file(named: "deskadv.hlp")?.lastPathComponent)
+            help: name(file(named: "deskadv.hlp")))
+    }
+
+    /// Whether the game can read the file; nil when it has no use for a file with this name.
+    private static func check(_ name: String, at url: URL) -> Bool? {
+        checkGameFile(name: name, bytes: (try? Data(contentsOf: url)) ?? Data())
+    }
+
+    /// What `store` did with the files that the player gave.
+    struct Stored {
+        var copied = 0
+        /// The names of the files that the game cannot read.
+        var refused: Set<String> = []
+
+        static func += (all: inout Stored, more: Stored) {
+            all.copied += more.copied
+            all.refused.formUnion(more.refused)
+        }
+
+        /// What the player must know, if anything.
+        var problem: String? {
+            let shown = 3
+            if refused.isEmpty {
+                return copied == 0 ? Texts.text("apple-files-none") : nil
+            }
+            let names = refused.sorted().prefix(shown).joined(separator: ", ")
+            return Texts.text("apple-files-refused", refused.count > shown ? names + "…" : names)
+        }
     }
 
     /// Copies the game files that the player gave (dropped or chosen files, and the game
     /// files in dropped or chosen folders, with their subfolders) into `folder`. Other
-    /// files stay out. Returns the count of the copied files.
+    /// files, and those that the game cannot read, stay out.
     @discardableResult
-    static func store(_ urls: [URL], in folder: URL = storedFolder) -> Int {
+    static func store(_ urls: [URL], in folder: URL = storedFolder) -> Stored {
         let manager = FileManager.default
         try? manager.createDirectory(at: folder, withIntermediateDirectories: true)
-        var copied = 0
+        var stored = Stored()
         for url in urls {
             let scoped = url.startAccessingSecurityScopedResource()
             defer {
                 if scoped { url.stopAccessingSecurityScopedResource() }
             }
             for file in gameFiles(at: url) {
-                let target = folder.appendingPathComponent(file.lastPathComponent.lowercased())
+                let name = file.lastPathComponent.lowercased()
+                guard let valid = check(name, at: file) else { continue }
+                guard valid else {
+                    stored.refused.insert(name)
+                    continue
+                }
+                let target = folder.appendingPathComponent(name)
                 do {
                     if manager.fileExists(atPath: target.path) {
                         try manager.removeItem(at: target)
                     }
                     try manager.copyItem(at: file, to: target)
-                    copied += 1
+                    stored.copied += 1
                 } catch {
                     print("game files: \(file.lastPathComponent) not copied (\(error))")
                 }
             }
         }
-        return copied
+        return stored
     }
 
     /// The game files at `url`: the file itself, or the files in the folder and its

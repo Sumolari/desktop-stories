@@ -7,7 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use da_formats::GameData;
-use da_frontend::{DRIVER_FILES, HELP_FILE, Play};
+use da_frontend::{DRIVER_FILES, HELP_FILE, Play, check_game_file};
 use da_ui_model::screens::files::Given;
 
 /// The game data and the program, unpacked or packed.
@@ -86,9 +86,10 @@ impl GameFiles {
     }
 }
 
-/// The game files in `folder`, for the checklist of the files screen.
+/// The files in `folder` that the game can read, for the checklist of the files screen.
 pub fn given(folder: &Path) -> Given {
-    let files = GameFiles::in_folder(folder);
+    let mut files = GameFiles::in_folder(folder);
+    files.0.retain(|name, path| check(name, path) == Some(true));
     let name = |name| files.path(name).and_then(|path| lowercase_name(path));
     let count = |kind: &str| files.0.values().filter(|path| has_kind(path, kind)).count();
     Given {
@@ -116,13 +117,39 @@ pub fn cannot_read(error: &str) -> String {
     )
 }
 
+/// What [`store`] did with the files that the player gave.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Stored {
+    pub copied: usize,
+    /// The names of the files that the game cannot read.
+    pub refused: Vec<String>,
+}
+
+impl Stored {
+    /// What the player must know, if anything.
+    pub fn problem(&self) -> Option<String> {
+        const SHOWN: usize = 3;
+        if self.refused.is_empty() {
+            return (self.copied == 0).then(|| da_i18n::text("apple-files-none").to_owned());
+        }
+        let mut names = self.refused[..self.refused.len().min(SHOWN)].join(", ");
+        if self.refused.len() > SHOWN {
+            names.push('…');
+        }
+        Some(da_i18n::text_with(
+            "apple-files-refused",
+            &[("files", da_i18n::Value::Text(&names))],
+        ))
+    }
+}
+
 /// Copies the game files in `from` into `to`: files, and the files in folders and in their
-/// folders. Gives the count of the files.
+/// folders. The files that the game cannot read stay out.
 /// The files that are in `to` already stay: a copy onto itself makes a file empty.
-pub fn store(from: &[PathBuf], to: &Path) -> io::Result<usize> {
+pub fn store(from: &[PathBuf], to: &Path) -> io::Result<Stored> {
     std::fs::create_dir_all(to)?;
     let to = to.canonicalize()?;
-    let mut copied = 0;
+    let mut stored = Stored::default();
     let files = from.iter().flat_map(|path| {
         if path.is_dir() {
             game_files(path, DEPTH)
@@ -131,14 +158,28 @@ pub fn store(from: &[PathBuf], to: &Path) -> io::Result<usize> {
         }
     });
     for file in files {
-        if let Some(name) = lowercase_name(&file) {
-            if file.canonicalize()?.parent() != Some(&to) {
-                std::fs::copy(&file, to.join(name))?;
+        let Some(name) = lowercase_name(&file) else {
+            continue;
+        };
+        match check(&name, &file) {
+            Some(true) => {
+                if file.canonicalize()?.parent() != Some(&to) {
+                    std::fs::copy(&file, to.join(name))?;
+                }
+                stored.copied += 1;
             }
-            copied += 1;
+            Some(false) => stored.refused.push(name),
+            None => {}
         }
     }
-    Ok(copied)
+    stored.refused.sort();
+    stored.refused.dedup();
+    Ok(stored)
+}
+
+/// As [`check_game_file`]; the game cannot use a file that the system cannot read.
+fn check(name: &str, path: &Path) -> Option<bool> {
+    check_game_file(name, &std::fs::read(path).unwrap_or_default())
 }
 
 /// Puts the folder `new` in place of the folder `old`.
@@ -294,32 +335,49 @@ mod tests {
         let folder = folder("store");
         let (from, to) = (folder.join("cd"), folder.join("kept"));
         std::fs::create_dir_all(from.join("SOUND")).expect("a folder");
-        for name in ["DESKTOP.DAW", "SOUND/PUSH.WA_", "README.TXT", "NOKIND"] {
+        for name in ["DESKTOP.DAW", "SETUP.EXE", "README.TXT", "NOKIND"] {
             std::fs::write(from.join(name), name).expect("a file");
         }
-        assert_eq!(
-            store(std::slice::from_ref(&from), &to).expect("the copies"),
-            2
+        for name in ["THEME.MID", "SOUND/EERIE.MI_"] {
+            std::fs::write(from.join(name), b"MThd\0\0\0\x06\0\0\0\0\0\x60").expect("a file");
+        }
+        let store = |from: PathBuf| {
+            let stored = store(&[from], &to).expect("the copies");
+            (stored.copied, stored.problem())
+        };
+        let refused = da_i18n::text_with(
+            "apple-files-refused",
+            &[("files", da_i18n::Value::Text("desktop.daw"))],
         );
+        assert_eq!(store(from.clone()), (2, Some(refused.clone())));
         let mut names: Vec<_> = entries(&to)
             .filter_map(|path| lowercase_name(&path))
             .collect();
         names.sort();
-        assert_eq!(names, ["desktop.daw", "push.wa_"]);
-        assert_eq!(store(&[from.join("none")], &to).expect("no files"), 0);
-        assert_eq!(
-            store(std::slice::from_ref(&folder), &to).expect("the copies again"),
-            4
-        );
-        let kept = std::fs::read(to.join("desktop.daw")).expect("the copy");
-        assert_eq!(kept, b"DESKTOP.DAW", "a copy onto itself does not empty it");
-        let one = [from.join("SOUND/PUSH.WA_"), from.join("README.TXT")];
-        assert_eq!(store(&one, &to).expect("one file"), 1);
+        assert_eq!(names, ["eerie.mi_", "theme.mid"]);
+        let none = da_i18n::text("apple-files-none").to_owned();
+        assert_eq!(store(from.join("none")), (0, Some(none)));
+        assert_eq!(store(folder.clone()), (4, Some(refused)));
+        let kept = std::fs::read(to.join("theme.mid")).expect("the copy");
+        assert!(!kept.is_empty(), "a copy onto itself does not empty it");
+        assert_eq!(store(from.join("SOUND/EERIE.MI_")), (1, None));
+        std::fs::write(to.join("deskadv.exe"), "from an earlier version").expect("a file");
         let given = given(&to);
-        assert_eq!(given.data.as_deref(), Some("desktop.daw"));
-        assert_eq!((given.sounds, given.music), (1, 0));
-        assert!(!given.ready(), "no program");
+        assert_eq!(given.program, None, "the game cannot read it");
+        assert_eq!((given.sounds, given.music), (0, 2));
         std::fs::remove_dir_all(folder).ok();
+    }
+
+    #[test]
+    fn the_problem_names_at_most_three_files() {
+        let stored = Stored {
+            copied: 1,
+            refused: ["a.wav", "b.wav", "c.wav", "d.wav"]
+                .map(str::to_owned)
+                .to_vec(),
+        };
+        let problem = stored.problem().expect("a problem");
+        assert!(problem.contains("a.wav, b.wav, c.wav…"), "{problem}");
     }
 
     #[test]

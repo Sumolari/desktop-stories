@@ -745,3 +745,28 @@ fn puzzle_111_has_the_desk_texts_of_marcusgo() {
     );
     assert_eq!(game.tile_names[&484], "Schlossberg");
 }
+
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn the_check_takes_the_original_files_and_refuses_damaged_ones() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+    let mut checked = 0;
+    for entry in std::fs::read_dir(root).expect("the folder").flatten() {
+        let name = entry.file_name().into_string().expect("a name");
+        let bytes = std::fs::read(entry.path()).expect("original game file");
+        if let Some(valid) = da_frontend::check_game_file(&name, &bytes) {
+            assert!(valid, "{name}");
+            let half = &bytes[..bytes.len() / 2];
+            assert_eq!(
+                da_frontend::check_game_file(&name, half),
+                Some(false),
+                "{name}"
+            );
+            checked += 1;
+        }
+    }
+    assert_eq!(
+        checked, 24,
+        "the data, the program, the help, 15 sounds and 6 tunes"
+    );
+}

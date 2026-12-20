@@ -120,7 +120,7 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
     private func showFiles(error: String? = nil) {
         if filesView == nil {
             let files = FilesView(changes: session != nil, folder: givenFolder)
-            files.onDropped = { [weak self] kept in self?.gave(kept) }
+            files.onDropped = { [weak self] stored in self?.gave(stored) }
             files.onChoose = { [weak self] in self?.chooseFiles() }
             files.onPlay = { [weak self] in self?.start() }
             files.frame = view.bounds
@@ -131,9 +131,9 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
         filesView?.show(GameFiles(folder: givenFolder).given, error: error)
     }
 
-    /// The app kept `kept` game files: the checklist shows them. Play starts the game.
-    private func gave(_ kept: Int) {
-        showFiles(error: kept == 0 ? Texts.text("apple-files-none") : nil)
+    /// The checklist shows the files that the app keeps now. Play starts the game.
+    private func gave(_ stored: GameFiles.Stored) {
+        showFiles(error: stored.problem)
     }
 
     /// The file box, for files and folders. The files stay in place (a folder cannot be

@@ -408,6 +408,7 @@ apple-files-not-added = Not added
 apple-files-found = { $count } found
 apple-files-cannot-read = The game files cannot be read: { $error }
 apple-files-none = There are no game files there.
+apple-files-refused = These files are damaged or are not from the game: { $files }
 
 ## The old screens of the tvOS app (apple/Shared, Swift), as the other `apple-` texts.
 apple-tv-missing-files = The game files are missing: desktop.daw (or desktop.da_) and deskadv.exe (or deskadv.ex_), with the sounds and the help of their folder.
@@ -446,4 +447,6 @@ web-files-help = Help
 web-files-needed = Needed
 web-files-optional = Optional
 web-files-found = { $count } found
+web-files-none = There are no game files there.
+web-files-refused = These files are damaged or are not from the game: { $files }
 web-files-error = The game cannot use these files: { $error }

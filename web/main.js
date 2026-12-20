@@ -79,8 +79,8 @@ async function readFiles({ daw, exe, others }) {
 /** Starts the page with a set of `readFiles`. */
 async function beginWith({ daw, exe, others }) {
   await begin(daw.bytes, exe.bytes);
-  for (const file of others) addFile(game, file.name, file.bytes, log);
-  showFiles([daw, exe, ...others].map((file) => file.name));
+  const read = others.filter((file) => addFile(game, file.name, file.bytes, log));
+  showFiles([daw, exe, ...read].map((file) => file.name));
 }
 
 /** Options shows the files of the game. The TV stand-in has no files to change, as tvOS. */

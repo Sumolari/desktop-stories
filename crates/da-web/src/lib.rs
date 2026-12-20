@@ -209,6 +209,13 @@ impl WebGame {
             .release_device(Device::gamepad(index), duration(time_ms));
     }
 
+    /// Whether the game can read `bytes` as its file `name`; `undefined` when it has no use for
+    /// a file with this name.
+    #[must_use]
+    pub fn check_game_file(name: &str, bytes: &[u8]) -> Option<bool> {
+        da_frontend::check_game_file(name, bytes)
+    }
+
     /// The names of the sound and music files that the game can use, in lowercase and
     /// unpacked. The page gives each file that it finds to [`WebGame::add_sound_file`],
     /// also in its packed form (for example `push.wa_` for `push.wav`).

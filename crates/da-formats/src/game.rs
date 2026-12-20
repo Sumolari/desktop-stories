@@ -113,6 +113,40 @@ from_error!(
     ne::Error => Program,
 );
 
+/// The parts of the executable in [`GameData`].
+struct ProgramParts {
+    palette: Palette,
+    strings: BTreeMap<u16, String>,
+    dialogs: BTreeMap<u16, ne::Dialog>,
+    icons: BTreeMap<u16, Icon>,
+    bitmaps: BTreeMap<String, Bitmap>,
+}
+
+impl ProgramParts {
+    fn read(exe_file: &[u8]) -> Result<Self, LoadError> {
+        let exe_file = szdd::expand_if_packed(exe_file)?;
+        let (_, palette) = Palette::find_in_executable(&exe_file)?;
+        let resources = ne::resources(&exe_file)?;
+        Ok(Self {
+            palette,
+            strings: ne::strings(&resources)?,
+            dialogs: ne::dialogs(&resources)?,
+            icons: icon::icons(&resources)?,
+            bitmaps: bitmap::bitmaps(&resources)?,
+        })
+    }
+
+    fn empty() -> Self {
+        Self {
+            palette: Palette::from_bgrx(&[0; palette::PALETTE_LEN]),
+            strings: BTreeMap::new(),
+            dialogs: BTreeMap::new(),
+            icons: BTreeMap::new(),
+            bitmaps: BTreeMap::new(),
+        }
+    }
+}
+
 impl GameData {
     /// Reads the game data file (`DESKTOP.DAW`) and the executable (`DESKADV.EXE`).
     /// Both can be packed (SZDD) or unpacked.
@@ -120,10 +154,28 @@ impl GameData {
     /// # Errors
     /// Returns an error when a file cannot be unpacked or decoded.
     pub fn from_bytes(daw_file: &[u8], exe_file: &[u8]) -> Result<Self, LoadError> {
+        Self::read(daw_file, ProgramParts::read(exe_file)?)
+    }
+
+    /// Whether the game can read the game data file.
+    ///
+    /// # Errors
+    /// Returns an error when the file cannot be unpacked or decoded.
+    pub fn check_data(daw_file: &[u8]) -> Result<(), LoadError> {
+        Self::read(daw_file, ProgramParts::empty()).map(drop)
+    }
+
+    /// Whether the game can read the executable.
+    ///
+    /// # Errors
+    /// Returns an error when the file cannot be unpacked or decoded.
+    pub fn check_program(exe_file: &[u8]) -> Result<(), LoadError> {
+        ProgramParts::read(exe_file).map(drop)
+    }
+
+    fn read(daw_file: &[u8], program: ProgramParts) -> Result<Self, LoadError> {
         let daw_file = szdd::expand_if_packed(daw_file)?;
-        let exe_file = szdd::expand_if_packed(exe_file)?;
         let container = Container::parse(&daw_file)?;
-        let (_, palette) = Palette::find_in_executable(&exe_file)?;
         let section = |tag| container.section(tag).map(|section| section.data);
         let zones = zone::parse_zones(section(Tag::ZONES)?)?;
         let aux_sections = AuxSections {
@@ -132,9 +184,8 @@ impl GameData {
             zax3: section(Tag::ZONE_AUX_3)?,
             zax4: section(Tag::ZONE_AUX_4)?,
         };
-        let resources = ne::resources(&exe_file)?;
         Ok(Self {
-            palette,
+            palette: program.palette,
             startup_image: IndexedImage::startup(container.section(Tag::STARTUP_IMAGE)?.data)?,
             tiles: tile::parse_tiles(container.section(Tag::TILES)?.data)?,
             hotspots: zone_extras::parse_hotspots(section(Tag::HOTSPOTS)?)?,
@@ -152,10 +203,10 @@ impl GameData {
             zone_names: names::parse_numbered_names(container.section(Tag::ZONE_NAMES)?.data)?,
             puzzle_names: names::parse_puzzle_names(container.section(Tag::PUZZLE_NAMES)?.data)?,
             action_names: names::parse_action_names(container.section(Tag::ACTION_NAMES)?.data)?,
-            strings: ne::strings(&resources)?,
-            dialogs: ne::dialogs(&resources)?,
-            icons: icon::icons(&resources)?,
-            bitmaps: bitmap::bitmaps(&resources)?,
+            strings: program.strings,
+            dialogs: program.dialogs,
+            icons: program.icons,
+            bitmaps: program.bitmaps,
         })
     }
 }

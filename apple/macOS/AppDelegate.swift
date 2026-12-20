@@ -182,8 +182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     /// them in the checklist. Play starts the game.
     private func take(_ urls: [URL]) {
         guard host == nil || filesWindow != nil else { return }
-        let copied = GameFiles.store(urls, in: givenFolder)
-        showFilesWindow(error: copied == 0 ? Texts.text("apple-files-none") : nil)
+        showFilesWindow(error: GameFiles.store(urls, in: givenFolder).problem)
     }
 
     /// The file box, on the files window. A cancel goes back to the files window.

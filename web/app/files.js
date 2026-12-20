@@ -18,7 +18,8 @@ function isFile(fileName, name) {
 /**
  * Gives the game a sound or music file of `game.sound_files()`, a driver file of
  * `WebGame.driver_file_names()`, or the help file of
- * `WebGame.help_file_name()`. The game ignores other files. `log` gets the errors.
+ * `WebGame.help_file_name()`. The game ignores other files. `log` gets the errors. Gives
+ * whether there was no error.
  */
 export function addFile(game, fileName, bytes, log) {
   const sound = game.sound_files().find((name) => isFile(fileName, name));
@@ -29,7 +30,9 @@ export function addFile(game, fileName, bytes, log) {
     else if (isFile(fileName, WebGame.help_file_name())) game.add_help_file(bytes);
   } catch (error) {
     log(`${fileName}: ${error.message ?? error}`);
+    return false;
   }
+  return true;
 }
 
 /** Shows the files with the names `names` in Options as the files of the game. */
@@ -47,7 +50,7 @@ export function showGivenFiles(game, names) {
 
 /**
  * Loads the sound and help files that `da-web serve` links into game/. Without a file, the
- * game has no sound or no help. Gives the names of the files that are there.
+ * game has no sound or no help. Gives the names of the files that the game can read.
  */
 export async function loadServedFiles(game, log) {
   const fetchFile = async (name) => ({ name, bytes: await fetchBytes(`game/${name}`) });
@@ -64,10 +67,8 @@ export async function loadServedFiles(game, log) {
         .catch(() => null),
     ),
   );
-  names.forEach((name, index) => {
-    if (files[index]) addFile(game, name, files[index].bytes, log);
-  });
-  return files.filter(Boolean).map((file) => file.name);
+  const read = files.filter((file, index) => file && addFile(game, names[index], file.bytes, log));
+  return read.map((file) => file.name);
 }
 
 /** "Guardar Mundo" downloads the world file. */
