@@ -6,7 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::error::Error;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Mutex, MutexGuard};
 
@@ -27,7 +27,7 @@ mod screen;
 mod surface;
 
 use files::{GameFiles, Profile};
-use files_window::FilesWindow;
+use files_window::{Answer, FilesWindow};
 use input::Inputs;
 use options::Options;
 use pads::Pads;
@@ -57,6 +57,8 @@ fn run() -> Result<(), Box<dyn Error>> {
     // A touch gives only touch events, and a pen only mouse events.
     sdl3::hint::set("SDL_TOUCH_MOUSE_EVENTS", "0");
     sdl3::hint::set("SDL_PEN_TOUCH_EVENTS", "0");
+    // The click that activates the window also presses the button under it.
+    sdl3::hint::set("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1");
     let sdl = sdl3::init()?;
     let mut events = sdl.event_pump()?;
     let data_folder = match &options.data_folder {
@@ -71,7 +73,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut profile = Profile::new(&data_folder);
     let video = sdl.video()?;
     let mut inputs = Inputs::new(Pads::new(sdl.gamepad()?));
-    let Some(play) = game(
+    let Some((mut play, mut folder)) = game(
         &video,
         &mut events,
         &mut inputs,
@@ -82,14 +84,69 @@ fn run() -> Result<(), Box<dyn Error>> {
     else {
         return Ok(());
     };
-    profile.loaded(&play);
-    let app = app::App::new(&sdl, play, inputs, profile, data_folder, options)?;
-    app::run(app, &mut events, &sdl)?;
-    Ok(())
+    loop {
+        profile.loaded(&play);
+        let app = app::App::new(
+            &sdl,
+            play,
+            inputs,
+            profile,
+            data_folder.clone(),
+            &folder,
+            options.clone(),
+        )?;
+        let Some((app, new_play)) = run_or_change(app, &mut events, &sdl, &options, &data_folder)?
+        else {
+            return Ok(());
+        };
+        (inputs, profile) = app.end();
+        play = new_play;
+        folder = kept_folder(&data_folder);
+    }
+}
+
+/// The folder with the copies of the files that the player gave.
+fn kept_folder(data_folder: &Path) -> PathBuf {
+    data_folder.join("GameFiles")
+}
+
+/// Runs the game until the player ends it, or until the player gives other game files: then
+/// gives the old app and the new game.
+fn run_or_change(
+    mut app: app::App,
+    events: &mut EventPump,
+    sdl: &sdl3::Sdl,
+    options: &Options,
+    data_folder: &Path,
+) -> Result<Option<(app::App, Play)>, Box<dyn Error>> {
+    let video = sdl.video()?;
+    let kept = kept_folder(data_folder);
+    let new = data_folder.join("NewGameFiles");
+    loop {
+        app = match app::run(app, events, sdl)? {
+            Some(app) => app,
+            None => return Ok(None),
+        };
+        files::remove(&new)?;
+        app.set_waiting(true);
+        let profile = app.profile_text();
+        let answer = FilesWindow::open(&video, app.inputs(), &new, options, None)?
+            .replacing(&kept)
+            .ask(events, &profile)?;
+        files::remove(&new)?;
+        match answer {
+            Answer::Play(play) => return Ok(Some((app, *play))),
+            Answer::Leave => app.set_waiting(false),
+            Answer::End => {
+                app.end();
+                return Ok(None);
+            }
+        }
+    }
 }
 
 /// The game from the folder of the arguments, the kept copies, or the folder of the program;
-/// else the player gives the files. `None` when the player quits.
+/// else the player gives the files. With the folder of its files. `None` when the player quits.
 fn game(
     video: &sdl3::VideoSubsystem,
     events: &mut EventPump,
@@ -97,7 +154,7 @@ fn game(
     options: &Options,
     data_folder: &Path,
     profile: &str,
-) -> Result<Option<Play>, Box<dyn Error>> {
+) -> Result<Option<(Play, PathBuf)>, Box<dyn Error>> {
     if let Some(folder) = &options.game_folder {
         let files = GameFiles::find(folder).ok_or_else(|| {
             format!(
@@ -106,21 +163,26 @@ fn game(
                 da_i18n::text("apple-files-none")
             )
         })?;
-        return Ok(Some(files.load(profile, options.debug)?));
+        let play = files.load(profile, options.debug)?;
+        return Ok(Some((play, folder.clone())));
     }
-    let kept = data_folder.join("GameFiles");
+    let kept = kept_folder(data_folder);
     let program_folder = std::env::current_exe()
         .ok()
         .and_then(|program| program.parent().map(Path::to_path_buf));
     let mut problem = None;
     for folder in [Some(kept.clone()), program_folder].into_iter().flatten() {
         match GameFiles::find(&folder).map(|files| files.load(profile, options.debug)) {
-            Some(Ok(play)) => return Ok(Some(play)),
+            Some(Ok(play)) => return Ok(Some((play, folder))),
             Some(Err(error)) => problem = Some(files::cannot_read(&error)),
             None => {}
         }
     }
-    FilesWindow::open(video, inputs, &kept, options, problem)?.ask(events, profile)
+    let window = FilesWindow::open(video, inputs, &kept, options, problem)?;
+    Ok(match window.ask(events, profile)? {
+        Answer::Play(play) => Some((*play, kept)),
+        Answer::Leave | Answer::End => None,
+    })
 }
 
 /// The game, also after a panic of another thread in it.

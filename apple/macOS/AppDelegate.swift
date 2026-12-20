@@ -5,8 +5,7 @@ import AppKit
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     NSMenuItemValidation, NSUserInterfaceItemSearching {
     private var window: NSWindow?
-    /// The topics of the help file, for the search field of the Help menu. Set one time,
-    /// on the main thread, before the search handler is registered.
+    /// The topics of the help file, for the search field of the Help menu.
     private var helpTopics: [UiHelpTopic] = []
     /// The name of the saved place and size of the window. A new default size needs a new
     /// name, else the size of the last run stays.
@@ -38,15 +37,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             showFilesWindow(error: Texts.text("apple-files-cannot-read", String(describing: error)))
             return
         }
-        let view = makeGameWindow()
+        run(game, files: files, in: makeGameWindow())
+        closeFilesWindow()
+    }
+
+    /// Runs `game` in `view`. The search of the help runs on other threads: it stops while
+    /// the topics change.
+    private func run(_ game: Game, files: GameFiles, in view: GameView) {
         let host = GameHost(game: game, files: files, view: view)
+        host.changeFiles = { [weak self] in self?.changeFiles() }
         self.host = host
         host.start()
+        NSApplication.shared.unregisterUserInterfaceItemSearchHandler(self)
         helpTopics = game.uiHelpTopics()
         NSApplication.shared.registerUserInterfaceItemSearchHandler(self)
-        filesWindow?.close()
-        filesWindow = nil
-        filesView = nil
     }
 
     /// Makes the game window and its view.
@@ -90,16 +94,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
 
     private var filesWindow: NSWindow?
     private var filesView: FilesView?
+    /// Ends the pause of the game under the files sheet.
+    private var endFilesPause: () -> Void = {}
+    /// Where the files go that the player gives now.
+    private var givenFolder: URL { host == nil ? GameFiles.storedFolder : GameFiles.newFolder }
 
     /// The files of the original game are not in the app: the player gives them once (a
     /// drop on the files window or on the app icon, or the file box), and the app keeps a
-    /// copy. Closing this window quits the app.
+    /// copy. Closing this window quits the app. When the player changes the files, the window
+    /// is a sheet on the game window.
     private func showFilesWindow(error: String? = nil) {
         if filesWindow == nil {
-            let view = FilesView()
+            let view = FilesView(changes: host != nil)
             view.onFiles = { [weak self] urls in self?.take(urls) }
             view.onChoose = { [weak self] in self?.chooseFiles() }
-            view.onPlay = { [weak self] in self?.startOrAsk() }
+            view.onPlay = { [weak self] in
+                guard let self else { return }
+                if self.host == nil { self.startOrAsk() } else { self.playNewFiles() }
+            }
+            view.onCancel = { [weak self] in
+                self?.closeFilesWindow()
+                self?.endFilesPause()
+            }
             let window = NSWindow(
                 contentRect: NSRect(origin: .zero, size: view.fittingSize),
                 styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
@@ -111,18 +127,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             filesWindow = window
             filesView = view
         }
-        filesView?.show(GameFiles.given, error: error)
+        filesView?.show(GameFiles(folder: givenFolder).given, error: error)
+        guard let filesWindow else { return }
         if let view = filesView {
-            filesWindow?.setContentSize(view.fittingSize)
+            filesWindow.setContentSize(view.fittingSize)
         }
-        filesWindow?.makeKeyAndOrderFront(nil)
+        if host == nil {
+            filesWindow.makeKeyAndOrderFront(nil)
+        } else if filesWindow.sheetParent == nil {
+            window?.beginSheet(filesWindow)
+        }
+    }
+
+    private func closeFilesWindow() {
+        if let filesWindow {
+            filesWindow.sheetParent?.endSheet(filesWindow)
+            filesWindow.close()
+        }
+        filesWindow = nil
+        filesView = nil
+        GameFiles.removeNewFiles()
+    }
+
+    /// The player wants to give other game files: the game waits under the sheet.
+    private func changeFiles() {
+        guard filesWindow == nil, let host else { return }
+        endFilesPause = host.session.pauseForPanel()
+        GameFiles.removeNewFiles()
+        showFilesWindow()
+    }
+
+    /// Ends the game and starts a new one with the new files, when the game can use them.
+    private func playNewFiles() {
+        let new = GameFiles(folder: GameFiles.newFolder)
+        guard let window, let data = new.data, let program = new.program else { return }
+        let game: Game
+        do {
+            game = try Game(
+                daw: try Data(contentsOf: data), exe: try Data(contentsOf: program), firstZone: 0)
+            try GameFiles.useNewFiles()
+        } catch {
+            showFilesWindow(error: Texts.text("apple-files-cannot-read", String(describing: error)))
+            return
+        }
+        host?.exit()
+        let view = GameView(frame: window.contentLayoutRect)
+        window.contentView = view
+        window.makeFirstResponder(view)
+        run(game, files: GameFiles(folder: GameFiles.storedFolder), in: view)
+        closeFilesWindow()
     }
 
     /// The player gave files or folders: the app keeps the game files in them, and shows
     /// them in the checklist. Play starts the game.
     private func take(_ urls: [URL]) {
-        guard host == nil else { return }
-        let copied = GameFiles.store(urls)
+        guard host == nil || filesWindow != nil else { return }
+        let copied = GameFiles.store(urls, in: givenFolder)
         showFilesWindow(error: copied == 0 ? Texts.text("apple-files-none") : nil)
     }
 
@@ -142,7 +202,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     }
 
     /// Files and folders dropped on the app icon (the kinds of CFBundleDocumentTypes in
-    /// project.yml), before the game starts.
+    /// project.yml), while the files window shows.
     func application(_ application: NSApplication, open urls: [URL]) {
         take(urls)
     }
@@ -227,7 +287,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        guard let host else { return false }
+        guard let host, filesWindow == nil else { return false }
         switch item.action {
         case #selector(pauseGame(_:)): return !host.paused
         case #selector(resumeGame(_:)): return host.paused

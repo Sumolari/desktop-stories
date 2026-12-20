@@ -16,7 +16,7 @@ use sdl3::keyboard::{Mod, Scancode};
 use sdl3::mouse::SystemCursor;
 
 use crate::audio::Sound;
-use crate::files::Profile;
+use crate::files::{self, Profile};
 use crate::input::Inputs;
 use crate::options::Options;
 use crate::place::Place;
@@ -58,8 +58,9 @@ fn with_app<T>(work: impl FnOnce(&mut App) -> T) -> Option<T> {
     APP.with(|app| app.try_borrow_mut().ok()?.as_mut().map(work))
 }
 
-/// Runs the game until the player ends it.
-pub fn run(app: App, events: &mut EventPump, sdl: &sdl3::Sdl) -> Result<(), sdl3::Error> {
+/// Runs the game until the player ends it. Gives the app back when the player wants to give
+/// other game files.
+pub fn run(app: App, events: &mut EventPump, sdl: &sdl3::Sdl) -> Result<Option<App>, sdl3::Error> {
     APP.set(Some(app));
     // While the player moves or resizes the window on Windows, the system keeps the main
     // loop waiting, and only this watch gets the calls to draw.
@@ -72,28 +73,37 @@ pub fn run(app: App, events: &mut EventPump, sdl: &sdl3::Sdl) -> Result<(), sdl3
             with_app(App::draw_while_sdl_waits);
         }
     });
-    loop {
+    let change_files = loop {
         let start = Instant::now();
         let mut quit = false;
         while let Some(event) = events.poll_event() {
             quit |= matches!(event, Event::Quit { .. });
             with_app(|app| app.event(&event));
         }
-        let Some(Step::GoOn(shortest)) = with_app(|app| app.step(events)).filter(|_| !quit) else {
-            break;
-        };
-        std::thread::sleep(shortest.saturating_sub(start.elapsed()));
-    }
+        match with_app(|app| app.step(events)) {
+            Some(Step::GoOn(shortest)) if !quit => {
+                std::thread::sleep(shortest.saturating_sub(start.elapsed()));
+            }
+            Some(Step::ChangeFiles) if !quit => break true,
+            _ => break false,
+        }
+    };
     drop(watch);
-    if let Some(app) = APP.take() {
+    let app = APP.take();
+    if change_files {
+        return Ok(app);
+    }
+    if let Some(app) = app {
         app.end();
     }
-    Ok(())
+    Ok(None)
 }
 
 /// What the main loop does after a step.
 enum Step {
     GoOn(Duration),
+    /// Ask the player for other game files.
+    ChangeFiles,
     End,
 }
 
@@ -125,12 +135,14 @@ impl App {
         inputs: Inputs,
         profile: Profile,
         data_folder: PathBuf,
+        game_folder: &Path,
         options: Options,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let video = sdl.video()?;
         let screen = Screen::open(&video, Place::read(&data_folder))?;
         let mut host = UiHost::new(platform(), clock, options.debug);
         host.ui_mut().set_pointers(false, true);
+        host.ui_mut().set_game_files(files::given(game_folder));
         host.ui_mut().set_title_art(Some(da_title_logo::ART));
         let languages: Vec<String> = sys_locale::get_locales().collect();
         host.ui_mut().set_system_languages(&languages);
@@ -191,8 +203,8 @@ impl App {
             eprintln!("UI: {error}");
         }
         self.update_cursor();
-        if self.serve_requests() {
-            return Step::End;
+        if let Some(next) = self.serve_requests() {
+            return next;
         }
         self.serve_files();
         self.finish_frame();
@@ -228,7 +240,29 @@ impl App {
         }
     }
 
-    fn end(mut self) {
+    /// Waits behind the files window, or comes back from it.
+    pub fn set_waiting(&mut self, waiting: bool) {
+        if waiting {
+            self.set_active(false);
+            self.screen.set_visible(false);
+        } else {
+            self.screen.set_visible(true);
+            self.show_all = true;
+            self.set_active(true);
+        }
+    }
+
+    pub const fn inputs(&mut self) -> &mut Inputs {
+        &mut self.inputs
+    }
+
+    /// The text of the options of the game now.
+    pub fn profile_text(&self) -> String {
+        lock(&self.play).profile_text()
+    }
+
+    /// Ends the game. Gives the parts for a game with other files.
+    pub fn end(mut self) -> (Inputs, Profile) {
         if let Some(place) = self.screen.place()
             && let Err(error) = place.save(&self.data_folder)
         {
@@ -237,6 +271,8 @@ impl App {
         let mut play = lock(&self.play);
         play.exit();
         self.profile.save(&play);
+        drop(play);
+        (self.inputs, self.profile)
     }
 
     // Input
@@ -366,8 +402,9 @@ impl App {
 
     // Requests
 
-    /// Does what the UI and the game ask. Gives whether the program must end.
-    fn serve_requests(&mut self) -> bool {
+    /// Does what the UI and the game ask. Gives the step that ends the main loop, if one does.
+    fn serve_requests(&mut self) -> Option<Step> {
+        let mut next = None;
         for request in self.host.take_requests() {
             match request {
                 HostRequest::OpenFile => self.open_box(),
@@ -384,8 +421,9 @@ impl App {
                         eprintln!("clipboard: {error}");
                     }
                 }
-                HostRequest::Quit => return true,
+                HostRequest::Quit => next = Some(Step::End),
                 HostRequest::Minimize => self.screen.minimize(),
+                HostRequest::ChangeFiles => next = Some(Step::ChangeFiles),
                 // The host part of all platforms serves the uploads, and the SoundFont is in
                 // the program.
                 HostRequest::UploadGamePicture
@@ -398,7 +436,7 @@ impl App {
         for Request::SaveWorld { name, bytes } in saves {
             self.save_box(name, bytes);
         }
-        false
+        next
     }
 
     fn open_box(&mut self) {

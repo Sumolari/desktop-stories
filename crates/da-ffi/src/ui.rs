@@ -22,6 +22,7 @@ use da_ui_model::input::{
     InputEvent, Mods, PointerButton, PointerButtons, PointerKind, PointerPhase, WheelUnit,
 };
 use da_ui_model::layout::{Insets, Viewport};
+use da_ui_model::screens::files::Given;
 use da_ui_model::ui::{Cursor, HostRequest, Platform, Ui};
 
 use crate::{Game, GameError, duration, failed};
@@ -73,6 +74,9 @@ pub enum UiCursor {
 pub enum UiRequest {
     /// Show an open box for a world file, then give the bytes to [`Game::ui_open_file`].
     OpenFile,
+    /// Show the files screen, so that the player can give other game files. Comes only after
+    /// [`Game::ui_set_game_files`].
+    ChangeFiles,
     /// Show a save box for `name` with `bytes`.
     SaveFile {
         name: String,
@@ -94,6 +98,17 @@ pub enum UiRequest {
     Quit,
     /// Minimize the window. Only on macOS (`Platform::can_minimize`).
     Minimize,
+}
+
+/// The files that the game uses: the names of the game data, the program and the help, and the
+/// counts of the sounds and the music.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct UiGameFiles {
+    pub data: Option<String>,
+    pub program: Option<String>,
+    pub sounds: u32,
+    pub music: u32,
+    pub help: Option<String>,
 }
 
 /// An item of the menu of the app: it does what its button in Options does.
@@ -189,6 +204,20 @@ impl Game {
     )]
     pub fn ui_set_system_languages(&self, tags: Vec<String>) {
         self.with_ui(|host, _| host.ui_mut().set_system_languages(&tags));
+    }
+
+    /// The files that the game uses, for Options. An app where the player cannot give files does
+    /// not call it.
+    pub fn ui_set_game_files(&self, files: UiGameFiles) {
+        self.with_ui(|host, _| {
+            host.ui_mut().set_game_files(Given {
+                data: files.data,
+                program: files.program,
+                sounds: files.sounds as usize,
+                music: files.music as usize,
+                help: files.help,
+            });
+        });
     }
 
     /// Draws with the GPU on `layer`, the address of the `CAMetalLayer` of the game view
@@ -603,6 +632,7 @@ fn request(request: HostRequest) -> Option<UiRequest> {
         // The web page loads the SoundFont; the app has it in the program.
         | HostRequest::RetrySoundFont => return None,
         HostRequest::OpenFile => UiRequest::OpenFile,
+        HostRequest::ChangeFiles => UiRequest::ChangeFiles,
         HostRequest::SaveFile { name, bytes } => UiRequest::SaveFile { name, bytes },
         HostRequest::OpenUrl(url) => UiRequest::OpenUrl { url },
         HostRequest::Fullscreen(on) => UiRequest::Fullscreen { on },
@@ -1074,6 +1104,7 @@ mod tests {
         }
         for (from, to) in [
             (HostRequest::OpenFile, UiRequest::OpenFile),
+            (HostRequest::ChangeFiles, UiRequest::ChangeFiles),
             (
                 HostRequest::SaveFile {
                     name: "A.WLD".to_owned(),

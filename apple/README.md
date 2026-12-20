@@ -57,6 +57,8 @@ The app does not include the files of the original game.
 - If the app does not find the files, it asks the player for them. It keeps a copy in
   its Application Support folder. Choose `desktop.daw` (or `desktop.da_`),
   `deskadv.exe` (or `deskadv.ex_`), and the sound and help files.
+- The player can change the files: Settings, Game files, Change files. The new files replace
+  all the files of the copy. The copy wins over the files of a debug build.
 - tvOS has no file picker. On tvOS, use a debug build.
 - To test the question for the files in a debug build, give it the argument
   `--ask-for-files`. The app then uses neither its own files nor the copies of an earlier

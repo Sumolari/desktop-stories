@@ -93,6 +93,7 @@ fn draw_with(
         seed: Some(SEED),
         copy: true,
         copied,
+        files: desktop,
         quit: desktop,
         minimize: desktop,
         opener,

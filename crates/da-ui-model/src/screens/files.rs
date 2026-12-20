@@ -54,6 +54,7 @@ impl Given {
 pub enum FilesAction {
     ChooseFolder,
     ChooseFiles,
+    /// Quit, or Cancel when the player changes the files ([`FilesScreen::change`]).
     Quit,
     Play,
 }
@@ -79,18 +80,20 @@ enum RowState<'a> {
 pub struct FilesScreen {
     pub given: Given,
     pub error: Option<String>,
+    /// The game runs with other files, and the player gives a new set: Cancel goes back.
+    pub change: bool,
     /// The player holds files over the window.
     pub dragging: bool,
     focus: Option<FilesAction>,
     pressed: Option<FilesAction>,
     buttons: Vec<(FilesAction, RectF)>,
     /// The pressed buttons of the gamepads, as one set ([`pad_buttons`]).
-    pad: [bool; 6],
+    pad: [bool; 7],
 }
 
-/// Confirm, then up, down, left and right of the direction pad, then Start, in the W3C order
-/// of the buttons.
-const PAD_BUTTONS: [usize; 6] = [0, 12, 13, 14, 15, 9];
+/// Confirm, then up, down, left and right of the direction pad, then Start and Back, in the
+/// W3C order of the buttons.
+const PAD_BUTTONS: [usize; 7] = [0, 12, 13, 14, 15, 9, 1];
 
 impl FilesScreen {
     #[must_use]
@@ -150,6 +153,7 @@ impl FilesScreen {
                     self.move_focus(false);
                     None
                 }
+                "Escape" if self.change => Some(FilesAction::Quit),
                 "Enter" | "NumpadEnter" | "Space" if !repeat => Some(self.confirm()),
                 _ => None,
             },
@@ -189,6 +193,9 @@ impl FilesScreen {
         let pressed = |place: usize| now[place] && !before[place];
         if pressed(0) || pressed(5) {
             return Some(self.confirm());
+        }
+        if pressed(6) && self.change {
+            return Some(FilesAction::Quit);
         }
         if pressed(1) || pressed(3) {
             self.move_focus(false);
@@ -241,17 +248,17 @@ impl FilesScreen {
         };
         let inner = WIDTH - 2.0 * SIDE;
 
+        let (title, intro) = if self.change {
+            ("apple-files-change-title", "apple-files-change-intro")
+        } else {
+            ("apple-files-title", "apple-files-intro-computer")
+        };
         let mut y = TOP;
-        let title = draw.words(
-            da_i18n::text("apple-files-title"),
-            FontRole::Title,
-            22.0,
-            gold::LIGHT,
-        );
+        let title = draw.words(da_i18n::text(title), FontRole::Title, 22.0, gold::LIGHT);
         draw.line(title, SIDE, y);
         y += 22.0 * LINE_HEIGHT_EM + 6.0;
         y = draw.paragraph(
-            da_i18n::text("apple-files-intro-computer"),
+            da_i18n::text(intro),
             16.0,
             text_color::MUTED,
             RectF::new(SIDE, y, inner, 0.0),
@@ -409,7 +416,11 @@ impl FilesScreen {
     /// The error, Quit and Play. Gives the end of the row.
     fn bottom_row(&mut self, draw: &mut Drawing<'_>, y: f32, width: f32) -> f32 {
         let play = da_i18n::text("apple-files-play");
-        let quit = da_i18n::text("apple-files-quit");
+        let quit = da_i18n::text(if self.change {
+            "apple-files-cancel"
+        } else {
+            "apple-files-quit"
+        });
         let play_w = draw.button_width(play, true);
         let quit_w = draw.button_width(quit, false);
         let room = width - play_w - quit_w - 2.0 * 10.0;

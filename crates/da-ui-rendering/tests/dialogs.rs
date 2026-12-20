@@ -24,6 +24,7 @@ use da_ui_model::input::prompts::PromptSymbol;
 use da_ui_model::input::symbols::{KeyCap, gamepad_glyph};
 use da_ui_model::layout::{Insets, Viewport, compute_layout};
 use da_ui_model::screens::dialog_view::{self, DialogExtras, widget_id};
+use da_ui_model::screens::files::Given;
 use da_ui_model::screens::sheet::SheetCtx;
 use da_ui_model::screens::{ScreenCore, ScreenStack};
 use da_ui_model::{
@@ -103,6 +104,17 @@ fn dialogs(dialog: DialogId, can_save: bool) -> Dialogs {
         }
     }
     dialogs
+}
+
+/// The files of Game files: all but the help.
+fn files() -> Given {
+    Given {
+        data: Some("desktop.daw".to_owned()),
+        program: Some("deskadv.exe".to_owned()),
+        sounds: 15,
+        music: 6,
+        help: None,
+    }
 }
 
 /// The side of a tile in the atlas of [`tiles`].
@@ -288,6 +300,7 @@ fn draw_picture(picture: &Picture, state: &Dialogs) -> Pixmap {
         selected: (dialog == DialogId::Items).then_some(2),
         items_scroll: None,
         seed_spotlight,
+        files: files(),
     };
     let sheet = dialog_view::build(&ctx, state, dialog, &extras).expect("a dialog sheet");
     #[expect(
@@ -408,6 +421,11 @@ fn quit() {
 #[test]
 fn replay_story() {
     check(DialogId::Replay, true, "replay");
+}
+
+#[test]
+fn game_files() {
+    check(DialogId::GameFiles, true, "game-files");
 }
 
 #[test]

@@ -27,9 +27,13 @@ const extension = (name) => name.slice(name.lastIndexOf(".") + 1).toLowerCase();
  * `{ hide, showError }`. `language()` gives the language of its texts (`pageLanguage` of
  * texts.js); the screen asks again when the languages of the browser change. `onPlay({ daw, exe, others, synthesizer })` gets the chosen `File`s
  * (`others`: sounds, music, help, and in debug mode the driver files) and the synthesizer
- * choice of debug mode.
+ * choice of debug mode. With `onCancel`, a game runs with other files and the player gives a
+ * new set: the Cancel button and Escape call it.
  */
-export function createFilesScreen({ root, debug, onPlay, language }) {
+export function createFilesScreen({ root, debug, onPlay, onCancel, language }) {
+  const ended = new AbortController();
+  const listen = (target, name, handler) =>
+    target.addEventListener(name, handler, { signal: ended.signal });
   const $ = (id) => root.querySelector(`#${id}`);
   /** The given game files by lowercase name; a later file with the same name wins. */
   const files = new Map();
@@ -49,7 +53,10 @@ export function createFilesScreen({ root, debug, onPlay, language }) {
     .map((e) => `.${e}`)
     .join(",");
   $("pick-files").accept = accept;
-  $("synthesizer-choice").hidden = !debug;
+  $("synthesizer-choice").hidden = !debug || Boolean(onCancel);
+  $("cancel-files").hidden = !onCancel;
+  $("files-title").dataset.text = onCancel ? "web-files-change-title" : "web-files-title";
+  $("files-intro").dataset.text = onCancel ? "web-files-change-intro" : "web-files-intro";
   const touch = !matchMedia("(any-pointer: fine)").matches;
   if (touch) $("drop-hint").dataset.text = "web-files-drop-hint-touch";
   let words = language();
@@ -114,16 +121,22 @@ export function createFilesScreen({ root, debug, onPlay, language }) {
     translate(root, words);
     show();
   };
-  window.addEventListener("languagechange", relabel);
+  listen(window, "languagechange", relabel);
+  if (onCancel) {
+    listen($("cancel-files"), "click", onCancel);
+    listen(window, "keydown", (event) => {
+      if (event.key === "Escape" && !event.repeat) onCancel();
+    });
+  }
 
   for (const [button, input] of [["choose-folder", "pick-folder"], ["choose-files", "pick-files"]]) {
-    $(button).addEventListener("click", () => $(input).click());
-    $(input).addEventListener("change", (event) => {
+    listen($(button), "click", () => $(input).click());
+    listen($(input), "change", (event) => {
       take(event.target.files);
       event.target.value = "";
     });
   }
-  $("play").addEventListener("click", () => {
+  listen($("play"), "click", () => {
     const needed = [data(), program()];
     onPlay({
       daw: needed[0],
@@ -157,10 +170,11 @@ export function createFilesScreen({ root, debug, onPlay, language }) {
       take(await droppedFiles(event.dataTransfer));
     },
   };
-  for (const [name, handler] of Object.entries(handlers)) window.addEventListener(name, handler);
+  for (const [name, handler] of Object.entries(handlers)) listen(window, name, handler);
 
   document.body.dataset.view = "files";
   root.hidden = false;
+  showError(null);
   show();
   $("choose-folder").focus();
 
@@ -169,8 +183,7 @@ export function createFilesScreen({ root, debug, onPlay, language }) {
     /** The language of the texts now. */
     language: () => words,
     hide() {
-      for (const [name, handler] of Object.entries(handlers)) window.removeEventListener(name, handler);
-      window.removeEventListener("languagechange", relabel);
+      ended.abort();
       root.hidden = true;
     },
   };

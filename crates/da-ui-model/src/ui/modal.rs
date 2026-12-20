@@ -586,6 +586,7 @@ impl Ui {
             selected: play.hud().selected.map(|selected| selected.index),
             items_scroll: self.modal.items_scroll,
             seed_spotlight: self.seed_spotlight(),
+            files: self.game_files.clone().unwrap_or_default(),
         };
         let (width, height) = super::device_size(&layout.viewport);
         let window = IntRect::new(0, 0, width, height);
@@ -660,6 +661,7 @@ impl Ui {
                         system_language: self.system_language,
                         seed: play.world_seed(),
                         copy: self.platform != super::Platform::TvOs,
+                        files: self.game_files.is_some(),
                         quit: self.platform.can_quit(),
                         minimize: self.platform.can_minimize(),
                         copied: self.modal.seed_copied_until.is_some(),
@@ -1162,6 +1164,7 @@ impl Ui {
             Some(DialogEffect::EditSeed) => self.edit_seed(),
             Some(DialogEffect::LeaveSeed) => self.focus = None,
             Some(DialogEffect::Quit) => self.requests.push(HostRequest::Quit),
+            Some(DialogEffect::ChangeFiles) => self.requests.push(HostRequest::ChangeFiles),
             Some(DialogEffect::Scroll(scroll)) => {
                 match top {
                     Some(Top::Help) => {

@@ -40,3 +40,10 @@ fn the_screen_without_files_and_with_files() {
     screen.dragging = true;
     check("files-ready-1x", &mut screen, 1.0);
 }
+
+#[test]
+fn the_screen_that_changes_the_files() {
+    let mut screen = FilesScreen::new();
+    screen.change = true;
+    check("files-change-1x", &mut screen, 1.0);
+}

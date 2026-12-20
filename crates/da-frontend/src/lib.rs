@@ -178,6 +178,10 @@ const BITMAP_FONT_TRADEMARK: &str =
 /// `tools/notices/rust-crates.sh`.
 const RUST_CRATES: &str = include_str!("../notices/rust-crates.txt");
 
+/// The license of yuv2rgb, a part of the SDL library (`src/video/yuv2rgb/LICENSE` of its
+/// source). The license of SDL itself (Zlib) asks for no notice in a program.
+const YUV2RGB_LICENSE: &str = include_str!("../notices/yuv2rgb.txt");
+
 /// A font license file of [`FONTS`] in two parts: the copyright line of the font, and the
 /// text of the license (from the line of dashes over its title).
 fn font_license_parts(file: &str) -> (&str, &str) {
@@ -190,8 +194,8 @@ fn font_license_parts(file: &str) -> (&str, &str) {
 
 /// The notices of the data, fonts and code of other projects in the program, each license
 /// text one time: the SoundFont of the modern synthesizer (FluidR3Mono GM), the fonts of
-/// the new UI ([`FONTS`], which have the same license), the bitmap font of `da-render`
-/// and the Rust crates.
+/// the new UI ([`FONTS`], which have the same license), the bitmap font of `da-render`,
+/// the part of SDL with a license of its own and the Rust crates.
 #[must_use]
 pub fn notices() -> String {
     let (names, last) = FONTS.split_at(FONTS.len() - 1);
@@ -207,13 +211,16 @@ pub fn notices() -> String {
          The interface uses the fonts {names} and {last}, under the SIL Open Font License, \
          Version 1.1.\n\n{copyrights}\n\n{ofl}\n\n\
          The program has the bitmap font helvB12 of the X.Org fonts (Adobe Helvetica Bold, \
-         12 pixels). {BITMAP_FONT_TRADEMARK}\n\n{bitmap}\n\n{rust}",
+         12 pixels). {BITMAP_FONT_TRADEMARK}\n\n{bitmap}\n\n\
+         The program for Windows has the SDL library, with its part yuv2rgb.\n\n\
+         {yuv2rgb}\n\n{rust}",
         fluid = da_audio::soundfont::fluid_license().trim(),
         names = names.join(", "),
         last = last[0].0,
         copyrights = copyrights.join("\n\n"),
         ofl = font_license_parts(FONTS[0].1).1,
         bitmap = BITMAP_FONT_LICENSE.trim(),
+        yuv2rgb = YUV2RGB_LICENSE.trim(),
         rust = RUST_CRATES.trim(),
     )
 }
@@ -2281,6 +2288,12 @@ mod tests {
         assert!(font.contains("See COPYING.adobe-75dpi."));
         assert!(BITMAP_FONT_LICENSE.contains("Permission to use, copy, modify, distribute"));
         assert_eq!(notices().matches(BITMAP_FONT_LICENSE.trim()).count(), 1);
+    }
+
+    #[test]
+    fn the_notices_have_the_license_of_yuv2rgb_one_time() {
+        assert!(YUV2RGB_LICENSE.starts_with("Copyright (c) 2016, Adrien Descamps"));
+        assert_eq!(notices().matches(YUV2RGB_LICENSE.trim()).count(), 1);
     }
 
     /// The crates of `notices/rust-crates.txt` are those of Cargo.lock: after a crate update,

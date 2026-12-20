@@ -9,6 +9,8 @@ import UniformTypeIdentifiers
 final class GameHost: NSObject {
     let session: GameSession
     let view: GameView
+    /// The player wants to give other game files.
+    var changeFiles: () -> Void = {}
     private var cursor = UiCursor.arrow
     private var cursorHidden = false
     /// macOS 14 and later: a display link of the view, at the rate of its screen.
@@ -130,6 +132,8 @@ final class GameHost: NSObject {
                 openWorld { [weak self] bytes in
                     self?.game.uiOpenFile(bytes: bytes, timeMs: Self.now)
                 }
+            case .changeFiles:
+                changeFiles()
             case .saveFile(let name, let bytes):
                 save(name: name, bytes: bytes)
             case .openUrl(let url):
@@ -214,8 +218,15 @@ final class GameHost: NSObject {
     func setActive(_ active: Bool) { session.setActive(active) }
     func setMinimized(_ minimized: Bool) { session.setMinimized(minimized) }
 
-    /// The end of the program: the game ends, and the options stay in the profile.
+    /// The end of the program, or of the game when the player changed the files: the options
+    /// stay in the profile.
     func exit() {
+        if #available(macOS 14.0, *) {
+            (displayLink as? CADisplayLink)?.invalidate()
+        }
+        if cursorHidden {
+            NSCursor.unhide()
+        }
         if let cvDisplayLink {
             CVDisplayLinkStop(cvDisplayLink)
         }

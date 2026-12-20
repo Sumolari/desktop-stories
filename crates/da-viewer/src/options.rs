@@ -14,7 +14,7 @@ Debug builds only:
 --snapshot FILE MS     write the frame to the PNG file FILE after MS milliseconds, and end";
 
 #[expect(clippy::struct_excessive_bools, reason = "independent switches")]
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Options {
     pub game_folder: Option<PathBuf>,
     pub data_folder: Option<PathBuf>,

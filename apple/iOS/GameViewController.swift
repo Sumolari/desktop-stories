@@ -10,8 +10,13 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
     private let gameView = GameView()
     private var session: GameSession?
     private var displayLink: CADisplayLink?
-    /// The full screen that asks for the game files, while they are not there.
+    /// The full screen that asks for the game files, while they are not there or while the
+    /// player changes them.
     private var filesView: FilesView?
+    /// Where the files go that the player gives now.
+    private var givenFolder: URL { session == nil ? GameFiles.storedFolder : GameFiles.newFolder }
+    /// The game that takes the keys and the commands: none behind the files screen.
+    private var activeSession: GameSession? { filesView == nil ? session : nil }
     /// What to do with the files of the open file box, and when the player cancels it.
     private var picked: (([URL]) -> Void)?
     private var cancelled: (() -> Void)?
@@ -49,29 +54,72 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
         do {
             let game = try Game(
                 daw: try Data(contentsOf: data), exe: try Data(contentsOf: program), firstZone: 0)
-            let session = GameSession(
-                game: game, files: files, platform: .ios, touchScreen: true,
-                finePointer: Self.hasKeyboardOrPointer, keepsGame: true)
-            session.serveRequests = { [weak self] in self?.serveRequests() }
-            self.session = session
-            gameView.session = session
-            let (width, height) = gameView.drawableSize
-            session.attach(layer: gameView.metalLayer, width: width, height: height)
-            gameView.viewportChanged()
-            filesView?.removeFromSuperview()
-            filesView = nil
-            startFrames()
+            run(game, files: files)
             watchKeyboardsAndPointers()
         } catch {
             showFiles(error: Texts.text("apple-files-cannot-read", String(describing: error)))
         }
     }
 
+    private func run(_ game: Game, files: GameFiles) {
+        let session = GameSession(
+            game: game, files: files, platform: .ios, touchScreen: true,
+            finePointer: Self.hasKeyboardOrPointer, keepsGame: true)
+        session.serveRequests = { [weak self] in self?.serveRequests() }
+        self.session = session
+        gameView.session = session
+        let (width, height) = gameView.drawableSize
+        session.attach(layer: gameView.metalLayer, width: width, height: height)
+        gameView.viewportChanged()
+        closeFiles()
+        startFrames()
+    }
+
+    private func closeFiles() {
+        filesView?.removeFromSuperview()
+        filesView = nil
+        GameFiles.removeNewFiles()
+    }
+
+    /// The player wants to give other game files: the game waits behind the files screen.
+    private func changeFiles() {
+        guard filesView == nil, let resume = session?.pauseForPanel() else { return }
+        displayLink?.isPaused = true
+        GameFiles.removeNewFiles()
+        showFiles()
+        filesView?.onPlay = { [weak self] in self?.playNewFiles() }
+        filesView?.onCancel = { [weak self] in
+            self?.closeFiles()
+            self?.displayLink?.isPaused = false
+            resume()
+        }
+    }
+
+    /// Ends the game and starts a new one with the new files, when the game can use them. The
+    /// kept game goes too: it belongs to the old files.
+    private func playNewFiles() {
+        let new = GameFiles(folder: GameFiles.newFolder)
+        guard let data = new.data, let program = new.program else { return }
+        let game: Game
+        do {
+            game = try Game(
+                daw: try Data(contentsOf: data), exe: try Data(contentsOf: program), firstZone: 0)
+            try GameFiles.useNewFiles()
+        } catch {
+            showFiles(error: Texts.text("apple-files-cannot-read", String(describing: error)))
+            return
+        }
+        exit()
+        session = nil
+        try? FileManager.default.removeItem(at: GameSession.keptGameURL)
+        run(game, files: GameFiles(folder: GameFiles.storedFolder))
+    }
+
     /// The files of the original game are not in the app: the player gives them once (a
     /// drop on the files screen, or the file box), and the app keeps a copy.
     private func showFiles(error: String? = nil) {
         if filesView == nil {
-            let files = FilesView()
+            let files = FilesView(changes: session != nil, folder: givenFolder)
             files.onDropped = { [weak self] kept in self?.gave(kept) }
             files.onChoose = { [weak self] in self?.chooseFiles() }
             files.onPlay = { [weak self] in self?.start() }
@@ -80,7 +128,7 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
             view.addSubview(files)
             filesView = files
         }
-        filesView?.show(GameFiles.given, error: error)
+        filesView?.show(GameFiles(folder: givenFolder).given, error: error)
     }
 
     /// The app kept `kept` game files: the checklist shows them. Play starts the game.
@@ -93,7 +141,9 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
     /// the files screen.
     private func chooseFiles() {
         pick(types: GameFiles.contentTypes + [.folder], many: true, asCopy: false, done: {
-            [weak self] urls in self?.gave(GameFiles.store(urls))
+            [weak self] urls in
+            guard let self else { return }
+            self.gave(GameFiles.store(urls, in: self.givenFolder))
         }, cancel: {})
     }
 
@@ -204,7 +254,7 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
     /// Gives a key of a hardware keyboard to the game. Returns false for a press that is
     /// not a known key.
     private func key(_ press: UIPress, down: Bool) -> Bool {
-        guard let session, let key = press.key,
+        guard let session = activeSession, let key = press.key,
               let code = KeyNames.code(hidUsage: key.keyCode.rawValue)
         else { return false }
         let flags = key.modifierFlags
@@ -219,21 +269,21 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
     /// ⌘V of a hardware keyboard: the seed field of New game takes the digits of the text.
     override func paste(_ sender: Any?) {
         if let text = UIPasteboard.general.string {
-            session?.game.uiTextEntered(text: text)
+            activeSession?.game.uiTextEntered(text: text)
         }
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         switch action {
         case #selector(paste(_:)):
-            return session != nil && UIPasteboard.general.hasStrings
+            return activeSession != nil && UIPasteboard.general.hasStrings
         case #selector(pauseGame(_:)):
-            return session.map { !$0.paused } ?? false
+            return activeSession.map { !$0.paused } ?? false
         case #selector(resumeGame(_:)):
-            return session?.paused ?? false
+            return activeSession?.paused ?? false
         case #selector(newGame(_:)), #selector(openGame(_:)), #selector(saveGame(_:)),
              #selector(showOptions(_:)), #selector(showHelp(_:)), #selector(showAbout(_:)):
-            return session != nil
+            return activeSession != nil
         default:
             return super.canPerformAction(action, withSender: sender)
         }
@@ -258,6 +308,8 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
             switch request {
             case .openFile:
                 openWorld { session.game.uiOpenFile(bytes: $0, timeMs: GameSession.now) }
+            case .changeFiles:
+                changeFiles()
             case .saveFile(let name, let bytes):
                 save(name: name, bytes: bytes)
             case .openUrl(let url):

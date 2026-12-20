@@ -213,6 +213,10 @@ pub struct PlayAreaPointers {
     taps: HashMap<u64, PendingTap>,
     /// Right-button presses that hold the push button (answer E1), by pointer id.
     pushes: HashSet<u64>,
+    /// The gamepads with a button down or a stick out of its dead zone.
+    gamepads_in_use: HashSet<u32>,
+    /// A gamepad controls the hero: no pointer press came after its last use.
+    gamepad_leads: bool,
 }
 
 impl PlayAreaPointers {
@@ -220,6 +224,18 @@ impl PlayAreaPointers {
     /// no further.
     pub fn take(&mut self, id: u64) {
         self.taken.insert(id);
+    }
+
+    /// Reads the use of a gamepad. While a gamepad controls the hero, the pointer turns or
+    /// stops the hero only with a button down: a gamepad with a touchpad (the Steam
+    /// Controller) also moves the mouse.
+    fn gamepad(&mut self, poll: &GamepadPoll) {
+        if poll.at_rest {
+            self.gamepads_in_use.remove(&poll.index);
+        } else {
+            self.gamepads_in_use.insert(poll.index);
+        }
+        self.gamepad_leads |= !poll.at_rest || poll.downs().next().is_some();
     }
 
     /// Gives the core a pointer event on the play area that no part of the UI took.
@@ -273,6 +289,7 @@ impl PlayAreaPointers {
     }
 
     fn press(&mut self, core: &mut impl GameCore, sample: PointerSample, area: PlayAreaGeometry) {
+        self.gamepad_leads = false;
         let action = match sample.button {
             PointerButton::Primary => PointerAction::PrimaryDown,
             PointerButton::Secondary => PointerAction::SecondaryDown,
@@ -323,7 +340,8 @@ impl PlayAreaPointers {
             return;
         }
         // A finger gives moves only while it touches; a mouse and a pen also hover.
-        if !sample.kind.hovers() && sample.buttons.none() {
+        let gamepad_leads = self.gamepad_leads || !self.gamepads_in_use.is_empty();
+        if sample.buttons.none() && (!sample.kind.hovers() || gamepad_leads) {
             return;
         }
         let (x, y) = play_area_pixel(sample.x, sample.y, area.view);
@@ -413,7 +431,9 @@ impl CoreInput {
         axes: &[f32],
         time: Duration,
     ) -> GamepadPoll {
-        self.gamepads.poll(index, buttons, axes, time)
+        let poll = self.gamepads.poll(index, buttons, axes, time);
+        self.play_area.gamepad(&poll);
+        poll
     }
 
     /// Gives the core the transitions of `poll`, unless [`Swallow`] holds the gamepad.
@@ -429,6 +449,7 @@ impl CoreInput {
     /// A gamepad went away: the core ends all that it holds.
     pub fn gamepad_removed(&mut self, core: &mut impl GameCore, index: u32, time: Duration) {
         self.gamepads.remove(index);
+        self.play_area.gamepads_in_use.remove(&index);
         self.swallow.release_pad(index);
         core.release_device(Device::gamepad(index), time);
     }
@@ -793,6 +814,63 @@ mod tests {
                 Call::Pointer(PointerAction::Leave, 3, 4)
             ]
         );
+    }
+
+    /// A gamepad with a touchpad (the Steam Controller) also moves the mouse: the user saw
+    /// the hero stop and turn while the stick was held (2026-12-20).
+    #[test]
+    fn mouse_moves_do_not_turn_the_hero_while_a_gamepad_controls_it() {
+        let mut core = Recorder::new();
+        let mut input = CoreInput::default();
+        let mouse = |phase| sample(PointerKind::Mouse, phase, 3.0, 4.0, ms(0));
+        let hover = PointerSample {
+            buttons: PointerButtons::default(),
+            ..mouse(PointerPhase::Move)
+        };
+        let at = |action| Call::Pointer(action, 3, 4);
+        input.poll_gamepad(0, &[], &[0.0; 4], ms(0));
+        input.play_area.pointer(&mut core, hover, AREA);
+        assert_eq!(core.take(), [at(PointerAction::Move)], "a gamepad at rest");
+
+        input.poll_gamepad(0, &[], &[1.0, 0.0, 0.0, 0.0], ms(10));
+        input.play_area.pointer(&mut core, hover, AREA);
+        assert_eq!(core.take(), [], "the stick is held");
+        input.poll_gamepad(0, &[], &[0.0; 4], ms(20));
+        input.play_area.pointer(&mut core, hover, AREA);
+        assert_eq!(core.take(), [], "the stick is back");
+
+        for phase in [PointerPhase::Down, PointerPhase::Move, PointerPhase::Up] {
+            input.play_area.pointer(&mut core, mouse(phase), AREA);
+        }
+        input.play_area.pointer(&mut core, hover, AREA);
+        assert_eq!(
+            core.take(),
+            [
+                at(PointerAction::PrimaryDown),
+                at(PointerAction::Move),
+                at(PointerAction::PrimaryUp),
+                at(PointerAction::Move)
+            ],
+            "a press gives the control to the mouse"
+        );
+    }
+
+    #[test]
+    fn a_gamepad_that_goes_away_with_its_stick_held_lets_the_mouse_press_lead() {
+        let mut core = Recorder::new();
+        let mut input = CoreInput::default();
+        input.poll_gamepad(0, &[], &[1.0, 0.0, 0.0, 0.0], ms(0));
+        input.gamepad_removed(&mut core, 0, ms(10));
+        core.take();
+        let press = sample(PointerKind::Mouse, PointerPhase::Down, 3.0, 4.0, ms(20));
+        let hover = PointerSample {
+            phase: PointerPhase::Move,
+            buttons: PointerButtons::default(),
+            ..press
+        };
+        input.play_area.pointer(&mut core, press, AREA);
+        input.play_area.pointer(&mut core, hover, AREA);
+        assert_eq!(core.take().len(), 2, "the press and the move");
     }
 
     #[test]

@@ -32,11 +32,25 @@ export function addFile(game, fileName, bytes, log) {
   }
 }
 
+/** Shows the files with the names `names` in Options as the files of the game. */
+export function showGivenFiles(game, names) {
+  const file = (name) => names.find((given) => isFile(given, name))?.toLowerCase();
+  const count = (kind) => names.filter((given) => isFile(given.slice(given.lastIndexOf(".")), kind)).length;
+  game.ui_set_game_files(
+    file("desktop.daw"),
+    file("deskadv.exe"),
+    count(".wav"),
+    count(".mid"),
+    file(WebGame.help_file_name()),
+  );
+}
+
 /**
  * Loads the sound and help files that `da-web serve` links into game/. Without a file, the
- * game has no sound or no help.
+ * game has no sound or no help. Gives the names of the files that are there.
  */
 export async function loadServedFiles(game, log) {
+  const fetchFile = async (name) => ({ name, bytes: await fetchBytes(`game/${name}`) });
   const names = [
     ...WebGame.driver_file_names(),
     ...game.sound_files(),
@@ -45,14 +59,15 @@ export async function loadServedFiles(game, log) {
   // All requests at once; the files go to the game in the order of `names`.
   const files = await Promise.all(
     names.map((name) =>
-      fetchBytes(`game/${name.slice(0, -1)}_`)
-        .catch(() => fetchBytes(`game/${name}`))
+      fetchFile(`${name.slice(0, -1)}_`)
+        .catch(() => fetchFile(name))
         .catch(() => null),
     ),
   );
   names.forEach((name, index) => {
-    if (files[index]) addFile(game, name, files[index], log);
+    if (files[index]) addFile(game, name, files[index].bytes, log);
   });
+  return files.filter(Boolean).map((file) => file.name);
 }
 
 /** "Guardar Mundo" downloads the world file. */

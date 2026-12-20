@@ -144,12 +144,13 @@ const FAMILIES: [(PadFamily, &str); 7] = [
 
 /// The dialogs that Options links to, with the text ids of the links. Quit is last: it shows
 /// only on a desktop system ([`OptionsView::quit`]).
-const LINKS: [(DialogId, &str); 6] = [
+const LINKS: [(DialogId, &str); 7] = [
     (DialogId::NewGame, "dialog-new-game"),
     (DialogId::SaveGame, "options-link-save"),
     (DialogId::OpenGame, "options-link-open"),
     (DialogId::Help, "dialog-help"),
     (DialogId::About, "dialog-about"),
+    (DialogId::GameFiles, "dialog-game-files"),
     (DialogId::Quit, "options-link-quit"),
 ];
 
@@ -327,6 +328,8 @@ pub struct OptionsView<'a> {
     pub copy: bool,
     /// The seed was copied a short time ago: the Copy button says so.
     pub copied: bool,
+    /// The player can give the game files: the link to [`DialogId::GameFiles`] shows.
+    pub files: bool,
     /// The app can quit (`Platform::can_quit`): the Quit link and the row of
     /// `UiAction::Quit` show.
     pub quit: bool,
@@ -687,7 +690,11 @@ impl OptionsPage {
         let links: Vec<ButtonSpec<'_>> = LINKS
             .iter()
             .enumerate()
-            .filter(|&(_, &(dialog, _))| dialog != DialogId::Quit || view.quit)
+            .filter(|&(_, &(dialog, _))| match dialog {
+                DialogId::GameFiles => view.files,
+                DialogId::Quit => view.quit,
+                _ => true,
+            })
             .map(|(index, &(_, label))| {
                 ButtonSpec::new(
                     WidgetId(ids::LINK_FIRST + index as u64),

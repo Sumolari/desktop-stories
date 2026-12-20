@@ -161,6 +161,16 @@ impl Screen {
         }
     }
 
+    /// Shows the window, or hides it while the files window shows.
+    pub fn set_visible(&mut self, visible: bool) {
+        if visible {
+            self.window.show();
+            self.window.raise();
+        } else {
+            self.window.hide();
+        }
+    }
+
     pub fn minimize(&mut self) {
         self.window.minimize();
     }

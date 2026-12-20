@@ -1768,6 +1768,21 @@ fn quit_asks_first_and_minimize_tells_the_host_on_a_desktop() {
     assert!(requests.contains(&HostRequest::Minimize), "{requests:?}");
 }
 
+#[test]
+fn the_game_files_window_opens_over_options_and_asks_the_host_for_files() {
+    let (mut ui, mut play) = running_on(Platform::Windows);
+    ui.set_game_files(Given::default());
+    ui.open_options(&mut play, ms(6000));
+    ui.open_dialog(&mut play, DialogId::GameFiles, ms(6010));
+    ui.frame(&mut play, ms(6020));
+    ui.event(&mut play, key("Enter", true), ms(6100));
+    let requests = ui.frame(&mut play, ms(6110)).requests;
+    assert!(requests.contains(&HostRequest::ChangeFiles), "{requests:?}");
+    ui.event(&mut play, key("Enter", false), ms(6120));
+    ui.event(&mut play, key("Escape", true), ms(6200));
+    assert_eq!(ui.stack.top(), Some(ScreenId::Options));
+}
+
 /// A4: the sound button changes the mute of `Play`, and the next frame tells the host.
 #[test]
 fn the_sound_button_mutes_the_core_and_tells_the_host() {

@@ -13,10 +13,10 @@ import { createA11yMirror } from "./a11y-mirror.js";
 
 /**
  * Makes the host in `container` (an element that fills the window), with the hidden input
- * for world files `fileInput`. `forceCpu` (`?cpu`) skips the GPU. `log` gets lines for the
- * log. Gives the host after the choice of the renderer.
+ * for world files `fileInput`. `forceCpu` (`?cpu`) skips the GPU. `onChangeFiles()` runs when
+ * the player wants to give other game files. `log` gets lines for the log. Gives the host after the choice of the renderer.
  */
-export async function createUiHost(game, { container, a11yLayer, fileInput, forceCpu, log }) {
+export async function createUiHost(game, { container, a11yLayer, fileInput, forceCpu, onChangeFiles, log }) {
   let canvas = null;
   let context = null;
   let touch = false;
@@ -144,6 +144,9 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
       switch (request.kind) {
         case "openFile":
           fileInput.click();
+          break;
+        case "changeFiles":
+          onChangeFiles();
           break;
         case "saveFile":
           downloadFile(request.bytes, request.name);

@@ -18,10 +18,18 @@ da-ui-model = { path = "../da-ui-model" }
 da-ui-rendering = { path = "../da-ui-rendering" }
 pollster = "1"
 raw-window-handle = "0.6"
-sdl3 = { version = "0.23", features = ["raw-window-handle", "use-pkg-config"] }
+sdl3 = { version = "0.23", features = ["raw-window-handle"] }
 sys-locale = "0.3"
 tiny-skia = "0.12"
 wgpu = "31"
+
+# SDL3 is in the Windows program itself, so that the program is one file. The other systems
+# use the SDL3 library of the development shell.
+[target.'cfg(windows)'.dependencies]
+sdl3-sys = { version = "0.7", default-features = false, features = ["build-from-source-static"] }
+
+[target.'cfg(not(windows))'.dependencies]
+sdl3-sys = { version = "0.7", default-features = false, features = ["use-pkg-config"] }
 
 # Not the workspace lints: `surface.rs` has the one unsafe call of the crate, which makes
 # the GPU surface of the window (the SDL window is not `Send`, so `wgpu` has no safe way).

@@ -29,6 +29,7 @@ use da_ui_model::input::{
     InputEvent, Mods, PointerButton, PointerButtons, PointerKind, PointerPhase, WheelUnit,
 };
 use da_ui_model::layout::{Insets, Viewport};
+use da_ui_model::screens::files::Given;
 use da_ui_model::ui::{Cursor, Platform, SoundFontNote};
 use wasm_bindgen::Clamped;
 use wasm_bindgen::prelude::*;
@@ -92,6 +93,26 @@ impl WebGame {
     pub fn ui_set_system_languages(&mut self, tags: Vec<String>) {
         if let Some(web) = self.ui.as_mut() {
             web.ui_mut().set_system_languages(&tags);
+        }
+    }
+
+    /// The files that the game uses, for Options (`Ui::set_game_files`).
+    pub fn ui_set_game_files(
+        &mut self,
+        data: Option<String>,
+        program: Option<String>,
+        sounds: usize,
+        music: usize,
+        help: Option<String>,
+    ) {
+        if let Some(web) = self.ui.as_mut() {
+            web.ui_mut().set_game_files(Given {
+                data,
+                program,
+                sounds,
+                music,
+                help,
+            });
         }
     }
 
@@ -670,6 +691,7 @@ mod request {
                 | HostRequest::Quit
                 | HostRequest::Minimize => return None,
                 HostRequest::OpenFile => "openFile",
+                HostRequest::ChangeFiles => "changeFiles",
                 HostRequest::SaveFile { name, bytes } => {
                     out.name = name;
                     out.bytes = bytes;
@@ -1229,6 +1251,7 @@ mod tests {
         }
         assert_eq!(new(HostRequest::RetrySoundFont).kind, "retrySoundFont");
         assert_eq!(new(HostRequest::OpenFile).kind, "openFile");
+        assert_eq!(new(HostRequest::ChangeFiles).kind, "changeFiles");
     }
 
     /// One node as JSON, with `change` on it.

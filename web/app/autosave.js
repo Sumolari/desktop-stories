@@ -12,6 +12,7 @@ const SAVE_MS = 5000;
 
 let lastSave = -Infinity;
 let lastText = null;
+let ended = false;
 
 /** The kept world file, or null. */
 export function keptWorld() {
@@ -25,9 +26,15 @@ export function keptWorld() {
   }
 }
 
+/** Forgets the kept world file, and keeps no other one until the next load of the page. */
+export function endKeptWorld() {
+  ended = true;
+  localStorage.removeItem(AUTOSAVE_KEY);
+}
+
 /** Keeps the world file of the game now; with `now` false, only after SAVE_MS. */
 export function keepWorld(game, time, now = false) {
-  if (!now && time - lastSave < SAVE_MS) return;
+  if (ended || (!now && time - lastSave < SAVE_MS)) return;
   lastSave = time;
   const bytes = game.world_file_now();
   if (!bytes) return;

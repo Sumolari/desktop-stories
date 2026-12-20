@@ -141,6 +141,35 @@ pub fn store(from: &[PathBuf], to: &Path) -> io::Result<usize> {
     Ok(copied)
 }
 
+/// Puts the folder `new` in place of the folder `old`.
+pub fn replace(old: &Path, new: &Path) -> io::Result<()> {
+    let before = old.with_extension("old");
+    remove(&before)?;
+    let had_files = old.exists();
+    if had_files {
+        std::fs::rename(old, &before)?;
+    }
+    if let Err(error) = std::fs::rename(new, old) {
+        if had_files {
+            std::fs::rename(&before, old)?;
+        }
+        return Err(error);
+    }
+    // The new files are in place: a rest of the old ones does no harm.
+    if let Err(error) = remove(&before) {
+        eprintln!("{}: {error}", before.display());
+    }
+    Ok(())
+}
+
+/// Removes a folder of the program with its files, if it is there.
+pub fn remove(folder: &Path) -> io::Result<()> {
+    match std::fs::remove_dir_all(folder) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
 fn game_files(folder: &Path, depth: usize) -> Vec<PathBuf> {
     let mut files = Vec::new();
     for path in entries(folder) {
@@ -290,6 +319,31 @@ mod tests {
         assert_eq!(given.data.as_deref(), Some("desktop.daw"));
         assert_eq!((given.sounds, given.music), (1, 0));
         assert!(!given.ready(), "no program");
+        std::fs::remove_dir_all(folder).ok();
+    }
+
+    #[test]
+    fn a_new_set_replaces_all_the_old_files() {
+        let folder = folder("replace");
+        let (old, new) = (folder.join("GameFiles"), folder.join("NewGameFiles"));
+        let write = |folder: &Path, name: &str| {
+            std::fs::create_dir_all(folder).expect("a folder");
+            std::fs::write(folder.join(name), name).expect("a file");
+        };
+        let names = |folder: &Path| {
+            entries(folder)
+                .filter_map(|path| lowercase_name(&path))
+                .collect::<Vec<_>>()
+        };
+        write(&new, "desktop.daw");
+        replace(&old, &new).expect("no files before");
+        assert_eq!(names(&old), ["desktop.daw"]);
+        write(&new, "desktop.da_");
+        replace(&old, &new).expect("the new files");
+        assert_eq!(names(&old), ["desktop.da_"]);
+        assert!(replace(&old, &new).is_err(), "no new files");
+        assert_eq!(names(&old), ["desktop.da_"], "the old files stay");
+        assert_eq!(entries(&folder).count(), 1);
         std::fs::remove_dir_all(folder).ok();
     }
 

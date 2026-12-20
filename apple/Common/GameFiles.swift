@@ -10,11 +10,11 @@ struct GameFiles {
     /// The program, `deskadv.exe` or its packed form `deskadv.ex_`.
     static let programNames = ["deskadv.exe", "deskadv.ex_"]
 
-    /// The folders with game files, in the order of use.
+    /// The folders with game files, in the order of use: the files that the player gave win.
     static var folders: [URL] {
         var folders = [storedFolder]
         if !askForFiles, let bundled = Bundle.main.resourceURL?.appendingPathComponent("GameFiles") {
-            folders.insert(bundled, at: 0)
+            folders.append(bundled)
         }
         return folders
     }
@@ -22,6 +22,27 @@ struct GameFiles {
     /// The copies of the files that the player chose.
     static var storedFolder: URL {
         askForFiles ? testFolder : appSupport.appendingPathComponent("GameFiles", isDirectory: true)
+    }
+
+    /// The files that the player gives to change those of the running game, until Play puts
+    /// them in `storedFolder`.
+    static var newFolder: URL {
+        appSupport.appendingPathComponent("NewGameFiles", isDirectory: true)
+    }
+
+    /// Removes the files in `newFolder`.
+    static func removeNewFiles() {
+        try? FileManager.default.removeItem(at: newFolder)
+    }
+
+    /// Puts the files in `newFolder` in place of all the files in `storedFolder`.
+    static func useNewFiles() throws {
+        let manager = FileManager.default
+        if manager.fileExists(atPath: storedFolder.path) {
+            _ = try manager.replaceItemAt(storedFolder, withItemAt: newFolder)
+        } else {
+            try manager.moveItem(at: newFolder, to: storedFolder)
+        }
     }
 
     /// Debug builds: with the argument `--ask-for-files`, the app uses neither the files of
@@ -100,9 +121,8 @@ struct GameFiles {
         return files[String(name.dropLast()) + "_"]
     }
 
-    /// The files that the player gave until now, for the files screen: the names of the
-    /// game data, the program and the help, if there, and the counts of the sound and
-    /// music files.
+    /// What the files screen and Options show of the files: the names of the game data, the
+    /// program and the help, if there, and the counts of the sound and music files.
     struct Given {
         let data: String?
         let program: String?
@@ -114,25 +134,24 @@ struct GameFiles {
         var ready: Bool { data != nil && program != nil }
     }
 
-    static var given: Given {
-        let stored = GameFiles(folder: storedFolder)
-        let names = stored.files.keys
+    var given: Given {
+        let names = files.keys
         func count(_ extensions: [String]) -> Int {
             names.filter { extensions.contains(URL(fileURLWithPath: $0).pathExtension) }.count
         }
         return Given(
-            data: stored.data?.lastPathComponent, program: stored.program?.lastPathComponent,
+            data: data?.lastPathComponent, program: program?.lastPathComponent,
             sounds: count(["wav", "wa_"]), music: count(["mid", "mi_"]),
-            help: stored.file(named: "deskadv.hlp")?.lastPathComponent)
+            help: file(named: "deskadv.hlp")?.lastPathComponent)
     }
 
     /// Copies the game files that the player gave (dropped or chosen files, and the game
-    /// files in dropped or chosen folders, with their subfolders) into the app folder. Other
+    /// files in dropped or chosen folders, with their subfolders) into `folder`. Other
     /// files stay out. Returns the count of the copied files.
     @discardableResult
-    static func store(_ urls: [URL]) -> Int {
+    static func store(_ urls: [URL], in folder: URL = storedFolder) -> Int {
         let manager = FileManager.default
-        try? manager.createDirectory(at: storedFolder, withIntermediateDirectories: true)
+        try? manager.createDirectory(at: folder, withIntermediateDirectories: true)
         var copied = 0
         for url in urls {
             let scoped = url.startAccessingSecurityScopedResource()
@@ -140,7 +159,7 @@ struct GameFiles {
                 if scoped { url.stopAccessingSecurityScopedResource() }
             }
             for file in gameFiles(at: url) {
-                let target = storedFolder.appendingPathComponent(file.lastPathComponent.lowercased())
+                let target = folder.appendingPathComponent(file.lastPathComponent.lowercased())
                 do {
                     if manager.fileExists(atPath: target.path) {
                         try manager.removeItem(at: target)

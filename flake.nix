@@ -198,25 +198,29 @@
             '';
           };
 
-          # Builds da-viewer for 64-bit Windows with MinGW, with SDL3:
-          # `nix develop .#windows --command tools/windows/build.sh`.
+          # Builds da-viewer for 64-bit Windows with MinGW. CMake and Ninja build SDL3 for it:
+          # see tools/windows/build.sh.
           windows =
             let
               mingw = pkgs.pkgsCross.mingw-msvcrt-x86_64;
+              prefix = mingw.stdenv.cc.targetPrefix;
             in
             pkgs.mkShell {
               packages = [
                 (pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml)
-                pkgs.pkg-config
+                pkgs.cmake
+                pkgs.ninja
                 pkgs.zip
               ];
               depsBuildBuild = [ mingw.stdenv.cc ];
               CARGO_BUILD_TARGET = "x86_64-pc-windows-gnu";
-              CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = "${mingw.stdenv.cc.targetPrefix}cc";
+              CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = "${prefix}cc";
               CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS = "-L native=${mingw.windows.pthreads}/lib";
-              PKG_CONFIG_ALLOW_CROSS = "1";
-              PKG_CONFIG_PATH = "${mingw.sdl3.dev}/lib/pkgconfig";
-              SDL3_DLL_DIR = "${mingw.sdl3.out}/bin";
+              CC_x86_64_pc_windows_gnu = "${prefix}gcc";
+              CXX_x86_64_pc_windows_gnu = "${prefix}g++";
+              AR_x86_64_pc_windows_gnu = "${prefix}ar";
+              RC = "${prefix}windres";
+              CMAKE_GENERATOR = "Ninja";
             };
         }
       );

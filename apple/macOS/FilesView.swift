@@ -13,6 +13,8 @@ final class FilesView: NSView {
     var onChoose: () -> Void = {}
     /// The player pressed Play.
     var onPlay: () -> Void = {}
+    /// The player pressed Cancel.
+    var onCancel: () -> Void = {}
 
     private let drop = DropPlace()
     private let data = CheckRow(name: Texts.text("apple-files-data"))
@@ -23,8 +25,9 @@ final class FilesView: NSView {
     private let message = NSTextField(wrappingLabelWithString: "")
     private let play = GameButton(title: Texts.text("apple-files-play"), primary: true)
 
-    /// The view has the height of its content: give the window `fittingSize`.
-    init() {
+    /// The view has the height of its content: give the window `fittingSize`. `changes`: a game
+    /// runs with other files, and the player gives a new set (with Cancel in place of Quit).
+    init(changes: Bool) {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = Palette.background.cgColor
@@ -32,10 +35,10 @@ final class FilesView: NSView {
 
         let title = NSTextField(labelWithString: "")
         title.attributedStringValue = NSAttributedString(
-            string: Texts.text("apple-files-title").uppercased(),
+            string: Texts.text(changes ? "apple-files-change-title" : "apple-files-title").uppercased(),
             attributes: [.font: Fonts.title(22), .foregroundColor: Palette.title, .kern: 22 * 0.1])
         let text = label(
-            Texts.text("apple-files-intro-computer"),
+            Texts.text(changes ? "apple-files-change-intro" : "apple-files-intro-computer"),
             Fonts.text(16), Palette.secondary)
         let header = NSStackView(views: [title, text])
         header.orientation = .vertical
@@ -65,9 +68,16 @@ final class FilesView: NSView {
         message.textColor = Palette.error
         message.setContentHuggingPriority(.defaultLow, for: .horizontal)
         message.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let quit = GameButton(title: Texts.text("apple-files-quit"), primary: false)
-        quit.target = NSApplication.shared
-        quit.action = #selector(NSApplication.terminate(_:))
+        let quit = GameButton(
+            title: Texts.text(changes ? "apple-files-cancel" : "apple-files-quit"), primary: false)
+        if changes {
+            quit.target = self
+            quit.action = #selector(cancel(_:))
+            quit.keyEquivalent = "\u{1b}"
+        } else {
+            quit.target = NSApplication.shared
+            quit.action = #selector(NSApplication.terminate(_:))
+        }
         play.target = self
         play.action = #selector(play(_:))
         let space = NSView()
@@ -115,6 +125,7 @@ final class FilesView: NSView {
 
     @objc private func choose(_ sender: Any?) { onChoose() }
     @objc private func play(_ sender: Any?) { onPlay() }
+    @objc private func cancel(_ sender: Any?) { onCancel() }
 
     // MARK: Drop
 

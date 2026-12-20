@@ -4,8 +4,9 @@
 //! tracker keeps whether the last pointer was a finger, for the touch controls of the
 //! layout.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use super::gamepad::BUTTON_DOWN;
 use super::{InputEvent, PointerPhase};
 
 /// The input that the prompts show.
@@ -25,10 +26,12 @@ pub const MOUSE_MOVE_DISTANCE: f32 = 8.0;
 /// A stick counts as used past this part of its full travel.
 pub const STICK_THRESHOLD: f32 = 0.5;
 
-/// Whether a gamepad state shows a use: a button down or a stick past `threshold`.
+/// Whether a gamepad state shows a use: a button down or a stick past `threshold`. A
+/// trigger at rest can give small values, which are no use.
 #[must_use]
 pub fn gamepad_active(buttons: &[f32], axes: &[f32], threshold: f32) -> bool {
-    buttons.iter().any(|&value| value > 0.0) || axes.iter().any(|axis| axis.abs() > threshold)
+    buttons.iter().any(|&value| value >= BUTTON_DOWN)
+        || axes.iter().any(|axis| axis.abs() > threshold)
 }
 
 /// Whether `kind` is a high input, which mouse and touch inputs do not replace.
@@ -56,6 +59,10 @@ pub struct InputTracker {
     mouse_at: Option<(f32, f32)>,
     /// Whether each gamepad (by index) showed a use at its last poll.
     gamepad_was_active: HashMap<u32, bool>,
+    /// The ids of the gamepads that were there before.
+    known_gamepads: HashSet<String>,
+    /// The last gamepad went away while its prompts showed, and no input came after it.
+    gamepad_left: bool,
 }
 
 impl InputTracker {
@@ -70,6 +77,8 @@ impl InputTracker {
             mouse_distance: 0.0,
             mouse_at: None,
             gamepad_was_active: HashMap::new(),
+            known_gamepads: HashSet::new(),
+            gamepad_left: false,
         }
     }
 
@@ -130,6 +139,7 @@ impl InputTracker {
             return false;
         }
         self.kind = self.fallback;
+        self.gamepad_left = true;
         self.touch = self.fallback == InputKind::Touch;
         true
     }
@@ -138,6 +148,7 @@ impl InputTracker {
     /// [`InputKind::Gamepad`]. Returns whether the kind or the gamepad changed.
     pub fn use_input(&mut self, next: InputKind, gamepad_id: Option<&str>) -> bool {
         self.used = true;
+        self.gamepad_left = false;
         if next != InputKind::Mouse {
             self.mouse_distance = 0.0;
         }
@@ -215,10 +226,18 @@ impl InputTracker {
                 buttons,
                 axes,
             } => {
-                // A new gamepad counts as a use: its prompts show until another input.
                 let now = gamepad_active(buttons, axes, STICK_THRESHOLD);
                 let before = self.gamepad_was_active.insert(*index, now);
-                let used = before.is_none() || (now && before == Some(false));
+                let used = match before {
+                    // A new gamepad counts as a use: its prompts show until another input.
+                    // One that comes back (a wireless gamepad that slept) does not take
+                    // the prompts from the input that the player used after it.
+                    None => {
+                        let new = self.known_gamepads.insert(id.clone());
+                        new || now || self.gamepad_left
+                    }
+                    Some(before) => now && !before,
+                };
                 used && self.use_input(InputKind::Gamepad, Some(id))
             }
             InputEvent::GamepadRemoved { index } => {
@@ -390,6 +409,52 @@ mod tests {
             InputKind::Gamepad,
             "the start input is the gamepad"
         );
+    }
+
+    #[test]
+    fn the_noise_of_a_trigger_does_not_take_the_prompts_from_the_keyboard() {
+        let poll = |trigger| InputEvent::Gamepad {
+            index: 0,
+            id: "Steam Controller".to_owned(),
+            buttons: vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, trigger],
+            axes: vec![0.0; 4],
+        };
+        let mut tracker = InputTracker::new(InputKind::Keyboard);
+        tracker.observe(&poll(0.0), 1.0);
+        tracker.use_input(InputKind::Keyboard, None);
+        for trigger in [0.02, 0.0, 0.1, 0.0] {
+            assert!(!tracker.observe(&poll(trigger), 1.0), "{trigger}");
+        }
+        assert_eq!(tracker.kind(), InputKind::Keyboard);
+        assert!(tracker.observe(&poll(0.9), 1.0), "a press of the trigger");
+        assert_eq!(tracker.kind(), InputKind::Gamepad);
+    }
+
+    #[test]
+    fn a_gamepad_that_comes_back_takes_the_prompts_only_when_no_input_came_after_it() {
+        // The same gamepad, with a new index each time.
+        let pad = |index, pressed| match pad(index, pressed) {
+            InputEvent::Gamepad { buttons, axes, .. } => InputEvent::Gamepad {
+                index,
+                id: "pad".to_owned(),
+                buttons,
+                axes,
+            },
+            other => other,
+        };
+        let mut tracker = InputTracker::new(InputKind::Keyboard);
+        tracker.observe(&pad(0, false), 1.0);
+        tracker.observe(&InputEvent::GamepadRemoved { index: 0 }, 1.0);
+        assert_eq!(tracker.kind(), InputKind::Keyboard);
+        tracker.observe(&pad(1, false), 1.0);
+        assert_eq!(tracker.kind(), InputKind::Gamepad, "it only lost its link");
+
+        tracker.use_input(InputKind::Keyboard, None);
+        tracker.observe(&InputEvent::GamepadRemoved { index: 1 }, 1.0);
+        tracker.observe(&pad(2, false), 1.0);
+        assert_eq!(tracker.kind(), InputKind::Keyboard, "a key came after it");
+        tracker.observe(&pad(2, true), 1.0);
+        assert_eq!(tracker.kind(), InputKind::Gamepad, "a press");
     }
 
     #[test]

@@ -1,5 +1,6 @@
-//! The small window that asks for the files of the original game, before the game window
-//! (`da_ui_model::screens::files`). The CPU draws it.
+//! The small window that asks for the files of the original game, before the game window or
+//! in its place when the player changes the files (`da_ui_model::screens::files`). The CPU
+//! draws it.
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -27,11 +28,25 @@ use crate::screen::{TITLE, show_picture, units_for_each_point, whole, write_pict
 /// The time between two looks at the gamepads.
 const WAIT: Duration = Duration::from_millis(16);
 
+/// How the files window ends.
+pub enum Answer {
+    Play(Box<Play>),
+    /// The player closed the window, or pressed Quit or Cancel.
+    Leave,
+    /// The system ends the program.
+    End,
+}
+
+/// Closing the last window ends the program, except while the player changes the files.
+const QUIT_WITH_LAST_WINDOW: &str = "SDL_QUIT_ON_LAST_WINDOW_CLOSE";
+
 pub struct FilesWindow<'a> {
     window: Window,
     inputs: &'a mut Inputs,
     /// The folder for the copies of the files.
     kept: &'a Path,
+    /// The folder of the files of the running game, which the new files replace.
+    replaces: Option<&'a Path>,
     options: &'a Options,
     screen: FilesScreen,
     text: Rc<Text>,
@@ -72,6 +87,7 @@ impl<'a> FilesWindow<'a> {
             window,
             inputs,
             kept,
+            replaces: None,
             options,
             screen,
             text,
@@ -88,13 +104,25 @@ impl<'a> FilesWindow<'a> {
         })
     }
 
-    /// Waits until the player starts the game. `None` when the player quits. `profile` is
-    /// the text of the options of the game.
-    pub fn ask(
-        mut self,
-        events: &mut EventPump,
-        profile: &str,
-    ) -> Result<Option<Play>, Box<dyn Error>> {
+    /// The player changes the files of the running game: `kept` is an empty folder for the new
+    /// files, which then replace those in the folder `replaces`.
+    pub fn replacing(mut self, replaces: &'a Path) -> Self {
+        self.replaces = Some(replaces);
+        self.screen.change = true;
+        self
+    }
+
+    /// Waits until the player starts the game. `profile` is the text of the options of the
+    /// game.
+    pub fn ask(self, events: &mut EventPump, profile: &str) -> Result<Answer, Box<dyn Error>> {
+        let quits = if self.screen.change { "0" } else { "1" };
+        sdl3::hint::set(QUIT_WITH_LAST_WINDOW, quits);
+        let answer = self.wait(events, profile);
+        sdl3::hint::set(QUIT_WITH_LAST_WINDOW, "1");
+        answer
+    }
+
+    fn wait(mut self, events: &mut EventPump, profile: &str) -> Result<Answer, Box<dyn Error>> {
         self.draw(events)?;
         self.window
             .set_position(WindowPos::Centered, WindowPos::Centered);
@@ -104,8 +132,13 @@ impl<'a> FilesWindow<'a> {
             let mut actions = Vec::new();
             let mut next = events.wait_event_timeout(WAIT);
             while let Some(event) = next {
-                if matches!(event, Event::Quit { .. }) {
-                    return Ok(None);
+                match event {
+                    Event::Quit { .. } => return Ok(Answer::End),
+                    Event::Window {
+                        win_event: WindowEvent::CloseRequested,
+                        ..
+                    } => return Ok(Answer::Leave),
+                    _ => {}
                 }
                 actions.extend(self.event(&event));
                 next = events.poll_event();
@@ -115,11 +148,11 @@ impl<'a> FilesWindow<'a> {
             }
             for action in actions {
                 match action {
-                    FilesAction::Quit => return Ok(None),
+                    FilesAction::Quit => return Ok(Answer::Leave),
                     FilesAction::ChooseFolder => self.choose_folder(),
                     FilesAction::ChooseFiles => self.choose_files(),
                     FilesAction::Play => match self.load(profile) {
-                        Ok(play) => return Ok(Some(play)),
+                        Ok(play) => return Ok(Answer::Play(Box::new(play))),
                         Err(error) => {
                             self.screen.error = Some(error);
                             self.changed = true;
@@ -134,18 +167,22 @@ impl<'a> FilesWindow<'a> {
             self.draw(events)?;
             if let Some((path, _)) = &self.options.snapshot {
                 write_picture(self.renderer.frame().cloned(), path);
-                return Ok(None);
+                return Ok(Answer::End);
             }
         }
     }
 
     fn load(&self, profile: &str) -> Result<Play, String> {
-        match GameFiles::find(self.kept) {
-            Some(files) => files
-                .load(profile, self.options.debug)
-                .map_err(|error| files::cannot_read(&error)),
-            None => Err(da_i18n::text("apple-files-none").to_owned()),
+        let files = GameFiles::find(self.kept)
+            .ok_or_else(|| da_i18n::text("apple-files-none").to_owned())?;
+        let play = files
+            .load(profile, self.options.debug)
+            .map_err(|error| files::cannot_read(&error))?;
+        if let Some(old) = self.replaces {
+            files::replace(old, self.kept)
+                .map_err(|error| files::cannot_read(&error.to_string()))?;
         }
+        Ok(play)
     }
 
     /// Keeps copies of the game files in `paths`, and shows what is there now.

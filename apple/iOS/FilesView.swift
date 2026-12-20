@@ -14,6 +14,10 @@ final class FilesView: UIView, UIDropInteractionDelegate {
     var onChoose: () -> Void = {}
     /// The player tapped Play.
     var onPlay: () -> Void = {}
+    /// The player tapped Cancel.
+    var onCancel: () -> Void = {}
+    /// Where the dropped files go.
+    private let folder: URL
 
     private let drop = DropPlace()
     private let data = CheckRow(name: Texts.text("apple-files-data"))
@@ -22,20 +26,22 @@ final class FilesView: UIView, UIDropInteractionDelegate {
     private let music = CheckRow(name: Texts.text("apple-files-music"))
     private let help = CheckRow(name: Texts.text("apple-files-help"))
     private let message = UILabel()
-    private let play = GameButton(title: Texts.text("apple-files-play"))
+    private let play = GameButton(title: Texts.text("apple-files-play"), primary: true)
 
-    init() {
+    /// `changes`: a game runs with other files, and the player gives a new set (with Cancel).
+    init(changes: Bool, folder: URL) {
+        self.folder = folder
         super.init(frame: .zero)
         backgroundColor = Palette.background
         addInteraction(UIDropInteraction(delegate: self))
 
         let title = UILabel()
         title.attributedText = NSAttributedString(
-            string: Texts.text("apple-files-title").uppercased(),
+            string: Texts.text(changes ? "apple-files-change-title" : "apple-files-title").uppercased(),
             attributes: [.font: Fonts.title(26), .foregroundColor: Palette.title, .kern: 26 * 0.1])
         title.numberOfLines = 0
         let text = label(
-            Texts.text("apple-files-intro-device"),
+            Texts.text(changes ? "apple-files-change-intro" : "apple-files-intro-device"),
             Fonts.text(17), Palette.secondary)
         drop.addAction(UIAction { [weak self] _ in self?.onChoose() }, for: .primaryActionTriggered)
         let note = label(Texts.text("apple-files-optional-note"), Fonts.text(15), Palette.secondary)
@@ -57,6 +63,15 @@ final class FilesView: UIView, UIDropInteractionDelegate {
         body.spacing = 0
         body.alignment = .fill
         actions.addArrangedSubview(actionsSpace)
+        if changes {
+            let cancel = GameButton(title: Texts.text("apple-files-cancel"), primary: false)
+            cancel.addAction(
+                UIAction { [weak self] _ in self?.onCancel() }, for: .primaryActionTriggered)
+            cancel.widthAnchor.constraint(
+                equalToConstant: cancel.intrinsicContentSize.width + 44).isActive = true
+            actions.addArrangedSubview(cancel)
+            actions.setCustomSpacing(10, after: cancel)
+        }
         actions.addArrangedSubview(play)
         let column = UIStackView(arrangedSubviews: [
             above, header, spaces[0], body, spaces[1], message, actions, below,
@@ -198,16 +213,16 @@ final class FilesView: UIView, UIDropInteractionDelegate {
         var kept = 0
         for item in session.items {
             let provider = item.itemProvider
-            let folder = provider.hasItemConformingToTypeIdentifier(UTType.folder.identifier)
-            guard let type = folder
+            let isFolder = provider.hasItemConformingToTypeIdentifier(UTType.folder.identifier)
+            guard let type = isFolder
                 ? UTType.folder.identifier : provider.registeredTypeIdentifiers.first
             else { continue }
             group.enter()
-            provider.loadInPlaceFileRepresentation(forTypeIdentifier: type) { url, _, _ in
+            provider.loadInPlaceFileRepresentation(forTypeIdentifier: type) { [folder] url, _, _ in
                 defer { group.leave() }
                 guard let url else { return }
                 lock.lock()
-                kept += GameFiles.store([url])
+                kept += GameFiles.store([url], in: folder)
                 lock.unlock()
             }
         }
@@ -327,7 +342,7 @@ private final class CheckRow: UIView {
             row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
             row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
             row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
-            badge.widthAnchor.constraint(equalToConstant: 74),
+            badge.widthAnchor.constraint(equalToConstant: badge.intrinsicContentSize.width + 14),
             badge.heightAnchor.constraint(equalToConstant: 24),
         ])
     }
@@ -381,17 +396,26 @@ private final class Divider: UIView {
     }
 }
 
-/// The main button as the Rust UI draws it (`ButtonKind::Primary` in
-/// `da-ui-model/src/screens/sheet.rs`): gold, 48 points high, corner 12, dark Josefin Sans
-/// in capitals with a tracking of 0.06 em; at 45 % opacity while disabled.
+/// A button as the Rust UI draws one (`ButtonKind` in `da-ui-model/src/screens/sheet.rs`):
+/// 48 points high, corner 12, Josefin Sans in capitals with a tracking of 0.06 em. The main
+/// button is gold with dark text, the other one has only a border; at 45 % opacity while
+/// disabled.
 private final class GameButton: UIButton {
-    init(title: String) {
+    init(title: String, primary: Bool) {
         super.init(frame: .zero)
         setAttributedTitle(NSAttributedString(
             string: title.uppercased(),
-            attributes: [.font: Fonts.heading(16), .foregroundColor: Palette.background, .kern: 16 * 0.06]),
+            attributes: [
+                .font: Fonts.heading(16), .kern: 16 * 0.06,
+                .foregroundColor: primary ? Palette.background : Palette.text,
+            ]),
             for: .normal)
-        backgroundColor = Palette.gold
+        if primary {
+            backgroundColor = Palette.gold
+        } else {
+            layer.borderWidth = 1
+            layer.borderColor = Palette.lineStrong.cgColor
+        }
         layer.cornerRadius = 12
         heightAnchor.constraint(equalToConstant: 48).isActive = true
     }
@@ -428,6 +452,7 @@ private enum Palette {
     static let background = rgb(0x17, 0x13, 0x0F)
     static let well = rgb(0x1A, 0x15, 0x11)
     static let line = rgb(0x3A, 0x2F, 0x22)
+    static let lineStrong = rgb(0x4A, 0x3B, 0x2A)
     static let dashed = rgb(0x6B, 0x5A, 0x3E)
     static let title = rgb(0xF0, 0xC4, 0x6A)
     static let gold = rgb(0xD9, 0xA4, 0x41)

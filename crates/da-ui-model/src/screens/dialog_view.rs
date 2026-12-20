@@ -17,13 +17,14 @@ use super::sheet::{
 };
 use crate::a11y::{A11yNode, A11yRole};
 use crate::dialogs::{DialogButton, DialogId, Dialogs, WORLD_SIZES, text};
-use crate::hud::draw::{PAD_SYMBOL, hit, inset, round_rect};
+use crate::hud::draw::{PAD_SYMBOL, Text, hit, inset, round_rect};
 use crate::hud::inventory::{LIST_BAR_ROOM, ListPlan, item_box, named_item, scroll_marks};
 use crate::hud::{HudItem, Symbol};
 use crate::input::gamepad_ids::PadFamily;
 use crate::input::prompts::PromptSymbol;
 use crate::input::symbols::{KeyCap, gamepad_glyph};
-use crate::theme::{gold, ink, size, text as text_color};
+use crate::screens::files::Given;
+use crate::theme::{FontRole, gold, ink, size, text as text_color};
 use crate::{DrawItem, Paint, RectF, Shape, Stroke, WidgetId};
 use da_input::{Control, GamepadButton};
 
@@ -65,6 +66,8 @@ pub mod widget_id {
     pub const SEED_OUTSIDE: WidgetId = WidgetId(3162);
     /// New game: the node of the seed pad.
     pub const SEED_PAD: WidgetId = WidgetId(3163);
+    /// Game files: the node of the row `n`.
+    pub const FILE_ROW_FIRST: WidgetId = WidgetId(3170);
 }
 
 mod seed_pad;
@@ -83,8 +86,13 @@ const ITEMS_SLOT: u32 = 1;
 const ITEMS_FADE_ROOM: f32 = 40.0;
 const ITEMS_TOP_FADE: f32 = 24.0;
 
+/// The slot key, the count and the height (CSS px) of the rows of Game files.
+const FILES_SLOT: u32 = 2;
+const FILE_ROWS: f32 = 5.0;
+const FILE_ROW_HEIGHT: f32 = 30.0;
+
 /// The dialogs, for their node ids.
-pub const DIALOG_ORDER: [DialogId; 13] = [
+pub const DIALOG_ORDER: [DialogId; 14] = [
     DialogId::NewGame,
     DialogId::SaveGame,
     DialogId::OpenGame,
@@ -98,6 +106,7 @@ pub const DIALOG_ORDER: [DialogId; 13] = [
     DialogId::Items,
     DialogId::Quit,
     DialogId::Replay,
+    DialogId::GameFiles,
 ];
 
 /// The id of the node of `dialog`.
@@ -171,6 +180,8 @@ pub struct DialogExtras {
     /// New game: the seed field is in the spotlight (it has the focus of the keyboard, or
     /// its pad shows).
     pub seed_spotlight: bool,
+    /// Game files: the files that the game uses.
+    pub files: Given,
 }
 
 /// The width of New game in two columns, in CSS px.
@@ -494,17 +505,35 @@ pub fn build(
                 }]),
             ]
         }
+        DialogId::GameFiles => vec![
+            title(text::game_files()),
+            Block::Slot {
+                key: FILES_SLOT,
+                height: FILE_ROWS * FILE_ROW_HEIGHT,
+            },
+            Block::Buttons(vec![
+                Button::primary(widget_id::CONTINUE, text::change_files()),
+                Button::secondary(widget_id::CLOSE, text::close()).pad(PadKey::Back),
+            ]),
+        ],
         DialogId::Help | DialogId::About => return None,
     };
     if matches!(
         dialog,
-        DialogId::StoryComplete | DialogId::GameOver | DialogId::Quit | DialogId::Replay
+        DialogId::StoryComplete
+            | DialogId::GameOver
+            | DialogId::Quit
+            | DialogId::Replay
+            | DialogId::GameFiles
     ) {
         widen_for_buttons(ctx, &mut spec, &blocks);
     }
     let mut out = sheet::build(ctx, &spec, &blocks);
     if dialog == DialogId::Items {
         items_list(ctx, &mut out, extras, spec.z + 1);
+    }
+    if dialog == DialogId::GameFiles {
+        file_rows(ctx, &mut out, &extras.files);
     }
     if let Some(spotlight) = out.spotlight {
         let draw = ctx.draw();
@@ -519,6 +548,56 @@ pub fn build(
         );
     }
     Some(out)
+}
+
+/// The rows of Game files: a muted name at the left, and the file or the count of files at the
+/// right.
+fn file_rows(ctx: &SheetCtx<'_>, out: &mut SheetOut, files: &Given) {
+    let Some(slot) = out.slot(FILES_SLOT) else {
+        return;
+    };
+    let name = |name: Option<&String>| {
+        name.cloned()
+            .unwrap_or_else(|| da_i18n::text("apple-files-not-added").to_owned())
+    };
+    let count = |count: usize| match count {
+        0 => name(None),
+        count => da_i18n::text_with("apple-files-found", &[("count", count.into())]),
+    };
+    let rows = [
+        ("apple-files-data", name(files.data.as_ref())),
+        ("apple-files-program", name(files.program.as_ref())),
+        ("apple-files-sounds", count(files.sounds)),
+        ("apple-files-music", count(files.music)),
+        ("apple-files-help", name(files.help.as_ref())),
+    ];
+    let draw = ctx.draw();
+    let row_h = draw.px(FILE_ROW_HEIGHT);
+    let mut place = RectF::new(slot.x, slot.y, slot.width, row_h);
+    let mut nodes = Vec::with_capacity(rows.len());
+    for (id, (label, value)) in (widget_id::FILE_ROW_FIRST.0..).zip(rows) {
+        let words = |words, color| Text::new(&draw, words, FontRole::Ui, 16.0, color);
+        let label = da_i18n::text(label);
+        let name = words(label, text_color::MUTED);
+        let value_text = words(&value, text_color::LIGHT);
+        let room = (place.width - draw.text_width(&name) - draw.px(16.0)).max(0.0);
+        let width = draw.text_width(&value_text).min(room);
+        let mid = place.center().y;
+        out.items.push(draw.text(place.x, mid, name));
+        out.items
+            .push(draw.text(place.x + place.width - width, mid, value_text.max(room)));
+        nodes.push(
+            A11yNode::new(WidgetId(id), A11yRole::Label)
+                .with_name(format!("{label}: {value}"))
+                .with_bounds(place.round_out()),
+        );
+        place.y += row_h;
+    }
+    if let Some(dialog) = out.node.as_mut() {
+        // After the title, before the buttons.
+        let at = dialog.children.len().min(1);
+        dialog.children.splice(at..at, nodes);
+    }
 }
 
 /// The id of the row of item `index` in the Items list.

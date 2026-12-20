@@ -53,6 +53,10 @@ final class GameSession {
         // The languages of the system for this app: on iOS the language of the app in
         // Settings comes first.
         game.uiSetSystemLanguages(tags: Locale.preferredLanguages)
+        let given = files.given
+        game.uiSetGameFiles(files: UiGameFiles(
+            data: given.data, program: given.program, sounds: UInt32(given.sounds),
+            music: UInt32(given.music), help: given.help))
         if let bench {
             bench.start(now: Self.now)
         } else if self.keepsGame, let bytes = try? Data(contentsOf: Self.keptGameURL) {
@@ -264,6 +268,9 @@ final class GameSession {
 
     /// The end of the program: the game ends, and the options stay in the profile.
     func exit() {
+        if let languageObserver {
+            NotificationCenter.default.removeObserver(languageObserver)
+        }
         keepScreenOn(false)
         keepGame(now: Self.now, at: true)
         audio?.stop()

@@ -52,13 +52,13 @@
   .checks .value { color: #bfae90; font-size: 16px; overflow: hidden; text-overflow: ellipsis;
                    white-space: nowrap; }
   .checks .file { color: #b9e0a5; font: 14px "JetBrains Mono", monospace; }
-  .badge { flex: none; width: 74px; padding: 6px 0 5px; border-radius: 4px; background: #f0c46a;
+  .badge { flex: none; padding: 6px 7px 5px; border-radius: 4px; background: #f0c46a;
            color: #17130f; font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
            text-align: center; text-box: trim-both cap alphabetic; }
   .files .note { margin-top: 12px; font-size: 15px; }
   .files .synthesizer { margin-top: 12px; font-size: 15px; }
   .files .error { margin-bottom: 12px; color: #e8826a; font-size: 15px; }
-  .files-actions { display: flex; justify-content: flex-end; }
+  .files-actions { display: flex; justify-content: flex-end; gap: 10px; }
   /* The buttons of the Rust UI sheets (da-ui-model/src/screens/sheet.rs). */
   .files button { box-sizing: border-box; height: 48px; padding: 0 20px; border-radius: 12px;
                   font: 600 16px "Josefin Sans", sans-serif; letter-spacing: .06em;
@@ -114,12 +114,12 @@
 <body data-view="files">
 
 <!-- The files screen (app/files-screen.js): the page shows it when the server gives no game
-     files. -->
+     files, and when the player changes the files. -->
 <main id="files" class="files" hidden>
   <div class="files-column">
     <header>
-      <h1 data-text="web-files-title">Add the game files</h1>
-      <p class="muted" data-text="web-files-intro">The page plays the files of the original game. They
+      <h1 id="files-title" data-text="web-files-title">Add the game files</h1>
+      <p class="muted" id="files-intro" data-text="web-files-intro">The page plays the files of the original game. They
         stay on this device: the page sends them to no server.</p>
     </header>
     <div class="files-space"></div>
@@ -156,6 +156,7 @@
     <div class="files-space"></div>
     <p class="error" id="files-error" role="alert" hidden></p>
     <div class="files-actions">
+      <button type="button" class="secondary" id="cancel-files" data-text="web-files-cancel" hidden>Cancel</button>
       <button type="button" class="primary" id="play" disabled data-text="web-files-play">Play</button>
     </div>
   </div>

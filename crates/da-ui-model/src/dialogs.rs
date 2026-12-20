@@ -45,6 +45,9 @@ pub enum DialogId {
     Quit,
     /// The question before Replay story during a game.
     Replay,
+    /// The files that the game uses, and the button that changes them
+    /// ([`DialogEffect::ChangeFiles`]).
+    GameFiles,
 }
 
 impl DialogId {
@@ -65,6 +68,7 @@ impl DialogId {
             Self::Items => text::items(),
             Self::Quit => text::quit_title(),
             Self::Replay => text::replay_title(),
+            Self::GameFiles => text::game_files(),
         }
     }
 
@@ -131,6 +135,8 @@ pub mod text {
         quit = "dialog-quit",
         replay_title = "dialog-replay-title",
         replay_body = "dialog-replay-body",
+        game_files = "dialog-game-files",
+        change_files = "dialog-change-files",
     }
 
     /// The body of Save this game, split at the file name: the text before it and after it.
@@ -756,6 +762,8 @@ pub enum DialogEffect {
     LeaveSeed,
     /// The player answered Quit: the host ends the program.
     Quit,
+    /// Game files: the host shows its files screen.
+    ChangeFiles,
 }
 
 /// The result of a key in a dialog.
@@ -1111,7 +1119,8 @@ impl Dialogs {
             | DialogId::Pause
             | DialogId::Items
             | DialogId::Quit
-            | DialogId::Replay => {}
+            | DialogId::Replay
+            | DialogId::GameFiles => {}
         }
         stack.open(core, dialog.screen(), time);
         None
@@ -1245,6 +1254,7 @@ impl Dialogs {
                     stack.close_all(core, time);
                     return used(Some(DialogEffect::Quit));
                 }
+                DialogId::GameFiles => return used(Some(DialogEffect::ChangeFiles)),
                 DialogId::GameMessage => {
                     core.answer_dialog(true, time);
                     stack.close(core, dialog.screen(), time);
@@ -2059,6 +2069,21 @@ mod tests {
         dialogs.open(&mut core, &mut stack, DialogId::Quit, T);
         let effect = dialogs.press(&mut core, &mut stack, DialogButton::Continue, T);
         assert_eq!((effect, stack.top()), (Some(DialogEffect::Quit), None));
+    }
+
+    /// The window stays open behind the files screen: Cancel there comes back to it.
+    #[test]
+    fn the_game_files_window_asks_the_host_for_other_files() {
+        let mut core = FakeCore::default();
+        let mut stack = ScreenStack::new();
+        let mut dialogs = Dialogs::new();
+        dialogs.open(&mut core, &mut stack, DialogId::GameFiles, T);
+        let effect = dialogs.press(&mut core, &mut stack, DialogButton::Continue, T);
+        assert_eq!(effect, Some(DialogEffect::ChangeFiles));
+        assert_eq!(stack.top(), Some(screen(DialogId::GameFiles)));
+        let effect = dialogs.press(&mut core, &mut stack, DialogButton::Close, T);
+        assert_eq!((effect, stack.top()), (None, None));
+        assert_eq!(core.game_calls(), []);
     }
 
     fn help_file() -> HelpFile {

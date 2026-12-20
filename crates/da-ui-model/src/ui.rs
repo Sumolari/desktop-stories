@@ -97,6 +97,7 @@ use crate::input::remote::{RemoteCommand, RemoteContext, RemoteInput};
 use crate::input::to_core::CoreInput;
 use crate::input::{InputEvent, Mods};
 use crate::layout::{Layout, Viewport, WindowLayout, window_layout};
+use crate::screens::files::Given;
 use crate::screens::{KeyRoute, ScreenId, ScreenKey, ScreenStack};
 use crate::{Damage, PointF, Scene, TextureId, WidgetId};
 
@@ -234,6 +235,9 @@ pub enum HostRequest {
     /// Put `text` on the clipboard of the system (the Copy button of the seed in
     /// Options). The UI does not send it on tvOS, which has no clipboard.
     CopyText(String),
+    /// Show the files screen, so that the player can give other game files. Comes only after
+    /// [`Ui::set_game_files`].
+    ChangeFiles,
     /// Quit (the Quit link of Options or `UiAction::Quit`, after a question): the host ends
     /// the program. Only on a desktop system ([`Platform::can_quit`]).
     Quit,
@@ -341,6 +345,8 @@ pub struct Ui {
     ctrl_clicks: std::collections::HashSet<u64>,
     /// The language of the system for the UI (see [`Self::set_system_languages`]).
     system_language: da_i18n::Language,
+    /// The files that the game uses (see [`Self::set_game_files`]).
+    game_files: Option<Given>,
 }
 
 /// The safe area of tvOS in points (the margins that the TV may cut off), for the TV debug
@@ -393,6 +399,7 @@ impl Ui {
             bubble_step: None,
             tooltip: None,
             system_language: da_i18n::Language::English,
+            game_files: None,
             atlas_tiles: Vec::new(),
             mods: Mods::default(),
             ctrl_clicks: std::collections::HashSet::new(),
@@ -451,6 +458,13 @@ impl Ui {
         if self.tracker.start_with(first) {
             self.lay_out();
         }
+    }
+
+    /// Gives the files that the game uses. Options then has a link to a window that shows
+    /// them, with a button to change them ([`HostRequest::ChangeFiles`]). A host where the player cannot give files does
+    /// not call it.
+    pub fn set_game_files(&mut self, files: Given) {
+        self.game_files = Some(files);
     }
 
     /// Tells that the device is a touch screen with a keyboard, a mouse or a trackpad (an

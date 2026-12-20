@@ -20,9 +20,10 @@
 // generation remote. `?bench` runs the benchmark (app/bench.js) in place of a game.
 
 import { WebGame, wasmMemoryBytes } from "./app/wasm.js";
-import { addFile, fetchBytes, loadServedFiles, serveWorldFiles } from "./app/files.js";
+import { addFile, fetchBytes, loadServedFiles, serveWorldFiles, showGivenFiles } from "./app/files.js";
+import { changedFiles, keepChangedFiles } from "./app/changed-files.js";
 import * as audio from "./app/audio.js";
-import { keepWorld, keptWorld } from "./app/autosave.js";
+import { endKeptWorld, keepWorld, keptWorld } from "./app/autosave.js";
 import { createFilesScreen } from "./app/files-screen.js";
 import { pageLanguage, text } from "./app/texts.js";
 import { createUiHost } from "./app/ui-host.js";
@@ -61,20 +62,83 @@ let stopped = false;
 
 let game = null;
 let host = null;
+/** The files screen is open over the game, which waits. */
+let changingFiles = false;
 // The page keeps DESKADV.INI of the game (options, games won, history of the world
 // generator) in the storage of the browser.
 const PROFILE_KEY = "DESKADV.INI";
 let savedProfileChanges = null;
 
+/** The chosen `File`s with their bytes, each as `{ name, bytes }`. */
+async function readFiles({ daw, exe, others }) {
+  const read = async (file) => ({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) });
+  const [dawFile, exeFile, ...otherFiles] = await Promise.all([daw, exe, ...others].map(read));
+  return { daw: dawFile, exe: exeFile, others: otherFiles };
+}
+
+/** Starts the page with a set of `readFiles`. */
+async function beginWith({ daw, exe, others }) {
+  await begin(daw.bytes, exe.bytes);
+  for (const file of others) addFile(game, file.name, file.bytes, log);
+  showFiles([daw, exe, ...others].map((file) => file.name));
+}
+
+/** Options shows the files of the game. The TV stand-in has no files to change, as tvOS. */
+function showFiles(names) {
+  if (!params.has("tv")) showGivenFiles(game, names);
+}
+
+/** "Change files…" of the Game files window: the game waits behind the files screen. Play keeps the new
+ * files and loads the page again with them; Cancel goes back to the game. */
+function changeFiles() {
+  if (changingFiles) return;
+  changingFiles = true;
+  game.release_keyboard(performance.now());
+  host.focus(false);
+  game.set_minimized(true);
+  $("ui").style.visibility = "hidden";
+  const screen = createFilesScreen({
+    root: $("files"),
+    debug,
+    onPlay: (files) => playChangedFiles(screen, files),
+    onCancel: () => {
+      screen.hide();
+      document.body.dataset.view = "ui";
+      $("ui").style.visibility = "";
+      changingFiles = false;
+      game.set_minimized(document.hidden);
+      host.focus(true);
+      requestAnimationFrame(frame);
+    },
+    language: () => game.ui_language(),
+  });
+}
+
+async function playChangedFiles(screen, files) {
+  screen.showError(null);
+  try {
+    const set = await readFiles(files);
+    // The game must be able to use the files before they replace the old ones.
+    new WebGame(set.daw.bytes, set.exe.bytes, 0).free();
+    await keepChangedFiles(set);
+  } catch (error) {
+    screen.showError(text(screen.language(), "web-files-error", { error: error.message ?? error }));
+    return;
+  }
+  endKeptWorld();
+  const page = new URL(location.href);
+  if (!page.searchParams.has("ask-for-files")) return location.reload();
+  page.searchParams.delete("ask-for-files");
+  location.replace(page);
+}
+
 /** Starts the game with the files that the player gave on the files screen. */
 async function play(screen, { daw, exe, others, synthesizer }) {
   screen.showError(null);
   try {
-    const bytes = (file) => file.arrayBuffer().then((buffer) => new Uint8Array(buffer));
-    const [dawBytes, exeBytes, ...otherBytes] = await Promise.all([daw, exe, ...others].map(bytes));
-    await begin(dawBytes, exeBytes);
+    const set = await readFiles({ daw, exe, others });
+    await beginWith(set);
     screen.hide();
-    others.forEach((file, index) => addFile(game, file.name, otherBytes[index], log));
     if (debug) game.set_synthesizer(synthesizer);
     startProgram();
   } catch (error) {
@@ -86,24 +150,32 @@ async function play(screen, { daw, exe, others, synthesizer }) {
   }
 }
 
-// `da-web serve` links the game files of the computer into game/ when it finds them. Then
-// the page loads them, and the player does not choose files.
+// The files that the player gave in Options come first. `da-web serve` links the game files of
+// the computer into game/ when it finds them. Then the page loads them, and the player does not
+// choose files.
 const askForFiles = params.has("ask-for-files") && WebGame.debug_allowed();
-const served = askForFiles
+const changed = askForFiles ? null : await changedFiles().catch(() => null);
+const served = askForFiles || changed
   ? null
   : await Promise.all(["game/desktop.daw", "game/deskadv.exe"].map(fetchBytes)).catch(() => null);
-let servedError = null;
+let startError = null;
 try {
-  if (served) {
+  if (changed) {
+    await beginWith(changed);
+    startProgram();
+  } else if (served) {
     await begin(...served);
     // The music is made while it plays, so the game starts at once. The SoundFont of the
     // modern synthesizer comes later (see the frame loop): the last synthesizer plays until
     // then, and the music goes on from the same time with the SoundFont.
-    loadServedFiles(game, log).then(startProgram);
+    loadServedFiles(game, log).then((names) => {
+      showFiles(["desktop.daw", "deskadv.exe", ...names]);
+      startProgram();
+    });
   }
 } catch (error) {
   game = null;
-  servedError = `The game cannot use the files of the server: ${error.message ?? error}`;
+  startError = `The game cannot use the files: ${error.message ?? error}`;
 }
 if (!game) {
   const screen = createFilesScreen({
@@ -112,7 +184,7 @@ if (!game) {
     onPlay: (files) => play(screen, files),
     language: () => pageLanguage(localStorage.getItem(PROFILE_KEY)),
   });
-  if (servedError) screen.showError(servedError);
+  if (startError) screen.showError(startError);
 }
 
 /** The start of the original: a game in a new world, without a key. The browser plays the
@@ -160,6 +232,7 @@ async function begin(daw, exe) {
     a11yLayer: $("a11y"),
     fileInput: $("world-file"),
     forceCpu,
+    onChangeFiles: changeFiles,
     log,
   });
   if (benchSeconds > 0) {
@@ -209,14 +282,14 @@ for (const name of ["pointerdown", "pointerup", "touchend", "click", "keydown"])
 window.addEventListener("keydown", (event) => {
   // The keys of a form input stay with it, except the paste field of the seed (ui-host.js).
   const input = event.target instanceof HTMLInputElement && !("gameKeys" in event.target.dataset);
-  if (!host || input || event.target instanceof HTMLSelectElement) return;
+  if (!host || changingFiles || input || event.target instanceof HTMLSelectElement) return;
   audio.startAudio();
   if (host.key(event, true)) event.preventDefault();
   serveWorldFiles(game);
 });
 
 window.addEventListener("keyup", (event) => {
-  if (!host) return;
+  if (!host || changingFiles) return;
   if (host.key(event, false)) event.preventDefault();
 });
 
@@ -234,18 +307,18 @@ window.addEventListener("languagechange", () => game?.ui_set_system_languages([.
 
 // The original pauses while its window is not active.
 window.addEventListener("blur", () => {
-  if (!host) return;
+  if (!host || changingFiles) return;
   game.release_keyboard(performance.now());
   host.focus(false);
 });
 window.addEventListener("focus", () => {
-  if (!host) return;
+  if (!host || changingFiles) return;
   host.focus(true);
 });
 // A hidden page is as a minimized window of the original: the sounds wait.
 document.addEventListener("visibilitychange", () => {
   if (!game) return;
-  game.set_minimized(document.hidden);
+  game.set_minimized(document.hidden || changingFiles);
   if (document.hidden && !bench) keepWorld(game, performance.now(), true);
 });
 // Closing the page is the end of the program (the MIDILoad guard of DESKADV.INI).
@@ -355,7 +428,7 @@ function uploadMetrics() {
 }
 
 function frame(time) {
-  if (stopped) return;
+  if (stopped || changingFiles) return;
   try {
     runFrame(time);
   } catch (error) {
@@ -363,7 +436,7 @@ function frame(time) {
     showStop(error?.stack ?? String(error));
     return;
   }
-  requestAnimationFrame(frame);
+  if (!changingFiles) requestAnimationFrame(frame);
 }
 
 function runFrame(time) {

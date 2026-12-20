@@ -153,6 +153,11 @@ fn layout(width: f64, height: f64) -> Layout {
 }
 
 fn build_at(page: &mut OptionsPage, core: &FakeCore, layout: &Layout) -> PageOut {
+    build_with(page, core, layout, true)
+}
+
+/// [`build_at`]; `files`: the player can give the game files.
+fn build_with(page: &mut OptionsPage, core: &FakeCore, layout: &Layout, files: bool) -> PageOut {
     let placement = crate::dialogs::dialog_placement(Some(layout.options_popup));
     let ctx = SheetCtx {
         layout,
@@ -175,6 +180,7 @@ fn build_at(page: &mut OptionsPage, core: &FakeCore, layout: &Layout) -> PageOut
         seed: Some(SEED),
         copy: true,
         copied: false,
+        files,
         quit: true,
         minimize: true,
         opener: None,
@@ -361,6 +367,17 @@ fn sliders_switches_and_choices_write_to_the_core() {
     let right = PointF::new((rect.x + rect.width.cast_signed()) as f32, rect.y as f32);
     page.click(&mut core, ids::DIFFICULTY, right);
     assert_eq!(core.difficulty, *DIFFICULTY.end());
+}
+
+#[test]
+fn the_link_to_the_game_files_shows_where_the_player_gives_them() {
+    let core = FakeCore::default();
+    let (mut page, _) = open(&core);
+    let link = WidgetId(ids::LINK_FIRST + 5);
+    for files in [true, false] {
+        let out = build_with(&mut page, &core, &layout(1440.0, 900.0), files);
+        assert_eq!(find(&out.node, link).is_some(), files);
+    }
 }
 
 #[test]
