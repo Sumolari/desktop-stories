@@ -763,6 +763,353 @@ mod tests {
             .expect("the thread ends");
     }
 
+    /// A game in zone 0 with the UI on `platform` and the CPU back end, after a frame.
+    fn started(platform: UiPlatform) -> std::sync::Arc<Game> {
+        let game = game();
+        game.start(0).expect("zone 0");
+        game.ui_start(platform, false, true, false);
+        game.ui_use_cpu("test");
+        game.ui_set_viewport(1440.0, 900.0, 1.0, 0.0, 0.0, 0.0, 0.0, false);
+        // The game runs: a new game does not pause in its first moments.
+        for step in 0..=250 {
+            game.ui_frame(f64::from(step) * 20.0);
+        }
+        game
+    }
+
+    /// The center, in points, of the node with the accessibility name `name`.
+    fn center_of(game: &Game, name: &str) -> (f64, f64) {
+        let bounds = game
+            .with_ui(|host, _| {
+                let full = host.a11y_full().expect("a tree");
+                full.update
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| node.label() == Some(name))
+                    .and_then(|(_, node)| node.bounds())
+            })
+            .flatten()
+            .unwrap_or_else(|| panic!("no node {name}"));
+        (
+            f64::midpoint(bounds.x0, bounds.x1),
+            f64::midpoint(bounds.y0, bounds.y1),
+        )
+    }
+
+    fn screens(game: &Game) -> Vec<da_ui_model::screens::ScreenId> {
+        game.with_ui(|host, _| host.ui().screens().to_vec())
+            .expect("the UI")
+    }
+
+    fn press_key(game: &Game, code: &str, time: f64) {
+        for down in [true, false] {
+            game.ui_key(code, "", down, false, false, false, false, false, time);
+        }
+    }
+
+    #[test]
+    fn before_the_start_the_ui_calls_do_nothing() {
+        let game = game();
+        game.ui_use_cpu("test");
+        game.ui_set_viewport(800.0, 500.0, 1.0, 0.0, 0.0, 0.0, 0.0, false);
+        press_key(&game, "KeyJ", 0.0);
+        game.ui_pointer(
+            1,
+            UiPointerKind::Mouse,
+            UiPointerPhase::Down,
+            1.0,
+            1.0,
+            0,
+            1,
+            0.0,
+        );
+        game.ui_wheel(1.0, 1.0, 0.0, 1.0, true, 0.0);
+        assert!(!game.ui_frame(16.0));
+        assert_eq!(
+            game.ui_frame_size(),
+            UiFrameSize {
+                width: 0,
+                height: 0,
+                scale: 1.0
+            }
+        );
+        assert_eq!(game.ui_cpu_frame(), None);
+        assert_eq!(game.ui_snapshot(), None);
+        assert_eq!(game.ui_page_color(), 0);
+        assert_eq!(game.ui_cursor(), UiCursor::Arrow);
+        assert_eq!(game.ui_take_requests(), []);
+        assert_eq!(game.ui_renderer(), "");
+        assert_eq!(game.ui_timing(), "");
+        assert!(game.ui_attach_metal_layer(0, 1, 1).is_err());
+    }
+
+    #[test]
+    fn with_no_metal_layer_the_cpu_back_end_stays() {
+        let game = started(UiPlatform::MacOs);
+        assert!(game.ui_attach_metal_layer(0, 100, 100).is_err());
+        assert_eq!(game.ui_renderer(), "CPU: test");
+    }
+
+    #[test]
+    fn the_snapshot_is_the_cpu_frame_and_the_timing_counts_the_frames() {
+        let game = started(UiPlatform::MacOs);
+        let frame = game.ui_cpu_frame();
+        assert!(frame.is_some());
+        let same = game.ui_snapshot() == frame;
+        assert!(same);
+        assert!(game.ui_timing().contains("of 251 frames"));
+        assert!(game.ui_timing().contains("of 0 frames"), "a new count");
+        let page = da_ui_model::theme::PAGE;
+        assert_eq!(
+            game.ui_page_color(),
+            u32::from_be_bytes([0, page.r, page.g, page.b])
+        );
+    }
+
+    #[test]
+    fn the_start_input_follows_the_pointers_of_the_device() {
+        use da_ui_model::input::detect::InputKind;
+        let input = |touch_screen, fine_pointer| {
+            let game = game();
+            game.ui_start(UiPlatform::Ios, touch_screen, fine_pointer, false);
+            game.with_ui(|host, _| host.ui().input())
+        };
+        assert_eq!(input(true, false), Some(InputKind::Touch));
+        assert_eq!(
+            input(true, true),
+            Some(InputKind::Keyboard),
+            "a tablet with a keyboard"
+        );
+        let game = game();
+        game.ui_start(UiPlatform::Ios, true, false, false);
+        game.ui_set_pointers(true, true);
+        assert_eq!(
+            game.with_ui(|host, _| host.ui().input()),
+            Some(InputKind::Keyboard),
+            "a keyboard that connects before the first input"
+        );
+        game.ui_start(UiPlatform::TvOs, false, true, false);
+        assert_eq!(
+            game.with_ui(|host, _| host.ui().input()),
+            Some(InputKind::Gamepad)
+        );
+    }
+
+    #[test]
+    fn the_ui_takes_the_language_of_the_system() {
+        let game = started(UiPlatform::MacOs);
+        center_of(&game, "Options");
+        game.ui_set_system_languages(vec!["es-ES".to_owned()]);
+        game.ui_frame(6000.0);
+        center_of(&game, "Opciones");
+    }
+
+    #[test]
+    fn a_key_opens_a_screen_and_the_app_menu_opens_its_dialogs() {
+        use da_ui_model::dialogs::DialogId;
+        use da_ui_model::screens::ScreenId;
+        let game = started(UiPlatform::MacOs);
+        press_key(&game, "KeyJ", 6000.0);
+        game.ui_frame(6010.0);
+        assert_eq!(screens(&game), [ScreenId::Journal]);
+        press_key(&game, "Escape", 6020.0);
+        game.ui_frame(6030.0);
+        assert_eq!(screens(&game), []);
+        let mut time = 7000.0;
+        for (command, screen) in [
+            (UiMenuCommand::NewGame, ScreenId::Dialog(DialogId::NewGame)),
+            (UiMenuCommand::Save, ScreenId::Dialog(DialogId::SaveGame)),
+            (UiMenuCommand::Help, ScreenId::Dialog(DialogId::Help)),
+            (UiMenuCommand::About, ScreenId::Dialog(DialogId::About)),
+            (UiMenuCommand::Options, ScreenId::Options),
+        ] {
+            game.ui_menu(command, time);
+            game.ui_frame(time + 10.0);
+            assert_eq!(screens(&game), [screen], "{command:?}");
+            press_key(&game, "Escape", time + 20.0);
+            game.ui_frame(time + 30.0);
+            assert_eq!(screens(&game), [], "{command:?}");
+            time += 100.0;
+        }
+    }
+
+    #[test]
+    fn the_app_menu_pauses_and_resumes() {
+        let game = started(UiPlatform::MacOs);
+        assert!(!game.ui_paused());
+        game.ui_menu(UiMenuCommand::Pause, 6000.0);
+        assert!(game.ui_paused());
+        game.ui_menu(UiMenuCommand::Resume, 6100.0);
+        assert!(!game.ui_paused());
+    }
+
+    #[test]
+    fn a_click_is_in_points_and_the_cursor_is_a_hand_over_a_button() {
+        let game = started(UiPlatform::MacOs);
+        game.ui_set_viewport(1440.0, 900.0, 2.0, 0.0, 0.0, 0.0, 0.0, false);
+        game.ui_frame(6000.0);
+        let (x, y) = center_of(&game, "Options");
+        // The tree is in device pixels.
+        let (x, y) = (x / 2.0, y / 2.0);
+        let mouse = |phase, button, buttons, time| {
+            game.ui_pointer(1, UiPointerKind::Mouse, phase, x, y, button, buttons, time);
+        };
+        mouse(UiPointerPhase::Move, 0, 0, 6010.0);
+        game.ui_frame(6020.0);
+        assert_eq!(game.ui_cursor(), UiCursor::Hand);
+        for (button, mask) in [(1, 4), (2, 2), (3, 8)] {
+            mouse(UiPointerPhase::Down, button, mask, 6030.0);
+            mouse(UiPointerPhase::Up, button, 0, 6040.0);
+        }
+        game.ui_frame(6050.0);
+        assert_eq!(screens(&game), [], "only the main button presses");
+        mouse(UiPointerPhase::Down, 0, 1, 6060.0);
+        mouse(UiPointerPhase::Cancel, 0, 0, 6070.0);
+        game.ui_frame(6080.0);
+        assert_eq!(screens(&game), [], "a cancelled press does nothing");
+        mouse(UiPointerPhase::Down, 0, 1, 6090.0);
+        mouse(UiPointerPhase::Up, 0, 0, 6100.0);
+        game.ui_frame(6110.0);
+        assert_eq!(screens(&game), [da_ui_model::screens::ScreenId::Options]);
+        mouse(UiPointerPhase::Leave, 0, 0, 6120.0);
+        game.ui_frame(6130.0);
+        assert_eq!(game.ui_cursor(), UiCursor::Arrow);
+    }
+
+    #[test]
+    fn a_touch_and_a_gamepad_change_the_prompts() {
+        use da_ui_model::input::detect::InputKind;
+        let game = game();
+        game.ui_start(UiPlatform::Ios, true, false, false);
+        game.ui_set_viewport(1440.0, 900.0, 1.0, 0.0, 0.0, 0.0, 0.0, true);
+        let input = || game.with_ui(|host, _| host.ui().input());
+        for (kind, prompts) in [
+            (UiPointerKind::Mouse, InputKind::Mouse),
+            (UiPointerKind::Touch, InputKind::Touch),
+            (UiPointerKind::Mouse, InputKind::Mouse),
+            (UiPointerKind::Pen, InputKind::Touch),
+        ] {
+            game.ui_pointer(7, kind, UiPointerPhase::Down, 1.0, 1.0, 0, 1, 6000.0);
+            game.ui_pointer(7, kind, UiPointerPhase::Up, 1.0, 1.0, 0, 0, 6010.0);
+            assert_eq!(input(), Some(prompts), "{kind:?}");
+        }
+        let mut buttons = vec![0.0; 17];
+        buttons[0] = 1.0;
+        game.ui_gamepad(0, "Pad".to_owned(), buttons, vec![0.0; 4], 6200.0);
+        assert_eq!(input(), Some(InputKind::Gamepad));
+        game.ui_gamepad_removed(0, 6300.0);
+        game.ui_focus(false, 6400.0);
+        game.ui_focus(true, 6500.0);
+        assert!(!game.ui_paused());
+    }
+
+    #[test]
+    fn a_wheel_turn_scrolls_a_page_by_lines_or_by_points() {
+        for lines in [true, false] {
+            let game = started(UiPlatform::MacOs);
+            game.ui_menu(UiMenuCommand::About, 6000.0);
+            game.ui_frame(6010.0);
+            let before = game.ui_cpu_frame();
+            game.ui_wheel(
+                720.0,
+                450.0,
+                0.0,
+                3.0 * if lines { 1.0 } else { 40.0 },
+                lines,
+                6020.0,
+            );
+            assert!(game.ui_frame(6030.0), "lines: {lines}");
+            assert!(game.ui_cpu_frame() != before, "lines: {lines}");
+        }
+    }
+
+    #[test]
+    fn a_paste_goes_to_the_seed_field() {
+        let game = started(UiPlatform::MacOs);
+        game.ui_menu(UiMenuCommand::NewGame, 6000.0);
+        game.ui_frame(6010.0);
+        let before = game.ui_cpu_frame();
+        game.ui_text_entered("42");
+        assert!(game.ui_frame(6020.0));
+        let changed = game.ui_cpu_frame() != before;
+        assert!(changed);
+    }
+
+    #[test]
+    fn open_asks_for_a_file_and_takes_its_bytes() {
+        let game = started(UiPlatform::MacOs);
+        game.ui_take_requests();
+        game.ui_menu(UiMenuCommand::Open, 6000.0);
+        assert_eq!(game.ui_take_requests(), [UiRequest::OpenFile]);
+        game.take_log();
+        game.ui_open_file(b"not a world", 6030.0);
+        assert_eq!(
+            game.take_log(),
+            ["Abrir Mundo: the file is not a world file"]
+        );
+    }
+
+    #[test]
+    fn with_no_help_file_there_are_no_topics() {
+        let game = started(UiPlatform::MacOs);
+        assert_eq!(game.ui_help_topics(), []);
+        game.ui_help_topic(3, 6000.0);
+        game.ui_frame(6010.0);
+        assert_eq!(
+            screens(&game),
+            [da_ui_model::screens::ScreenId::Dialog(
+                da_ui_model::dialogs::DialogId::Help
+            )]
+        );
+    }
+
+    #[test]
+    fn the_app_gets_only_the_requests_that_it_can_do() {
+        for upload in [
+            HostRequest::UploadGamePicture,
+            HostRequest::UploadTiles,
+            HostRequest::UploadPicture(1),
+            HostRequest::UploadMiniature(1),
+            HostRequest::RetrySoundFont,
+        ] {
+            assert_eq!(request(upload), None);
+        }
+        for (from, to) in [
+            (HostRequest::OpenFile, UiRequest::OpenFile),
+            (
+                HostRequest::SaveFile {
+                    name: "A.WLD".to_owned(),
+                    bytes: vec![1],
+                },
+                UiRequest::SaveFile {
+                    name: "A.WLD".to_owned(),
+                    bytes: vec![1],
+                },
+            ),
+            (
+                HostRequest::OpenUrl("a:b".to_owned()),
+                UiRequest::OpenUrl {
+                    url: "a:b".to_owned(),
+                },
+            ),
+            (
+                HostRequest::Fullscreen(true),
+                UiRequest::Fullscreen { on: true },
+            ),
+            (HostRequest::Mute(true), UiRequest::Mute { on: true }),
+            (
+                HostRequest::CopyText("42".to_owned()),
+                UiRequest::CopyText {
+                    text: "42".to_owned(),
+                },
+            ),
+            (HostRequest::Quit, UiRequest::Quit),
+            (HostRequest::Minimize, UiRequest::Minimize),
+        ] {
+            assert_eq!(request(from), Some(to));
+        }
+    }
+
     #[test]
     fn a_click_on_the_mouse_gives_device_pixels() {
         let game = game();

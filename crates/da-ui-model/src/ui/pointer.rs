@@ -100,7 +100,7 @@ impl Ctx<'_> {
 pub(super) struct Pointers {
     captures: HashMap<u64, Capture>,
     /// Hovering pointers (mouse, pen) over the play area.
-    in_view: HashSet<u64>,
+    pub(super) in_view: HashSet<u64>,
     /// The walk direction that the pad holds now.
     walk: Option<Direction8>,
     /// The press on the walk pad started on its center circle: the circle is a stick that

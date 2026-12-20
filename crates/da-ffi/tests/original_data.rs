@@ -1,0 +1,125 @@
+//! The bridge with the original game files, as an app uses it. The files are not in the
+//! repository, so these tests are ignored by default. Put the files in `binary/` and run
+//! `cargo test -- --ignored`.
+
+use std::path::PathBuf;
+
+use da_ffi::{Game, ShellRequest, UiMenuCommand, UiPlatform};
+
+fn file(name: &str) -> Vec<u8> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+    std::fs::read(root.join(name)).expect("original game file")
+}
+
+fn game() -> Game {
+    Game::new(&file("desktop.da_"), &file("deskadv.ex_"), 0).expect("the game")
+}
+
+/// The UI on macOS with the CPU back end, and a game that runs for 5 s.
+fn start_ui(game: &Game) {
+    game.ui_start(UiPlatform::MacOs, false, true, false);
+    game.ui_use_cpu("test");
+    game.ui_set_viewport(800.0, 600.0, 1.0, 0.0, 0.0, 0.0, 0.0, false);
+    run(game, 0, 5000);
+}
+
+fn run(game: &Game, from_ms: u32, to_ms: u32) {
+    for time in (from_ms..=to_ms).step_by(20) {
+        game.ui_frame(f64::from(time));
+    }
+}
+
+/// "Guardar Mundo" from the menu of the app gives the file once, and the file opens the
+/// same place in a new game.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn a_game_saves_from_the_app_menu_and_opens_in_a_new_game() {
+    let game = game();
+    game.start_world().expect("a world");
+    start_ui(&game);
+    game.take_requests();
+    game.ui_menu(UiMenuCommand::Save, 5010.0);
+    run(&game, 5020, 5040);
+    for down in [true, false] {
+        game.ui_key(
+            "Enter", "Enter", down, false, false, false, false, false, 5050.0,
+        );
+    }
+    run(&game, 5060, 5100);
+    let requests = game.take_requests();
+    let [ShellRequest::SaveWorld { name, bytes }] = requests.as_slice() else {
+        panic!("one save request: {} requests", requests.len());
+    };
+    assert_eq!(name, "SAVEGAME.WLD");
+    assert!(bytes.starts_with(b"INDYSAV44"));
+    assert_eq!(game.take_requests(), []);
+
+    let again = self::game();
+    start_ui(&again);
+    again.ui_open_file(bytes, 5010.0);
+    run(&again, 5020, 9000);
+    let place = |game: &Game| {
+        let status = game.status();
+        status.split(',').next().unwrap_or_default().to_owned()
+    };
+    assert!(place(&game).contains("zone"), "{}", game.status());
+    assert_eq!(place(&again), place(&game));
+    assert!(again.world_file_now().is_some());
+}
+
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn the_help_topics_have_titles_and_words_for_the_help_search() {
+    let game = game();
+    assert_eq!(game.ui_help_topics(), []);
+    game.add_help_file(&file("deskadv.hl_"))
+        .expect("the help file");
+    let topics = game.ui_help_topics();
+    assert_ne!(topics.len(), 0);
+    for (index, topic) in topics.iter().enumerate() {
+        assert_eq!(usize::try_from(topic.index), Ok(index));
+    }
+    assert!(topics.iter().any(|topic| !topic.title.is_empty()));
+    assert!(
+        topics
+            .iter()
+            .any(|topic| topic.text.split_whitespace().count() > 20)
+    );
+}
+
+/// The app gives each sound file that it finds; the music then sounds.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn the_music_sounds_after_the_app_gives_the_sound_files() {
+    let game = game();
+    for name in game.sound_files() {
+        let packed = format!("{}_", &name[..name.len() - 1]);
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../binary")
+            .join(&packed);
+        if let Ok(bytes) = std::fs::read(path) {
+            game.add_sound_file(&name, &bytes).expect("a sound file");
+        }
+    }
+    game.start_world().expect("a world");
+    game.frame(0.0);
+    let samples = game.mix_audio(game.audio_rate());
+    assert!(samples.iter().any(|sample| sample.abs() > 0.01));
+}
+
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn the_scripted_player_plays_its_seed_and_counts_what_it_does() {
+    let game = game();
+    let seed = game.bench_start(0).expect("the first seed");
+    assert!(game.take_log().contains(&format!("new world: seed {seed}")));
+    start_ui(&game);
+    let stats = game.bench_stats();
+    assert!(stats.starts_with("{\"texts\":"), "{stats}");
+    assert!(
+        stats.contains("\"zones\":1") || stats.contains("\"zones\":2"),
+        "{stats}"
+    );
+    game.bench_stop();
+    assert_eq!(game.bench_stats(), "");
+}

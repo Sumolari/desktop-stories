@@ -886,10 +886,435 @@ const fn aria_role(role: Role) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use accesskit::Rect;
+    use da_frontend::Play;
     use da_ui_model::WidgetId;
     use da_ui_model::a11y::{A11yNode, A11yRole, A11yTree};
+    use da_ui_model::dialogs::DialogId;
+    use da_ui_model::input::detect::InputKind;
+    use da_ui_model::screens::ScreenId;
+    use da_ui_model::ui::HostRequest;
 
-    use super::tree_json;
+    use super::request::UiRequest;
+    use super::*;
+
+    /// A game in zone 0 with no UI.
+    fn game() -> WebGame {
+        let mut play = Play::new(da_engine::test_game::game(), 0);
+        play.start(0).expect("zone 0");
+        WebGame::with_play(play)
+    }
+
+    /// The UI of a desktop browser with the 2D canvas, after the first 5 s of the game.
+    fn started() -> WebGame {
+        let mut game = game();
+        game.ui_start("Linux", false, true, false);
+        game.ui_use_cpu("test");
+        game.ui_set_viewport(1440.0, 900.0, 1.0, 0.0, 0.0, 0.0, 0.0, false);
+        for step in 0..=250 {
+            game.ui_frame(f64::from(step) * 20.0);
+        }
+        game
+    }
+
+    fn screens(game: &WebGame) -> Vec<ScreenId> {
+        let web = game.ui.as_ref().expect("the UI");
+        web.ui().screens().to_vec()
+    }
+
+    fn input(game: &WebGame) -> InputKind {
+        game.ui.as_ref().expect("the UI").ui().input()
+    }
+
+    fn press_key(game: &mut WebGame, code: &str, time: f64) {
+        for down in [true, false] {
+            game.ui_key(code, "", down, false, false, false, false, false, time);
+        }
+    }
+
+    /// The id and the bounds, in device px, of the node with the accessibility name `name`.
+    fn node(game: &mut WebGame, name: &str) -> (String, Rect) {
+        let full = game.ui.as_mut().expect("the UI").a11y_full();
+        let nodes = full.expect("a tree").update.nodes;
+        nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(name))
+            .and_then(|(id, node)| Some((id.0.to_string(), node.bounds()?)))
+            .unwrap_or_else(|| panic!("no node {name}"))
+    }
+
+    #[test]
+    fn before_the_start_the_ui_calls_do_nothing() {
+        let mut game = game();
+        game.ui_use_cpu("test");
+        game.ui_set_system_languages(vec!["es".to_owned()]);
+        game.ui_set_tv_stand_in("touch");
+        game.ui_set_viewport(800.0, 500.0, 1.0, 0.0, 0.0, 0.0, 0.0, false);
+        press_key(&mut game, "KeyJ", 0.0);
+        game.ui_pointer(1, "mouse", "down", 1.0, 1.0, 0, 1, 0.0);
+        game.ui_wheel(1.0, 1.0, 0.0, 1.0, 1, 0.0);
+        game.ui_a11y_action("1", "click", None, 0.0);
+        game.ui_set_sound_font_state("loading", "");
+        game.ui_text_entered("42");
+        assert!(!game.ui_frame(16.0));
+        assert_eq!(game.ui_renderer(), "");
+        assert_eq!(game.ui_timing(), "");
+        assert_eq!(game.ui_frame_parts(), Vec::<f64>::new());
+        assert_eq!((game.ui_width(), game.ui_height()), (0, 0));
+        assert!((game.ui_scale() - 1.0).abs() < f64::EPSILON);
+        assert_eq!(game.ui_dirty(), Vec::<u32>::new());
+        assert_eq!(game.ui_pixels(0, 0, 1, 1).0, Vec::<u8>::new());
+        assert_eq!(game.ui_cursor(), "default");
+        assert!(game.ui_take_requests().is_empty());
+        assert_eq!(game.ui_a11y(), None);
+        assert_eq!(game.ui_a11y_full(), None);
+        assert_eq!(game.ui_text_field(), Vec::<f64>::new());
+        assert_eq!(game.take_log(), Vec::<String>::new());
+        let page = da_ui_model::theme::PAGE;
+        assert_eq!(
+            game.ui_page_color(),
+            format!("#{:02x}{:02x}{:02x}", page.r, page.g, page.b)
+        );
+    }
+
+    /// Without the UI the game itself opens the file.
+    #[test]
+    fn a_world_file_opens_with_and_without_the_ui() {
+        for start in [game, started] {
+            let mut game = start();
+            game.take_log();
+            game.ui_open_file(b"not a world", 6000.0);
+            assert_eq!(
+                game.take_log(),
+                ["Abrir Mundo: the file is not a world file"]
+            );
+        }
+    }
+
+    #[test]
+    fn the_first_frame_is_dirty_and_gives_the_pixels_of_a_rect() {
+        let mut game = game();
+        game.ui_start("Linux", false, true, false);
+        game.ui_use_cpu("test");
+        assert_eq!(game.ui_renderer(), "CPU: test");
+        game.ui_set_viewport(800.0, 500.0, 2.0, 0.0, 0.0, 0.0, 0.0, false);
+        assert!(game.ui_frame(16.0));
+        assert_eq!((game.ui_width(), game.ui_height()), (1600, 1000));
+        assert_eq!(game.ui_dirty(), [0, 0, 1600, 1000]);
+        let all = game.ui_pixels(0, 0, 1600, 1000).0;
+        assert_eq!(all.len(), 1600 * 1000 * 4);
+        let part = game.ui_pixels(700, 300, 3, 2).0;
+        let row = |y: usize| &all[(y * 1600 + 700) * 4..(y * 1600 + 703) * 4];
+        assert!(part == [row(300), row(301)].concat());
+        assert!(game.ui_pixels(1599, 0, 2, 1).0.is_empty(), "too wide");
+        assert!(game.ui_pixels(0, 999, 1, 2).0.is_empty(), "too high");
+        assert_eq!(game.ui_frame_parts().len(), 5);
+        assert!(game.ui_timing().contains("of 1 frames"));
+    }
+
+    #[test]
+    fn the_mirror_presses_a_button_by_its_id() {
+        let mut game = started();
+        assert!(game.ui_a11y().is_some(), "the updates of the first frames");
+        assert_eq!(game.ui_a11y(), None, "only once");
+        let full = game.ui_a11y_full().expect("a tree");
+        assert!(full.starts_with("[{\"root\":\""), "{full}");
+        let (id, _) = node(&mut game, "Options");
+        assert!(full.contains(&format!("\"id\":\"{id}\",\"role\":\"button\"")));
+        game.ui_a11y_action("no number", "click", None, 6000.0);
+        game.ui_a11y_action(&id, "no action", None, 6000.0);
+        game.ui_frame(6010.0);
+        assert_eq!(screens(&game), []);
+        game.ui_a11y_action(&id, "click", None, 6020.0);
+        game.ui_frame(6030.0);
+        assert_eq!(screens(&game), [ScreenId::Options]);
+        assert!(game.ui_a11y().is_some(), "the tree of Options");
+    }
+
+    #[test]
+    fn the_mirror_changes_a_slider_in_steps_and_to_a_value() {
+        use da_frontend::Volume;
+        let mut game = started();
+        let web = game.ui.as_mut().expect("the UI");
+        web.open_options(&mut game.play, duration(6000.0));
+        game.ui_frame(6000.0);
+        let (tab, _) = node(&mut game, "Sound");
+        game.ui_a11y_action(&tab, "click", None, 6000.0);
+        game.ui_frame(6000.0);
+        let (id, _) = node(&mut game, "Music");
+        let volume = |game: &WebGame| game.play.volume(Volume::Music);
+        game.ui_a11y_action(&id, "focus", None, 6000.0);
+        game.ui_a11y_action(&id, "setValue", Some(40.0), 6000.0);
+        assert_eq!(volume(&game), 40);
+        game.ui_a11y_action(&id, "increment", None, 6000.0);
+        let more = volume(&game);
+        assert!(more > 40);
+        game.ui_a11y_action(&id, "decrement", None, 6000.0);
+        assert_eq!(volume(&game), 40);
+        game.ui_a11y_action(&id, "scrollUp", None, 6000.0);
+        game.ui_a11y_action(&id, "scrollDown", None, 6000.0);
+        assert_eq!(volume(&game), 40, "a slider does not scroll");
+    }
+
+    #[test]
+    fn a_click_is_in_css_pixels_and_the_cursor_is_a_pointer_over_a_button() {
+        let mut game = started();
+        game.ui_set_viewport(1440.0, 900.0, 2.0, 0.0, 0.0, 0.0, 0.0, false);
+        game.ui_frame(6000.0);
+        let bounds = node(&mut game, "Options").1;
+        let (x, y) = (
+            f64::midpoint(bounds.x0, bounds.x1) / 2.0,
+            f64::midpoint(bounds.y0, bounds.y1) / 2.0,
+        );
+        let mut mouse = |phase: &str, button, buttons, time| {
+            game.ui_pointer(1, "mouse", phase, x, y, button, buttons, time);
+            game.ui_frame(time + 1.0);
+            (game.ui_cursor(), screens(&game))
+        };
+        assert_eq!(mouse("move", -1, 0, 6010.0), ("pointer".to_owned(), vec![]));
+        for (button, mask) in [(1, 4), (2, 2), (3, 8)] {
+            mouse("down", button, mask, 6020.0);
+            assert_eq!(mouse("up", button, 0, 6030.0).1, [], "button {button}");
+        }
+        mouse("down", 0, 1, 6040.0);
+        assert_eq!(mouse("cancel", 0, 0, 6050.0).1, [], "a cancelled press");
+        mouse("down", 0, 1, 6060.0);
+        assert_eq!(mouse("up", 0, 0, 6070.0).1, [ScreenId::Options]);
+        assert_eq!(mouse("leave", 0, 0, 6080.0).0, "default");
+    }
+
+    #[test]
+    fn each_kind_of_input_gives_its_prompts() {
+        let mut game = game();
+        game.ui_start("iPhone", true, false, false);
+        game.ui_set_viewport(844.0, 390.0, 1.0, 0.0, 47.0, 21.0, 47.0, true);
+        assert_eq!(input(&game), InputKind::Touch);
+        for (kind, prompts) in [
+            ("mouse", InputKind::Mouse),
+            ("touch", InputKind::Touch),
+            ("mouse", InputKind::Mouse),
+            ("pen", InputKind::Touch),
+        ] {
+            game.ui_pointer(7, kind, "down", 1.0, 1.0, 0, 1, 10.0);
+            game.ui_pointer(7, kind, "up", 1.0, 1.0, 0, 0, 20.0);
+            assert_eq!(input(&game), prompts, "{kind}");
+        }
+        let mut buttons = vec![0.0; 17];
+        buttons[0] = 1.0;
+        game.ui_gamepad(0, "Pad", buttons, vec![0.0; 4], 30.0);
+        assert_eq!(input(&game), InputKind::Gamepad);
+        game.ui_gamepad_removed(0, 40.0);
+        game.gamepad_removed(0, 40.0);
+        game.ui_focus(false, 50.0);
+        game.ui_focus(true, 60.0);
+        press_key(&mut game, "KeyX", 70.0);
+        assert_eq!(input(&game), InputKind::Keyboard);
+    }
+
+    #[test]
+    fn the_tv_stand_in_shows_the_gamepad_prompts_of_a_remote() {
+        let mut game = started();
+        let frame = |game: &mut WebGame, remote: &str, time: f64| {
+            game.ui_set_tv_stand_in(remote);
+            game.ui_frame(time);
+            game.ui_pixels(0, 0, 1440, 900).0
+        };
+        let desktop = frame(&mut game, "", 6000.0);
+        let touch = frame(&mut game, "touch", 6000.0);
+        let clickpad = frame(&mut game, "clickpad", 6000.0);
+        assert!(desktop != touch);
+        assert!(desktop != clickpad);
+        // The edges of a partial redraw can differ by one step of a colour.
+        let back = frame(&mut game, "", 6000.0);
+        assert!(
+            back.iter().zip(&desktop).all(|(a, b)| a.abs_diff(*b) <= 1),
+            "the desktop layout comes back"
+        );
+    }
+
+    #[test]
+    fn the_ui_takes_the_language_of_the_browser() {
+        let mut game = started();
+        assert_eq!(game.ui_language(), "en");
+        game.ui_set_system_languages(vec!["es-ES".to_owned()]);
+        game.ui_frame(6000.0);
+        assert_eq!(game.ui_language(), "es");
+        node(&mut game, "Opciones");
+    }
+
+    #[test]
+    fn a_wheel_turn_scrolls_a_page_by_pixels_or_by_lines() {
+        for (mode, delta) in [(0, 120.0), (1, 3.0), (2, 3.0)] {
+            let mut game = started();
+            let web = game.ui.as_mut().expect("the UI");
+            web.open_dialog(&mut game.play, DialogId::About, duration(6000.0));
+            game.ui_frame(6010.0);
+            game.ui_wheel(720.0, 450.0, 0.0, delta, mode, 6020.0);
+            assert!(game.ui_frame(6030.0), "mode {mode}");
+        }
+    }
+
+    #[test]
+    fn the_seed_field_gives_its_place_and_takes_a_paste() {
+        let mut game = started();
+        assert_eq!(game.ui_text_field(), Vec::<f64>::new());
+        game.ui_set_viewport(1440.0, 900.0, 2.0, 0.0, 0.0, 0.0, 0.0, false);
+        let web = game.ui.as_mut().expect("the UI");
+        web.open_dialog(&mut game.play, DialogId::NewGame, duration(6000.0));
+        game.ui_frame(6010.0);
+        let field = game.ui_text_field();
+        let [x, y, width, height] = field[..] else {
+            panic!("four numbers: {field:?}");
+        };
+        assert!(x > 0.0 && x + width < 1440.0, "CSS px: {field:?}");
+        assert!(y > 0.0 && y + height < 900.0, "CSS px: {field:?}");
+        game.ui_text_entered("42");
+        assert!(game.ui_frame(6020.0), "the field shows the digits");
+    }
+
+    #[test]
+    fn the_sound_font_state_is_a_note_in_options() {
+        let mut game = started();
+        game.play.set_debug_mode(true);
+        for (state, time) in [("loading", 6000.0), ("failed", 6100.0), ("", 6200.0)] {
+            game.ui_set_sound_font_state(state, "no network");
+            assert!(game.ui_frame(time), "a new frame for {state:?}");
+        }
+    }
+
+    #[test]
+    fn the_open_dialog_asks_the_page_for_a_file() {
+        let mut game = started();
+        let web = game.ui.as_mut().expect("the UI");
+        web.open_dialog(&mut game.play, DialogId::OpenGame, duration(6000.0));
+        game.ui_frame(6010.0);
+        game.ui_take_requests();
+        press_key(&mut game, "Enter", 6020.0);
+        let kinds: Vec<String> = game
+            .ui_take_requests()
+            .into_iter()
+            .map(|request| request.kind)
+            .collect();
+        assert_eq!(kinds, ["openFile"]);
+    }
+
+    #[test]
+    fn each_request_has_its_kind_and_its_data() {
+        for request in [
+            HostRequest::UploadGamePicture,
+            HostRequest::UploadTiles,
+            HostRequest::UploadPicture(1),
+            HostRequest::UploadMiniature(1),
+            HostRequest::Quit,
+            HostRequest::Minimize,
+        ] {
+            assert!(UiRequest::new(request.clone()).is_none(), "{request:?}");
+        }
+        let new = |request| UiRequest::new(request).expect("a request for the page");
+        let save = new(HostRequest::SaveFile {
+            name: "A.WLD".to_owned(),
+            bytes: vec![1, 2],
+        });
+        assert_eq!(
+            (save.kind.as_str(), save.name.as_str(), save.bytes),
+            ("saveFile", "A.WLD", vec![1, 2])
+        );
+        let url = new(HostRequest::OpenUrl("a:b".to_owned()));
+        assert_eq!((url.kind.as_str(), url.url.as_str()), ("openUrl", "a:b"));
+        let copy = new(HostRequest::CopyText("42".to_owned()));
+        assert_eq!((copy.kind.as_str(), copy.text.as_str()), ("copyText", "42"));
+        for on in [true, false] {
+            let full = new(HostRequest::Fullscreen(on));
+            assert_eq!((full.kind.as_str(), full.on), ("fullscreen", on));
+            let mute = new(HostRequest::Mute(on));
+            assert_eq!((mute.kind.as_str(), mute.on), ("mute", on));
+        }
+        assert_eq!(new(HostRequest::RetrySoundFont).kind, "retrySoundFont");
+        assert_eq!(new(HostRequest::OpenFile).kind, "openFile");
+    }
+
+    /// One node as JSON, with `change` on it.
+    fn json_of(role: Role, change: impl FnOnce(&mut Node)) -> String {
+        let mut node = Node::new(role);
+        change(&mut node);
+        let mut json = String::new();
+        node_json(&mut json, NodeId(5), &node, 2.0);
+        json
+    }
+
+    #[test]
+    fn the_mirror_json_has_the_states_of_a_node() {
+        let slider = json_of(Role::Slider, |node| {
+            node.set_numeric_value(40.0);
+            node.set_min_numeric_value(0.0);
+            node.set_max_numeric_value(100.0);
+            node.set_bounds(Rect::new(10.0, 20.0, 110.0, 60.0));
+            node.add_action(Action::Increment);
+            node.add_action(Action::SetValue);
+            node.set_disabled();
+        });
+        assert_eq!(
+            slider,
+            "{\"id\":\"5\",\"role\":\"slider\",\"name\":null,\"description\":null,\
+             \"value\":null,\"num\":[40,0,100,null],\"bounds\":[5,10,50,20],\"children\":[],\
+             \"actions\":[\"increment\",\"setValue\"],\"disabled\":true,\"selected\":null,\
+             \"toggled\":null,\"live\":null,\"modal\":false,\"hidden\":false}"
+        );
+        for (toggled, text) in [
+            (Toggled::True, "true"),
+            (Toggled::False, "false"),
+            (Toggled::Mixed, "\"mixed\""),
+        ] {
+            let json = json_of(Role::Switch, |node| node.set_toggled(toggled));
+            assert!(json.contains(&format!("\"toggled\":{text}")), "{json}");
+        }
+        for selected in [true, false] {
+            let json = json_of(Role::Tab, |node| node.set_selected(selected));
+            assert!(json.contains(&format!("\"selected\":{selected}")), "{json}");
+        }
+        for (live, text) in [
+            (Live::Polite, "\"polite\""),
+            (Live::Assertive, "\"assertive\""),
+            (Live::Off, "null"),
+        ] {
+            let json = json_of(Role::Status, |node| node.set_live(live));
+            assert!(json.contains(&format!("\"live\":{text}")), "{json}");
+        }
+    }
+
+    #[test]
+    fn a_text_of_the_mirror_json_is_escaped() {
+        let mut json = String::new();
+        json_text(&mut json, Some("a\"b\\c\nd\te"));
+        assert_eq!(json, "\"a\\\"b\\\\c\\nd\\u0009e\"");
+    }
+
+    #[test]
+    fn each_role_of_the_ui_has_its_aria_role() {
+        for (role, aria) in [
+            (Role::Button, "button"),
+            (Role::Link, "link"),
+            (Role::Switch, "switch"),
+            (Role::CheckBox, "checkbox"),
+            (Role::RadioButton, "radio"),
+            (Role::RadioGroup, "radiogroup"),
+            (Role::Slider, "slider"),
+            (Role::TabList, "tablist"),
+            (Role::Tab, "tab"),
+            (Role::TabPanel, "tabpanel"),
+            (Role::Dialog, "dialog"),
+            (Role::AlertDialog, "alertdialog"),
+            (Role::List, "list"),
+            (Role::ListItem, "listitem"),
+            (Role::Heading, "heading"),
+            (Role::Image, "img"),
+            (Role::Status, "status"),
+            (Role::Label, "note"),
+            (Role::Window, "group"),
+        ] {
+            assert_eq!(aria_role(role), aria);
+        }
+    }
 
     #[test]
     fn the_mirror_json_has_roles_names_and_css_bounds() {

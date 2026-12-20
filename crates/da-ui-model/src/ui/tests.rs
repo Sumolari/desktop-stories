@@ -11,6 +11,9 @@ use crate::hud::{Symbol, widget_id};
 use crate::input::{PointerButton, PointerButtons, PointerKind, PointerPhase};
 use crate::{DrawItem, Image, RectF, TextStyle};
 
+mod pointers;
+mod screen_input;
+
 /// Text and symbols of a fixed size, with no drawing.
 struct FakePainter;
 
@@ -184,6 +187,18 @@ fn a_new_viewport_gives_a_full_scene_again() {
     ui.set_viewport(Viewport::new(1280.0, 800.0, 1.0));
     let out = ui.frame(&mut play, Duration::ZERO);
     assert_eq!(out.damage, Damage::full(1280, 800));
+    assert!(out.requests.contains(&HostRequest::UploadGamePicture));
+}
+
+/// A new renderer has no pixels from before: it needs all again, also when nothing changed.
+#[test]
+fn a_new_renderer_gets_a_full_scene_with_no_change() {
+    let (mut ui, mut play, _) = desktop();
+    assert!(ui.frame(&mut play, Duration::ZERO).scene.is_none());
+    ui.textures_lost();
+    let out = ui.frame(&mut play, Duration::ZERO);
+    assert!(out.scene.is_some());
+    assert_eq!(out.damage, Damage::full(1440, 900));
     assert!(out.requests.contains(&HostRequest::UploadGamePicture));
 }
 

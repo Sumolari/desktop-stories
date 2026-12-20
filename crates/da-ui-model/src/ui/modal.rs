@@ -116,7 +116,7 @@ enum PagePause {
 #[derive(Debug, Default)]
 pub(super) struct Modal {
     pub dialogs: Dialogs,
-    help: HelpScreen,
+    pub(super) help: HelpScreen,
     pub(super) about: AboutScreen,
     pub(super) options: OptionsPage,
     map_settings: MapSettings,
@@ -148,7 +148,7 @@ pub(super) struct Modal {
     /// screen, as its close button does.
     outside_press: Option<u64>,
     /// The controls of the top dialog in Tab order, and its primary button.
-    focus_order: Vec<WidgetId>,
+    pub(super) focus_order: Vec<WidgetId>,
     primary: Option<WidgetId>,
     /// A screen opened or closed: the focus goes to the primary button of the new top.
     focus_first: bool,
@@ -384,11 +384,13 @@ impl Ui {
         self.modal.pages += 1;
     }
 
-    /// The renderer lost its textures (a new renderer): the pictures come again.
+    /// The renderer lost its textures (a new renderer): the pictures come again, and the
+    /// next frame gives a full scene.
     pub fn textures_lost(&mut self) {
         self.modal.pictures.clear();
         self.modal.miniatures.clear();
         self.upload = true;
+        self.previous = None;
     }
 
     /// At each frame, after the game ticks: the screens follow the game, then the actions
@@ -760,11 +762,11 @@ impl Ui {
         }
     }
 
-    /// A key event (down, repeat or up) while a screen is open. True when a screen used
-    /// it: the game does not get it, nor its repeats and its up.
+    /// A key event (down, repeat or up). True when a screen used it: the game does not get
+    /// it, nor its repeats and its up, also when the screen closed since.
     pub(super) fn screen_key(&mut self, play: &mut Play, key: ScreenKey, time: Duration) -> bool {
         let Some(top) = self.top() else {
-            return false;
+            return key.repeat && key.code.is_some_and(|code| self.modal.keys.contains(&code));
         };
         if top != Top::Options
             && self.stack.is_open(ScreenId::Options)

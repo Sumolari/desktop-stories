@@ -782,6 +782,329 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_game_file_gives_an_error_with_a_text() {
+        let error = Game::new(b"no game", b"no program", 0)
+            .err()
+            .expect("an error");
+        assert_ne!(error.to_string(), "");
+    }
+
+    #[test]
+    fn a_game_starts_in_a_zone_and_tells_an_unknown_zone() {
+        let game = game();
+        assert_eq!(game.status(), "start-up image");
+        game.start(0).expect("zone 0");
+        assert_ne!(game.status(), "start-up image");
+        let error = game.start(99).expect_err("no zone 99");
+        assert!(error.to_string().contains("zone 99"), "{error}");
+    }
+
+    #[test]
+    fn the_profile_keeps_the_options_of_the_shell() {
+        let game = game();
+        game.load_profile("[OPTIONS]\r\nDifficulty=80\r\n");
+        assert!(game.profile_text().contains("Difficulty=80\r\n"));
+        let changes = game.profile_changes();
+        game.set_volume(VolumeControl::Overall, 250);
+        game.set_volume(VolumeControl::Music, 40);
+        game.set_volume(VolumeControl::Effects, 0);
+        assert!(game.profile_changes() > changes);
+        let again = self::game();
+        again.load_profile(&game.profile_text());
+        assert_eq!(again.volume(VolumeControl::Overall), again.max_volume());
+        assert_eq!(again.volume(VolumeControl::Music), 40);
+        assert_eq!(again.volume(VolumeControl::Effects), 0);
+        let changes = again.profile_changes();
+        again.exit();
+        assert!(again.profile_changes() > changes);
+        assert!(again.profile_text().contains("MIDILoad=1\r\n"));
+    }
+
+    #[test]
+    fn the_toggles_change_by_their_names() {
+        let game = game();
+        let on = |game: &Game| -> Vec<String> {
+            game.toggles()
+                .into_iter()
+                .filter(|toggle| toggle.on)
+                .map(|toggle| toggle.name)
+                .collect()
+        };
+        assert_eq!(game.toggles().len(), TOGGLES.len());
+        assert_eq!(on(&game), Vec::<String>::new());
+        game.set_toggle("smooth-movement", true).expect("a toggle");
+        assert_eq!(on(&game), ["smooth-movement"]);
+        let error = game.set_toggle("fly", true).expect_err("no such toggle");
+        assert!(error.to_string().contains("fly"), "{error}");
+    }
+
+    #[test]
+    fn the_synthesizer_changes_only_in_debug_mode() {
+        let game = game();
+        assert_eq!(game.synthesizer(), "Modern");
+        game.set_synthesizer("Simple").expect("a synthesizer");
+        assert_eq!(game.synthesizer(), "Modern", "not in debug mode");
+        game.set_debug_mode(true);
+        assert_eq!(game.synthesizer_names(), ["Modern", "Simple"]);
+        game.set_synthesizer("Simple").expect("a synthesizer");
+        assert_eq!(game.synthesizer(), "Simple");
+        let error = game.set_synthesizer("Piano").expect_err("no such name");
+        assert!(error.to_string().contains("Piano"), "{error}");
+    }
+
+    #[test]
+    fn a_file_that_is_damaged_or_unknown_gives_an_error() {
+        let game = game();
+        assert_eq!(game.driver_file_names(), ["msadlib.drv", "sb16.vxd"]);
+        for name in game.driver_file_names() {
+            assert!(game.add_driver_file(&name, b"MZ").is_err(), "{name}");
+        }
+        assert_eq!(game.help_file_name(), "deskadv.hlp");
+        assert!(game.add_help_file(b"no help").is_err());
+        let mut data = da_engine::test_game::game();
+        data.sounds = vec!["PUSH.WAV".to_owned()];
+        let game = Game::with_play(Play::new(data, 0));
+        assert!(game.sound_files().contains(&"push.wav".to_owned()));
+        assert!(game.add_sound_file("push.wav", b"no sound").is_err());
+    }
+
+    #[test]
+    fn the_notices_start_with_the_title_logo() {
+        let notices = game().notices();
+        assert!(notices.starts_with(da_title_logo::NOTICE.trim()));
+        assert!(notices.ends_with(&da_frontend::notices()));
+    }
+
+    #[test]
+    fn with_no_sound_files_the_mix_is_silence_of_the_asked_length() {
+        let game = game();
+        assert_eq!(game.audio_rate(), AUDIO_RATE);
+        game.set_minimized(true);
+        game.set_minimized(false);
+        assert_eq!(game.mix_audio(64), [0.0; 64]);
+    }
+
+    /// The status of the game after 2 s with `input` before each frame.
+    fn hero_after(game: &Game, input: impl Fn(&Game, f64)) -> String {
+        for step in 0..100 {
+            let time = f64::from(step) * 20.0;
+            input(game, time);
+            game.frame(time);
+        }
+        game.status()
+    }
+
+    #[test]
+    fn a_held_key_and_a_held_pad_button_walk_until_their_end() {
+        let start = {
+            let game = game();
+            game.start(0).expect("zone 0");
+            hero_after(&game, |_, _| {})
+        };
+        let key = game();
+        key.start(0).expect("zone 0");
+        let moved = hero_after(&key, |game, time| {
+            game.key("ArrowDown", "ArrowDown", true, time);
+        });
+        assert_ne!(moved, start, "the hero walked down");
+        key.release_keyboard(2000.0);
+
+        let pad = game();
+        pad.start(0).expect("zone 0");
+        let mut buttons = vec![false; 17];
+        buttons[13] = true;
+        let moved_by_pad = hero_after(&pad, |game, time| {
+            game.gamepad(0, buttons.clone(), vec![0.0; 4], time);
+        });
+        assert_eq!(moved_by_pad, moved, "the D-pad walks as the arrow");
+        pad.gamepad_removed(0, 2000.0);
+        assert!(pad.lock().gamepads.is_empty());
+    }
+
+    #[test]
+    fn the_frame_tells_when_the_picture_changed() {
+        let game = game();
+        game.start(0).expect("zone 0");
+        assert!(game.frame(0.0), "the first picture of the game");
+        assert!(!game.frame(0.0), "nothing changed");
+        assert_eq!(game.take_requests(), []);
+    }
+
+    #[test]
+    fn the_hud_gives_the_map_item_and_the_log_names_it() {
+        let game = game();
+        game.start(0).expect("zone 0");
+        assert_eq!(game.hud().inventory, Vec::<u16>::new());
+        game.take_log();
+        game.give_map();
+        let inventory = game.hud().inventory;
+        assert_eq!(inventory.len(), 1);
+        assert_eq!(
+            game.item_name(inventory[0]),
+            "",
+            "the test game has no names"
+        );
+        assert_eq!(game.take_log().len(), 1);
+        assert_eq!(game.take_log(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_pointer_carries_an_item_and_puts_it_back() {
+        let game = game();
+        game.start(0).expect("zone 0");
+        game.give_map();
+        let mut time = 0.0;
+        let mut wait = |until: f64| {
+            while time < until {
+                time += 20.0;
+                game.frame(time);
+            }
+        };
+        wait(5000.0);
+        // The first item of the list of the original window.
+        let (x, y) = (320, 20);
+        game.pointer(PointerKind::Move, x, y, 5010.0);
+        game.pointer(PointerKind::PrimaryDown, x, y, 5010.0);
+        wait(5400.0);
+        game.pointer(PointerKind::PrimaryUp, x, y, 5410.0);
+        wait(5800.0);
+        assert!(game.hides_cursor());
+        let carried = game.hud().carried.expect("a carried item");
+        assert_eq!(carried.item, game.hud().inventory[0]);
+        game.pointer(PointerKind::Move, x + 10, y, 5810.0);
+        wait(6000.0);
+        let moved = game.hud().carried.expect("still carried");
+        assert_eq!((moved.x, moved.y), (carried.x + 10, carried.y));
+        game.pointer(PointerKind::Leave, x, y, 6010.0);
+        game.pointer(PointerKind::PrimaryDown, x, y, 6020.0);
+        game.pointer(PointerKind::PrimaryUp, x, y, 6410.0);
+        wait(6800.0);
+        assert!(!game.hides_cursor());
+    }
+
+    #[test]
+    fn the_pictures_have_four_bytes_for_each_pixel_and_need_their_tiles() {
+        let mut data = da_engine::test_game::game();
+        let item_tile = data.tiles[3].clone();
+        data.tiles.resize(2000, item_tile);
+        let game = Game::with_play(Play::new(data, 0));
+        game.start(0).expect("zone 0");
+        let image = game.play_area(false).expect("the play area");
+        assert_eq!(
+            image.rgba.len(),
+            usize::try_from(image.width * image.height * 4).expect("a small size")
+        );
+        let item = game.item_picture(3).expect("tile 3");
+        assert_eq!((item.width, item.height), (32, 32));
+        assert_eq!(item.rgba.len(), 32 * 32 * 4);
+        let error = game.item_picture(2001).expect_err("no tile 2001");
+        assert!(error.to_string().contains("2001"), "{error}");
+    }
+
+    #[test]
+    fn a_file_that_is_no_world_opens_a_message() {
+        let game = game();
+        game.start(0).expect("zone 0");
+        game.set_window_active(false, 0.0);
+        game.set_window_active(true, 0.0);
+        assert_eq!(game.hud().dialog, None);
+        game.open_world(b"not a world", 10.0);
+        assert!(game.hud().dialog.is_some());
+        assert_eq!(
+            game.take_log(),
+            ["Abrir Mundo: the file is not a world file"]
+        );
+    }
+
+    #[test]
+    fn each_part_of_the_hud_goes_to_the_shell() {
+        let hud = da_frontend::Hud {
+            inventory: vec![7, 8],
+            inventory_scroll: 1,
+            weapon: Some(9),
+            health_level: 2,
+            health_points: 30,
+            arrows: da_engine::Neighbors {
+                up: true,
+                down: false,
+                left: true,
+                right: false,
+            },
+            score: Some(500),
+            text: Some(da_frontend::TextBubble {
+                text: "Hola".to_owned(),
+                anchor_x: 10,
+                anchor_y: 20,
+                scroll: 1,
+                last_scroll: 2,
+                item: None,
+            }),
+            found_item: Some(11),
+            carried: Some(da_frontend::CarriedItem {
+                item: 8,
+                x: -3,
+                y: 4,
+            }),
+            map: true,
+            ended: Some(da_engine::GameEnd::Won),
+            dialog: Some(vec!["Sí".to_owned()]),
+            selected: None,
+        };
+        let lost = da_frontend::Hud {
+            ended: Some(da_engine::GameEnd::Lost),
+            ..da_frontend::Hud::default()
+        };
+        assert_eq!(
+            Hud::from(hud),
+            Hud {
+                inventory: vec![7, 8],
+                inventory_scroll: 1,
+                weapon: Some(9),
+                health_level: 2,
+                health_points: 30,
+                arrows: Arrows {
+                    up: true,
+                    down: false,
+                    left: true,
+                    right: false,
+                },
+                score: Some(500),
+                text: Some(TextBubble {
+                    text: "Hola".to_owned(),
+                    anchor_x: 10,
+                    anchor_y: 20,
+                    scroll: 1,
+                    last_scroll: 2,
+                }),
+                found_item: Some(11),
+                carried: Some(CarriedItem {
+                    item: 8,
+                    x: -3,
+                    y: 4,
+                }),
+                map: true,
+                ended: Some(GameEnd::Won),
+                dialog: Some(vec!["Sí".to_owned()]),
+            }
+        );
+        assert_eq!(Hud::from(lost).ended, Some(GameEnd::Lost));
+    }
+
+    #[test]
+    fn each_pointer_kind_has_its_action() {
+        for (kind, action) in [
+            (PointerKind::Move, PointerAction::Move),
+            (PointerKind::PrimaryDown, PointerAction::PrimaryDown),
+            (PointerKind::PrimaryUp, PointerAction::PrimaryUp),
+            (PointerKind::SecondaryDown, PointerAction::SecondaryDown),
+            (PointerKind::SecondaryUp, PointerAction::SecondaryUp),
+            (PointerKind::Leave, PointerAction::Leave),
+        ] {
+            assert_eq!(PointerAction::from(kind), action);
+        }
+    }
+
+    #[test]
     fn a_time_out_of_range_is_zero() {
         assert_eq!(duration(f64::NAN), Duration::ZERO);
         assert_eq!(duration(-5.0), Duration::ZERO);

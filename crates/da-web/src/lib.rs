@@ -79,13 +79,7 @@ impl WebGame {
         let game = GameData::from_bytes(daw, exe)?;
         let mut play = Play::new(game, first_zone);
         play.set_world_seed(da_frontend::random_world_seed(entropy()));
-        Ok(Self {
-            play,
-            gamepads: HashMap::new(),
-            world_file: None,
-            ui: None,
-            bench: None,
-        })
+        Ok(Self::with_play(play))
     }
 
     /// Starts a game in a new generated world, in its center zone.
@@ -368,7 +362,148 @@ impl WebGame {
     }
 }
 
+impl WebGame {
+    fn with_play(play: Play) -> Self {
+        Self {
+            play,
+            gamepads: HashMap::new(),
+            world_file: None,
+            ui: None,
+            bench: None,
+        }
+    }
+}
+
 /// A time of the page clock. A time that is not a number or is before zero is zero.
 fn duration(time_ms: f64) -> Duration {
     Duration::try_from_secs_f64(time_ms / 1000.0).unwrap_or_default()
+}
+
+/// The errors of [`WebGame`] are `JsError`s, which exist only in a browser: the tests here
+/// cannot make one.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn game() -> WebGame {
+        WebGame::with_play(Play::new(da_engine::test_game::game(), 0))
+    }
+
+    #[test]
+    fn the_profile_keeps_the_options_and_the_exit() {
+        let mut game = game();
+        game.load_profile("[OPTIONS]\r\nDifficulty=80\r\n");
+        let changes = game.profile_changes();
+        game.exit();
+        assert!(game.profile_changes() > changes);
+        let text = game.profile_text();
+        assert!(text.contains("Difficulty=80\r\n"), "{text}");
+        assert!(text.contains("MIDILoad=1\r\n"), "{text}");
+    }
+
+    #[test]
+    fn the_page_gets_the_names_of_the_files_to_look_for() {
+        let mut data = da_engine::test_game::game();
+        data.sounds = vec!["PUSH.WAV".to_owned()];
+        let game = WebGame::with_play(Play::new(data, 0));
+        assert!(game.sound_files().contains(&"push.wav".to_owned()));
+        assert_eq!(WebGame::driver_file_names(), ["msadlib.drv", "sb16.vxd"]);
+        assert_eq!(WebGame::help_file_name(), "deskadv.hlp");
+        assert_eq!(WebGame::world_file_name(), "SAVEGAME.WLD");
+        assert_eq!(
+            WebGame::sound_font_file_name(),
+            da_frontend::SOUND_FONT_FILE
+        );
+        assert_eq!(WebGame::bench_seed_count(), BENCHMARK_SEEDS.len());
+    }
+
+    #[test]
+    fn a_page_text_takes_its_values_and_an_unknown_language_is_english() {
+        let text = |language: &str, count: &str| {
+            WebGame::page_text(
+                language,
+                "web-files-found",
+                vec!["count".to_owned()],
+                vec![count.to_owned()],
+            )
+        };
+        assert_eq!(WebGame::languages(), ["en", "es"]);
+        assert!(text("en", "3").contains('3'), "{}", text("en", "3"));
+        assert_ne!(text("en", "3"), text("es", "3"));
+        assert_eq!(text("xx", "3"), text("en", "3"));
+    }
+
+    #[test]
+    fn with_no_sound_files_the_mix_is_silence_of_the_asked_length() {
+        let mut game = game();
+        assert_eq!(WebGame::audio_rate(), AUDIO_RATE);
+        game.set_minimized(true);
+        game.set_minimized(false);
+        assert_eq!(game.mix_audio(64), [0.0; 64]);
+    }
+
+    #[test]
+    fn a_file_that_is_no_world_gives_a_log_line_once() {
+        let mut game = game();
+        game.play.start(0).expect("zone 0");
+        game.take_log();
+        assert_eq!(game.world_file_now(), None, "the test game cannot save");
+        game.open_world(b"not a world", 10.0);
+        assert_eq!(
+            game.take_log(),
+            ["Abrir Mundo: the file is not a world file"]
+        );
+        assert_eq!(game.take_log(), Vec::<String>::new());
+        assert_eq!(game.take_world_file(), None);
+    }
+
+    #[test]
+    fn the_end_of_the_keys_stops_a_held_walk_key() {
+        use da_input::{Change, KeyCode};
+        let status = |release: bool| {
+            let mut game = game();
+            game.play.start(0).expect("zone 0");
+            game.play.advance_to(Duration::ZERO);
+            let key = Some(KeyCode::ArrowDown);
+            game.play
+                .key(Device::KEYBOARD, key, None, Change::Down, Duration::ZERO);
+            if release {
+                game.release_keyboard(0.0);
+            }
+            for step in 0..100 {
+                game.play.advance_to(duration(f64::from(step) * 20.0));
+            }
+            game.play.status()
+        };
+        assert_ne!(status(false), status(true));
+    }
+
+    #[test]
+    fn a_speech_for_the_page_needs_debug_mode() {
+        let mut game = game();
+        game.play.start(0).expect("zone 0");
+        game.debug_show_text("Hola");
+        assert_eq!(game.play.hud().text, None);
+        game.play.set_debug_mode(true);
+        game.debug_show_text("Hola");
+        assert_eq!(game.play.hud().text.expect("a speech").text, "Hola");
+        assert_eq!(WebGame::debug_allowed(), cfg!(feature = "dev-tools"));
+    }
+
+    #[test]
+    fn without_a_benchmark_there_are_no_counts() {
+        let mut game = game();
+        assert_eq!(game.bench_stats(), "");
+        game.bench = Some(Autoplay::new(1));
+        assert!(game.bench_stats().starts_with("{\"texts\":0,\"items\":0,"));
+        game.bench_stop();
+        assert_eq!(game.bench_stats(), "");
+    }
+
+    #[test]
+    fn a_time_out_of_range_is_zero() {
+        assert_eq!(duration(f64::NAN), Duration::ZERO);
+        assert_eq!(duration(-5.0), Duration::ZERO);
+        assert_eq!(duration(1500.0), Duration::from_millis(1500));
+    }
 }
