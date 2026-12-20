@@ -103,6 +103,96 @@ pub struct Trigger {
     pub used_item: Option<(Position, u16)>,
 }
 
+/// The zone and the world cell that the conditions of a script test. The interpreter tests
+/// the current ones; a program that plans ahead can test others.
+#[derive(Debug, Clone, Copy)]
+pub struct Place<'a> {
+    pub zone: u16,
+    pub state: &'a ZoneState,
+    pub cell: Option<&'a generator::Cell>,
+}
+
+impl Trigger {
+    /// Whether the condition `command` is true in `place` after this trigger.
+    #[must_use]
+    pub fn holds(&self, command: &Command, world: &World, place: Place) -> bool {
+        let Place { zone, state, cell } = place;
+        let [a0, a1, a2, a3, a4] = command.arguments;
+        let has_item =
+            |item: i16| item_tile(item).is_some_and(|item| world.inventory.contains(&item));
+        match command.opcode {
+            c::STANDING_ON => {
+                self.standing.is_some()
+                    && self.standing == position(a0, a1)
+                    && tile_is(state, position(a0, a1), FLOOR_LAYER, a2)
+            }
+            c::BUMP_INTO => {
+                self.bumped.is_some()
+                    && self.bumped == position(a0, a1)
+                    && tile_is(state, position(a0, a1), OBJECT_LAYER, a2)
+            }
+            // Item -1 is the item that the current world cell needs; a negative item, also
+            // when the cell needs none, accepts any item (`seg3:0x2B95`).
+            c::USE_ITEM_ON => self.used_item.is_some_and(|(target, item)| {
+                let wanted = if a4 == -1 {
+                    word(cell.and_then(|cell| cell.needed_item))
+                } else {
+                    a4
+                };
+                position(a0, a1) == Some(target)
+                    && layer(a2).is_some_and(|layer| state.tile(target, layer) == item_tile(a3))
+                    && (wanted < 0 || item_tile(wanted) == Some(item))
+            }),
+            // Also: the zone is not on the world map, or the current cell is not visited
+            // (`seg3:0x2BF4`).
+            c::ZONE_SET_UP => {
+                self.set_up
+                    && world.map.as_ref().is_none_or(|map| {
+                        !map.cells.iter().any(|cell| cell.zone == Some(zone))
+                            || cell.is_some_and(|cell| !cell.visited)
+                    })
+            }
+            c::HEALTH_BELOW => world.health.value() < a0,
+            c::GAME_WON => world.ended == Some(GameEnd::Won),
+            c::GAME_LOST => world.ended == Some(GameEnd::Lost),
+            c::ZONE_ENTERED => self.entered,
+            c::AFTER_ZONE_CHANGE => self.after_zone_change,
+            c::COUNTER_IS => state.counter == a0,
+            // Item -1 is the item that the current world cell gives (`seg3:0x2C9F`).
+            c::HAS_ITEM if a0 == -1 => cell
+                .and_then(|cell| cell.given_item)
+                .is_some_and(|item| world.inventory.contains(&item)),
+            c::HAS_ITEM => has_item(a0),
+            c::PUZZLE_SOLVED => cell.is_some_and(|cell| cell.finished),
+            c::REQUIRED_ITEM_IS => cell.is_some_and(|cell| word(cell.needed_item) == a0),
+            c::MISSION_ITEM_IS => world
+                .map
+                .as_ref()
+                .is_some_and(|map| word(map.goal_item) == a0),
+            c::RANDOM_ROLLED => state.random >= 0,
+            c::RANDOM_ABOVE => state.random > a0,
+            c::RANDOM_IS => state.random == a0,
+            c::RANDOM_BELOW => state.random < a0,
+            c::CHARACTER_IS_DEAD => usize::try_from(a0)
+                .ok()
+                .and_then(|index| state.characters.get(index))
+                .is_some_and(|placed| placed.character.is_none()),
+            c::ALL_CHARACTERS_DEAD => state
+                .characters
+                .iter()
+                .all(|placed| placed.character.is_none()),
+            c::TILE_AT_IS => position(a1, a2)
+                .zip(layer(a3))
+                .is_some_and(|(cell, layer)| state.tile(cell, layer) == item_tile(a0)),
+            ALWAYS_TRUE_CONDITION => true,
+            opcode if opcode > LAST_KNOWN_CONDITION => true,
+            // The engine has no click on the play area as a script trigger, so "clicked on"
+            // is false. No script of the game uses it.
+            _ => false,
+        }
+    }
+}
+
 /// Text that the game shows until the player presses the action button.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
@@ -262,82 +352,12 @@ impl ScriptRun {
     }
 
     fn holds(&self, command: &Command, world: &World) -> bool {
-        let [a0, a1, a2, a3, a4] = command.arguments;
-        let state = world.zone_state();
-        let has_item =
-            |item: i16| item_tile(item).is_some_and(|item| world.inventory.contains(&item));
-        match command.opcode {
-            c::STANDING_ON => {
-                self.trigger.standing.is_some()
-                    && self.trigger.standing == position(a0, a1)
-                    && tile_is(state, position(a0, a1), FLOOR_LAYER, a2)
-            }
-            c::BUMP_INTO => {
-                self.trigger.bumped.is_some()
-                    && self.trigger.bumped == position(a0, a1)
-                    && tile_is(state, position(a0, a1), OBJECT_LAYER, a2)
-            }
-            // Item -1 is the item that the current world cell needs; a negative item, also
-            // when the cell needs none, accepts any item (`seg3:0x2B95`).
-            c::USE_ITEM_ON => self.trigger.used_item.is_some_and(|(cell, item)| {
-                let wanted = if a4 == -1 {
-                    word(current_cell(world).and_then(|cell| cell.needed_item))
-                } else {
-                    a4
-                };
-                position(a0, a1) == Some(cell)
-                    && layer(a2).is_some_and(|layer| state.tile(cell, layer) == item_tile(a3))
-                    && (wanted < 0 || item_tile(wanted) == Some(item))
-            }),
-            // Also: the zone is not on the world map, or the current cell is not visited
-            // (`seg3:0x2BF4`).
-            c::ZONE_SET_UP => {
-                self.trigger.set_up
-                    && world.map.as_ref().is_none_or(|map| {
-                        !map.cells.iter().any(|cell| cell.zone == Some(world.zone))
-                            || !map.current_cell().visited
-                    })
-            }
-            c::HEALTH_BELOW => world.health.value() < a0,
-            c::GAME_WON => world.ended == Some(GameEnd::Won),
-            c::GAME_LOST => world.ended == Some(GameEnd::Lost),
-            c::ZONE_ENTERED => self.trigger.entered,
-            c::AFTER_ZONE_CHANGE => self.trigger.after_zone_change,
-            c::COUNTER_IS => state.counter == a0,
-            // Item -1 is the item that the current world cell gives (`seg3:0x2C9F`).
-            c::HAS_ITEM if a0 == -1 => current_cell(world)
-                .and_then(|cell| cell.given_item)
-                .is_some_and(|item| world.inventory.contains(&item)),
-            c::HAS_ITEM => has_item(a0),
-            c::PUZZLE_SOLVED => current_cell(world).is_some_and(|cell| cell.finished),
-            c::REQUIRED_ITEM_IS => {
-                current_cell(world).is_some_and(|cell| word(cell.needed_item) == a0)
-            }
-            c::MISSION_ITEM_IS => world
-                .map
-                .as_ref()
-                .is_some_and(|map| word(map.goal_item) == a0),
-            c::RANDOM_ROLLED => state.random >= 0,
-            c::RANDOM_ABOVE => state.random > a0,
-            c::RANDOM_IS => state.random == a0,
-            c::RANDOM_BELOW => state.random < a0,
-            c::CHARACTER_IS_DEAD => usize::try_from(a0)
-                .ok()
-                .and_then(|index| state.characters.get(index))
-                .is_some_and(|placed| placed.character.is_none()),
-            c::ALL_CHARACTERS_DEAD => state
-                .characters
-                .iter()
-                .all(|placed| placed.character.is_none()),
-            c::TILE_AT_IS => position(a1, a2)
-                .zip(layer(a3))
-                .is_some_and(|(cell, layer)| state.tile(cell, layer) == item_tile(a0)),
-            ALWAYS_TRUE_CONDITION => true,
-            opcode if opcode > LAST_KNOWN_CONDITION => true,
-            // The engine has no click on the play area as a script trigger, so "clicked on"
-            // is false. No script of the game uses it.
-            _ => false,
-        }
+        let place = Place {
+            zone: world.zone,
+            state: world.zone_state(),
+            cell: current_cell(world),
+        };
+        self.trigger.holds(command, world, place)
     }
 
     fn execute(
@@ -398,9 +418,7 @@ impl ScriptRun {
                 state.counter = state.counter.saturating_add(a0);
             }
             i::PLAY_SOUND => {
-                if let Ok(sound) = u16::try_from(a0) {
-                    events.push(Event::Sound { sound });
-                }
+                events.extend(u16::try_from(a0).map(|sound| Event::Sound { sound }));
                 self.played_sound = true;
             }
             // The original divides by 0 when the range is 0; the engine gives 0.
@@ -447,6 +465,7 @@ impl ScriptRun {
                     self.next_zone = Some(zone);
                 }
             }
+            i::NO_DROP_SOUND => self.played_sound = true,
             opcode => events.push(Event::NotImplemented { opcode }),
         }
         None

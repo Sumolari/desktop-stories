@@ -654,6 +654,12 @@ impl Play {
         &self.game
     }
 
+    /// The state of the game. `None` while the start-up image shows.
+    #[must_use]
+    pub fn game_state(&self) -> Option<&GameState> {
+        self.session.as_ref().map(Session::state)
+    }
+
     #[must_use]
     pub fn last_zone(&self) -> u16 {
         u16::try_from(self.game.zones.len().saturating_sub(1)).unwrap_or(u16::MAX)
@@ -1008,7 +1014,7 @@ impl Play {
     fn sync_active(&mut self) {
         let active = self.window_active && self.dialog.is_none() && !self.ui_overlay_open();
         if let Some(session) = &mut self.session
-            && active == session.state().controls.inactive
+            && active == session.state_after_queue(&self.game).controls.inactive
         {
             session.queue(Command::Active(active));
         }
@@ -1835,7 +1841,7 @@ impl Play {
     pub fn paused(&self) -> bool {
         self.session
             .as_ref()
-            .is_some_and(|session| session.state().controls.paused)
+            .is_some_and(|session| session.state_after_queue(&self.game).controls.paused)
     }
 
     /// Pauses the game or lets it go on, as "Pausa" ([`UiAction::Pause`]) does, but only
@@ -2170,6 +2176,10 @@ impl Play {
                 match *event {
                     Event::Sound { sound } => self.audio.sound(sound),
                     Event::ProgramWave { resource } => self.audio.program_wave(resource),
+                    Event::NotImplemented { opcode } => {
+                        self.log
+                            .push(format!("not implemented: instruction {opcode}"));
+                    }
                     _ => {}
                 }
             }
@@ -2854,6 +2864,28 @@ mod tests {
         wait(&mut play, 1000);
         assert!(!paused(&play));
         assert!(tick(&play) > before);
+    }
+
+    #[test]
+    fn a_pause_that_ends_before_the_next_tick_does_not_stay() {
+        let mut play = Play::new(test_game::game(), 0);
+        play.start(0).unwrap();
+        let mut time = Duration::from_secs(1);
+        play.advance_to(time);
+        let controls = |play: &Play| play.session.as_ref().unwrap().state().controls.clone();
+        let pauses: [fn(&mut Play, bool, Duration); 4] = [
+            |play, pause, time| play.set_window_active(!pause, time),
+            |play, pause, time| play.set_overlay_open(pause, time),
+            |play, pause, _| play.set_journal_open(pause),
+            |play, pause, time| play.set_paused(pause, time),
+        ];
+        for pause in pauses {
+            pause(&mut play, true, time);
+            pause(&mut play, false, time);
+            time += Duration::from_secs(1);
+            play.advance_to(time);
+            assert!(!controls(&play).inactive && !controls(&play).paused);
+        }
     }
 
     #[test]

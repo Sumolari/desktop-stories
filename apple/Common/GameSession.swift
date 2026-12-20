@@ -42,14 +42,14 @@ final class GameSession {
          finePointer: Bool, keepsGame: Bool = false) {
         self.game = game
         bench = Bench.fromArguments(game: game)
-        self.keepsGame = keepsGame && bench == nil
+        self.keepsGame = keepsGame && bench == nil && Playtest.folder == nil
         let profile = (try? String(contentsOf: GameFiles.profileURL, encoding: .utf8)) ?? ""
         game.loadProfile(text: profile)
         savedProfileChanges = game.profileChanges()
         Self.addFiles(game: game, files: files)
         game.uiStart(
             platform: platform, touchScreen: touchScreen, finePointer: finePointer,
-            debug: Self.debug)
+            debug: Self.debug && Playtest.folder == nil)
         // The languages of the system for this app: on iOS the language of the app in
         // Settings comes first.
         game.uiSetSystemLanguages(tags: Locale.preferredLanguages)
@@ -57,7 +57,13 @@ final class GameSession {
         game.uiSetGameFiles(files: UiGameFiles(
             data: given.data, program: given.program, sounds: UInt32(given.sounds),
             music: UInt32(given.music), help: given.help))
-        if let bench {
+        if let folder = Playtest.folder {
+            do {
+                try game.playtestStart(folder: folder.path, timeMs: Self.now)
+            } catch {
+                fatalError("play test: \(error)")
+            }
+        } else if let bench {
             bench.start(now: Self.now)
         } else if self.keepsGame, let bytes = try? Data(contentsOf: Self.keptGameURL) {
             game.openWorld(bytes: bytes, timeMs: Self.now)

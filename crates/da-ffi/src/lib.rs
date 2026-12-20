@@ -248,9 +248,24 @@ struct Inner {
     log: Vec<String>,
     /// The scripted player of the benchmark ([`Game::bench_start`]).
     bench: Option<Autoplay>,
+    /// The player of the play test ([`Game::playtest_start`]).
+    #[cfg(feature = "playtest")]
+    pilot: Option<da_pilot::Pilot>,
 }
 
 impl Inner {
+    /// The play test gives all the input.
+    #[cfg_attr(
+        not(feature = "playtest"),
+        expect(clippy::unused_self, reason = "only the play test uses it")
+    )]
+    const fn takes_input(&self) -> bool {
+        #[cfg(feature = "playtest")]
+        return self.pilot.is_none();
+        #[cfg(not(feature = "playtest"))]
+        true
+    }
+
     fn collect_requests(&mut self) {
         for request in self.play.take_requests() {
             let Request::SaveWorld { name, bytes } = request;
@@ -279,6 +294,8 @@ impl Game {
                 requests: Vec::new(),
                 log: Vec::new(),
                 bench: None,
+                #[cfg(feature = "playtest")]
+                pilot: None,
             }),
             ui: std::sync::Mutex::new(None),
         }
@@ -638,6 +655,41 @@ impl Game {
     /// Ends the benchmark: the scripted player stops.
     pub fn bench_stop(&self) {
         self.lock().bench = None;
+    }
+
+    /// Plays the plan in `folder` (`da_pilot::Pilot`) from now on: the game then takes no
+    /// other input.
+    ///
+    /// # Errors
+    /// Returns an error when the plan cannot be read, or when the app was built without the
+    /// play test.
+    #[cfg_attr(
+        not(feature = "playtest"),
+        expect(unused_variables, reason = "only the play test uses them")
+    )]
+    pub fn playtest_start(&self, folder: &str, time_ms: f64) -> Result<(), GameError> {
+        #[cfg(feature = "playtest")]
+        {
+            let mut inner = self.lock();
+            let folder = std::path::Path::new(folder);
+            let pilot = da_pilot::Pilot::start(folder, &mut inner.play, duration(time_ms));
+            inner.pilot = Some(pilot.map_err(failed)?);
+            Ok(())
+        }
+        #[cfg(not(feature = "playtest"))]
+        Err(failed("this build has no play test"))
+    }
+
+    /// The play test ended and wrote its result.
+    pub fn playtest_over(&self) -> bool {
+        #[cfg(feature = "playtest")]
+        return self
+            .lock()
+            .pilot
+            .as_ref()
+            .is_some_and(da_pilot::Pilot::done);
+        #[cfg(not(feature = "playtest"))]
+        false
     }
 
     /// The play area alone; with `with_text`, with the text bubble of the original.

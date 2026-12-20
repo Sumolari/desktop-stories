@@ -8,7 +8,7 @@
 #   messages of crates/da-i18n/locales/*.ftl.
 #
 # Run it in the development shell (`da-apple core`). PROFILE=debug builds without
-# optimization. TARGETS (for example "aarch64-apple-darwin x86_64-apple-darwin") builds only
+# optimization, and PROFILE=playtest builds the play test (crates/da-playtest). TARGETS (for example "aarch64-apple-darwin x86_64-apple-darwin") builds only
 # those Rust targets, for a quick change on one platform: the other slices keep the
 # libraries of the last full build, which can be older.
 set -euo pipefail
@@ -18,6 +18,8 @@ profile="${PROFILE:-release}"
 cargo_profile=()
 if [ "$profile" = release ]; then
   cargo_profile=(--release)
+elif [ "$profile" = playtest ]; then
+  cargo_profile=(--profile playtest --features playtest)
 fi
 
 # The oldest systems that Xcode 27 builds for (SDKSettings.plist, MinimumDeploymentTarget).
@@ -39,8 +41,11 @@ for target in ${TARGETS:-${targets[@]}}; do
     --target "$target" "${cargo_profile[@]}"
 done
 
+# A target without a library of this profile keeps its release library.
 library() {
-  echo "$root/target/$1/$profile/libda_ffi.a"
+  local library="$root/target/$1/$profile/libda_ffi.a"
+  [ -f "$library" ] || library="$root/target/$1/release/libda_ffi.a"
+  echo "$library"
 }
 
 build="$root/apple/build"

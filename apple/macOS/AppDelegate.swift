@@ -17,7 +17,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         NSWindow.allowsAutomaticWindowTabbing = false
         NSApplication.shared.mainMenu = menu()
         startOrAsk()
-        NSApplication.shared.activate(ignoringOtherApps: true)
+        if Playtest.folder == nil {
+            NSApplication.shared.activate(ignoringOtherApps: true)
+        }
     }
 
     /// Starts the game in its window when the game files are there, else shows the files
@@ -63,6 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         // the saved size is not used.
         let asked = ProcessInfo.processInfo.environment["DA_WINDOW_SIZE"]?
             .split(separator: "x").compactMap { Double($0) }
+            ?? (Playtest.folder == nil ? nil : [size.width, size.height])
         if let asked, asked.count == 2 {
             size = NSSize(width: asked[0], height: asked[1])
         }

@@ -21,3 +21,11 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 3
+
+# The play test (crates/da-playtest): fast, with all the checks and the line numbers.
+[profile.playtest]
+inherits = "release"
+debug-assertions = true
+overflow-checks = true
+debug = "line-tables-only"
+strip = "none"

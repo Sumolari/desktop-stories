@@ -420,6 +420,9 @@ impl Game {
     pub fn ui_menu(&self, command: UiMenuCommand, time_ms: f64) {
         use da_ui_model::dialogs::DialogId;
         self.with_ui(|host, inner| {
+            if !inner.takes_input() {
+                return;
+            }
             let (play, time) = (&mut inner.play, duration(time_ms));
             match command {
                 UiMenuCommand::NewGame => host.open_dialog(play, DialogId::NewGame, time),
@@ -486,10 +489,20 @@ impl Game {
 
     /// Runs the UI and the game to `time_ms` and draws the frame if it changed. Gives whether
     /// there are new pixels: on the CPU path, show [`Game::ui_cpu_frame`] then.
+    ///
+    /// # Panics
+    /// The play test stops the app when it cannot write its files: the supervisor then
+    /// tells the error.
     pub fn ui_frame(&self, time_ms: f64) -> bool {
         self.with_ui(|host, inner| {
             if let Some(bench) = &mut inner.bench {
                 inner.play.autoplay(bench, duration(time_ms));
+            }
+            #[cfg(feature = "playtest")]
+            if let Some(pilot) = &mut inner.pilot {
+                let frame = pilot.frame(host, &mut inner.play, duration(time_ms));
+                inner.collect_requests();
+                return frame.expect("the files of the play test can be written");
             }
             let changed = host.frame(&mut inner.play, duration(time_ms));
             inner.collect_requests();
@@ -618,6 +631,9 @@ impl Game {
 
     fn ui_event(&self, event: InputEvent, time_ms: f64) {
         self.with_ui(|host, inner| {
+            if !inner.takes_input() {
+                return;
+            }
             host.event(&mut inner.play, event, duration(time_ms));
             inner.collect_requests();
         });

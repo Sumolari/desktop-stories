@@ -547,6 +547,7 @@ dependencies = [
  "da-formats",
  "da-frontend",
  "da-input",
+ "da-pilot",
  "da-title-logo",
  "da-ui-host",
  "da-ui-model",
@@ -612,6 +613,40 @@ dependencies = [
  "da-render",
  "da-script",
  "png",
+]
+
+[[package]]
+name = "da-pilot"
+version = "0.1.0"
+dependencies = [
+ "da-engine",
+ "da-formats",
+ "da-frontend",
+ "da-player",
+ "da-ui-host",
+ "da-ui-model",
+]
+
+[[package]]
+name = "da-player"
+version = "0.1.0"
+dependencies = [
+ "da-engine",
+ "da-formats",
+]
+
+[[package]]
+name = "da-playtest"
+version = "0.1.0"
+dependencies = [
+ "da-engine",
+ "da-formats",
+ "da-frontend",
+ "da-pilot",
+ "da-player",
+ "da-ui-host",
+ "da-ui-model",
+ "serde_json",
 ]
 
 [[package]]

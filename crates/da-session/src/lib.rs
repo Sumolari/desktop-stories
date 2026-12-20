@@ -4,6 +4,7 @@
 //! gives their outcomes. The session has no clock, so it runs the same everywhere and
 //! tests can give it any times.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::time::Duration;
 
@@ -79,6 +80,21 @@ impl Session {
     #[must_use]
     pub fn state(&self) -> &GameState {
         &self.state
+    }
+
+    /// The state after the commands that wait for the next tick, or for the end of a script
+    /// wait. A front end compares with it before it queues a command that depends on the
+    /// pause.
+    #[must_use]
+    pub fn state_after_queue(&self, game: &GameData) -> Cow<'_, GameState> {
+        let changes_pause =
+            |command: &&Command| matches!(command, Command::Pause | Command::Active(_));
+        self.queued
+            .iter()
+            .filter(changes_pause)
+            .fold(Cow::Borrowed(&self.state), |state, &command| {
+                Cow::Owned(state.apply(game, command).state)
+            })
     }
 
     /// To change the state outside the rules, for debug tools and options such as the

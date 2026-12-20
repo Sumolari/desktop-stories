@@ -67,6 +67,9 @@ struct GameFiles {
     }
 
     static var appSupport: URL {
+        if let folder = Playtest.folder {
+            return folder
+        }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let folder = base.appendingPathComponent("DeskAdv", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

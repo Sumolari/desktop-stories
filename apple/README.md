@@ -95,6 +95,14 @@ game cannot be saved during a speech, with the map open, during a zone change or
 end of a world: then the last kept file stays. This is not in the original; the macOS app
 starts a new world, as the original.
 
+## Play test (macOS)
+
+`da-apple playtest` builds the macOS app for the play test in `apple/build/playtest`: a debug
+build with the feature `playtest` of `da-ffi` and the Cargo profile `playtest`. Then the
+release core goes back into `apple/build/DaFFI.xcframework` for the other builds. With
+`--playtest FOLDER` the app plays the plan in the folder by itself and stops. Start it with
+`da-playtest run --app` (see `crates/da-playtest/README.md`).
+
 ## Benchmark (iOS)
 
 A debug build plays the benchmark seeds with the scripted player of the web benchmark

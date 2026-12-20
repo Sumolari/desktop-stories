@@ -1,0 +1,184 @@
+//! The keyboard and the mouse of the pilot: they make the events that a player makes.
+
+use da_engine::{Buttons, cell_center_in_view};
+use da_frontend::Play;
+use da_player::Intent;
+use da_ui_model::IntRect;
+use da_ui_model::hud_geometry::PLAY_AREA_PIXELS;
+use da_ui_model::input::{InputEvent, PointerPhase};
+
+use crate::record::{key, mouse};
+
+/// The keys of the game buttons with the default key settings.
+const KEYS: [(Buttons, &str, &str); 12] = [
+    (Buttons::UP, "ArrowUp", "ArrowUp"),
+    (Buttons::DOWN, "ArrowDown", "ArrowDown"),
+    (Buttons::LEFT, "ArrowLeft", "ArrowLeft"),
+    (Buttons::RIGHT, "ArrowRight", "ArrowRight"),
+    (Buttons::UP_LEFT, "Home", "Home"),
+    (Buttons::UP_RIGHT, "PageUp", "PageUp"),
+    (Buttons::DOWN_LEFT, "End", "End"),
+    (Buttons::DOWN_RIGHT, "PageDown", "PageDown"),
+    (Buttons::ACTION, "KeyE", "e"),
+    (Buttons::ATTACK, "Space", " "),
+    (Buttons::PUSH, "ShiftLeft", "Shift"),
+    (Buttons::MAP, "KeyM", "m"),
+];
+
+/// The number keys select the first items; the key for the next item selects the others.
+const NUMBERED_ITEMS: usize = 9;
+
+#[derive(Debug, Default)]
+pub struct Hands {
+    held: Buttons,
+}
+
+impl Hands {
+    /// The events that do `intent`. `view` is the clear view of the play area in device
+    /// pixels.
+    pub fn events(
+        &mut self,
+        intent: Intent,
+        play: &Play,
+        view: Option<IntRect>,
+    ) -> Vec<InputEvent> {
+        let mut events = Vec::new();
+        let tap = |held: Buttons, button: Buttons| {
+            if held.contains(button) {
+                Buttons::NONE
+            } else {
+                button
+            }
+        };
+        let hold = match intent {
+            Intent::Hold(buttons) => buttons,
+            Intent::CloseText => tap(self.held, Buttons::ACTION),
+            Intent::TakeFoundItem => tap(self.held, Buttons::ATTACK),
+            Intent::CloseMap => tap(self.held, Buttons::MAP),
+            Intent::UseOnHero { .. } | Intent::UseAt { .. } | Intent::Stop(_) => Buttons::NONE,
+        };
+        self.hold(hold, &mut events);
+        match intent {
+            Intent::UseOnHero { item } if select(play, item, &mut events) => {
+                press("KeyF", "f", &mut events);
+            }
+            Intent::UseAt { item, at } => {
+                if let (Some(view), Some(state)) = (view, play.game_state())
+                    && select(play, item, &mut events)
+                {
+                    let world = &state.world;
+                    let width = world.current_zone().width;
+                    let pixel = cell_center_in_view(width, world.hero.position, at);
+                    let (x, y) = surface_point(view, pixel.x, pixel.y);
+                    for phase in [
+                        PointerPhase::Move,
+                        PointerPhase::Down,
+                        PointerPhase::Up,
+                        PointerPhase::Leave,
+                    ] {
+                        events.push(mouse(phase, x, y));
+                    }
+                }
+            }
+            _ => {}
+        }
+        events
+    }
+
+    /// The events that release all the keys.
+    pub fn release(&mut self) -> Vec<InputEvent> {
+        let mut events = Vec::new();
+        self.hold(Buttons::NONE, &mut events);
+        events
+    }
+
+    fn hold(&mut self, hold: Buttons, events: &mut Vec<InputEvent>) {
+        let shift = hold.contains(Buttons::PUSH);
+        for (buttons, down) in [
+            (self.held.without(hold), false),
+            (hold.without(self.held), true),
+        ] {
+            for (button, code, name) in KEYS {
+                if buttons.contains(button) {
+                    events.push(key(code, name, down, shift));
+                }
+            }
+        }
+        self.held = hold;
+    }
+}
+
+/// A key goes down and up.
+pub fn press(code: &str, name: &str, events: &mut Vec<InputEvent>) {
+    events.push(key(code, name, true, false));
+    events.push(key(code, name, false, false));
+}
+
+/// Selects the item, if the hero has it and it is not selected.
+fn select(play: &Play, item: u16, events: &mut Vec<InputEvent>) -> bool {
+    let Some(index) = play
+        .game_state()
+        .and_then(|state| state.world.inventory.iter().position(|&each| each == item))
+    else {
+        return false;
+    };
+    if play
+        .selected_item()
+        .is_some_and(|selected| selected.index == index)
+    {
+        return true;
+    }
+    let number = index.min(NUMBERED_ITEMS - 1) + 1;
+    press(&format!("Digit{number}"), &number.to_string(), events);
+    for _ in NUMBERED_ITEMS..=index {
+        press("KeyX", "x", events);
+    }
+    true
+}
+
+/// The middle of a pixel of the play area on the surface.
+#[expect(clippy::cast_precision_loss, reason = "screen sizes are small")]
+fn surface_point(view: IntRect, x: i32, y: i32) -> (f32, f32) {
+    let at = |start: i32, size: u32, pixel: i32| {
+        start as f32 + (pixel as f32 + 0.5) / PLAY_AREA_PIXELS as f32 * size as f32
+    };
+    (at(view.x, view.width, x), at(view.y, view.height, y))
+}
+
+#[cfg(test)]
+mod tests {
+    use da_ui_model::input::play_point::play_area_pixel;
+
+    use super::*;
+
+    #[test]
+    fn a_surface_point_is_on_its_play_area_pixel() {
+        let view = IntRect {
+            x: 131,
+            y: 82,
+            width: 576,
+            height: 576,
+        };
+        for pixel in [0, 1, 144, 287] {
+            let (x, y) = surface_point(view, pixel, 287 - pixel);
+            assert_eq!(play_area_pixel(x, y, view), (pixel, 287 - pixel));
+        }
+    }
+
+    #[test]
+    fn a_held_key_goes_up_only_when_the_next_intent_does_not_hold_it() {
+        let mut hands = Hands::default();
+        let mut events = Vec::new();
+        hands.hold(Buttons::UP, &mut events);
+        hands.hold(Buttons::UP.with(Buttons::PUSH), &mut events);
+        assert_eq!(
+            events,
+            [
+                key("ArrowUp", "ArrowUp", true, false),
+                key("ShiftLeft", "Shift", true, true)
+            ]
+        );
+        assert_eq!(hands.release().len(), 2);
+        assert_eq!(hands.release(), []);
+    }
+}

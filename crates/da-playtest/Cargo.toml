@@ -1,0 +1,20 @@
+[package]
+name = "da-playtest"
+description = "Plays whole games of the program, again and again, and reports the problems"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+da-engine = { path = "../da-engine" }
+da-formats = { path = "../da-formats" }
+da-frontend = { path = "../da-frontend" }
+da-pilot = { path = "../da-pilot" }
+da-player = { path = "../da-player" }
+da-ui-host = { path = "../da-ui-host" }
+da-ui-model = { path = "../da-ui-model" }
+serde_json = "1"
+
+[lints]
+workspace = true

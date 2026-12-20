@@ -1,0 +1,18 @@
+[package]
+name = "da-pilot"
+description = "Plays a whole game through the UI with keys and clicks, records the play, and looks for problems"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+da-engine = { path = "../da-engine" }
+da-formats = { path = "../da-formats" }
+da-frontend = { path = "../da-frontend", default-features = false }
+da-player = { path = "../da-player" }
+da-ui-host = { path = "../da-ui-host" }
+da-ui-model = { path = "../da-ui-model" }
+
+[lints]
+workspace = true

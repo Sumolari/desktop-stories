@@ -43,7 +43,7 @@ pub use rng::Rng;
 pub use scene::{MapScene, Scene, SlideScene, Sprite};
 pub use score::ScoreRecord;
 pub use script::{
-    EntryCheck, Message, ScriptRun, Trigger, WAIT_UNIT, ZONE_CHANGE_TICKS_BEFORE_CHECKS,
+    EntryCheck, Message, Place, ScriptRun, Trigger, WAIT_UNIT, ZONE_CHANGE_TICKS_BEFORE_CHECKS,
     ZONE_CHANGE_TICKS_BETWEEN_CHECKS,
 };
 pub use state::{

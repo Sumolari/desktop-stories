@@ -69,6 +69,7 @@ pub mod instructions {
     pub const REMOVE_ITEM: u16 = 32;
     pub const MARK_PUZZLE_SOLVED: u16 = 33;
     pub const CHANGE_ZONE: u16 = 34;
+    pub const NO_DROP_SOUND: u16 = 35;
 }
 
 /// How sure the meaning is.
@@ -109,7 +110,7 @@ const fn op(
     })
 }
 
-use Certainty::{Confirmed, Likely, Unknown};
+use Certainty::{Confirmed, Likely};
 
 const XY: &[&str] = &["x", "y"];
 const XYL: &[&str] = &["x", "y", "layer"];
@@ -460,10 +461,11 @@ const INSTRUCTIONS: [Option<OpcodeInfo>; 36] = [
         "EXE: puts the hero at x, y; the zone changes after the check of all actions",
     ),
     op(
-        "unknown 35",
+        "no drop sound",
         &[],
-        Unknown,
-        "start of some trade and raft scenes",
+        Confirmed,
+        "EXE: seg3:0x33E8 sets the result bit of 'play sound', and seg4:0x4773 then plays \
+         no sound for the drop of the item; start of some trade and raft scenes",
     ),
 ];
 
@@ -550,6 +552,7 @@ mod tests {
             i::LOSE_GAME,
             i::MARK_PUZZLE_SOLVED,
             i::CHANGE_ZONE,
+            i::NO_DROP_SOUND,
         ];
         assert!(named_conditions.iter().all(|&op| condition(op).is_some()));
         assert!(

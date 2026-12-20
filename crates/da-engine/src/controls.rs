@@ -171,7 +171,8 @@ impl Heading {
 
     /// The cell one step from `position` in this direction, if it is not before the
     /// first row or column.
-    pub(crate) fn from(self, position: Position) -> Option<Position> {
+    #[must_use]
+    pub fn from(self, position: Position) -> Option<Position> {
         Some(Position {
             x: position.x.checked_add_signed(isize::from(self.dx))?,
             y: position.y.checked_add_signed(isize::from(self.dy))?,

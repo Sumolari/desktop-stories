@@ -971,7 +971,8 @@ mod tests {
     }
 
     #[test]
-    fn a_sound_of_the_use_item_check_replaces_the_sound_of_the_drop() {
+    fn the_use_item_check_replaces_or_stops_the_sound_of_the_drop() {
+        use da_formats::opcode::instructions::{NO_DROP_SOUND, PLAY_SOUND};
         let (mut game, mut state) = game_and_state();
         let rock = i16::try_from(CHARACTER_TILE).unwrap();
         let item = i16::try_from(ROCK_ITEM).unwrap();
@@ -987,10 +988,7 @@ mod tests {
                     da_formats::opcode::conditions::USE_ITEM_ON,
                     [2, 1, 1, rock, item],
                 )],
-                instructions: vec![command(
-                    da_formats::opcode::instructions::PLAY_SOUND,
-                    [5, 0, 0, 0, 0],
-                )],
+                instructions: vec![command(PLAY_SOUND, [5, 0, 0, 0, 0])],
             }],
         );
         let zone = state.world.zone_state_mut();
@@ -1000,6 +998,11 @@ mod tests {
         assert_eq!(sounds(&events), [5]);
         let events = run(&game, &mut state, &[row(5), cell_click(TARGET)]);
         assert_eq!(sounds(&events), [NO_GO_SOUND], "the check needs the rock");
+        if let Some(actions) = game.actions.get_mut(&0) {
+            actions[0].instructions = vec![command(NO_DROP_SOUND, [0; 5])];
+        }
+        let events = run(&game, &mut state, &[row(4), cell_click(TARGET)]);
+        assert_eq!(sounds(&events), []);
     }
 
     #[test]

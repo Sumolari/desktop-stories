@@ -1,5 +1,7 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::sync::Arc;
 
 use da_formats::GameData;
 use da_formats::character::{CharacterKind, ITEM_FRAME};
@@ -60,7 +62,7 @@ pub enum Direction {
     Right,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Position {
     pub x: usize,
     pub y: usize,
@@ -523,7 +525,9 @@ impl ZoneState {
         }
     }
 
-    fn hotspot_at(&self, position: Position) -> Option<&Hotspot> {
+    /// The first enabled hotspot at `position`.
+    #[must_use]
+    pub fn hotspot_at(&self, position: Position) -> Option<&Hotspot> {
         self.hotspots.iter().find(|hotspot| {
             hotspot.enabled != 0
                 && usize::from(hotspot.x) == position.x
@@ -552,8 +556,10 @@ impl ZoneState {
         !cell.iter().enumerate().any(blocks)
     }
 
-    /// The exit of the zone if it has one, else the free cell nearest to its centre.
-    fn arrival(&self, game: &GameData) -> Option<Position> {
+    /// The cell where a door into this zone puts the hero: the exit of the zone if it has
+    /// one, else the free cell nearest to its centre.
+    #[must_use]
+    pub fn arrival(&self, game: &GameData) -> Option<Position> {
         let exit = self
             .hotspots
             .iter()
@@ -595,10 +601,11 @@ pub struct World {
     /// Where the hero stood when going through a door, to go back to through a
     /// `DOOR_OUT` hotspot. The last door is on top.
     came_from: Vec<(u16, Position)>,
-    /// Every zone that the hero has visited, as it is now.
-    zones: BTreeMap<u16, ZoneState>,
+    /// Every zone that the hero has visited, as it is now. Each tick copies the world, and
+    /// most zones stay the same, so the copies share them.
+    zones: BTreeMap<u16, Arc<ZoneState>>,
     /// The changes of a generated world, for the zones that the hero has not visited yet.
-    zone_changes: ZoneChanges,
+    zone_changes: Arc<ZoneChanges>,
     /// The map of a generated world. `None` for a game that starts in a zone.
     pub map: Option<WorldMap>,
     /// Tiles that scripts drew on the screen with "draw tile over", in drawing order. The
@@ -664,8 +671,11 @@ impl World {
             swing,
             inventory,
             came_from,
-            zones,
-            zone_changes,
+            zones: zones
+                .into_iter()
+                .map(|(number, state)| (number, Arc::unwrap_or_clone(state)))
+                .collect(),
+            zone_changes: Arc::unwrap_or_clone(zone_changes),
             map,
             overlays,
             score,
@@ -709,8 +719,11 @@ impl World {
             swing,
             inventory,
             came_from,
-            zones,
-            zone_changes,
+            zones: zones
+                .into_iter()
+                .map(|(number, state)| (number, Arc::new(state)))
+                .collect(),
+            zone_changes: Arc::new(zone_changes),
             map,
             overlays,
             score,
@@ -748,8 +761,8 @@ impl World {
             swing: None,
             inventory: Vec::new(),
             came_from: Vec::new(),
-            zones: BTreeMap::from([(zone, state)]),
-            zone_changes,
+            zones: BTreeMap::from([(zone, Arc::new(state))]),
+            zone_changes: Arc::new(zone_changes),
             map: None,
             overlays: Vec::new(),
             score: ScoreRecord::default(),
@@ -764,9 +777,11 @@ impl World {
     /// # Panics
     /// Never: the world makes a state for a zone before the zone becomes the current zone.
     pub fn zone_state_mut(&mut self) -> &mut ZoneState {
-        self.zones
+        let state = self
+            .zones
             .get_mut(&self.zone)
-            .expect("the current zone always has a state")
+            .expect("the current zone always has a state");
+        Arc::make_mut(state)
     }
 
     #[must_use]
@@ -804,12 +819,12 @@ impl World {
         let state = match self.zones.entry(zone) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => match ZoneState::new(game, zone, &self.zone_changes) {
-                Some(state) => entry.insert(state),
+                Some(state) => entry.insert(Arc::new(state)),
                 None => return,
             },
         };
         if !state.set_up {
-            state.draw_hotspot_items();
+            Arc::make_mut(state).draw_hotspot_items();
         }
     }
 
@@ -817,7 +832,7 @@ impl World {
         let state = match self.zones.entry(zone) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => match ZoneState::new(game, zone, &self.zone_changes) {
-                Some(state) => entry.insert(state),
+                Some(state) => entry.insert(Arc::new(state)),
                 None => return false,
             },
         };
@@ -1047,6 +1062,22 @@ impl World {
         passage.is_some_and(|(zone, position)| self.enter(game, zone, Some(position)))
     }
 
+    /// The zone `number` as it is now: as the hero left it, or as it starts in this world.
+    /// `None` if the zone does not exist.
+    #[must_use]
+    pub fn zone_now(&self, game: &GameData, number: u16) -> Option<Cow<'_, ZoneState>> {
+        match self.zones.get(&number) {
+            Some(state) => Some(Cow::Borrowed(state)),
+            None => ZoneState::new(game, number, &self.zone_changes).map(Cow::Owned),
+        }
+    }
+
+    /// The zones and the cells that the doors out lead back to, the next one last.
+    #[must_use]
+    pub fn doors_back(&self) -> &[(u16, Position)] {
+        &self.came_from
+    }
+
     /// The zone and the cell where `tunnel` takes the hero, if it can.
     fn tunnel_exit(&self, game: &GameData, tunnel: Hotspot) -> Option<(u16, Position)> {
         let zone = tunnel.argument?;
@@ -1134,7 +1165,7 @@ impl World {
             }
         };
         for state in self.zones.values_mut() {
-            unblock(&mut state.hotspots);
+            unblock(&mut Arc::make_mut(state).hotspots);
         }
         let map_zones: Vec<u16> = self
             .map
@@ -1149,7 +1180,8 @@ impl World {
             else {
                 continue;
             };
-            unblock(self.zone_changes.hotspots.entry(zone).or_insert(hotspots));
+            let changes = Arc::make_mut(&mut self.zone_changes);
+            unblock(changes.hotspots.entry(zone).or_insert(hotspots));
         }
         count
     }

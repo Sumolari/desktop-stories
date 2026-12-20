@@ -71,6 +71,9 @@ final class GameHost: NSObject {
     // MARK: Frames
 
     private func startFrames() {
+        if Playtest.folder != nil {
+            startFramesWithoutDisplay()
+        }
         if #available(macOS 14.0, *) {
             let link = view.displayLink(target: self, selector: #selector(linkFired))
             link.add(to: .main, forMode: .common)
@@ -91,6 +94,16 @@ final class GameHost: NSObject {
         CVDisplayLinkStart(link)
     }
 
+    /// The play test goes on when the display sends no frames, for example when the screen
+    /// is locked.
+    private func startFramesWithoutDisplay() {
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+            guard let self, Self.now - self.lastFrame > 500 else { return }
+            self.step()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
     @objc private func linkFired() {
         step()
     }
@@ -104,6 +117,9 @@ final class GameHost: NSObject {
         updateCursor()
         serveRequests()
         session.finishFrame(now: now)
+        if game.playtestOver() {
+            NSApplication.shared.terminate(nil)
+        }
     }
 
     private func updateCursor() {

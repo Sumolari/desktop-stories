@@ -4,6 +4,7 @@
 #   project            make apple/DeskAdv.xcodeproj from apple/project.yml (XcodeGen)
 #   build [PLATFORM]   build the app without signing; PLATFORM is ios, tvos, macos or all
 #   release            build the release apps of macOS: universal, arm64 and x86_64
+#   playtest           build the macOS app for the play test (crates/da-playtest)
 #   open               open the project in Xcode
 set -euo pipefail
 
@@ -25,9 +26,20 @@ build() {
   local scheme="$1" destination="$2"
   xcode /usr/bin/xcodebuild -quiet -project "$apple/DeskAdv.xcodeproj" -scheme "$scheme" \
     -configuration Debug -destination "$destination" \
-    -derivedDataPath "$apple/build/DerivedData" \
+    -derivedDataPath "${3:-$apple/build/DerivedData}" \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
   echo "da-apple: built $scheme"
+}
+
+# The app has its own build folder. The other builds then get the release core back.
+playtest() {
+  local core="$root/tools/apple/build-core.sh"
+  export TARGETS=aarch64-apple-darwin
+  [ "$(uname -m)" = arm64 ] || TARGETS=x86_64-apple-darwin
+  trap 'PROFILE=release "$root/tools/apple/build-core.sh"' EXIT
+  PROFILE=playtest "$core"
+  build DeskAdv-macOS "platform=macOS,arch=$(uname -m)" "$apple/build/playtest"
+  ls -d "$apple"/build/playtest/Build/Products/Debug/*.app/Contents/MacOS/*
 }
 
 # The universal app is for the Mac App Store. The apps of one architecture are for the
@@ -78,12 +90,16 @@ case "${1:-}" in
     project
     release_macos
     ;;
+  playtest)
+    project
+    playtest
+    ;;
   open)
     [ -d "$apple/DeskAdv.xcodeproj" ] || project
     open "$apple/DeskAdv.xcodeproj"
     ;;
   *)
-    sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac
