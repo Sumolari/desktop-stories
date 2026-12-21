@@ -943,6 +943,26 @@ fn the_debug_world_has_the_goal_zone_right_of_the_start() {
     assert_eq!(Some(zone_now), goal.zone, "from zone {start_zone}");
 }
 
+/// A new game marks its start cell visited before the hero can move, as the original: a
+/// save of the QEMU snapshot `game-start` with no move has only the start cell visited
+/// (2026-12-21).
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn a_new_game_has_only_its_start_cell_visited() {
+    use da_engine::world_file;
+    let data = load();
+    let (world, zones) = original_world(&data);
+    let mut state = GameState::start_world(&data, &world, &zones).expect("the start");
+    while !world_file::can_save(&state) {
+        state = state.step(&data, Buttons::NONE).state;
+    }
+    let map = state.world.map.as_ref().expect("a world map");
+    let visited: Vec<_> = (0..map.cells.len())
+        .filter(|&index| map.cells[index].visited)
+        .collect();
+    assert_eq!(visited, [map.current.index()]);
+}
+
 /// A world file of a game in play loads as the same game, and gives the same file again.
 /// Bytes after the last field do not change the game, as in the original. (The world file that the original wrote at its start, `SAVEGAME.WLD` of the QEMU
 /// snapshot `game-start`, also gives the same file again, except the play time: see
