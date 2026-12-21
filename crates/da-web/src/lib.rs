@@ -78,7 +78,7 @@ impl WebGame {
         show_panics();
         let game = GameData::from_bytes(daw, exe)?;
         let mut play = Play::new(game, first_zone);
-        play.set_world_seed(da_frontend::random_world_seed(entropy()));
+        play.set_seed_source(entropy);
         Ok(Self::with_play(play))
     }
 

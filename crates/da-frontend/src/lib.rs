@@ -121,17 +121,18 @@ const SEED: u64 = 0;
 const SPEED_STEP: Duration = Duration::from_millis(10);
 /// The items of [`Action::TestItems`]: three healing items and one harmful item.
 const TEST_ITEMS: [u16; 4] = [696, 1085, 1133, 1038];
-/// The seed of the first new world of [`Play::new`]. The original takes the seeds from the
-/// clock; a fixed seed makes two sessions with the same keys play the same, as [`SEED`]
-/// does, for the tests. The hosts start from a random seed ([`random_world_seed`]).
+/// The seed of the first new world of [`Play::new`] with no seed source. The original takes
+/// each seed from the clock (`seg3:0xC1BC`); a fixed seed makes two sessions with the same
+/// keys play the same, as [`SEED`] does, for the tests. The hosts give a seed source
+/// ([`Play::set_seed_source`]).
 const FIRST_WORLD_SEED: i32 = 1;
 
 /// The largest seed of [`random_world_seed`]: half of the seeds, so that the generator can
 /// try the seeds after it.
 const MAX_RANDOM_WORLD_SEED: u64 = (i32::MAX / 2) as u64;
 
-/// A seed for the first new world (see [`Play::set_world_seed`]), from 1 to
-/// [`MAX_RANDOM_WORLD_SEED`], from `entropy`, a random number of the host.
+/// A world seed from 1 to [`MAX_RANDOM_WORLD_SEED`], from `entropy`, a random number of the
+/// host.
 #[must_use]
 pub fn random_world_seed(entropy: u64) -> i32 {
     i32::try_from(entropy % MAX_RANDOM_WORLD_SEED + 1).unwrap_or(FIRST_WORLD_SEED)
@@ -319,8 +320,15 @@ pub struct Play {
     edge_slid: bool,
     /// The difficulty of each new game (`OPTIONS`, `Difficulty`).
     difficulty: u16,
-    /// The first seed to try for the next world.
+    /// The first seed to try for the next world, when there is no seed source or the seed
+    /// is pinned.
     next_world_seed: i32,
+    /// A random number of the host for each new world and each try after a failed seed, as
+    /// the clock seeds of the original. `None`: the seeds count up from
+    /// `next_world_seed`.
+    seed_source: Option<fn() -> u64>,
+    /// The first seed of the next world from [`Play::set_world_seed`].
+    pinned_seed: Option<i32>,
     /// The seed that the player chose for the next new world (the New game dialog): that
     /// world comes from this seed alone (see [`Play::new_world_from_seed_command`]).
     chosen_seed: Option<i32>,
@@ -451,6 +459,8 @@ impl Play {
             edge_slid: false,
             difficulty: DEFAULT_DIFFICULTY,
             next_world_seed: FIRST_WORLD_SEED,
+            seed_source: None,
+            pinned_seed: None,
             chosen_seed: None,
             modifiers: Modifiers::default(),
             window_active: true,
@@ -867,8 +877,9 @@ impl Play {
     }
 
     /// Starts a new game in a new world of the generator, in its center zone, with the
-    /// tick length of the last game. Each world takes the next seed after the last world,
-    /// and the generator keeps its history from one world to the next.
+    /// tick length of the last game. Each world takes a seed from the seed source
+    /// ([`Play::set_seed_source`]), else the next seed after the last world, and the
+    /// generator keeps its history from one world to the next.
     ///
     /// The original builds a world and starts a game in it at its start, without a key
     /// (QEMU, 2026-12-09): a front end calls this after it gave the sound files to
@@ -884,6 +895,30 @@ impl Play {
     /// world, for example for a benchmark.
     pub const fn set_world_seed(&mut self, seed: i32) {
         self.next_world_seed = seed;
+        self.pinned_seed = Some(seed);
+    }
+
+    /// Each new world then takes its seed from `source`, a random number of the host, and
+    /// a failed seed a new one, as the original takes each seed from the clock.
+    pub fn set_seed_source(&mut self, source: fn() -> u64) {
+        self.seed_source = Some(source);
+    }
+
+    /// A new world of the generator with `options`, from the seed source, else from the
+    /// seeds from `next_world_seed` on.
+    fn generate_world(
+        &mut self,
+        options: &generator::Options,
+    ) -> Result<generator::GeneratedWorld, String> {
+        let pinned = self.pinned_seed.take();
+        if let (None, Some(source)) = (pinned, self.seed_source) {
+            let seeds = std::iter::repeat_with(|| random_world_seed(source()));
+            return generator::generate(&self.game, &mut self.zone_memory, options, seeds)
+                .ok_or_else(|| "no seed gives a world".to_owned());
+        }
+        let first = pinned.unwrap_or(self.next_world_seed);
+        generator::generate(&self.game, &mut self.zone_memory, options, first..)
+            .ok_or_else(|| format!("no seed from {first} on gives a world"))
     }
 
     /// [`Play::start_world`]; a replay sets the replay flag of the new game.
@@ -893,8 +928,7 @@ impl Play {
         } else {
             self.chosen_seed.take()
         };
-        let first = chosen.unwrap_or(self.next_world_seed);
-        let world = if chosen.is_some() {
+        let world = if let Some(first) = chosen {
             let options = seeded_world_options(self.world_options.world_size);
             self.zone_memory = generator::ZoneMemory::new(&self.game);
             generator::generate(
@@ -903,16 +937,12 @@ impl Play {
                 &options,
                 first..=i32::MAX,
             )
+            .ok_or_else(|| format!("no seed from {first} on gives a world"))
         } else {
             self.zone_memory.reload(&self.game);
-            generator::generate(
-                &self.game,
-                &mut self.zone_memory,
-                &self.world_options,
-                first..,
-            )
-        }
-        .ok_or_else(|| format!("no seed from {first} on gives a world"))?;
+            let options = self.world_options.clone();
+            self.generate_world(&options)
+        }?;
         let mut state = GameState::start_world(&self.game, &world, &self.zone_memory)
             .ok_or_else(|| format!("the world of seed {} has no start zone", world.seed))?;
         state.replay = replay;

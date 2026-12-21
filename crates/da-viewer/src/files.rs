@@ -59,8 +59,7 @@ impl GameFiles {
         let mut play = Play::new(game, 0);
         play.set_debug_mode(debug);
         // RandomState has random keys of the system.
-        let entropy = RandomState::new().hash_one(0_u8);
-        play.set_world_seed(da_frontend::random_world_seed(entropy));
+        play.set_seed_source(|| RandomState::new().hash_one(0_u8));
         play.load_profile(profile);
         let log = |result: Result<(), String>| {
             if let Err(error) = result {

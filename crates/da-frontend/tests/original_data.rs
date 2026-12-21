@@ -39,6 +39,62 @@ fn new_worlds_start_in_the_center_zone_with_new_seeds() {
     assert!(seeds[1] > seeds[0], "seeds {seeds:?}");
 }
 
+/// The seed of the last new world, from the log of `play`.
+fn logged_seed(play: &mut Play) -> i32 {
+    play.take_log()
+        .iter()
+        .rev()
+        .find_map(|line| line.strip_prefix("new world: seed "))
+        .expect("a log line with the seed")
+        .parse()
+        .unwrap()
+}
+
+/// The first seed of a fresh program, from `first` on, that gives no world.
+fn first_failed_seed(first: i32) -> i32 {
+    (first..first + 1_000)
+        .find(|&seed| {
+            let mut play = Play::new(load(), 0);
+            play.set_world_seed(seed);
+            play.start_world().unwrap();
+            logged_seed(&mut play) != seed
+        })
+        .expect("a seed that gives no world")
+}
+
+thread_local! {
+    static SOURCE: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn next_source_value() -> u64 {
+    SOURCE.with_borrow_mut(|values| values.remove(0))
+}
+
+/// As the clock seeds of the original, each new world takes a seed from the seed source of
+/// the host, and a failed seed a new one; a seed of `Play::set_world_seed` counts once.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn new_worlds_take_their_seeds_from_the_seed_source() {
+    let failed = first_failed_seed(1);
+    // `random_world_seed` gives value + 1.
+    let seed_of = |value: u64| i32::try_from(value + 1).unwrap();
+    // A seed fails or not by the history of the generator too: `failed` fails only first.
+    let values = [u64::try_from(failed - 1).unwrap(), 1_000, 2_000, 3_000];
+    SOURCE.set(values.to_vec());
+    let mut play = Play::new(load(), 0);
+    play.set_seed_source(next_source_value);
+    play.start_world().unwrap();
+    assert_eq!(logged_seed(&mut play), seed_of(1_000), "{failed} failed");
+    play.start_world().unwrap();
+    assert_eq!(logged_seed(&mut play), seed_of(2_000));
+    play.set_world_seed(77);
+    play.start_world().unwrap();
+    assert!(logged_seed(&mut play) >= 77, "the pinned seed");
+    play.start_world().unwrap();
+    assert_eq!(logged_seed(&mut play), seed_of(3_000), "the source again");
+    assert!(SOURCE.with_borrow(Vec::is_empty));
+}
+
 /// A world from a chosen seed is the same after other worlds (a history of the generator)
 /// as in a fresh program, and a "No" to the question forgets the seed.
 #[test]
