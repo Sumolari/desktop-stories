@@ -3,7 +3,8 @@ orig
 
 # Development environment and build output
 .direnv/
-target/
+# No slash at the end: the build folders can be links to another disk.
+target
 binary
 
 # Windows and DOS images, and the emulator disks with Windows and the game
@@ -12,7 +13,7 @@ binary
 /qemu/
 
 # Apple app: the Rust core, the bindings and the Xcode project are made by da-apple
-/apple/build/
+/apple/build
 /apple/Generated/
 /apple/DeskAdv.xcodeproj/
 /apple/iOS/Info.plist

@@ -148,55 +148,66 @@
             : "''${PROJECT_ROOT:?enter the development shell from the project root}"
             exec "$PROJECT_ROOT/tools/apple/da-apple.sh" "$@"
           '';
+          # The cc and ld wrappers of nixpkgs write their arguments to a response file with
+          # bash `printf %q`, which writes a path with letters outside ASCII (such as a disk
+          # named "Almacén") as $'\303\251'. clang and ld cannot read that form, so the
+          # wrappers give the arguments directly.
+          plainLinkerArguments = {
+            NIX_CC_USE_RESPONSE_FILE = "0";
+            NIX_LD_USE_RESPONSE_FILE = "0";
+          };
         in
         {
-          default = pkgs.mkShell {
-            packages = [
-              (pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml)
-              pkgs.pkg-config
-              pkgs.sdl3
-              pkgs.lefthook
-              pkgs.cocogitto
-              # Encodes the videos of `da-cli render` (AV1 with SVT-AV1).
-              pkgs.ffmpeg
-              # Makes the JavaScript side of the web front end. Its version must be the
-              # same as the `wasm-bindgen` crate version in `crates/da-web/Cargo.toml`.
-              pkgs.wasm-bindgen-cli_0_2_130
-              # Makes the WebAssembly of the web front end smaller (wasm-opt).
-              pkgs.binaryen
-              # Run the original game in Windows for Workgroups 3.11, to compare it with
-              # the engine. Windows and the game are not in the repository. QEMU runs
-              # without a window and takes keys, mouse moves and screen captures through
-              # its control socket (socat connects to it).
-              pkgs.dosbox-x
-              pkgs.qemu
-              pkgs.socat
-              # Runs the web page in real browsers (Chromium, Firefox, WebKit) for checks.
-              # PLAYWRIGHT_BROWSERS_PATH (below) points it to the browsers of nixpkgs.
-              pkgs.playwright-test
-              # Makes the license notices of the Rust crates in the programs
-              # (`tools/notices/rust-crates.sh`).
-              pkgs.cargo-about
-              # Measures which lines the tests run (`cargo llvm-cov`, `da-coverage`).
-              pkgs.cargo-llvm-cov
-              pkgs.jq
-              da-cli
-              da-coverage
-              da-web
-              da-qemu
-            ]
-            # Makes the Xcode project of the Apple app.
-            ++ pkgs.lib.optionals (pkgs.lib.meta.availableOn pkgs.stdenv.hostPlatform pkgs.xcodegen) [
-              pkgs.xcodegen
-              da-apple
-            ];
-            PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers}";
-            PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
-            shellHook = ''
-              export PROJECT_ROOT="$PWD"
-              lefthook install
-            '';
-          };
+          default = pkgs.mkShell (
+            plainLinkerArguments
+            // {
+              packages = [
+                (pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml)
+                pkgs.pkg-config
+                pkgs.sdl3
+                pkgs.lefthook
+                pkgs.cocogitto
+                # Encodes the videos of `da-cli render` (AV1 with SVT-AV1).
+                pkgs.ffmpeg
+                # Makes the JavaScript side of the web front end. Its version must be the
+                # same as the `wasm-bindgen` crate version in `crates/da-web/Cargo.toml`.
+                pkgs.wasm-bindgen-cli_0_2_130
+                # Makes the WebAssembly of the web front end smaller (wasm-opt).
+                pkgs.binaryen
+                # Run the original game in Windows for Workgroups 3.11, to compare it with
+                # the engine. Windows and the game are not in the repository. QEMU runs
+                # without a window and takes keys, mouse moves and screen captures through
+                # its control socket (socat connects to it).
+                pkgs.dosbox-x
+                pkgs.qemu
+                pkgs.socat
+                # Runs the web page in real browsers (Chromium, Firefox, WebKit) for checks.
+                # PLAYWRIGHT_BROWSERS_PATH (below) points it to the browsers of nixpkgs.
+                pkgs.playwright-test
+                # Makes the license notices of the Rust crates in the programs
+                # (`tools/notices/rust-crates.sh`).
+                pkgs.cargo-about
+                # Measures which lines the tests run (`cargo llvm-cov`, `da-coverage`).
+                pkgs.cargo-llvm-cov
+                pkgs.jq
+                da-cli
+                da-coverage
+                da-web
+                da-qemu
+              ]
+              # Makes the Xcode project of the Apple app.
+              ++ pkgs.lib.optionals (pkgs.lib.meta.availableOn pkgs.stdenv.hostPlatform pkgs.xcodegen) [
+                pkgs.xcodegen
+                da-apple
+              ];
+              PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers}";
+              PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
+              shellHook = ''
+                export PROJECT_ROOT="$PWD"
+                lefthook install
+              '';
+            }
+          );
 
           # Builds da-viewer for 64-bit Windows with MinGW. CMake and Ninja build SDL3 for it:
           # see tools/windows/build.sh.
@@ -205,23 +216,26 @@
               mingw = pkgs.pkgsCross.mingw-msvcrt-x86_64;
               prefix = mingw.stdenv.cc.targetPrefix;
             in
-            pkgs.mkShell {
-              packages = [
-                (pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml)
-                pkgs.cmake
-                pkgs.ninja
-                pkgs.zip
-              ];
-              depsBuildBuild = [ mingw.stdenv.cc ];
-              CARGO_BUILD_TARGET = "x86_64-pc-windows-gnu";
-              CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = "${prefix}cc";
-              CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS = "-L native=${mingw.windows.pthreads}/lib";
-              CC_x86_64_pc_windows_gnu = "${prefix}gcc";
-              CXX_x86_64_pc_windows_gnu = "${prefix}g++";
-              AR_x86_64_pc_windows_gnu = "${prefix}ar";
-              RC = "${prefix}windres";
-              CMAKE_GENERATOR = "Ninja";
-            };
+            pkgs.mkShell (
+              plainLinkerArguments
+              // {
+                packages = [
+                  (pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml)
+                  pkgs.cmake
+                  pkgs.ninja
+                  pkgs.zip
+                ];
+                depsBuildBuild = [ mingw.stdenv.cc ];
+                CARGO_BUILD_TARGET = "x86_64-pc-windows-gnu";
+                CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = "${prefix}cc";
+                CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS = "-L native=${mingw.windows.pthreads}/lib";
+                CC_x86_64_pc_windows_gnu = "${prefix}gcc";
+                CXX_x86_64_pc_windows_gnu = "${prefix}g++";
+                AR_x86_64_pc_windows_gnu = "${prefix}ar";
+                RC = "${prefix}windres";
+                CMAKE_GENERATOR = "Ninja";
+              }
+            );
         }
       );
 
