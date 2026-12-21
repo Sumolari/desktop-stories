@@ -830,11 +830,12 @@ fn moves_to(grid: &Grid, layouts: &[Layout], last: usize) -> Vec<(usize, Move)> 
 #[cfg(test)]
 mod tests {
     use da_engine::World;
-    use da_engine::test_game::{FLOOR, ROCK};
+    use da_engine::test_game::{FLOOR, ITEM, ROCK, WALL};
     use da_formats::GameData;
     use da_formats::action::Action;
     use da_formats::opcode::instructions as i;
     use da_formats::zone::Zone;
+    use da_formats::zone_extras::Hotspot;
 
     use super::*;
     use crate::route::Blocked;
@@ -889,5 +890,47 @@ mod tests {
             Some(Filled::from([(0, 2)]))
         );
         assert_eq!(find_after(&mut atlas, &Filled::from([(0, 2)])), None);
+    }
+
+    /// Zone 0 is 6 × 3: walls on row 0 and at (0, 2), rocks at (0, 1) and (1, 1), and an
+    /// item under the rock at (0, 1). No push moves a rock, as the stools of zone 305.
+    #[test]
+    fn pulls_free_an_item_under_a_row_of_rocks_that_walls_close_in() {
+        let mut game = da_engine::test_game::game();
+        let mut zone = Zone {
+            width: 6,
+            height: 3,
+            kind: 0,
+            unknown: 0,
+            cells: vec![[Some(FLOOR), None, None]; 18],
+        };
+        for cell in [0, 1, 2, 3, 4, 5, 12] {
+            zone.cells[cell][1] = Some(WALL);
+        }
+        zone.cells[6][1] = Some(ROCK);
+        zone.cells[7][1] = Some(ROCK);
+        game.zones[0] = zone;
+        let item = Hotspot {
+            kind: hotspot_kind::GIVES_ITEM[0],
+            x: 0,
+            y: 1,
+            enabled: 1,
+            argument: Some(ITEM),
+        };
+        game.hotspots.insert(0, vec![item]);
+        let mut world = World::new(&game, 0).unwrap();
+        world.hero.position = Position { x: 5, y: 2 };
+        let mut atlas = Atlas::new(&game, &world);
+        let routes = atlas.routes(&Blocked::new());
+        let known = HashSet::from([Key::Visit { zone: 0 }]);
+        let all = |_| true;
+        let Some(shove) = find(&mut atlas, &routes, &known, 0, QUICK, &Filled::new(), all) else {
+            panic!("no way to the item");
+        };
+        let pulls = shove
+            .way
+            .iter()
+            .filter(|(_, step)| matches!(step, Move::Pull(_)));
+        assert_ne!(pulls.count(), 0);
     }
 }
