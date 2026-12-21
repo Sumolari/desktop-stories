@@ -627,7 +627,6 @@ fn world_to_schema(world: &World) -> s::World {
         weapon,
         swing,
         inventory,
-        came_from,
         zones,
         zone_changes,
         map,
@@ -656,13 +655,6 @@ fn world_to_schema(world: &World) -> s::World {
             step: u32::from(swing.step),
         }),
         inventory: inventory.into_iter().map(u32::from).collect(),
-        came_from: came_from
-            .into_iter()
-            .map(|(zone, position)| s::Door {
-                zone: u32::from(zone),
-                position: Some(position_to_schema(position)),
-            })
-            .collect(),
         zones: zones
             .iter()
             .map(|(&number, state)| zone_state_to_schema(number, state))
@@ -727,17 +719,6 @@ fn world_from_schema(world: s::World) -> Result<World> {
             .inventory
             .into_iter()
             .map(|item| number(item, "world.inventory"))
-            .collect::<Result<_>>()?,
-        came_from: world
-            .came_from
-            .iter()
-            .map(|door| {
-                Ok((
-                    number(door.zone, "world.came_from.zone")?,
-                    optional_position(door.position.as_ref(), "world.came_from.position")?
-                        .ok_or_else(|| missing("world.came_from.position"))?,
-                ))
-            })
             .collect::<Result<_>>()?,
         zones: world
             .zones
@@ -982,6 +963,7 @@ fn zone_state_to_schema(number: u16, state: &ZoneState) -> s::ZoneState {
         counter: i32::from(state.counter),
         random: i32::from(state.random),
         set_up: state.set_up,
+        door: Some(position_to_schema(state.door)),
     }
 }
 
@@ -1076,6 +1058,8 @@ fn zone_state_from_schema(state: s::ZoneState) -> Result<(u16, ZoneState)> {
             counter: number(state.counter, "world.zones.counter")?,
             random: number(state.random, "world.zones.random")?,
             set_up: state.set_up,
+            door: optional_position(state.door.as_ref(), "world.zones.door")?
+                .unwrap_or(Position { x: 0, y: 0 }),
         },
     ))
 }

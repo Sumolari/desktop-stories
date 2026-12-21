@@ -409,6 +409,9 @@ pub struct ZoneState {
     pub random: i16,
     /// True after the first visit has started.
     pub set_up: bool,
+    /// The cell of the last door in that the hero took out of this zone: a door out back
+    /// into the zone puts him there (`+0x7FE`, `+0x800`).
+    pub door: Position,
 }
 
 impl ZoneState {
@@ -461,6 +464,7 @@ impl ZoneState {
             counter: 0,
             random: -1,
             set_up: false,
+            door: Position { x: 0, y: 0 },
         })
     }
 
@@ -556,6 +560,16 @@ impl ZoneState {
         !cell.iter().enumerate().any(blocks)
     }
 
+    /// The index of the first exit (door out) hotspot.
+    fn exit(&self) -> Option<usize> {
+        (self.hotspots.iter()).position(|hotspot| hotspot.kind == hotspot_kind::DOOR_OUT)
+    }
+
+    /// The zone that the first exit leads back to.
+    fn exit_argument(&self) -> Option<u16> {
+        self.exit().and_then(|index| self.hotspots[index].argument)
+    }
+
     /// The cell where a door into this zone puts the hero: the exit of the zone if it has
     /// one, else the free cell nearest to its centre.
     #[must_use]
@@ -598,9 +612,6 @@ pub struct World {
     pub swing: Option<Swing>,
     /// Item tiles, in the order the hero got them.
     pub inventory: Vec<u16>,
-    /// Where the hero stood when going through a door, to go back to through a
-    /// `DOOR_OUT` hotspot. The last door is on top.
-    came_from: Vec<(u16, Position)>,
     /// Every zone that the hero has visited, as it is now. Each tick copies the world, and
     /// most zones stay the same, so the copies share them.
     zones: BTreeMap<u16, Arc<ZoneState>>,
@@ -629,7 +640,6 @@ pub struct WorldParts {
     pub weapon: Option<u16>,
     pub swing: Option<Swing>,
     pub inventory: Vec<u16>,
-    pub came_from: Vec<(u16, Position)>,
     pub zones: BTreeMap<u16, ZoneState>,
     pub zone_changes: ZoneChanges,
     pub map: Option<WorldMap>,
@@ -652,7 +662,6 @@ impl World {
             weapon,
             swing,
             inventory,
-            came_from,
             zones,
             zone_changes,
             map,
@@ -670,7 +679,6 @@ impl World {
             weapon,
             swing,
             inventory,
-            came_from,
             zones: zones
                 .into_iter()
                 .map(|(number, state)| (number, Arc::unwrap_or_clone(state)))
@@ -697,7 +705,6 @@ impl World {
             weapon,
             swing,
             inventory,
-            came_from,
             zones,
             zone_changes,
             map,
@@ -718,7 +725,6 @@ impl World {
             weapon,
             swing,
             inventory,
-            came_from,
             zones: zones
                 .into_iter()
                 .map(|(number, state)| (number, Arc::new(state)))
@@ -760,7 +766,6 @@ impl World {
             weapon: None,
             swing: None,
             inventory: Vec::new(),
-            came_from: Vec::new(),
             zones: BTreeMap::from([(zone, Arc::new(state))]),
             zone_changes: Arc::new(zone_changes),
             map: None,
@@ -901,17 +906,16 @@ impl World {
         }
         match hotspot {
             Some((hotspot_kind::DOOR_IN, Some(destination))) => {
-                let (zone, position) = (self.zone, self.hero.position);
-                self.draw_items_before_set_up(game, destination);
-                if self.enter(game, destination, None) {
-                    self.came_from.push((zone, position));
+                if self.door_in(game, target, destination) {
                     return Step::ChangedZone;
                 }
             }
             Some((hotspot_kind::TELEPORTER, _)) => return Step::Teleporter,
-            Some((hotspot_kind::DOOR_OUT, _)) => {
-                if let Some((zone, position)) = self.came_from.pop() {
-                    self.enter(game, zone, Some(position));
+            Some((hotspot_kind::DOOR_OUT, Some(back))) => {
+                let door = self.zone_now(game, back).map(|state| state.door);
+                if let Some(door) = door
+                    && self.enter(game, back, Some(door))
+                {
                     return Step::ChangedZone;
                 }
             }
@@ -1072,10 +1076,52 @@ impl World {
         }
     }
 
-    /// The zones and the cells that the doors out lead back to, the next one last.
+    /// The zones and the cells that the doors out lead back to, the next one last: the
+    /// argument of the exit of the current zone, then the argument of the exit of that zone,
+    /// and so on.
     #[must_use]
-    pub fn doors_back(&self) -> &[(u16, Position)] {
-        &self.came_from
+    pub fn doors_back(&self) -> Vec<(u16, Position)> {
+        let mut doors: Vec<(u16, Position)> = Vec::new();
+        let mut zone = self.zone;
+        while let Some(back) = self
+            .zones
+            .get(&zone)
+            .and_then(|state| state.exit_argument())
+            && back != self.zone
+            && !doors.iter().any(|&(seen, _)| seen == back)
+            && let Some(state) = self.zones.get(&back)
+        {
+            doors.push((back, state.door));
+            zone = back;
+        }
+        doors.reverse();
+        doors
+    }
+
+    /// A door in (`seg4:0x2E82`) on `door` into `destination`: the zone that the hero leaves
+    /// keeps the door cell, the first exit of `destination` gets the number of that zone as
+    /// its argument, and the hero goes onto that exit. Without an exit nothing happens
+    /// (`seg4:0x2F47`), as at the door from zone 337 to the ending zone 338.
+    fn door_in(&mut self, game: &GameData, door: Position, destination: u16) -> bool {
+        let from = self.zone;
+        let Some(exit) = self.zone_now(game, destination).map(|state| state.exit()) else {
+            return false;
+        };
+        self.zone_state_mut().door = door;
+        let Some(index) = exit else {
+            return false;
+        };
+        self.draw_items_before_set_up(game, destination);
+        let hotspot = self.zones[&destination].hotspots[index];
+        let cell = Position {
+            x: usize::from(hotspot.x),
+            y: usize::from(hotspot.y),
+        };
+        if !self.enter(game, destination, Some(cell)) {
+            return false;
+        }
+        self.zone_state_mut().hotspots[index].argument = Some(from);
+        true
     }
 
     /// The zone and the cell where `tunnel` takes the hero, if it can.
@@ -1720,6 +1766,9 @@ pub(crate) mod tests {
             (world.zone, world.hero.position),
             (1, Position { x: 0, y: 1 })
         );
+        assert_eq!(world.zone_state().hotspots[0].argument, Some(0));
+        let door = Position { x: 1, y: 0 };
+        assert_eq!(world.doors_back(), [(0, door)]);
         assert_eq!(
             world.walk(&game, Direction::Right.into(), 1, false),
             Step::Moved
@@ -1728,10 +1777,33 @@ pub(crate) mod tests {
             world.walk(&game, Direction::Left.into(), 1, false),
             Step::ChangedZone
         );
+        assert_eq!((world.zone, world.hero.position), (0, door));
+        assert_eq!(world.doors_back(), []);
+    }
+
+    #[test]
+    fn an_exit_without_an_argument_leads_nowhere() {
+        let game = game();
+        let mut world = World::new(&game, 1).unwrap();
+        world.walk(&game, Direction::Right.into(), 1, false);
         assert_eq!(
-            (world.zone, world.hero.position),
-            (0, Position { x: 1, y: 0 })
+            world.walk(&game, Direction::Left.into(), 1, false),
+            Step::Moved
         );
+        assert_eq!(world.zone, 1);
+    }
+
+    #[test]
+    fn a_door_into_a_zone_without_an_exit_only_keeps_the_door_cell() {
+        let mut game = game();
+        game.hotspots.insert(1, Vec::new());
+        let mut world = World::new(&game, 0).unwrap();
+        assert_eq!(
+            world.walk(&game, Direction::Up.into(), 1, false),
+            Step::Moved
+        );
+        assert_eq!(world.zone, 0);
+        assert_eq!(world.zone_state().door, Position { x: 1, y: 0 });
     }
 
     #[test]

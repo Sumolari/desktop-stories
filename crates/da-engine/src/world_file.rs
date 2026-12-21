@@ -48,10 +48,6 @@
 //! `da_formats::save_extension`).
 //!
 //! The engine differs here:
-//! - The original keeps the door cell of a zone after the hero went out through its door.
-//!   The engine keeps only the doors of the way back ([`WorldParts::came_from`]), so it
-//!   writes 0 and 0 for the other zones. A load gives that way back again from the doors
-//!   of the current cell.
 //! - Placement words `+0x0E` and `+0x1A` are 0: the engine uses no movement that reads
 //!   them.
 //! - The original reads past the end of a short file, and its door trees have no limit.
@@ -232,13 +228,7 @@ fn write_tree(
     };
     out.word(zone);
     out.word(u16::from(visited));
-    let door = parts
-        .came_from
-        .iter()
-        .rev()
-        .find(|(from, _)| *from == zone)
-        .map_or(Position { x: 0, y: 0 }, |(_, position)| *position);
-    write_zone(out, &state, door, visited);
+    write_zone(out, &state, visited);
     path.push(zone);
     for next in doors(&state.hotspots) {
         if !path.contains(&next) {
@@ -250,12 +240,12 @@ fn write_tree(
 }
 
 /// `seg3:0x2110`.
-fn write_zone(out: &mut Writer, state: &ZoneState, door: Position, visited: bool) {
+fn write_zone(out: &mut Writer, state: &ZoneState, visited: bool) {
     if visited {
         out.word(state.counter.cast_unsigned());
         out.word(state.random.cast_unsigned());
-        out.count(door.x);
-        out.count(door.y);
+        out.count(state.door.x);
+        out.count(state.door.y);
         for cell in &state.zone.cells {
             for &tile in cell {
                 out.option(tile);
@@ -388,17 +378,10 @@ impl Reader<'_> {
     }
 }
 
-/// A zone as the reader changes it, and its door cell (`+0x7FE`, `+0x800`) when the file
-/// has it.
-struct LoadedZone {
-    state: ZoneState,
-    door: Option<Position>,
-}
-
 struct Loader<'a> {
     input: Reader<'a>,
     game: &'a GameData,
-    zones: BTreeMap<u16, LoadedZone>,
+    zones: BTreeMap<u16, ZoneState>,
 }
 
 impl Loader<'_> {
@@ -454,7 +437,6 @@ impl Loader<'_> {
         if current.x >= generator::SIDE || current.y >= generator::SIDE {
             return Err(WorldFileError::Unknown("cell"));
         }
-        let came_from = self.way_back(cells[current.index()].zone, zone);
         self.zone(zone)?;
         let parts = WorldParts {
             zone,
@@ -472,11 +454,7 @@ impl Loader<'_> {
             weapon,
             swing: None,
             inventory,
-            came_from,
-            zones: std::mem::take(&mut self.zones)
-                .into_iter()
-                .map(|(number, loaded)| (number, loaded.state))
-                .collect(),
+            zones: std::mem::take(&mut self.zones),
             zone_changes: ZoneChanges::default(),
             map: Some(WorldMap {
                 seed,
@@ -536,7 +514,7 @@ impl Loader<'_> {
             return Err(WorldFileError::EndlessDoors);
         }
         self.read_zone(zone, visited)?;
-        for door in doors(&self.zone(zone)?.state.hotspots) {
+        for door in doors(&self.zone(zone)?.hotspots) {
             let next = self.input.word()?;
             let next_visited = self.input.flag()?;
             if next != door {
@@ -551,17 +529,16 @@ impl Loader<'_> {
     fn read_zone(&mut self, zone: u16, visited: bool) -> Result<(), WorldFileError> {
         self.zone(zone)?;
         let input = &mut self.input;
-        let Some(loaded) = self.zones.get_mut(&zone) else {
+        let Some(state) = self.zones.get_mut(&zone) else {
             return Err(WorldFileError::Unknown("zone"));
         };
-        let state = &mut loaded.state;
         if visited {
             state.counter = input.signed()?;
             state.random = input.signed()?;
-            loaded.door = Some(Position {
+            state.door = Position {
                 x: usize::from(input.word()?),
                 y: usize::from(input.word()?),
-            });
+            };
             for cell in &mut state.zone.cells {
                 for tile in cell {
                     *tile = input.option()?;
@@ -595,11 +572,11 @@ impl Loader<'_> {
     }
 
     /// The zone as the reader has it, from the data the first time.
-    fn zone(&mut self, zone: u16) -> Result<&mut LoadedZone, WorldFileError> {
+    fn zone(&mut self, zone: u16) -> Result<&mut ZoneState, WorldFileError> {
         if !self.zones.contains_key(&zone) {
             let state = ZoneState::new(self.game, zone, &ZoneChanges::default())
                 .ok_or(WorldFileError::Unknown("zone"))?;
-            self.zones.insert(zone, LoadedZone { state, door: None });
+            self.zones.insert(zone, state);
         }
         self.zones
             .get_mut(&zone)
@@ -608,53 +585,8 @@ impl Loader<'_> {
 
     /// `seg5:0x7AE` on the zone of a cell that is not visited.
     fn draw_items(&mut self, zone: u16) -> Result<(), WorldFileError> {
-        self.zone(zone)?.state.draw_hotspot_items();
+        self.zone(zone)?.draw_hotspot_items();
         Ok(())
-    }
-
-    /// The doors from the zone of the current cell to the current zone, as the engine
-    /// keeps them: each zone on the way with its door cell.
-    fn way_back(&mut self, top: Option<u16>, current: u16) -> Vec<(u16, Position)> {
-        let mut way = Vec::new();
-        if let Some(top) = top {
-            self.find_way(top, current, &mut way);
-        }
-        way
-    }
-
-    fn find_way(&mut self, from: u16, to: u16, way: &mut Vec<(u16, Position)>) -> bool {
-        if from == to {
-            return true;
-        }
-        if way.iter().any(|(zone, _)| *zone == from) {
-            return false;
-        }
-        let Ok(loaded) = self.zone(from) else {
-            return false;
-        };
-        let saved_door = loaded.door;
-        let exits: Vec<(u16, Position)> = loaded
-            .state
-            .hotspots
-            .iter()
-            .filter(|hotspot| hotspot.kind == hotspot_kind::DOOR_IN)
-            .filter_map(|hotspot| {
-                let next = hotspot.argument.filter(|&zone| is_set(zone))?;
-                let cell = Position {
-                    x: usize::from(hotspot.x),
-                    y: usize::from(hotspot.y),
-                };
-                Some((next, cell))
-            })
-            .collect();
-        for (next, cell) in exits {
-            way.push((from, saved_door.unwrap_or(cell)));
-            if self.find_way(next, to, way) {
-                return true;
-            }
-            way.pop();
-        }
-        false
     }
 }
 
@@ -733,8 +665,18 @@ mod tests {
         let mut state = ZoneState::new(&game, 0, &ZoneChanges::default()).expect("a zone");
         state.actions_enabled = vec![true, false];
         let mut out = Writer { bytes: Vec::new() };
-        write_zone(&mut out, &state, Position { x: 0, y: 0 }, true);
+        write_zone(&mut out, &state, true);
         assert_eq!(out.bytes[out.bytes.len() - 4..], [0, 0, 1, 0]);
+    }
+
+    #[test]
+    fn a_visited_zone_writes_its_door_cell_after_the_counter_and_the_random_value() {
+        let game = crate::test_game::game();
+        let mut state = ZoneState::new(&game, 0, &ZoneChanges::default()).expect("a zone");
+        state.door = Position { x: 2, y: 1 };
+        let mut out = Writer { bytes: Vec::new() };
+        write_zone(&mut out, &state, true);
+        assert_eq!(out.bytes[4..8], [2, 0, 1, 0]);
     }
 
     #[test]

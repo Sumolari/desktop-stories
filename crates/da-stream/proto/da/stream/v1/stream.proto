@@ -290,8 +290,9 @@ message World {
   // The attack in progress, if any.
   Swing swing = 9;
   repeated uint32 inventory = 10;
-  // The doors that the hero went through, the last one at the end.
-  repeated Door came_from = 11;
+  // The doors back are in the exit arguments and the door cells of the zones.
+  reserved 11;
+  reserved "came_from";
   // Every zone that the hero has visited, as it is now.
   repeated ZoneState zones = 12;
   // Tiles that scripts drew on the screen, in drawing order.
@@ -396,11 +397,6 @@ message Swing {
   uint32 step = 2;
 }
 
-message Door {
-  uint32 zone = 1;
-  Position position = 2;
-}
-
 message Overlay {
   Position position = 1;
   uint32 tile = 2;
@@ -415,6 +411,8 @@ message ZoneState {
   int32 counter = 6;
   int32 random = 7;
   bool set_up = 8;
+  // The cell of the last door in that the hero took out of this zone.
+  Position door = 9;
 }
 
 message Zone {

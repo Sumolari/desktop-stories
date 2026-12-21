@@ -356,7 +356,7 @@ impl<'a> Atlas<'a> {
         };
         let mut doors: Vec<(u16, Position, Option<usize>)> = Vec::new();
         let mut back = None;
-        for &(zone, at) in self.world.doors_back() {
+        for (zone, at) in self.world.doors_back() {
             doors.push((zone, at, back));
             back = Some(doors.len() - 1);
         }

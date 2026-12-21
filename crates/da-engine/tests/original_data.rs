@@ -984,7 +984,7 @@ fn a_saved_world_loads_as_the_same_game() {
     assert_eq!(after.inventory, before.inventory);
     assert_eq!(after.health, before.health);
     assert_eq!(after.weapon, before.weapon);
-    assert_eq!(after.came_from, before.came_from);
+    assert_eq!(loaded.world.doors_back(), state.world.doors_back());
     assert_eq!(after.zones[&after.zone], before.zones[&before.zone]);
     let cells = |parts: &da_engine::WorldParts| {
         parts.map.as_ref().expect("a map").cells.map(|cell| {
