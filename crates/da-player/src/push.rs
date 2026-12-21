@@ -6,17 +6,21 @@
 //! opens new cells, or that changes a cell that a script looks at.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, BinaryHeap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use da_engine::{Heading, OBJECT_LAYER, Position, ZoneState};
+use da_engine::{Heading, OBJECT_LAYER, Position, Trigger, ZoneState};
+use da_formats::action::{Action, Command};
 use da_formats::opcode::conditions as c;
+use da_formats::zone_extras::hotspot_kind;
 
 use crate::goals::{Key, trigger_cells, zone_goals};
 use crate::route::{Atlas, HEADINGS, Move, Node, Routes, Spot};
 
-/// The search looks at this many layouts of one zone at most.
-const MOST_LAYOUTS: usize = 30_000;
+/// The search looks at this many layouts of one zone at most: first in a quick search of
+/// all zones, then in a deep one.
+pub const QUICK: usize = 30_000;
+pub const DEEP: usize = 300_000;
 /// The floor layer must have a tile where an object goes.
 const FLOOR_LAYER: usize = 0;
 /// A hotspot of this kind does not stop the hero from following the object.
@@ -25,8 +29,16 @@ const KIND_TO_ENTER: u32 = 12;
 /// The moves of the pushes.
 pub struct Shove {
     pub way: Vec<(Spot, Move)>,
+    /// Where the hero is after the last move.
+    pub end: Spot,
     pub key: Key,
+    /// After a push that fills more of a pattern: the count of each pattern.
+    pub filled: Filled,
 }
+
+/// For each script with a pattern (by its number in the zone), the number of its cells
+/// that have their tile.
+pub type Filled = BTreeMap<usize, usize>;
 
 /// The cells of a zone without the objects that the hero can push.
 struct Grid {
@@ -37,7 +49,9 @@ struct Grid {
     /// The hero can go on from there: no door, no tunnel and no raft.
     open: Vec<bool>,
     floor: Vec<bool>,
-    /// The hero follows an object from there, and can end a pull there.
+    /// The hero follows a pushed object from there (`World::push`).
+    follows: Vec<bool>,
+    /// The hero can end a pull there: no hotspot takes him away.
     plain: Vec<bool>,
     /// A script looks at the object on the cell.
     watched: Vec<usize>,
@@ -100,15 +114,40 @@ impl Grid {
             floor: cells()
                 .map(|at| state.tile(at, FLOOR_LAYER).is_some())
                 .collect(),
-            plain: cells()
+            follows: cells()
                 .map(|at| {
                     state
                         .hotspot_at(at)
                         .is_none_or(|hotspot| hotspot.kind == KIND_TO_ENTER)
                 })
                 .collect(),
+            plain: cells()
+                .map(|at| {
+                    state.hotspot_at(at).is_none_or(|hotspot| {
+                        hotspot.kind == KIND_TO_ENTER
+                            || hotspot_kind::GIVES_ITEM.contains(&hotspot.kind)
+                    })
+                })
+                .collect(),
             watched,
         }
+    }
+
+    /// The cells where a script starts.
+    fn triggers(&self, atlas: &Atlas, zone: u16, map: Option<usize>) -> Vec<usize> {
+        trigger_cells(atlas, zone, map)
+            .into_iter()
+            .filter(|at| at.x < self.width && at.y < self.height)
+            .map(|at| self.index(at))
+            .collect()
+    }
+
+    /// For each watched cell, whether an object came or went.
+    fn changed(&self, taken: &[bool], taken_first: &[bool]) -> Vec<bool> {
+        self.watched
+            .iter()
+            .map(|&cell| taken[cell] != taken_first[cell])
+            .collect()
     }
 
     fn at(&self, cell: usize) -> Position {
@@ -245,9 +284,11 @@ impl Grid {
     }
 
     /// The layouts after one push or one pull.
+    /// `movable`: for each object, whether the search moves it.
     fn next_layouts(
         &self,
         objects: &[u16],
+        movable: &[bool],
         taken: &[bool],
         flood: &Flood,
         from: usize,
@@ -255,6 +296,9 @@ impl Grid {
         let empty = |cell: usize| self.floor[cell] && self.free[cell] && !taken[cell];
         let mut next = Vec::new();
         for (number, &object) in objects.iter().enumerate() {
+            if !movable[number] {
+                continue;
+            }
             let object = usize::from(object);
             for &heading in &HEADINGS[..4] {
                 let opposite = Heading::new(-heading.dx, -heading.dy);
@@ -279,9 +323,9 @@ impl Grid {
                 };
                 if let Some(behind) = behind
                     && empty(ahead)
-                    && self.plain[object]
                 {
-                    add(behind, ahead, object, Move::Push(heading));
+                    let hero = if self.follows[object] { object } else { behind };
+                    add(behind, ahead, hero, Move::Push(heading));
                 }
                 if let Some(target) = self.next(ahead, heading)
                     && empty(target)
@@ -322,6 +366,8 @@ pub fn find(
     base: &Routes,
     known: &HashSet<Key>,
     zone: u16,
+    most: usize,
+    best: &Filled,
     allow: impl Fn(Key) -> bool,
 ) -> Option<Shove> {
     let original = atlas.zone(zone)?.clone();
@@ -352,9 +398,32 @@ pub fn find(
             known,
             entry,
             original: &original,
+            best,
         };
-        result = from_entry(atlas, &search, &allow);
-        atlas.replace(zone, original.clone());
+        let near = (most >= DEEP).then_some(Mode {
+            near: Some(NEAR_TARGET),
+            only_filled: false,
+            most: NEAR_MOST,
+        });
+        let modes = [
+            Mode {
+                near: None,
+                only_filled: true,
+                most,
+            },
+            Mode {
+                near: None,
+                only_filled: false,
+                most,
+            },
+        ];
+        for mode in modes.into_iter().chain(near) {
+            result = from_entry(atlas, &search, &allow, mode);
+            atlas.replace(zone, original.clone());
+            if result.is_some() {
+                break;
+            }
+        }
         if let Some(shove) = &mut result {
             let mut way = base.way(index);
             way.append(&mut shove.way);
@@ -368,6 +437,144 @@ pub fn find(
 /// The price of an object in the way, in pushes.
 const PER_OBJECT: usize = 4;
 
+/// When the deep search finds nothing, a second one moves only the objects this near to
+/// a target: in a maze of rocks, the far rocks only make the search slower. It has few
+/// objects, so it needs fewer layouts.
+const NEAR_TARGET: usize = 3;
+const NEAR_MOST: usize = 200_000;
+
+/// The tiles that a script wants on cells of the object layer ("tile at is"), for each
+/// enabled script that looks at a tile of an object that the hero can push, on two cells
+/// or more. For one cell, the goal of the script shows when the tile is there; a part of
+/// such a pattern is no progress, as a rock back on a teleporter.
+struct Patterns {
+    wanted: Vec<(usize, Vec<(usize, u16)>)>,
+}
+
+impl Patterns {
+    fn new(
+        atlas: &Atlas,
+        (zone, map): (u16, Option<usize>),
+        grid: &Grid,
+        state: &ZoneState,
+        tiles: &[Option<u16>],
+    ) -> Self {
+        let pushed = |tile: u16| tiles.contains(&Some(tile));
+        // Pushes do not change the random value of the zone (the combination of a lock) or
+        // the floor and the roof (zone 26 puts a tile that stops its rock scripts).
+        let fixed = |condition: &&Command| {
+            (c::RANDOM_ROLLED..=c::RANDOM_BELOW).contains(&condition.opcode)
+                || (condition.opcode == c::TILE_AT_IS
+                    && usize::try_from(condition.arguments[3]).ok() != Some(OBJECT_LAYER))
+        };
+        let fixed_fits = |action: &Action| {
+            let fixed = Action {
+                conditions: action.conditions.iter().filter(fixed).cloned().collect(),
+                instructions: Vec::new(),
+            };
+            atlas.can_run(&fixed, &Trigger::default(), zone, map)
+        };
+        let wanted = atlas
+            .actions(zone)
+            .iter()
+            .enumerate()
+            .zip(&state.actions_enabled)
+            .filter(|((_, action), enabled)| **enabled && fixed_fits(action))
+            .map(|((index, action), _)| {
+                let pattern = action
+                    .conditions
+                    .iter()
+                    .filter(|condition| condition.opcode == c::TILE_AT_IS)
+                    .filter_map(|condition| {
+                        let [tile, x, y, layer, _] = condition.arguments;
+                        let at = crate::route::position(x, y)?;
+                        let fits = usize::try_from(layer).ok() == Some(OBJECT_LAYER)
+                            && at.x < grid.width
+                            && at.y < grid.height;
+                        fits.then_some((grid.index(at), u16::try_from(tile).ok()?))
+                    })
+                    .collect::<Vec<_>>();
+                (index, pattern)
+            })
+            .filter(|(_, pattern)| {
+                pattern.len() > 1 && pattern.iter().any(|&(_, tile)| pushed(tile))
+            })
+            .collect();
+        Self { wanted }
+    }
+
+    /// A pattern step must fill more than the player ever did: other pushes can take the
+    /// objects away again.
+    fn to_beat(mut first: Filled, best: &Filled) -> Filled {
+        for (index, count) in best {
+            first
+                .entry(*index)
+                .and_modify(|first| *first = (*first).max(*count));
+        }
+        first
+    }
+
+    fn all_full(&self, counts: &Filled) -> bool {
+        self.wanted.iter().all(|(index, pattern)| {
+            counts
+                .get(index)
+                .is_some_and(|&count| count >= pattern.len())
+        })
+    }
+
+    fn done(&self, has: impl Fn(usize, u16) -> bool) -> Filled {
+        self.wanted
+            .iter()
+            .map(|(index, pattern)| {
+                let count = pattern
+                    .iter()
+                    .filter(|&&(cell, tile)| has(cell, tile))
+                    .count();
+                (*index, count)
+            })
+            .collect()
+    }
+
+    /// The count of each pattern with the objects at `places`: a tile of the zone that is
+    /// not an object counts too.
+    fn count(
+        &self,
+        grid: &Grid,
+        original: &ZoneState,
+        taken_first: &[bool],
+        places: &Places,
+    ) -> Filled {
+        self.done(|cell, tile| {
+            let fixed =
+                !taken_first[cell] && original.tile(grid.at(cell), OBJECT_LAYER) == Some(tile);
+            fixed || u16::try_from(cell).is_ok_and(|cell| places.contains(&(cell, Some(tile))))
+        })
+    }
+
+    /// The steps that the objects must go at least to fill the nearest pattern.
+    fn distance(&self, grid: &Grid, objects: &[u16], tiles: &[Option<u16>]) -> Option<usize> {
+        self.wanted
+            .iter()
+            .filter_map(|(_, pattern)| {
+                pattern.iter().try_fold(0, |sum, &(cell, tile)| {
+                    let to = grid.at(cell);
+                    let nearest = objects
+                        .iter()
+                        .zip(tiles)
+                        .filter(|(_, object_tile)| **object_tile == Some(tile))
+                        .map(|(&object, _)| {
+                            let at = grid.at(usize::from(object));
+                            at.x.abs_diff(to.x) + at.y.abs_diff(to.y)
+                        })
+                        .min();
+                    // A tile that no object has is a part of the zone.
+                    Some(sum + nearest.unwrap_or(0))
+                })
+            })
+            .min()
+    }
+}
+
 /// The objects of a layout, sorted: their cells and tiles.
 type Places = Vec<(u16, Option<u16>)>;
 
@@ -377,6 +584,7 @@ struct Search<'a> {
     known: &'a HashSet<Key>,
     entry: Node,
     original: &'a ZoneState,
+    best: &'a Filled,
 }
 
 impl Search<'_> {
@@ -412,7 +620,29 @@ impl Search<'_> {
     }
 }
 
-fn from_entry(atlas: &mut Atlas, search: &Search, allow: &impl Fn(Key) -> bool) -> Option<Shove> {
+/// How a search looks.
+#[derive(Clone, Copy)]
+struct Mode {
+    /// When it is given, the search moves only the objects at most this far from a target
+    /// that is not on the edge.
+    near: Option<usize>,
+    /// The search takes only a layout that fills more of a pattern: other new goals can
+    /// take the objects from their places again and again.
+    only_filled: bool,
+    /// The most layouts that the search looks at.
+    most: usize,
+}
+
+fn from_entry(
+    atlas: &mut Atlas,
+    search: &Search,
+    allow: &impl Fn(Key) -> bool,
+    Mode {
+        near,
+        only_filled,
+        most,
+    }: Mode,
+) -> Option<Shove> {
     let &Search {
         base,
         entry,
@@ -422,23 +652,12 @@ fn from_entry(atlas: &mut Atlas, search: &Search, allow: &impl Fn(Key) -> bool) 
     let Spot { zone, map, .. } = entry.spot;
     atlas.replace(zone, original.clone());
     let grid = Grid::new(atlas, zone, original);
-    let first: Vec<u16> = objects(atlas, original)
-        .into_iter()
-        .filter_map(|at| u16::try_from(grid.index(at)).ok())
-        .collect();
-    let tiles: Vec<Option<u16>> = first
-        .iter()
-        .map(|&cell| original.tile(grid.at(usize::from(cell)), OBJECT_LAYER))
-        .collect();
+    let (first, tiles) = first_objects(atlas, &grid, original);
     let in_base: Vec<bool> = (0..grid.free.len())
         .map(|cell| base.node(zone, grid.at(cell)).is_some())
         .collect();
     let taken_first = grid.taken(&first);
-    let triggers: Vec<usize> = trigger_cells(atlas, zone, map)
-        .into_iter()
-        .filter(|at| at.x < grid.width && at.y < grid.height)
-        .map(|at| grid.index(at))
-        .collect();
+    let triggers = grid.triggers(atlas, zone, map);
     let mut layouts = vec![Layout {
         objects: first.clone(),
         hero: grid.index(entry.spot.at),
@@ -447,6 +666,17 @@ fn from_entry(atlas: &mut Atlas, search: &Search, allow: &impl Fn(Key) -> bool) 
         pushes: 0,
     }];
     let mut targets = grid.targets(original, &triggers, &taken_first, &in_base);
+    let patterns = Patterns::new(atlas, (zone, map), &grid, original, &tiles);
+    if only_filled && patterns.wanted.is_empty() {
+        return None;
+    }
+    let done = |places: &Places| patterns.count(&grid, original, &taken_first, places);
+    let movable = movable(&grid, &first, &targets, &patterns, near);
+    let first_places = places_of(&first, &tiles);
+    let done_first = Patterns::to_beat(done(&first_places), search.best);
+    if only_filled && patterns.all_full(&done_first) {
+        return None;
+    }
     let mut open = BinaryHeap::from([Reverse((0, 0))]);
     let mut seen: HashSet<(Places, usize)> = HashSet::new();
     // What a layout opened and changed, when the goals were looked up.
@@ -456,13 +686,7 @@ fn from_entry(atlas: &mut Atlas, search: &Search, allow: &impl Fn(Key) -> bool) 
         let taken = grid.taken(&layout.objects);
         let flood = grid.flood(&taken, layout.hero);
         let region = flood.before.iter().position(Option::is_some)?;
-        let mut places: Places = layout
-            .objects
-            .iter()
-            .copied()
-            .zip(tiles.iter().copied())
-            .collect();
-        places.sort_unstable();
+        let places = places_of(&layout.objects, &tiles);
         if !seen.insert((places.clone(), region)) {
             continue;
         }
@@ -472,44 +696,115 @@ fn from_entry(atlas: &mut Atlas, search: &Search, allow: &impl Fn(Key) -> bool) 
             .zip(&in_base)
             .map(|(reached, &before)| reached.is_some() && !before)
             .collect();
-        let changed: Vec<bool> = grid
-            .watched
-            .iter()
-            .map(|&cell| taken[cell] != taken_first[cell])
-            .collect();
+        let changed = grid.changed(&taken, &taken_first);
         let something = opened.contains(&true) || changed.contains(&true);
-        if index > 0 && something && looked_up.insert((opened, changed)) {
-            let key = Key::Push {
-                zone,
-                places: hash(&places, region),
-            };
-            if search.is_new(atlas, &grid, (&first, &places), layout.hero, allow) && allow(key) {
-                let way = moves_to(&grid, &layouts, index)
-                    .into_iter()
-                    .map(|(cell, step)| {
-                        let at = grid.at(cell);
-                        (Spot { zone, at, map }, step)
-                    })
-                    .collect();
-                return Some(Shove { way, key });
-            }
+        let now = done(&places);
+        let filled = now
+            .iter()
+            .any(|(index, count)| done_first.get(index).is_some_and(|first| count > first));
+        let key = Key::Push {
+            zone,
+            places: hash(&places, region),
+        };
+        let new = index > 0
+            && (filled
+                || (!only_filled
+                    && something
+                    && looked_up.insert((opened, changed))
+                    && search.is_new(atlas, &grid, (&first, &places), layout.hero, allow)));
+        if new && allow(key) {
+            let filled = if filled { now } else { Filled::new() };
+            return Some(Shove {
+                way: way_of(&grid, &layouts, index, entry.spot),
+                end: Spot {
+                    at: grid.at(layouts[index].hero),
+                    ..entry.spot
+                },
+                key,
+                filled,
+            });
         }
         targets.retain(|&cell| !grid.opened(cell, &taken, |near| flood.before[near].is_some()));
         if targets.is_empty() && grid.watched.is_empty() {
             return None;
         }
-        if layouts.len() > MOST_LAYOUTS {
+        if layouts.len() > most {
             continue;
         }
         let pushes = layouts[index].pushes + 1;
-        for next in grid.next_layouts(&layouts[index].objects, &taken, &flood, index) {
-            let in_way = grid.objects_in_way(&targets, &next);
-            let cost = pushes + PER_OBJECT * in_way;
+        for next in grid.next_layouts(&layouts[index].objects, &movable, &taken, &flood, index) {
+            let in_way = PER_OBJECT * grid.objects_in_way(&targets, &next);
+            let to_fill = patterns.distance(&grid, &next.objects, &tiles);
+            let cost = pushes + to_fill.map_or(in_way, |steps| in_way.min(2 * steps));
             layouts.push(Layout { pushes, ..next });
             open.push(Reverse((cost, layouts.len() - 1)));
         }
     }
     None
+}
+
+fn places_of(objects: &[u16], tiles: &[Option<u16>]) -> Places {
+    let mut places: Places = objects.iter().copied().zip(tiles.iter().copied()).collect();
+    places.sort_unstable();
+    places
+}
+
+/// The cells of the objects at the start, and their tiles.
+fn first_objects(atlas: &Atlas, grid: &Grid, state: &ZoneState) -> (Vec<u16>, Vec<Option<u16>>) {
+    let first: Vec<u16> = objects(atlas, state)
+        .into_iter()
+        .filter_map(|at| u16::try_from(grid.index(at)).ok())
+        .collect();
+    let tiles = first
+        .iter()
+        .map(|&cell| state.tile(grid.at(usize::from(cell)), OBJECT_LAYER))
+        .collect();
+    (first, tiles)
+}
+
+/// For each object, whether the search moves it: with `near`, only the objects near a
+/// target that is not on the edge or a cell of a pattern.
+fn movable(
+    grid: &Grid,
+    first: &[u16],
+    targets: &BTreeSet<usize>,
+    patterns: &Patterns,
+    near: Option<usize>,
+) -> Vec<bool> {
+    let focus: Vec<Position> = targets
+        .iter()
+        .map(|&cell| grid.at(cell))
+        .filter(|at| at.x > 0 && at.y > 0 && at.x + 1 < grid.width && at.y + 1 < grid.height)
+        .chain(
+            patterns
+                .wanted
+                .iter()
+                .flat_map(|(_, pattern)| pattern)
+                .map(|&(cell, _)| grid.at(cell)),
+        )
+        .collect();
+    first
+        .iter()
+        .map(|&object| {
+            let at = grid.at(usize::from(object));
+            near.is_none_or(|most| {
+                focus
+                    .iter()
+                    .any(|to| at.x.abs_diff(to.x).max(at.y.abs_diff(to.y)) <= most)
+            })
+        })
+        .collect()
+}
+
+/// The moves to the layout `last`, with the spots of the zone of `entry`.
+fn way_of(grid: &Grid, layouts: &[Layout], last: usize, entry: Spot) -> Vec<(Spot, Move)> {
+    moves_to(grid, layouts, last)
+        .into_iter()
+        .map(|(cell, step)| {
+            let at = grid.at(cell);
+            (Spot { at, ..entry }, step)
+        })
+        .collect()
 }
 
 fn hash(places: &[(u16, Option<u16>)], region: usize) -> u64 {
@@ -530,4 +825,69 @@ fn moves_to(grid: &Grid, layouts: &[Layout], last: usize) -> Vec<(usize, Move)> 
         index = before;
     }
     parts.into_iter().rev().flatten().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use da_engine::World;
+    use da_engine::test_game::{FLOOR, ROCK};
+    use da_formats::GameData;
+    use da_formats::action::Action;
+    use da_formats::opcode::instructions as i;
+    use da_formats::zone::Zone;
+
+    use super::*;
+    use crate::route::Blocked;
+    use crate::route::tests::command;
+
+    /// Zone 0 is 6 × 3 with rocks at (1, 1) and (1, 2), and a script that wants them at
+    /// (3, 1) and (3, 2).
+    fn rocks_game() -> GameData {
+        let mut game = da_engine::test_game::game();
+        let mut zone = Zone {
+            width: 6,
+            height: 3,
+            kind: 0,
+            unknown: 0,
+            cells: vec![[Some(FLOOR), None, None]; 18],
+        };
+        zone.cells[7][1] = Some(ROCK);
+        zone.cells[13][1] = Some(ROCK);
+        game.zones[0] = zone;
+        game.hotspots.insert(0, Vec::new());
+        let rock = i16::try_from(ROCK).unwrap();
+        game.actions.insert(
+            0,
+            vec![Action {
+                conditions: vec![
+                    command(c::TILE_AT_IS, &[rock, 3, 1, 1]),
+                    command(c::TILE_AT_IS, &[rock, 3, 2, 1]),
+                ],
+                instructions: vec![command(i::PLACE_TILE, &[0, 0, 1, 1])],
+            }],
+        );
+        game
+    }
+
+    #[test]
+    fn a_push_fills_more_of_a_pattern_than_the_player_did_before() {
+        let game = rocks_game();
+        let world = World::new(&game, 0).unwrap();
+        let mut atlas = Atlas::new(&game, &world);
+        let routes = atlas.routes(&Blocked::new());
+        // The goals are known: only the pattern makes a push worth it.
+        let known = HashSet::from([Key::Script { zone: 0, action: 0 }, Key::Visit { zone: 0 }]);
+        let find_after = |atlas: &mut Atlas, best: &Filled| {
+            find(atlas, &routes, &known, 0, QUICK, best, |_| true).map(|shove| shove.filled)
+        };
+        assert_eq!(
+            find_after(&mut atlas, &Filled::new()),
+            Some(Filled::from([(0, 1)]))
+        );
+        assert_eq!(
+            find_after(&mut atlas, &Filled::from([(0, 1)])),
+            Some(Filled::from([(0, 2)]))
+        );
+        assert_eq!(find_after(&mut atlas, &Filled::from([(0, 2)])), None);
+    }
 }

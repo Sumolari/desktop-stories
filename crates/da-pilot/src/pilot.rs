@@ -14,7 +14,7 @@ use crate::checks::{Checks, state_hash};
 use crate::hands::Hands;
 use crate::look::{Look, Next};
 use crate::record::{Step, Writer};
-use crate::{Ending, Plan, PlayResult, Speed, files};
+use crate::{Ending, Plan, PlayResult, Speed, Style, files};
 
 /// The steps of the clock of a fast play.
 const FAST_STEP: Duration = Duration::from_millis(27);
@@ -80,6 +80,10 @@ impl Pilot {
         let plan = Plan::from_text(&std::fs::read_to_string(folder.join(files::PLAN))?)
             .map_err(io::Error::other)?;
         start_world(&plan, play, time);
+        let player = match plan.style {
+            Style::Solve => Player::new(),
+            Style::Roam => Player::roaming(u64::from(plan.seed.unsigned_abs())),
+        };
         let mut pilot = Self {
             random: u64::from(plan.seed.unsigned_abs()) + 1,
             plan,
@@ -87,7 +91,7 @@ impl Pilot {
             record: File::create(folder.join(files::RECORD))?,
             log: File::create(folder.join(files::LOG))?,
             writer: Writer::default(),
-            player: Player::new(),
+            player,
             hands: Hands::default(),
             intent: None,
             look: None,

@@ -58,6 +58,7 @@ final class GameSession {
             data: given.data, program: given.program, sounds: UInt32(given.sounds),
             music: UInt32(given.music), help: given.help))
         if let folder = Playtest.folder {
+            Playtest.keepFullSpeed()
             do {
                 try game.playtestStart(folder: folder.path, timeMs: Self.now)
             } catch {

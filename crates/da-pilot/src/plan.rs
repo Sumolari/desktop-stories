@@ -11,6 +11,26 @@ pub enum Speed {
     Real,
 }
 
+/// How the player plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Style {
+    /// It tries to win the world.
+    Solve,
+    /// It makes random choices: it walks around, uses items at random places and takes
+    /// random goals, to find problems that a good play does not find.
+    Roam,
+}
+
+impl Style {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Solve => "solve",
+            Self::Roam => "roam",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     pub seed: i32,
@@ -22,6 +42,7 @@ pub struct Plan {
     pub tick_limit: u64,
     /// The pilot also opens the screens of the UI and pauses, at random times.
     pub looks_around: bool,
+    pub style: Style,
 }
 
 impl Plan {
@@ -40,15 +61,16 @@ impl Plan {
             difficulty: pick(&[20, 20, 50, 80], 3),
             tick_length: da_engine::DEFAULT_TICK_LENGTH,
             speed,
-            tick_limit: 15_000,
+            tick_limit: 40_000,
             looks_around: true,
+            style: Style::Solve,
         }
     }
 
     #[must_use]
     pub fn to_text(&self) -> String {
         format!(
-            "seed {}\nworld-size {}\ndifficulty {}\ntick-ms {}\nspeed {}\ntick-limit {}\nlooks-around {}\n",
+            "seed {}\nworld-size {}\ndifficulty {}\ntick-ms {}\nspeed {}\ntick-limit {}\nlooks-around {}\nstyle {}\n",
             self.seed,
             self.world_size,
             self.difficulty,
@@ -59,6 +81,7 @@ impl Plan {
             },
             self.tick_limit,
             self.looks_around,
+            self.style.name(),
         )
     }
 
@@ -92,6 +115,13 @@ impl Plan {
             }
             "tick-limit" => self.tick_limit = value.parse().ok()?,
             "looks-around" => self.looks_around = value.parse().ok()?,
+            "style" => {
+                self.style = match value {
+                    "solve" => Style::Solve,
+                    "roam" => Style::Roam,
+                    _ => return None,
+                }
+            }
             _ => return None,
         }
         Some(())
@@ -107,6 +137,7 @@ mod tests {
         let mut plan = Plan::of_seed(11, Speed::Real);
         plan.looks_around = false;
         plan.tick_limit = 7;
+        plan.style = Style::Roam;
         assert_eq!(Plan::from_text(&plan.to_text()), Ok(plan));
     }
 

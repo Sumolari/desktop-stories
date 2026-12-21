@@ -8,8 +8,19 @@ The pilot (`crates/da-pilot`) turns each decision into key and mouse events, and
 to the UI of the program. At random times it also opens the journal, the map, the options
 and the help, or pauses the game. It does not use other programs or the real keyboard.
 
+The tool plays each world two times:
+
+- **solve**: the player tries to win. It finds the shortest ways over the whole world map
+  (a search of the cells and the zones), gives each item to the puzzle that needs it, pushes
+  and pulls objects to open ways, fights, and uses healing items. When the hero is hurt and
+  has no healing item, he goes back to José in the town for herbs. When he has no weapon, or
+  he is hurt, he keeps away from zones with enemies if he can.
+- **roam**: the player makes random choices. It walks to random places, uses random items
+  at random places, attacks, and takes random goals. This play is shorter (a quarter of the
+  tick limit). It finds problems that a good play does not find.
+
 The player does not win each world. "Not finished" in the report is a world that nobody can
-finish, or a limit of the player.
+finish, or a limit of the player. Only the solve plays count there.
 
 ## Run it
 
@@ -67,7 +78,8 @@ Each problem in the report has up to three examples. Each example has its folder
 `da-playtest replay FOLDER` plays the record again without a window, in some seconds, and
 shows the last state. The record gives the same play each time, also a record of the app. It
 shows where the states are different after a change in the game, so a fix can make a
-record old. The tool deletes the folders of the plays that the report does not name
+record old. `da-playtest replay FOLDER ZONE...` also shows each zone as the player sees it,
+what a search for pushes finds there, and the world map. The tool deletes the folders of the plays that the report does not name
 (`--keep-all` keeps them).
 
 ## Other platforms

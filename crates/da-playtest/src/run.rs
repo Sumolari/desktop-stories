@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
-use da_pilot::{Issue, Plan, PlayResult, Speed, files};
+use da_pilot::{Issue, Plan, PlayResult, Speed, Style, files};
 
 use crate::options::Options;
 use crate::report::{Played, Report, not_finished};
@@ -31,14 +31,17 @@ pub fn run(options: &Options) -> Result<(), String> {
             scope.spawn(|| {
                 while lock(&first_error).is_none() {
                     let number = next.fetch_add(1, Ordering::Relaxed);
+                    let styles = u32::try_from(options.styles.len()).unwrap_or(1);
+                    let world = number / styles;
                     let over = options
                         .time
-                        .map_or(number >= options.count, |time| start.elapsed() >= time);
+                        .map_or(world >= options.count, |time| start.elapsed() >= time);
                     if over {
                         return;
                     }
-                    let seed = options.first_seed.saturating_add_unsigned(number);
-                    let done = play(options, &out, seed)
+                    let seed = options.first_seed.saturating_add_unsigned(world);
+                    let style = options.styles[usize::try_from(number % styles).unwrap_or(0)];
+                    let done = play(options, &out, seed, style)
                         .and_then(|played| keep(options, &out, &report, &played));
                     if let Err(error) = done {
                         lock(&first_error).get_or_insert(error);
@@ -66,11 +69,21 @@ fn keep_awake() -> Option<std::process::Child> {
         .ok()
 }
 
-fn play(options: &Options, out: &Path, seed: i32) -> Result<Played, String> {
-    let folder = out.join(format!("seed-{seed}"));
+/// A play that roams is shorter: it tests, but does not try to finish the world.
+const ROAM_SHARE: u64 = 4;
+
+fn play(options: &Options, out: &Path, seed: i32, style: Style) -> Result<Played, String> {
+    let folder = out.join(match style {
+        Style::Solve => format!("seed-{seed}"),
+        Style::Roam => format!("seed-{seed}-roam"),
+    });
     fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
     let mut plan = Plan::of_seed(seed, options.speed);
-    plan.tick_limit = options.tick_limit;
+    plan.style = style;
+    plan.tick_limit = match style {
+        Style::Solve => options.tick_limit,
+        Style::Roam => options.tick_limit / ROAM_SHARE,
+    };
     fs::write(folder.join(files::PLAN), plan.to_text()).map_err(|error| error.to_string())?;
     let this = std::env::current_exe().map_err(|error| error.to_string())?;
     let mut command = if let Some(app) = &options.app {
@@ -91,7 +104,9 @@ fn play(options: &Options, out: &Path, seed: i32) -> Result<Played, String> {
     match &result {
         Some(result) => {
             issues.extend(result.issues.iter().cloned());
-            issues.extend(not_finished(result));
+            if style == Style::Solve {
+                issues.extend(not_finished(result));
+            }
             issues.extend(slow_frames(options, result));
         }
         None if issues.is_empty() => issues.push(Issue {
@@ -104,7 +119,7 @@ fn play(options: &Options, out: &Path, seed: i32) -> Result<Played, String> {
     }
     issues.extend(compare(&this, &folder, result.is_some())?);
     Ok(Played {
-        seed,
+        style,
         folder,
         result,
         issues,
@@ -160,7 +175,8 @@ fn keep(
         (result.ending.name(), result.ticks)
     });
     let seconds = played.time.as_secs();
-    println!("seed {}: {ending}, {ticks} ticks, {seconds} s", played.seed);
+    let name = played.folder.file_name().unwrap_or_default().display();
+    println!("{name}: {ending}, {ticks} ticks, {seconds} s");
     for issue in &played.issues {
         println!("  {}: {}", issue.kind, issue.signature);
     }

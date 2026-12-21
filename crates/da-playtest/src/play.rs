@@ -60,12 +60,16 @@ pub fn play(folder: &Path) -> Result<(), String> {
 /// The parts of the state that tell why a hero does not move.
 fn describe(state: &GameState) -> String {
     format!(
-        "tick {}, zone {}, hero {:?}, {:?}, script {:?}, wait {}, message {:?}, found item {:?}, \
-         slide {:?}, leaving {:?}, {:?}",
+        "tick {}, zone {}, hero {:?}, {:?}, health value {}, items {:?}, weapon {:?}, script {:?}, \
+         wait {}, message {:?}, found item {:?}, slide {:?}, leaving {:?}, {:?}, zone counter {}, \
+         actions {:?}",
         state.tick,
         state.world.zone,
         state.world.hero,
         state.world.health,
+        state.world.health.value(),
+        state.world.inventory,
+        state.world.weapon,
         state.script,
         state.wait,
         state.message,
@@ -73,6 +77,8 @@ fn describe(state: &GameState) -> String {
         state.edge_slide,
         state.leaving,
         state.controls,
+        state.world.zone_state().counter,
+        state.world.zone_state().actions_enabled,
     )
 }
 
@@ -88,11 +94,13 @@ pub fn replay(folder: &Path, zones: &[&str]) -> Result<(), String> {
         for zone in zones {
             let zone = zone.parse().map_err(|_| format!("no zone {zone}"))?;
             println!("{}", Player::draw_zone(game.game(), state, zone));
+            println!("{}", Player::probe_push(game.game(), state, zone));
         }
         if !zones.is_empty() {
             println!("{}", Player::draw_map(game.game(), state));
         }
         println!("{}", describe(state));
+        println!("needs: {}", Player::explain(game.game(), state));
     }
     if let Some(tick) = found.different_at {
         return Err(format!(

@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 
-use da_engine::{Buttons, Command, GameEnd, GameState, OBJECT_LAYER, PlacedCharacter};
+use da_engine::{Buttons, Command, GameEnd, GameState, OBJECT_LAYER, PlacedCharacter, ZoneState};
 use da_formats::GameData;
 use da_formats::tile::flags;
 
@@ -22,20 +22,32 @@ fn enemies<'a>(
     game: &'a GameData,
     state: &'a GameState,
 ) -> impl Iterator<Item = &'a PlacedCharacter> {
-    state.world.zone_state().characters.iter().filter(|placed| {
-        placed.enabled
-            && placed
-                .character
-                .and_then(|number| game.characters.get(&number))
-                .is_some_and(|character| {
-                    character.damage > 0
-                        && character.frames.iter().flatten().any(|&tile| {
-                            game.tiles
-                                .get(usize::from(tile))
-                                .is_some_and(|tile| tile.has(flags::ENEMY))
-                        })
-                })
-    })
+    state
+        .world
+        .zone_state()
+        .characters
+        .iter()
+        .filter(|placed| is_enemy(game, placed))
+}
+
+/// The zone has an enemy that can hurt the hero.
+pub fn has_enemies(game: &GameData, zone: &ZoneState) -> bool {
+    zone.characters.iter().any(|placed| is_enemy(game, placed))
+}
+
+pub fn is_enemy(game: &GameData, placed: &PlacedCharacter) -> bool {
+    placed.enabled
+        && placed
+            .character
+            .and_then(|number| game.characters.get(&number))
+            .is_some_and(|character| {
+                character.damage > 0
+                    && character.frames.iter().flatten().any(|&tile| {
+                        game.tiles
+                            .get(usize::from(tile))
+                            .is_some_and(|tile| tile.has(flags::ENEMY))
+                    })
+            })
 }
 
 pub fn enemy_is_near(game: &GameData, state: &GameState) -> bool {
@@ -76,6 +88,11 @@ pub fn plan(game: &GameData, state: &GameState, way: &VecDeque<(Spot, Move)>) ->
     best(state, |plan| score(game, state, way, plan))
 }
 
+/// The value of one point of damage to the character of a hunt. It is more than the price
+/// of the hits that the hero takes for it (`fate`), else the hero keeps away from an
+/// armed enemy that does not move.
+const HUNT_HIT: i32 = 40;
+
 /// The buttons for the next ticks to kill one character that is near.
 pub fn hunt(game: &GameData, state: &GameState, character: usize) -> Vec<Buttons> {
     let none = VecDeque::new();
@@ -87,7 +104,7 @@ pub fn hunt(game: &GameData, state: &GameState, character: usize) -> Vec<Buttons
             100
         };
         fate(state, &after)
-            + 4 * (damage_of(game, &after, character) - damage_of(game, state, character))
+            + HUNT_HIT * (damage_of(game, &after, character) - damage_of(game, state, character))
             - 4 * i32::try_from(distance).unwrap_or(i32::MAX / 8)
     })
 }
@@ -107,6 +124,19 @@ pub fn distance_to(state: &GameState, character: usize) -> Option<usize> {
 }
 
 pub const HUNT: usize = NEAR;
+
+/// The steps of the way to a character that are left when the hunt starts. The hunt
+/// looks only some steps ahead, so it can miss a sitting character behind a wall: the
+/// hero goes to the end of the way first.
+pub fn hunt_from(game: &GameData, state: &GameState, character: usize) -> usize {
+    let sits = state
+        .world
+        .zone_state()
+        .characters
+        .get(character)
+        .is_some_and(|placed| crate::route::sits(game, placed));
+    if sits { 0 } else { HUNT }
+}
 
 /// Whether the plan hits an enemy.
 pub fn hits(game: &GameData, state: &GameState, plan: &[Buttons]) -> bool {
@@ -209,7 +239,7 @@ fn damage(game: &GameData, state: &GameState) -> i32 {
         .sum()
 }
 
-fn damage_of(game: &GameData, state: &GameState, index: usize) -> i32 {
+pub fn damage_of(game: &GameData, state: &GameState, index: usize) -> i32 {
     let Some(placed) = state.world.zone_state().characters.get(index) else {
         return 0;
     };

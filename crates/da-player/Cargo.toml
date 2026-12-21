@@ -10,5 +10,8 @@ publish.workspace = true
 da-engine = { path = "../da-engine" }
 da-formats = { path = "../da-formats" }
 
+[dev-dependencies]
+da-engine = { path = "../da-engine", features = ["test-support"] }
+
 [lints]
 workspace = true

@@ -30,7 +30,7 @@ pub mod window;
 mod world;
 pub mod world_file;
 
-pub use attack::{DEATH_SOUND, Swing};
+pub use attack::{DEATH_SOUND, Swing, WHIP_ITEM, hit_cells};
 pub use command::{Command, OTHER_KEY};
 pub use controls::{
     Carried, Controls, EndScreen, Heading, MouseAction, MouseEvent, Point, Pose,

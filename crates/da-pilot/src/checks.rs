@@ -179,7 +179,10 @@ impl Checks {
             }
             Ok(opened) => {
                 let again = world_file::save(&opened, game);
-                if again.as_ref() != Some(&bytes) {
+                if again
+                    .as_ref()
+                    .is_none_or(|again| !same_after_open(&bytes, again))
+                {
                     let at = again.map_or(0, |again| {
                         bytes.iter().zip(&again).take_while(|(a, b)| a == b).count()
                     });
@@ -193,6 +196,21 @@ impl Checks {
             }
         }
     }
+}
+
+/// The last two words of a world file are the count and the 16-bit sum of the difficulty
+/// list. "Abrir Mundo" empties the list when the sum is not above 0 as a signed word
+/// (see [`world_file::load`]), so a world file of a long play saves another end.
+fn same_after_open(saved: &[u8], again: &[u8]) -> bool {
+    const LIST: usize = 4;
+    let Some(start) = saved.len().checked_sub(LIST) else {
+        return saved == again;
+    };
+    let sum = i16::from_le_bytes([saved[start + 2], saved[start + 3]]);
+    saved == again
+        || (sum <= 0
+            && again.get(..start) == Some(&saved[..start])
+            && again.get(start..) == Some(&[0; LIST][..]))
 }
 
 /// A number for the parts of the state that show a different play soon (FNV-1a).
@@ -222,4 +240,21 @@ pub fn state_hash(state: &GameState) -> u64 {
     );
     debug_assert!(written.is_ok(), "the hash takes all text");
     hash.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_open_empties_a_difficulty_list_whose_sum_wrapped() {
+        let wrapped = [7, 7, 3, 0, 0x10, 0x90];
+        assert!(same_after_open(&wrapped, &[7, 7, 0, 0, 0, 0]));
+        assert!(!same_after_open(&wrapped, &[7, 8, 0, 0, 0, 0]));
+        assert!(!same_after_open(&wrapped, &[7, 7, 0, 0]));
+        assert!(!same_after_open(&wrapped, &[7]));
+        let kept = [7, 7, 3, 0, 30, 0];
+        assert!(same_after_open(&kept, &kept));
+        assert!(!same_after_open(&kept, &[7, 7, 0, 0, 0, 0]));
+    }
 }

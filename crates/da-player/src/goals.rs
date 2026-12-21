@@ -2,13 +2,20 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use da_engine::{OBJECT_LAYER, Position, Trigger, ZoneState};
+use da_engine::{
+    OBJECT_LAYER, PlacedCharacter, Position, Trigger, WHIP_ITEM, ZoneState, hit_cells,
+};
+use da_formats::GameData;
 use da_formats::action::Action;
+use da_formats::character::{Character, ITEM_FRAME};
 use da_formats::opcode::{conditions as c, instructions as i};
 use da_formats::tile::flags;
 use da_formats::zone_extras::hotspot_kind;
 
-use crate::route::{Atlas, HEADINGS, Node, Routes, Spot, moves_hero_to, trigger_at};
+use crate::fight::is_enemy;
+use crate::route::{
+    Atlas, HEADINGS, Node, Routes, Spot, moves_hero_to, position, sits, stays_at_bump, trigger_at,
+};
 use da_engine::Heading;
 
 /// "Mesa de Marcus", where the hero gets the mission and the first item.
@@ -51,6 +58,10 @@ pub enum Key {
         zone: u16,
         places: u64,
     },
+    /// A random goal of a play that roams.
+    Roam {
+        zone: u16,
+    },
 }
 
 /// What the hero does at the end of the way.
@@ -63,9 +74,11 @@ pub enum Deed {
         at: Position,
     },
     Whip(Heading),
-    /// Goes one cell nearer in this direction and attacks the character.
+    /// Goes one cell nearer in this direction and attacks the character, with the weapon of
+    /// this item when the weapon in hand cannot hit it.
     Kill {
         character: usize,
+        with: Option<u16>,
     },
 }
 
@@ -79,7 +92,8 @@ impl Key {
             | Self::Talk { zone, .. }
             | Self::Visit { zone }
             | Self::Kill { zone, .. }
-            | Self::Push { zone, .. } => zone,
+            | Self::Push { zone, .. }
+            | Self::Roam { zone } => zone,
         }
     }
 }
@@ -169,6 +183,54 @@ impl Here<'_> {
             .min_by_key(|(_, node, _)| node.cost)
     }
 
+    /// The nearest cell from which a swing of `weapon` hits `target`.
+    fn attack_from(&self, target: Position, weapon: &Character) -> Option<(usize, Node)> {
+        let shift = |at: Position, (dx, dy): (i32, i32)| {
+            Some(Position {
+                x: at.x.checked_add_signed(isize::try_from(dx).ok()?)?,
+                y: at.y.checked_add_signed(isize::try_from(dy).ok()?)?,
+            })
+        };
+        HEADINGS[..4]
+            .iter()
+            .flat_map(|heading| hit_cells(weapon, (i32::from(heading.dx), i32::from(heading.dy))))
+            .filter_map(|((dx, dy), clear)| {
+                let from = shift(target, (-dx, -dy))?;
+                let open = clear.into_iter().all(|cell| {
+                    shift(from, cell).is_some_and(|at| self.state.tile(at, OBJECT_LAYER).is_none())
+                });
+                open.then(|| self.routes.node(self.spot.zone, from))
+                    .flatten()
+            })
+            .min_by_key(|(_, node)| node.cost)
+    }
+
+    /// Where the hero fights `placed`: next to it, at the reach of the weapon, or on a
+    /// diagonal.
+    fn fight_from(&self, placed: &PlacedCharacter) -> Option<(usize, Node, Option<u16>)> {
+        let at = placed.position;
+        let game = self.atlas.game;
+        let world = self.atlas.world;
+        let in_hand = world.weapon.and_then(|weapon| game.characters.get(&weapon));
+        let other = || {
+            world
+                .inventory
+                .iter()
+                .filter_map(|&item| Some((item, weapon_of(game, item)?)))
+                .filter(|(_, weapon)| in_hand.is_none_or(|hand| hand.frames != weapon.frames))
+                .find_map(|(item, weapon)| {
+                    self.attack_from(at, weapon)
+                        .map(|(node, way)| (node, way, Some(item)))
+                })
+        };
+        self.next_to(at, false)
+            .map(|(node, way, _)| (node, way))
+            .or_else(|| in_hand.and_then(|weapon| self.attack_from(at, weapon)))
+            .or_else(|| self.next_to(at, true).map(|(node, way, _)| (node, way)))
+            .map(|(node, way)| (node, way, None))
+            .or_else(other)
+    }
+
     fn cell(&self) -> Option<&da_engine::generator::Cell> {
         self.atlas
             .map()
@@ -215,7 +277,9 @@ impl Here<'_> {
                         cost: cost(way, preference::USE),
                         again: false,
                     });
-                } else if let Some((node, way, heading)) = self.two_cells_from(at) {
+                } else if item == WHIP_ITEM
+                    && let Some((node, way, heading)) = self.two_cells_from(at)
+                {
                     goals.push(Goal {
                         key,
                         node,
@@ -282,6 +346,16 @@ impl Here<'_> {
                 deed: Deed::Stand,
                 cost: way.cost + preference::ENTER_AGAIN,
                 again: true,
+            });
+        } else if !on_entry && self.can_run(action, &Trigger::default()) {
+            // A script without a trigger runs when the hero stands still in the zone, for
+            // example the flight after a counter changed.
+            goals.push(Goal {
+                key,
+                node,
+                deed: Deed::Stand,
+                cost: way.cost + preference::SCRIPT,
+                again: false,
             });
         }
     }
@@ -373,9 +447,13 @@ impl Here<'_> {
 
     /// The enemies that must die: they stand on an item, or a script waits for their death.
     fn enemies(&self, goals: &mut Vec<Goal>) {
+        // A hit hurts more at a higher difficulty (`Health::change`). Above the health
+        // where the hero eats a healing item he cannot get more, so he fights.
         const ENOUGH_HEALTH: i16 = 130;
         let world = self.atlas.world;
-        if world.weapon.is_none() || world.health.value() < ENOUGH_HEALTH {
+        let enough =
+            (ENOUGH_HEALTH + i16::try_from(world.difficulty()).unwrap_or(0)).min(crate::LOW_HEALTH);
+        if world.weapon.is_none() || world.health.value() < enough {
             return;
         }
         let zone = self.spot.zone;
@@ -406,23 +484,36 @@ impl Here<'_> {
                 }
             }
         }
-        for character in wanted {
-            let Some(placed) = self
-                .state
+        // A sitting enemy never leaves its cell, and that cell can be the only way to an
+        // object that hides a switch.
+        wanted.extend((0..all).filter(|&character| {
+            self.state.characters.get(character).is_some_and(|placed| {
+                is_enemy(self.atlas.game, placed) && sits(self.atlas.game, placed)
+            })
+        }));
+        let alive = |character: usize| {
+            self.state
                 .characters
                 .get(character)
                 .filter(|placed| placed.enabled && placed.character.is_some())
-            else {
+        };
+        // Other enemies can stand in the way, as a guard on the only cell in reach.
+        if wanted.iter().any(|&character| {
+            alive(character).is_some_and(|placed| self.fight_from(placed).is_none())
+        }) {
+            wanted.extend((0..all).filter(|&character| {
+                alive(character).is_some_and(|placed| is_enemy(self.atlas.game, placed))
+            }));
+        }
+        for character in wanted {
+            let Some(placed) = alive(character) else {
                 continue;
             };
-            let near = self
-                .next_to(placed.position, false)
-                .or_else(|| self.next_to(placed.position, true));
-            if let Some((node, way, _)) = near {
+            if let Some((node, way, with)) = self.fight_from(placed) {
                 goals.push(Goal {
                     key: Key::Kill { zone, character },
                     node,
-                    deed: Deed::Kill { character },
+                    deed: Deed::Kill { character, with },
                     cost: way.cost + preference::KILL,
                     again: false,
                 });
@@ -475,6 +566,19 @@ fn has_instruction(action: &Action, opcode: u16) -> bool {
 
 /// The action changes something that can bring the game forward, and does not end it as
 /// lost.
+/// The weapon that the item `item` gives.
+#[must_use]
+pub fn weapon_of(game: &GameData, item: u16) -> Option<&Character> {
+    let is_weapon = game
+        .tiles
+        .get(usize::from(item))
+        .is_some_and(|tile| tile.has(flags::WEAPON));
+    game.characters
+        .values()
+        .filter(|_| is_weapon)
+        .find(|character| character.frames[ITEM_FRAME] == Some(item))
+}
+
 fn is_useful(action: &Action) -> bool {
     const USEFUL: [u16; 16] = [
         i::PLACE_TILE,
@@ -505,6 +609,7 @@ fn is_useful(action: &Action) -> bool {
         i::ADD_TO_COUNTER,
     ];
     let only_moves = moves_hero_to(action, 0).is_some()
+        && !stays_at_bump(action)
         && !MORE_THAN_A_WAY
             .iter()
             .any(|&opcode| has_instruction(action, opcode));
@@ -563,6 +668,31 @@ impl Tries {
     }
 }
 
+/// The script `action` of `zone` starts with a bump on a person who gives a healing item
+/// to a hurt hero, as José in the town: next to the cell where a script of the zone puts
+/// the item.
+pub fn heals(atlas: &Atlas, zone: u16, action: usize) -> bool {
+    let actions = atlas.actions(zone);
+    let looks_at_health = actions
+        .iter()
+        .flat_map(|action| &action.conditions)
+        .any(|condition| condition.opcode == c::HEALTH_BELOW);
+    let Some((_, bumped, true)) = actions.get(action).and_then(trigger_at) else {
+        return false;
+    };
+    looks_at_health
+        && actions
+            .iter()
+            .flat_map(|action| &action.instructions)
+            .filter(|command| command.opcode == i::TAKE_ITEM_AT)
+            .filter(|command| {
+                u16::try_from(command.arguments[0])
+                    .is_ok_and(|item| atlas.tile_has(item, flags::HEALING))
+            })
+            .filter_map(|command| position(command.arguments[1], command.arguments[2]))
+            .any(|at| at.x.abs_diff(bumped.x) <= 1 && at.y.abs_diff(bumped.y) <= 1)
+}
+
 /// The cells of the scripts of a zone that the hero can start now.
 pub fn trigger_cells(atlas: &Atlas, zone: u16, map: Option<usize>) -> Vec<Position> {
     let Some(state) = atlas.zone(zone) else {
@@ -587,4 +717,56 @@ pub fn trigger_cells(atlas: &Atlas, zone: u16, map: Option<usize>) -> Vec<Positi
             atlas.can_run(action, &trigger, zone, map).then_some(cell)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use da_engine::World;
+    use da_formats::GameData;
+
+    use super::*;
+    use crate::route::tests::command;
+
+    const HERB: u16 = 4;
+
+    /// A person at the wall (2, 1) of zone 0: a bump on him puts a healing herb at
+    /// `herb_at`, when `looks_at_health`.
+    fn healer(looks_at_health: bool, herb_at: (i16, i16)) -> GameData {
+        let mut game = da_engine::test_game::game();
+        let mut herb = game.tiles[0].clone();
+        herb.flags = flags::HEALING;
+        game.tiles.push(herb);
+        let mut conditions = vec![command(c::BUMP_INTO, &[2, 1, 1])];
+        if looks_at_health {
+            conditions.push(command(c::HEALTH_BELOW, &[202]));
+        }
+        let (x, y) = herb_at;
+        let herb = i16::try_from(HERB).unwrap();
+        game.actions.insert(
+            0,
+            vec![Action {
+                conditions,
+                instructions: vec![command(i::TAKE_ITEM_AT, &[herb, x, y])],
+            }],
+        );
+        game
+    }
+
+    #[test]
+    fn a_person_heals_when_a_bump_gives_a_healing_item_next_to_him() {
+        for (looks_at_health, herb_at, heals_hero) in [
+            (true, (2, 0), true),
+            (false, (2, 0), false),
+            (true, (0, 0), false),
+        ] {
+            let game = healer(looks_at_health, herb_at);
+            let world = World::new(&game, 0).unwrap();
+            let atlas = Atlas::new(&game, &world);
+            assert_eq!(
+                heals(&atlas, 0, 0),
+                heals_hero,
+                "health {looks_at_health}, herb at {herb_at:?}"
+            );
+        }
+    }
 }

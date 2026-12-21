@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use da_pilot::Speed;
+use da_pilot::{Speed, Style};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
@@ -14,6 +14,8 @@ pub struct Options {
     pub jobs: usize,
     pub tick_limit: u64,
     pub keep_all: bool,
+    /// The styles of the plays of each world.
+    pub styles: Vec<Style>,
 }
 
 impl Options {
@@ -29,8 +31,9 @@ impl Options {
             count: 40,
             first_seed: 1,
             jobs: 0,
-            tick_limit: 15_000,
+            tick_limit: 40_000,
             keep_all: false,
+            styles: vec![Style::Solve, Style::Roam],
         };
         let mut words = words.iter();
         while let Some(&name) = words.next() {
@@ -54,6 +57,14 @@ impl Options {
                 "--first-seed" => options.first_seed = number(name, value()?)?,
                 "--jobs" => options.jobs = number(name, value()?)?,
                 "--tick-limit" => options.tick_limit = number(name, value()?)?,
+                "--styles" => {
+                    options.styles = match value()? {
+                        "solve" => vec![Style::Solve],
+                        "roam" => vec![Style::Roam],
+                        "both" => vec![Style::Solve, Style::Roam],
+                        other => return Err(format!("{name}: no style {other}")),
+                    }
+                }
                 _ => return Err(format!("no option {name}")),
             }
         }
@@ -81,6 +92,8 @@ mod tests {
         assert_eq!(options.time, Some(Duration::from_mins(30)));
         assert_eq!((options.jobs, options.speed), (1, Speed::Fast));
         assert_eq!(Options::read(&[]).map(|options| options.jobs), Ok(8));
+        let roam = Options::read(&["--styles", "roam"]).map(|options| options.styles);
+        assert_eq!(roam, Ok(vec![Style::Roam]));
     }
 
     #[test]
@@ -90,6 +103,7 @@ mod tests {
             &["--count", "x"],
             &["--x"],
             &["--hours", "-1"],
+            &["--styles", "fast"],
         ] {
             assert!(Options::read(words).is_err(), "{words:?}");
         }

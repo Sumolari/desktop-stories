@@ -17,9 +17,12 @@ da-playtest run [OPTIONS]     play many worlds, and write a report
   --real-time         play at the speed of a player (default: as fast as possible)
   --hours N           stop after N hours (default: play --count worlds)
   --count N           the number of worlds (default: 40)
+  --styles S          solve, roam or both (default): each world is played to win it
+                      (solve), and with random choices (roam, a shorter play)
   --first-seed N      the seed of the first world (default: 1)
   --jobs N            the plays at the same time (default: 8 without a window, 1 in an app)
-  --tick-limit N      stop a play after N ticks of the game (default: 15000)
+  --tick-limit N      stop a play that solves after N ticks of the game, about 27 ms each
+                      (default: 40000); a play that roams stops after N / 4
   --keep-all          keep the files of all the plays, also of the good ones
 da-playtest replay FOLDER [ZONE...]
                               play the record of a play again, compare, and show the last

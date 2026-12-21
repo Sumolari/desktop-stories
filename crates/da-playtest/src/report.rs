@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use da_pilot::{Ending, Issue, PlayResult};
+use da_pilot::{Ending, Issue, PlayResult, Style};
 
 /// The plays that the report names for each problem, and that keep their files.
 pub const EXAMPLES: usize = 3;
@@ -13,7 +13,7 @@ pub const EXAMPLES: usize = 3;
 /// One play of the run.
 #[derive(Debug, Clone)]
 pub struct Played {
-    pub seed: i32,
+    pub style: Style,
     pub folder: PathBuf,
     pub result: Option<PlayResult>,
     /// The problems of the play and of its process.
@@ -34,7 +34,7 @@ pub struct Report {
     plays: usize,
     ticks: u64,
     time: Duration,
-    endings: BTreeMap<&'static str, usize>,
+    endings: BTreeMap<(Style, &'static str), usize>,
     groups: BTreeMap<(String, String), Group>,
     memory: u64,
     slowest_frame: f64,
@@ -53,7 +53,7 @@ impl Report {
             self.slow_frames.push(result.slow_frame);
             result.ending.name()
         });
-        *self.endings.entry(ending).or_default() += 1;
+        *self.endings.entry((play.style, ending)).or_default() += 1;
         let mut named = false;
         for issue in &play.issues {
             let group = self
@@ -75,7 +75,7 @@ impl Report {
         let mut out = format!(
             "# Play test\n\n{} plays, {} ticks, {:.1} minutes of play time of the computer. \
              Highest memory {} MiB. Slowest frame {:.1} ms; the slow frame (1 of 100) of the \
-             middle play {:.1} ms.\n\n| Ending | Plays |\n|---|---|\n",
+             middle play {:.1} ms.\n\n| Style | Ending | Plays |\n|---|---|---|\n",
             self.plays,
             self.ticks,
             self.time.as_secs_f64() / 60.0,
@@ -83,8 +83,8 @@ impl Report {
             self.slowest_frame,
             middle_slow_frame,
         );
-        for (ending, count) in &self.endings {
-            let _ = writeln!(out, "| {ending} | {count} |");
+        for ((style, ending), count) in &self.endings {
+            let _ = writeln!(out, "| {} | {ending} | {count} |", style.name());
         }
         let (open, problems): (Vec<_>, Vec<_>) = self
             .groups
@@ -155,7 +155,7 @@ mod tests {
         let named: Vec<bool> = (0..5)
             .map(|seed| {
                 report.add(&Played {
-                    seed,
+                    style: Style::Solve,
                     folder: PathBuf::from(format!("seed-{seed}")),
                     result: None,
                     issues: vec![Issue {
@@ -175,7 +175,7 @@ mod tests {
             text.contains("### crash: a.rs:1\n\n5 times. signal 6"),
             "{text}"
         );
-        assert!(text.contains("| no result | 5 |"));
+        assert!(text.contains("| solve | no result | 5 |"));
         assert!(text.contains("replay 'seed-2'"));
         assert!(!text.contains("replay 'seed-3'"));
     }

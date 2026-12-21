@@ -41,7 +41,7 @@ pub const DEATH_SOUND: u16 = 19;
 /// Below this difficulty, the weapons of the hero do more damage.
 const EASY_DIFFICULTY: u16 = 50;
 /// The original chooses the reach of a weapon from the tile number of its item.
-const WHIP_ITEM: u16 = 449;
+pub const WHIP_ITEM: u16 = 449;
 const MACHETE_ITEM: u16 = 438;
 const AZTEC_SWORD_ITEM: u16 = 1066;
 
@@ -108,6 +108,22 @@ impl Reach {
             _ => (ahead(1), Vec::new()),
         }
     }
+}
+
+/// A cell as steps from the hero.
+pub type Offset = (i32, i32);
+
+/// A cell that a swing hits, and the cells that must have no object for the hit.
+pub type Hit = (Offset, Vec<Offset>);
+
+/// The cells that a swing of `weapon` can hit when the hero looks along `facing`.
+#[must_use]
+pub fn hit_cells(weapon: &Character, facing: Offset) -> Vec<Hit> {
+    Reach::of(weapon).map_or_else(Vec::new, |reach| {
+        (1..SWING_STEPS)
+            .map(|step| reach.target(step, (0, 0), facing))
+            .collect()
+    })
 }
 
 /// Starts an attack if the hero has a direction and a weapon, and the cell ahead is in
@@ -361,6 +377,31 @@ pub(crate) mod tests {
                     .map(|(cell, _)| (cell.x, cell.y))
             })
             .collect()
+    }
+
+    #[test]
+    fn the_hit_cells_follow_the_reach_of_the_weapon() {
+        let up = (0, -1);
+        assert_eq!(
+            hit_cells(&hero_weapon(WHIP_ITEM, 1, false), up),
+            [((0, -1), vec![]), ((0, -2), vec![]), ((0, -1), vec![])]
+        );
+        assert_eq!(
+            hit_cells(&hero_weapon(PISTOL_ITEM, 1, true), up),
+            [
+                ((0, -1), vec![]),
+                ((0, -2), vec![(0, -1)]),
+                ((0, -3), vec![(0, -1), (0, -2)])
+            ]
+        );
+        assert_eq!(
+            hit_cells(&hero_weapon(MACHETE_ITEM, 1, false), (1, 0)),
+            [((1, -1), vec![]), ((1, 0), vec![]), ((1, 1), vec![])]
+        );
+        assert_eq!(
+            hit_cells(&hero_weapon(PISTOL_ITEM, 1, false), up),
+            Vec::<Hit>::new()
+        );
     }
 
     #[test]

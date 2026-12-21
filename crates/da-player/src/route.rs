@@ -9,13 +9,17 @@ use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 
 use da_engine::generator::{CELLS, Point, SIDE};
 use da_engine::{
-    Heading, OBJECT_LAYER, Place, Position, ROOM_KIND, Trigger, World, WorldMap, ZoneState,
+    Heading, OBJECT_LAYER, Place, PlacedCharacter, Position, ROOM_KIND, Trigger, World, WorldMap,
+    ZoneState,
 };
 use da_formats::GameData;
 use da_formats::action::Action;
 use da_formats::opcode::{conditions as c, instructions as i};
 use da_formats::tile::flags;
 use da_formats::zone_extras::hotspot_kind;
+
+/// The movement value of `CHAR` for a character that does not move.
+const SITS: u16 = 4;
 
 /// The costs are in ticks, with an estimate for the danger.
 const STEP: u32 = 1;
@@ -87,6 +91,8 @@ struct Passage {
     start: Start,
     to: u16,
     at: Position,
+    /// The script turns on the hotspot at `at` before it moves the hero there.
+    opens: bool,
 }
 
 /// The zones of the world as they are now.
@@ -228,9 +234,72 @@ impl<'a> Atlas<'a> {
                         start,
                         to,
                         at,
+                        opens: self.opens_at(action, to, at),
                     })
             })
+            .chain(self.chained_passages(zone, map))
             .collect()
+    }
+
+    /// Passages of two scripts: one with a trigger sets the counter of the zone, and then
+    /// one without a trigger moves the hero when the counter has that value, as the blimp
+    /// of the Barón Von Blimp.
+    fn chained_passages(&self, zone: u16, map: Option<usize>) -> Vec<Passage> {
+        let Some(state) = self.zone(zone) else {
+            return Vec::new();
+        };
+        let enabled = |index: usize| state.actions_enabled.get(index) == Some(&true);
+        let actions = self.actions(zone);
+        let mut passages = Vec::new();
+        for (index, mover) in actions.iter().enumerate() {
+            let counter = mover
+                .conditions
+                .iter()
+                .find(|condition| condition.opcode == c::COUNTER_IS)
+                .map(|condition| condition.arguments[0]);
+            let (Some(counter), Some((to, at))) = (counter, moves_hero_to(mover, zone)) else {
+                continue;
+            };
+            let rest = Action {
+                conditions: mover
+                    .conditions
+                    .iter()
+                    .filter(|condition| condition.opcode != c::COUNTER_IS)
+                    .cloned()
+                    .collect(),
+                instructions: Vec::new(),
+            };
+            if !enabled(index)
+                || trigger_at(mover).is_some()
+                || self.item_use(mover, map).is_some()
+                || !self.can_run(&rest, &Trigger::default(), zone, map)
+            {
+                continue;
+            }
+            for (index, setter) in actions.iter().enumerate() {
+                let sets = setter.instructions.iter().any(|command| {
+                    command.opcode == i::SET_COUNTER && command.arguments[0] == counter
+                });
+                let Some((trigger, cell, bump)) = trigger_at(setter) else {
+                    continue;
+                };
+                if sets
+                    && enabled(index)
+                    && moves_hero_to(setter, zone).is_none()
+                    && self.can_run(setter, &trigger, zone, map)
+                {
+                    let start = if bump { Start::Bump } else { Start::Stand };
+                    passages.push(Passage {
+                        cell,
+                        start,
+                        to,
+                        at,
+                        opens: self.opens_at(mover, to, at),
+                    });
+                }
+            }
+        }
+        passages
     }
 
     /// The item and the cell of a "use item on" condition, when the hero has the item.
@@ -249,9 +318,30 @@ impl<'a> Atlas<'a> {
         let inventory = &self.world.inventory;
         let item = match wanted {
             Some(item) => *inventory.iter().find(|&&held| held == item)?,
-            None => *inventory.first()?,
+            None => *inventory.iter().find(|&&held| self.spare(held))?,
         };
         Some((item, position(x, y)?))
+    }
+
+    /// No puzzle needs the item: a script that takes any item can have it. A weapon or a
+    /// healing item is not spare.
+    fn spare(&self, item: u16) -> bool {
+        let cells = self.map().map_or(&[][..], |map| &map.cells[..]);
+        let needed_by_cell = cells
+            .iter()
+            .any(|cell| !cell.solved && cell.needed_item == Some(item));
+        let needed_by_script = cells
+            .iter()
+            .filter_map(|cell| cell.zone)
+            .flat_map(|zone| self.actions(zone))
+            .flat_map(|action| &action.conditions)
+            .any(|condition| {
+                matches!(condition.opcode, c::USE_ITEM_ON | c::HAS_ITEM)
+                    && condition
+                        .arguments
+                        .contains(&i16::try_from(item).unwrap_or(-1))
+            });
+        !needed_by_cell && !needed_by_script && !self.tile_has(item, flags::WEAPON | flags::HEALING)
     }
 
     /// The shortest ways from the hero to all cells that he can reach.
@@ -311,17 +401,26 @@ impl<'a> Atlas<'a> {
         let node = search.routes.nodes[index];
         let Spot { zone, at, map } = node.spot;
         self.load(zone);
-        let passages: Vec<(Start, Position, u16, Position)> = self.passages[&zone]
+        let passages: Vec<(Start, Position, u16, Position, bool)> = self.passages[&zone]
             .iter()
-            .map(|passage| (passage.start, passage.cell, passage.to, passage.at))
+            .map(|passage| {
+                let Passage {
+                    cell,
+                    start,
+                    to,
+                    at,
+                    opens,
+                } = *passage;
+                (start, cell, to, at, opens)
+            })
             .collect();
-        for &(start, cell, to, arrival) in &passages {
+        for &(start, cell, to, arrival, opens) in &passages {
             let step = match start {
                 Start::Stand if cell == at => Move::Stay,
                 Start::Use(item) if next_to(cell, at) => Move::Use { item, at: cell },
                 _ => continue,
             };
-            let spot = self.after_script(zone, to, arrival, map);
+            let spot = self.after_script(zone, (to, arrival, opens), map);
             search.add(
                 spot,
                 node.back,
@@ -346,11 +445,11 @@ impl<'a> Atlas<'a> {
                 }
                 continue;
             };
-            if let Some(&(_, _, to, arrival)) = passages
+            if let Some(&(_, _, to, arrival, opens)) = passages
                 .iter()
                 .find(|(start, cell, ..)| *start == Start::Bump && *cell == ahead)
             {
-                let spot = self.after_script(zone, to, arrival, map);
+                let spot = self.after_script(zone, (to, arrival, opens), map);
                 search.add(spot, node.back, node.cost + ZONE_CHANGE, walk);
                 continue;
             }
@@ -437,7 +536,12 @@ impl<'a> Atlas<'a> {
 
     /// Where the hero is after a script of `from` put him on a cell of `to`: a tunnel there
     /// takes him on.
-    fn after_script(&mut self, from: u16, to: u16, at: Position, map: Option<usize>) -> Spot {
+    fn after_script(
+        &mut self,
+        from: u16,
+        (to, at, opens): (u16, Position, bool),
+        map: Option<usize>,
+    ) -> Spot {
         let map = if to == from {
             map
         } else {
@@ -446,7 +550,15 @@ impl<'a> Atlas<'a> {
         self.load(to);
         let tunnel = self
             .zone(to)
-            .and_then(|state| state.hotspot_at(at))
+            .and_then(|state| {
+                if opens {
+                    state.hotspots.iter().find(|hotspot| {
+                        (usize::from(hotspot.x), usize::from(hotspot.y)) == (at.x, at.y)
+                    })
+                } else {
+                    state.hotspot_at(at)
+                }
+            })
             .filter(|hotspot| {
                 matches!(
                     hotspot.kind,
@@ -457,6 +569,20 @@ impl<'a> Atlas<'a> {
         tunnel
             .and_then(|(kind, to)| self.tunnel(kind, to, map))
             .unwrap_or(Spot { zone: to, at, map })
+    }
+
+    /// Whether `action` turns on a hotspot of zone `to` at `at`.
+    fn opens_at(&self, action: &Action, to: u16, at: Position) -> bool {
+        let Some(state) = self.zone(to) else {
+            return false;
+        };
+        action
+            .instructions
+            .iter()
+            .filter(|command| command.opcode == i::ENABLE_HOTSPOT)
+            .filter_map(|command| usize::try_from(command.arguments[0]).ok())
+            .filter_map(|index| state.hotspots.get(index))
+            .any(|hotspot| (usize::from(hotspot.x), usize::from(hotspot.y)) == (at.x, at.y))
     }
 
     /// The cell where the entry script of a zone leaves the hero.
@@ -557,14 +683,10 @@ impl<'a> Atlas<'a> {
 
     /// A character that moves stands on the cell.
     pub fn walks_away(&self, state: &ZoneState, cell: Position) -> bool {
-        const SITS: u16 = 4;
         state.characters.iter().any(|placed| {
             placed.position == cell
                 && placed.enabled
-                && placed
-                    .character
-                    .and_then(|number| self.game.characters.get(&number))
-                    .is_some_and(|character| character.movement != SITS)
+                && movement(self.game, placed).is_some_and(|movement| movement != SITS)
         })
     }
 
@@ -706,8 +828,33 @@ pub fn trigger_at(action: &Action) -> Option<(Trigger, Position, bool)> {
     })
 }
 
+/// The character never leaves its cell.
+pub fn sits(game: &GameData, placed: &PlacedCharacter) -> bool {
+    movement(game, placed) == Some(SITS)
+}
+
+fn movement(game: &GameData, placed: &PlacedCharacter) -> Option<u16> {
+    placed
+        .character
+        .and_then(|number| game.characters.get(&number))
+        .map(|character| character.movement)
+}
+
 fn next_to(a: Position, b: Position) -> bool {
     a.x.abs_diff(b.x) <= 1 && a.y.abs_diff(b.y) <= 1
+}
+
+/// The action moves the hero only next to the cell that he bumps, so he stays near where
+/// he was: as the bars of Marcus's cell, which move away with the hero behind them.
+pub fn stays_at_bump(action: &Action) -> bool {
+    let changes_zone = action
+        .instructions
+        .iter()
+        .any(|command| command.opcode == i::CHANGE_ZONE);
+    !changes_zone
+        && moves_hero_to(action, 0)
+            .zip(trigger_at(action))
+            .is_some_and(|((_, to), (_, cell, bump))| bump && next_to(to, cell))
 }
 
 /// Where the instructions of `action` in `zone` leave the hero, when they move him.
@@ -748,4 +895,102 @@ fn enemy_near(state: &ZoneState, cell: Position) -> bool {
             && placed.position.x.abs_diff(cell.x) <= 1
             && placed.position.y.abs_diff(cell.y) <= 1
     })
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use da_formats::action::Command;
+
+    use super::*;
+
+    pub(crate) fn command(opcode: u16, arguments: &[i16]) -> Command {
+        let mut all = [0; 5];
+        all[..arguments.len()].copy_from_slice(arguments);
+        Command {
+            opcode,
+            arguments: all,
+            text: String::new(),
+        }
+    }
+
+    fn bump_then(instructions: Vec<Command>) -> Action {
+        Action {
+            conditions: vec![command(c::BUMP_INTO, &[7, 3, 1002])],
+            instructions,
+        }
+    }
+
+    #[test]
+    fn a_bump_that_keeps_the_hero_next_to_the_bumped_cell_is_not_a_way() {
+        let bars = bump_then(vec![command(i::MOVE_HERO, &[7, 4])]);
+        assert!(stays_at_bump(&bars));
+        let boat = bump_then(vec![command(i::MOVE_HERO, &[8, 1])]);
+        assert!(!stays_at_bump(&boat));
+        let door = bump_then(vec![
+            command(i::MOVE_HERO, &[7, 4]),
+            command(i::CHANGE_ZONE, &[5, 1, 1]),
+        ]);
+        assert!(!stays_at_bump(&door));
+        let switch = Action {
+            conditions: vec![command(c::STANDING_ON, &[7, 3, 1053])],
+            instructions: vec![command(i::MOVE_HERO, &[7, 4])],
+        };
+        assert!(!stays_at_bump(&switch));
+    }
+
+    /// The bump on the wall at (2, 1) sets the counter, and a script without a trigger
+    /// takes the hero to zone 1, as the blimp of zone 200.
+    fn blimp_game(with_bump: bool) -> GameData {
+        let mut game = da_engine::test_game::game();
+        game.hotspots.insert(0, Vec::new());
+        let fly = Action {
+            conditions: vec![command(c::COUNTER_IS, &[1])],
+            instructions: vec![command(i::CHANGE_ZONE, &[1, 1, 1])],
+        };
+        let board = Action {
+            conditions: vec![command(c::BUMP_INTO, &[2, 1, 1])],
+            instructions: vec![command(i::SET_COUNTER, &[1])],
+        };
+        let actions = if with_bump {
+            vec![fly, board]
+        } else {
+            vec![fly]
+        };
+        game.actions.insert(0, actions);
+        game
+    }
+
+    /// The jeep of zone 300 turns on its tunnel hotspot and then moves the hero onto it.
+    #[test]
+    fn a_script_that_turns_on_the_hotspot_at_its_end_opens_it() {
+        let game = da_engine::test_game::game();
+        let world = World::new(&game, 0).unwrap();
+        let mut atlas = Atlas::new(&game, &world);
+        atlas.load(0);
+        let end = Position { x: 2, y: 1 };
+        let drive = |hotspot: i16| Action {
+            conditions: Vec::new(),
+            instructions: vec![
+                command(i::ENABLE_HOTSPOT, &[hotspot]),
+                command(i::MOVE_HERO, &[2, 1]),
+            ],
+        };
+        assert!(atlas.opens_at(&drive(1), 0, end));
+        assert!(!atlas.opens_at(&drive(0), 0, end));
+    }
+
+    #[test]
+    fn a_bump_that_starts_a_script_without_a_trigger_is_a_way() {
+        let flown = Position { x: 1, y: 1 };
+        for (with_bump, way) in [(true, true), (false, false)] {
+            let game = blimp_game(with_bump);
+            let world = World::new(&game, 0).unwrap();
+            let routes = Atlas::new(&game, &world).routes(&Blocked::new());
+            assert_eq!(
+                routes.node(1, flown).is_some(),
+                way,
+                "with the bump: {with_bump}"
+            );
+        }
+    }
 }
