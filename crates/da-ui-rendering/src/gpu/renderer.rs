@@ -789,6 +789,13 @@ impl Renderer for GpuRenderer {
         self.shadows.set_texture(TextureSlot::from(id), &texture);
     }
 
+    fn set_texture_part(&mut self, id: TextureId, origin: (u32, u32), texture: Texture) {
+        self.images
+            .set_texture_part(&self.ctx, id, origin, &texture);
+        self.shadows
+            .set_texture_part(TextureSlot::from(id), origin, &texture);
+    }
+
     fn remove_texture(&mut self, slot: TextureSlot) {
         self.images.remove_texture(slot);
         self.shadows.remove_texture(slot);

@@ -88,6 +88,13 @@ impl Default for CpuRenderer {
 }
 
 impl CpuRenderer {
+    /// Drops the shadow masks and the scaled pictures made from the texture of `slot`.
+    fn forget_texture_uses(&mut self, slot: TextureSlot) {
+        self.image_shadows.retain(|_, (used, _)| *used != slot);
+        self.scaled
+            .retain(|key, _| TextureSlot::from(key.texture) != slot);
+    }
+
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -588,42 +595,59 @@ impl CpuRenderer {
     }
 }
 
+/// The pixels of `texture`, premultiplied.
+fn premultiplied_pixels(texture: Texture) -> Vec<u8> {
+    let mut rgba = texture.rgba;
+    if texture.premultiplied {
+        return rgba;
+    }
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        if pixel[3] < 255 {
+            let premultiplied =
+                tiny_skia::ColorU8::from_rgba(pixel[0], pixel[1], pixel[2], pixel[3]).premultiply();
+            pixel[0] = premultiplied.red();
+            pixel[1] = premultiplied.green();
+            pixel[2] = premultiplied.blue();
+        }
+    }
+    rgba
+}
+
 impl Renderer for CpuRenderer {
     fn set_texture(&mut self, id: TextureId, texture: Texture) {
         let Some(size) = tiny_skia::IntSize::from_wh(texture.width, texture.height) else {
             return;
         };
-        let premultiplied = texture.premultiplied;
-        let mut rgba = texture.rgba;
-        for pixel in rgba
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .filter(|_| !premultiplied)
-        {
-            if pixel[3] < 255 {
-                let premultiplied =
-                    tiny_skia::ColorU8::from_rgba(pixel[0], pixel[1], pixel[2], pixel[3])
-                        .premultiply();
-                pixel[0] = premultiplied.red();
-                pixel[1] = premultiplied.green();
-                pixel[2] = premultiplied.blue();
-            }
-        }
+        let rgba = premultiplied_pixels(texture);
         if let Some(pixmap) = Pixmap::from_vec(rgba, size) {
             let slot = TextureSlot::from(id);
-            self.image_shadows.retain(|_, (used, _)| *used != slot);
-            self.scaled
-                .retain(|key, _| TextureSlot::from(key.texture) != slot);
+            self.forget_texture_uses(slot);
             self.textures.insert(slot, pixmap);
         }
     }
 
+    fn set_texture_part(&mut self, id: TextureId, origin: (u32, u32), texture: Texture) {
+        let slot = TextureSlot::from(id);
+        let Some(pixmap) = self.textures.get_mut(&slot) else {
+            return;
+        };
+        let width = pixmap.width();
+        if !texture.fits_at(origin, (width, pixmap.height())) {
+            return;
+        }
+        let part = Texture {
+            width: texture.width,
+            height: texture.height,
+            rgba: premultiplied_pixels(texture),
+            premultiplied: true,
+        };
+        part.copy_into(pixmap.data_mut(), width, origin);
+        self.forget_texture_uses(slot);
+    }
+
     fn remove_texture(&mut self, slot: TextureSlot) {
         self.textures.remove(&slot);
-        self.image_shadows.retain(|_, (used, _)| *used != slot);
-        self.scaled
-            .retain(|key, _| TextureSlot::from(key.texture) != slot);
+        self.forget_texture_uses(slot);
     }
 
     fn render(&mut self, scene: &Scene, damage: &Damage) -> Result<Damage, RenderError> {

@@ -1,8 +1,8 @@
 //! A repeatable benchmark of the frames of the new UI, as the web page makes them on a phone:
 //! one minute of play of the scripted player (`da_frontend::Autoplay`: talks, items, a
 //! weapon, fights, pushes, zone changes) in each world of `da_frontend::BENCHMARK_SEEDS`, on
-//! the screens of an iPhone 16 Pro Max (portrait and landscape, touch), with the GPU
-//! renderer (headless) and with the CPU renderer. The web page runs the same play with
+//! the screens of an iPhone 16 Pro Max (portrait and landscape, touch) and of an Apple TV HD
+//! (1080p, the tvOS layout), with the GPU renderer (headless) and with the CPU renderer. The web page runs the same play with
 //! `?bench` (see `web/main.js`).
 //!
 //! Run it with the original game files in `binary/`:
@@ -43,13 +43,15 @@ const WARM_FRAMES: u32 = 120;
 struct Screen {
     name: &'static str,
     viewport: Viewport,
+    tv: bool,
 }
 
-fn screens() -> [Screen; 2] {
+fn screens() -> [Screen; 3] {
     [
         Screen {
             name: "portrait",
             viewport: Viewport::new(440.0, 796.0, 3.0),
+            tv: false,
         },
         Screen {
             name: "landscape",
@@ -59,6 +61,17 @@ fn screens() -> [Screen; 2] {
                 bottom: 20.0,
                 left: 62.0,
             }),
+            tv: false,
+        },
+        Screen {
+            name: "tv",
+            viewport: Viewport::new(1920.0, 1080.0, 1.0).with_safe_area(Insets {
+                top: 60.0,
+                right: 80.0,
+                bottom: 60.0,
+                left: 80.0,
+            }),
+            tv: true,
         },
     ]
 }
@@ -181,12 +194,22 @@ impl Host {
     }
 }
 
-/// The tile atlas of the HUD, as `upload` of `da-web`.
-fn upload_tiles(host: &mut Host, ui: &Ui, play: &da_frontend::Play) {
+/// The tile atlas of the HUD for a new renderer, as `upload_art` of `da-ui-host`.
+fn upload_atlas(host: &mut Host, ui: &Ui, play: &da_frontend::Play) {
     if let Some(tiles) = ui.tile_atlas(play)
         && let Some(texture) = Texture::new(tiles.width, tiles.height, tiles.rgba)
     {
         host.renderer.set_texture(tiles.texture, texture);
+    }
+}
+
+/// The new tiles of the atlas, as `UiHost` of `da-ui-host` puts them in.
+fn upload_new_tiles(host: &mut Host, ui: &mut Ui, play: &da_frontend::Play) {
+    for (origin, tile) in ui.take_new_tiles(play) {
+        if let Some(texture) = Texture::new(tile.width, tile.height, tile.rgba) {
+            host.renderer
+                .set_texture_part(tile.texture, origin, texture);
+        }
     }
 }
 
@@ -196,17 +219,17 @@ fn game() -> Option<da_formats::GameData> {
     da_formats::GameData::from_bytes(&read("desktop.da_")?, &read("deskadv.ex_")?).ok()
 }
 
-fn renderer(gpu: bool, text: &Rc<Text>, play: &da_frontend::Play) -> Option<AnyRenderer> {
+fn renderer(gpu: bool, dpr: f32, text: &Rc<Text>, play: &da_frontend::Play) -> Option<AnyRenderer> {
     if !gpu {
         let mut cpu = CpuRenderer::new();
         cpu.set_text(Rc::clone(text));
-        cpu.set_device_pixel_ratio(3.0);
+        cpu.set_device_pixel_ratio(dpr);
         return Some(AnyRenderer::Cpu(Box::new(cpu)));
     }
     let Headless { device, queue, .. } = pollster::block_on(headless()).ok()??;
     let mut gpu = GpuRenderer::new(GpuContext::new(device, queue));
     gpu.set_text(Rc::clone(text));
-    gpu.set_device_pixel_ratio(3.0);
+    gpu.set_device_pixel_ratio(dpr);
     let atlas = play.tile_indexes(64);
     gpu.set_tile_indexes(
         u32::try_from(atlas.width).ok()?,
@@ -295,23 +318,27 @@ fn run(
     play.start_world().ok()?;
     let mut player = da_frontend::Autoplay::new(seed.unsigned_abs());
     let text = Rc::new(Text::new());
+    #[expect(clippy::cast_possible_truncation, reason = "a screen scale of 1 to 3")]
+    let dpr = screen.viewport.dpr as f32;
     let mut host = Host {
-        renderer: renderer(gpu, &text, &play)?,
+        renderer: renderer(gpu, dpr, &text, &play)?,
         fog: None,
     };
-    let mut ui = Ui::new(
+    let platform = if screen.tv {
+        Platform::TvOs
+    } else {
         Platform::Web {
             name: "iPhone".to_owned(),
-        },
-        Box::new(Painter::new(Rc::clone(&text))),
-    );
+        }
+    };
+    let mut ui = Ui::new(platform, Box::new(Painter::new(Rc::clone(&text))));
     ui.set_fine_pointer(false);
     ui.set_ring_steps(gpu);
     ui.set_viewport(screen.viewport);
     let art = tiny_skia::Pixmap::decode_png(include_bytes!("../art/journal.png")).ok()?;
     let art = Texture::premultiplied(art.width(), art.height(), art.data().to_vec())?;
     host.renderer.set_texture(TextureId::Art, art);
-    upload_tiles(&mut host, &ui, &play);
+    upload_atlas(&mut host, &ui, &play);
     let mut time = Duration::ZERO;
     for frame in 0..WARM_FRAMES + frames {
         time += FRAME;
@@ -326,7 +353,7 @@ fn run(
                     let kind = host.upload_picture(&mut ui, &play);
                     picture = Some((ui_end.elapsed(), kind));
                 }
-                HostRequest::UploadTiles => upload_tiles(&mut host, &ui, &play),
+                HostRequest::UploadTiles => upload_new_tiles(&mut host, &mut ui, &play),
                 _ => {}
             }
         }

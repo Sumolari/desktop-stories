@@ -38,6 +38,30 @@ impl Texture {
             ..texture
         })
     }
+
+    /// True when this texture fits in a texture of `size` with its top left corner at
+    /// `origin`.
+    pub(crate) fn fits_at(&self, origin: (u32, u32), size: (u32, u32)) -> bool {
+        origin
+            .0
+            .checked_add(self.width)
+            .is_some_and(|right| right <= size.0)
+            && origin
+                .1
+                .checked_add(self.height)
+                .is_some_and(|bottom| bottom <= size.1)
+    }
+
+    /// Copies the pixels into `dest`, the pixels of a texture `dest_width` wide, with the top
+    /// left corner at `origin`. The caller checks [`Self::fits_at`] first.
+    pub(crate) fn copy_into(&self, dest: &mut [u8], dest_width: u32, origin: (u32, u32)) {
+        let dest_row = dest_width as usize * 4;
+        let row = self.width as usize * 4;
+        for (line, source) in self.rgba.chunks_exact(row).enumerate() {
+            let start = (origin.1 as usize + line) * dest_row + origin.0 as usize * 4;
+            dest[start..start + row].copy_from_slice(source);
+        }
+    }
 }
 
 /// The place of a texture in a back end. A new frame of the game picture or a new version of a
@@ -87,6 +111,11 @@ impl std::error::Error for RenderError {}
 pub trait Renderer {
     /// Puts `texture` in the slot of `id`. It replaces the texture that was in that slot.
     fn set_texture(&mut self, id: TextureId, texture: Texture);
+
+    /// Puts `texture` into the texture of the slot of `id`, with its top left corner at
+    /// `origin`: only that part changes, and the texture keeps its size. Nothing changes when
+    /// the slot has no texture or the part does not fit in it.
+    fn set_texture_part(&mut self, id: TextureId, origin: (u32, u32), texture: Texture);
 
     /// Removes the texture of the slot. Images from that slot then draw nothing.
     fn remove_texture(&mut self, slot: TextureSlot);

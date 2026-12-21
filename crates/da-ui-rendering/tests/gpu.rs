@@ -363,6 +363,73 @@ fn the_gpu_game_view_pixels_equal_the_picture_at_the_integer_scale() {
     assert_eq!(checked, 112 * 96);
 }
 
+/// The item picture with a transparent 5 × 4 hole at (2, 3), and the pixels of the hole.
+fn picture_and_part() -> (Texture, (u32, u32), Texture) {
+    let whole = scenes::item_picture();
+    let (origin, width, height) = ((2, 3), 5, 4);
+    let mut holed = whole.clone();
+    let mut part = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            let at = (((origin.1 + y) * whole.width + origin.0 + x) * 4) as usize;
+            part.extend_from_slice(&whole.rgba[at..at + 4]);
+            holed.rgba[at..at + 4].fill(0);
+        }
+    }
+    let part = Texture::new(width, height, part).expect("5 × 4 × 4 bytes");
+    (holed, origin, part)
+}
+
+/// Draws the image shadows scene with the whole item picture, and with the holed picture
+/// before and after `set_texture_part` of the part at `origin` (the first draw makes the
+/// shadow masks that the part must drop). Gives the three frames.
+fn draw_with_part<R: Renderer>(
+    mut make: impl FnMut() -> R,
+    read: impl Fn(&R) -> Vec<u8>,
+    origin: (u32, u32),
+) -> [Vec<u8>; 3] {
+    let (holed, _, part) = picture_and_part();
+    let scene = scenes::image_shadows();
+    let damage = Damage::full(scene.width, scene.height);
+    let mut whole = make();
+    whole.set_texture(TextureId::Tiles, scenes::item_picture());
+    whole.render(&scene, &damage).expect("a frame");
+    let mut parts = make();
+    parts.set_texture(TextureId::Tiles, holed);
+    parts.render(&scene, &damage).expect("a frame");
+    let before = read(&parts);
+    parts.set_texture_part(TextureId::Tiles, origin, part);
+    parts.render(&scene, &damage).expect("a frame");
+    [read(&whole), before, read(&parts)]
+}
+
+#[test]
+fn a_texture_part_draws_as_the_whole_texture_with_that_part() {
+    let (_, origin, _) = picture_and_part();
+    let cpu_read = |cpu: &CpuRenderer| cpu.frame().expect("a CPU frame").data().to_vec();
+    let [whole, before, after] = draw_with_part(CpuRenderer::new, cpu_read, origin);
+    assert_ne!(before, whole, "the hole shows");
+    assert_eq!(after, whole, "CPU");
+    let [_, before, after] = draw_with_part(CpuRenderer::new, cpu_read, (6, 6));
+    assert_eq!(
+        after, before,
+        "CPU: a part that does not fit changes nothing"
+    );
+    if gpu().is_none() {
+        return;
+    }
+    let gpu_read = |gpu: &GpuRenderer| gpu.read_pixels().expect("the GPU frame reads back");
+    let make = || gpu().expect("an adapter");
+    let [whole, before, after] = draw_with_part(make, gpu_read, origin);
+    assert_ne!(before, whole, "the hole shows");
+    assert_eq!(after, whole, "GPU");
+    let [_, before, after] = draw_with_part(make, gpu_read, (6, 6));
+    assert_eq!(
+        after, before,
+        "GPU: a part that does not fit changes nothing"
+    );
+}
+
 /// The same rule with only the image: the part that the GPU back end has now.
 #[test]
 fn the_gpu_game_view_image_alone_equals_the_picture_at_the_integer_scale() {

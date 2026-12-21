@@ -776,16 +776,78 @@ fn the_game_picture_is_the_play_area_with_the_frame_number_of_the_scene() {
 }
 
 #[test]
+fn the_atlas_takes_each_tile_in_once_and_keeps_it() {
+    let (mut ui, play, out) = desktop();
+    assert!(out.requests.contains(&HostRequest::UploadTiles));
+    let places: Vec<(u32, u32)> = ui
+        .take_new_tiles(&play)
+        .into_iter()
+        .map(|(origin, tile)| {
+            assert_eq!(
+                (tile.texture, tile.width, tile.height),
+                (TextureId::Tiles, 32, 32)
+            );
+            origin
+        })
+        .collect();
+    let expected: Vec<(u32, u32)> = ui
+        .atlas_tiles
+        .iter()
+        .filter(|&&tile| play.item_picture(tile).is_ok())
+        .map(|&tile| {
+            let at = hud::tile_source(tile);
+            (at.x.unsigned_abs(), at.y.unsigned_abs())
+        })
+        .collect();
+    assert_eq!(places, expected);
+    assert!(
+        ui.take_new_tiles(&play).is_empty(),
+        "each tile goes to the host once"
+    );
+
+    let mut state = ui.hud_state(&play, Duration::ZERO);
+    let shown = state.items.clone();
+    state.items.clear();
+    state.weapon = None;
+    assert!(
+        !ui.take_in_tiles(&state),
+        "a tile that leaves the HUD stays in the atlas"
+    );
+    state.items.clone_from(&shown);
+    assert!(
+        !ui.take_in_tiles(&state),
+        "a tile that shows again needs no upload"
+    );
+
+    let new = (0..u16::try_from(play.game().tiles.len()).unwrap())
+        .find(|tile| !ui.atlas_tiles.contains(tile) && play.item_picture(*tile).is_ok())
+        .expect("a tile that the atlas does not have");
+    let mut item = shown[0].clone();
+    item.tile = new;
+    state.items.push(item);
+    assert!(ui.take_in_tiles(&state));
+    let at = hud::tile_source(new);
+    let parts = ui.take_new_tiles(&play);
+    assert_eq!(parts.len(), 1, "only the new tile");
+    assert_eq!(parts[0].0, (at.x.unsigned_abs(), at.y.unsigned_abs()));
+    assert_eq!(parts[0].1.rgba, play.item_picture(new).unwrap().rgba);
+}
+
+#[test]
 fn the_tile_atlas_has_the_tiles_of_the_hud_at_their_places() {
     let (ui, play, _) = desktop();
     let atlas = ui
         .tile_atlas(&play)
         .expect("the first frame names the tiles");
     assert_eq!(atlas.texture, TextureId::Tiles);
-    let last = *ui.atlas_tiles.iter().max().unwrap();
     assert!(ui.atlas_tiles.contains(&hud::MAP_TILE));
     assert_eq!(atlas.width, 64 * 32);
-    assert_eq!(atlas.height, (u32::from(last) / 64 + 1) * 32);
+    let tiles = u32::try_from(play.game().tiles.len()).unwrap();
+    assert_eq!(
+        atlas.height,
+        tiles.div_ceil(64) * 32,
+        "a place for each tile of the game"
+    );
     assert_eq!(atlas.rgba.len(), (atlas.width * atlas.height * 4) as usize);
     for &tile in &ui.atlas_tiles {
         let Ok(picture) = play.item_picture(tile) else {

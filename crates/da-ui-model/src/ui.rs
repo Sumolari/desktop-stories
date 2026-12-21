@@ -337,8 +337,11 @@ pub struct Ui {
     bubble_step: Option<f32>,
     /// The item whose name shows, and the end of the show.
     tooltip: Option<(usize, Duration)>,
-    /// The tiles in the atlas that the host has.
+    /// The tiles in the atlas, in order. The atlas only takes tiles in, so that a tile that
+    /// shows again needs no upload, and a new tile is a small upload.
     atlas_tiles: Vec<u16>,
+    /// The tiles of `atlas_tiles` that the host does not have yet.
+    atlas_new: Vec<u16>,
     /// The modifier keys of the last key event (Ctrl for answer E4).
     mods: Mods,
     /// Mouse presses in the game that Ctrl made right-button presses, by pointer id.
@@ -401,6 +404,7 @@ impl Ui {
             system_language: da_i18n::Language::English,
             game_files: None,
             atlas_tiles: Vec::new(),
+            atlas_new: Vec::new(),
             mods: Mods::default(),
             ctrl_clicks: std::collections::HashSet::new(),
         }
@@ -750,12 +754,7 @@ impl Ui {
             out
         };
         // The tiles and pictures of this scene, before its draw.
-        let mut tiles = atlas_tiles(&state);
-        tiles.extend(&self.modal.screen_tiles);
-        tiles.sort_unstable();
-        tiles.dedup();
-        if tiles != self.atlas_tiles {
-            self.atlas_tiles = tiles;
+        if self.take_in_tiles(&state) {
             requests.push(HostRequest::UploadTiles);
         }
         requests.append(&mut self.requests);
@@ -842,26 +841,31 @@ impl Ui {
         })
     }
 
-    /// The atlas of the item tiles for [`TextureId::Tiles`]: 32 × 32 tiles,
-    /// [`hud::TILES_PER_ROW`] in each row, at [`hud::tile_source`]. Only the tiles that the
-    /// HUD shows now have pixels; the rest is transparent. `None` before the first frame.
+    /// The atlas of the item tiles for [`TextureId::Tiles`], for a new renderer: 32 × 32
+    /// tiles, [`hud::TILES_PER_ROW`] in each row, at [`hud::tile_source`]. Each tile of the
+    /// game has a place, so the atlas keeps its size when tiles come in
+    /// ([`Self::take_new_tiles`]). Only the tiles that the HUD showed have pixels; the rest is
+    /// transparent. `None` when the game has no tiles.
     #[must_use]
     pub fn tile_atlas(&self, play: &Play) -> Option<GamePicture> {
-        let last = *self.atlas_tiles.iter().max()?;
+        let count = u32::try_from(play.game().tiles.len())
+            .ok()
+            .filter(|&count| count > 0)?;
         let width = hud::TILES_PER_ROW * crate::layout::GAME_TILE;
-        let height = (u32::from(last) / hud::TILES_PER_ROW + 1) * crate::layout::GAME_TILE;
+        let height = count.div_ceil(hud::TILES_PER_ROW) * crate::layout::GAME_TILE;
         let row_bytes = width as usize * 4;
         let mut rgba = vec![0; row_bytes * height as usize];
-        for &tile in &self.atlas_tiles {
-            let Ok(picture) = play.item_picture(tile) else {
-                continue;
-            };
-            let at = hud::tile_source(tile);
-            let (x, y) = (at.x.unsigned_abs() as usize, at.y.unsigned_abs() as usize);
-            let tile_row = picture.width * 4;
-            for (row, line) in picture.rgba.chunks_exact(tile_row).enumerate() {
-                let start = (y + row) * row_bytes + x * 4;
-                rgba[start..start + tile_row].copy_from_slice(line);
+        for ((x, y), tile) in self
+            .atlas_tiles
+            .iter()
+            .filter_map(|&tile| tile_part(play, tile))
+        {
+            let tile_row = tile.width as usize * 4;
+            for (row, line) in tile.rgba.chunks_exact(tile_row).enumerate() {
+                let start = (y as usize + row) * row_bytes + x as usize * 4;
+                if let Some(place) = rgba.get_mut(start..start + tile_row) {
+                    place.copy_from_slice(line);
+                }
             }
         }
         Some(GamePicture {
@@ -870,6 +874,33 @@ impl Ui {
             height,
             rgba,
         })
+    }
+
+    /// Puts the tiles of the HUD and of the screens that the atlas does not have yet into
+    /// it. True when a tile came in.
+    fn take_in_tiles(&mut self, state: &HudState) -> bool {
+        let mut tiles = atlas_tiles(state);
+        tiles.extend(&self.modal.screen_tiles);
+        tiles.retain(|tile| self.atlas_tiles.binary_search(tile).is_err());
+        tiles.sort_unstable();
+        tiles.dedup();
+        if tiles.is_empty() {
+            return false;
+        }
+        self.atlas_tiles.extend(&tiles);
+        self.atlas_tiles.sort_unstable();
+        self.atlas_new.extend(tiles);
+        true
+    }
+
+    /// The tiles that came into the atlas since the last call (a frame with
+    /// [`HostRequest::UploadTiles`]), each with the place of its top left corner in
+    /// [`Self::tile_atlas`]: the host puts each one into the atlas that it has.
+    pub fn take_new_tiles(&mut self, play: &Play) -> Vec<((u32, u32), GamePicture)> {
+        std::mem::take(&mut self.atlas_new)
+            .into_iter()
+            .filter_map(|tile| tile_part(play, tile))
+            .collect()
     }
 
     /// Debug (web): with `Some(kind)`, the UI acts as on tvOS (layout T1) and each gamepad
@@ -1259,6 +1290,21 @@ fn find(node: &A11yNode, id: WidgetId) -> Option<&A11yNode> {
 
 /// The item tiles that the HUD of `state` shows, sorted: the inventory, the weapon and the
 /// map tile of the map button.
+/// The picture of `tile` and the place of its top left corner in [`Ui::tile_atlas`].
+fn tile_part(play: &Play, tile: u16) -> Option<((u32, u32), GamePicture)> {
+    let picture = play.item_picture(tile).ok()?;
+    let at = hud::tile_source(tile);
+    Some((
+        (at.x.unsigned_abs(), at.y.unsigned_abs()),
+        GamePicture {
+            texture: TextureId::Tiles,
+            width: u32::try_from(picture.width).ok()?,
+            height: u32::try_from(picture.height).ok()?,
+            rgba: picture.rgba,
+        },
+    ))
+}
+
 fn atlas_tiles(state: &HudState) -> Vec<u16> {
     let mut tiles: Vec<u16> = state
         .items

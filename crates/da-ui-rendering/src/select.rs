@@ -54,6 +54,13 @@ impl Renderer for AnyRenderer {
         }
     }
 
+    fn set_texture_part(&mut self, id: TextureId, origin: (u32, u32), texture: Texture) {
+        match self {
+            Self::Gpu(renderer) => renderer.set_texture_part(id, origin, texture),
+            Self::Cpu(renderer) => renderer.set_texture_part(id, origin, texture),
+        }
+    }
+
     fn remove_texture(&mut self, slot: TextureSlot) {
         match self {
             Self::Gpu(renderer) => renderer.remove_texture(slot),

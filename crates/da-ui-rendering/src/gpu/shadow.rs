@@ -275,6 +275,32 @@ impl ShadowDraw {
         self.alphas.insert(slot, pixmap);
     }
 
+    /// Puts the alpha of `texture` into the alpha of `slot` at `origin`, as
+    /// [`crate::Renderer::set_texture_part`], and drops the masks that the texture made.
+    pub fn set_texture_part(&mut self, slot: TextureSlot, origin: (u32, u32), texture: &Texture) {
+        self.image_entries.retain(|_, (used, _, _)| *used != slot);
+        let Some(alphas) = self.alphas.get_mut(&slot) else {
+            return;
+        };
+        let width = alphas.width();
+        if !texture.fits_at(origin, (width, alphas.height())) {
+            return;
+        }
+        let part = Texture {
+            width: texture.width,
+            height: texture.height,
+            rgba: texture
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|rgba| [rgba[3]; 4])
+                .collect(),
+            premultiplied: true,
+        };
+        part.copy_into(alphas.data_mut(), width, origin);
+    }
+
     pub fn remove_texture(&mut self, slot: TextureSlot) {
         self.image_entries.retain(|_, (used, _, _)| *used != slot);
         self.alphas.remove(&slot);

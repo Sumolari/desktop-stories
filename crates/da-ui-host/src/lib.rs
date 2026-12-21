@@ -276,8 +276,11 @@ impl UiHost {
                     self.timing.pictures += 1;
                 }
                 HostRequest::UploadTiles => {
+                    let tiles = self.ui.take_new_tiles(play);
                     if let Some(output) = self.output.as_mut() {
-                        upload(output, self.ui.tile_atlas(play));
+                        for (origin, tile) in tiles {
+                            upload_part(output, origin, tile);
+                        }
                     }
                 }
                 HostRequest::UploadPicture(number) => {
@@ -558,6 +561,15 @@ fn journal_art() -> Option<Texture> {
 }
 
 /// Gives `picture` to the renderer as its texture.
+/// Puts `picture` into the texture that the renderer has for it, at `origin`.
+fn upload_part(output: &mut Output, origin: (u32, u32), picture: GamePicture) {
+    if let Some(texture) = Texture::new(picture.width, picture.height, picture.rgba) {
+        output
+            .renderer()
+            .set_texture_part(picture.texture, origin, texture);
+    }
+}
+
 fn upload(output: &mut Output, picture: Option<GamePicture>) {
     let Some(picture) = picture else {
         return;

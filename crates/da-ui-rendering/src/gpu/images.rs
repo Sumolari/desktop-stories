@@ -143,32 +143,15 @@ impl ImageDraw {
     /// Puts `texture` in the slot of `id` (premultiplied first, when it has straight alpha).
     pub fn set_texture(&mut self, ctx: &GpuContext, id: TextureId, texture: &Texture) {
         let slot = TextureSlot::from(id);
-        let converted;
-        let rgba: &[u8] = if texture.premultiplied {
-            &texture.rgba
-        } else {
-            let mut pixels = texture.rgba.clone();
-            // An opaque pixel is the same premultiplied.
-            for pixel in pixels.as_chunks_mut::<4>().0 {
-                let alpha = u16::from(pixel[3]);
-                if alpha != 255 {
-                    for value in &mut pixel[..3] {
-                        *value = u8::try_from((u16::from(*value) * alpha + 127) / 255)
-                            .unwrap_or(u8::MAX);
-                    }
-                }
-            }
-            converted = pixels;
-            &converted
-        };
+        let rgba = premultiplied_pixels(texture);
         self.scaled.retain(|key, _| key.slot != slot);
         if let Some(old) = self.textures.get(&slot)
             && (old.width, old.height) == (texture.width, texture.height)
         {
-            write(ctx, &old.texture, rgba);
+            write(ctx, &old.texture, &rgba);
             return;
         }
-        let (gpu_texture, view) = upload(ctx, texture.width, texture.height, rgba);
+        let (gpu_texture, view) = upload(ctx, texture.width, texture.height, &rgba);
         self.textures.insert(
             slot,
             GpuTexture {
@@ -209,6 +192,48 @@ impl ImageDraw {
                 nearest: ctx.texture_bind_group(&view, &ctx.nearest),
             },
         );
+    }
+
+    /// Puts `texture` into the texture of the slot of `id` at `origin`, as
+    /// [`crate::Renderer::set_texture_part`].
+    pub fn set_texture_part(
+        &mut self,
+        ctx: &GpuContext,
+        id: TextureId,
+        origin: (u32, u32),
+        texture: &Texture,
+    ) {
+        let slot = TextureSlot::from(id);
+        let Some(old) = self.textures.get(&slot) else {
+            return;
+        };
+        if !texture.fits_at(origin, (old.width, old.height)) {
+            return;
+        }
+        ctx.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &old.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: origin.0,
+                    y: origin.1,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            &premultiplied_pixels(texture),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(texture.width * 4),
+                rows_per_image: Some(texture.height),
+            },
+            wgpu::Extent3d {
+                width: texture.width,
+                height: texture.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.scaled.retain(|key, _| key.slot != slot);
     }
 
     pub fn remove_texture(&mut self, slot: TextureSlot) {
@@ -382,6 +407,24 @@ pub fn target_texture(ctx: &GpuContext, width: u32, height: u32) -> wgpu::Textur
 
 /// A texture with the RGBA8 pixels `rgba`.
 /// A new texture with `rgba` (premultiplied), and its view.
+/// The pixels of `texture`, premultiplied.
+fn premultiplied_pixels(texture: &Texture) -> std::borrow::Cow<'_, [u8]> {
+    if texture.premultiplied {
+        return std::borrow::Cow::Borrowed(&texture.rgba);
+    }
+    let mut pixels = texture.rgba.clone();
+    // An opaque pixel is the same premultiplied.
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        let alpha = u16::from(pixel[3]);
+        if alpha != 255 {
+            for value in &mut pixel[..3] {
+                *value = u8::try_from((u16::from(*value) * alpha + 127) / 255).unwrap_or(u8::MAX);
+            }
+        }
+    }
+    std::borrow::Cow::Owned(pixels)
+}
+
 fn upload(
     ctx: &GpuContext,
     width: u32,
