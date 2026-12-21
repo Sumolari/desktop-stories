@@ -87,8 +87,25 @@ pub struct GpuRenderer {
     pool: TargetPool,
     /// Commands that go with the next frame in its submit (the fog blocks).
     pending: Vec<wgpu::CommandBuffer>,
-    /// The viewports of the last frames: the full scene, and the rect of the play area.
-    viewports: Vec<(IntRect, Viewport)>,
+    /// The viewports of the last frames, one for each target size: the full scene, and the
+    /// targets of the parts. A part at another place moves the viewport of its size.
+    viewports: Vec<((i32, i32), Viewport)>,
+}
+
+/// The sides of the pooled targets of a part of the scene are multiples of this many pixels.
+/// The damaged area has another size in almost each frame (the characters move): rounded up,
+/// most parts take the textures of the last frame again, and the frame makes no new ones.
+const PART_STEP: u32 = 256;
+
+/// The size of the pooled target for `area`: its sides rounded up to [`PART_STEP`], at most
+/// `limit`.
+fn part_size(area: IntRect, limit: u32) -> (u32, u32) {
+    let round = |side: u32| {
+        side.div_ceil(PART_STEP)
+            .saturating_mul(PART_STEP)
+            .min(limit)
+    };
+    (round(area.width), round(area.height))
 }
 
 /// What a pooled texture is.
@@ -107,27 +124,50 @@ struct PoolKey {
     height: u32,
 }
 
-/// Targets of layers and backdrops that the next frame uses again. A phone pays much to make
-/// a texture of the screen size (and its samples) in each frame.
+/// A free texture of the pool goes after this many frames that do not use it. The damaged
+/// area changes between a few sizes, and some frames draw all of the scene: the textures of
+/// a part must stay over such frames.
+const KEEP_FRAMES: u32 = 30;
+
+/// Targets of layers, backdrops and parts that the next frames use again. A phone pays much
+/// to make a texture of the screen size (and its samples) in each frame, and the Apple TV HD
+/// pays some ms to make or drop the textures of a part.
 #[derive(Default)]
 struct TargetPool {
-    free: Vec<(PoolKey, wgpu::TextureView)>,
+    /// The free textures, with the number of frames that did not use them.
+    free: Vec<(PoolKey, wgpu::TextureView, u32)>,
     used: Vec<(PoolKey, wgpu::TextureView)>,
 }
 
 impl TargetPool {
-    /// The targets of the last frame are free again; targets that the last frame did not use
-    /// go.
+    /// The targets of the last frame are free again; targets that the last [`KEEP_FRAMES`]
+    /// frames did not use go.
     fn begin_frame(&mut self) {
-        self.free.clear();
-        self.free.append(&mut self.used);
+        self.free.retain_mut(|(_, _, idle)| {
+            *idle += 1;
+            *idle <= KEEP_FRAMES
+        });
+        self.free
+            .extend(self.used.drain(..).map(|(key, view)| (key, view, 0)));
     }
 
     fn take(&mut self, key: PoolKey) -> Option<wgpu::TextureView> {
-        let index = self.free.iter().position(|(free, _)| *free == key)?;
+        let index = self.free.iter().position(|(free, _, _)| *free == key)?;
         let view = self.free.swap_remove(index).1;
         self.used.push((key, view.clone()));
         Some(view)
+    }
+
+    /// The size of the smallest free target of at least `size`.
+    fn smallest_target(&self, size: (u32, u32)) -> Option<(u32, u32)> {
+        self.free
+            .iter()
+            .map(|(key, _, _)| key)
+            .filter(|key| {
+                key.kind == PoolKind::Target && key.width >= size.0 && key.height >= size.1
+            })
+            .map(|key| (key.width, key.height))
+            .min_by_key(|&(width, height)| u64::from(width) * u64::from(height))
     }
 
     fn keep(&mut self, key: PoolKey, view: &wgpu::TextureView) {
@@ -337,6 +377,50 @@ impl GpuRenderer {
             self.pool.keep(key, &view);
             view
         })
+    }
+
+    /// The root target of a frame that draws only `area`, its stencil, `area`, and the size
+    /// of the target. The part draws into the top left of a pooled target: the smallest free
+    /// one that it fits in, else a new one of [`part_size`].
+    fn part_target(
+        &mut self,
+        area: IntRect,
+        limit: u32,
+    ) -> (Target, wgpu::TextureView, IntRect, (u32, u32)) {
+        let size = part_size(area, limit);
+        let (width, height) = self.pool.smallest_target(size).unwrap_or(size);
+        let target = Target {
+            view: self.pooled_target(width, height),
+            samples: self.pooled_samples(width, height),
+            clear: wgpu::Color::BLACK,
+            commands: Vec::new(),
+            depth: 0,
+        };
+        let stencil = self.pooled(PoolKind::Stencil, width, height);
+        (target, stencil, area, (width, height))
+    }
+
+    /// The index in `self.viewports` of a viewport for a target of `size` that shows the
+    /// scene from `origin`. The viewport of that size moves there, or a new one comes.
+    fn viewport_index(&mut self, origin: (i32, i32), size: (u32, u32)) -> usize {
+        if let Some(index) = self
+            .viewports
+            .iter()
+            .position(|(_, viewport)| (viewport.width, viewport.height) == size)
+        {
+            let (at, viewport) = &mut self.viewports[index];
+            if *at != origin {
+                self.ctx.place_viewport(viewport, origin);
+                *at = origin;
+            }
+            return index;
+        }
+        if self.viewports.len() >= 4 {
+            self.viewports.remove(0);
+        }
+        let viewport = self.ctx.viewport_at(origin, size.0, size.1);
+        self.viewports.push((origin, viewport));
+        self.viewports.len() - 1
     }
 
     /// The rect of the scene to draw again: the bounds of `damage` when the last frame has
@@ -731,19 +815,8 @@ impl Renderer for GpuRenderer {
         self.paths.begin_frame();
         self.glyphs.begin_frame();
         self.paths.set_css_scale(self.device_pixel_ratio);
-        // A part of the scene draws into a target of its size, then goes into the frame.
-        let (root, stencil, area) = match area {
-            Some(area) => (
-                Target {
-                    view: self.pooled_target(area.width, area.height),
-                    samples: self.pooled_samples(area.width, area.height),
-                    clear: wgpu::Color::BLACK,
-                    commands: Vec::new(),
-                    depth: 0,
-                },
-                self.pooled(PoolKind::Stencil, area.width, area.height),
-                area,
-            ),
+        let (root, stencil, area, target_size) = match area {
+            Some(area) => self.part_target(area, limit),
             None => (
                 Target {
                     view: frame.view.clone(),
@@ -754,6 +827,7 @@ impl Renderer for GpuRenderer {
                 },
                 frame.stencil.clone(),
                 scene.rect(),
+                (scene.width, scene.height),
             ),
         };
         let part_view = (area != scene.rect()).then(|| root.view.clone());
@@ -768,18 +842,7 @@ impl Renderer for GpuRenderer {
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         self.images.encode_scales(&self.ctx, &mut encoder);
-        let index = if let Some(index) = self.viewports.iter().position(|(rect, _)| *rect == area) {
-            index
-        } else {
-            if self.viewports.len() >= 4 {
-                self.viewports.remove(0);
-            }
-            let viewport = self
-                .ctx
-                .viewport_at((area.x, area.y), area.width, area.height);
-            self.viewports.push((area, viewport));
-            self.viewports.len() - 1
-        };
+        let index = self.viewport_index((area.x, area.y), target_size);
         self.encode(
             &mut encoder,
             &targets,
@@ -1045,5 +1108,68 @@ mod tests {
             }
         }
         (over, pixels.len() / 4, largest)
+    }
+
+    #[test]
+    fn a_part_target_has_sides_in_steps_and_stays_in_the_limit() {
+        use super::{PART_STEP, part_size};
+        assert_eq!(
+            part_size(IntRect::new(7, 9, 1, 1), 4096),
+            (PART_STEP, PART_STEP)
+        );
+        assert_eq!(
+            part_size(IntRect::new(0, 0, PART_STEP, PART_STEP + 1), 4096),
+            (PART_STEP, 2 * PART_STEP)
+        );
+        assert_eq!(
+            part_size(IntRect::new(0, 0, 1900, 300), 2000),
+            (2000, 2 * PART_STEP)
+        );
+    }
+
+    /// A pool with one free target of `size`, and the key of that target.
+    fn pool_with_target(ctx: &GpuContext, size: (u32, u32)) -> (super::TargetPool, super::PoolKey) {
+        let key = super::PoolKey {
+            kind: super::PoolKind::Target,
+            width: size.0,
+            height: size.1,
+        };
+        let mut pool = super::TargetPool::default();
+        pool.keep(key, &super::target_texture(ctx, size.0, size.1));
+        pool.begin_frame();
+        (pool, key)
+    }
+
+    #[test]
+    fn a_smaller_part_takes_the_smallest_free_target_that_it_fits_in() {
+        let Some(gpu) = gpu() else { return };
+        let ctx = &gpu.ctx;
+        let (mut pool, _) = pool_with_target(ctx, (1024, 1024));
+        let key = super::PoolKey {
+            kind: super::PoolKind::Target,
+            width: 768,
+            height: 256,
+        };
+        pool.keep(key, &super::target_texture(ctx, 768, 256));
+        pool.begin_frame();
+        assert_eq!(pool.smallest_target((512, 256)), Some((768, 256)));
+        assert_eq!(pool.smallest_target((768, 512)), Some((1024, 1024)));
+        assert_eq!(pool.smallest_target((1280, 256)), None);
+    }
+
+    #[test]
+    fn a_free_target_stays_for_some_frames_that_do_not_use_it() {
+        let Some(gpu) = gpu() else { return };
+        let (mut pool, key) = pool_with_target(&gpu.ctx, (512, 256));
+        for _ in 0..super::KEEP_FRAMES {
+            pool.begin_frame();
+        }
+        assert!(pool.take(key).is_some(), "the target is still in the pool");
+        // The next frame frees the target again; the frames after it do not use it.
+        pool.begin_frame();
+        for _ in 0..=super::KEEP_FRAMES {
+            pool.begin_frame();
+        }
+        assert!(pool.take(key).is_none(), "the target went");
     }
 }

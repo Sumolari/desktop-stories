@@ -151,14 +151,7 @@ impl GpuContext {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        #[expect(clippy::cast_precision_loss, reason = "sizes are below 2^24")]
-        let size = [
-            width as f32,
-            height as f32,
-            origin.0 as f32,
-            origin.1 as f32,
-        ];
-        self.queue.write_buffer(&buffer, 0, &f32_bytes(&size));
+        Self::write_viewport(&self.queue, &buffer, origin, width, height);
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("viewport"),
             layout: &self.viewport_layout,
@@ -173,6 +166,34 @@ impl GpuContext {
             width,
             height,
         }
+    }
+
+    /// Moves `viewport` so that scene point `origin` is the top left pixel of its target.
+    pub fn place_viewport(&self, viewport: &Viewport, origin: (i32, i32)) {
+        Self::write_viewport(
+            &self.queue,
+            &viewport.buffer,
+            origin,
+            viewport.width,
+            viewport.height,
+        );
+    }
+
+    fn write_viewport(
+        queue: &wgpu::Queue,
+        buffer: &wgpu::Buffer,
+        origin: (i32, i32),
+        width: u32,
+        height: u32,
+    ) {
+        #[expect(clippy::cast_precision_loss, reason = "sizes are below 2^24")]
+        let size = [
+            width as f32,
+            height as f32,
+            origin.0 as f32,
+            origin.1 as f32,
+        ];
+        queue.write_buffer(buffer, 0, &f32_bytes(&size));
     }
 
     /// A bind group for [`Self::texture_layout`].
