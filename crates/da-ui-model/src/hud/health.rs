@@ -313,7 +313,7 @@ pub(crate) fn item_row(
     let slot = RectF::new(row.x, row.center().y - side / 2.0, side, side);
     weapon_slot(items, ctx, slot, &z, item, None);
     let (name, color) = item.map_or(
-        (da_i18n::text("hud-weapon-none"), faded(text::LIGHT, 0.4)),
+        (da_i18n::text("hud-item-none"), faded(text::LIGHT, 0.4)),
         |item| (item.name.as_str(), text::LIGHT),
     );
     let text_x = slot.x + side + ctx.px(z.row_gap);

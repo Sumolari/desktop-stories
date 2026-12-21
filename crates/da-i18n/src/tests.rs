@@ -139,7 +139,7 @@ fn the_code_uses_each_text_and_each_text_is_in_the_files() {
     for name in ["da-i18n", "da-ui-model", "da-frontend", "da-ffi", "da-web"] {
         used_ids(&crates.join(name).join("src"), &mut used);
     }
-    for name in ["Common", "Shared", "iOS", "macOS"] {
+    for name in ["Common", "tvOS", "iOS", "macOS"] {
         used_ids(&crates.join("../apple").join(name), &mut used);
     }
     for name in ["app", "main.js", "index.html"] {

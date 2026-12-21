@@ -70,7 +70,14 @@ struct GameFiles {
         if let folder = Playtest.folder {
             return folder
         }
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        // tvOS gives an app no lasting local folder: only Caches, which the system can empty
+        // when it needs room.
+        #if os(tvOS)
+        let place = FileManager.SearchPathDirectory.cachesDirectory
+        #else
+        let place = FileManager.SearchPathDirectory.applicationSupportDirectory
+        #endif
+        let base = FileManager.default.urls(for: place, in: .userDomainMask)[0]
         let folder = base.appendingPathComponent("DeskAdv", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder

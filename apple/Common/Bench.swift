@@ -7,7 +7,7 @@ import UIKit
 /// player (`da_frontend::Autoplay`) plays each benchmark seed for some seconds. The app
 /// measures each frame (the time between two frames and the work of the frame) and, each
 /// second, the CPU time of the process, its memory, the battery and the heat. At the end it
-/// writes `Documents/bench-<label>.json` and logs the summary. Arguments:
+/// writes `Documents/bench-<label>.json` (on tvOS `Library/Caches`) and logs the summary. Arguments:
 /// - `--bench`: run the benchmark in place of a game;
 /// - `--bench-seconds N`: the seconds of each seed (default 60);
 /// - `--bench-label NAME`: the name of the result file (default `run`);
@@ -225,7 +225,8 @@ final class Bench {
             "player": stats,
         ]
         print("bench: seed \(seed): \(summary["fps"] ?? 0) fps, CPU \(mean(samples.map(\.cpu)))%, "
-              + "memory \(samples.map(\.memoryMB).max() ?? 0) MB")
+              + "memory \(samples.map(\.memoryMB).max() ?? 0) MB, "
+              + "work \(Self.round(mean(work))) ms (p95 \(Self.round(Self.percentile(sortedWork, 0.95))) ms)")
         return summary
     }
 
@@ -247,7 +248,13 @@ final class Bench {
         report["game_mode_key"] =
             Bundle.main.object(forInfoDictionaryKey: "LSSupportsGameMode") as? Bool ?? false
         #endif
-        let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        // tvOS gives an app no Documents folder: only Caches.
+        #if os(tvOS)
+        let place = FileManager.SearchPathDirectory.cachesDirectory
+        #else
+        let place = FileManager.SearchPathDirectory.documentDirectory
+        #endif
+        let folder = FileManager.default.urls(for: place, in: .userDomainMask)[0]
         let file = folder.appendingPathComponent("bench-\(label).json")
         do {
             let data = try JSONSerialization.data(

@@ -10,7 +10,12 @@ final class PadPoller {
     func poll(game: Game, timeMs: Double) {
         var seen = Set<ObjectIdentifier>()
         for controller in GCController.controllers() {
-            guard let pad = controller.extendedGamepad else {
+            let state: (id: String, buttons: [Float], axes: [Float])
+            if let pad = controller.extendedGamepad {
+                state = (Self.name(controller), Self.buttons(pad), Self.axes(pad))
+            } else if let remote = Self.remote(controller) {
+                state = remote
+            } else {
                 continue
             }
             let id = ObjectIdentifier(controller)
@@ -22,13 +27,39 @@ final class PadPoller {
                 return number
             }()
             game.uiGamepad(
-                index: number, id: Self.name(controller), buttons: Self.buttons(pad),
-                axes: Self.axes(pad), timeMs: timeMs)
+                index: number, id: state.id, buttons: state.buttons, axes: state.axes,
+                timeMs: timeMs)
         }
         for (id, number) in numbers where !seen.contains(id) {
             numbers[id] = nil
             game.uiGamepadRemoved(index: number, timeMs: timeMs)
         }
+    }
+
+    /// A Siri Remote, in the slots of decisions/input-siri-remote.md: the press is South,
+    /// Play/Pause is West, Back or MENU is Start, and the place of the thumb on the touch
+    /// surface is the left stick (the UI walks when it is out of the dead zone of the
+    /// stick). The ids are the convention of `da_ui_model::input::gamepad_ids`.
+    private static func remote(_ controller: GCController)
+        -> (id: String, buttons: [Float], axes: [Float])? {
+        #if os(tvOS)
+        let id: String
+        switch controller.productCategory {
+        case GCProductCategorySiriRemote1stGen: id = "Siri Remote (1st generation)"
+        case GCProductCategorySiriRemote2ndGen: id = "Siri Remote (2nd generation)"
+        default: return nil
+        }
+        guard let pad = controller.microGamepad else { return nil }
+        pad.reportsAbsoluteDpadValues = true
+        pad.allowsRotation = false
+        var buttons = [Float](repeating: 0, count: 17)
+        buttons[0] = pad.buttonA.value
+        buttons[2] = pad.buttonX.value
+        buttons[9] = pad.buttonMenu.value
+        return (id, buttons, [pad.dpad.xAxis.value, -pad.dpad.yAxis.value, 0, 0])
+        #else
+        return nil
+        #endif
     }
 
     /// The kind of the pad (for example "DualSense" or "Xbox One") and the name of the maker.

@@ -183,6 +183,7 @@ hud-weapon-use = Weapon · use to equip
 hud-weapon-drag = Weapon · drag here to equip
 hud-to-equip = to equip
 hud-item = Item
+hud-item-none = None
 hud-item-number = Item { $number }
 hud-items = Items
 hud-inventory = Inventory
@@ -410,19 +411,9 @@ apple-files-cannot-read = The game files cannot be read: { $error }
 apple-files-none = There are no game files there.
 apple-files-refused = These files are damaged or are not from the game: { $files }
 
-## The old screens of the tvOS app (apple/Shared, Swift), as the other `apple-` texts.
+## The Apple TV app (apple/tvOS, Swift), as the other `apple-` texts.
 apple-tv-missing-files = The game files are missing: desktop.daw (or desktop.da_) and deskadv.exe (or deskadv.ex_), with the sounds and the help of their folder.
 apple-tv-no-file-picker = Apple TV has no file picker. Install a development build, which has the files of binary/.
-apple-tv-choose-files = Choose the game files…
-apple-tv-health = Health
-apple-tv-close = Close
-apple-tv-ok = OK
-apple-tv-cancel = Cancel
-apple-tv-volume-overall = Overall volume
-apple-tv-volume-music = Music
-apple-tv-volume-effects = Effects
-apple-tv-show-licenses = Licenses…
-apple-tv-hide-licenses = Hide the licenses
 
 ## The files screen of the web page (web/). The page gets them from the WebAssembly module.
 web-files-title = Add the game files
