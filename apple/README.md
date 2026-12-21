@@ -14,7 +14,8 @@ Xcode 27 builds for, so the app runs on all the devices that Xcode supports.
   with Metal, and the app has only the standard menu.
 - `apple/iOS`: the iOS and iPadOS app. It is a UIKit app: the Rust UI draws all of the
   screen with Metal. UIKit shows only the file boxes and the alerts.
-- `apple/Shared`: the old SwiftUI app of tvOS, until tvOS gets the Rust UI too.
+- `apple/tvOS`: the Apple TV app. It is a UIKit app: the Rust UI draws all of the
+  screen with Metal. The Siri Remote and the gamepads go to the Rust UI as gamepads.
 - `apple/project.yml`: the Xcode project, for XcodeGen.
 - `tools/apple`: the build scripts.
 
@@ -59,7 +60,10 @@ The app does not include the files of the original game.
   `deskadv.exe` (or `deskadv.ex_`), and the sound and help files.
 - The player can change the files: Settings, Game files, Change files. The new files replace
   all the files of the copy. The copy wins over the files of a debug build.
-- tvOS has no file picker. On tvOS, use a debug build.
+- tvOS has no file picker. On tvOS, use a debug build. "Guardar Mundo" writes into the
+  `Saves` folder of the app, and "Abrir Mundo" opens the newest file of that folder.
+- tvOS gives an app only its Caches folder for files, and the system can empty it when it
+  needs room: then the options, the kept game and the saves go.
 - To test the question for the files in a debug build, give it the argument
   `--ask-for-files`. The app then uses neither its own files nor the copies of an earlier
   choice. It keeps the chosen files in an empty test folder (`TestGameFiles`), which the
@@ -85,11 +89,11 @@ SIMCTL_CHILD_DA_SNAPSHOT=/tmp/frame.png xcrun simctl launch --console-pty booted
 The GPU of the simulator does not meet WebGPU, so there the CPU draws (see
 `crates/da-ffi/src/ui.rs`). Real devices draw with the GPU.
 
-## Kept game (iOS)
+## Kept game (iOS and tvOS)
 
-iOS can stop an app in the background at any time. The iOS app keeps the game: it writes
-the world file of "Guardar Mundo" (with the journal) to `kept-game.wld` in its
-Application Support folder every 5 seconds when the game changed, and at once when the
+iOS and tvOS can stop an app in the background at any time. The app keeps the game: it
+writes the world file of "Guardar Mundo" (with the journal) to `kept-game.wld` in its
+Application Support folder (on tvOS, its Caches folder) every 5 seconds when the game changed, and at once when the
 app leaves the screen. At the next start it opens that file in place of a new world. The
 game cannot be saved during a speech, with the map open, during a zone change or at the
 end of a world: then the last kept file stays. This is not in the original; the macOS app
@@ -141,10 +145,33 @@ persons, sign them with a Developer ID certificate and notarize them.
 
 ## Signing
 
-The iOS app uses the team `YOUR_TEAM_ID` (`DEVELOPMENT_TEAM` in `project.yml`), with
-automatic signing. `da-apple build` builds for the simulators, without signing.
+The iOS and tvOS apps use the team `YOUR_TEAM_ID` (`DEVELOPMENT_TEAM` in `project.yml`),
+with automatic signing. `da-apple build` builds for the simulators, without signing.
 
-## Muted run (macOS and iOS)
+## Apple TV device
+
+Pair the Apple TV with Xcode one time: on the Apple TV, open Settings, Remotes and
+Devices, Remote App and Devices; in Xcode, open Window, Devices and Simulators, and
+select Pair. The Mac and the Apple TV must be on the same network. Then, outside the
+development shell, build the debug app for the device, install it and start it:
+
+```sh
+cd apple
+device="$(xcrun devicectl list devices | awk '/AppleTV/ && /physical/' | grep -oE '[0-9a-f]{40}')"
+xcodebuild -quiet -project DeskAdv.xcodeproj -scheme DeskAdv-tvOS -configuration Debug \
+  -destination "id=$device" -derivedDataPath build/DerivedData \
+  -allowProvisioningUpdates -allowProvisioningDeviceRegistration build
+xcrun devicectl device install app --device "$device" \
+  build/DerivedData/Build/Products/Debug-appletvos/DeskAdv.app
+xcrun devicectl device process launch --device "$device" --terminate-existing \
+  dev.deskadv.app --muted
+```
+
+The first build adds the Apple TV to the devices of the team. The debug build has the
+game files of `binary/`: tvOS has no file picker, and TestFlight would send the files
+of the original game to Apple, so do not use TestFlight for tvOS.
+
+## Muted run (macOS, iOS and tvOS)
 
 A debug build keeps the sound off for the whole run with the argument `--muted` or with
 `DA_MUTED=1`. The sound setting of the game does not change:
@@ -153,22 +180,10 @@ A debug build keeps the sound off for the whole run with the argument `--muted` 
 open "apple/build/DerivedData/Build/Products/Debug/Aventuras de Despacho.app" --args --muted
 ```
 
-## Presentation of the old tvOS app
-
-The game gives the play area alone (`play_area`), and a model of the other window parts
-(`hud`), with the item pictures (`item_picture`). The app draws the window parts with
-native controls. The button at the top right opens the volume. The native controls are a
-first version. Each platform gets its own controls later.
-
-The picture keeps its shape in a window of any size, with black bars. When there is room,
-each game pixel is a whole number of screen pixels. All windows can change size,
-including the iPad windows of multitasking.
-
 ## Volume
 
 The game has three volume controls: overall, music and effects. On macOS they are in
-Options and in the sound button of the Rust UI on macOS and iOS. On tvOS, use the
-speaker button. The profile (`DESKADV.INI`, section `[Volume]`) keeps them.
+Options and in the sound button of the Rust UI. The profile (`DESKADV.INI`, section `[Volume]`) keeps them.
 
 ## Input
 
@@ -181,4 +196,9 @@ speaker button. The profile (`DESKADV.INI`, section `[Volume]`) keeps them.
   it gives the button values (0 to 1) and a name with the kind and the maker of the pad,
   for the button symbols of the prompts.
 - macOS: a trackpad scroll gives points, a mouse wheel gives lines.
-- Apple TV remote: the arrows walk, the center button is Space, and Play/Pause is Enter.
+- Siri Remote (tvOS): the app gives it to the Rust UI as a gamepad with the ids and the
+  slots of `docs/ui-rework/decisions/input-siri-remote.md`: the press is South, Play/Pause
+  is West, Back or MENU is Start, and the place of the thumb on the touch surface is the
+  left stick. The hero walks while the thumb rests away from the middle, and stops when the
+  thumb lifts. The remote events do not go to UIKit (`GCEventViewController`), so MENU
+  opens the pause menu and does not close the app.

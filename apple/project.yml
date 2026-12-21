@@ -109,11 +109,13 @@ targets:
   DeskAdv-tvOS:
     templates: [App]
     platform: tvOS
-    sources: [Shared]
+    # The UIKit host of the Rust UI.
+    sources: [tvOS]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.deskadv.app
         PRODUCT_NAME: DeskAdv
+        DEVELOPMENT_TEAM: YOUR_TEAM_ID
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_GCSupportsControllerUserInteraction: YES
         # Rust has no standard library for an x86_64 tvOS simulator.
