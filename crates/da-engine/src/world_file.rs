@@ -17,8 +17,9 @@
 //!    door cell (`+0x7FA` to `+0x800`) and the tiles (3 words for each cell, row by
 //!    row); then always the set-up word (`+0x08`), the hotspot count, and the enabled
 //!    word and the argument of each hotspot; for a visited cell last the character count,
-//!    16 words for each placement (`+0x04` to `+0x22`), the action count and the enabled
-//!    word of each action.
+//!    16 words for each placement (`+0x04` to `+0x22`), the action count and the done
+//!    word of each action (`+0x20`): 1 after "disable action" (`seg3:0x3A67`), and the
+//!    script loop skips the action then (`seg3:0x299C`).
 //! 6. The words -1 and -1.
 //! 7. The inventory: the count, then the tile of each item.
 //! 8. The current zone; the current cell x and y (`+0xC28`, `+0xC2A`); the weapon, as
@@ -276,7 +277,7 @@ fn write_zone(out: &mut Writer, state: &ZoneState, door: Position, visited: bool
         }
         out.count(state.actions_enabled.len());
         for &enabled in &state.actions_enabled {
-            out.word(u16::from(enabled));
+            out.word(u16::from(!enabled));
         }
     }
 }
@@ -584,7 +585,7 @@ impl Loader<'_> {
                 }
             }
             for index in 0..input.count()? {
-                let enabled = input.word()? == 1;
+                let enabled = input.word()? == 0;
                 if let Some(slot) = state.actions_enabled.get_mut(index) {
                     *slot = enabled;
                 }
@@ -724,6 +725,16 @@ mod tests {
             Err(WorldFileError::NotAWorld)
         );
         assert_eq!(load(b"INDY", &game, random), Err(WorldFileError::NotAWorld));
+    }
+
+    #[test]
+    fn a_disabled_action_is_written_as_done() {
+        let game = crate::test_game::game();
+        let mut state = ZoneState::new(&game, 0, &ZoneChanges::default()).expect("a zone");
+        state.actions_enabled = vec![true, false];
+        let mut out = Writer { bytes: Vec::new() };
+        write_zone(&mut out, &state, Position { x: 0, y: 0 }, true);
+        assert_eq!(out.bytes[out.bytes.len() - 4..], [0, 0, 1, 0]);
     }
 
     #[test]

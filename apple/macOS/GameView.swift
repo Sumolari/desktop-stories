@@ -145,7 +145,9 @@ final class GameView: NSView {
         let flags = event.modifierFlags
         host?.game.uiKey(
             code: code,
-            key: KeyNames.key(code: code, characters: event.characters),
+            // AppKit raises an exception for the characters of a modifier key event.
+            key: KeyNames.key(
+                code: code, characters: event.type == .flagsChanged ? nil : event.characters),
             down: down, repeat: repeating, shift: flags.contains(.shift),
             ctrl: flags.contains(.control), alt: flags.contains(.option),
             meta: flags.contains(.command), timeMs: GameHost.now)

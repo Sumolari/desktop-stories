@@ -415,10 +415,26 @@ impl Here<'_> {
                     });
                 }
             }
-            if hotspot.kind == NEEDS_ITEM {
+            if hotspot.kind == NEEDS_ITEM && !self.scripts_use_needed_item() {
                 self.give(at, goals);
             }
         }
+    }
+
+    /// A script of the zone takes the needed item of the cell by its number. A use of the
+    /// item on a hotspot of kind 12 would take it too, without the deeds of those scripts:
+    /// the Hacha of zone 170 cuts the tree over the switch of the door that has that
+    /// hotspot.
+    fn scripts_use_needed_item(&self) -> bool {
+        let Some(item) = self.cell().and_then(|cell| cell.needed_item) else {
+            return false;
+        };
+        let item = i16::try_from(item).unwrap_or(-1);
+        self.atlas
+            .actions(self.spot.zone)
+            .iter()
+            .flat_map(|action| &action.conditions)
+            .any(|condition| condition.opcode == c::USE_ITEM_ON && condition.arguments[4] == item)
     }
 
     /// The world cell needs an item that the hero has.
@@ -564,8 +580,6 @@ fn has_instruction(action: &Action, opcode: u16) -> bool {
         .any(|command| command.opcode == opcode)
 }
 
-/// The action changes something that can bring the game forward, and does not end it as
-/// lost.
 /// The weapon that the item `item` gives.
 #[must_use]
 pub fn weapon_of(game: &GameData, item: u16) -> Option<&Character> {
@@ -579,6 +593,8 @@ pub fn weapon_of(game: &GameData, item: u16) -> Option<&Character> {
         .find(|character| character.frames[ITEM_FRAME] == Some(item))
 }
 
+/// The action changes something that can bring the game forward, and does not end it as
+/// lost.
 fn is_useful(action: &Action) -> bool {
     const USEFUL: [u16; 16] = [
         i::PLACE_TILE,

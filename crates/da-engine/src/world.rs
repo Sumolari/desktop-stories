@@ -1286,6 +1286,11 @@ impl World {
     /// or hold a tile that is not an object or a character. Removes that tile and turns
     /// the hotspot off. The original game does the last step when the player takes the
     /// item, but the game stops until then, so the result is the same.
+    ///
+    /// Not as in the original: the item comes from the first item hotspot of the cell that
+    /// has an item. The original reads only the first enabled hotspot of the cell
+    /// (`seg3:0x1736`), so in zone 235 the Guitarra, on the second of two item hotspots
+    /// under a rock, shows after the push but cannot be taken.
     pub fn find_item(&mut self, game: &GameData, cell: Position) -> Option<u16> {
         let state = self.zone_state_mut();
         let tile_allows = state.tile(cell, OBJECT_LAYER).is_none_or(|tile| {
@@ -1296,11 +1301,18 @@ impl World {
         if !tile_allows {
             return None;
         }
-        let hotspot = state.hotspots.iter_mut().find(|hotspot| {
+        let on_cell = |hotspot: &Hotspot| {
             hotspot.enabled != 0
                 && usize::from(hotspot.x) == cell.x
                 && usize::from(hotspot.y) == cell.y
-        })?;
+        };
+        let gives_item = |hotspot: &Hotspot| {
+            hotspot_kind::GIVES_ITEM.contains(&hotspot.kind) && hotspot.argument.is_some()
+        };
+        let index = (state.hotspots.iter())
+            .position(|hotspot| on_cell(hotspot) && gives_item(hotspot))
+            .or_else(|| state.hotspots.iter().position(on_cell))?;
+        let hotspot = &mut state.hotspots[index];
         if !hotspot_kind::GIVES_ITEM.contains(&hotspot.kind) {
             return None;
         }
@@ -1619,6 +1631,18 @@ pub(crate) mod tests {
             world.walk(&game, Direction::Down.into(), 1, false),
             Step::Moved
         );
+    }
+
+    #[test]
+    fn an_item_on_the_second_hotspot_of_a_cell_is_found() {
+        let game = game();
+        let (_, mut world) = world_with_tile_left(ITEM);
+        let empty = Hotspot {
+            argument: None,
+            ..item_hotspot(0, 1)
+        };
+        world.zone_state_mut().hotspots = vec![empty, item_hotspot(0, 1)];
+        assert_eq!(world.find_item(&game, Position { x: 0, y: 1 }), Some(ITEM));
     }
 
     #[test]
