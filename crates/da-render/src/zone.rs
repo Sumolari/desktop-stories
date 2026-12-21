@@ -2,6 +2,7 @@ use std::fmt;
 
 use da_engine::Sprite;
 use da_formats::image::IndexedImage;
+use da_formats::palette::Palette;
 use da_formats::tile::{TILE_SIZE, Tile};
 use da_formats::zone::{LAYERS, Zone};
 
@@ -26,6 +27,67 @@ impl std::error::Error for MissingTile {}
 /// Returns an error when a cell refers to a tile that does not exist.
 pub fn render_zone(zone: &Zone, tiles: &[Tile]) -> Result<IndexedImage, MissingTile> {
     render_zone_with(zone, tiles, &[], &[])
+}
+
+/// The sums of the red, green and blue values of all pixels of the picture of
+/// [`render_zone`] in `palette`, and the count of its pixels, without the picture: a pixel
+/// has the index of the highest layer of its cell where the tile pixel is not
+/// [`TRANSPARENT_INDEX`], else that index.
+///
+/// # Errors
+/// Returns an error when a cell refers to a tile that does not exist.
+pub fn zone_color_sum(
+    zone: &Zone,
+    tiles: &[Tile],
+    palette: &Palette,
+) -> Result<([u64; 3], u64), MissingTile> {
+    let colors = palette.0.map(|rgb| [rgb.r, rgb.g, rgb.b].map(u64::from));
+    let add = |sum: &mut [u64; 3], index: u8| {
+        for (total, value) in sum.iter_mut().zip(colors[usize::from(index)]) {
+            *total += value;
+        }
+    };
+    // A zone has the same floor tiles in many cells: each one is summed once.
+    let mut tile_sums = std::collections::HashMap::new();
+    let mut sum = [0_u64; 3];
+    let height = zone.cells.len().checked_div(zone.width).unwrap_or(0);
+    let cells = zone.width * height;
+    for cell in zone.cells.iter().take(cells) {
+        let mut layers: [&[u8]; LAYERS] = [&[]; LAYERS];
+        let mut count = 0;
+        let mut single = None;
+        for &tile_id in cell.iter().rev().flatten() {
+            let tile = tiles
+                .get(usize::from(tile_id))
+                .ok_or(MissingTile(tile_id))?;
+            layers[count] = &tile.pixels[..];
+            count += 1;
+            single = Some(tile_id);
+        }
+        let cell_sum = match (&layers[..count], single) {
+            ([only], Some(tile_id)) => *tile_sums.entry(tile_id).or_insert_with(|| {
+                let mut tile_sum = [0; 3];
+                only.iter().for_each(|&index| add(&mut tile_sum, index));
+                tile_sum
+            }),
+            (highest_first, _) => {
+                let mut cell_sum = [0; 3];
+                for pixel in 0..TILE_SIZE * TILE_SIZE {
+                    let index = highest_first
+                        .iter()
+                        .map(|layer| layer[pixel])
+                        .find(|&index| index != TRANSPARENT_INDEX)
+                        .unwrap_or(TRANSPARENT_INDEX);
+                    add(&mut cell_sum, index);
+                }
+                cell_sum
+            }
+        };
+        for (total, value) in sum.iter_mut().zip(cell_sum) {
+            *total += value;
+        }
+    }
+    Ok((sum, (cells * TILE_SIZE * TILE_SIZE) as u64))
 }
 
 /// Draws the floor and object layers, then the sprites, then the roof layer, then the
@@ -193,6 +255,58 @@ mod tests {
         assert_eq!((image.width, image.height), (TILE_SIZE, TILE_SIZE));
         assert_eq!(image.pixels[0], 7, "floor shows through the hole");
         assert_eq!(image.pixels[1], 9, "upper layer covers the floor");
+    }
+
+    #[test]
+    fn the_color_sum_is_the_sum_of_the_zone_picture() {
+        let mut mixed = solid(3);
+        mixed.pixels[..TILE_SIZE].fill(TRANSPARENT_INDEX);
+        mixed.pixels[TILE_SIZE..2 * TILE_SIZE].fill(5);
+        let tiles = [solid(7), with_hole(9), mixed, with_hole(2)];
+        let zone = Zone {
+            width: 3,
+            height: 2,
+            kind: 1,
+            unknown: 0,
+            cells: vec![
+                [Some(0), Some(1), None],
+                [Some(3), None, None],
+                [None, None, None],
+                [Some(0), Some(2), Some(1)],
+                [None, Some(3), Some(2)],
+                [Some(2), None, Some(3)],
+            ],
+        };
+        let palette = Palette(std::array::from_fn(|index| {
+            let index = u8::try_from(index).unwrap();
+            da_formats::palette::Rgb {
+                r: index,
+                g: index.wrapping_mul(7),
+                b: 255 - index,
+            }
+        }));
+        let picture = render_zone(&zone, &tiles).unwrap();
+        let mut expected = [0_u64; 3];
+        for &index in &picture.pixels {
+            let color = palette.color(index);
+            for (total, value) in expected.iter_mut().zip([color.r, color.g, color.b]) {
+                *total += u64::from(value);
+            }
+        }
+        assert_eq!(
+            zone_color_sum(&zone, &tiles, &palette).unwrap(),
+            (expected, picture.pixels.len() as u64)
+        );
+        let missing = Zone {
+            cells: vec![[Some(0), Some(8), None]],
+            width: 1,
+            height: 1,
+            ..zone
+        };
+        assert_eq!(
+            zone_color_sum(&missing, &tiles, &palette),
+            Err(MissingTile(8))
+        );
     }
 
     #[test]

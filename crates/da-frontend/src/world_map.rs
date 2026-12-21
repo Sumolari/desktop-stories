@@ -86,16 +86,8 @@ impl Play {
     #[must_use]
     pub fn zone_terrain(&self, zone: u16) -> Option<Terrain> {
         let zone = self.game.zones.get(usize::from(zone))?;
-        let image = da_render::render_zone(zone, &self.game.tiles).ok()?;
         let palette = da_render::window_palette(&self.game.palette);
-        let mut sum = [0_u64; 3];
-        for &pixel in &image.pixels {
-            let color = palette.color(pixel);
-            for (total, value) in sum.iter_mut().zip([color.r, color.g, color.b]) {
-                *total += u64::from(value);
-            }
-        }
-        let count = u64::try_from(image.pixels.len()).ok()?;
+        let (sum, count) = da_render::zone_color_sum(zone, &self.game.tiles, &palette).ok()?;
         (count > 0).then(|| Terrain::of_mean(sum, count))
     }
 

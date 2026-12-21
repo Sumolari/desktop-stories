@@ -26,6 +26,7 @@ pub use ring::{
 pub use window::{play_area_frame, tile_rgba, window_palette};
 pub use zone::{
     MissingTile, Shift, TRANSPARENT_INDEX, render_cells, render_zone, render_zone_with, tile_atlas,
+    zone_color_sum,
 };
 
 /// The play area of the original: a view of 9 × 9 cells of the zone, at the view origin
