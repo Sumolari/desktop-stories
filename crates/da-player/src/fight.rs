@@ -134,7 +134,7 @@ pub fn hunt_from(game: &GameData, state: &GameState, character: usize) -> usize 
         .zone_state()
         .characters
         .get(character)
-        .is_some_and(|placed| crate::route::sits(game, placed));
+        .is_some_and(|placed| crate::route::sits(game, state.world.zone_state(), placed));
     if sits { 0 } else { HUNT }
 }
 

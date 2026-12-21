@@ -504,7 +504,7 @@ impl Here<'_> {
         // object that hides a switch.
         wanted.extend((0..all).filter(|&character| {
             self.state.characters.get(character).is_some_and(|placed| {
-                is_enemy(self.atlas.game, placed) && sits(self.atlas.game, placed)
+                is_enemy(self.atlas.game, placed) && sits(self.atlas.game, self.state, placed)
             })
         }));
         let alive = |character: usize| {

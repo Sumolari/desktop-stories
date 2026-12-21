@@ -15,14 +15,12 @@ use da_formats::opcode::conditions as c;
 use da_formats::zone_extras::hotspot_kind;
 
 use crate::goals::{Key, trigger_cells, zone_goals};
-use crate::route::{Atlas, HEADINGS, Move, Node, Routes, Spot};
+use crate::route::{Atlas, FLOOR_LAYER, HEADINGS, Move, Node, Routes, Spot};
 
 /// The search looks at this many layouts of one zone at most: first in a quick search of
 /// all zones, then in a deep one.
 pub const QUICK: usize = 30_000;
 pub const DEEP: usize = 300_000;
-/// The floor layer must have a tile where an object goes.
-const FLOOR_LAYER: usize = 0;
 /// A hotspot of this kind does not stop the hero from following the object.
 const KIND_TO_ENTER: u32 = 12;
 

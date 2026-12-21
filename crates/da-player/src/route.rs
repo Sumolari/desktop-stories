@@ -20,6 +20,9 @@ use da_formats::zone_extras::hotspot_kind;
 
 /// The movement value of `CHAR` for a character that does not move.
 const SITS: u16 = 4;
+/// An object goes only where this layer has a tile, and a character only where its tile
+/// does not stop characters.
+pub const FLOOR_LAYER: usize = 0;
 
 /// The costs are in ticks, with an estimate for the danger.
 const STEP: u32 = 1;
@@ -686,7 +689,8 @@ impl<'a> Atlas<'a> {
         state.characters.iter().any(|placed| {
             placed.position == cell
                 && placed.enabled
-                && movement(self.game, placed).is_some_and(|movement| movement != SITS)
+                && placed.character.is_some()
+                && !sits(self.game, state, placed)
         })
     }
 
@@ -828,9 +832,27 @@ pub fn trigger_at(action: &Action) -> Option<(Trigger, Position, bool)> {
     })
 }
 
-/// The character never leaves its cell.
-pub fn sits(game: &GameData, placed: &PlacedCharacter) -> bool {
+/// The character never leaves its cell: it does not move, or no cell next to it takes a
+/// character, as a spider between walls on the only way to a door.
+pub fn sits(game: &GameData, state: &ZoneState, placed: &PlacedCharacter) -> bool {
     movement(game, placed) == Some(SITS)
+        || HEADINGS.into_iter().all(|heading| {
+            heading
+                .from(placed.position)
+                .is_none_or(|next| !takes_character(game, state, next))
+        })
+}
+
+/// A character can move onto the cell (`characters.rs` of the engine): its object layer is
+/// empty or holds another character, and its floor does not stop characters.
+fn takes_character(game: &GameData, state: &ZoneState, at: Position) -> bool {
+    let floor_allows = state.tile(at, FLOOR_LAYER).is_some_and(|floor| {
+        game.tiles
+            .get(usize::from(floor))
+            .is_some_and(|floor| !floor.has(flags::STOPS_CHARACTERS))
+    });
+    let other = |placed: &PlacedCharacter| placed.enabled && placed.position == at;
+    floor_allows && (state.tile(at, OBJECT_LAYER).is_none() || state.characters.iter().any(other))
 }
 
 fn movement(game: &GameData, placed: &PlacedCharacter) -> Option<u16> {
@@ -992,5 +1014,46 @@ pub(crate) mod tests {
                 "with the bump: {with_bump}"
             );
         }
+    }
+
+    /// Zone 0 is 3 × 3, with a wandering enemy at (1, 1) and walls on all other cells.
+    #[test]
+    fn a_wandering_enemy_that_walls_close_in_sits() {
+        use da_engine::test_game::{FLOOR, WALL};
+        use da_formats::character::CharacterKind;
+        use da_formats::tile::Tile;
+        use da_formats::zone_extras::{CharacterPlacement, ZoneExtras};
+
+        let mut game = da_engine::test_game::game();
+        let mut spider = game.characters[&0].clone();
+        spider.kind = CharacterKind::Enemy;
+        spider.movement = 3;
+        game.characters.insert(1, spider);
+        game.zone_extras = vec![ZoneExtras {
+            characters: vec![CharacterPlacement {
+                character: 1,
+                x: 1,
+                y: 1,
+            }],
+            ..ZoneExtras::default()
+        }];
+        let stops = u16::try_from(game.tiles.len()).unwrap();
+        game.tiles.push(Tile {
+            flags: flags::FLOOR | flags::STOPS_CHARACTERS,
+            pixels: game.tiles[usize::from(FLOOR)].pixels.clone(),
+        });
+        for cell in [0, 1, 2, 3, 5, 6, 7, 8] {
+            game.zones[0].cells[cell] = [Some(FLOOR), Some(WALL), None];
+        }
+        let sits_now = |game: &GameData| {
+            let world = World::new(game, 0).unwrap();
+            let state = world.zone_state();
+            sits(game, state, &state.characters[0])
+        };
+        assert!(sits_now(&game));
+        game.zones[0].cells[8] = [Some(FLOOR), None, None];
+        assert!(!sits_now(&game));
+        game.zones[0].cells[8] = [Some(stops), None, None];
+        assert!(sits_now(&game));
     }
 }
