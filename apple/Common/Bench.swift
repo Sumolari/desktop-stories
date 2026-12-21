@@ -6,7 +6,8 @@ import UIKit
 /// Debug builds: the benchmark of the Apple apps, as `?bench` of the web page. The scripted
 /// player (`da_frontend::Autoplay`) plays each benchmark seed for some seconds. The app
 /// measures each frame (the time between two frames and the work of the frame) and, each
-/// second, the CPU time of the process, its memory, the battery and the heat. At the end it
+/// second, the CPU time of the process, its memory, the battery and the heat; and the mean
+/// time of each part of a frame in the Rust core (`Game.uiTiming`). At the end it
 /// writes `Documents/bench-<label>.json` (on tvOS `Library/Caches`) and logs the summary. Arguments:
 /// - `--bench`: run the benchmark in place of a game;
 /// - `--bench-seconds N`: the seconds of each seed (default 60);
@@ -79,6 +80,7 @@ final class Bench {
             return
         }
         print("bench: seed \(index + 1) of \(game.benchSeedCount()) (\(seed))")
+        _ = game.uiTiming()
         seedStart = now
         frameStart = nil
         intervals = []
@@ -223,10 +225,13 @@ final class Bench {
                 "end": Double(samples.last?.battery ?? -1),
             ],
             "player": stats,
+            "rust_timing": game.uiTiming(),
         ]
         print("bench: seed \(seed): \(summary["fps"] ?? 0) fps, CPU \(mean(samples.map(\.cpu)))%, "
               + "memory \(samples.map(\.memoryMB).max() ?? 0) MB, "
-              + "work \(Self.round(mean(work))) ms (p95 \(Self.round(Self.percentile(sortedWork, 0.95))) ms)")
+              + "work \(Self.round(mean(work))) ms (p95 \(Self.round(Self.percentile(sortedWork, 0.95))) ms); "
+              + "interval p50 \(Self.round(Self.percentile(sortedIntervals, 0.5))) ms; "
+              + "\(summary["rust_timing"] ?? "")")
         return summary
     }
 
@@ -241,6 +246,9 @@ final class Bench {
             "low_power_mode": ProcessInfo.processInfo.isLowPowerModeEnabled,
             "seeds": results,
         ]
+        #if canImport(UIKit)
+        report["screen_max_fps"] = UIScreen.main.maximumFramesPerSecond
+        #endif
         #if os(iOS)
         report["device"] = UIDevice.current.model
         report["system"] = UIDevice.current.systemVersion

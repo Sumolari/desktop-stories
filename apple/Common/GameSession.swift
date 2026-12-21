@@ -305,17 +305,21 @@ final class GameSession {
     private var started: Double?
     private var snapshotDone = false
     private var lastProbe = 0.0
+    /// The environment of the debug tools, read once: each read of
+    /// `ProcessInfo.environment` makes the whole table again, too slow for each frame.
+    private static let snapshotPath = ProcessInfo.processInfo.environment["DA_SNAPSHOT"]
+    private static let snapshotDelay =
+        Double(ProcessInfo.processInfo.environment["DA_SNAPSHOT_DELAY"] ?? "") ?? 4000
+    private static let probesAudio = ProcessInfo.processInfo.environment["DA_AUDIO_PROBE"] != nil
 
     /// Debug builds: with `DA_SNAPSHOT=<file.png>`, writes the frame to that file once,
     /// `DA_SNAPSHOT_DELAY` ms (default 4000) after the first frame. The terminal of the
     /// development Mac cannot take screenshots.
     private func snapshotIfAsked(now: Double) {
-        let environment = ProcessInfo.processInfo.environment
-        guard !snapshotDone, let path = environment["DA_SNAPSHOT"] else { return }
+        guard !snapshotDone, let path = Self.snapshotPath else { return }
         let start = started ?? now
         started = start
-        let delay = Double(environment["DA_SNAPSHOT_DELAY"] ?? "") ?? 4000
-        guard now - start >= delay, let frame = game.uiSnapshot() else { return }
+        guard now - start >= Self.snapshotDelay, let frame = game.uiSnapshot() else { return }
         snapshotDone = true
         guard let image = Self.image(frame),
               let file = CGImageDestinationCreateWithURL(
@@ -328,8 +332,7 @@ final class GameSession {
     /// Debug builds: with `DA_AUDIO_PROBE`, logs the audio render calls and the loudest
     /// sample each 2 seconds.
     private func probeAudio(now: Double) {
-        guard ProcessInfo.processInfo.environment["DA_AUDIO_PROBE"] != nil,
-              now - lastProbe >= 2000, let audio
+        guard Self.probesAudio, now - lastProbe >= 2000, let audio
         else { return }
         lastProbe = now
         let probe = audio.takeProbe()
