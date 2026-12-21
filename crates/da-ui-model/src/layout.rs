@@ -65,9 +65,10 @@ pub const MAX_VERTICAL_OVERFLOW: f64 = 4.0;
 /// The smallest tile is this multiple of 32 device px (answer 60: keep the JS value; the JS
 /// tried the multiples down to 1).
 pub const MIN_TILE_MULTIPLE: u32 = 1;
-/// The Options popup is a bottom sheet when the shorter side of the viewport is under this
-/// number of points (answer 60).
-pub const OPTIONS_SHEET_BELOW: f64 = 600.0;
+/// The smallest viewport, in points, where the Options popup fits: its 520-point width with
+/// a margin, and room for the title, the tabs and some rows (answer 63). In a smaller
+/// viewport Options is a bottom sheet.
+pub const OPTIONS_POPUP_FITS: Size = Size { w: 560.0, h: 480.0 };
 /// The smallest landscape viewport with a layout, in points at DPR 1 (layout rule 5). The
 /// SDL3 host sets this as the minimum window size (answer 61).
 pub const SMALLEST_LANDSCAPE: Size = Size { w: 692.0, h: 384.0 };
@@ -2184,6 +2185,15 @@ fn not_supported(viewport: Viewport, options_popup: OptionsPopup) -> Layout {
     }
 }
 
+/// The Options popup when it fits in `viewport`, else the bottom sheet.
+fn options_popup(viewport: &Viewport) -> OptionsPopup {
+    if viewport.width >= OPTIONS_POPUP_FITS.w && viewport.height >= OPTIONS_POPUP_FITS.h {
+        OptionsPopup::Centered
+    } else {
+        OptionsPopup::Sheet
+    }
+}
+
 /// Computes the layout for a viewport.
 ///
 /// The JS version threw an error for a size or a DPR that is not greater than 0. This
@@ -2191,11 +2201,7 @@ fn not_supported(viewport: Viewport, options_popup: OptionsPopup) -> Layout {
 /// finite: a host can have a window of 0 × 0 (for example when it is minimized).
 #[must_use]
 pub fn compute_layout(viewport: Viewport) -> Layout {
-    let options_popup = if viewport.width.min(viewport.height) < OPTIONS_SHEET_BELOW {
-        OptionsPopup::Sheet
-    } else {
-        OptionsPopup::Centered
-    };
+    let options_popup = options_popup(&viewport);
     let valid = [viewport.width, viewport.height, viewport.dpr]
         .iter()
         .all(|v| v.is_finite() && *v > 0.0);
@@ -2228,11 +2234,7 @@ pub fn compute_layout(viewport: Viewport) -> Layout {
 /// ([`Layout::hide_touch_controls`]).
 #[must_use]
 pub fn phone_pad_layout(viewport: Viewport) -> Layout {
-    let options_popup = if viewport.width.min(viewport.height) < OPTIONS_SHEET_BELOW {
-        OptionsPopup::Sheet
-    } else {
-        OptionsPopup::Centered
-    };
+    let options_popup = options_popup(&viewport);
     let phone = viewport.width > viewport.height
         && viewport.height < kind_rule::TABLET_LANDSCAPE_HEIGHT
         && [viewport.width, viewport.height, viewport.dpr]

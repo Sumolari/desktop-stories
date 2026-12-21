@@ -1,6 +1,6 @@
 //! The Options screen ("Settings"): the tabs Sound, Game, Controls and, in debug mode only,
-//! Debug, as a popup near the top, or as a sheet from the bottom when the short side of the
-//! viewport is below [`crate::layout::OPTIONS_SHEET_BELOW`]. A port of the deleted
+//! Debug, as a popup near the top, or as a sheet from the bottom when the viewport is
+//! smaller than [`crate::layout::OPTIONS_POPUP_FITS`]. A port of the deleted
 //! `web/ui/screens/options/options.js` and `options.css` and of the debug panel
 //! `web/ui/debug-panel.js` (read them with `git show 43f7f98:<file>`). The state logic
 //! (tabs, speed steps, capture of a control, conflicts, keys) is in [`crate::options`].

@@ -329,6 +329,16 @@ fn options_popup_is_a_sheet_on_small_screens_and_centered_on_big_screens() {
     );
 }
 
+#[test]
+fn options_popup_shows_whenever_it_fits() {
+    let popup = |width, height| layout(width, height, 1.0).options_popup;
+    assert_eq!(popup(1024.0, 599.0), OptionsPopup::Centered);
+    assert_eq!(popup(800.0, 500.0), OptionsPopup::Centered);
+    assert_eq!(popup(1024.0, 479.0), OptionsPopup::Sheet);
+    assert_eq!(popup(692.0, 384.0), OptionsPopup::Sheet);
+    assert_eq!(popup(559.0, 900.0), OptionsPopup::Sheet);
+}
+
 /// All parts except the play area: the corner buttons of the desktop layouts are on its fog.
 const BLOCK_PARTS: [Part; 10] = [
     Part::Title,
