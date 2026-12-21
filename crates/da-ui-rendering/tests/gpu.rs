@@ -430,6 +430,46 @@ fn a_texture_part_draws_as_the_whole_texture_with_that_part() {
     );
 }
 
+/// The image shadows scene with each shadow moved by `(x, y)`.
+fn moved_shadows(x: f32, y: f32) -> Scene {
+    let mut scene = scenes::image_shadows();
+    for part in &mut scene.parts {
+        for item in &mut part.items {
+            if let DrawItem::ImageShadow(shadow) = item {
+                shadow.offset.x += x;
+                shadow.offset.y += y;
+            }
+        }
+    }
+    scene
+}
+
+/// The GPU keeps what it made for a shadow between frames: a shadow that moves, and then
+/// moves back, draws as on a new renderer.
+#[test]
+fn a_shadow_that_moves_draws_as_on_a_new_renderer() {
+    let Some(mut kept) = gpu() else {
+        return;
+    };
+    let draw = |gpu: &mut GpuRenderer, scene: &Scene| {
+        gpu.render(scene, &Damage::full(scene.width, scene.height))
+            .expect("a frame");
+        gpu.read_pixels().expect("the GPU frame reads back")
+    };
+    let fresh = |scene: &Scene| {
+        let mut gpu = gpu().expect("an adapter");
+        gpu.set_texture(TextureId::Tiles, scenes::item_picture());
+        draw(&mut gpu, scene)
+    };
+    kept.set_texture(TextureId::Tiles, scenes::item_picture());
+    let (still, moved) = (moved_shadows(0.0, 0.0), moved_shadows(5.0, 3.0));
+    let first = draw(&mut kept, &still);
+    let after_move = draw(&mut kept, &moved);
+    assert_ne!(after_move, first, "the shadows moved");
+    assert_eq!(after_move, fresh(&moved));
+    assert_eq!(draw(&mut kept, &still), first);
+}
+
 /// The same rule with only the image: the part that the GPU back end has now.
 #[test]
 fn the_gpu_game_view_image_alone_equals_the_picture_at_the_integer_scale() {

@@ -303,20 +303,17 @@ fn print_slow(seed: i32, frame: u32, draw: Option<Duration>, out: &da_ui_model::
     );
 }
 
-/// Plays `frames` frames of one seed in one case into `report`; gives what the player did.
-fn run(
+/// The game of one seed in one case, before its first frame.
+fn start(
     game: &da_formats::GameData,
     gpu: bool,
     screen: &Screen,
     seed: i32,
-    frames: u32,
-    report: &mut Report,
-) -> Option<da_frontend::AutoplayStats> {
-    let case = format!("{}-{}", if gpu { "gpu" } else { "cpu" }, screen.name);
+) -> Option<(da_frontend::Play, da_frontend::Autoplay, Host, Ui)> {
     let mut play = da_frontend::Play::new(game.clone(), 0);
     play.set_world_seed(seed);
     play.start_world().ok()?;
-    let mut player = da_frontend::Autoplay::new(seed.unsigned_abs());
+    let player = da_frontend::Autoplay::new(seed.unsigned_abs());
     let text = Rc::new(Text::new());
     #[expect(clippy::cast_possible_truncation, reason = "a screen scale of 1 to 3")]
     let dpr = screen.viewport.dpr as f32;
@@ -339,6 +336,20 @@ fn run(
     let art = Texture::premultiplied(art.width(), art.height(), art.data().to_vec())?;
     host.renderer.set_texture(TextureId::Art, art);
     upload_atlas(&mut host, &ui, &play);
+    Some((play, player, host, ui))
+}
+
+/// Plays `frames` frames of one seed in one case into `report`; gives what the player did.
+fn run(
+    game: &da_formats::GameData,
+    gpu: bool,
+    screen: &Screen,
+    seed: i32,
+    frames: u32,
+    report: &mut Report,
+) -> Option<da_frontend::AutoplayStats> {
+    let case = format!("{}-{}", if gpu { "gpu" } else { "cpu" }, screen.name);
+    let (mut play, mut player, mut host, mut ui) = start(game, gpu, screen, seed)?;
     let mut time = Duration::ZERO;
     for frame in 0..WARM_FRAMES + frames {
         time += FRAME;
@@ -506,6 +517,136 @@ fn benchmark() {
                 report.picture_frame.json(),
             );
             std::fs::write(out.join(format!("{name}.json")), json).expect("the report file");
+        }
+    }
+}
+
+/// The steps of the journal benchmark: a key and its name. Each step then waits
+/// [`JOURNAL_STEP_FRAMES`] frames, for the animations.
+const JOURNAL_STEPS: [(&str, &str); 12] = [
+    ("KeyJ", "open"),
+    ("Digit2", "hints"),
+    ("ArrowDown", "scroll 1"),
+    ("ArrowDown", "scroll 2"),
+    ("Digit3", "map"),
+    ("Digit1", "people"),
+    ("ArrowRight", "page 2"),
+    ("ArrowRight", "page 3"),
+    ("ArrowLeft", "page 2 back"),
+    ("Escape", "close"),
+    ("KeyJ", "open again"),
+    ("Escape", "close again"),
+];
+const JOURNAL_STEP_FRAMES: u32 = 40;
+
+fn key(code: &str, down: bool) -> da_ui_model::input::InputEvent {
+    da_ui_model::input::InputEvent::Key {
+        code: code.to_owned(),
+        key: String::new(),
+        down,
+        repeat: false,
+        mods: da_ui_model::input::Mods::default(),
+    }
+}
+
+/// The work of one frame with no play: the UI, the uploads that it asks for and the draw.
+fn journal_frame(
+    host: &mut Host,
+    ui: &mut Ui,
+    play: &mut da_frontend::Play,
+    time: Duration,
+) -> [Duration; 3] {
+    let start = Instant::now();
+    let out = ui.frame(play, time);
+    let ui_end = Instant::now();
+    for request in &out.requests {
+        match request {
+            HostRequest::UploadGamePicture => {
+                host.upload_picture(ui, play);
+            }
+            HostRequest::UploadTiles => upload_new_tiles(host, ui, play),
+            _ => {}
+        }
+    }
+    let draw_start = Instant::now();
+    if let Some(scene) = &out.scene {
+        let _: Option<Damage> = host.renderer.render(scene, &out.damage).ok();
+    }
+    [ui_end - start, draw_start - ui_end, draw_start.elapsed()]
+}
+
+/// The journal: the scripted player plays each seed for `BENCH_SECONDS` (default 60), so that
+/// the journal has people and hints; then the keys of [`JOURNAL_STEPS`] open the journal, go
+/// through its sections and pages, and close it. For each step it prints the work of the
+/// first frame after the key, of the slowest frame of the step, and of all its frames, in ms.
+/// `BENCH_FILTER` keeps only the cases whose name has the text, as in [`benchmark`].
+#[test]
+#[ignore = "a benchmark: needs the original game files in binary/"]
+fn benchmark_journal() {
+    let Some(game) = game() else {
+        println!("no original game files in binary/: the benchmark is skipped");
+        return;
+    };
+    let seconds: u32 = std::env::var("BENCH_SECONDS")
+        .ok()
+        .and_then(|seconds| seconds.parse().ok())
+        .unwrap_or(60);
+    let filter = std::env::var("BENCH_FILTER").unwrap_or_default();
+    let ms = |time: Duration| time.as_secs_f64() * 1000.0;
+    for gpu in [true, false] {
+        for screen in screens() {
+            let name = format!("{}-{}", if gpu { "gpu" } else { "cpu" }, screen.name);
+            if !name.contains(&filter) {
+                continue;
+            }
+            for seed in seeds() {
+                let Some((mut play, mut player, mut host, mut ui)) =
+                    start(&game, gpu, &screen, seed)
+                else {
+                    println!("{name}: no GPU adapter or no world of seed {seed}");
+                    continue;
+                };
+                let mut time = Duration::ZERO;
+                for _ in 0..seconds * 60 {
+                    time += FRAME;
+                    play.autoplay(&mut player, time);
+                    let _: [Duration; 3] = journal_frame(&mut host, &mut ui, &mut play, time);
+                }
+                println!(
+                    "{name} seed {seed}: {:<12} {:>7} {:>7} {:>7}   (ui / uploads / draw of the first and the slowest frame)",
+                    "step", "first", "max", "all"
+                );
+                for (code, step) in JOURNAL_STEPS {
+                    ui.event(&mut play, key(code, true), time);
+                    ui.event(&mut play, key(code, false), time);
+                    let frames: Vec<[Duration; 3]> = (0..JOURNAL_STEP_FRAMES)
+                        .map(|_| {
+                            time += FRAME;
+                            journal_frame(&mut host, &mut ui, &mut play, time)
+                        })
+                        .collect();
+                    let all = |parts: &[Duration; 3]| ms(parts.iter().sum());
+                    let split = |parts: &[Duration; 3]| {
+                        parts.map(|part| format!("{:.2}", ms(part))).join(" / ")
+                    };
+                    let slowest = frames
+                        .iter()
+                        .max_by(|a, b| all(a).total_cmp(&all(b)))
+                        .expect("frames");
+                    println!(
+                        "  {step:<12} {:>7.3} {:>7.3} {:>7.3}   ({}) ({})",
+                        all(&frames[0]),
+                        all(slowest),
+                        frames.iter().map(all).sum::<f64>(),
+                        split(&frames[0]),
+                        split(slowest),
+                    );
+                    if ui.screens().is_empty() != step.starts_with("close") {
+                        println!("  the journal does not show as the steps ask: seed skipped");
+                        break;
+                    }
+                }
+            }
         }
     }
 }
