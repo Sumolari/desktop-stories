@@ -341,7 +341,8 @@ final class PerfLog {
 /// Debug builds, `--perf-journal`: a scripted Siri Remote opens the journal, moves the
 /// focus to the tabs, holds and moves the thumb, and swipes over the tabs, while the app
 /// measures the frames of each step and logs them (`perf-journal:` lines). The steps and
-/// their start times in seconds are in `steps`.
+/// their start times in seconds are in `steps`. `--perf-screens`: the same for Options
+/// and Help (`perf-screens:` lines).
 final class PerfScript {
     private struct Step {
         let name: String
@@ -350,7 +351,34 @@ final class PerfScript {
         let press: Int?
         /// The thumb on the touch surface at `t` seconds into the step, or nil.
         let thumb: ((Double) -> (Float, Float))?
+        /// A command of the app menu at the start of the step.
+        var menu: UiMenuCommand? = nil
     }
+
+    /// Swipes of the thumb from top to bottom (`down`) or from bottom to top, one each
+    /// half second.
+    private static func swipes(down: Bool) -> (Double) -> (Float, Float) {
+        { t in
+            let phase = t.truncatingRemainder(dividingBy: 0.5)
+            guard phase < 0.35 else { return (0, 0) }
+            let y = Float(-0.9 + 5 * phase)
+            return (0.05, down ? y : -y)
+        }
+    }
+
+    private static let screenSteps: [Step] = [
+        Step(name: "game, no input", start: 0, press: nil, thumb: nil),
+        Step(name: "options open", start: 4, press: nil, thumb: nil, menu: .options),
+        Step(name: "options, no input", start: 6, press: nil, thumb: nil),
+        Step(name: "options, swipes down", start: 9, press: nil, thumb: swipes(down: true)),
+        Step(name: "options, swipes up", start: 15, press: nil, thumb: swipes(down: false)),
+        Step(name: "options close", start: 21, press: Slot.menu, thumb: nil),
+        Step(name: "help open", start: 23, press: nil, thumb: nil, menu: .help),
+        Step(name: "help, no input", start: 25, press: nil, thumb: nil),
+        Step(name: "help, swipes up", start: 28, press: nil, thumb: swipes(down: false)),
+        Step(name: "help, swipes down", start: 34, press: nil, thumb: swipes(down: true)),
+        Step(name: "end", start: 40, press: nil, thumb: nil),
+    ]
 
     private static let id = "Siri Remote (1st generation)"
     /// The W3C slots of the remote buttons.
@@ -359,7 +387,7 @@ final class PerfScript {
         static let menu = 9
         static let down = 13
     }
-    private let steps: [Step] = [
+    private static let journalSteps: [Step] = [
         Step(name: "game, no input", start: 0, press: nil, thumb: nil),
         Step(name: "pause menu", start: 5, press: Slot.menu, thumb: nil),
         Step(name: "focus to Journal", start: 7, press: Slot.down, thumb: nil),
@@ -382,20 +410,31 @@ final class PerfScript {
         Step(name: "end", start: 38, press: nil, thumb: nil),
     ]
     private let game: Game
+    private let steps: [Step]
+    /// The first word of the log lines.
+    private let label: String
     private var begin: Double?
     private var index = 0
     private var frameStart: Double?
     private var intervals: [Double] = []
     private var work: [Double] = []
 
-    private init(game: Game) {
+    private init(game: Game, steps: [Step], label: String) {
         self.game = game
+        self.steps = steps
+        self.label = label
     }
 
     static func fromArguments(game: Game) -> PerfScript? {
         #if DEBUG
-        guard ProcessInfo.processInfo.arguments.contains("--perf-journal") else { return nil }
-        return PerfScript(game: game)
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--perf-journal") {
+            return PerfScript(game: game, steps: journalSteps, label: "perf-journal")
+        }
+        if arguments.contains("--perf-screens") {
+            return PerfScript(game: game, steps: screenSteps, label: "perf-screens")
+        }
+        return nil
         #else
         return nil
         #endif
@@ -415,7 +454,9 @@ final class PerfScript {
             report()
             index += 1
             if index == steps.count - 1 {
-                print("perf-journal: done")
+                print("\(label): done")
+            } else if let menu = steps[index].menu {
+                game.uiMenu(command: menu, timeMs: now)
             }
         }
         guard index < steps.count - 1 else { return false }
@@ -455,9 +496,9 @@ final class PerfScript {
         }
         let seconds = steps[index + 1].start - steps[index].start
         print(String(
-            format: "perf-journal: %@: %.1f fps; interval p50 %.1f p95 %.1f max %.1f ms; "
+            format: "%@: %@: %.1f fps; interval p50 %.1f p95 %.1f max %.1f ms; "
                 + "work mean %.2f p95 %.2f max %.2f ms; %@",
-            name, Double(intervals.count) / seconds, at(sortedIntervals, 0.5),
+            label, name, Double(intervals.count) / seconds, at(sortedIntervals, 0.5),
             at(sortedIntervals, 0.95), sortedIntervals.last ?? 0,
             sortedWork.isEmpty ? 0 : sortedWork.reduce(0, +) / Double(sortedWork.count),
             at(sortedWork, 0.95), sortedWork.last ?? 0, game.uiTiming()))

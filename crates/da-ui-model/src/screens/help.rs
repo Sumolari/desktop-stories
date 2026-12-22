@@ -70,6 +70,10 @@ use crate::{
 /// The scene part of Help.
 pub const PART: PartId = PartId(260);
 
+/// The part of the focus ring of a page link, over [`PART`]: a move of the focus between
+/// links then draws only this part, not all the page again.
+pub const FOCUS_PART: PartId = PartId(262);
+
 /// The widget ids of Help.
 pub mod ids {
     use crate::WidgetId;
@@ -133,6 +137,8 @@ pub struct PageOut {
     pub focus: Option<WidgetId>,
     /// Help: the numbers of the pictures that the page shows.
     pub pictures: Vec<u16>,
+    /// Help: the focus ring of a page link, in its own part ([`FOCUS_PART`]).
+    pub focus_mark: Option<crate::Part>,
 }
 
 /// The pixels of the help picture `number` as RGBA rows (width, height, bytes), for the
@@ -273,11 +279,8 @@ impl HelpScreen {
     )]
     pub fn build(&mut self, view: &HelpView<'_>) -> PageOut {
         let layout = view.sheet.layout;
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "a device pixel ratio fits in f32"
-        )]
-        let k = layout.viewport.dpr as f32;
+        // The scale of the sheet: larger on a TV, so the text reads from a sofa.
+        let k = view.sheet.draw().s;
         self.k = k;
         let nav = view.navigation;
         let topic_index = nav.topic();
@@ -373,11 +376,13 @@ impl HelpScreen {
         let content = self.page_pad + text.height + metrics.pad_bottom * k;
         self.page.set_sizes(paper.height, content);
         let origin = PointF::new(left, paper.y + self.page_pad - self.page.offset());
-        items.push(DrawItem::PushClip(round_rect(paper, 6.0 * k)));
+        let paper_clip = round_rect(paper, 6.0 * k);
+        items.push(DrawItem::PushClip(paper_clip.clone()));
         let faded = self.page.begin_fade(&mut items, paper, k);
         text.draw(&mut items, origin, paper.y, paper.y + paper.height);
+        let mut rings = Vec::new();
         let paper_links = place_links(
-            &mut items,
+            &mut rings,
             &mut hits,
             text,
             &LinkFrame {
@@ -390,6 +395,20 @@ impl HelpScreen {
                 focus: self.focus,
             },
         );
+        // An open note can cover the link: then the ring stays under the note.
+        let focus_mark = if note.is_none() && !rings.is_empty() {
+            let mut mark = vec![DrawItem::PushClip(paper_clip)];
+            mark.append(&mut rings);
+            mark.push(DrawItem::PopClip);
+            Some(crate::Part {
+                id: FOCUS_PART,
+                bounds: window_bounds(layout),
+                items: mark,
+            })
+        } else {
+            items.append(&mut rings);
+            None
+        };
         ScrollBox::end_fade(&mut items, faded);
         items.push(DrawItem::PopClip);
         self.page.bar(
@@ -465,6 +484,7 @@ impl HelpScreen {
             node: dialog,
             focus: self.focus,
             pictures,
+            focus_mark,
         }
     }
 
@@ -667,16 +687,7 @@ impl HelpScreen {
     /// (the user, 2026-12-22): there left and right go from button to button, and down goes
     /// back to the page.
     pub fn pad(&mut self, direction: FocusDirection) -> PageInput {
-        let bar: Vec<WidgetId> = [
-            ids::BACK,
-            ids::CONTENTS,
-            ids::PREVIOUS,
-            ids::NEXT,
-            ids::CLOSE,
-        ]
-        .into_iter()
-        .filter(|id| self.focus_order.contains(id))
-        .collect();
+        let bar = self.buttons();
         if let Some(at) = self
             .focus
             .and_then(|focus| bar.iter().position(|&id| id == focus))
@@ -684,17 +695,38 @@ impl HelpScreen {
             match direction {
                 FocusDirection::Left => self.focus = Some(bar[at.saturating_sub(1)]),
                 FocusDirection::Right => self.focus = Some(bar[(at + 1).min(bar.len() - 1)]),
-                FocusDirection::Down => self.focus = None,
+                // The page is under the buttons: its first link that shows, else the page.
+                FocusDirection::Down => {
+                    let (top, bottom) = (self.page.offset(), self.page.offset() + self.page.view());
+                    let pad = self.page_pad;
+                    self.focus = self
+                        .links
+                        .iter()
+                        .find(|link| {
+                            !link.in_note && link.bottom + pad > top && link.top + pad < bottom
+                        })
+                        .map(|link| link.id);
+                }
                 FocusDirection::Up => {}
             }
             return PageInput::Used;
         }
-        let down = match direction {
-            FocusDirection::Left => return PageInput::Press(DialogButton::HelpPrevious),
-            FocusDirection::Right => return PageInput::Press(DialogButton::HelpNext),
-            FocusDirection::Up => false,
-            FocusDirection::Down => true,
+        // Left and right go to the Previous and Next buttons, and only a press changes
+        // the topic (the user, 2026-12-22: a swipe changed the topic).
+        let side = match direction {
+            FocusDirection::Left => Some((ids::PREVIOUS, bar.first())),
+            FocusDirection::Right => Some((ids::NEXT, bar.last())),
+            FocusDirection::Up | FocusDirection::Down => None,
         };
+        if let Some((button, nearest)) = side {
+            if self.note_rect.is_none() {
+                self.focus = Some(button)
+                    .filter(|id| bar.contains(id))
+                    .or(nearest.copied());
+            }
+            return PageInput::Used;
+        }
+        let down = direction == FocusDirection::Down;
         let in_note = self.note_rect.is_some();
         let k = self.k_or_one();
         let scroll = if in_note { self.note_scroll } else { self.page };
@@ -746,6 +778,34 @@ impl HelpScreen {
             });
         }
         PageInput::Used
+    }
+
+    /// The buttons over the page that work now, from left to right.
+    fn buttons(&self) -> Vec<WidgetId> {
+        [
+            ids::BACK,
+            ids::CONTENTS,
+            ids::PREVIOUS,
+            ids::NEXT,
+            ids::CLOSE,
+        ]
+        .into_iter()
+        .filter(|id| self.focus_order.contains(id))
+        .collect()
+    }
+
+    /// The page (or its open note) has links: the pad moves the focus over them.
+    #[must_use]
+    pub fn has_links(&self) -> bool {
+        let in_note = self.note_rect.is_some();
+        self.links.iter().any(|link| link.in_note == in_note)
+    }
+
+    /// The focus is on a button over the page.
+    #[must_use]
+    pub fn on_buttons(&self) -> bool {
+        self.focus
+            .is_some_and(|focus| self.buttons().contains(&focus))
     }
 
     /// Presses the focused widget (Enter, Space, E, gamepad A).

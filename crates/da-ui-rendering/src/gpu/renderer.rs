@@ -1353,9 +1353,11 @@ impl GpuRenderer {
             .map_or(0, |index| index + 1);
         let mut steps = Vec::new();
         let below_top = scene.parts.len() - 1;
+        // A level of all the parts is of no use: the next frame can keep only a level
+        // under its top part.
         for count in [after_backdrop, changed, below_top]
             .into_iter()
-            .filter(|&count| count <= changed)
+            .filter(|&count| count <= changed.min(below_top))
         {
             let top = self.levels.last().map_or(0, |prefix| prefix.parts.len());
             if count > top && heavy(count) {

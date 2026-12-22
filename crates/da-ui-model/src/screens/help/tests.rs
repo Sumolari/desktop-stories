@@ -270,15 +270,76 @@ fn the_pad_goes_from_link_to_link_and_scrolls_after_the_last() {
     screen.pad(FocusDirection::Down);
     assert!(screen.page_scroll().offset() > 0.0);
     assert_eq!(
-        screen.pad(FocusDirection::Right),
-        PageInput::Press(DialogButton::HelpNext)
-    );
-    assert_eq!(
         screen.activate_focus(),
         PageInput::Press(DialogButton::HelpLink {
             topic: 0,
             popup: false
         })
+    );
+}
+
+/// A move of the focus between the links of the page changes only the focus part: the
+/// page part stays the same, so the GPU keeps its picture (on the Apple TV HD each move
+/// drew all the page again).
+#[test]
+fn a_focus_move_between_links_changes_only_the_focus_part() {
+    let help = sample_help();
+    let mut nav = HelpNavigation::new(help.topics.len());
+    nav.go(1);
+    let mut screen = HelpScreen::new();
+    let none = build(&mut screen, Some(&help), &nav, None);
+    assert!(none.focus_mark.is_none());
+    screen.pad(FocusDirection::Down);
+    let first = build(&mut screen, Some(&help), &nav, None);
+    screen.pad(FocusDirection::Down);
+    let second = build(&mut screen, Some(&help), &nav, None);
+    assert_eq!(screen.focus(), Some(WidgetId(ids::LINK_FIRST + 1)));
+    assert_eq!(first.part, none.part);
+    assert_eq!(second.part, none.part);
+    let (first, second) = (first.focus_mark.unwrap(), second.focus_mark.unwrap());
+    assert_eq!(first.id, FOCUS_PART);
+    assert_ne!(first.items, second.items);
+    assert!(
+        second
+            .items
+            .iter()
+            .any(|item| matches!(item, DrawItem::Stroke { .. })),
+        "the ring is in the focus part"
+    );
+}
+
+/// With a note open, the ring of a page link stays in the page part, under the note.
+#[test]
+fn with_a_note_the_ring_of_a_page_link_stays_under_the_note() {
+    let help = sample_help();
+    let mut nav = HelpNavigation::new(help.topics.len());
+    nav.go(1);
+    let mut screen = HelpScreen::new();
+    build(&mut screen, Some(&help), &nav, None);
+    screen.pad(FocusDirection::Down);
+    assert_eq!(screen.focus(), Some(WidgetId(ids::LINK_FIRST)));
+    let out = build(&mut screen, Some(&help), &nav, Some(0));
+    assert!(out.focus_mark.is_none());
+}
+
+/// The user (2026-12-22): a swipe left or right on the page goes to the Previous or Next
+/// button; only a press changes the topic.
+#[test]
+fn left_and_right_on_the_page_go_to_the_previous_and_next_buttons() {
+    let help = sample_help();
+    let mut nav = HelpNavigation::new(help.topics.len());
+    nav.go(1);
+    let mut screen = HelpScreen::new();
+    build(&mut screen, Some(&help), &nav, None);
+    screen.pad(FocusDirection::Down);
+    assert_eq!(screen.pad(FocusDirection::Right), PageInput::Used);
+    assert_eq!(screen.focus(), Some(ids::NEXT));
+    screen.pad(FocusDirection::Down);
+    assert_eq!(screen.pad(FocusDirection::Left), PageInput::Used);
+    assert_eq!(screen.focus(), Some(ids::PREVIOUS));
+    assert_eq!(
+        screen.activate_focus(),
+        PageInput::Press(DialogButton::HelpPrevious)
     );
 }
 
@@ -308,8 +369,14 @@ fn up_from_the_top_of_the_page_goes_to_the_buttons() {
     );
     screen.pad(FocusDirection::Left);
     assert_eq!(screen.focus(), Some(first));
+    assert!(screen.on_buttons());
     screen.pad(FocusDirection::Down);
-    assert_eq!(screen.focus(), None, "down goes back to the page");
+    assert_eq!(
+        screen.focus(),
+        Some(WidgetId(ids::LINK_FIRST)),
+        "down goes to the first link of the page under the buttons"
+    );
+    assert!(!screen.on_buttons());
 }
 
 #[test]

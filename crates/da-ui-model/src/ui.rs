@@ -696,6 +696,9 @@ impl Ui {
                 ),
                 time,
             };
+            let on_tabs =
+                self.screens().last() == Some(&ScreenId::Journal) && self.modal.journal.on_tabs();
+            self.remote.set_heavy(on_tabs);
             let (events, commands) =
                 self.remote
                     .translate(std::mem::take(&mut poll.events), thumb, context);
@@ -760,6 +763,23 @@ impl Ui {
         self.event(play, InputEvent::A11yAction(request), time);
     }
 
+    /// Runs the game to `time`, and counts a new game picture when it changed. A screen
+    /// covers the game with its blur: the picture waits under it, as the game is paused,
+    /// so that the GPU does not blur it again in each frame. A toggle of Options can change
+    /// the look of the game under the screen.
+    fn next_game_picture(&mut self, play: &mut Play, time: Duration) {
+        if play.advance_to(time) {
+            self.held_picture = true;
+        }
+        let toggled = play.toggles() != self.toggles;
+        if toggled || (self.held_picture && self.screens().is_empty()) {
+            self.toggles = play.toggles();
+            self.held_picture = false;
+            self.game_frame += 1;
+            self.upload = true;
+        }
+    }
+
     /// Runs the game to `time` and makes the frame.
     pub fn frame(&mut self, play: &mut Play, time: Duration) -> FrameOut {
         play.count_frame(time);
@@ -767,19 +787,7 @@ impl Ui {
         for event in self.remote.tick(time) {
             play.control(event);
         }
-        let covered = self.screens().contains(&ScreenId::Journal);
-        if play.advance_to(time) {
-            self.held_picture = true;
-        }
-        if self.held_picture && !covered {
-            self.held_picture = false;
-            self.game_frame += 1;
-            self.upload = true;
-        }
-        if play.toggles() != self.toggles {
-            self.toggles = play.toggles();
-            self.upload = true;
-        }
+        self.next_game_picture(play, time);
         self.follow_language(play);
         self.follow_screens(play, time);
         self.prepare_terrains(play);
@@ -814,10 +822,11 @@ impl Ui {
                 });
         if unchanged {
             let (scene, damage) = self.lift_only(device_size(&window.layout.viewport)).unzip();
+            let warm = self.warm_scene(play, &window, state.input, time, false, &mut requests);
             return FrameOut {
                 scene,
                 damage: damage.unwrap_or_default(),
-                warm: self.warm_scene(play, &window, state.input, time, false),
+                warm,
                 ..FrameOut::no_scene(scale, cursor, requests)
             };
         }
@@ -851,7 +860,7 @@ impl Ui {
             Some((old, ..)) => scene.damage_since(old),
             None => Damage::full(width, height),
         };
-        let warm = self.warm_scene(play, &window, state.input, time, true);
+        let warm = self.warm_scene(play, &window, state.input, time, true, &mut requests);
         self.previous = Some((scene.clone(), state, window.layout, screens));
         FrameOut {
             scene: Some(scene),
@@ -871,6 +880,7 @@ impl Ui {
         crate::focus_look::resolve(&mut parts, self.focus_look);
         self.shown_look = self.focus_look;
         self.keep_journal_pictures(&mut parts);
+        split_backdrops(&mut parts);
         self.raise_frame_graph(&mut parts);
         parts
     }
@@ -926,6 +936,7 @@ impl Ui {
         let mut parts = self.unlifted.clone()?;
         crate::focus_look::resolve(&mut parts, self.focus_look);
         self.keep_journal_pictures(&mut parts);
+        split_backdrops(&mut parts);
         self.raise_frame_graph(&mut parts);
         let scene = Scene {
             width,
@@ -948,12 +959,17 @@ impl Ui {
         input: InputKind,
         time: Duration,
         new_scene: bool,
+        requests: &mut Vec<HostRequest>,
     ) -> Option<Scene> {
         if window.too_small || (new_scene && !self.screens().is_empty()) {
             return None;
         }
         let (width, height) = device_size(&window.layout.viewport);
         let parts = self.warm_journal(play, &window.layout, input, (width, height), time)?;
+        let tiles = std::mem::take(&mut self.modal.warm_tiles);
+        if self.take_in(tiles) && !requests.contains(&HostRequest::UploadTiles) {
+            requests.push(HostRequest::UploadTiles);
+        }
         Some(Scene {
             width,
             height,
@@ -1060,6 +1076,11 @@ impl Ui {
     fn take_in_tiles(&mut self, state: &HudState) -> bool {
         let mut tiles = atlas_tiles(state);
         tiles.extend(&self.modal.screen_tiles);
+        self.take_in(tiles)
+    }
+
+    /// Puts `tiles` that the atlas does not have yet into it. True when a tile came in.
+    fn take_in(&mut self, mut tiles: Vec<u16>) -> bool {
         tiles.retain(|tile| self.atlas_tiles.binary_search(tile).is_err());
         tiles.sort_unstable();
         tiles.dedup();
@@ -1521,4 +1542,31 @@ fn atlas_tiles(state: &HudState) -> Vec<u16> {
     tiles.sort_unstable();
     tiles.dedup();
     tiles
+}
+
+/// The part of the blur of a screen part: [`BACKDROP_PART`] more than the id of the screen.
+const BACKDROP_PART: u32 = 10_000;
+
+/// Puts the blur at the start of a screen part (`sheet::backdrop`) in a part of its own,
+/// before it: the GPU then keeps the blurred picture, and a move of the focus in the
+/// screen draws only the screen over it (on the Apple TV HD the blur took most of the
+/// time of a frame).
+fn split_backdrops(parts: &mut Vec<crate::Part>) {
+    let mut index = 0;
+    while index < parts.len() {
+        let part = &mut parts[index];
+        if part.items.len() > 1
+            && let Some(crate::DrawItem::Backdrop(backdrop)) = part.items.first()
+        {
+            let bounds = backdrop.rect;
+            let blur = crate::Part {
+                id: crate::PartId(part.id.0 + BACKDROP_PART),
+                bounds,
+                items: vec![part.items.remove(0)],
+            };
+            parts.insert(index, blur);
+            index += 1;
+        }
+        index += 1;
+    }
 }

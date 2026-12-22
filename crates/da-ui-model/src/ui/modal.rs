@@ -163,6 +163,9 @@ pub(super) struct Modal {
     journal_since: (usize, Duration),
     /// The item tiles that the map and the journal show (for the tile atlas).
     pub(super) screen_tiles: Vec<u16>,
+    /// The item tiles of the last journal warm-up: the atlas must have them before the
+    /// GPU keeps the picture of the warm section.
+    pub(super) warm_tiles: Vec<u16>,
     /// The help pictures that the host has.
     pictures: Vec<u16>,
     /// The state of the SoundFont load, for a note.
@@ -533,6 +536,7 @@ impl Ui {
         let family = self.pad_family(self.tracker.gamepad_id());
         let key_style = self.platform.key_style();
         let mut out = self.journal_out(play, layout, input, family, key_style);
+        self.modal.warm_tiles = std::mem::take(&mut out.tiles);
         if let Some(saved) = saved {
             self.modal.journal = saved;
         }
@@ -867,13 +871,14 @@ impl Ui {
                     (built.part, built.hits, built.node, built.focus)
                 }
                 ScreenId::Dialog(DialogId::Help) => {
-                    let built = self.modal.help.build(&HelpView {
+                    let mut built = self.modal.help.build(&HelpView {
                         sheet: &ctx,
                         help: play.help_file(),
                         navigation: self.modal.dialogs.help(),
                         note: self.modal.dialogs.help_note(),
                     });
                     self.upload_pictures(&built.pictures);
+                    focus_mark = built.focus_mark.take();
                     (built.part, built.hits, built.node, built.focus)
                 }
                 ScreenId::Dialog(DialogId::About) => {
@@ -1479,6 +1484,24 @@ impl Ui {
         self.modal.pages += 1;
     }
 
+    /// A direction for a page that scrolls: with a Siri Remote the page follows the thumb,
+    /// as the game text (the user, 2026-12-22), so a swipe up is a move down the page. Help
+    /// with links takes the moves as they are, as all focus moves: a swipe down goes to the
+    /// next link (the user, 2026-12-22: flipped, the focus did not get past the first
+    /// link). So do the buttons over the Help page: the page is under them.
+    fn follow_thumb(&self, top: Top, direction: FocusDirection) -> FocusDirection {
+        let remote = self
+            .pad_family(self.tracker.gamepad_id())
+            .remote()
+            .is_some()
+            && !(top == Top::Help && (self.modal.help.on_buttons() || self.modal.help.has_links()));
+        match direction {
+            FocusDirection::Up if remote => FocusDirection::Down,
+            FocusDirection::Down if remote => FocusDirection::Up,
+            other => other,
+        }
+    }
+
     /// One gamepad press while a screen is open. True when the screen used it.
     fn screen_pad_down(&mut self, play: &mut Play, control: Control, time: Duration) -> bool {
         let Some(top) = self.top() else {
@@ -1502,7 +1525,7 @@ impl Ui {
                     || self.screen_action(play, Chord::new(control), time)
             }
             Top::Help | Top::About => {
-                if let Some(direction) = pad_direction(control) {
+                if let Some(direction) = pad_direction(control).map(|d| self.follow_thumb(top, d)) {
                     let input = if top == Top::Help {
                         self.modal.help.pad(direction)
                     } else {
@@ -1556,9 +1579,10 @@ impl Ui {
                 }
                 true
             }
-            Top::Dialog(DialogId::Pause | DialogId::Items | DialogId::NewGame) => {
-                // The menus of the Siri Remote and New game (answer D3, more than two
-                // controls): the directions move the focus, and A uses the focused control.
+            Top::Dialog(_) => {
+                // The directions move the focus, and A uses the focused control: also to
+                // Cancel (the user, 2026-12-22; before, only dialogs with more than two
+                // controls, answer D3).
                 let focused = self.focus.filter(|id| self.modal.focus_order.contains(id));
                 if let Some(direction) = pad_direction(control) {
                     let backward = matches!(direction, FocusDirection::Up | FocusDirection::Left);
@@ -1574,7 +1598,6 @@ impl Ui {
                 }
                 self.answer_top_dialog(play, answer, time)
             }
-            Top::Dialog(_) => self.answer_top_dialog(play, answer, time),
             Top::Journal => {
                 let remote = self.pad_family(self.tracker.gamepad_id()).remote();
                 let journal = &mut self.modal.journal;

@@ -481,11 +481,8 @@ impl OptionsPage {
     )]
     pub fn build(&mut self, view: &OptionsView<'_>) -> PageOut {
         let layout = view.sheet.layout;
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "a device pixel ratio fits in f32"
-        )]
-        let k = layout.viewport.dpr as f32;
+        // The scale of the sheet: larger on a TV, so the text reads from a sofa.
+        let k = view.sheet.draw().s;
         self.k = k;
         self.seed = view.seed;
         let tab = self.logic.shown_tab(view.values.debug);
@@ -618,6 +615,7 @@ impl OptionsPage {
             node: dialog,
             focus: self.focus,
             pictures: Vec::new(),
+            focus_mark: None,
         }
     }
 
@@ -733,12 +731,17 @@ impl OptionsPage {
         let note = view.connected.map_or_else(
             || da_i18n::text("options-no-gamepad").to_owned(),
             |connected| {
-                let name = FAMILIES
-                    .iter()
-                    .find(|(value, _)| *value == connected)
-                    .map_or(da_i18n::text("options-unknown-gamepad"), |&(_, name)| {
-                        family_name(name)
-                    });
+                // The Siri Remote has no button symbols to choose, so it is not in FAMILIES;
+                // its name is the same in all languages.
+                let remote = connected.remote().map(|_| "Siri Remote");
+                let name = remote.unwrap_or_else(|| {
+                    FAMILIES
+                        .iter()
+                        .find(|(value, _)| *value == connected)
+                        .map_or(da_i18n::text("options-unknown-gamepad"), |&(_, name)| {
+                            family_name(name)
+                        })
+                });
                 da_i18n::text_with("options-connected", &[("name", name.into())])
             },
         );
@@ -896,8 +899,9 @@ impl OptionsPage {
     }
 
     /// A direction of the arrow keys or the gamepad: on a slider, left and right change the
-    /// value; on the tabs, they select the previous or the next tab; else all directions
-    /// move the focus.
+    /// value; on the tabs, they select the previous or the next tab. In the tab, up and down
+    /// go to the control above or below (the user, 2026-12-22); else the directions move
+    /// the focus in the focus order.
     pub fn pad<C: OptionsCore + ?Sized>(
         &mut self,
         core: &mut C,
@@ -914,8 +918,51 @@ impl OptionsPage {
                 return self.next_tab(core, forward);
             }
         }
+        let in_tab = self.places.iter().any(|p| Some(p.id) == self.focus);
+        if !sideways && in_tab {
+            // Over the first row are the tabs; under the last row there is nothing.
+            let tab = WidgetId(ids::TAB_FIRST + self.shown_tab_index(core) as u64);
+            self.focus =
+                self.control_beside(forward)
+                    .or(if forward { self.focus } else { Some(tab) });
+            self.show_focus();
+            return OptionsInput::Used;
+        }
         self.move_focus(!forward);
         OptionsInput::Used
+    }
+
+    /// The control in the nearest row under (`down`) or over the focused control of the tab,
+    /// the one with the nearest center from left to right.
+    fn control_beside(&self, down: bool) -> Option<WidgetId> {
+        let center = |place: &Focusable| f32::midpoint(place.left, place.right);
+        let here = self.places.iter().find(|p| Some(p.id) == self.focus)?;
+        let half = (here.bottom - here.top) / 2.0;
+        let gap = |place: &Focusable| {
+            if down {
+                place.top - here.bottom
+            } else {
+                here.top - place.bottom
+            }
+        };
+        let others = || self.places.iter().filter(|p| gap(p) > -half);
+        let row = others().map(gap).fold(f32::INFINITY, f32::min);
+        others()
+            .filter(|p| gap(p) < row + half)
+            .min_by(|a, b| {
+                (center(a) - center(here))
+                    .abs()
+                    .total_cmp(&(center(b) - center(here)).abs())
+            })
+            .map(|place| place.id)
+    }
+
+    fn shown_tab_index<C: OptionsCore + ?Sized>(&self, core: &C) -> usize {
+        let debug = core.debug_mode();
+        tabs(debug)
+            .iter()
+            .position(|&tab| tab == self.logic.shown_tab(debug))
+            .unwrap_or(0)
     }
 
     /// Selects the next (or the previous) tab, around; the focus goes to it.

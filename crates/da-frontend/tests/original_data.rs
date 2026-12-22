@@ -603,6 +603,34 @@ fn a_new_world_and_a_replay_ask_before_they_change_the_world() {
     run.key(KeyCode::KeyS, Change::Up);
 }
 
+/// The thumbnail of a save (decision 76): the game area now, and the same game area from
+/// the world file.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn a_world_file_gives_the_picture_of_its_game_area() {
+    let mut run = Run::new();
+    run.wait(3000);
+    let now = run.play.game_area_picture().expect("a game area");
+    assert_eq!((now.width, now.height), (288, 288));
+    let bytes = run.play.world_file_now().expect("a world file");
+    let saved = run
+        .play
+        .world_file_picture(&bytes)
+        .expect("the picture of the file");
+    // The animated colors and the sprites can differ from the live game.
+    let same = saved
+        .pixels
+        .chunks(3)
+        .zip(now.pixels.chunks(3))
+        .filter(|(a, b)| a == b)
+        .count();
+    assert!(
+        same * 10 > 288 * 288 * 9,
+        "the file shows the game area that it saved: {same} same pixels"
+    );
+    assert_eq!(run.play.world_file_picture(b"not a world"), None);
+}
+
 /// "Guardar Mundo" asks the front end to save the world file. A world file opens the game
 /// again, another file shows string `0xE008`.
 #[test]

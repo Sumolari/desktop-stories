@@ -874,6 +874,15 @@ fn footers(out: &mut SectionOut, view: &PeopleView<'_>, page: usize, count: usiz
             draw(&mut button, true);
             if look.is_some() {
                 crate::focus_look::mark(&mut button, 0, device, 8.0 * k, look, k);
+                // The lift moves with the thumb: the button of the page under it must not
+                // show at its edge (the user, 2026-12-22).
+                button.insert(
+                    0,
+                    DrawItem::Fill {
+                        shape: crate::hud::draw::round_rect(inset(device, -k), 9.0 * k),
+                        paint: Paint::Solid(paper::JOURNAL),
+                    },
+                );
             } else {
                 button.push(focus_ring(ctx, device, 8.0 * k));
             }

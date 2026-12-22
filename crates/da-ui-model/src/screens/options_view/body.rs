@@ -29,6 +29,8 @@ pub struct Focusable {
     pub id: WidgetId,
     pub top: f32,
     pub bottom: f32,
+    pub left: f32,
+    pub right: f32,
 }
 
 /// The look of a row of buttons.
@@ -77,6 +79,16 @@ pub const TOOL: Look = Look {
 };
 
 /// `.button.options-link`: 13 px, padding 8 10, the buttons grow.
+/// A secondary button of a dialog (`sheet::Builder::button`): 16 px, 48 px high.
+const DIALOG_BUTTON: Look = Look {
+    font: 16.0,
+    height: 48.0,
+    pad_x: 18.0,
+    radius: 12.0,
+    gap: 10.0,
+    ..LINK
+};
+
 pub const LINK: Look = Look {
     font: 13.0,
     height: 33.0,
@@ -218,6 +230,19 @@ impl<'c> Body<'c> {
         }
     }
 
+    /// `look` with the standard size of a button, the size of a dialog button
+    /// ([`DIALOG_BUTTON`]): all buttons of Options read the same (the user, 2026-12-22).
+    const fn sized(look: Look) -> Look {
+        Look {
+            font: DIALOG_BUTTON.font,
+            height: DIALOG_BUTTON.height,
+            pad_x: DIALOG_BUTTON.pad_x,
+            radius: DIALOG_BUTTON.radius,
+            gap: DIALOG_BUTTON.gap,
+            ..look
+        }
+    }
+
     pub fn px(&self, css: f32) -> f32 {
         css * self.ctx.s
     }
@@ -303,6 +328,8 @@ impl<'c> Body<'c> {
             id,
             top: rect.y - self.origin,
             bottom: rect.y + rect.height - self.origin,
+            left: rect.x,
+            right: rect.x + rect.width,
         });
         if self.focus == Some(id) {
             if self.look.is_some() {
@@ -529,6 +556,7 @@ impl<'c> Body<'c> {
 
     /// A row of buttons: in `columns` equal columns, or in rows that wrap.
     pub fn buttons(&mut self, list: &[ButtonSpec<'_>], look: Look, columns: Option<usize>) {
+        let look = Self::sized(look);
         self.item();
         let gap = self.px(look.gap);
         let height = self.px(look.height);
@@ -572,6 +600,7 @@ impl<'c> Body<'c> {
 
     /// One button at `rect`.
     pub fn button(&mut self, button: &ButtonSpec<'_>, rect: RectF, look: Look) {
+        let look = Self::sized(look);
         let start = self.items.len();
         let alpha = if button.disabled { DISABLED } else { 1.0 };
         let pressed = button.pressed == Some(true);
@@ -651,7 +680,7 @@ impl<'c> Body<'c> {
     /// After a copy (`copied`), the button shows a check and "Seed copied" in green.
     pub fn seed_field(&mut self, seed: &str, copy: Option<&ButtonSpec<'_>>, copied: bool) {
         self.item();
-        let height = self.px(44.0);
+        let height = self.px(DIALOG_BUTTON.height);
         let gap = self.px(CHOICE.gap * 2.0);
         // The button keeps the width of "✓ Seed copied" (a 20 px check and the words), its
         // label after a copy, so the row does not move.
@@ -990,12 +1019,13 @@ impl<'c> Body<'c> {
     pub fn foot(&mut self, hint: &str, reset: &ButtonSpec<'_>) {
         self.item();
         self.space(4.0);
-        let button_w = self.text_width(reset.label, RESET_ALL.role, RESET_ALL.font)
-            + self.px(2.0 * RESET_ALL.pad_x + 2.0);
+        let look = Self::sized(RESET_ALL);
+        let button_w =
+            self.text_width(reset.label, look.role, look.font) + self.px(2.0 * look.pad_x + 2.0);
         let room = (self.width - button_w - self.px(12.0)).max(1.0);
         let lines = self.wrap(hint, FontRole::Ui, 13.0, room);
         let line_h = self.line(13.0);
-        let button_h = self.px(RESET_ALL.height);
+        let button_h = self.px(look.height);
         let height = button_h.max(line_h * count(lines.len()));
         let top = self.abs(self.y);
         let mut mid = top + (height - line_h * count(lines.len())) / 2.0 + line_h / 2.0;

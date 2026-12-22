@@ -269,6 +269,29 @@ fn many_requests_scroll_with_the_wheel() {
     assert!(screen.hints.offset(0).abs() < f32::EPSILON);
 }
 
+/// The user (2026-12-22): with a Siri Remote the list follows the thumb, as the game text:
+/// a swipe up shows the requests below; left goes to the tabs.
+#[test]
+fn a_remote_swipe_drags_the_requests() {
+    use da_input::{Control, GamepadButton};
+    let mut fixture = Fixture::phone();
+    (fixture.lines, fixture.requests) = requests(12, |_| false);
+    let (mut screen, _) = fixture.open(Section::Hints);
+    let table = BindingTable::default();
+    let swipe = |screen: &mut JournalScreen, button| {
+        screen.remote_pad_down(Control::Gamepad(button), &table, std::time::Duration::ZERO);
+        fixture.build(screen);
+    };
+    swipe(&mut screen, GamepadButton::DPadUp);
+    let down = screen.hints.offset(0);
+    assert!(down > 0.0, "a swipe up shows the lines below");
+    swipe(&mut screen, GamepadButton::DPadDown);
+    assert!(screen.hints.offset(0) < down);
+    assert!(!screen.on_tabs());
+    swipe(&mut screen, GamepadButton::DPadLeft);
+    assert!(screen.on_tabs());
+}
+
 #[test]
 fn the_map_sheet_shows_no_map_yet_before_the_map() {
     let fixture = Fixture::book();

@@ -113,7 +113,7 @@ impl SheetCtx<'_> {
     }
 
     #[expect(clippy::cast_possible_truncation, reason = "a scale fits in f32")]
-    fn units(&self) -> f32 {
+    pub(crate) fn units(&self) -> f32 {
         if self.on_tv() {
             self.layout.scale as f32
         } else {

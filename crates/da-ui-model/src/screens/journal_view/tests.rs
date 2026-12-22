@@ -319,6 +319,77 @@ fn a_lifted_tab_holds_its_fastener() {
     assert_eq!(outside.count(), 0, "the clip is not under the lift too");
 }
 
+/// The user (2026-12-22): on tvOS the title and "Paused" grow with the Back button, as the
+/// dialogs do.
+#[test]
+fn the_top_bar_grows_on_a_tv() {
+    let size_of = |tv: bool, words: &str| {
+        let mut fixture = Fixture::new(1920.0, 1080.0, many_talks(3));
+        fixture.layout = compute_layout(Viewport::new(1920.0, 1080.0, 1.0).with_tv(tv));
+        let mut out = fixture.build(&mut JournalScreen::new());
+        let chrome = out.take_chrome();
+        chrome
+            .items
+            .iter()
+            .chain(&out.part.items)
+            .find_map(|item| match item {
+                DrawItem::Text(line) => line
+                    .spans
+                    .iter()
+                    .find(|span| span.text.to_lowercase() == words.to_lowercase())
+                    .map(|span| span.style.size_px),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no {words:?}"))
+    };
+    for words in [da_i18n::text("journal-title"), da_i18n::text("hud-paused")] {
+        let (desk, tv) = (size_of(false, words), size_of(true, words));
+        assert!(tv > desk * 1.5, "{words}: {desk} on a desk, {tv} on a TV");
+    }
+}
+
+/// The capitals of "Paused" are in the middle of its pill (the user, 2026-12-22).
+#[test]
+fn the_paused_label_is_centered_on_its_capitals() {
+    for tv in [false, true] {
+        let mut fixture = Fixture::new(1920.0, 1080.0, many_talks(3));
+        fixture.layout = compute_layout(Viewport::new(1920.0, 1080.0, 1.0).with_tv(tv));
+        let mut out = fixture.build(&mut JournalScreen::new());
+        let chrome = out.take_chrome();
+        let items: Vec<&DrawItem> = chrome.items.iter().chain(&out.part.items).collect();
+        let paused = da_i18n::text("hud-paused").to_lowercase();
+        let at = items
+            .iter()
+            .position(|item| {
+                matches!(item, DrawItem::Text(line)
+                    if line.spans.iter().any(|span| span.text.to_lowercase() == paused))
+            })
+            .expect("the Paused label");
+        let DrawItem::Text(line) = items[at] else {
+            unreachable!()
+        };
+        let size = line.spans[0].style.size_px;
+        let caps = line.origin.y
+            + size * (crate::hud::draw::LINE_HEIGHT_EM / 2.0 - crate::theme::CAPS_DROP_EM);
+        let pill = items[..at]
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                DrawItem::Fill {
+                    shape: crate::Shape::RoundRect { rect, .. },
+                    ..
+                } => Some(*rect),
+                _ => None,
+            })
+            .expect("the pill");
+        let middle = pill.y + pill.height / 2.0;
+        assert!(
+            (caps - middle).abs() < 0.5,
+            "tv {tv}: capitals at {caps}, pill middle at {middle}"
+        );
+    }
+}
+
 /// J2 in People: a swipe moves the focus over the page buttons that turn a page, and only
 /// the press turns the page (the user, 2026-12-22).
 #[test]

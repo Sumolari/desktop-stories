@@ -878,20 +878,30 @@ impl JournalScreen {
         let Some(direction) = direction else {
             return self.pad_down(control, table, now);
         };
-        if self.section == Section::People {
-            return self.move_on_page_buttons(direction);
+        match self.section {
+            Section::People => return self.move_on_page_buttons(direction),
+            // The list follows the thumb, as the game text (the user, 2026-12-22); left goes
+            // to the tabs.
+            Section::Hints => {
+                return match direction {
+                    Direction::Up => self.scroll(SCROLL_STEP),
+                    Direction::Down => self.scroll(-SCROLL_STEP),
+                    Direction::Left => {
+                        self.on_tabs = true;
+                        self.focus = Some(tab_id(self.section));
+                        JournalInput::Used
+                    }
+                    Direction::Right => JournalInput::Used,
+                };
+            }
+            Section::Map => {}
         }
         if matches!(direction, Direction::Up | Direction::Left) && self.leaves_at(direction) {
             self.on_tabs = true;
             self.focus = Some(tab_id(self.section));
             return JournalInput::Used;
         }
-        match (self.section, direction) {
-            (Section::Hints, Direction::Up) => self.scroll(-SCROLL_STEP),
-            (Section::Hints, Direction::Down) => self.scroll(SCROLL_STEP),
-            (Section::People | Section::Hints, _) => JournalInput::Used,
-            (Section::Map, _) => self.pad_down(control, table, now),
-        }
+        self.pad_down(control, table, now)
     }
 
     /// Siri Remote (J2): the focus is on the tabs.
@@ -967,7 +977,7 @@ impl JournalScreen {
         let _ = self.press_page_button(id);
     }
 
-    /// Hints and the Map sheet ([`Self::move_on_page_buttons`] has the moves of People).
+    /// The Map sheet (People and Hints have their own moves in [`Self::remote_pad_down`]).
     fn leaves_at(&mut self, direction: Direction) -> bool {
         self.body().is_none_or(|body| body.leaves_at(direction))
     }

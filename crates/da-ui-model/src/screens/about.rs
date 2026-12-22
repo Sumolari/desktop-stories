@@ -406,6 +406,7 @@ impl AboutScreen {
             node,
             focus: self.focus,
             pictures: Vec::new(),
+            focus_mark: None,
         }
     }
 

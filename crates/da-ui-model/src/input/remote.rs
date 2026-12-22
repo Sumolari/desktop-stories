@@ -39,6 +39,10 @@ pub const LEAVE_STEP: f32 = 0.55;
 /// The move of the thumb for each next focus step of the same swipe, in stick units.
 pub const FOCUS_STEP: f32 = 0.4;
 
+/// How much longer the focus steps are on controls with more gravity (the journal tabs:
+/// the user, 2026-12-22, a swipe changed the section by mistake).
+pub const HEAVY: f32 = 1.6;
+
 /// Where the remote input goes now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RemoteContext {
@@ -101,6 +105,8 @@ pub struct RemoteInput {
     swipe_moved: bool,
     /// The place of the thumb at the last poll.
     thumb: (f32, f32),
+    /// The focus is on controls with more gravity ([`HEAVY`]).
+    heavy: bool,
 }
 
 impl RemoteInput {
@@ -120,6 +126,12 @@ impl RemoteInput {
         let since = self.play_pause_since.filter(|_| !self.hold_used)?;
         (self.context == Some(RemoteContext::Game))
             .then(|| (now.saturating_sub(since).as_secs_f32() / PUSH_HOLD.as_secs_f32()).min(1.0))
+    }
+
+    /// With `heavy`, the focus is on controls with more gravity: a focus step needs a
+    /// longer move of the thumb ([`HEAVY`]).
+    pub const fn set_heavy(&mut self, heavy: bool) {
+        self.heavy = heavy;
     }
 
     /// On a screen, the thumb from the place of the last focus step, in focus steps (the
@@ -276,11 +288,12 @@ impl RemoteInput {
     }
 
     const fn focus_step(&self) -> f32 {
-        if self.swipe_moved {
+        let step = if self.swipe_moved {
             FOCUS_STEP
         } else {
             LEAVE_STEP
-        }
+        };
+        if self.heavy { step * HEAVY } else { step }
     }
 
     fn direction(&mut self, event: ControlEvent, out: &mut Vec<ControlEvent>) {
@@ -541,6 +554,33 @@ mod tests {
             "no scroll out of a text"
         );
         assert_eq!(swipe(0.5, RemoteContext::Text), [], "a new swipe");
+    }
+
+    /// Controls with more gravity (the journal tabs) need a longer move for a step.
+    #[test]
+    fn heavy_controls_need_a_longer_swipe() {
+        let steps = |heavy: bool, to: f32| {
+            let mut remote = RemoteInput::default();
+            remote.set_heavy(heavy);
+            let mut count = 0;
+            for at in [0.9, to] {
+                let thumb = Thumb {
+                    device: Device::gamepad(0),
+                    at: (0.0, at),
+                    time: ms(0),
+                };
+                let (out, _) = remote.translate(Vec::new(), thumb, RemoteContext::Screen);
+                count += controls(&out)
+                    .into_iter()
+                    .filter(|&(_, change)| change == Down)
+                    .count();
+            }
+            count
+        };
+        let one_step = 0.9 - LEAVE_STEP * 1.1;
+        assert_eq!(steps(false, one_step), 1);
+        assert_eq!(steps(true, one_step), 0, "the tabs hold the focus");
+        assert_eq!(steps(true, 0.9 - LEAVE_STEP * HEAVY * 1.05), 1);
     }
 
     #[test]

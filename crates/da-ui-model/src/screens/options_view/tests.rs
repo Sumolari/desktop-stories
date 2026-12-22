@@ -158,6 +158,17 @@ fn build_at(page: &mut OptionsPage, core: &FakeCore, layout: &Layout) -> PageOut
 
 /// [`build_at`]; `files`: the player can give the game files.
 fn build_with(page: &mut OptionsPage, core: &FakeCore, layout: &Layout, files: bool) -> PageOut {
+    build_connected(page, core, layout, files, None)
+}
+
+/// [`build_with`] with the gamepad `connected`.
+fn build_connected(
+    page: &mut OptionsPage,
+    core: &FakeCore,
+    layout: &Layout,
+    files: bool,
+    connected: Option<PadFamily>,
+) -> PageOut {
     let placement = crate::dialogs::dialog_placement(Some(layout.options_popup));
     let ctx = SheetCtx {
         layout,
@@ -175,7 +186,7 @@ fn build_with(page: &mut OptionsPage, core: &FakeCore, layout: &Layout, files: b
         values: &values,
         table: &core.table,
         key_style: KeyStyle::Names,
-        connected: None,
+        connected,
         sound_font_note: None,
         system_language: Language::English,
         seed: Some(SEED),
@@ -533,6 +544,102 @@ fn a_conflict_shows_in_the_row_and_reset_clears_it() {
     assert!(find(&out.node, reset).is_none());
 }
 
+/// The user (2026-12-22): Controls named a Siri Remote "unknown controller".
+#[test]
+fn the_controls_tab_names_a_siri_remote() {
+    let mut core = FakeCore::default();
+    let (mut page, _) = open(&core);
+    go_to_tab(&mut page, &mut core, OptionsTab::Controls);
+    for remote in [PadFamily::SiriRemote, PadFamily::SiriRemoteTouch] {
+        let out = build_connected(&mut page, &core, &layout(1440.0, 900.0), true, Some(remote));
+        let named = out.part.items.iter().any(|item| {
+            matches!(item, DrawItem::Text(line)
+                if line.spans.iter().any(|span| span.text.contains("Siri Remote")))
+        });
+        assert!(named, "{remote:?}");
+    }
+}
+
+/// The user (2026-12-22): all buttons of Options have one size, the size of a dialog
+/// button, and on a TV they grow with the sheet, to read from a sofa.
+#[test]
+fn all_buttons_have_one_size_that_grows_on_a_tv() {
+    fn heights(node: &A11yNode, out: &mut Vec<u32>) {
+        // The cells of the table of controls are not free buttons: they keep the row size.
+        let cell = (ids::KEY_CELL_FIRST..ids::ROW_FIRST).contains(&node.id.0);
+        if matches!(node.role, A11yRole::Button | A11yRole::Radio)
+            && !cell
+            && let Some(bounds) = node.bounds
+        {
+            out.push(bounds.height);
+        }
+        for child in &node.children {
+            heights(child, out);
+        }
+    }
+    let mut core = FakeCore {
+        debug: true,
+        ..FakeCore::default()
+    };
+    let mut sizes = Vec::new();
+    for tv in [false, true] {
+        let layout = compute_layout(Viewport::new(1920.0, 1080.0, 1.0).with_tv(tv));
+        let mut all = Vec::new();
+        for tab in tabs(true) {
+            let (mut page, _) = open(&core);
+            go_to_tab(&mut page, &mut core, *tab);
+            let out = build_at(&mut page, &core, &layout);
+            let panel = find(&out.node, ids::PANEL).expect("the tab panel");
+            heights(panel, &mut all);
+        }
+        all.sort_unstable();
+        all.dedup();
+        // One size, with 1 px for the rounding of the edges to whole pixels.
+        assert!(
+            all[all.len() - 1] - all[0] <= 1,
+            "tv {tv}: button heights {all:?}"
+        );
+        sizes.push(all[0]);
+    }
+    assert!(
+        sizes[1] * 10 >= sizes[0] * 15,
+        "a TV button ({}) is larger than a desk button ({})",
+        sizes[1],
+        sizes[0]
+    );
+}
+
+/// The user (2026-12-22): on a TV the panel was taller than its content. The sheet
+/// counts its height in TV units, so the room under the content grew by the TV scale.
+#[test]
+fn on_a_tv_the_panel_ends_under_its_content() {
+    fn lowest(node: &A11yNode) -> i32 {
+        node.children
+            .iter()
+            .map(lowest)
+            .chain(
+                node.bounds
+                    .map(|b| b.y + i32::try_from(b.height).expect("a height")),
+            )
+            .max()
+            .unwrap_or(0)
+    }
+    let core = FakeCore::default();
+    let mut page = OptionsPage::new();
+    page.reset();
+    let tv = compute_layout(Viewport::new(1920.0, 1080.0, 1.0).with_tv(true));
+    let out = build_at(&mut page, &core, &tv);
+    let dialog = out.node.bounds.expect("the dialog bounds");
+    let bottom = dialog.y + i32::try_from(dialog.height).expect("a height");
+    let panel = find(&out.node, ids::PANEL).expect("the tab panel");
+    let content = panel.children.iter().map(lowest).max().expect("rows");
+    assert!(
+        content < bottom && bottom - content < 80,
+        "room under the content: {}",
+        bottom - content
+    );
+}
+
 #[test]
 fn a_small_viewport_gets_the_bottom_sheet() {
     let core = FakeCore::default();
@@ -547,6 +654,55 @@ fn a_small_viewport_gets_the_bottom_sheet() {
     );
     // The side borders are just out of the screen.
     assert!(bounds.x < 0 && bounds.x + i32::try_from(bounds.width).expect("a width") > 390);
+}
+
+/// The user (2026-12-22): up and down go to the control above or below, as the screen
+/// shows them, not to the next control of the same row.
+#[test]
+fn up_and_down_go_to_the_control_above_or_below() {
+    let mut core = FakeCore {
+        debug: true,
+        ..FakeCore::default()
+    };
+    let (mut page, _) = open(&core);
+    let mut grid = 0;
+    for tab in tabs(true) {
+        go_to_tab(&mut page, &mut core, *tab);
+        let places = page.places.clone();
+        for (direction, down) in [(FocusDirection::Down, true), (FocusDirection::Up, false)] {
+            for place in &places {
+                page.focus = Some(place.id);
+                page.pad(&mut core, direction);
+                let Some(next) = places
+                    .iter()
+                    .find(|p| Some(p.id) == page.focus && p.id != place.id)
+                else {
+                    continue;
+                };
+                let center = |p: &Focusable| f32::midpoint(p.left, p.right);
+                let moved = if down {
+                    next.top >= place.bottom - 1.0
+                } else {
+                    next.bottom <= place.top + 1.0
+                };
+                assert!(
+                    moved || (down && next.top < place.top) || (!down && next.top > place.top),
+                    "{tab:?} {direction:?} from {:?} went to {:?} in the same row",
+                    place.id,
+                    next.id
+                );
+                // In a grid, the move stays in the column.
+                if moved
+                    && (center(next) - center(place)).abs() < 1.0
+                    && next.right - next.left < place.right - place.left + 1.0
+                    && place.right - place.left < 400.0
+                {
+                    grid += 1;
+                }
+            }
+        }
+    }
+    assert!(grid > 0, "some moves stay in a column of a grid");
 }
 
 #[test]

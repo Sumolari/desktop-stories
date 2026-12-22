@@ -596,6 +596,17 @@ pub fn finish(
     }
 }
 
+/// The scale of the contents of the top bar: the layout scale on tvOS, as the dialogs
+/// (`SheetCtx::units`), else 1.
+#[expect(clippy::cast_possible_truncation, reason = "a scale fits in f32")]
+fn bar_units(view: &JournalView<'_>) -> f32 {
+    if view.layout.kind == crate::layout::LayoutKind::TvRails {
+        view.layout.scale as f32
+    } else {
+        1.0
+    }
+}
+
 /// The close button of the top bar (Back with keys), with its right end and middle at
 /// `at` (CSS px): the size of the close button of the dialogs (the user, 2026-12-22), which
 /// grow by the layout scale on tvOS (`SheetCtx::units`). Gives its CSS rect.
@@ -609,12 +620,7 @@ fn close_button(
     keyed: bool,
 ) -> RectF {
     let d = ctx.s;
-    #[expect(clippy::cast_possible_truncation, reason = "a scale fits in f32")]
-    let units = if view.layout.kind == crate::layout::LayoutKind::TvRails {
-        view.layout.scale as f32
-    } else {
-        1.0
-    };
+    let units = bar_units(view);
     let button = Ctx {
         s: d * units,
         ..*ctx
@@ -702,21 +708,29 @@ fn top_bar(
         (bar.x + bar.width, mid),
         keyed,
     );
-    let paused_line = Text::new(&ctx, paused, FontRole::UiBold, 12.0, panel::P0);
-    let pill_w = ctx.text_width(&paused_line) / d + 20.0;
-    let pill_h = 12.0 * LINE_HEIGHT_EM + 8.0;
-    let pill = RectF::new(close.x - 12.0 - pill_w, mid - pill_h / 2.0, pill_w, pill_h);
+    // The title and "Paused" grow with the close button (the user, 2026-12-22).
+    let u = bar_units(view);
+    let big = Ctx { s: d * u, ..ctx };
+    let paused_line = Text::new(&big, paused, FontRole::UiBold, 12.0, panel::P0);
+    let pill_w = big.text_width(&paused_line) / d + 20.0 * u;
+    let pill_h = (12.0 * LINE_HEIGHT_EM + 8.0) * u;
+    let pill = RectF::new(
+        close.x - 12.0 * u - pill_w,
+        mid - pill_h / 2.0,
+        pill_w,
+        pill_h,
+    );
     items.extend(boxed(
         dev(pill),
         pill_h / 2.0 * d,
         Paint::Solid(gold::PALE),
         None,
     ));
-    items.push(ctx.text((pill.x + 10.0) * d, mid * d, paused_line));
+    items.push(big.caps_text((pill.x + 10.0 * u) * d, mid * d, paused_line));
     let size = if frame.form == Form::Book { 22.0 } else { 20.0 };
-    let title = Text::new(&ctx, journal, FontRole::Title, size, text::LIGHT)
-        .max((pill.x - 12.0 - bar.x) * d);
-    items.push(ctx.text(bar.x * d, mid * d, title));
+    let title = Text::new(&big, journal, FontRole::Title, size, text::LIGHT)
+        .max((pill.x - 12.0 * u - bar.x) * d);
+    items.push(big.text(bar.x * d, mid * d, title));
 
     let mut close_node = A11yNode::new(ids::CLOSE, A11yRole::Button).with_name(close_label);
     close_node.bounds = Some(dev(close).round_out());

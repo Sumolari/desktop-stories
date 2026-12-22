@@ -326,6 +326,39 @@ fn the_game_picture_stays_still_behind_the_journal() {
     assert_eq!(ui.game_frame, frame + 1);
 }
 
+/// Under any screen the game picture stays still, also when input reaches the game: a new
+/// picture makes the GPU blur all the window again (on the Apple TV HD, Options went down
+/// to 34 fps). A toggle of Options can change the look of the game: it gives a new
+/// picture.
+#[test]
+fn the_game_picture_stays_still_behind_options_until_a_toggle_changes() {
+    let (mut ui, mut play, _) = desktop();
+    ui.open_options(&mut play, ms(5));
+    ui.frame(&mut play, ms(6));
+    assert_eq!(ui.screens(), [ScreenId::Options]);
+    let frame = ui.game_frame;
+    let uploads = (0..100)
+        .map(|step| {
+            for change in [Change::Down, Change::Up] {
+                play.input(Transition {
+                    device: Device::program(9),
+                    action: PlayAction::TestItems,
+                    change,
+                    time: ms(8 + step * 16),
+                });
+            }
+            ui.frame(&mut play, ms(8 + step * 16))
+        })
+        .filter(|out| out.requests.contains(&HostRequest::UploadGamePicture))
+        .count();
+    assert_eq!((ui.game_frame, uploads), (frame, 0));
+    let on = play.toggles().is_on(da_frontend::Toggle::SmoothMovement);
+    play.set_toggle(da_frontend::Toggle::SmoothMovement, !on);
+    let out = ui.frame(&mut play, ms(3000));
+    assert!(out.requests.contains(&HostRequest::UploadGamePicture));
+    assert_eq!(ui.game_frame, frame + 1);
+}
+
 #[test]
 fn the_journal_opens_the_game_gets_no_action_and_esc_closes_it() {
     let (mut ui, mut play, _) = desktop();
@@ -1109,6 +1142,19 @@ mod screens {
         ui.event(&mut play, pad(&[]), ms(4));
         assert_eq!(ui.focus, Some(dialog::CLOSE));
         ui.event(&mut play, pad(&[0]), ms(5));
+        assert_eq!(ui.screens(), [], "A pressed Cancel");
+    }
+
+    /// The user (2026-12-22): Cancel takes the focus in a dialog with two buttons too.
+    #[test]
+    fn in_a_dialog_with_two_buttons_the_d_pad_reaches_cancel() {
+        let (mut ui, mut play) = opened(DialogId::OpenGame);
+        assert_eq!(ui.focus, Some(dialog::CONTINUE));
+        ui.event(&mut play, pad(&[15]), ms(3));
+        ui.event(&mut play, pad(&[]), ms(4));
+        assert_eq!(ui.focus, Some(dialog::CLOSE));
+        ui.event(&mut play, pad(&[0]), ms(5));
+        ui.event(&mut play, pad(&[]), ms(6));
         assert_eq!(ui.screens(), [], "A pressed Cancel");
     }
 
@@ -1998,6 +2044,49 @@ fn the_journal_warms_up_once_before_its_first_open() {
     for frame in 0..100 {
         assert!(ui.frame(&mut play, ms(3400 + 16 * frame)).warm.is_none());
     }
+}
+
+/// The tiles of a warm-up section (the faces of People) come into the atlas in the frame
+/// of the warm-up: else the GPU keeps a picture with empty faces (the user, 2026-12-22:
+/// the face of Indy was empty when the focus left the tabs).
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn the_tiles_of_a_warm_up_are_in_the_atlas() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+    let read = |name: &str| std::fs::read(root.join(name)).unwrap();
+    let game =
+        da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
+    let mut play = Play::new(game, 0);
+    play.start_world().unwrap();
+    play.load_journal("DA-JOURNAL 2\n1\t1\t1\t\thero\t0\t\t\tAh, my home far from home...\n")
+        .unwrap();
+    let mut ui = ui(Viewport::new(1440.0, 900.0, 1.0));
+    let mut checked = 0;
+    for frame in 1..200 {
+        let Some(scene) = ui.frame(&mut play, ms(16 * frame)).warm else {
+            continue;
+        };
+        let places: Vec<_> = ui
+            .atlas_tiles
+            .iter()
+            .map(|&tile| hud::tile_source(tile))
+            .collect();
+        for part in &scene.parts {
+            for item in &part.items {
+                if let DrawItem::Image(image) = item
+                    && image.texture == crate::TextureId::Tiles
+                {
+                    checked += 1;
+                    assert!(
+                        places.contains(&image.source),
+                        "frame {frame}: the atlas lacks the tile at {:?}",
+                        image.source
+                    );
+                }
+            }
+        }
+    }
+    assert!(checked > 0, "the warm-ups show tiles");
 }
 
 /// W11: a held S key (with the repeats of the system) walks on, as a held Down arrow does.

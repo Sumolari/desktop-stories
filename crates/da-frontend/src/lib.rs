@@ -407,6 +407,15 @@ enum Question {
 }
 
 /// `text` in lines of at most `length` characters, broken between words.
+/// The play area of `scene` in its colors.
+fn game_area(game: &GameData, scene: &Scene) -> Option<da_render::RgbImage> {
+    let image = da_render::frame(game, scene).ok()?;
+    Some(da_render::RgbImage::from_indexed(
+        &image,
+        &da_render::scene_palette(game, scene),
+    ))
+}
+
 fn wrap(text: &str, length: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for word in text.split_whitespace() {
@@ -1369,6 +1378,29 @@ impl Play {
         let mut extension = Extension::default();
         extension.set(ChunkId::JOURNAL, self.journal_text().into_bytes());
         world_file::save(state, &self.game).and_then(|original| extension.to_file(&original))
+    }
+
+    /// The game area now (the play area of the scene), for the thumbnail of a save.
+    /// `None` with no game.
+    #[must_use]
+    pub fn game_area_picture(&self) -> Option<da_render::RgbImage> {
+        let session = self.session.as_ref()?;
+        game_area(&self.game, &session.scene(&self.game))
+    }
+
+    /// The game area of the world file `bytes`, for a save that has no thumbnail in the
+    /// cache of the front end. `None` for a file that is not a world.
+    #[must_use]
+    pub fn world_file_picture(&self, bytes: &[u8]) -> Option<da_render::RgbImage> {
+        let file = save_extension::split(bytes);
+        let state =
+            world_file::load(file.original, &self.game, Random::from(CRand::new(1))).ok()?;
+        // An opened world starts with the zone change, which first shows the start-up
+        // image: the thumbnail shows the zone as the game shows it after the change.
+        let mut scene = Scene::new(&self.game, &state);
+        scene.start_up_image = false;
+        scene.zone_change_frame = None;
+        game_area(&self.game, &scene)
     }
 
     /// "Abrir Mundo" with the file that the front end read: a new game in the world of
