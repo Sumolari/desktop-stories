@@ -115,7 +115,7 @@ final class GameViewController: GCEventViewController {
         session?.exit()
     }
 
-    // MARK: Keys of a hardware keyboard
+    // MARK: Keys of a hardware keyboard, and MENU of the remote
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         let others = presses.filter { !key($0, down: true) }
@@ -139,6 +139,10 @@ final class GameViewController: GCEventViewController {
     }
 
     private func key(_ press: UIPress, down: Bool) -> Bool {
+        if press.type == .menu, let session {
+            session.setRemoteMenu(down)
+            return true
+        }
         guard let session, let key = press.key,
               let code = KeyNames.code(hidUsage: key.keyCode.rawValue)
         else { return false }

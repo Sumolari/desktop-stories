@@ -17,15 +17,17 @@ use super::sheet::{
 };
 use crate::a11y::{A11yNode, A11yRole};
 use crate::dialogs::{DialogButton, DialogId, Dialogs, WORLD_SIZES, text};
-use crate::hud::draw::{PAD_SYMBOL, hit, inset, round_rect};
-use crate::hud::inventory::{LIST_BAR_ROOM, ListPlan, item_box, named_item, scroll_marks};
+use crate::hud::draw::{PAD_SYMBOL, hit};
+use crate::hud::inventory::{
+    GLOW_ROOM, LIST_BAR_ROOM, ListPlan, item_box, list_clip, named_item, scroll_marks,
+};
 use crate::hud::{HudItem, Symbol};
 use crate::input::gamepad_ids::PadFamily;
 use crate::input::prompts::PromptSymbol;
 use crate::input::symbols::{KeyCap, gamepad_glyph};
 use crate::screens::files::{self, Given};
-use crate::theme::{gold, ink, size, text as text_color};
-use crate::{DrawItem, Paint, RectF, Shape, Stroke, WidgetId};
+use crate::theme::{ink, size, text as text_color};
+use crate::{DrawItem, RectF, Shape, WidgetId};
 use da_input::{Control, GamepadButton};
 
 /// The ids of the dialog controls and nodes. The dialogs use 3000 to 3199. The ids are the
@@ -180,6 +182,9 @@ pub struct DialogExtras {
     pub seed_spotlight: bool,
     /// Game files: the files that the game uses.
     pub files: Given,
+    /// The app keeps the saved games in a folder of its own (tvOS: no save box and no
+    /// downloads), so Save this game does not name the downloads of a browser.
+    pub saves_in_app: bool,
 }
 
 /// The width of New game in two columns, in CSS px.
@@ -215,6 +220,7 @@ fn new_game_blocks<'a>(
             .clone()
             .or_else(|| glyph(GamepadButton::East)),
         second_prompt: ctx.second_prompt.clone(),
+        focus_look: ctx.focus_look,
     };
     let measured = |spec: &Sheet<'_>, blocks: &[Block<'_>]| {
         let with_keys: Vec<Block<'_>> = blocks.iter().map(with_menu_keys).collect();
@@ -292,7 +298,7 @@ pub fn build(
         label: text::close(),
     };
     let cancel = Button::secondary(widget_id::CLOSE, text::cancel()).pad(PadKey::Back);
-    let (save_before, save_after) = text::save_body();
+    let (save_before, save_after) = text::save_body(extras.saves_in_app);
     let file = Dialogs::world_file_name();
     let score = dialogs.score().map(|score| score.to_string());
     let message = dialogs.message_paragraphs();
@@ -622,9 +628,11 @@ fn items_list(ctx: &SheetCtx<'_>, out: &mut SheetOut, extras: &DialogExtras, z: 
             )
         })
         .collect();
-    // The focus ring is 3 px out of the row: the clip leaves room for it at the sides.
-    let room = draw.px(4.0);
-    let clip = RectF::new(slot.x - room, slot.y, slot.width + 2.0 * room, slot.height);
+    let room = match (ctx.focus_look, rows.first()) {
+        (Some(_), Some(&row)) => crate::focus_look::room(row, px),
+        _ => draw.px(GLOW_ROOM),
+    };
+    let clip = list_clip(slot, scroll, max_scroll, false, room);
     out.items.push(DrawItem::PushClip(Shape::Rect(clip)));
     let mut children = Vec::with_capacity(count);
     for (index, (item, &row)) in extras.items.iter().zip(&rows).enumerate() {
@@ -632,14 +640,12 @@ fn items_list(ctx: &SheetCtx<'_>, out: &mut SheetOut, extras: &DialogExtras, z: 
         let selected = extras.selected == Some(index);
         let visible = row.y + row.height > slot.y && row.y < slot.y + slot.height;
         if visible {
+            let start = out.items.len();
             item_box(&mut out.items, &draw, row, selected, false);
             named_item(&mut out.items, &draw, item, row, None, false);
             if focused == Some(index) {
                 let radius = draw.px(size::RADIUS_ROW);
-                out.items.push(DrawItem::Stroke {
-                    shape: round_rect(inset(row, -draw.px(3.0)), radius + draw.px(3.0)),
-                    stroke: Stroke::new(draw.px(2.0), Paint::Solid(gold::LIGHT)),
-                });
+                crate::focus_look::mark(&mut out.items, start, row, radius, ctx.focus_look, px);
             }
             let top = row.y.max(slot.y);
             let bottom = (row.y + row.height).min(slot.y + slot.height);

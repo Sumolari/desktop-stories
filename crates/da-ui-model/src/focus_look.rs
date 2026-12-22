@@ -1,0 +1,620 @@
+//! The focus look of tvOS on the Apple TV layout (decision 74 of the answers): the focused
+//! control lifts (it grows, with a shadow under it), it follows the thumb on the touch
+//! surface a little (the pull back of the focus), and a light on it shows the place of the
+//! thumb. When the focus comes to a control, its lift rises in [`RISE_TIME`].
+//!
+//! The lift scales the geometry of the items (shapes, font sizes, strokes), not a drawn
+//! picture of them: a picture that grows makes the letters soft.
+//!
+//! A screen puts the items of its focused control in a [`DrawItem::Lift`] ([`wrap`]). The
+//! UI keeps the built screen, and in each frame [`resolve`] draws the lifted control in its
+//! own part [`PART`] on top: a move of the thumb or the rise changes only that small part,
+//! with no new build of the screen.
+
+use std::time::Duration;
+
+use crate::hud::draw::{inset, round_rect, shadow};
+use crate::theme::gold;
+use crate::{
+    DrawItem, GradientStop, Lift, Paint, Part, PartId, PathCmd, PointF, RectF, Rgba, Shape,
+};
+
+/// The time of the rise of the lift after the focus moved.
+pub const RISE_TIME: Duration = Duration::from_millis(150);
+/// A focused control grows by this scale.
+pub const LIFT_SCALE: f32 = 1.08;
+/// A narrow focused control (a tab of the journal) grows by this scale.
+pub const NARROW_LIFT_SCALE: f32 = 1.2;
+/// The part of the lifted controls, over all other parts.
+pub const PART: PartId = PartId(300);
+/// The most that the thumb moves the focused control (CSS px).
+const PULL_PX: f32 = 6.0;
+const SHADOW_KEY: u64 = 0x1A_F0_C5;
+
+/// The state of the focus look in one frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FocusLook {
+    /// The thumb from the place of the last focus step, from -1 to 1 on each axis (1 is one
+    /// focus step to the right or down).
+    pub pull: (f32, f32),
+    /// 0 when the focus came to the control, 1 when its lift is complete.
+    pub rise: f32,
+}
+
+impl FocusLook {
+    /// The rise after `since` from the time that the focus came to the control.
+    #[must_use]
+    pub fn rise_after(since: Duration) -> f32 {
+        (since.as_secs_f32() / RISE_TIME.as_secs_f32()).min(1.0)
+    }
+}
+
+/// Puts the items of the focused control, `items[start..]`, in a [`DrawItem::Lift`].
+/// `rect` and `radius` are the device form of the control, `px` the device px of one CSS px.
+pub fn wrap(
+    items: &mut Vec<DrawItem>,
+    start: usize,
+    rect: RectF,
+    radius: f32,
+    scale: f32,
+    px: f32,
+) {
+    let control = items.split_off(start.min(items.len()));
+    items.push(DrawItem::Lift(Lift {
+        rect,
+        radius,
+        scale,
+        px,
+        items: control,
+    }));
+}
+
+/// Takes each [`DrawItem::Lift`] out of `parts`. With `look`, the lifted controls go to a
+/// new part [`PART`] at the end; with none, their items stay in place as they are.
+pub fn resolve(parts: &mut Vec<Part>, look: Option<FocusLook>) {
+    let mut lifted = Vec::new();
+    let mut bounds: Option<RectF> = None;
+    for part in parts.iter_mut() {
+        if !part
+            .items
+            .iter()
+            .any(|item| matches!(item, DrawItem::Lift(_)))
+        {
+            continue;
+        }
+        let items = std::mem::take(&mut part.items);
+        for item in items {
+            match (item, look) {
+                (DrawItem::Lift(control), Some(look)) => {
+                    let (items, area) = lift(control, look);
+                    lifted.extend(items);
+                    bounds = Some(bounds.map_or(area, |bounds| union(bounds, area)));
+                }
+                (DrawItem::Lift(control), None) => part.items.extend(control.items),
+                (item, _) => part.items.push(item),
+            }
+        }
+    }
+    if let Some(bounds) = bounds {
+        parts.push(Part {
+            id: PART,
+            bounds: bounds.round_out(),
+            items: lifted,
+        });
+    }
+}
+
+/// Whether `parts` hold a [`DrawItem::Lift`].
+#[must_use]
+pub fn has_lift(parts: &[Part]) -> bool {
+    parts.iter().any(|part| {
+        part.items
+            .iter()
+            .any(|item| matches!(item, DrawItem::Lift(_)))
+    })
+}
+
+fn union(a: RectF, b: RectF) -> RectF {
+    let (left, top) = (a.x.min(b.x), a.y.min(b.y));
+    let right = (a.x + a.width).max(b.x + b.width);
+    let bottom = (a.y + a.height).max(b.y + b.height);
+    RectF::new(left, top, right - left, bottom - top)
+}
+
+/// The lifted control: a shadow, then its items larger and moved with the thumb, with the
+/// light of the thumb on its background. Also the area that it covers, shadow included.
+fn lift(control: Lift, look: FocusLook) -> (Vec<DrawItem>, RectF) {
+    let Lift {
+        rect,
+        radius,
+        scale: full,
+        px,
+        items: control,
+    } = control;
+    let mut items = Vec::with_capacity(control.len() + 2);
+    let ease = 1.0 - (1.0 - look.rise).powi(3);
+    let (pull_x, pull_y) = (look.pull.0.clamp(-1.0, 1.0), look.pull.1.clamp(-1.0, 1.0));
+    let center = rect.center();
+    let offset = PointF::new(pull_x * PULL_PX * px, pull_y * PULL_PX * px);
+    // Few font sizes during the rise: steps of 1 %.
+    let scale = ((1.0 + (full - 1.0) * ease) * 100.0).round() / 100.0;
+    let lifted = RectF::new(
+        center.x - rect.width * scale / 2.0 + offset.x,
+        center.y - rect.height * scale / 2.0 + offset.y,
+        rect.width * scale,
+        rect.height * scale,
+    );
+    items.push(shadow(
+        SHADOW_KEY,
+        round_rect(lifted, radius * scale),
+        12.0 * px * ease,
+        30.0 * px * ease,
+        Rgba {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: alpha_u8(0.45 * ease),
+        },
+    ));
+    let grow = Grow {
+        center,
+        scale,
+        offset,
+    };
+    let light = PointF::new(
+        center.x + pull_x * rect.width * 0.4,
+        rect.y + rect.height * (0.2 + 0.4 * pull_y.max(-0.5)),
+    );
+    let white = |alpha: f32| Rgba {
+        r: 255,
+        g: 255,
+        b: 255,
+        a: alpha_u8(alpha * ease),
+    };
+    // The light goes on the background of the control (its first fill), under its label.
+    let background = control
+        .iter()
+        .position(|item| matches!(item, DrawItem::Fill { .. } | DrawItem::FillRect { .. }))
+        .unwrap_or(0);
+    // All of the background: an open journal tab reaches past `rect` onto its page.
+    let (lit, lit_rect) = match control.get(background) {
+        Some(DrawItem::Fill { shape, .. }) => match shape_rect(shape) {
+            Some(area) => (shape.clone(), area),
+            None => (round_rect(rect, radius), rect),
+        },
+        _ => (round_rect(rect, radius), rect),
+    };
+    let light = DrawItem::Fill {
+        shape: lit,
+        paint: Paint::Radial {
+            center: light,
+            radius: lit_rect.width.max(lit_rect.height) * 0.9,
+            stops: vec![
+                GradientStop {
+                    offset: 0.0,
+                    color: white(0.2),
+                },
+                GradientStop {
+                    offset: 1.0,
+                    color: white(0.0),
+                },
+            ],
+        },
+    };
+    let mut control = control.into_iter();
+    items.extend(
+        control
+            .by_ref()
+            .take(background + 1)
+            .map(|item| grow.item(item)),
+    );
+    items.push(grow.item(light));
+    items.extend(control.map(|item| grow.item(item)));
+    // The shadow offset, and three standard deviations of its blur (half the blur radius).
+    (items, inset(lifted, -(12.0 + 1.5 * 30.0 + 2.0) * px))
+}
+
+/// The rect of a shape that has one.
+const fn shape_rect(shape: &Shape) -> Option<RectF> {
+    match shape {
+        Shape::Rect(rect) | Shape::RoundRect { rect, .. } | Shape::Ellipse(rect) => Some(*rect),
+        _ => None,
+    }
+}
+
+/// The focus mark of a control whose items are `items[start..]`: the lift with the focus look
+/// of tvOS, else a gold ring around `rect`.
+pub fn mark(
+    items: &mut Vec<DrawItem>,
+    start: usize,
+    rect: RectF,
+    radius: f32,
+    look: Option<FocusLook>,
+    px: f32,
+) {
+    match look {
+        Some(_) => wrap(items, start, rect, radius, LIFT_SCALE, px),
+        None => items.push(DrawItem::Stroke {
+            shape: round_rect(inset(rect, -3.0 * px), radius + 3.0 * px),
+            stroke: crate::Stroke::new(2.0 * px, Paint::Solid(gold::LIGHT)),
+        }),
+    }
+}
+
+/// The room around a control of the device size `rect` that its lift can cover, shadow
+/// included, for the clips around lists.
+#[must_use]
+pub fn room(rect: RectF, px: f32) -> f32 {
+    rect.width.max(rect.height) * (LIFT_SCALE - 1.0) / 2.0 + (PULL_PX + 30.0) * px
+}
+
+/// A scale by `scale` around `center`, then a move by `offset`.
+struct Grow {
+    center: PointF,
+    scale: f32,
+    offset: PointF,
+}
+
+impl Grow {
+    fn point(&self, point: PointF) -> PointF {
+        PointF::new(
+            self.center.x + self.offset.x + (point.x - self.center.x) * self.scale,
+            self.center.y + self.offset.y + (point.y - self.center.y) * self.scale,
+        )
+    }
+
+    fn rect(&self, rect: RectF) -> RectF {
+        let corner = self.point(PointF::new(rect.x, rect.y));
+        RectF::new(
+            corner.x,
+            corner.y,
+            rect.width * self.scale,
+            rect.height * self.scale,
+        )
+    }
+
+    fn shape(&self, shape: Shape) -> Shape {
+        let s = self.scale;
+        match shape {
+            Shape::Rect(rect) => Shape::Rect(self.rect(rect)),
+            Shape::RoundRect { rect, radii } => Shape::RoundRect {
+                rect: self.rect(rect),
+                radii: crate::Radii {
+                    top_left: radii.top_left * s,
+                    top_right: radii.top_right * s,
+                    bottom_right: radii.bottom_right * s,
+                    bottom_left: radii.bottom_left * s,
+                },
+            },
+            Shape::Ellipse(rect) => Shape::Ellipse(self.rect(rect)),
+            Shape::RingArc {
+                center,
+                inner_radius,
+                outer_radius,
+                start_deg,
+                sweep_deg,
+            } => Shape::RingArc {
+                center: self.point(center),
+                inner_radius: inner_radius * s,
+                outer_radius: outer_radius * s,
+                start_deg,
+                sweep_deg,
+            },
+            Shape::Polygon(points) => {
+                Shape::Polygon(points.into_iter().map(|p| self.point(p)).collect())
+            }
+            Shape::Path(commands) => Shape::Path(
+                commands
+                    .into_iter()
+                    .map(|command| match command {
+                        PathCmd::MoveTo(p) => PathCmd::MoveTo(self.point(p)),
+                        PathCmd::LineTo(p) => PathCmd::LineTo(self.point(p)),
+                        PathCmd::QuadTo { control, to } => PathCmd::QuadTo {
+                            control: self.point(control),
+                            to: self.point(to),
+                        },
+                        PathCmd::CubicTo {
+                            control1,
+                            control2,
+                            to,
+                        } => PathCmd::CubicTo {
+                            control1: self.point(control1),
+                            control2: self.point(control2),
+                            to: self.point(to),
+                        },
+                        PathCmd::Close => PathCmd::Close,
+                    })
+                    .collect(),
+            ),
+        }
+    }
+
+    fn paint(&self, paint: Paint) -> Paint {
+        match paint {
+            Paint::Linear { start, end, stops } => Paint::Linear {
+                start: self.point(start),
+                end: self.point(end),
+                stops,
+            },
+            Paint::Radial {
+                center,
+                radius,
+                stops,
+            } => Paint::Radial {
+                center: self.point(center),
+                radius: radius * self.scale,
+                stops,
+            },
+            Paint::Lines(lines) => Paint::Lines(crate::LinePattern {
+                period_px: lines.period_px * self.scale,
+                line_px: lines.line_px * self.scale,
+                ..lines
+            }),
+            solid_or_noise => solid_or_noise,
+        }
+    }
+
+    fn image(&self, image: crate::Image) -> crate::Image {
+        crate::Image {
+            dest: self.rect(image.dest.into()).round_out(),
+            ..image
+        }
+    }
+
+    fn item(&self, item: DrawItem) -> DrawItem {
+        let s = self.scale;
+        match item {
+            DrawItem::FillRect { rect, color } => DrawItem::Fill {
+                shape: Shape::Rect(self.rect(rect.into())),
+                paint: Paint::Solid(color),
+            },
+            DrawItem::Fill { shape, paint } => DrawItem::Fill {
+                shape: self.shape(shape),
+                paint: self.paint(paint),
+            },
+            DrawItem::Stroke { shape, stroke } => DrawItem::Stroke {
+                shape: self.shape(shape),
+                stroke: crate::Stroke {
+                    width: stroke.width * s,
+                    paint: self.paint(stroke.paint),
+                    dash: stroke.dash.map(|dash| crate::Dash {
+                        on: dash.on * s,
+                        off: dash.off * s,
+                        offset: dash.offset * s,
+                    }),
+                    ..stroke
+                },
+            },
+            DrawItem::Image(image) => DrawItem::Image(self.image(image)),
+            DrawItem::Text(line) => DrawItem::Text(crate::TextLine {
+                origin: self.point(line.origin),
+                spans: line
+                    .spans
+                    .into_iter()
+                    .map(|span| crate::TextSpan {
+                        style: crate::TextStyle {
+                            size_px: span.style.size_px * s,
+                            ..span.style
+                        },
+                        ..span
+                    })
+                    .collect(),
+                max_width: line.max_width.map(|width| width * s),
+            }),
+            DrawItem::Shadow(shadow) => DrawItem::Shadow(crate::Shadow {
+                shape: self.shape(shadow.shape),
+                offset: PointF::new(shadow.offset.x * s, shadow.offset.y * s),
+                blur_px: shadow.blur_px * s,
+                spread_px: shadow.spread_px * s,
+                ..shadow
+            }),
+            DrawItem::ImageShadow(shadow) => DrawItem::ImageShadow(crate::ImageShadow {
+                image: self.image(shadow.image),
+                offset: PointF::new(shadow.offset.x * s, shadow.offset.y * s),
+                blur_px: shadow.blur_px * s,
+                ..shadow
+            }),
+            DrawItem::PushClip(shape) => DrawItem::PushClip(self.shape(shape)),
+            DrawItem::Backdrop(backdrop) => DrawItem::Backdrop(crate::Backdrop {
+                rect: self.rect(backdrop.rect.into()).round_out(),
+                ..backdrop
+            }),
+            // A layer that turns its items (the label of a tab) turns them around its point
+            // in the lifted control.
+            DrawItem::PushLayer(layer) => DrawItem::PushLayer(crate::Layer {
+                transform: layer.transform.map(|transform| {
+                    crate::LayerTransform {
+                        center: self.point(transform.center),
+                        offset: PointF::new(transform.offset.x * s, transform.offset.y * s),
+                        ..transform
+                    }
+                    .on_pixels()
+                }),
+                fade: layer.fade.map(|fade| crate::Fade {
+                    top: self.point(PointF::new(0.0, fade.top)).y,
+                    bottom: self.point(PointF::new(0.0, fade.bottom)).y,
+                    top_band: fade.top_band * s,
+                    bottom_band: fade.bottom_band * s,
+                }),
+                ..layer
+            }),
+            pops_and_layers => pops_and_layers,
+        }
+    }
+}
+
+/// An opacity from 0 to 1 as 0 to 255.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "clamped to 0..=255 first"
+)]
+fn alpha_u8(alpha: f32) -> u8 {
+    (alpha.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_lift_takes_the_control_to_its_own_part_larger_and_pulled() {
+        let before = DrawItem::PopClip;
+        let rect = RectF::new(10.0, 10.0, 100.0, 40.0);
+        let background = DrawItem::Fill {
+            shape: Shape::Rect(rect),
+            paint: Paint::Solid(Rgba::rgb(1, 2, 3)),
+        };
+        let label = DrawItem::Text(crate::TextLine {
+            origin: PointF::new(60.0, 30.0),
+            spans: vec![crate::TextSpan {
+                text: "Diario".to_owned(),
+                style: crate::TextStyle {
+                    family: crate::FontFamily::JosefinSans,
+                    weight: 700,
+                    size_px: 20.0,
+                    letter_spacing_em: 0.0,
+                },
+                color: Rgba::rgb(9, 9, 9),
+                band: None,
+            }],
+            max_width: None,
+        });
+        let mut items = vec![before.clone(), background.clone(), label.clone()];
+        wrap(&mut items, 1, rect, 8.0, LIFT_SCALE, 2.0);
+        let screen = Part {
+            id: PartId(1),
+            bounds: crate::IntRect::new(0, 0, 200, 100),
+            items,
+        };
+        let mut parts = vec![screen.clone()];
+        resolve(&mut parts, None);
+        assert_eq!(
+            parts[0].items,
+            [before.clone(), background, label],
+            "with no look, the control stays in place as it is"
+        );
+        let mut parts = vec![screen];
+        let look = FocusLook {
+            pull: (0.5, 0.0),
+            rise: 1.0,
+        };
+        resolve(&mut parts, Some(look));
+        assert_eq!(
+            parts[0].items,
+            [before],
+            "the control leaves the screen part"
+        );
+        assert_eq!(parts[1].id, PART);
+        let items = &parts[1].items;
+        assert!(matches!(items[0], DrawItem::Shadow(_)));
+        let pull = 0.5 * PULL_PX * 2.0;
+        let DrawItem::Fill {
+            shape: Shape::Rect(grown),
+            ..
+        } = &items[1]
+        else {
+            panic!("the background: {:?}", items[1]);
+        };
+        assert!((grown.width - 100.0 * LIFT_SCALE).abs() < 1e-3);
+        assert!(
+            (grown.center().x - (60.0 + pull)).abs() < 1e-3,
+            "the thumb pulls"
+        );
+        assert!(
+            matches!(
+                items[2],
+                DrawItem::Fill {
+                    paint: Paint::Radial { .. },
+                    ..
+                }
+            ),
+            "the light is under the label"
+        );
+        let DrawItem::Text(text) = &items[3] else {
+            panic!("the label: {:?}", items[3]);
+        };
+        assert!(
+            (text.spans[0].style.size_px - 20.0 * LIFT_SCALE).abs() < 1e-3,
+            "the letters are drawn larger, not stretched"
+        );
+        assert!((text.origin.x - (60.0 + pull)).abs() < 1e-3);
+        assert_eq!(items.len(), 4);
+    }
+
+    /// The user (2026-12-22): the light must cover the whole tab. An open journal tab
+    /// reaches past the lift rect onto its page.
+    #[test]
+    fn the_light_covers_all_of_the_background() {
+        let rect = RectF::new(10.0, 10.0, 40.0, 100.0);
+        let tab = Shape::RoundRect {
+            rect: RectF::new(10.0, 10.0, 70.0, 100.0),
+            radii: crate::Radii {
+                top_left: 8.0,
+                top_right: 0.0,
+                bottom_right: 0.0,
+                bottom_left: 8.0,
+            },
+        };
+        let mut items = vec![DrawItem::Fill {
+            shape: tab,
+            paint: Paint::Solid(Rgba::rgb(1, 2, 3)),
+        }];
+        wrap(&mut items, 0, rect, 8.0, LIFT_SCALE, 1.0);
+        let mut parts = vec![Part {
+            id: PartId(1),
+            bounds: crate::IntRect::new(0, 0, 200, 200),
+            items,
+        }];
+        resolve(
+            &mut parts,
+            Some(FocusLook {
+                pull: (0.0, 0.0),
+                rise: 1.0,
+            }),
+        );
+        let fills: Vec<&Shape> = parts[1]
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                DrawItem::Fill { shape, .. } => Some(shape),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(fills.len(), 2, "the background and the light");
+        assert_eq!(fills[0], fills[1]);
+    }
+
+    #[test]
+    fn a_turned_label_turns_around_its_point_in_the_lifted_control() {
+        let grow = Grow {
+            center: PointF::new(50.0, 50.0),
+            scale: 2.0,
+            offset: PointF::new(3.0, 0.0),
+        };
+        let turned = DrawItem::PushLayer(crate::Layer {
+            opacity: 255,
+            filter: None,
+            cache: None,
+            transform: Some(crate::LayerTransform {
+                center: PointF::new(60.0, 40.0),
+                degrees: -90.0,
+                ..crate::LayerTransform::NONE
+            }),
+            fade: None,
+        });
+        let DrawItem::PushLayer(layer) = grow.item(turned) else {
+            panic!("a layer stays a layer");
+        };
+        let transform = layer.transform.expect("the turn stays");
+        assert_eq!(transform.center, PointF::new(73.0, 30.0));
+        assert!((transform.degrees + 90.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_lift_rises_after_the_focus_moved() {
+        assert!(FocusLook::rise_after(Duration::ZERO).abs() < 1e-6);
+        assert!((FocusLook::rise_after(RISE_TIME) - 1.0).abs() < 1e-6);
+        assert!((FocusLook::rise_after(RISE_TIME * 3) - 1.0).abs() < 1e-6);
+    }
+}

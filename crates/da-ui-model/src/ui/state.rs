@@ -56,6 +56,7 @@ pub(super) fn hud_state(play: &Play, ui: &Ui) -> HudState {
         muted: play.muted(),
         paused: play.paused(),
         push_mode: ui.remote_push_mode(),
+        push_hold: None,
         bubble,
         touch: touch_state(ui, play, hud.weapon.is_some(), hud.found_item.is_some()),
         debug_zone: play.debug_mode().then(|| play.zone()),

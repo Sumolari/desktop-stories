@@ -148,6 +148,19 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     );
 }
 
+/// Moves the part of the graph to the top of `parts`: over a screen (the journal, a dialog)
+/// it stays sharp and readable. As the top part, its changes keep the GPU pictures of the
+/// parts under it (`GpuRenderer`), so it does not draw the screen again.
+pub fn raise(parts: &mut Vec<crate::Part>) {
+    if let Some(index) = parts
+        .iter()
+        .position(|part| part.id == part_id::FRAME_GRAPH)
+    {
+        let graph = parts.remove(index);
+        parts.push(graph);
+    }
+}
+
 /// The words at the right of the graph: "60 fps", "1% 43 · max 41 ms".
 struct RatesText {
     fps: String,

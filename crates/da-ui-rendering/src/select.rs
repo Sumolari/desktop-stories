@@ -81,6 +81,13 @@ impl Renderer for AnyRenderer {
             Self::Cpu(renderer) => renderer.warm(scene),
         }
     }
+
+    fn warm_step(&mut self) -> bool {
+        match self {
+            Self::Gpu(renderer) => renderer.warm_step(),
+            Self::Cpu(renderer) => renderer.warm_step(),
+        }
+    }
 }
 
 impl AnyRenderer {

@@ -1,0 +1,265 @@
+//! The pixels that draw items can change: the target of a layer needs only the area of its
+//! items. A turned label of a journal tab (one line of text) took a target of the screen
+//! size, with four samples for each pixel, on the Apple TV HD.
+#![expect(clippy::cast_precision_loss, reason = "UI sizes are far below 2^24")]
+
+use da_ui_model::{DrawItem, IntRect, PointF, Shape};
+
+use crate::text::Text;
+
+/// The pixels that an item can change past its bounds: the edges of the antialiasing.
+const MARGIN: u32 = 2;
+
+/// The index in `items` of the pop of the layer that `items` starts with.
+pub fn layer_end(items: &[DrawItem]) -> usize {
+    1 + crate::cpu::matching_pop(&items[1..])
+}
+
+/// The pixels that the items of the layer that `items` starts with can change, in the space
+/// of the layer (before its transform). `None` when an item has no known bounds.
+pub fn layer_items_area(items: &[DrawItem], text: Option<&Text>) -> Option<IntRect> {
+    items_area(&items[1..layer_end(items)], text)
+}
+
+fn items_area(items: &[DrawItem], text: Option<&Text>) -> Option<IntRect> {
+    let mut area = IntRect::new(0, 0, 0, 0);
+    let mut index = 0;
+    while let Some(item) = items.get(index) {
+        let item_area = match item {
+            DrawItem::PushLayer(layer) => {
+                let end = index + layer_end(&items[index..]);
+                let inside = items_area(&items[index + 1..end], text)?;
+                index = end;
+                match layer.transform {
+                    Some(transform) => turned(inside, |point| transform.apply(point)),
+                    None => inside,
+                }
+            }
+            DrawItem::FillRect { rect, .. } => *rect,
+            DrawItem::Image(image) => image_area(image.dest, image.rotation_deg),
+            DrawItem::Fill { shape, .. } => outset(shape_bounds(shape)?, MARGIN),
+            DrawItem::Stroke { shape, stroke } => {
+                outset(shape_bounds(shape)?, whole(stroke.width * 2.0) + MARGIN)
+            }
+            DrawItem::Text(line) => {
+                text.map_or(IntRect::new(0, 0, 0, 0), |text| line_area(text, line))
+            }
+            DrawItem::Shadow(shadow) => {
+                let shape = shape_bounds(&shadow.shape)?;
+                if shadow.inset {
+                    shape
+                } else {
+                    let reach = whole(shadow.blur_px * 3.0 + shadow.spread_px.max(0.0)) + MARGIN;
+                    outset(moved(shape, shadow.offset), reach)
+                }
+            }
+            DrawItem::ImageShadow(shadow) => {
+                let picture = image_area(shadow.image.dest, shadow.image.rotation_deg);
+                outset(
+                    moved(picture, shadow.offset),
+                    whole(shadow.blur_px * 3.0) + MARGIN,
+                )
+            }
+            DrawItem::Backdrop(_) => return None,
+            DrawItem::PushClip(_) | DrawItem::PopClip | DrawItem::PopLayer | DrawItem::Lift(_) => {
+                IntRect::new(0, 0, 0, 0)
+            }
+        };
+        area = area.union(&item_area);
+        index += 1;
+    }
+    Some(area)
+}
+
+/// The pixels of the glyphs and the bands of `line`.
+fn line_area(text: &Text, line: &da_ui_model::TextLine) -> IntRect {
+    let layout = text.layout_line(line);
+    let bands = layout.bands.iter().map(|band| band.rect.round_out());
+    let glyphs = layout.glyphs.iter().filter_map(|glyph| {
+        let image = text.glyph_image(glyph.key)?;
+        Some(IntRect::new(
+            glyph.x.saturating_add(image.left),
+            glyph.y.saturating_sub(image.top),
+            image.width,
+            image.height,
+        ))
+    });
+    let area = bands
+        .chain(glyphs)
+        .fold(IntRect::new(0, 0, 0, 0), |area, rect| area.union(&rect));
+    outset(area, MARGIN)
+}
+
+/// The pixels of a picture in `dest`, turned by `degrees` around its center.
+fn image_area(dest: IntRect, degrees: f32) -> IntRect {
+    if degrees == 0.0 {
+        return dest;
+    }
+    let center = PointF::new(
+        dest.x as f32 + dest.width as f32 / 2.0,
+        dest.y as f32 + dest.height as f32 / 2.0,
+    );
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    turned(outset(dest, MARGIN), |point| {
+        let (dx, dy) = (point.x - center.x, point.y - center.y);
+        PointF::new(
+            center.x + dx * cos - dy * sin,
+            center.y + dx * sin + dy * cos,
+        )
+    })
+}
+
+/// The bounds of the corners of `rect` after `turn`.
+fn turned(rect: IntRect, turn: impl Fn(PointF) -> PointF) -> IntRect {
+    if rect.width == 0 || rect.height == 0 {
+        return rect;
+    }
+    let (left, top) = (rect.x as f32, rect.y as f32);
+    let (right, bottom) = (left + rect.width as f32, top + rect.height as f32);
+    let corners = [(left, top), (right, top), (right, bottom), (left, bottom)]
+        .map(|(x, y)| turn(PointF::new(x, y)));
+    let edge = |pick: fn(&PointF) -> f32, max: bool| {
+        corners
+            .iter()
+            .map(pick)
+            .reduce(if max { f32::max } else { f32::min })
+            .unwrap_or(0.0)
+    };
+    let (x0, y0) = (edge(|p| p.x, false), edge(|p| p.y, false));
+    let (x1, y1) = (edge(|p| p.x, true), edge(|p| p.y, true));
+    outset(
+        da_ui_model::RectF {
+            x: x0,
+            y: y0,
+            width: x1 - x0,
+            height: y1 - y0,
+        }
+        .round_out(),
+        MARGIN,
+    )
+}
+
+fn moved(rect: IntRect, offset: PointF) -> IntRect {
+    da_ui_model::RectF {
+        x: rect.x as f32 + offset.x,
+        y: rect.y as f32 + offset.y,
+        width: rect.width as f32,
+        height: rect.height as f32,
+    }
+    .round_out()
+}
+
+fn outset(rect: IntRect, by: u32) -> IntRect {
+    if rect.width == 0 || rect.height == 0 {
+        return rect;
+    }
+    let by_signed = i32::try_from(by).unwrap_or(i32::MAX);
+    IntRect::new(
+        rect.x.saturating_sub(by_signed),
+        rect.y.saturating_sub(by_signed),
+        rect.width.saturating_add(by * 2),
+        rect.height.saturating_add(by * 2),
+    )
+}
+
+/// `pixels` rounded up to whole pixels (0 for a negative value).
+fn whole(pixels: f32) -> u32 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a small positive length; `as` saturates"
+    )]
+    let pixels = pixels.max(0.0).ceil() as u32;
+    pixels
+}
+
+/// The whole-pixel bounds of a clip shape. Exact for rects; for other shapes the bounds only.
+pub fn shape_bounds(shape: &Shape) -> Option<IntRect> {
+    match shape {
+        Shape::Rect(rect) | Shape::RoundRect { rect, .. } | Shape::Ellipse(rect) => {
+            Some(rect.round_out())
+        }
+        Shape::RingArc {
+            center,
+            outer_radius,
+            ..
+        } => Some(
+            da_ui_model::RectF {
+                x: center.x - outer_radius,
+                y: center.y - outer_radius,
+                width: outer_radius * 2.0,
+                height: outer_radius * 2.0,
+            }
+            .round_out(),
+        ),
+        Shape::Polygon(_) | Shape::Path(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use da_ui_model::{Layer, LayerTransform, Rgba};
+
+    use super::*;
+
+    #[test]
+    fn a_turned_layer_covers_its_turned_items() {
+        let label = DrawItem::FillRect {
+            rect: IntRect::new(100, 40, 60, 10),
+            color: Rgba::rgb(1, 2, 3),
+        };
+        let turn = LayerTransform {
+            center: PointF::new(130.0, 45.0),
+            degrees: -90.0,
+            ..LayerTransform::NONE
+        };
+        let items = [
+            DrawItem::PushLayer(Layer {
+                opacity: 255,
+                filter: None,
+                cache: None,
+                transform: None,
+                fade: None,
+            }),
+            DrawItem::PushLayer(Layer {
+                opacity: 255,
+                filter: None,
+                cache: None,
+                transform: Some(turn),
+                fade: None,
+            }),
+            label,
+            DrawItem::PopLayer,
+            DrawItem::PopLayer,
+        ];
+        let margin = MARGIN.cast_signed();
+        assert_eq!(
+            layer_items_area(&items, None),
+            Some(IntRect::new(
+                125 - margin,
+                15 - margin,
+                10 + MARGIN * 2,
+                60 + MARGIN * 2
+            ))
+        );
+    }
+
+    #[test]
+    fn a_backdrop_or_a_path_has_no_known_area() {
+        let open = DrawItem::PushLayer(Layer {
+            opacity: 255,
+            filter: None,
+            cache: None,
+            transform: None,
+            fade: None,
+        });
+        let path = DrawItem::Fill {
+            shape: Shape::Polygon(vec![PointF::new(0.0, 0.0), PointF::new(4.0, 0.0)]),
+            paint: da_ui_model::Paint::Solid(Rgba::rgb(1, 2, 3)),
+        };
+        assert_eq!(
+            layer_items_area(&[open.clone(), path, DrawItem::PopLayer], None),
+            None
+        );
+    }
+}

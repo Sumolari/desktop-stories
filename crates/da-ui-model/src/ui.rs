@@ -28,6 +28,7 @@
 //! ported yet (answer 58): their buttons and their actions do nothing.
 
 mod modal;
+mod picture_keys;
 mod pointer;
 mod state;
 
@@ -93,7 +94,7 @@ use crate::hud::{self, HudOut, HudPainter, HudState, HudTarget};
 use crate::input::detect::{InputKind, InputTracker};
 use crate::input::gamepad_ids::{PadFamily, RemoteKind, gamepad_family};
 use crate::input::key_style::{KeyStyle, key_style};
-use crate::input::remote::{RemoteCommand, RemoteContext, RemoteInput};
+use crate::input::remote::{RemoteCommand, RemoteContext, RemoteInput, Thumb};
 use crate::input::to_core::CoreInput;
 use crate::input::{InputEvent, Mods};
 use crate::layout::{Layout, Viewport, WindowLayout, window_layout};
@@ -316,6 +317,16 @@ pub struct Ui {
     remote: RemoteInput,
     /// Debug: the UI acts as on tvOS, and each gamepad stands in for this Siri Remote.
     tv_stand_in: Option<RemoteKind>,
+    /// The focused widget and the time when the focus came to it (the rise of the lift).
+    focus_moved: (Option<WidgetId>, Duration),
+    /// The focus look of tvOS in this frame: on the tvOS layout, with a Siri Remote.
+    focus_look: Option<crate::focus_look::FocusLook>,
+    /// The parts of the last build with their [`crate::DrawItem::Lift`] items, when they
+    /// have one, and the look of the last scene: a new look draws only the lifted part.
+    unlifted: Option<Vec<crate::Part>>,
+    /// The cache keys of the journal pictures (`Self::keep_journal_pictures`).
+    picture_keys: picture_keys::PictureKeys,
+    shown_look: Option<crate::focus_look::FocusLook>,
     /// The rolls of the health percent ([`crate::hud::roller`]).
     health_roller: crate::hud::roller::Roller,
     /// The last snapshot of the frame graph and its time ([`FRAME_GRAPH_STEP`]).
@@ -401,6 +412,11 @@ impl Ui {
             core_input: CoreInput::default(),
             remote: RemoteInput::default(),
             tv_stand_in: None,
+            focus_moved: (None, Duration::ZERO),
+            focus_look: None,
+            unlifted: None,
+            picture_keys: picture_keys::PictureKeys::default(),
+            shown_look: None,
             health_roller: crate::hud::roller::Roller::default(),
             frame_graph: None,
             stack: ScreenStack::new(),
@@ -672,9 +688,17 @@ impl Ui {
         let mut poll = self.core_input.poll_gamepad(index, buttons, axes, time);
         if self.pad_family(id).remote().is_some() {
             let context = self.remote_context(play);
-            let (events, commands) = self
-                .remote
-                .translate(std::mem::take(&mut poll.events), context);
+            let thumb = Thumb {
+                device: Device::gamepad(index),
+                at: (
+                    axes.first().copied().unwrap_or(0.0),
+                    axes.get(1).copied().unwrap_or(0.0),
+                ),
+                time,
+            };
+            let (events, commands) =
+                self.remote
+                    .translate(std::mem::take(&mut poll.events), thumb, context);
             poll.events = events;
             for command in commands {
                 match command {
@@ -695,6 +719,33 @@ impl Ui {
         } else {
             RemoteContext::Game
         }
+    }
+
+    /// The focus look of tvOS (decision 74): on the tvOS layout, while a Siri Remote is the
+    /// input.
+    fn follow_focus_look(
+        &mut self,
+        layout: &crate::layout::Layout,
+        input: InputKind,
+        time: Duration,
+    ) {
+        if self.focus_moved.0 != self.focus {
+            self.focus_moved = (self.focus, time);
+        }
+        let remote = input == InputKind::Gamepad
+            && self
+                .pad_family(self.tracker.gamepad_id())
+                .remote()
+                .is_some();
+        self.focus_look =
+            (layout.kind == crate::layout::LayoutKind::TvRails && remote).then(|| {
+                crate::focus_look::FocusLook {
+                    pull: self.remote.pull(),
+                    rise: crate::focus_look::FocusLook::rise_after(
+                        time.saturating_sub(self.focus_moved.1),
+                    ),
+                }
+            });
     }
 
     /// Whether push mode of the Siri Remote is on.
@@ -753,6 +804,7 @@ impl Ui {
         state.game_walls = (!self.walls.1.is_empty()).then(|| GameWalls {
             walls: self.walls.1.clone(),
         });
+        self.follow_focus_look(&window.layout, state.input, time);
         let screens = self.screens_view(play);
         let unchanged =
             self.previous
@@ -761,8 +813,11 @@ impl Ui {
                     *old_state == state && *old_layout == window.layout && *old_screens == screens
                 });
         if unchanged {
+            let (scene, damage) = self.lift_only(device_size(&window.layout.viewport)).unzip();
             return FrameOut {
-                warm: self.warm_scene(play, &window, state.input, time),
+                scene,
+                damage: damage.unwrap_or_default(),
+                warm: self.warm_scene(play, &window, state.input, time, false),
                 ..FrameOut::no_scene(scale, cursor, requests)
             };
         }
@@ -790,13 +845,13 @@ impl Ui {
         let scene = Scene {
             width,
             height,
-            parts: out.parts,
+            parts: self.resolve_lifts(out.parts),
         };
         let damage = match &self.previous {
             Some((old, ..)) => scene.damage_since(old),
             None => Damage::full(width, height),
         };
-        let warm = self.warm_scene(play, &window, state.input, time);
+        let warm = self.warm_scene(play, &window, state.input, time, true);
         self.previous = Some((scene.clone(), state, window.layout, screens));
         FrameOut {
             scene: Some(scene),
@@ -809,24 +864,100 @@ impl Ui {
         }
     }
 
+    /// The built `parts` with their lifted controls in the lift part; keeps them as built
+    /// for [`Self::lift_only`].
+    fn resolve_lifts(&mut self, mut parts: Vec<crate::Part>) -> Vec<crate::Part> {
+        self.unlifted = crate::focus_look::has_lift(&parts).then(|| parts.clone());
+        crate::focus_look::resolve(&mut parts, self.focus_look);
+        self.shown_look = self.focus_look;
+        self.keep_journal_pictures(&mut parts);
+        self.raise_frame_graph(&mut parts);
+        parts
+    }
+
+    /// Puts the items of the journal parts in a layer with a cache key from their content
+    /// (after the blur, which reads the parts under it): the GPU keeps the picture of each
+    /// key ([`crate::Layer::cache`]), and draws it in the warm-up of each section
+    /// (`Self::warm_journal`). A new section then draws as one picture: on the Apple TV
+    /// HD it took 40 to 60 ms to draw.
+    fn keep_journal_pictures(&mut self, parts: &mut [crate::Part]) {
+        use crate::screens::journal_view::{CHROME_PART, PART};
+        for part in parts
+            .iter_mut()
+            .filter(|part| part.id == CHROME_PART || part.id == PART)
+        {
+            let start = part
+                .items
+                .iter()
+                .rposition(|item| matches!(item, crate::DrawItem::Backdrop(_)))
+                .map_or(0, |backdrop| backdrop + 1);
+            if start >= part.items.len() {
+                continue;
+            }
+            let key = self.picture_keys.key(part.id, &part.items[start..]);
+            part.items.insert(
+                start,
+                crate::DrawItem::PushLayer(crate::Layer {
+                    opacity: u8::MAX,
+                    filter: None,
+                    cache: Some(key),
+                    transform: None,
+                    fade: None,
+                }),
+            );
+            part.items.push(crate::DrawItem::PopLayer);
+        }
+    }
+
+    /// Over a screen, the frame graph goes on top of all ([`crate::hud::frame_graph::raise`]).
+    fn raise_frame_graph(&self, parts: &mut Vec<crate::Part>) {
+        if !self.screens().is_empty() {
+            crate::hud::frame_graph::raise(parts);
+        }
+    }
+
+    /// Only the focus look can have changed since the last build: the parts of the last
+    /// build with the new lifted part, or `None` when there is nothing new to draw.
+    fn lift_only(&mut self, (width, height): (u32, u32)) -> Option<(Scene, Damage)> {
+        if self.shown_look == self.focus_look {
+            return None;
+        }
+        self.shown_look = self.focus_look;
+        let mut parts = self.unlifted.clone()?;
+        crate::focus_look::resolve(&mut parts, self.focus_look);
+        self.keep_journal_pictures(&mut parts);
+        self.raise_frame_graph(&mut parts);
+        let scene = Scene {
+            width,
+            height,
+            parts,
+        };
+        let previous = self.previous.as_mut()?;
+        let damage = scene.damage_since(&previous.0);
+        previous.0 = scene.clone();
+        Some((scene, damage))
+    }
+
     /// The scene of [`FrameOut::warm`] (see `Ui::warm_journal`), at the size of the scenes
-    /// of `window`.
+    /// of `window`. Over a screen, none in a frame with a `new_scene`: the build of the
+    /// warm-up would add to a frame of input.
     fn warm_scene(
         &mut self,
         play: &Play,
         window: &WindowLayout,
         input: InputKind,
         time: Duration,
+        new_scene: bool,
     ) -> Option<Scene> {
-        if window.too_small {
+        if window.too_small || (new_scene && !self.screens().is_empty()) {
             return None;
         }
         let (width, height) = device_size(&window.layout.viewport);
-        let part = self.warm_journal(play, &window.layout, input, (width, height), time)?;
+        let parts = self.warm_journal(play, &window.layout, input, (width, height), time)?;
         Some(Scene {
             width,
             height,
-            parts: vec![part],
+            parts,
         })
     }
 
@@ -966,11 +1097,24 @@ impl Ui {
             crate::hud_geometry::health_state(state.health_level, state.health_points).percent;
         state.health_roll = self.health_roller.update(percent, time);
         state.frame_graph = self.frame_graph(play, time);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a part from 0 to 1 in steps of 5 %"
+        )]
+        let hold = self
+            .remote
+            .push_hold(time)
+            .map(|part| (part * 20.0).round() as u8 * 5);
+        state.push_hold = hold;
         state
     }
 
     /// The frame graph in debug mode with [`Toggle::FrameStats`]. It changes at most each
     /// [`FRAME_GRAPH_STEP`], so that the graph does not draw the HUD again in each frame.
+    /// Over a screen it is the top part ([`crate::hud::frame_graph::raise`]), and its game
+    /// place stays as it was: the place text (with the tick, which goes on under the journal)
+    /// is in the inventory under the blur, and a change there draws the whole screen again.
     fn frame_graph(&mut self, play: &Play, time: Duration) -> Option<FrameGraph> {
         if !(play.debug_mode() && play.toggles().is_on(Toggle::FrameStats)) {
             self.frame_graph = None;
@@ -981,7 +1125,13 @@ impl Ui {
             .as_ref()
             .is_none_or(|(at, _)| time.saturating_sub(*at) >= FRAME_GRAPH_STEP);
         if due {
-            self.frame_graph = Some((time, FrameGraph::new(play)));
+            let mut graph = FrameGraph::new(play);
+            if let Some((_, old)) = &self.frame_graph
+                && !self.screens().is_empty()
+            {
+                graph.place = old.place;
+            }
+            self.frame_graph = Some((time, graph));
         }
         self.frame_graph.as_ref().map(|(_, graph)| graph.clone())
     }

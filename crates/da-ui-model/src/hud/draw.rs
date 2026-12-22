@@ -250,6 +250,31 @@ impl<'a> Ctx<'a> {
         )
     }
 
+    /// The fill of the HOLD tag in `rect` for a hold that is `percent` done: the inside
+    /// fills from the left, and a gold border goes around from the top middle.
+    pub fn hold_progress(&self, rect: RectF, percent: u8) -> Vec<DrawItem> {
+        let part = f32::from(percent.min(100)) / 100.0;
+        let border = self.px(HOLD_BORDER) * 1.5;
+        let radius = self.px(HOLD_RADIUS);
+        let gold = crate::theme::gold::GOLD;
+        let filled = RectF::new(rect.x, rect.y, rect.width * part, rect.height);
+        let mut items = vec![
+            DrawItem::PushClip(round_rect(rect, radius)),
+            DrawItem::Fill {
+                shape: crate::Shape::Rect(filled),
+                paint: Paint::Solid(crate::Rgba { a: 90, ..gold }),
+            },
+            DrawItem::PopClip,
+        ];
+        if part > 0.0 {
+            items.push(DrawItem::Stroke {
+                shape: crate::Shape::Path(border_part(inset(rect, border / 2.0), radius, part)),
+                stroke: Stroke::new(border, Paint::Solid(gold)),
+            });
+        }
+        items
+    }
+
     /// The HOLD tag in `rect`: a light outline, the word centered on its capitals.
     fn hold_tag(&self, rect: RectF) -> Vec<DrawItem> {
         let border = self.px(HOLD_BORDER);
@@ -449,4 +474,83 @@ pub fn focus_ring(ctx: &Ctx<'_>, rect: RectF, radius: f32) -> DrawItem {
         shape: round_rect(inset(rect, -ctx.px(2.0)), radius + ctx.px(2.0)),
         stroke: Stroke::new(ctx.px(2.0), Paint::Solid(crate::theme::gold::GOLD)),
     }
+}
+
+/// The first `part` (0 to 1) of the border of a rounded `rect`, clockwise from the middle
+/// of its top side, as a line of short steps.
+fn border_part(rect: RectF, radius: f32, part: f32) -> Vec<PathCmd> {
+    use std::f32::consts::FRAC_PI_2;
+    let radius = radius.min(rect.width / 2.0).min(rect.height / 2.0);
+    let (w, h) = (rect.width - 2.0 * radius, rect.height - 2.0 * radius);
+    let arc = FRAC_PI_2 * radius;
+    // The sides and the corners in order from the top middle: a side is (length, start,
+    // direction), a corner is (length, center, start angle).
+    let (left, top) = (rect.x, rect.y);
+    let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
+    let point_at = |mut d: f32| -> PointF {
+        let sides: [(f32, PointF, PointF); 5] = [
+            (
+                w / 2.0,
+                PointF::new(left + rect.width / 2.0, top),
+                PointF::new(1.0, 0.0),
+            ),
+            (h, PointF::new(right, top + radius), PointF::new(0.0, 1.0)),
+            (
+                w,
+                PointF::new(right - radius, bottom),
+                PointF::new(-1.0, 0.0),
+            ),
+            (
+                h,
+                PointF::new(left, bottom - radius),
+                PointF::new(0.0, -1.0),
+            ),
+            (
+                w / 2.0,
+                PointF::new(left + radius, top),
+                PointF::new(1.0, 0.0),
+            ),
+        ];
+        let corners = [
+            (PointF::new(right - radius, top + radius), -FRAC_PI_2),
+            (PointF::new(right - radius, bottom - radius), 0.0),
+            (PointF::new(left + radius, bottom - radius), FRAC_PI_2),
+            (
+                PointF::new(left + radius, top + radius),
+                std::f32::consts::PI,
+            ),
+        ];
+        for (index, (length, start, direction)) in sides.into_iter().enumerate() {
+            if d <= length || index == sides.len() - 1 {
+                let d = d.min(length);
+                return PointF::new(start.x + direction.x * d, start.y + direction.y * d);
+            }
+            d -= length;
+            if let Some(&(center, angle)) = corners.get(index) {
+                if d <= arc {
+                    let angle = angle + d / radius.max(f32::EPSILON);
+                    return PointF::new(
+                        center.x + radius * angle.cos(),
+                        center.y + radius * angle.sin(),
+                    );
+                }
+                d -= arc;
+            }
+        }
+        PointF::new(left + rect.width / 2.0, top)
+    };
+    let total = 2.0 * (w + h) + 4.0 * arc;
+    let steps = 64;
+    (0..=steps)
+        .map(|step| {
+            #[expect(clippy::cast_precision_loss, reason = "a few steps")]
+            let d = total * part * step as f32 / steps as f32;
+            let at = point_at(d);
+            if step == 0 {
+                PathCmd::MoveTo(at)
+            } else {
+                PathCmd::LineTo(at)
+            }
+        })
+        .collect()
 }

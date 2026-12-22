@@ -557,6 +557,7 @@ fn a_warmed_scene_draws_nothing_and_later_draws_as_on_a_new_renderer() {
         let plain = scenes::one_part(warmed.width, warmed.height, vec![scenes::background()]);
         let before = draw(&mut kept, &plain);
         kept.warm(&warmed);
+        while kept.warm_step() {}
         assert_eq!(
             kept.read_pixels().expect("pixels"),
             before,
@@ -620,12 +621,191 @@ fn compare_turned_layers() {
     );
 }
 
+/// A layer draws into a target of the area of its items in its part (with its own place,
+/// stencil and viewport): moved by the layer, its items look as the same items drawn there.
+/// The part is small, or as large as the scene.
+#[test]
+fn a_layer_of_a_small_part_draws_as_its_items() {
+    let Some(mut gpu) = gpu() else {
+        return;
+    };
+    gpu.set_text(Rc::new(Text::new()));
+    for (id, texture) in standard_textures() {
+        gpu.set_texture(id, texture);
+    }
+    let mut draw = |scene: &Scene| {
+        gpu.render(scene, &Damage::full(scene.width, scene.height))
+            .expect("the GPU draws the scene");
+        gpu.read_pixels().expect("the GPU frame reads back")
+    };
+    let lifted = draw(&scenes::small_part(
+        IntRect::new(8, 2, 44, 60),
+        0,
+        Some(6.0),
+    ));
+    let moved = draw(&scenes::small_part(IntRect::new(14, 2, 44, 60), 6, None));
+    let worst = pixel_diffs(&lifted, &moved).max().unwrap_or(0);
+    assert!(worst <= 1, "largest difference {worst}");
+    let (width, height) = scenes::SMALL_PART_SCENE;
+    let whole = IntRect::new(0, 0, width, height);
+    let lifted_whole = draw(&scenes::small_part(whole, 0, Some(6.0)));
+    let moved_whole = draw(&scenes::small_part(whole, 6, None));
+    let worst = pixel_diffs(&lifted_whole, &moved_whole).max().unwrap_or(0);
+    assert!(worst <= 1, "in a whole part: largest difference {worst}");
+    assert_ne!(
+        lifted,
+        draw(&scenes::small_part(IntRect::new(14, 2, 44, 60), 0, None))
+    );
+}
+
+/// The GPU grows and moves a layer as the CPU does.
+#[test]
+fn the_gpu_lifts_a_layer_around_its_center() {
+    let scene = scenes::lifted_layer();
+    let Some(mut gpu) = gpu() else {
+        return;
+    };
+    gpu.render(&scene, &Damage::full(scene.width, scene.height))
+        .expect("the GPU draws the scene");
+    let pixels = gpu.read_pixels().expect("the GPU frame reads back");
+    for (x, y, red) in scenes::LIFTED_PIXELS {
+        let at = (y * scene.width + x) as usize * 4;
+        let is_red = pixels[at..at + 3] == [scenes::RED.r, scenes::RED.g, scenes::RED.b];
+        assert_eq!(is_red, red, "pixel {x}, {y}: {:?}", &pixels[at..at + 4]);
+    }
+}
+
+/// Paper with a kept layer (key `key`) that holds a square of `color`.
+fn kept_square(key: u64, color: da_ui_model::Rgba) -> Scene {
+    scenes::one_part(
+        scenes::WIDTH,
+        scenes::HEIGHT,
+        vec![
+            scenes::background(),
+            DrawItem::PushLayer(da_ui_model::Layer {
+                opacity: 255,
+                filter: None,
+                cache: Some(da_ui_model::CacheKey(key)),
+                transform: None,
+                fade: None,
+            }),
+            scenes::fill(
+                da_ui_model::Shape::Rect(scenes::rect(20.0, 20.0, 16.0, 16.0)),
+                color,
+            ),
+            DrawItem::PopLayer,
+        ],
+    )
+}
+
+/// The color of the pixel in the middle of the square of [`kept_square`].
+fn square_pixel(gpu: &mut GpuRenderer, scene: &Scene) -> [u8; 3] {
+    gpu.render(scene, &Damage::full(scene.width, scene.height))
+        .expect("the GPU draws the scene");
+    let pixels = gpu.read_pixels().expect("the frame reads back");
+    let at = ((28 * scene.width + 28) * 4) as usize;
+    [pixels[at], pixels[at + 1], pixels[at + 2]]
+}
+
+/// A layer with a kept key draws its first picture again, also when its items change (the
+/// key says that they did not); a new key draws the new items.
+#[test]
+fn a_kept_layer_draws_its_kept_picture() {
+    let Some(mut gpu) = gpu() else {
+        return;
+    };
+    let red = [scenes::RED.r, scenes::RED.g, scenes::RED.b];
+    let blue = [scenes::BLUE.r, scenes::BLUE.g, scenes::BLUE.b];
+    assert_eq!(square_pixel(&mut gpu, &kept_square(1, scenes::RED)), red);
+    assert_eq!(square_pixel(&mut gpu, &kept_square(1, scenes::BLUE)), red);
+    assert_eq!(square_pixel(&mut gpu, &kept_square(2, scenes::BLUE)), blue);
+}
+
+/// The warm-up draws a new kept layer: the frame that shows it then uses that picture.
+#[test]
+fn the_warm_up_draws_new_kept_layers() {
+    let Some(mut gpu) = gpu() else {
+        return;
+    };
+    let blue = [scenes::BLUE.r, scenes::BLUE.g, scenes::BLUE.b];
+    square_pixel(&mut gpu, &kept_square(1, scenes::RED));
+    gpu.warm(&kept_square(3, scenes::BLUE));
+    while gpu.warm_step() {}
+    assert_eq!(square_pixel(&mut gpu, &kept_square(3, scenes::GOLD)), blue);
+}
+
+/// The backdrop scene of `base` with two parts over it: a blue square at `middle` and a
+/// gold one at `top`.
+fn backdrop_with_top(base: u32, middle: f32, top: f32) -> Scene {
+    let mut scene = scenes::backdrop(base);
+    for (id, (x, y, color)) in [(middle, 80.0, scenes::BLUE), (top, 30.0, scenes::GOLD)]
+        .into_iter()
+        .enumerate()
+    {
+        scene.parts.push(da_ui_model::Part {
+            id: da_ui_model::PartId(3 + u32::try_from(id).unwrap()),
+            bounds: IntRect::new(0, 0, scene.width, scene.height),
+            items: vec![scenes::fill(
+                da_ui_model::Shape::Rect(scenes::rect(x, y, 16.0, 16.0)),
+                color,
+            )],
+        });
+    }
+    scene
+}
+
+/// Frames that start from the kept picture of their lower parts have the pixels of the same
+/// scenes drawn whole: a new picture of the backdrop parts (the middle changes), a longer
+/// one from it (then only the top changes), its use, and a change in the backdrop parts.
+#[test]
+fn frames_from_the_kept_lower_parts_equal_whole_frames() {
+    let Some(mut kept) = gpu() else {
+        return;
+    };
+    let frames = [
+        (0, 10.0, 10.0),
+        (0, 30.0, 10.0),
+        (0, 30.0, 50.0),
+        (0, 30.0, 70.0),
+        (0, 50.0, 70.0),
+        (0, 50.0, 90.0),
+        (1, 50.0, 90.0),
+        (1, 50.0, 110.0),
+    ];
+    for (index, (base, middle, top)) in frames.into_iter().enumerate() {
+        let scene = backdrop_with_top(base, middle, top);
+        let damage = Damage::full(scene.width, scene.height);
+        kept.render(&scene, &damage)
+            .expect("the GPU draws the scene");
+        let mut whole = gpu().expect("a second renderer");
+        whole
+            .render(&scene, &damage)
+            .expect("the GPU draws the scene");
+        let (got, want) = (kept.read_pixels().unwrap(), whole.read_pixels().unwrap());
+        let worst = pixel_diffs(&got, &want).max().unwrap_or(0);
+        assert!(worst <= 1, "frame {index}: a channel differs by {worst}");
+    }
+}
+
 /// The shadows of the alpha of pictures, straight, turned and half clear.
 /// The GPU blurs a texture of half the size with sampled weights; the CPU blurs at the full
 /// size with three boxes. The pixels stay in the tolerance.
 #[test]
 fn compare_backdrop() {
     compare("backdrop", &scenes::backdrop(1), &standard_textures());
+}
+
+/// The large blurs of the journal and the dialogs: the GPU blurs a smaller picture, the CPU
+/// the whole one. The pixels stay in the tolerance.
+#[test]
+fn compare_wide_backdrops() {
+    for sigma in [15.0, 20.0, 30.0] {
+        compare(
+            &format!("wide_backdrop_{sigma}"),
+            &scenes::wide_backdrop(sigma),
+            &standard_textures(),
+        );
+    }
 }
 
 /// A layer with a fade at the top and the bottom, and a turned layer with a hard top edge.

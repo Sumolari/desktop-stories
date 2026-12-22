@@ -101,14 +101,20 @@ pub struct SheetCtx<'a> {
     /// With a gamepad only: the prompt of the second button ([`PadKey::Second`]): X, or
     /// Play/Pause on the Siri Remote (answer D3).
     pub second_prompt: Option<PromptSymbol>,
+    /// The focus look of tvOS: the focused control lifts in place of the focus ring.
+    pub focus_look: Option<crate::focus_look::FocusLook>,
 }
 
 impl SheetCtx<'_> {
     /// The sheet units for each CSS px: the layout scale on tvOS (a screen far from the
     /// player), else 1.
+    fn on_tv(&self) -> bool {
+        self.layout.kind == crate::layout::LayoutKind::TvRails
+    }
+
     #[expect(clippy::cast_possible_truncation, reason = "a scale fits in f32")]
     fn units(&self) -> f32 {
-        if self.layout.kind == crate::layout::LayoutKind::TvRails {
+        if self.on_tv() {
             self.layout.scale as f32
         } else {
             1.0
@@ -636,8 +642,12 @@ impl Builder<'_, '_> {
         }
     }
 
-    /// The frame of a popover under [`Sheet::anchor`], when it fits.
+    /// The frame of a popover under [`Sheet::anchor`], when it fits. None on tvOS: the
+    /// popovers show at the center of the screen there (the user, 2026-12-22).
     fn anchored(&self, width: f32, vh: f32) -> Option<Frame> {
+        if self.ctx.on_tv() {
+            return None;
+        }
         let anchor = self.sheet.anchor?;
         let s = self.s();
         #[expect(clippy::cast_possible_truncation, reason = "screen sizes fit in f32")]
@@ -699,6 +709,13 @@ impl Builder<'_, '_> {
             )]
             let vh = self.ctx.layout.viewport.height as f32 / self.ctx.units();
             vh - height
+        } else if self.ctx.on_tv() {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "screen coordinates fit in f32"
+            )]
+            let vh = self.ctx.layout.viewport.height as f32 / self.ctx.units();
+            ((vh - height) / 2.0).max(0.0)
         } else {
             frame.y
         };
@@ -1219,6 +1236,7 @@ impl Builder<'_, '_> {
     }
 
     fn close_button(&mut self, close: Close<'_>, rect_css: RectF) {
+        let start = self.out.items.len();
         let rect = scale(rect_css, self.s());
         let radius = self.px(22.0);
         self.out.items.extend(boxed(
@@ -1247,7 +1265,15 @@ impl Builder<'_, '_> {
             items.push(self.draw.text(end + self.px(8.0), mid, t));
             self.out.items.extend(items);
         }
-        self.control(close.id, A11yRole::Button, close.label, rect, radius, false);
+        self.control(
+            start,
+            close.id,
+            A11yRole::Button,
+            close.label,
+            rect,
+            radius,
+            false,
+        );
     }
 
     /// ✕ as two lines of `half` device px from the center.
@@ -1268,8 +1294,12 @@ impl Builder<'_, '_> {
     }
 
     /// The hit region, the focus ring and the node of a control (device rect).
+    /// The hit region, the focus and the accessibility node of a control whose items start at
+    /// `start` in the items of the sheet.
+    #[expect(clippy::too_many_arguments, reason = "the parts of one control")]
     fn control(
         &mut self,
+        start: usize,
         id: WidgetId,
         role: A11yRole,
         name: &str,
@@ -1294,10 +1324,8 @@ impl Builder<'_, '_> {
             self.focus_index += 1;
         }
         if self.ctx.focus == Some(id) && !disabled {
-            self.out.items.push(DrawItem::Stroke {
-                shape: round_rect(inset(rect, -self.px(3.0)), radius + self.px(3.0)),
-                stroke: Stroke::new(self.px(2.0), Paint::Solid(gold::LIGHT)),
-            });
+            let (look, px) = (self.ctx.focus_look, self.px(1.0));
+            crate::focus_look::mark(&mut self.out.items, start, rect, radius, look, px);
         }
         self.children.push(node);
     }
@@ -1337,6 +1365,7 @@ impl Builder<'_, '_> {
         let saved = std::mem::take(&mut self.children);
         let top = rect.y + legend_rect.height + 8.0;
         for (index, choice) in choices.iter().enumerate() {
+            let start = self.out.items.len();
             let box_rect = choice_rect(rect, top, row, index, choices.len());
             let (x, y) = (box_rect.x, box_rect.y);
             let device = scale(box_rect, self.s());
@@ -1395,6 +1424,7 @@ impl Builder<'_, '_> {
                 );
             }
             self.control(
+                start,
                 choice.id,
                 A11yRole::Radio,
                 choice.name,
@@ -1468,6 +1498,7 @@ impl Builder<'_, '_> {
         let lines = self.wrap_plain_size(field.note, rect.width, 14.0);
         self.lines(lines, note_rect, 14.0 * 1.45);
         self.control(
+            start.min(self.out.items.len()),
             field.id,
             A11yRole::Button,
             field.legend,
@@ -1670,6 +1701,7 @@ impl Builder<'_, '_> {
     }
 
     fn button(&mut self, button: &Button<'_>, rect_css: RectF, size: f32) {
+        let start = self.out.items.len();
         let rect = scale(rect_css, self.s());
         let radius = self.px(12.0);
         if button.disabled {
@@ -1677,7 +1709,7 @@ impl Builder<'_, '_> {
                 opacity: DISABLED_OPACITY,
                 filter: None,
                 cache: None,
-                rotation: None,
+                transform: None,
                 fade: None,
             }));
         }
@@ -1720,6 +1752,7 @@ impl Builder<'_, '_> {
             self.out.items.push(DrawItem::PopLayer);
         }
         self.control(
+            start,
             button.id,
             A11yRole::Button,
             button.label,
@@ -1760,6 +1793,7 @@ impl Builder<'_, '_> {
         let row = self.link_row(links);
         let mid = top + 8.0 + row / 2.0;
         for link in links {
+            let start = self.out.items.len();
             let (keys_w, gap) = if link.keys.is_empty() {
                 (0.0, 0.0)
             } else {
@@ -1775,7 +1809,7 @@ impl Builder<'_, '_> {
                     opacity: DISABLED_OPACITY,
                     filter: None,
                     cache: None,
-                    rotation: None,
+                    transform: None,
                     fade: None,
                 }));
             }
@@ -1797,6 +1831,7 @@ impl Builder<'_, '_> {
             }
             let area_d = scale(area, self.s());
             self.control(
+                start,
                 link.id,
                 A11yRole::Link,
                 link.label,
@@ -2017,6 +2052,7 @@ mod tests {
                 continue_prompt: None,
                 back_prompt: None,
                 second_prompt: None,
+                focus_look: None,
             };
             let sheet = Sheet::new(WidgetId(900), "Test");
             let out = build(

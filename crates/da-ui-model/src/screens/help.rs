@@ -298,6 +298,7 @@ impl HelpScreen {
             continue_prompt: view.sheet.continue_prompt.clone(),
             back_prompt: view.sheet.back_prompt.clone(),
             second_prompt: view.sheet.second_prompt.clone(),
+            focus_look: view.sheet.focus_look,
         };
         let frame = Sheet {
             width: 780.0,
@@ -662,8 +663,32 @@ impl HelpScreen {
 
     /// A gamepad direction: up and down go to the link above or below when it shows (or
     /// one line under the view), else they scroll one line; left and right go to the
-    /// previous and the next topic.
+    /// previous and the next topic. Up from the top of the page goes to the buttons over it
+    /// (the user, 2026-12-22): there left and right go from button to button, and down goes
+    /// back to the page.
     pub fn pad(&mut self, direction: FocusDirection) -> PageInput {
+        let bar: Vec<WidgetId> = [
+            ids::BACK,
+            ids::CONTENTS,
+            ids::PREVIOUS,
+            ids::NEXT,
+            ids::CLOSE,
+        ]
+        .into_iter()
+        .filter(|id| self.focus_order.contains(id))
+        .collect();
+        if let Some(at) = self
+            .focus
+            .and_then(|focus| bar.iter().position(|&id| id == focus))
+        {
+            match direction {
+                FocusDirection::Left => self.focus = Some(bar[at.saturating_sub(1)]),
+                FocusDirection::Right => self.focus = Some(bar[(at + 1).min(bar.len() - 1)]),
+                FocusDirection::Down => self.focus = None,
+                FocusDirection::Up => {}
+            }
+            return PageInput::Used;
+        }
         let down = match direction {
             FocusDirection::Left => return PageInput::Press(DialogButton::HelpPrevious),
             FocusDirection::Right => return PageInput::Press(DialogButton::HelpNext),
@@ -708,6 +733,8 @@ impl HelpScreen {
         if let Some(link) = next {
             self.focus = Some(link.id);
             self.show_link(link);
+        } else if !down && !in_note && current.is_none() && scroll.offset() <= 0.0 {
+            self.focus = bar.first().copied();
         } else {
             if !down && current.is_some() {
                 self.focus = None;

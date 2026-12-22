@@ -508,7 +508,7 @@ impl FilesScreen {
                 opacity: DISABLED_OPACITY,
                 filter: None,
                 cache: None,
-                rotation: None,
+                transform: None,
                 fade: None,
             }));
         }

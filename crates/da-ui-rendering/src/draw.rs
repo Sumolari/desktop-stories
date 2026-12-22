@@ -130,6 +130,14 @@ pub trait Renderer {
 
     /// Makes what `scene` needs (glyph pictures, shadow masks, path meshes) and keeps it,
     /// but draws nothing: a later frame with these items does not wait for them. Call it
-    /// after [`Self::render`], at a time when a longer frame does not show.
+    /// after [`Self::render`], at a time when a longer frame does not show. A back end can
+    /// also queue the work for [`Self::warm_step`].
     fn warm(&mut self, _scene: &Scene) {}
+
+    /// Does the next piece of the work that [`Self::warm`] queued. Call it in frames that
+    /// draw no scene, so that the work goes into frames with time to spare. False when no
+    /// work is left.
+    fn warm_step(&mut self) -> bool {
+        false
+    }
 }

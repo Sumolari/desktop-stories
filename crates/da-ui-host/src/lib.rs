@@ -56,6 +56,8 @@ pub struct Timing {
     pub parts: [f64; 5],
     /// The parts in the last frame only.
     pub last: [f64; 5],
+    /// The part of `last` draw time that the warm-up took (`Renderer::warm`).
+    pub last_warm: f64,
 }
 
 impl Timing {
@@ -263,6 +265,7 @@ impl UiHost {
     /// the host has new pixels: on the CPU path, show [`Self::dirty`] then.
     pub fn frame(&mut self, play: &mut Play, time: std::time::Duration) -> bool {
         self.timing.last = [0.0; 5];
+        self.timing.last_warm = 0.0;
         let start = (self.clock)();
         let out = self.ui.frame(play, time);
         self.timing.frames += 1;
@@ -302,6 +305,9 @@ impl UiHost {
         if let Some(scene) = &out.warm {
             self.warm(scene);
         }
+        if out.scene.is_none() {
+            self.warm_step();
+        }
         shown
     }
 
@@ -309,6 +315,7 @@ impl UiHost {
     pub fn take_timing(&mut self) -> Timing {
         let timing = std::mem::take(&mut self.timing);
         self.timing.last = timing.last;
+        self.timing.last_warm = timing.last_warm;
         timing
     }
 
@@ -316,6 +323,12 @@ impl UiHost {
     #[must_use]
     pub const fn last_frame_parts(&self) -> [f64; 5] {
         self.timing.last
+    }
+
+    /// The time in ms of the warm-up in the last frame (a part of its draw time).
+    #[must_use]
+    pub const fn last_frame_warm(&self) -> f64 {
+        self.timing.last_warm
     }
 
     /// The size of the last scene in device pixels.
@@ -506,7 +519,21 @@ impl UiHost {
         };
         let start = (self.clock)();
         output.renderer().warm(scene);
-        self.timing.add(3, (self.clock)() - start);
+        let ms = (self.clock)() - start;
+        self.timing.add(3, ms);
+        self.timing.last_warm += ms;
+    }
+
+    /// Gives a frame with no scene to [`Renderer::warm_step`]; its time counts as render time.
+    fn warm_step(&mut self) {
+        let Some(output) = self.output.as_mut() else {
+            return;
+        };
+        let start = (self.clock)();
+        output.renderer().warm_step();
+        let ms = (self.clock)() - start;
+        self.timing.add(3, ms);
+        self.timing.last_warm += ms;
     }
 
     fn draw(&mut self, scene: &da_ui_model::Scene, damage: &da_ui_model::Damage) -> bool {

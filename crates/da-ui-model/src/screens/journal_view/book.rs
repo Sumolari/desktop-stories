@@ -16,8 +16,8 @@ use crate::input::symbols::KeyCap;
 use crate::layout::Layout;
 use crate::theme::{FontRole, gold, ink, panel, paper, rgba, text};
 use crate::{
-    CacheKey, Dash, DrawItem, GradientStop, IntRect, Layer, LineCap, LinePattern, NoiseKind, Paint,
-    PathCmd, PointF, Radii, RectF, Rgba, Rotation, Shadow, Shape, Stroke, WidgetId,
+    CacheKey, Dash, DrawItem, GradientStop, IntRect, Layer, LayerTransform, LineCap, LinePattern,
+    NoiseKind, Paint, PathCmd, PointF, Radii, RectF, Rgba, Shadow, Shape, Stroke, WidgetId,
 };
 
 use super::map_sheet::PAGE_SHEET_ROOM;
@@ -416,6 +416,8 @@ pub struct FrameState<'a> {
     pub prompts: &'a JournalPrompts,
     pub focus: Option<WidgetId>,
     pub decorations: &'a Decorations,
+    /// The focus look of tvOS: the focused tab lifts in place of the focus ring.
+    pub focus_look: Option<crate::focus_look::FocusLook>,
 }
 
 /// The parts of the screen before the section content.
@@ -433,6 +435,9 @@ pub struct Begun {
 /// The whole screen.
 pub struct Finished {
     pub items: Vec<DrawItem>,
+    /// The count of first `items` that are the same in each section: see
+    /// [`super::JournalOut::chrome`].
+    pub chrome: usize,
     pub hits: Vec<HitRegion>,
     pub node: A11yNode,
     pub focus: Option<WidgetId>,
@@ -575,6 +580,7 @@ pub fn finish(
     tiles.dedup();
     Finished {
         items,
+        chrome: begun.tabs_at,
         hits,
         node,
         focus: body.focus,
@@ -588,6 +594,76 @@ pub fn finish(
         .round_out(),
         focus_order,
     }
+}
+
+/// The close button of the top bar (Back with keys), with its right end and middle at
+/// `at` (CSS px): the size of the close button of the dialogs (the user, 2026-12-22), which
+/// grow by the layout scale on tvOS (`SheetCtx::units`). Gives its CSS rect.
+fn close_button(
+    items: &mut Vec<DrawItem>,
+    hits: &mut Vec<HitRegion>,
+    ctx: &Ctx<'_>,
+    state: &FrameState<'_>,
+    view: &JournalView<'_>,
+    at: (f32, f32),
+    keyed: bool,
+) -> RectF {
+    let d = ctx.s;
+    #[expect(clippy::cast_possible_truncation, reason = "a scale fits in f32")]
+    let units = if view.layout.kind == crate::layout::LayoutKind::TvRails {
+        view.layout.scale as f32
+    } else {
+        1.0
+    };
+    let button = Ctx {
+        s: d * units,
+        ..*ctx
+    };
+    let side = 44.0 * units;
+    let (right, mid) = at;
+    let symbols: Vec<Symbol> = state
+        .prompts
+        .close
+        .as_ref()
+        .filter(|_| keyed)
+        .map_or_else(Vec::new, Ctx::prompt_symbols);
+    let back = Text::new(
+        &button,
+        da_i18n::text("common-back"),
+        FontRole::Button,
+        15.0,
+        text::LIGHT,
+    );
+    let content = button.symbols_width(&symbols, 6.0) + 8.0 * button.s + button.text_width(&back);
+    let width = if keyed {
+        (content / d + 24.0 * units).max(side)
+    } else {
+        side
+    };
+    let rect = RectF::new(right - width, mid - side / 2.0, width, side);
+    let device = RectF::new(rect.x * d, rect.y * d, rect.width * d, rect.height * d);
+    let border = if state.focus == Some(ids::CLOSE) {
+        gold::GOLD
+    } else {
+        panel::LINE_STRONG
+    };
+    items.extend(boxed(
+        device,
+        side / 2.0 * d,
+        Paint::Solid(panel::P3),
+        Some((d, border)),
+    ));
+    if keyed {
+        let x = device.x + (device.width - content) / 2.0;
+        let end = button.symbols(items, &symbols, x, mid * d, 6.0);
+        items.push(button.text(end + 8.0 * button.s, mid * d, back));
+        hits.push(hit(ids::CLOSE, device, 3, Some(0)));
+    } else {
+        let (half, width) = (6.5 * button.s, 2.4 * button.s);
+        cross(items, device.center(), half, width, text::LIGHT);
+        hits.push(hit_circle(ids::CLOSE, device, 3, Some(0)));
+    }
+    rect
 }
 
 /// The top bar: the title, "Paused" and the close button (Back with keys) (`topBar`).
@@ -617,58 +693,15 @@ fn top_bar(
     let keyed = matches!(state.input, InputKind::Keyboard | InputKind::Gamepad);
     let close_label = da_i18n::text("journal-close");
     let (journal, paused) = (da_i18n::text("journal-title"), da_i18n::text("hud-paused"));
-    let close = if keyed {
-        let symbols: Vec<Symbol> = state
-            .prompts
-            .close
-            .as_ref()
-            .map_or_else(Vec::new, Ctx::prompt_symbols);
-        let mut style = ctx.style(FontRole::Ui, 15.0);
-        style.weight = 600;
-        let back = Text {
-            words: da_i18n::text("common-back"),
-            role: FontRole::Ui,
-            style,
-            color: text::LIGHT,
-            max_width: None,
-        };
-        let symbols_w = ctx.symbols_width(&symbols, 4.0) / d;
-        let gap = if symbols.is_empty() { 0.0 } else { 8.0 };
-        let width = 8.0 + symbols_w + gap + ctx.text_width(&back) / d + 12.0;
-        let rect = RectF::new(bar.x + bar.width - width, mid - 22.0, width, 44.0);
-        let focused = state.focus == Some(ids::CLOSE);
-        let border = if focused {
-            gold::GOLD
-        } else {
-            panel::LINE_STRONG
-        };
-        items.extend(boxed(
-            dev(rect),
-            8.0 * d,
-            Paint::Solid(panel::P3),
-            Some((d, border)),
-        ));
-        let x = ctx.symbols(items, &symbols, (rect.x + 8.0) * d, mid * d, 4.0);
-        items.push(ctx.text(x + gap * d, mid * d, back));
-        hits.push(hit(ids::CLOSE, dev(rect), 3, Some(0)));
-        rect
-    } else {
-        let rect = RectF::new(bar.x + bar.width - 44.0, mid - 22.0, 44.0, 44.0);
-        let border = if state.focus == Some(ids::CLOSE) {
-            gold::GOLD
-        } else {
-            panel::LINE_STRONG
-        };
-        items.extend(boxed(
-            dev(rect),
-            22.0 * d,
-            Paint::Solid(panel::P3),
-            Some((d, border)),
-        ));
-        cross(items, dev(rect).center(), 6.5 * d, 2.4 * d, text::LIGHT);
-        hits.push(hit_circle(ids::CLOSE, dev(rect), 3, Some(0)));
-        rect
-    };
+    let close = close_button(
+        items,
+        hits,
+        &ctx,
+        state,
+        view,
+        (bar.x + bar.width, mid),
+        keyed,
+    );
     let paused_line = Text::new(&ctx, paused, FontRole::UiBold, 12.0, panel::P0);
     let pill_w = ctx.text_width(&paused_line) / d + 20.0;
     let pill_h = 12.0 * LINE_HEIGHT_EM + 8.0;
@@ -1651,6 +1684,7 @@ fn draw_tabs(
             radii,
         };
         let layer: &mut Vec<DrawItem> = if on { &mut *items } else { &mut *under };
+        let start = layer.len();
         if on {
             layer.push(shadow(
                 30,
@@ -1676,15 +1710,25 @@ fn draw_tabs(
             shape: shape.clone(),
             paint: Paint::Solid(tab_color(section)),
         });
-        if !on {
+        let id = tab_id(section);
+        // A click or a tap selects the tab: no ring for the pointer (W6).
+        let keyed = matches!(state.input, InputKind::Keyboard | InputKind::Gamepad);
+        let focused = keyed && state.focus == Some(id);
+        // A lifted tab takes its fastener with it, and no page lies on it.
+        let lifted = focused && state.focus_look.is_some();
+        if !on && !lifted {
             closed.push(shape.clone());
         }
-        let held = if on {
-            &mut fasteners
-        } else {
-            &mut closed_fasteners
-        };
-        fastener(held, frame, section, side, rect);
+        let mut own_fastener = Vec::new();
+        fastener(&mut own_fastener, frame, section, side, rect);
+        if !lifted {
+            let held = if on {
+                &mut fasteners
+            } else {
+                &mut closed_fasteners
+            };
+            held.append(&mut own_fastener);
+        }
         if side {
             // `writing-mode: vertical-rl; transform: rotate(180deg)`: the label reads from the
             // bottom up, a line turned −90° (answer A48).
@@ -1699,14 +1743,18 @@ fn draw_tabs(
             let top = rect.y + (rect.height - total) / 2.0;
             let cx = rect.x + area_w / 2.0;
             let center = frame.pt(cx, top + word_w / 2.0);
+            let transform = LayerTransform {
+                center,
+                degrees: -90.0,
+                ..LayerTransform::NONE
+            }
+            .on_pixels();
+            let center = transform.center;
             layer.push(DrawItem::PushLayer(Layer {
                 opacity: 255,
                 filter: None,
                 cache: None,
-                rotation: Some(Rotation {
-                    center,
-                    degrees: -90.0,
-                }),
+                transform: Some(transform),
                 fade: None,
             }));
             layer.push(ctx.text(center.x - word_w * k / 2.0, center.y, word));
@@ -1725,10 +1773,11 @@ fn draw_tabs(
                 small.symbols(layer, &symbols, at.x + (label_w + 4.0) * k, at.y, 4.0);
             }
         }
-        let id = tab_id(section);
-        // A click or a tap selects the tab: no ring for the pointer (W6).
-        let keyed = matches!(state.input, InputKind::Keyboard | InputKind::Gamepad);
-        if keyed && state.focus == Some(id) {
+        if lifted {
+            layer.append(&mut own_fastener);
+            let scale = crate::focus_look::NARROW_LIFT_SCALE;
+            crate::focus_look::wrap(layer, start, device, 10.0 * k, scale, k);
+        } else if focused {
             items.push(focus_ring(ctx, device, 10.0 * k));
         }
         #[expect(clippy::cast_possible_truncation, reason = "three tabs")]
@@ -1769,7 +1818,7 @@ fn draw_tabs(
 
 /// The side tab `index` of the book form, in journal px, without the part that reaches
 /// onto the page.
-fn side_tab(book: RectF, index: usize) -> RectF {
+pub(super) fn side_tab(book: RectF, index: usize) -> RectF {
     let (top, step) = side_tab_rhythm(book);
     #[expect(clippy::cast_precision_loss, reason = "three tabs")]
     let y = book.y + top + index as f32 * step;
@@ -1810,7 +1859,13 @@ const fn tab_reach(section: Section, side: bool) -> f32 {
 /// Map. It holds the part of the open tab that reaches onto the page ([`tab_reach`]); a
 /// closed tab has no such part, so the open page covers its fastener. `tab` is the tab box
 /// in journal px, without that part.
-fn fastener(items: &mut Vec<DrawItem>, frame: &Frame, section: Section, side: bool, tab: RectF) {
+pub(super) fn fastener(
+    items: &mut Vec<DrawItem>,
+    frame: &Frame,
+    section: Section,
+    side: bool,
+    tab: RectF,
+) {
     let reach = tab_reach(section, side);
     // The clip box is 24 × 60 at size 1, turned around its middle.
     let clip_at = |center: (f32, f32), rotation: f32, size: f32| Clip {

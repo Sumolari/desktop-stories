@@ -140,10 +140,16 @@ pub mod text {
     }
 
     /// The body of Save this game, split at the file name: the text before it and after it.
+    /// `in_app`: the app keeps the file in a folder of its own, not in the downloads.
     #[must_use]
-    pub fn save_body() -> (String, String) {
+    pub fn save_body(in_app: bool) -> (String, String) {
         const MARK: &str = "\u{1}";
-        let body = da_i18n::text_with("dialog-save-body", &[("file", MARK.into())]);
+        let id = if in_app {
+            "dialog-save-body-device"
+        } else {
+            "dialog-save-body"
+        };
+        let body = da_i18n::text_with(id, &[("file", MARK.into())]);
         match body.split_once(MARK) {
             Some((before, after)) => (before.to_owned(), after.to_owned()),
             None => (body, String::new()),
@@ -1912,6 +1918,19 @@ mod tests {
         dialogs.set_seed_text("5");
         dialogs.press(&mut core, &mut stack, DialogButton::WorldSize(3), T);
         assert_eq!(dialogs.seed_text(), "5", "the seed of the player stays");
+    }
+
+    /// The user (2026-12-22): on tvOS, Save this game does not name the downloads of a
+    /// browser.
+    #[test]
+    fn an_app_that_keeps_its_saves_names_no_browser() {
+        let (before, after) = super::text::save_body(true);
+        let browser = super::text::save_body(false);
+        assert_ne!((before.clone(), after.clone()), browser);
+        assert!(
+            !before.is_empty() && !after.is_empty(),
+            "the file name is inside"
+        );
     }
 
     #[test]

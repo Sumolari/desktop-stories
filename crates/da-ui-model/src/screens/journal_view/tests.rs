@@ -68,6 +68,7 @@ struct Fixture {
     prompts: JournalPrompts,
     lines: Vec<JournalEntry>,
     input: InputKind,
+    focus_look: Option<crate::focus_look::FocusLook>,
 }
 
 impl Fixture {
@@ -83,6 +84,7 @@ impl Fixture {
             ),
             lines,
             input: InputKind::Keyboard,
+            focus_look: None,
         }
     }
 
@@ -101,6 +103,7 @@ impl Fixture {
             teleports: &[],
             mention_named: &|_| None,
             face: &speaker_tile,
+            focus_look: self.focus_look,
         };
         screen.build(&view)
     }
@@ -275,6 +278,127 @@ fn a_click_on_a_tab_shows_no_focus_ring() {
     );
 }
 
+/// The user (2026-12-22): a lifted tab takes its fastener (the clip of People) with it.
+#[test]
+fn a_lifted_tab_holds_its_fastener() {
+    let mut fixture = Fixture::new(1920.0, 1080.0, many_talks(3));
+    fixture.focus_look = Some(crate::focus_look::FocusLook {
+        pull: (0.0, 0.0),
+        rise: 1.0,
+    });
+    let table = BindingTable::default();
+    let mut screen = JournalScreen::new();
+    fixture.build(&mut screen);
+    screen.remote_pad_down(
+        Control::Gamepad(GamepadButton::DPadUp),
+        &table,
+        Duration::ZERO,
+    );
+    assert_eq!(screen.focus(), Some(tab_id(Section::People)));
+    let out = fixture.build(&mut screen);
+    let lifts: Vec<&crate::Lift> = out
+        .part
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            DrawItem::Lift(lift) => Some(lift),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lifts.len(), 1, "one lifted tab");
+    let frame = Frame::new(&fixture.layout);
+    let mut clip = Vec::new();
+    let tab = book::side_tab(frame.shown_book(), 0);
+    book::fastener(&mut clip, &frame, Section::People, true, tab);
+    assert_ne!(clip.len(), 0, "People has a clip");
+    assert!(
+        lifts[0].items.ends_with(&clip),
+        "the clip is in the lifted tab"
+    );
+    let outside = out.part.items.iter().filter(|item| clip.contains(item));
+    assert_eq!(outside.count(), 0, "the clip is not under the lift too");
+}
+
+/// J2 in People: a swipe moves the focus over the page buttons that turn a page, and only
+/// the press turns the page (the user, 2026-12-22).
+#[test]
+fn a_remote_moves_over_the_page_buttons_and_the_press_turns_the_page() {
+    let fixture = Fixture::new(1920.0, 1080.0, many_talks(40));
+    let table = BindingTable::default();
+    let mut screen = JournalScreen::new();
+    let press = |screen: &mut JournalScreen, button| {
+        screen.remote_pad_down(Control::Gamepad(button), &table, Duration::ZERO)
+    };
+    fixture.build(&mut screen);
+    assert_eq!(screen.form(), Form::Book);
+    assert!(screen.page_count() > 5, "{} pages", screen.page_count());
+    assert_eq!(screen.page_buttons(), [ids::OLDER], "Newer turns no page");
+    press(&mut screen, GamepadButton::DPadRight);
+    assert_eq!(screen.focus(), Some(ids::OLDER));
+    press(&mut screen, GamepadButton::DPadRight);
+    assert_eq!(screen.focus(), Some(ids::OLDER));
+    assert_eq!(screen.page(), 0, "a swipe turns no page");
+    press(&mut screen, GamepadButton::South);
+    assert_eq!(screen.page(), 2);
+    fixture.build(&mut screen);
+    press(&mut screen, GamepadButton::DPadLeft);
+    assert_eq!(screen.focus(), Some(ids::NEWER));
+    press(&mut screen, GamepadButton::South);
+    assert_eq!(screen.page(), 0);
+    assert_eq!(
+        screen.focus(),
+        Some(ids::OLDER),
+        "Newer turns no page now: the focus goes to Older"
+    );
+    fixture.build(&mut screen);
+    press(&mut screen, GamepadButton::DPadLeft);
+    assert!(
+        screen.on_tabs(),
+        "left from the left button goes to the tabs"
+    );
+    press(&mut screen, GamepadButton::DPadRight);
+    press(&mut screen, GamepadButton::DPadDown);
+    assert_eq!(screen.focus(), Some(ids::OLDER));
+    press(&mut screen, GamepadButton::DPadUp);
+    assert!(screen.on_tabs(), "up goes to the tabs");
+}
+
+/// A move of the focus between the page buttons draws only the focus mark again, with and
+/// without the focus look.
+#[test]
+fn a_move_between_page_buttons_changes_only_the_focus_mark() {
+    for look in [
+        None,
+        Some(crate::focus_look::FocusLook {
+            pull: (0.0, 0.0),
+            rise: 1.0,
+        }),
+    ] {
+        let mut fixture = Fixture::new(1920.0, 1080.0, many_talks(40));
+        fixture.focus_look = look;
+        let table = BindingTable::default();
+        let mut screen = JournalScreen::new();
+        let press = |screen: &mut JournalScreen, button| {
+            screen.remote_pad_down(Control::Gamepad(button), &table, Duration::ZERO)
+        };
+        fixture.build(&mut screen);
+        press(&mut screen, GamepadButton::DPadRight);
+        press(&mut screen, GamepadButton::South);
+        let older = fixture.build(&mut screen);
+        press(&mut screen, GamepadButton::DPadLeft);
+        let newer = fixture.build(&mut screen);
+        assert_eq!(screen.focus(), Some(ids::NEWER));
+        assert!(!older.focus_mark.is_empty(), "a focus mark");
+        assert_ne!(older.focus_mark, newer.focus_mark);
+        assert_eq!(older.part.items, newer.part.items, "look {look:?}");
+        let lifted = newer
+            .focus_mark
+            .iter()
+            .any(|item| matches!(item, DrawItem::Lift(_)));
+        assert_eq!(lifted, look.is_some());
+    }
+}
+
 /// J2: on a Siri Remote, up from the top of a page moves the focus to the tabs; up and down
 /// choose a tab there, and right goes back to the page.
 #[test]
@@ -303,6 +427,11 @@ fn a_remote_moves_the_focus_to_the_tabs_and_back() {
     assert_eq!(screen.focus(), Some(tab_id(Section::Hints)));
     press(&mut screen, GamepadButton::DPadDown);
     assert_eq!(screen.section(), Section::Map);
+    assert_eq!(
+        fixture.build(&mut screen).focus,
+        Some(tab_id(Section::Map)),
+        "one focus: the tab, not a place of the map"
+    );
     press(&mut screen, GamepadButton::DPadRight);
     assert!(!screen.on_tabs(), "right goes back to the page");
     press(&mut screen, GamepadButton::DPadUp);
@@ -502,6 +631,20 @@ fn prompts_follow_the_input() {
     assert!(pad.previous_section.is_some() && pad.next_section.is_some());
     let mouse = journal_prompts(InputKind::Mouse, &table, PadFamily::Xbox, KeyStyle::Names);
     assert!(mouse.close.is_none() && mouse.newer.is_none());
+    for family in [PadFamily::SiriRemote, PadFamily::SiriRemoteTouch] {
+        let remote = journal_prompts(InputKind::Gamepad, &table, family, KeyStyle::Names);
+        assert!(
+            matches!(
+                remote.close,
+                Some(PromptSymbol::Pad(crate::input::symbols::PadGlyph::Remote {
+                    part: crate::input::symbols::RemotePart::Back,
+                    ..
+                }))
+            ),
+            "Back shows the Back or MENU button of the remote: {:?}",
+            remote.close
+        );
+    }
 }
 
 /// The number of decorations of a page.

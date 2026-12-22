@@ -50,7 +50,24 @@ const WARM_AFTER: Duration = Duration::from_millis(500);
 pub(super) const TERRAINS_PER_FRAME: usize = 2;
 
 /// The world, the scene size and the journal length of a journal warm-up.
-type WarmKey = (i32, (u32, u32), usize);
+/// The world, the scene size, the journal length, and for an open journal (with the focus
+/// look) its view: whether the focus is on its tabs, the section, the page and the focus.
+type WarmKey = (i32, (u32, u32), usize, Option<OpenView>);
+
+type OpenView = (bool, Section, usize, Option<crate::WidgetId>);
+
+/// A journal state for the warm-up (`Ui::warm_journal`).
+#[derive(Clone, Copy)]
+enum Preview {
+    /// A section of the closed journal, as it opens.
+    Closed(Section),
+    /// A section with the focus on its tab.
+    Tab(Section),
+    /// The focus on a page button of People.
+    Focus(crate::WidgetId),
+    /// The press on the focused page button of People: the next page.
+    Press(crate::WidgetId),
+}
 use crate::a11y::A11yAction;
 use crate::dialogs::{
     DialogAnswer, DialogEffect, DialogId, Dialogs, dialog_answer_for_chord, dialog_placement,
@@ -97,6 +114,8 @@ pub(super) struct ScreensView {
     pages: u64,
     /// New game: the seed field is in the spotlight.
     seed_spotlight: bool,
+    /// The focus look is on (its thumb and rise change only the lifted part).
+    focus_look: bool,
 }
 
 /// A screen with its own view state, on top.
@@ -443,10 +462,11 @@ impl Ui {
             teleports: &teleports,
             mention_named: &mention_named,
             face: &face,
+            focus_look: self.focus_look,
         })
     }
 
-    /// The journal part for the renderer to warm up (`FrameOut::warm`): for each world,
+    /// The journal parts for the renderer to warm up (`FrameOut::warm`): for each world,
     /// scene size and journal length, one section in each frame (the section that opens
     /// first, then the others), on a frame with no screen, after the terrains of the world
     /// map are ready (`Self::prepare_terrains`), and [`WARM_AFTER`] after the last change
@@ -454,6 +474,12 @@ impl Ui {
     /// for the player. The first view of each section then makes no glyph pictures, shadow
     /// masks or meshes. The build of another section works on the journal state and then
     /// puts the state back as it was.
+    ///
+    /// With the focus look (tvOS), also while the journal is open, the states that one input
+    /// can show next ([`Self::open_previews`]). The parts are as in the scene, with their GPU
+    /// picture keys (`Self::keep_journal_pictures`): the GPU draws their pictures in the
+    /// warm-up, so that a new section, a page button and its page take one frame (the user,
+    /// 2026-12-22).
     pub(super) fn warm_journal(
         &mut self,
         play: &Play,
@@ -461,14 +487,24 @@ impl Ui {
         input: InputKind,
         size: (u32, u32),
         time: Duration,
-    ) -> Option<Part> {
+    ) -> Option<Vec<Part>> {
         let length = play.journal().len();
         if self.modal.journal_since.0 != length {
             self.modal.journal_since = (length, time);
         }
-        let key = (play.world_seed()?, size, length);
-        if !self.screens().is_empty()
-            || time.saturating_sub(self.modal.journal_since.1) < WARM_AFTER
+        let journal = &self.modal.journal;
+        let open = match self.screens() {
+            [] => None,
+            [ScreenId::Journal] if self.focus_look.is_some() => Some((
+                journal.on_tabs(),
+                journal.section(),
+                journal.page(),
+                journal.focus(),
+            )),
+            _ => return None,
+        };
+        let key = (play.world_seed()?, size, length, open);
+        if time.saturating_sub(self.modal.journal_since.1) < WARM_AFTER
             || !self.modal.terrain_queue.is_empty()
             || self.modal.terrain_world != Some(key.0)
         {
@@ -478,24 +514,65 @@ impl Ui {
             Some((warmed, done)) if warmed == key => done,
             _ => 0,
         };
-        let current = self.modal.journal.section();
-        let section = std::iter::once(current)
-            .chain(Section::ALL.into_iter().filter(|&one| one != current))
-            .nth(done)?;
+        let preview = self.open_previews(open.is_some()).get(done).copied()?;
         self.modal.warmed = Some((key, done + 1));
-        let saved = (section != current).then(|| self.modal.journal.clone());
-        if saved.is_some() {
-            let _ = self.modal.journal.set_section(section);
+        let journal = &mut self.modal.journal;
+        // The build of the section that shows keeps its state, as the next build of it.
+        let saved = (!matches!(preview, Preview::Closed(section) if section == journal.section()))
+            .then(|| journal.clone());
+        match preview {
+            Preview::Closed(section) => {
+                if section != journal.section() {
+                    let _ = journal.set_section(section);
+                }
+            }
+            Preview::Tab(section) => journal.preview_section(section),
+            Preview::Focus(id) => journal.preview_focus(id),
+            Preview::Press(id) => journal.preview_press(id),
         }
         let family = self.pad_family(self.tracker.gamepad_id());
         let key_style = self.platform.key_style();
-        let part = self
-            .journal_out(play, layout, input, family, key_style)
-            .part;
+        let mut out = self.journal_out(play, layout, input, family, key_style);
         if let Some(saved) = saved {
             self.modal.journal = saved;
         }
-        Some(part)
+        let mark = out.take_focus_mark();
+        let mut parts = vec![out.take_chrome(), out.part];
+        parts.extend(mark);
+        crate::focus_look::resolve(&mut parts, self.focus_look);
+        self.keep_journal_pictures(&mut parts);
+        Some(parts)
+    }
+
+    /// The states of the journal for the warm-up, the likely first. Closed: each section, the
+    /// one that opens first. Open: what one move or press shows: on the tabs, the other
+    /// sections; in the page, the page that the focused page button turns to, the focus on
+    /// the other page buttons, and each section with the focus on its tab (the move to the
+    /// tabs takes the tab out of the section picture).
+    fn open_previews(&self, open: bool) -> Vec<Preview> {
+        let journal = &self.modal.journal;
+        let current = journal.section();
+        let sections =
+            std::iter::once(current).chain(Section::ALL.into_iter().filter(|&one| one != current));
+        if !open {
+            return sections.map(Preview::Closed).collect();
+        }
+        if journal.on_tabs() {
+            return sections.skip(1).map(Preview::Tab).collect();
+        }
+        let buttons = journal.page_buttons();
+        let focus = journal.focus().filter(|id| buttons.contains(id));
+        focus
+            .map(Preview::Press)
+            .into_iter()
+            .chain(
+                buttons
+                    .into_iter()
+                    .filter(|&id| Some(id) != focus)
+                    .map(Preview::Focus),
+            )
+            .chain(sections.map(Preview::Tab))
+            .collect()
     }
 
     /// At each frame with no screen: the terrains of a few zones of the world map, so that
@@ -618,6 +695,7 @@ impl Ui {
             can_save: play.can_save_world(),
             pages: self.modal.pages,
             seed_spotlight: self.seed_spotlight(),
+            focus_look: self.focus_look.is_some(),
         }
     }
 
@@ -727,11 +805,13 @@ impl Ui {
             items_scroll: self.modal.items_scroll,
             seed_spotlight: self.seed_spotlight(),
             files: self.game_files.clone().unwrap_or_default(),
+            saves_in_app: self.platform == crate::ui::Platform::TvOs,
         };
         let (width, height) = super::device_size(&layout.viewport);
         let window = IntRect::new(0, 0, width, height);
         let mut nodes = Vec::new();
         let mut own_focus = None;
+        let mut focus_mark = None;
         for (index, &screen) in screens.iter().enumerate() {
             let top = index == top_index;
             let ctx = SheetCtx {
@@ -739,14 +819,22 @@ impl Ui {
                 painter: self.painter.as_ref(),
                 placement: dialog_placement(Some(layout.options_popup)),
                 focus: if top { self.focus } else { None },
-                continue_prompt: state.continue_prompt.clone(),
+                // With the focus look, the lift shows what a press does.
+                continue_prompt: if self.focus_look.is_some() {
+                    None
+                } else {
+                    state.continue_prompt.clone()
+                },
                 back_prompt: back_prompt.clone(),
                 second_prompt: second_prompt.clone(),
+                focus_look: if top { self.focus_look } else { None },
             };
             let page = match screen {
                 ScreenId::Journal => {
-                    let built = self.journal_out(play, layout, input, family, key_style);
+                    let mut built = self.journal_out(play, layout, input, family, key_style);
                     self.modal.screen_tiles.extend(&built.tiles);
+                    out.parts.push(built.take_chrome());
+                    focus_mark = built.take_focus_mark();
                     (built.part, built.hits, built.node, built.focus)
                 }
                 ScreenId::Options => {
@@ -818,6 +906,7 @@ impl Ui {
             };
             let (part, hits, node, focus) = page;
             out.parts.push(part);
+            out.parts.extend(focus_mark.take());
             if top {
                 out.hits.extend(hits);
                 nodes = vec![node];

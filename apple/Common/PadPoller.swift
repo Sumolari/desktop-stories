@@ -6,6 +6,17 @@ import GameController
 final class PadPoller {
     private var numbers: [ObjectIdentifier: UInt32] = [:]
     private var nextNumber: UInt32 = 0
+    /// MENU of a Siri Remote is down. tvOS gives MENU of a coalesced remote to UIKit as a
+    /// press, not to the remote of the Game Controller framework; the view gives it here.
+    /// A press that ends before the next poll still shows down in that poll.
+    var remoteMenu = false {
+        didSet {
+            if remoteMenu {
+                menuSeen = false
+            }
+        }
+    }
+    private var menuSeen = true
 
     func poll(game: Game, timeMs: Double) {
         var seen = Set<ObjectIdentifier>()
@@ -13,7 +24,8 @@ final class PadPoller {
             let state: (id: String, buttons: [Float], axes: [Float])
             if let pad = controller.extendedGamepad {
                 state = (Self.name(controller), Self.buttons(pad), Self.axes(pad))
-            } else if let remote = Self.remote(controller) {
+            } else if let remote = Self.remote(controller, menu: remoteMenu || !menuSeen) {
+                menuSeen = true
                 state = remote
             } else {
                 continue
@@ -39,14 +51,20 @@ final class PadPoller {
     /// A Siri Remote, in the slots of decisions/input-siri-remote.md: the press is South,
     /// Play/Pause is West, Back or MENU is Start, and the place of the thumb on the touch
     /// surface is the left stick (the UI walks when it is out of the dead zone of the
-    /// stick). The ids are the convention of `da_ui_model::input::gamepad_ids`.
-    private static func remote(_ controller: GCController)
+    /// stick). The ids are the convention of `da_ui_model::input::gamepad_ids`. By default
+    /// tvOS joins the Siri Remote and the Control Center remote of a phone into one
+    /// "coalesced" remote; its kind then comes from its inputs: only the clickpad of the 2nd
+    /// generation has a cardinal pad.
+    private static func remote(_ controller: GCController, menu: Bool)
         -> (id: String, buttons: [Float], axes: [Float])? {
         #if os(tvOS)
         let id: String
         switch controller.productCategory {
         case GCProductCategorySiriRemote1stGen: id = "Siri Remote (1st generation)"
         case GCProductCategorySiriRemote2ndGen: id = "Siri Remote (2nd generation)"
+        case GCProductCategoryCoalescedRemote:
+            id = controller.physicalInputProfile.dpads[GCInputDirectionalCardinalDpad] == nil
+                ? "Siri Remote (1st generation)" : "Siri Remote (2nd generation)"
         default: return nil
         }
         guard let pad = controller.microGamepad else { return nil }
@@ -55,7 +73,7 @@ final class PadPoller {
         var buttons = [Float](repeating: 0, count: 17)
         buttons[0] = pad.buttonA.value
         buttons[2] = pad.buttonX.value
-        buttons[9] = pad.buttonMenu.value
+        buttons[9] = max(pad.buttonMenu.value, menu ? 1 : 0)
         return (id, buttons, [pad.dpad.xAxis.value, -pad.dpad.yAxis.value, 0, 0])
         #else
         return nil

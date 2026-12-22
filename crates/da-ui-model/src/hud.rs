@@ -229,6 +229,9 @@ pub struct HudState {
     pub paused: bool,
     /// Push mode of the Siri Remote is on (a held Play/Pause): the selected-item panel says so.
     pub push_mode: bool,
+    /// The part of the hold of Play/Pause for push mode (`RemoteInput::push_hold`), in
+    /// steps of 5 %: the HOLD tag of the legend fills with it.
+    pub push_hold: Option<u8>,
     pub bubble: Option<BubbleState>,
     pub touch: TouchState,
     /// Debug mode: the badge shows this zone number.
@@ -278,6 +281,7 @@ impl Default for HudState {
             muted: false,
             paused: false,
             push_mode: false,
+            push_hold: None,
             bubble: None,
             touch: TouchState::default(),
             debug_zone: None,
@@ -480,7 +484,7 @@ type Kept<K> = Option<(K, Layout, da_i18n::Language, HudOut)>;
 /// [`build_kept`]): their builds measure much text.
 #[derive(Debug, Default)]
 pub struct HudCache {
-    legend: Kept<(Vec<LegendItem>, InputKind)>,
+    legend: Kept<(Vec<LegendItem>, InputKind, Option<u8>)>,
     health: Kept<InventoryKey>,
     inventory: Kept<InventoryKey>,
 }
@@ -589,7 +593,7 @@ pub fn build_kept(
     if state.frame_graph.is_some() {
         frame_graph::build(&mut out, state, &ctx);
     } else {
-        let legend_key = (state.legend.clone(), state.input);
+        let legend_key = (state.legend.clone(), state.input, state.push_hold);
         kept(&mut cache.legend, legend_key, layout, &mut out, |piece| {
             legend::build(piece, state, &ctx);
         });

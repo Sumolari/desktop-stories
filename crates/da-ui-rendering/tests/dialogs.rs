@@ -18,6 +18,7 @@ use da_input::{Control, GamepadButton};
 use da_ui_model::dialogs::{
     DialogCore, DialogId, Dialogs, GameView, SeedKey, SeedPad, dialog_placement,
 };
+use da_ui_model::focus_look::{self, FocusLook};
 use da_ui_model::hud::{HudItem, TILES_PER_ROW};
 use da_ui_model::input::gamepad_ids::PadFamily;
 use da_ui_model::input::prompts::PromptSymbol;
@@ -233,6 +234,7 @@ fn draw_on(
         xbox,
         over_the_hud,
         seed_spotlight: false,
+        lifted: false,
     };
     draw_picture(&picture, &state)
 }
@@ -248,6 +250,32 @@ struct Picture {
     xbox: bool,
     over_the_hud: bool,
     seed_spotlight: bool,
+    /// The focus look of tvOS, with the thumb a little to the right.
+    lifted: bool,
+}
+
+/// The focus look with the thumb a little to the right of the place of the last focus step.
+const THUMB_RIGHT: FocusLook = FocusLook {
+    pull: (0.4, 0.0),
+    rise: 1.0,
+};
+
+/// The HUD picture, or the page color.
+fn under_the_dialog(window: IntRect, over_the_hud: bool) -> DrawItem {
+    if over_the_hud {
+        DrawItem::Image(Image {
+            texture: TextureId::Art,
+            source: window,
+            dest: window,
+            rotation_deg: 0.0,
+            opacity: u8::MAX,
+        })
+    } else {
+        DrawItem::FillRect {
+            rect: window,
+            color: theme::PAGE,
+        }
+    }
 }
 
 /// `picture` of the dialogs in `state`.
@@ -261,6 +289,7 @@ fn draw_picture(picture: &Picture, state: &Dialogs) -> Pixmap {
         xbox,
         over_the_hud,
         seed_spotlight,
+        lifted,
     } = *picture;
     let layout = compute_layout(viewport);
     let pad = |button| {
@@ -283,6 +312,7 @@ fn draw_picture(picture: &Picture, state: &Dialogs) -> Pixmap {
         },
         back_prompt: pad(GamepadButton::East),
         second_prompt: pad(GamepadButton::West),
+        focus_look: lifted.then_some(THUMB_RIGHT),
     };
     let extras = DialogExtras {
         can_save,
@@ -301,6 +331,7 @@ fn draw_picture(picture: &Picture, state: &Dialogs) -> Pixmap {
         items_scroll: None,
         seed_spotlight,
         files: files(),
+        saves_in_app: false,
     };
     let sheet = dialog_view::build(&ctx, state, dialog, &extras).expect("a dialog sheet");
     #[expect(
@@ -310,27 +341,14 @@ fn draw_picture(picture: &Picture, state: &Dialogs) -> Pixmap {
     )]
     let (width, height) = (viewport.width as u32, viewport.height as u32);
     let window = IntRect::new(0, 0, width, height);
-    let scene = Scene {
+    let mut scene = Scene {
         width,
         height,
         parts: vec![
             Part {
                 id: PartId(1),
                 bounds: window,
-                items: vec![if over_the_hud {
-                    DrawItem::Image(Image {
-                        texture: TextureId::Art,
-                        source: window,
-                        dest: window,
-                        rotation_deg: 0.0,
-                        opacity: u8::MAX,
-                    })
-                } else {
-                    DrawItem::FillRect {
-                        rect: window,
-                        color: theme::PAGE,
-                    }
-                }],
+                items: vec![under_the_dialog(window, over_the_hud)],
             },
             Part {
                 id: PartId(200),
@@ -339,6 +357,7 @@ fn draw_picture(picture: &Picture, state: &Dialogs) -> Pixmap {
             },
         ],
     };
+    focus_look::resolve(&mut scene.parts, ctx.focus_look);
     let mut renderer = CpuRenderer::new();
     renderer.set_device_pixel_ratio(1.0);
     renderer.set_text(Rc::clone(&text));
@@ -510,6 +529,35 @@ fn pause_menu_on_tv() {
     );
 }
 
+/// tvOS with the Siri Remote: the focused row lifts, its letters stay sharp, and the light of
+/// the thumb stays under them (decision 74).
+#[test]
+fn pause_menu_on_tv_with_the_focus_look() {
+    let tv = Viewport::new(1920.0, 1080.0, 1.0)
+        .with_tv(true)
+        .with_safe_area(Insets {
+            top: 60.0,
+            right: 80.0,
+            bottom: 60.0,
+            left: 80.0,
+        });
+    let picture = Picture {
+        viewport: tv,
+        dialog: DialogId::Pause,
+        can_save: true,
+        count: 5,
+        focus: widget_id::PAUSE_JOURNAL,
+        xbox: true,
+        over_the_hud: false,
+        seed_spotlight: false,
+        lifted: true,
+    };
+    check_golden(
+        "dialog-pause-tv-lifted-1920x1080",
+        &draw_picture(&picture, &dialogs(DialogId::Pause, true)),
+    );
+}
+
 /// New game where one column does not fit: two columns on the TV, and two columns with the
 /// world sizes in one row on a phone in landscape.
 #[test]
@@ -602,6 +650,7 @@ fn the_seed_field_in_the_spotlight_with_its_pad() {
             xbox,
             over_the_hud: false,
             seed_spotlight: true,
+            lifted: false,
         };
         check_golden(
             &format!("dialog-new-game-seed-{name}"),

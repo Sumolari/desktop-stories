@@ -182,6 +182,7 @@ impl Fixture {
             teleports: &self.teleports,
             mention_named: &|_| None,
             face: &speaker_tile,
+            focus_look: None,
         })
     }
 
@@ -325,6 +326,55 @@ fn arrows_move_the_selection_and_esc_closes_the_details_first() {
     assert!(screen.map.details_open());
     screen.key(&ScreenKey::down(KeyCode::Escape), &table);
     assert!(!screen.map.details_open());
+}
+
+/// A move of the selection changes only the focus mark over the section: the GPU keeps the
+/// picture of the section (the Apple TV HD took 40 to 60 ms to draw it again). The open
+/// details bubble goes over the ring, so the ring is then in the section.
+#[test]
+fn a_move_of_the_selection_changes_only_the_focus_mark() {
+    let mut fixture = Fixture::book();
+    fixture.map = Some(fake_map());
+    let (mut screen, _) = fixture.open(Section::Map);
+    let table = BindingTable::default();
+    let before = fixture.build(&mut screen);
+    screen.key(&ScreenKey::down(KeyCode::ArrowRight), &table);
+    let after = fixture.build(&mut screen);
+    assert!(!before.focus_mark.is_empty(), "a focus mark");
+    assert_ne!(before.focus_mark, after.focus_mark);
+    assert_eq!(before.part.items, after.part.items);
+    screen.key(&ScreenKey::down(KeyCode::Enter), &table);
+    let details = fixture.build(&mut screen);
+    assert!(
+        details.focus_mark.is_empty(),
+        "the ring is under the bubble"
+    );
+}
+
+/// A move of the focus between the cards of Hints draws only the focus mark again.
+#[test]
+fn a_move_between_cards_changes_only_the_focus_mark() {
+    let mut fixture = Fixture::book();
+    (fixture.lines, fixture.requests) = requests(3, |_| false);
+    let (mut screen, _) = fixture.open(Section::Hints);
+    let table = BindingTable::default();
+    let tab_to = |screen: &mut JournalScreen, index| {
+        for _ in 0..20 {
+            if screen.focus() == card_id(index) {
+                return fixture.build(screen);
+            }
+            screen.key(&ScreenKey::down(KeyCode::Tab), &table);
+            fixture.build(screen);
+        }
+        panic!("Tab gives no focus to card {index}");
+    };
+    let first = tab_to(&mut screen, 0);
+    let second = tab_to(&mut screen, 1);
+    assert_eq!(first.focus, card_id(0));
+    assert_eq!(second.focus, card_id(1));
+    assert!(!first.focus_mark.is_empty(), "a focus mark");
+    assert_ne!(first.focus_mark, second.focus_mark);
+    assert_eq!(first.part.items, second.part.items);
 }
 
 #[test]

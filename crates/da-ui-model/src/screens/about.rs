@@ -150,12 +150,6 @@ impl AboutScreen {
     pub fn build(&mut self, view: &AboutView<'_>) -> PageOut {
         let layout = view.sheet.layout;
         let painter = view.sheet.painter;
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "a device pixel ratio fits in f32"
-        )]
-        let k = layout.viewport.dpr as f32;
-        self.k = k;
         let ctx = SheetCtx {
             layout,
             painter,
@@ -164,7 +158,12 @@ impl AboutScreen {
             continue_prompt: view.sheet.continue_prompt.clone(),
             back_prompt: view.sheet.back_prompt.clone(),
             second_prompt: view.sheet.second_prompt.clone(),
+            focus_look: view.sheet.focus_look,
         };
+        // The device px of one sheet unit: the texts of the notices grow with the sheet on
+        // tvOS.
+        let k = ctx.draw().s;
+        self.k = k;
         let frame = Sheet {
             width: 560.0,
             gap: 16.0,
@@ -174,11 +173,6 @@ impl AboutScreen {
             }),
             ..Sheet::new(ids::DIALOG, da_i18n::text("dialog-about"))
         };
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "a window height fits in f32"
-        )]
-        let notices_height = (0.42 * layout.viewport.height as f32).min(360.0);
         let note_style = RichStyle {
             text: josefin(14.0, k),
             link: josefin(14.0, k),
@@ -188,7 +182,7 @@ impl AboutScreen {
             k,
             picture_scale: 1,
         };
-        let blocks = |notes_height: f32| {
+        let blocks = |notes_height: f32, notices_height: f32| {
             [
                 Block::Title {
                     text: da_i18n::text("dialog-about"),
@@ -217,9 +211,21 @@ impl AboutScreen {
             builder.plain(note(), &note_style);
             13.0 + 8.0 + 4.0 + builder.finish().height / k
         };
-        let first = sheet::build(&ctx, &frame, &blocks(13.0 + 12.0 + 14.0 * 1.4));
+        let first = sheet::build(&ctx, &frame, &blocks(13.0 + 12.0 + 14.0 * 1.4, 120.0));
         let notes_width = first.slot(NOTES_SLOT).map_or(400.0 * k, |rect| rect.width);
-        let mut out = sheet::build(&ctx, &frame, &blocks(notes_height(notes_width)));
+        let notes = notes_height(notes_width);
+        // The notices take up to 42 % of the window (360 sheet units at most), less when the
+        // dialog does not fit in the window then.
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a window height fits in f32"
+        )]
+        let window = layout.viewport.height as f32 * layout.viewport.dpr as f32 / k;
+        let mut notices = (0.42 * window).min(360.0);
+        while notices > 120.0 && !sheet::fits(&ctx, &frame, &blocks(notes, notices)) {
+            notices = (notices - 20.0).max(120.0);
+        }
+        let mut out = sheet::build(&ctx, &frame, &blocks(notes, notices));
         let mut node = out
             .node
             .take()

@@ -14,6 +14,7 @@
 
 pub mod a11y;
 pub mod dialogs;
+pub mod focus_look;
 pub mod fog;
 pub mod hit;
 pub mod hud;
@@ -611,10 +612,10 @@ pub struct Layer {
     /// With a key, the back end can keep the drawn layer and draw it again with no work
     /// (static backgrounds; section 3.4 of the plan).
     pub cache: Option<CacheKey>,
-    /// The drawn layer turns by this rotation when it blends (CSS `transform: rotate()`). The
-    /// part bounds must hold the items before the turn, and the turned result.
-    pub rotation: Option<Rotation>,
-    /// The drawn layer fades out toward the top and the bottom of a band, before the turn.
+    /// The drawn layer turns, grows and moves by this transform when it blends (CSS
+    /// `transform`). The part bounds must hold the items before the transform, and the result.
+    pub transform: Option<LayerTransform>,
+    /// The drawn layer fades out toward the top and the bottom of a band, before the transform.
     pub fade: Option<Fade>,
 }
 
@@ -664,16 +665,60 @@ impl Fade {
     }
 }
 
-/// A turn around a point, clockwise for positive degrees (as CSS `rotate()` on the screen).
+/// A transform around `center`: a scale by `scale`, then a turn by `degrees` (clockwise
+/// for positive degrees, as CSS `rotate()` on the screen), then a move by `offset`.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Rotation {
+pub struct LayerTransform {
     pub center: PointF,
     pub degrees: f32,
+    pub scale: f32,
+    pub offset: PointF,
+}
+
+impl LayerTransform {
+    /// No change.
+    pub const NONE: Self = Self {
+        center: PointF { x: 0.0, y: 0.0 },
+        degrees: 0.0,
+        scale: 1.0,
+        offset: PointF { x: 0.0, y: 0.0 },
+    };
+
+    /// The transform with its center and move on whole pixels. A turn of a multiple of 90°
+    /// then puts each pixel of the layer on a pixel of the target: else each pixel mixes
+    /// two, and the turned labels of the journal tabs were soft (the user, 2026-12-22).
+    #[must_use]
+    pub fn on_pixels(self) -> Self {
+        let round = |point: PointF| PointF::new(point.x.round(), point.y.round());
+        Self {
+            center: round(self.center),
+            offset: round(self.offset),
+            ..self
+        }
+    }
+
+    /// Where the transform puts `point`.
+    #[must_use]
+    pub fn apply(&self, point: PointF) -> PointF {
+        let (sin, cos) = self.degrees.to_radians().sin_cos();
+        let (dx, dy) = (
+            (point.x - self.center.x) * self.scale,
+            (point.y - self.center.y) * self.scale,
+        );
+        PointF::new(
+            self.center.x + self.offset.x + dx * cos - dy * sin,
+            self.center.y + self.offset.y + dx * sin + dy * cos,
+        )
+    }
 }
 
 /// One thing to draw.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DrawItem {
+    /// The items of the focused control with the focus look of tvOS. The UI turns it into
+    /// the lifted control in a part of its own ([`focus_look::resolve`]) before a back end
+    /// gets the scene, so a back end never draws one.
+    Lift(Lift),
     /// Fill a rectangle with one color.
     FillRect {
         rect: IntRect,
@@ -698,6 +743,17 @@ pub enum DrawItem {
     PushLayer(Layer),
     PopLayer,
     Backdrop(Backdrop),
+}
+
+/// The focused control of a [`DrawItem::Lift`]: its device form, the scale of its lift, the
+/// device px of one CSS px, and its items.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lift {
+    pub rect: RectF,
+    pub radius: f32,
+    pub scale: f32,
+    pub px: f32,
+    pub items: Vec<DrawItem>,
 }
 
 /// The id of a [`Part`], stable from frame to frame.
@@ -1089,7 +1145,7 @@ mod tests {
             opacity: 128,
             filter: None,
             cache: None,
-            rotation: None,
+            transform: None,
             fade: None,
         };
         let clip = Shape::Rect(RectF::from(rect));

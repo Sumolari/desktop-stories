@@ -481,7 +481,7 @@ fn layer(opacity: u8, filter: Option<Filter>, cache: Option<CacheKey>) -> DrawIt
         opacity,
         filter,
         cache,
-        rotation: None,
+        transform: None,
         fade: None,
     })
 }
@@ -633,6 +633,18 @@ fn golden_shadows() {
     check_golden("cpu_shadows", &render(&scene));
 }
 
+/// A layer grows and moves around its center when it blends (the focus lift of tvOS).
+#[test]
+fn a_lifted_layer_grows_and_moves_around_its_center() {
+    let pixmap = render(&scenes::lifted_layer());
+    for (x, y, red) in scenes::LIFTED_PIXELS {
+        let pixel = pixmap.pixel(x, y).expect("in the frame");
+        let is_red = (pixel.red(), pixel.green(), pixel.blue())
+            == (scenes::RED.r, scenes::RED.g, scenes::RED.b);
+        assert_eq!(is_red, red, "pixel {x}, {y}: {pixel:?}");
+    }
+}
+
 /// A48, A54: a layer turns as one picture when it blends.
 #[test]
 fn golden_turned_layers() {
@@ -671,7 +683,7 @@ fn the_game_view_pixels_equal_the_picture_at_the_integer_scale() {
             opacity: 230,
             filter: Some(Filter::Sepia { amount: 0.6 }),
             cache: None,
-            rotation: None,
+            transform: None,
             fade: None,
         }),
         DrawItem::PushClip(Shape::Rect(view.into())),

@@ -274,3 +274,194 @@ final class Bench {
         }
     }
 }
+
+/// Debug builds, `--perf-log`: each second, the console gets the frames of that second, the
+/// work of a frame (mean, p95 and max), the CPU share of the process, and the mean time of
+/// each part of a frame in the Rust core (`Game.uiTiming`). For measures of real use, as a
+/// player moves the focus with the Siri Remote.
+final class PerfLog {
+    private let game: Game
+    private var frameStart: Double?
+    private var secondStart: Double?
+    private var frames = 0
+    private var work: [Double] = []
+    private var cpuStart = 0.0
+
+    private init(game: Game) {
+        self.game = game
+    }
+
+    static func fromArguments(game: Game) -> PerfLog? {
+        #if DEBUG
+        guard ProcessInfo.processInfo.arguments.contains("--perf-log") else { return nil }
+        return PerfLog(game: game)
+        #else
+        return nil
+        #endif
+    }
+
+    func frame(now: Double) {
+        frameStart = now
+        frames += 1
+        guard let start = secondStart else {
+            begin(now: now)
+            return
+        }
+        guard now - start >= 1000 else { return }
+        let cpu = Self.cpuMs() - cpuStart
+        let sorted = work.sorted()
+        let mean = sorted.isEmpty ? 0 : sorted.reduce(0, +) / Double(sorted.count)
+        let p95 = sorted.isEmpty ? 0 : sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))]
+        let seconds = (now - start) / 1000
+        print(String(
+            format: "perf: %.1f fps, work %.2f ms (p95 %.2f, max %.2f), CPU %.0f%%; %@",
+            Double(frames - 1) / seconds, mean, p95, sorted.last ?? 0,
+            cpu / (now - start) * 100, game.uiTiming()))
+        begin(now: now)
+    }
+
+    func frameDone() {
+        guard let frameStart else { return }
+        work.append(GameSession.now - frameStart)
+    }
+
+    private func begin(now: Double) {
+        secondStart = now
+        frames = 1
+        work = []
+        cpuStart = Self.cpuMs()
+        _ = game.uiTiming()
+    }
+
+    private static func cpuMs() -> Double {
+        Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)) / 1_000_000
+    }
+}
+
+/// Debug builds, `--perf-journal`: a scripted Siri Remote opens the journal, moves the
+/// focus to the tabs, holds and moves the thumb, and swipes over the tabs, while the app
+/// measures the frames of each step and logs them (`perf-journal:` lines). The steps and
+/// their start times in seconds are in `steps`.
+final class PerfScript {
+    private struct Step {
+        let name: String
+        let start: Double
+        /// A button that goes down at the start of the step for 0.1 s (W3C slot).
+        let press: Int?
+        /// The thumb on the touch surface at `t` seconds into the step, or nil.
+        let thumb: ((Double) -> (Float, Float))?
+    }
+
+    private static let id = "Siri Remote (1st generation)"
+    /// The W3C slots of the remote buttons.
+    private enum Slot {
+        static let press = 0
+        static let menu = 9
+        static let down = 13
+    }
+    private let steps: [Step] = [
+        Step(name: "game, no input", start: 0, press: nil, thumb: nil),
+        Step(name: "pause menu", start: 5, press: Slot.menu, thumb: nil),
+        Step(name: "focus to Journal", start: 7, press: Slot.down, thumb: nil),
+        Step(name: "focus to Journal 2", start: 7.5, press: Slot.down, thumb: nil),
+        Step(name: "journal opens", start: 8, press: Slot.press, thumb: nil),
+        Step(name: "journal, no input", start: 9.5, press: nil, thumb: nil),
+        Step(name: "focus to the tabs", start: 13, press: nil, thumb: { t in
+            let phase = t.truncatingRemainder(dividingBy: 0.5)
+            return phase < 0.35 ? (Float(0.9 - 5 * phase), 0.05) : (0, 0)
+        }),
+        Step(name: "tabs, no input", start: 17, press: nil, thumb: nil),
+        Step(name: "thumb held, small moves", start: 20, press: nil, thumb: { t in
+            (0.1 + 0.15 * Float(cos(t * 3)), 0.1 + 0.15 * Float(sin(t * 3)))
+        }),
+        Step(name: "swipes over the tabs", start: 26, press: nil, thumb: { t in
+            let phase = t.truncatingRemainder(dividingBy: 2) / 2
+            return (0.05, Float(phase < 0.5 ? -0.8 + 3.2 * phase : 2.4 - 3.2 * phase))
+        }),
+        Step(name: "thumb off", start: 34, press: nil, thumb: nil),
+        Step(name: "end", start: 38, press: nil, thumb: nil),
+    ]
+    private let game: Game
+    private var begin: Double?
+    private var index = 0
+    private var frameStart: Double?
+    private var intervals: [Double] = []
+    private var work: [Double] = []
+
+    private init(game: Game) {
+        self.game = game
+    }
+
+    static func fromArguments(game: Game) -> PerfScript? {
+        #if DEBUG
+        guard ProcessInfo.processInfo.arguments.contains("--perf-journal") else { return nil }
+        return PerfScript(game: game)
+        #else
+        return nil
+        #endif
+    }
+
+    /// The start of a frame: the remote of this moment. True while the script runs: the
+    /// real gamepads must then stay quiet, as their idle state would lift the thumb.
+    func frame(now: Double) -> Bool {
+        let begin = self.begin ?? now
+        self.begin = begin
+        let seconds = (now - begin) / 1000
+        if let frameStart {
+            intervals.append(now - frameStart)
+        }
+        frameStart = now
+        while index + 1 < steps.count, seconds >= steps[index + 1].start {
+            report()
+            index += 1
+            if index == steps.count - 1 {
+                print("perf-journal: done")
+            }
+        }
+        guard index < steps.count - 1 else { return false }
+        let step = steps[index]
+        let into = seconds - step.start
+        var buttons = [Float](repeating: 0, count: 17)
+        if let press = step.press, into < 0.1 {
+            buttons[press] = 1
+        }
+        let thumb = step.thumb?(into) ?? (0, 0)
+        game.uiGamepad(
+            index: 0, id: Self.id, buttons: buttons, axes: [thumb.0, thumb.1, 0, 0],
+            timeMs: now)
+        return true
+    }
+
+    func frameDone() {
+        guard let frameStart, let begin, index < steps.count - 1 else { return }
+        let ms = GameSession.now - frameStart
+        work.append(ms)
+        // A frame of more than 15 ms leaves too little time at 50 Hz: what took the time.
+        if ms > 15 {
+            let parts = game.uiLastFrame().map { String(format: "%.1f", $0) }
+            print(String(
+                format: "perf-slow: %@ +%.2f s: work %.1f ms; ui fog upload draw present warm %@",
+                steps[index].name, (frameStart - begin) / 1000 - steps[index].start, ms,
+                parts.joined(separator: " ")))
+        }
+    }
+
+    private func report() {
+        let name = steps[index].name
+        let sortedIntervals = intervals.sorted()
+        let sortedWork = work.sorted()
+        func at(_ values: [Double], _ part: Double) -> Double {
+            values.isEmpty ? 0 : values[min(values.count - 1, Int(Double(values.count) * part))]
+        }
+        let seconds = steps[index + 1].start - steps[index].start
+        print(String(
+            format: "perf-journal: %@: %.1f fps; interval p50 %.1f p95 %.1f max %.1f ms; "
+                + "work mean %.2f p95 %.2f max %.2f ms; %@",
+            name, Double(intervals.count) / seconds, at(sortedIntervals, 0.5),
+            at(sortedIntervals, 0.95), sortedIntervals.last ?? 0,
+            sortedWork.isEmpty ? 0 : sortedWork.reduce(0, +) / Double(sortedWork.count),
+            at(sortedWork, 0.95), sortedWork.last ?? 0, game.uiTiming()))
+        intervals = []
+        work = []
+    }
+}

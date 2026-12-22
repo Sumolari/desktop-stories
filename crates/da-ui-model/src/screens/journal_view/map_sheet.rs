@@ -19,10 +19,12 @@ use da_frontend::{BindingTable, Chord, MapOverview, UiAction};
 use da_input::{Control, GamepadButton, KeyCode};
 
 use super::bubble::{self, BubbleInput, BubblePerson};
-use super::chart::{Chart, draw_chart, draw_sample};
+use super::chart::{Chart, draw_chart, draw_sample, focus_mark};
 use super::hints::{PAGE_FORM_BOTTOM, PAGE_GAP, PageScroll, clip, head_height, page_head};
 use super::map_input::{MapPrompts, arrow, four_way, pad_direction, place_name as cell_name};
-use super::{Form, JournalInput, JournalView, SectionBody, SectionOut, SectionView, ids};
+use super::{
+    Form, JournalInput, JournalView, SectionBody, SectionOut, SectionView, ids, in_open_wrappers,
+};
 use crate::a11y::{A11yAction, A11yNode, A11yRole};
 use crate::hud::Symbol;
 use crate::hud::draw::{
@@ -38,7 +40,7 @@ use crate::map::{
 use crate::screens::ScreenKey;
 use crate::theme::{FontRole, ink, rgba};
 use crate::{
-    Dash, DrawItem, Layer, LinePattern, Paint, PointF, RectF, Rgba, Rotation, Shape, Stroke,
+    Dash, DrawItem, Layer, LayerTransform, LinePattern, Paint, PointF, RectF, Rgba, Shape, Stroke,
     WidgetId,
 };
 
@@ -639,12 +641,13 @@ impl SectionBody for MapSheet {
                             opacity: 255,
                             filter: None,
                             cache: None,
-                            rotation: Some(Rotation {
+                            transform: Some(LayerTransform {
                                 center: PointF::new(
                                     paper_rect.x + sheet_side / 2.0,
                                     paper_rect.y + sheet_side / 2.0,
                                 ),
                                 degrees: metrics.tilt,
+                                ..LayerTransform::NONE
                             }),
                             fade: None,
                         }));
@@ -660,17 +663,29 @@ impl SectionBody for MapSheet {
                             paint: Paint::Solid(SHEET_PAPER),
                         });
                         let origin = PointF::new(paper_rect.x + pad, paper_rect.y + pad);
-                        let ring = self.focus.filter(|_| keyed || self.details);
+                        let ring = self
+                            .focus
+                            .filter(|_| (keyed || self.details) && !view.tabs_focused);
+                        // The details bubble goes over the ring: then the ring stays in the
+                        // picture.
+                        let mark = ring.filter(|_| !self.details);
                         let chart = Chart {
                             map,
                             views: &views,
                             origin,
                             cell,
-                            focus: ring,
+                            focus: ring.filter(|_| mark.is_none()),
                             marks: true,
                         };
                         draw_chart(&mut items, &chart, ctx);
                         creases(&mut items, paper_rect);
+                        if let Some(focus) = mark {
+                            out.focus_mark = in_open_wrappers(&items, |mark| {
+                                focus_mark(mark, &chart, focus, ctx, |over| {
+                                    creases(over, paper_rect);
+                                });
+                            });
+                        }
                         items.push(DrawItem::PopLayer);
                         if let Some(visible) = clip(paper_rect, rect) {
                             out.hits.push(hit(sheet_ids::SHEET, visible, 2, None));

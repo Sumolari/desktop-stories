@@ -76,6 +76,7 @@ fn draw_with(
         continue_prompt: None,
         back_prompt: None,
         second_prompt: None,
+        focus_look: None,
     };
     let values = values(debug);
     let table = BindingTable::default();

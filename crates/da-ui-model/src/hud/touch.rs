@@ -65,7 +65,7 @@ fn attack(items: &mut Vec<DrawItem>, state: &HudState, ctx: &Ctx<'_>, rect: Rect
             opacity: 102,
             filter: None,
             cache: None,
-            rotation: None,
+            transform: None,
             fade: None,
         }));
     }

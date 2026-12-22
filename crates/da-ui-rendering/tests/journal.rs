@@ -226,6 +226,7 @@ fn draw(shot: &Shot<'_>, textures: Textures<'_>) -> Pixmap {
         teleports: &[],
         mention_named: &|_| None,
         face: &speaker_tile,
+        focus_look: None,
     };
     let mut screen = JournalScreen::new();
     screen.set_seed(shot.seed);

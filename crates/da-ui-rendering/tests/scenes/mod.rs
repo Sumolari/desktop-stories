@@ -11,8 +11,8 @@
 
 use da_ui_model::{
     Backdrop, CacheKey, Dash, DrawItem, Fade, Filter, FontFamily, GradientStop, Image, ImageShadow,
-    IntRect, Layer, LineCap, LineJoin, LinePattern, NoiseKind, Paint, Part, PartId, PathCmd,
-    PointF, Radii, RectF, Rgba, Rotation, Scene, Shadow, Shape, Stroke, TextBand, TextLine,
+    IntRect, Layer, LayerTransform, LineCap, LineJoin, LinePattern, NoiseKind, Paint, Part, PartId,
+    PathCmd, PointF, Radii, RectF, Rgba, Scene, Shadow, Shape, Stroke, TextBand, TextLine,
     TextSpan, TextStyle, TextureId,
 };
 use da_ui_rendering::Texture;
@@ -445,7 +445,7 @@ pub fn layer(opacity: u8, filter: Option<Filter>, cache: Option<CacheKey>) -> Dr
         opacity,
         filter,
         cache,
-        rotation: None,
+        transform: None,
         fade: None,
     })
 }
@@ -709,7 +709,7 @@ pub fn game_view_scene(width: u32, height: u32, view: IntRect, source: IntRect) 
             opacity: 230,
             filter: Some(Filter::Sepia { amount: 0.6 }),
             cache: None,
-            rotation: None,
+            transform: None,
             fade: None,
         }),
         DrawItem::PushClip(Shape::Rect(view.into())),
@@ -792,7 +792,11 @@ pub fn turned_layers() -> Scene {
             opacity: 255,
             filter: None,
             cache: None,
-            rotation: Some(Rotation { center, degrees }),
+            transform: Some(LayerTransform {
+                center,
+                degrees,
+                ..LayerTransform::NONE
+            }),
             fade: None,
         })
     };
@@ -804,6 +808,142 @@ pub fn turned_layers() -> Scene {
     items.push(text_line(PointF::new(44.0, 30.0)));
     items.push(DrawItem::PopLayer);
     small(items)
+}
+
+/// The size of the scene of [`small_part`]: its items cover less than half of it.
+pub const SMALL_PART_SCENE: (u32, u32) = (WIDTH * 2, HEIGHT * 2);
+
+/// Paper, and a part with `bounds` that holds a path clip, a picture, a shadow and text,
+/// `dx` px to the right; with `lift`, in a layer that moves them `lift` px to the right.
+pub fn small_part(bounds: IntRect, dx: i16, lift: Option<f32>) -> Scene {
+    let (x, column) = (f32::from(dx), i32::from(dx));
+    let mut items = Vec::new();
+    if let Some(lift) = lift {
+        items.push(DrawItem::PushLayer(Layer {
+            opacity: 255,
+            filter: None,
+            cache: None,
+            transform: Some(LayerTransform {
+                center: PointF::new(48.0, 32.0),
+                offset: PointF::new(lift, 0.0),
+                ..LayerTransform::NONE
+            }),
+            fade: None,
+        }));
+    }
+    items.extend([
+        DrawItem::PushClip(Shape::Ellipse(rect(18.0 + x, 8.0, 40.0, 40.0))),
+        fill(Shape::Rect(rect(10.0 + x, 4.0, 60.0, 50.0)), BLUE),
+        DrawItem::PopClip,
+        image(
+            TextureId::GameView { frame: 1 },
+            IntRect::new(0, 0, 16, 16),
+            IntRect::new(24 + column, 30, 16, 16),
+            0.0,
+            255,
+        ),
+        shadow(
+            11,
+            Shape::Rect(rect(44.0 + x, 12.0, 14.0, 10.0)),
+            PointF::new(2.0, 2.0),
+            3.0,
+            0.0,
+            false,
+        ),
+        fill(Shape::Rect(rect(44.0 + x, 12.0, 14.0, 10.0)), GOLD),
+        text_line(PointF::new(14.0 + x, 58.0)),
+    ]);
+    if lift.is_some() {
+        items.push(DrawItem::PopLayer);
+    }
+    Scene {
+        parts: vec![
+            Part {
+                id: PartId(1),
+                bounds: IntRect::new(0, 0, WIDTH, HEIGHT),
+                items: vec![background()],
+            },
+            Part {
+                id: PartId(2),
+                bounds,
+                items,
+            },
+        ],
+        ..Scene::new(SMALL_PART_SCENE.0, SMALL_PART_SCENE.1)
+    }
+}
+
+/// A 10 × 10 red square in a layer that grows twice around the center of the square and moves
+/// 10 px to the right: the square covers 25..45 across and 15..35 down.
+pub fn lifted_layer() -> Scene {
+    small(vec![
+        DrawItem::PushLayer(Layer {
+            opacity: 255,
+            filter: None,
+            cache: None,
+            transform: Some(LayerTransform {
+                center: PointF::new(25.0, 25.0),
+                scale: 2.0,
+                offset: PointF::new(10.0, 0.0),
+                ..LayerTransform::NONE
+            }),
+            fade: None,
+        }),
+        fill(Shape::Rect(rect(20.0, 20.0, 10.0, 10.0)), RED),
+        DrawItem::PopLayer,
+    ])
+}
+
+/// Pixels of [`lifted_layer`] and whether each is red.
+pub const LIFTED_PIXELS: [(u32, u32, bool); 6] = [
+    (27, 17, true),
+    (43, 33, true),
+    (35, 25, true),
+    (22, 25, false),
+    (46, 25, false),
+    (35, 37, false),
+];
+
+/// Thin bars of four colors under a backdrop with a blur of `sigma` over most of the
+/// scene: the large blurs of the journal and the dialogs (10 CSS px at a scale of 1.5 to 3).
+pub fn wide_backdrop(sigma: f32) -> Scene {
+    let (width, height) = (480, 320);
+    let colors = [RED, BLUE, GOLD, INK];
+    let mut items = vec![DrawItem::FillRect {
+        rect: IntRect::new(0, 0, width, height),
+        color: PAPER,
+    }];
+    for (bar, &color) in (0..60).zip(colors.iter().cycle()) {
+        items.push(DrawItem::FillRect {
+            rect: IntRect::new(bar * 8, 20 + bar % 5 * 6, 3, 260),
+            color,
+        });
+    }
+    items.push(fill(Shape::Rect(rect(200.0, 140.0, 40.0, 40.0)), RED));
+    Scene {
+        parts: vec![
+            Part {
+                id: PartId(1),
+                bounds: IntRect::new(0, 0, width, height),
+                items,
+            },
+            Part {
+                id: PartId(2),
+                bounds: IntRect::new(0, 0, width, height),
+                items: vec![DrawItem::Backdrop(Backdrop {
+                    rect: IntRect::new(40, 30, 400, 260),
+                    sigma,
+                    tint: Rgba {
+                        r: 10,
+                        g: 8,
+                        b: 6,
+                        a: 115,
+                    },
+                })],
+            },
+        ],
+        ..Scene::new(width, height)
+    }
 }
 
 /// Colored bars, a square that moves with `step`, and over them a backdrop (blur and tint)
@@ -863,7 +1003,7 @@ pub fn faded_layer() -> Scene {
         opacity: 230,
         filter: None,
         cache: None,
-        rotation: None,
+        transform: None,
         fade: Some(Fade {
             top: 12.0,
             bottom: 100.0,
@@ -882,9 +1022,10 @@ pub fn faded_layer() -> Scene {
         opacity: 255,
         filter: None,
         cache: None,
-        rotation: Some(Rotation {
+        transform: Some(LayerTransform {
             center: PointF::new(80.0, 60.0),
             degrees: 10.0,
+            ..LayerTransform::NONE
         }),
         fade: Some(Fade {
             top: 40.0,

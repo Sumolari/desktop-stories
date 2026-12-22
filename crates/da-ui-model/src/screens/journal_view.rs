@@ -128,6 +128,14 @@ use crate::{DrawItem, PartId, PointF, RectF, WidgetId};
 /// The scene part of the journal screen.
 pub const PART: PartId = PartId(290);
 
+/// The scene part of the items of the journal that are the same in each section, under
+/// [`PART`] (see [`JournalOut::chrome`]).
+pub const CHROME_PART: PartId = PartId(289);
+
+/// The scene part of the focus mark of a section, over [`PART`] (see
+/// [`SectionOut::focus_mark`]).
+pub const FOCUS_PART: PartId = PartId(291);
+
 /// The tile of the hero picture (`HERO_TILE` of `journal.js`).
 pub const HERO_TILE: u16 = 93;
 
@@ -286,7 +294,12 @@ pub fn journal_prompts(
             }
         }
         InputKind::Gamepad => JournalPrompts {
-            close: glyph(GamepadButton::East),
+            // A Siri Remote closes with Back or MENU, in the Start slot (`input::remote`).
+            close: glyph(if family.remote().is_some() {
+                GamepadButton::Start
+            } else {
+                GamepadButton::East
+            }),
             newer: pad(UiAction::JournalPreviousPage),
             older: pad(UiAction::JournalNextPage),
             previous_section: pad(UiAction::JournalPreviousSection),
@@ -325,6 +338,8 @@ pub struct JournalView<'a> {
     /// The face tile of a speaker: [`speaker_tile`], with `Play::character_face` for a
     /// character.
     pub face: &'a dyn Fn(Speaker) -> Option<u16>,
+    /// The focus look of tvOS: the focused tab lifts in place of the focus ring.
+    pub focus_look: Option<crate::focus_look::FocusLook>,
 }
 
 /// What a [`SectionBody`] draws into.
@@ -340,6 +355,9 @@ pub struct SectionView<'a> {
     pub pages: &'a [RectF],
     /// The widget with the keyboard focus.
     pub focus: Option<WidgetId>,
+    /// Siri Remote (J2): the tabs have the focus, so the section shows no focus of its own
+    /// (one focus at a time, decision 74).
+    pub tabs_focused: bool,
     /// The cached terrains of the zones (`Play::zone_terrain`).
     pub terrains: &'a BTreeMap<u16, Option<Terrain>>,
 }
@@ -359,6 +377,9 @@ pub struct SectionOut {
     pub focus: Option<WidgetId>,
     /// Page form: the section scrolls, so the frame draws the fade and the Scroll prompt.
     pub scrolls: bool,
+    /// The focus mark, if it is not in `items`: items over the whole journal, which do not
+    /// change the picture that a GPU keeps of the section (`Ui::keep_journal_pictures`).
+    pub focus_mark: Vec<DrawItem>,
 }
 
 /// A section of the journal other than People: Hints and the Map sheet. See the module doc.
@@ -410,15 +431,71 @@ pub trait SectionBody {
     }
 }
 
+/// `mark` for [`SectionOut::focus_mark`]: in the clips and layers that are still open after
+/// `items` (the section draws it there), and then closed.
+fn in_open_wrappers(items: &[DrawItem], mark: impl FnOnce(&mut Vec<DrawItem>)) -> Vec<DrawItem> {
+    let mut open: Vec<DrawItem> = Vec::new();
+    for item in items {
+        match item {
+            DrawItem::PushClip(_) | DrawItem::PushLayer(_) => open.push(item.clone()),
+            DrawItem::PopClip | DrawItem::PopLayer => {
+                let _ = open.pop();
+            }
+            _ => {}
+        }
+    }
+    let mut out = open.clone();
+    mark(&mut out);
+    out.extend(open.iter().rev().map(|item| match item {
+        DrawItem::PushClip(_) => DrawItem::PopClip,
+        _ => DrawItem::PopLayer,
+    }));
+    out
+}
+
 /// The result of [`JournalScreen::build`].
 #[derive(Clone, Debug)]
 pub struct JournalOut {
     pub part: crate::Part,
+    /// The count of first items of `part` that are the same in each section: the blur, the
+    /// top bar, the cover and its corners. The UI gives them their own part
+    /// ([`CHROME_PART`]): a GPU then keeps their picture while the section changes, as
+    /// they took about half of the 80 ms of the journal on the Apple TV HD.
+    pub chrome: usize,
     pub hits: Vec<HitRegion>,
     pub node: A11yNode,
     pub focus: Option<WidgetId>,
     /// The item tiles that the screen shows (the faces), sorted.
     pub tiles: Vec<u16>,
+    /// See [`SectionOut::focus_mark`].
+    pub focus_mark: Vec<DrawItem>,
+}
+
+impl JournalOut {
+    /// Takes the first items of `part` that are the same in each section into their own
+    /// part ([`CHROME_PART`]), which goes under `part`.
+    pub fn take_chrome(&mut self) -> crate::Part {
+        let section = self
+            .part
+            .items
+            .split_off(self.chrome.min(self.part.items.len()));
+        self.chrome = 0;
+        crate::Part {
+            id: CHROME_PART,
+            bounds: self.part.bounds,
+            items: std::mem::replace(&mut self.part.items, section),
+        }
+    }
+
+    /// Takes the focus mark of the section into its own part ([`FOCUS_PART`]), which goes
+    /// over `part`; `None` when the section has none.
+    pub fn take_focus_mark(&mut self) -> Option<crate::Part> {
+        (!self.focus_mark.is_empty()).then(|| crate::Part {
+            id: FOCUS_PART,
+            bounds: self.part.bounds,
+            items: std::mem::take(&mut self.focus_mark),
+        })
+    }
 }
 
 /// The step of one scroll action (`SCROLL_STEP` of `journal.js`), in journal px.
@@ -767,7 +844,9 @@ impl JournalScreen {
     /// A control of a Siri Remote went down at `now` (J2, decisions/input-siri-remote.md).
     /// Up from the top of the content, or left from its left side, moves the focus to the
     /// tabs. On the tabs, up and down choose a tab, and right or the press go back to the
-    /// page. Other controls go to [`Self::pad_down`].
+    /// page. In People, the other moves go over the page buttons and the press turns the
+    /// page (a swipe turned it, and the user found a page change with no press odd,
+    /// 2026-12-22). Other controls go to [`Self::pad_down`].
     pub fn remote_pad_down(
         &mut self,
         control: Control,
@@ -789,17 +868,25 @@ impl JournalScreen {
                 _ => self.pad_down(control, table, now),
             };
         }
+        if control == Control::Gamepad(GamepadButton::South)
+            && let Some(id) = self
+                .focus
+                .filter(|id| [ids::NEWER, ids::OLDER].contains(id))
+        {
+            return self.press_page_button(id);
+        }
         let Some(direction) = direction else {
             return self.pad_down(control, table, now);
         };
+        if self.section == Section::People {
+            return self.move_on_page_buttons(direction);
+        }
         if matches!(direction, Direction::Up | Direction::Left) && self.leaves_at(direction) {
             self.on_tabs = true;
             self.focus = Some(tab_id(self.section));
             return JournalInput::Used;
         }
         match (self.section, direction) {
-            (Section::People, Direction::Left) => self.turn_page(-1),
-            (Section::People, Direction::Right) => self.turn_page(1),
             (Section::Hints, Direction::Up) => self.scroll(-SCROLL_STEP),
             (Section::Hints, Direction::Down) => self.scroll(SCROLL_STEP),
             (Section::People | Section::Hints, _) => JournalInput::Used,
@@ -813,13 +900,84 @@ impl JournalScreen {
         self.on_tabs
     }
 
-    fn leaves_at(&mut self, direction: Direction) -> bool {
-        match self.section {
-            Section::People => direction == Direction::Up || self.page == 0,
-            Section::Hints | Section::Map => {
-                self.body().is_none_or(|body| body.leaves_at(direction))
-            }
+    /// The page buttons of People that turn a page now, from left to right.
+    #[must_use]
+    pub fn page_buttons(&self) -> Vec<WidgetId> {
+        if self.section != Section::People {
+            return Vec::new();
         }
+        let last = self.page_count.saturating_sub(1);
+        let older = match self.form {
+            Form::Book => self.page + 1 < last,
+            Form::Page => self.page < last,
+        };
+        [(ids::NEWER, self.page > 0), (ids::OLDER, older)]
+            .into_iter()
+            .filter_map(|(id, enabled)| enabled.then_some(id))
+            .collect()
+    }
+
+    /// Siri Remote in People: a move in `direction` over the page buttons. Up, or left from
+    /// the left button, goes to the tabs; right or down from no button goes to the left one.
+    fn move_on_page_buttons(&mut self, direction: Direction) -> JournalInput {
+        let buttons = self.page_buttons();
+        let at = self
+            .focus
+            .and_then(|focus| buttons.iter().position(|&id| id == focus));
+        match (direction, at) {
+            (Direction::Up, _) | (Direction::Left, None | Some(0)) => {
+                self.on_tabs = true;
+                self.focus = Some(tab_id(self.section));
+            }
+            (Direction::Left, Some(index)) => self.focus = Some(buttons[index - 1]),
+            (Direction::Right | Direction::Down, None) => self.focus = buttons.first().copied(),
+            (Direction::Right, Some(index)) => {
+                if let Some(&next) = buttons.get(index + 1) {
+                    self.focus = Some(next);
+                }
+            }
+            (Direction::Down, Some(_)) => {}
+        }
+        JournalInput::Used
+    }
+
+    /// The press on the page button `id`: the page turns, and when `id` turns no page
+    /// any more, the focus goes to the other button.
+    fn press_page_button(&mut self, id: WidgetId) -> JournalInput {
+        let used = self.activate(id);
+        let buttons = self.page_buttons();
+        if !buttons.contains(&id) {
+            self.focus = buttons.first().copied();
+        }
+        used
+    }
+
+    /// The focus on `id` in the page, as a move of the focus there does: for the warm-up of
+    /// an open journal.
+    pub fn preview_focus(&mut self, id: WidgetId) {
+        self.on_tabs = false;
+        self.pointer_focus = false;
+        self.focus = Some(id);
+    }
+
+    /// The press on the page button `id`, with the focus on it: for the warm-up of an open
+    /// journal.
+    pub fn preview_press(&mut self, id: WidgetId) {
+        self.preview_focus(id);
+        let _ = self.press_page_button(id);
+    }
+
+    /// Hints and the Map sheet ([`Self::move_on_page_buttons`] has the moves of People).
+    fn leaves_at(&mut self, direction: Direction) -> bool {
+        self.body().is_none_or(|body| body.leaves_at(direction))
+    }
+
+    /// Shows `section` with the focus on its tab, as a move of the focus on the tabs does:
+    /// for the warm-up of the sections of an open journal.
+    pub fn preview_section(&mut self, section: Section) {
+        let _ = self.set_section(section);
+        self.on_tabs = true;
+        self.focus = Some(tab_id(section));
     }
 
     fn choose_tab(&mut self, delta: i32) -> JournalInput {
@@ -937,12 +1095,13 @@ impl JournalScreen {
             prompts: view.prompts,
             focus: ring,
             decorations: &decorations,
+            focus_look: view.focus_look,
         };
         let mut built = book::begin(&frame, &state, view);
 
         let ctx = frame.ctx(view);
         let pages = frame.content_rects(self.section == Section::People);
-        let body = match self.section {
+        let mut body = match self.section {
             Section::People => {
                 let people = people::build(&people::PeopleView {
                     journal: view,
@@ -965,6 +1124,7 @@ impl JournalScreen {
                     content_form: frame.content_form(),
                     pages: &pages,
                     focus: ring,
+                    tabs_focused: self.on_tabs,
                     terrains: &self.terrains,
                 };
                 match self.section {
@@ -973,6 +1133,7 @@ impl JournalScreen {
                 }
             }
         };
+        let focus_mark = std::mem::take(&mut body.focus_mark);
         let out = book::finish(&frame, &state, view, &mut built, body);
         self.focus_order = out.focus_order;
         if self
@@ -987,10 +1148,16 @@ impl JournalScreen {
                 bounds: out.bounds,
                 items: out.items,
             },
+            chrome: out.chrome,
             hits: out.hits,
             node: out.node,
-            focus: out.focus.or(self.focus),
+            focus: if self.on_tabs {
+                self.focus
+            } else {
+                out.focus.or(self.focus)
+            },
             tiles: out.tiles.into_iter().chain(mentioned).collect(),
+            focus_mark,
         }
     }
 }

@@ -292,20 +292,35 @@ fn stick(pen: &mut Pen<'_>, letter: &str, size: f32) {
     pen.label(letter, style, LIGHT, (half, half), 0.0);
 }
 
-/// A part of a Siri Remote on a round face (`glyph` of `remote-glyphs.js`, a 24-unit
-/// view box). Clickpad icons are round; touch surface icons are square.
+/// A part of a Siri Remote on a face (`glyph` of `remote-glyphs.js`, a 24-unit view box).
+/// The touch surface of the 1st generation is square, so its icons have a rounded square
+/// face; the buttons are round, so the other icons have a round face.
 fn remote(pen: &mut Pen<'_>, kind: RemoteKind, part: RemotePart, size: f32) {
     let half = size / 2.0;
-    let shape = pen.circle(half, half, half);
-    pen.fill(shape, KEY_LINE);
-    let shape = pen.circle(half, half, half - 1.0);
-    pen.fill(shape, FACE_BG);
+    let square =
+        kind == RemoteKind::Touch && matches!(part, RemotePart::Directions | RemotePart::Press);
+    for (inset, color) in [(0.0, KEY_LINE), (1.0, FACE_BG)] {
+        let shape = if square {
+            rounded_square(pen, inset, size - inset, size * 0.25 - inset)
+        } else {
+            pen.circle(half, half, half - inset)
+        };
+        pen.fill(shape, color);
+    }
     pen.view_box(0.0, 0.0, (size, size), (24.0, 24.0));
     match (kind, part) {
         (RemoteKind::Clickpad, RemotePart::Directions | RemotePart::Press) => {
             clickpad(pen, part == RemotePart::Press);
         }
         (RemoteKind::Touch, RemotePart::Directions | RemotePart::Press) => {
+            // The square surface in a 30-unit box, so its corners keep off the round edge.
+            let margin = 3.0 * size / 30.0;
+            pen.view_box(
+                margin,
+                margin,
+                (size - 2.0 * margin, size - 2.0 * margin),
+                (24.0, 24.0),
+            );
             touch_surface(pen, part == RemotePart::Press);
         }
         (RemoteKind::Clickpad, RemotePart::Back) => {
@@ -314,11 +329,11 @@ fn remote(pen: &mut Pen<'_>, kind: RemoteKind, part: RemotePart, size: f32) {
             let shape = pen.path("M13.6 7.6L9.2 12L13.6 16.4");
             pen.stroke(shape, LIGHT, 2.0, Ends::Round);
         }
+        // The round MENU button: the word as large as the face allows, so it can be read
+        // at the size of a prompt.
         (RemoteKind::Touch, RemotePart::Back) => {
-            let shape = pen.circle(12.0, 12.0, 9.5);
-            pen.stroke(shape, LIGHT, 1.4, Ends::Plain);
             pen.css_units();
-            let style = pen.style(KEY_WEIGHT, 5.6 * size / 24.0, 0.2 / 5.6);
+            let style = pen.style(KEY_WEIGHT, 6.2 * size / 24.0, 0.0);
             pen.label("MENU", style, LIGHT, (half, half), 0.0);
         }
         (_, RemotePart::PlayPause) => {
@@ -335,6 +350,15 @@ fn remote(pen: &mut Pen<'_>, kind: RemoteKind, part: RemotePart, size: f32) {
         }
     }
     pen.css_units();
+}
+
+/// A square from `low` to `high` on both axes, with corners of `radius`.
+fn rounded_square(pen: &Pen<'_>, low: f32, high: f32, radius: f32) -> Shape {
+    let (a, b) = (low + radius, high - radius);
+    pen.path(&format!(
+        "M{a} {low}H{b}A{radius} {radius} 0 0 1 {high} {a}V{b}A{radius} {radius} 0 0 1 {b} {high}\
+         H{a}A{radius} {radius} 0 0 1 {low} {b}V{a}A{radius} {radius} 0 0 1 {a} {low}Z"
+    ))
 }
 
 /// The clickpad: a ring in four parts round a center disc. `press` lights the disc, else

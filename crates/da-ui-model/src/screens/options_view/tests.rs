@@ -167,6 +167,7 @@ fn build_with(page: &mut OptionsPage, core: &FakeCore, layout: &Layout, files: b
         continue_prompt: None,
         back_prompt: None,
         second_prompt: None,
+        focus_look: None,
     };
     let values = OptionsValues::read(core);
     page.build(&OptionsView {

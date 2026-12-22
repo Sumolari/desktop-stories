@@ -383,6 +383,7 @@ fn run(
         });
         if let Some(warm) = &out.warm {
             host.renderer.warm(warm);
+            while host.renderer.warm_step() {}
             draw = Some(draw_start.elapsed());
         }
         if let Some(scene) = &out.scene {
@@ -587,6 +588,7 @@ fn journal_frame(
     }
     if let Some(warm) = &out.warm {
         host.renderer.warm(warm);
+        while host.renderer.warm_step() {}
     }
     let draw = draw_start.elapsed();
     host.wait_for_gpu();

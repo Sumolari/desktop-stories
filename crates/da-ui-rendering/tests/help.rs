@@ -166,6 +166,7 @@ fn draw_help(help: &HelpFile, topic: usize) -> Pixmap {
         continue_prompt: None,
         back_prompt: None,
         second_prompt: None,
+        focus_look: None,
     };
     let mut navigation = HelpNavigation::new(help.topics.len());
     navigation.go(topic);
@@ -199,6 +200,7 @@ fn draw_about() -> Pixmap {
         continue_prompt: None,
         back_prompt: None,
         second_prompt: None,
+        focus_look: None,
     };
     let notices = about_notices();
     let out = AboutScreen::new().build(&AboutView {

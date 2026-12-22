@@ -5,6 +5,7 @@ pub mod context;
 pub mod fog;
 pub mod glyphs;
 pub mod images;
+mod item_area;
 pub mod layers;
 pub mod paint;
 pub mod paths;

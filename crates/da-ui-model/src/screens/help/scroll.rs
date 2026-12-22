@@ -59,7 +59,7 @@ impl ScrollBox {
                 opacity: u8::MAX,
                 filter: None,
                 cache: None,
-                rotation: None,
+                transform: None,
                 fade: Some(Fade {
                     top: view.y,
                     bottom: view.y + view.height,

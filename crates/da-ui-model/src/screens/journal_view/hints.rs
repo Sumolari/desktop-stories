@@ -13,7 +13,7 @@
 //! scroll of the pages.
 
 use super::people::{MiniMaps, RichLines, device_metrics, mini_map, mini_size, rich_text};
-use super::{Form, JournalInput, SectionBody, SectionOut, SectionView, ids};
+use super::{Form, JournalInput, SectionBody, SectionOut, SectionView, ids, in_open_wrappers};
 use crate::a11y::{A11yAction, A11yNode, A11yRole, ScrollDirection};
 use crate::hud::draw::{Ctx, LINE_HEIGHT_EM, Text, focus_ring, hit, inset, round_rect};
 use crate::input::WheelUnit;
@@ -21,7 +21,7 @@ use crate::journal::{HintRequest, PeopleMetrics, hint_requests};
 use crate::map::Direction;
 use crate::theme::{FontRole, ink, rgba};
 use crate::{
-    DrawItem, Fade, Layer, Paint, PathCmd, PointF, RectF, Rgba, Rotation, Shape, Stroke,
+    DrawItem, Fade, Layer, LayerTransform, Paint, PathCmd, PointF, RectF, Rgba, Shape, Stroke,
     TextMeasure, TextStyle, WidgetId,
 };
 
@@ -142,7 +142,7 @@ impl PageScroll {
             opacity: u8::MAX,
             filter: None,
             cache: None,
-            rotation: None,
+            transform: None,
             fade: Some(Fade {
                 top: rect.y,
                 bottom: rect.y + rect.height,
@@ -418,9 +418,10 @@ fn draw_stamp(out: &mut Vec<DrawItem>, ctx: &Ctx<'_>, left: f32, mid: f32, entry
         opacity: 255,
         filter: None,
         cache: None,
-        rotation: Some(Rotation {
+        transform: Some(LayerTransform {
             center: PointF::new(left + width / 2.0, mid),
             degrees: angle + turn * STAMP_TURN,
+            ..LayerTransform::NONE
         }),
         fade: None,
     }));
@@ -588,7 +589,7 @@ impl<'a> Card<'a> {
                 opacity: 153,
                 filter: None,
                 cache: None,
-                rotation: None,
+                transform: None,
                 fade: None,
             }));
             let strikes: Vec<DrawItem> = ask
@@ -855,7 +856,10 @@ impl SectionBody for HintsSection {
                             focus_order += 1;
                             if view.focus == Some(id) {
                                 out.focus = Some(id);
-                                items.push(focus_ring(ctx, inset(bounds, -4.0 * k), 6.0 * k));
+                                // Over the section picture, as the ring of the Map sheet.
+                                out.focus_mark = in_open_wrappers(&items, |mark| {
+                                    mark.push(focus_ring(ctx, inset(bounds, -4.0 * k), 6.0 * k));
+                                });
                             }
                             let mut node = A11yNode::new(id, A11yRole::ListItem)
                                 .with_name(card.name())

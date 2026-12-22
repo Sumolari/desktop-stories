@@ -67,7 +67,7 @@ fn pad_prompt(table: &BindingTable, action: UiAction, family: PadFamily) -> Opti
 /// changes are in the pause menu, so they have no prompt.
 const fn remote_prompt(action: UiAction, kind: RemoteKind) -> Option<PadGlyph> {
     let part = match action {
-        UiAction::Walk(_) => RemotePart::Directions,
+        UiAction::Walk(_) | UiAction::ScrollUp | UiAction::ScrollDown => RemotePart::Directions,
         UiAction::Attack | UiAction::Interact => RemotePart::Press,
         UiAction::UseItem | UiAction::Push => RemotePart::PlayPause,
         UiAction::CloseDialog => RemotePart::Back,

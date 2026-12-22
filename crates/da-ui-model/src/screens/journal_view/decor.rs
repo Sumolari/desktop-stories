@@ -13,8 +13,8 @@ use std::f32::consts::{PI, TAU};
 
 use crate::theme::{FontRole, rgba};
 use crate::{
-    CacheKey, Dash, DrawItem, Layer, LineCap, LineJoin, Paint, PathCmd, PointF, RectF, Rgba,
-    Rotation, Shadow, Shape, Stroke, TextLine, TextMeasure, TextSpan,
+    CacheKey, Dash, DrawItem, Layer, LayerTransform, LineCap, LineJoin, Paint, PathCmd, PointF,
+    RectF, Rgba, Shadow, Shape, Stroke, TextLine, TextMeasure, TextSpan,
 };
 
 use super::book::{Frame, Random};
@@ -533,9 +533,10 @@ impl Painter<'_> {
                         opacity: 255,
                         filter: None,
                         cache: None,
-                        rotation: Some(Rotation {
+                        transform: Some(LayerTransform {
                             center: origin,
                             degrees: xf.degrees(),
+                            ..LayerTransform::NONE
                         }),
                         fade: None,
                     }));

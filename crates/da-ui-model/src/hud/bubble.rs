@@ -323,7 +323,7 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
             opacity: u8::MAX,
             filter: None,
             cache: None,
-            rotation: None,
+            transform: None,
             fade: Some(Fade {
                 top: text_box.y,
                 bottom: text_box.y + box_h,

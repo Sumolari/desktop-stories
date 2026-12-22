@@ -121,6 +121,7 @@ fn build(
         continue_prompt: None,
         back_prompt: None,
         second_prompt: None,
+        focus_look: None,
     };
     screen.build(&HelpView {
         sheet: &ctx,
@@ -279,6 +280,36 @@ fn the_pad_goes_from_link_to_link_and_scrolls_after_the_last() {
             popup: false
         })
     );
+}
+
+/// The user (2026-12-22): the pad reaches the buttons over the page, up from its top.
+#[test]
+fn up_from_the_top_of_the_page_goes_to_the_buttons() {
+    let help = sample_help();
+    let mut nav = HelpNavigation::new(help.topics.len());
+    nav.go(1);
+    let mut screen = HelpScreen::new();
+    build(&mut screen, Some(&help), &nav, None);
+    assert_eq!(screen.pad(FocusDirection::Up), PageInput::Used);
+    let first = screen.focus().expect("a button has the focus");
+    assert!(
+        [ids::BACK, ids::CONTENTS].contains(&first),
+        "the first button that works: {first:?}"
+    );
+    screen.pad(FocusDirection::Right);
+    let second = screen.focus().unwrap();
+    assert_ne!(second, first, "right goes to the next button");
+    assert_eq!(
+        screen.activate_focus(),
+        PageInput::Press(match second {
+            ids::CONTENTS => DialogButton::HelpContents,
+            _ => DialogButton::HelpPrevious,
+        })
+    );
+    screen.pad(FocusDirection::Left);
+    assert_eq!(screen.focus(), Some(first));
+    screen.pad(FocusDirection::Down);
+    assert_eq!(screen.focus(), None, "down goes back to the page");
 }
 
 #[test]

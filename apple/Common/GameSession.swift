@@ -16,6 +16,11 @@ final class GameSession {
     let game: Game
     private var audio: AudioOutput?
     private let pads = PadPoller()
+
+    /// MENU of a Siri Remote went down or up as a UIKit press (see `PadPoller.remoteMenu`).
+    func setRemoteMenu(_ down: Bool) {
+        pads.remoteMenu = down
+    }
     private var savedProfileChanges: UInt64
     private var gpu = false
     /// The host serves the requests of the UI: after a frame, and after a menu command.
@@ -32,6 +37,10 @@ final class GameSession {
 
     /// Debug builds: the benchmark of the arguments (`Bench`), else nil.
     let bench: Bench?
+    /// Debug builds: the log of the frame times of `--perf-log`, else nil.
+    private let perfLog: PerfLog?
+    /// Debug builds: the scripted journal test of `--perf-journal`, else nil.
+    private let perfScript: PerfScript?
     /// Tells the Rust UI the languages of the system again when they change.
     private var languageObserver: NSObjectProtocol?
 
@@ -42,6 +51,8 @@ final class GameSession {
          finePointer: Bool, keepsGame: Bool = false) {
         self.game = game
         bench = Bench.fromArguments(game: game)
+        perfLog = PerfLog.fromArguments(game: game)
+        perfScript = PerfScript.fromArguments(game: game)
         self.keepsGame = keepsGame && bench == nil && Playtest.folder == nil
         let profile = (try? String(contentsOf: GameFiles.profileURL, encoding: .utf8)) ?? ""
         game.loadProfile(text: profile)
@@ -128,7 +139,10 @@ final class GameSession {
     /// pixels of the CPU back end, if it drew.
     func frame(now: Double) -> UiPixels? {
         bench?.frame(now: now)
-        pads.poll(game: game, timeMs: now)
+        perfLog?.frame(now: now)
+        if perfScript?.frame(now: now) != true {
+            pads.poll(game: game, timeMs: now)
+        }
         guard game.uiFrame(timeMs: now), !gpu else { return nil }
         return game.uiCpuFrame()
     }
@@ -139,6 +153,8 @@ final class GameSession {
         keepScreenOn(!paused)
         keepGame(now: now)
         bench?.frameDone()
+        perfLog?.frameDone()
+        perfScript?.frameDone()
         if game.profileChanges() != savedProfileChanges {
             saveProfile()
         }

@@ -1,11 +1,11 @@
 //! Layers: the renderer draws the items of a layer into a texture of the target size, then
 //! this module blends the texture into the target below with the opacity and the filter, turned
-//! by the rotation of the layer (with bilinear filtering).
+//! by the transform of the layer (with bilinear filtering).
 
 use std::collections::HashMap;
 use std::ops::Range;
 
-use da_ui_model::{Filter, Layer};
+use da_ui_model::{Filter, IntRect, Layer};
 
 use super::context::{GpuContext, GpuDraw};
 
@@ -51,7 +51,19 @@ impl LayerDraw {
         height: u32,
         layer: &Layer,
     ) -> Range<u32> {
-        self.push_with(ctx, view, (width, height), layer, layer.rotation.is_some())
+        let rect = IntRect::new(0, 0, width, height);
+        self.push_with(ctx, view, rect, layer, layer.transform.is_some())
+    }
+
+    /// Blends `view`, a texture that holds `rect` of the scene, with `layer`.
+    pub fn push_at(
+        &mut self,
+        ctx: &GpuContext,
+        view: &wgpu::TextureView,
+        rect: IntRect,
+        layer: &Layer,
+    ) -> Range<u32> {
+        self.push_with(ctx, view, rect, layer, layer.transform.is_some())
     }
 
     /// Draws `view`, of any size, over the target of `width × height` with bilinear
@@ -67,10 +79,10 @@ impl LayerDraw {
             opacity: u8::MAX,
             filter: None,
             cache: None,
-            rotation: None,
+            transform: None,
             fade: None,
         };
-        self.push_with(ctx, view, (width, height), &layer, true)
+        self.push_with(ctx, view, IntRect::new(0, 0, width, height), &layer, true)
     }
 
     #[expect(clippy::cast_precision_loss, reason = "UI sizes are far below 2^24")]
@@ -78,7 +90,7 @@ impl LayerDraw {
         &mut self,
         ctx: &GpuContext,
         view: &wgpu::TextureView,
-        (width, height): (u32, u32),
+        rect: IntRect,
         layer: &Layer,
         linear: bool,
     ) -> Range<u32> {
@@ -89,15 +101,12 @@ impl LayerDraw {
             Some(Filter::Sepia { amount }) => amount.clamp(0.0, 1.0),
             None => 0.0,
         };
-        let (w, h) = (width as f32, height as f32);
-        let turn = |[x, y]: [f32; 2]| match layer.rotation {
-            Some(rotation) => {
-                let (sin, cos) = rotation.degrees.to_radians().sin_cos();
-                let (dx, dy) = (x - rotation.center.x, y - rotation.center.y);
-                [
-                    rotation.center.x + dx * cos - dy * sin,
-                    rotation.center.y + dx * sin + dy * cos,
-                ]
+        let (x0, y0) = (rect.x as f32, rect.y as f32);
+        let (w, h) = (rect.width as f32, rect.height as f32);
+        let turn = |[x, y]: [f32; 2]| match layer.transform {
+            Some(transform) => {
+                let point = transform.apply(da_ui_model::PointF::new(x, y));
+                [point.x, point.y]
             }
             None => [x, y],
         };
@@ -106,11 +115,11 @@ impl LayerDraw {
         // The ends of a strip take the line through its inside (a hard edge is a jump).
         let stops = layer
             .fade
-            .map_or_else(|| vec![0.0, h], |fade| fade.stops(0.0, h));
+            .map_or_else(|| vec![y0, y0 + h], |fade| fade.stops(y0, y0 + h));
         let alpha = |y: f32| layer.fade.map_or(1.0, |fade| fade.alpha(y));
         for pair in stops.windows(2) {
             let (top, bottom) = (pair[0], pair[1]);
-            let corners = [[0.0, top], [w, top], [w, bottom], [0.0, bottom]];
+            let corners = [[x0, top], [x0 + w, top], [x0 + w, bottom], [x0, bottom]];
             let (near, far) = (
                 alpha(top + (bottom - top) * 0.25),
                 alpha(top + (bottom - top) * 0.75),
@@ -120,7 +129,7 @@ impl LayerDraw {
             for index in [0, 1, 2, 0, 2, 3] {
                 let [x, y] = corners[index];
                 self.floats.extend_from_slice(&turn([x, y]));
-                self.floats.extend_from_slice(&[x / w, y / h]);
+                self.floats.extend_from_slice(&[(x - x0) / w, (y - y0) / h]);
                 self.floats
                     .extend_from_slice(&[opacity * alphas[index], sepia]);
             }

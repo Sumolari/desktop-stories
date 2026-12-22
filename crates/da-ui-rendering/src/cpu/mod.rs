@@ -178,6 +178,7 @@ impl CpuRenderer {
             let mask = clips.last().and_then(Option::as_ref);
             let target = layers.last_mut().map_or(&mut *base, |(pixmap, _)| pixmap);
             match item {
+                DrawItem::Lift(_) => {}
                 DrawItem::FillRect { rect, color } => {
                     let paint = Paint {
                         shader: Shader::SolidColor(paint::color(*color)),
@@ -234,7 +235,7 @@ impl CpuRenderer {
                     clips.pop();
                 }
                 DrawItem::PushLayer(layer) => {
-                    if layer.cache.is_some() || layer.rotation.is_some() {
+                    if layer.cache.is_some() || layer.transform.is_some() {
                         let end = index + matching_pop(&items[index..]);
                         self.draw_bounds_layer(*layer, &items[index..end], target, surface, mask);
                         index = end + 1;
@@ -308,13 +309,16 @@ impl CpuRenderer {
             clippy::cast_precision_loss,
             reason = "scene coordinates are far below 2^24"
         )]
-        let turn = layer.rotation.map_or(Transform::identity(), |rotation| {
+        let turn = layer.transform.map_or(Transform::identity(), |transform| {
             paint.quality = FilterQuality::Bilinear;
-            Transform::from_rotate_at(
-                rotation.degrees,
-                rotation.center.x - surface.origin.0 as f32,
-                rotation.center.y - surface.origin.1 as f32,
-            )
+            let (x, y) = (
+                transform.center.x - surface.origin.0 as f32,
+                transform.center.y - surface.origin.1 as f32,
+            );
+            Transform::from_translate(x + transform.offset.x, y + transform.offset.y)
+                .pre_concat(Transform::from_rotate(transform.degrees))
+                .pre_concat(Transform::from_scale(transform.scale, transform.scale))
+                .pre_concat(Transform::from_translate(-x, -y))
         });
         target.draw_pixmap(
             bounds.x - surface.origin.0,
@@ -733,7 +737,7 @@ fn clip_mask(
 
 /// The index in `items` of the [`DrawItem::PopLayer`] that closes the layer opened just before
 /// `items`. `Scene::check` makes sure that it exists.
-fn matching_pop(items: &[DrawItem]) -> usize {
+pub(crate) fn matching_pop(items: &[DrawItem]) -> usize {
     let mut depth = 0usize;
     for (index, item) in items.iter().enumerate() {
         match item {

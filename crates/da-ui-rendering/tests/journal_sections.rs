@@ -249,6 +249,7 @@ fn draw(shot: &Shot) -> Pixmap {
         teleports: &[],
         mention_named: &|_| None,
         face: &speaker_tile,
+        focus_look: None,
     };
     let mut screen = JournalScreen::new();
     screen.set_seed(7);
@@ -271,10 +272,12 @@ fn draw(shot: &Shot) -> Pixmap {
         (shot.viewport.width * shot.viewport.dpr).round() as u32,
         (shot.viewport.height * shot.viewport.dpr).round() as u32,
     );
+    // The focus mark of the section goes over it, as the UI shows it.
+    let mark = out.take_focus_mark();
     let scene = Scene {
         width,
         height,
-        parts: vec![out.part],
+        parts: std::iter::once(out.part).chain(mark).collect(),
     };
     renderer
         .render(&scene, &Damage::full(width, height))

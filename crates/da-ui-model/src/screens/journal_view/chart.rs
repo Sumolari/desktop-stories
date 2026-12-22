@@ -572,6 +572,80 @@ fn seal(items: &mut Vec<DrawItem>, rect: RectF, ctx: &Ctx<'_>) {
     items.push(ctx.text(center.x - width / 2.0, center.y + r * 0.12, words));
 }
 
+/// The ring of the cell `focus` for a part over the picture of the chart, which has no
+/// ring: a move of the focus then draws only this part, not the chart (the Apple TV HD took
+/// 40 to 60 ms to draw the section again). The ring goes under the marks and the pin (W15):
+/// after the ring, the marks of the cells around it, the pin and `over` (the items over the
+/// chart) draw again, only on the ring.
+pub fn focus_mark(
+    items: &mut Vec<DrawItem>,
+    chart: &Chart<'_>,
+    focus: usize,
+    ctx: &Ctx<'_>,
+    over: impl FnOnce(&mut Vec<DrawItem>),
+) {
+    let k = ctx.s;
+    let rect = chart.cell_rect(focus);
+    focus_ring(items, rect, k);
+    items.push(DrawItem::PushClip(ring_area(rect, k)));
+    let (row, column) = (focus / SIDE, focus % SIDE);
+    let near =
+        |index: usize| (index / SIDE).abs_diff(row) <= 1 && (index % SIDE).abs_diff(column) <= 1;
+    for (index, view) in chart.views.iter().enumerate().take(chart.map.cells.len()) {
+        if chart.marks && view.zone && near(index) {
+            marks(items, chart.cell_rect(index), *view, ctx);
+        }
+    }
+    let hero = crate::map::hero_cell(chart.map);
+    if hero < chart.map.cells.len() {
+        hero_pin(items, chart.cell_rect(hero), k);
+    }
+    over(items);
+    items.push(DrawItem::PopClip);
+}
+
+/// The pixels of the ring of [`focus_ring`] around `rect`: a frame from the outside of
+/// the glow line to the inside of the dark line (the inner contour turns the other way, so
+/// that it is a hole).
+fn ring_area(rect: RectF, k: f32) -> Shape {
+    let outer = RectF::new(
+        rect.x - 3.0 * k,
+        rect.y - 3.0 * k,
+        rect.width + 6.0 * k,
+        rect.height + 6.0 * k,
+    );
+    let inner = RectF::new(
+        rect.x + 4.5 * k,
+        rect.y + 4.5 * k,
+        rect.width - 9.0 * k,
+        rect.height - 9.0 * k,
+    );
+    let (ox, oy, or, ob) = (
+        outer.x,
+        outer.y,
+        outer.x + outer.width,
+        outer.y + outer.height,
+    );
+    let (ix, iy, ir, ib) = (
+        inner.x,
+        inner.y,
+        inner.x + inner.width,
+        inner.y + inner.height,
+    );
+    Shape::Path(vec![
+        PathCmd::MoveTo(PointF::new(ox, oy)),
+        PathCmd::LineTo(PointF::new(or, oy)),
+        PathCmd::LineTo(PointF::new(or, ob)),
+        PathCmd::LineTo(PointF::new(ox, ob)),
+        PathCmd::Close,
+        PathCmd::MoveTo(PointF::new(ix, iy)),
+        PathCmd::LineTo(PointF::new(ix, ib)),
+        PathCmd::LineTo(PointF::new(ir, ib)),
+        PathCmd::LineTo(PointF::new(ir, iy)),
+        PathCmd::Close,
+    ])
+}
+
 /// The ring of the selected cell: a light glow line and a dark line inside it.
 fn focus_ring(items: &mut Vec<DrawItem>, rect: RectF, k: f32) {
     let c = rect.width;

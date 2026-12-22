@@ -206,7 +206,13 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
         (box_bottom - box_top).max(0.0),
     );
     let plan = plan_list(ctx, mode, compact, view, state);
-    items.push(DrawItem::PushClip(Shape::Rect(view)));
+    items.push(DrawItem::PushClip(Shape::Rect(list_clip(
+        view,
+        plan.scroll,
+        plan.max_scroll,
+        plan.row,
+        ctx.px(GLOW_ROOM),
+    ))));
     for (index, (item, place)) in state.items.iter().zip(&plan.items).enumerate() {
         if !overlaps(*place, view) {
             continue;
@@ -219,7 +225,7 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
                 opacity: 89,
                 filter: None,
                 cache: None,
-                rotation: None,
+                transform: None,
                 fade: None,
             }));
         }
@@ -314,6 +320,32 @@ fn a11y(state: &HudState, rect: RectF, plan: &ListPlan) -> A11yNode {
         .with_name(da_i18n::text("hud-inventory"))
         .with_bounds(rect.round_out())
         .with_child(list)
+}
+
+/// The reach of the glow of a selected item box, and of a focus ring, out of the box (CSS px).
+pub(crate) const GLOW_ROOM: f32 = 12.0;
+
+/// The clip of a list in `view` that leaves `room` for the glow of a box: across the
+/// scroll always, and along it only at the start or the end of the scroll (else items that
+/// the list cuts show past its edge). `row`: the list scrolls across.
+pub(crate) fn list_clip(view: RectF, scroll: f32, max_scroll: f32, row: bool, room: f32) -> RectF {
+    let start = if scroll <= 0.0 { room } else { 0.0 };
+    let end = if scroll >= max_scroll { room } else { 0.0 };
+    if row {
+        RectF::new(
+            view.x - start,
+            view.y - room,
+            view.width + start + end,
+            view.height + 2.0 * room,
+        )
+    } else {
+        RectF::new(
+            view.x - room,
+            view.y - start,
+            view.width + 2.0 * room,
+            view.height + start + end,
+        )
+    }
 }
 
 /// One item box (`.inv-item`), with the gold look when it is selected.
@@ -862,7 +894,7 @@ fn draw_hint_lines(
                     opacity: DIMMED_OPACITY,
                     filter: None,
                     cache: None,
-                    rotation: None,
+                    transform: None,
                     fade: None,
                 }));
             }

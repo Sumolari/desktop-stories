@@ -1,4 +1,5 @@
-//! Fills and strokes of shapes on the GPU, with all paints in one shader (`shaders/path.wgsl`).
+//! Fills and strokes of shapes on the GPU (`shaders/path.wgsl`), with one pipeline for each
+//! kind of paint ([`PaintPipeline`]).
 //!
 //! Each item has its paint in a slot of one uniform buffer (a dynamic offset in group 1) and a
 //! picture in group 2: the line pattern tile or the noise texture of the CPU back end
@@ -45,6 +46,38 @@ const KIND_RADIAL: u32 = 2;
 const KIND_LINES: u32 = 3;
 const KIND_NOISE: u32 = 4;
 
+/// The pipelines of the kinds of paint: `KIND` of `shaders/path.wgsl`. Lines and noise both
+/// read a picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PaintPipeline {
+    Solid = 0,
+    Linear = 1,
+    Radial = 2,
+    Picture = 3,
+}
+
+impl PaintPipeline {
+    const ALL: [Self; 4] = [Self::Solid, Self::Linear, Self::Radial, Self::Picture];
+
+    /// The shader of this kind: `shaders/path.wgsl` after its `KIND`.
+    fn source(self) -> String {
+        format!(
+            "const KIND: u32 = {}u;\n{}",
+            self as u32,
+            include_str!("shaders/path.wgsl")
+        )
+    }
+
+    const fn of_kind(kind: u32) -> Self {
+        match kind {
+            KIND_LINEAR => Self::Linear,
+            KIND_RADIAL => Self::Radial,
+            KIND_LINES | KIND_NOISE => Self::Picture,
+            _ => Self::Solid,
+        }
+    }
+}
+
 /// What a stencil draw of [`PathDraw::draw_clip`] does where the stencil value is equal to the
 /// reference: add one (push a clip) or remove one (pop it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,10 +105,12 @@ struct Item {
     start: u32,
     slot: u32,
     picture: PictureId,
+    pipeline: PaintPipeline,
 }
 
 struct Pipelines {
-    fill: wgpu::RenderPipeline,
+    /// One for each [`PaintPipeline`], in its order.
+    fills: [wgpu::RenderPipeline; 4],
     clip_push: wgpu::RenderPipeline,
     clip_pop: wgpu::RenderPipeline,
     paint_layout: wgpu::BindGroupLayout,
@@ -180,7 +215,7 @@ impl PathDraw {
             ClipOp::Push => &pipelines.clip_push,
             ClipOp::Pop => &pipelines.clip_pop,
         };
-        self.draw_with(pass, range, pipeline);
+        self.draw_with(pass, range, |_| pipeline);
     }
 
     fn push(&mut self, ctx: &GpuContext, mesh: Option<&Mesh>, paint: Option<&Paint>) -> Range<u32> {
@@ -200,6 +235,7 @@ impl PathDraw {
             (_, other) => other,
         };
         let slot = u32::try_from(self.items.len()).unwrap_or(u32::MAX);
+        let kind = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
         let mut padded = [0_u8; SLOT_BYTES];
         padded[..PAINT_BYTES].copy_from_slice(&bytes);
         self.paints.extend_from_slice(&padded);
@@ -207,6 +243,7 @@ impl PathDraw {
             start,
             slot,
             picture,
+            pipeline: PaintPipeline::of_kind(kind),
         });
         self.vertices.reserve(mesh.indices.len() * VERTEX_FLOATS);
         for index in &mesh.indices {
@@ -234,7 +271,8 @@ impl PathDraw {
         if self.pipelines.is_some() {
             return;
         }
-        let module = ctx.shader("path", include_str!("shaders/path.wgsl"));
+        let modules = PaintPipeline::ALL.map(|kind| ctx.shader("path", &kind.source()));
+        let module = &modules[PaintPipeline::Solid as usize];
         let paint_layout = ctx
             .device
             .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -257,7 +295,9 @@ impl PathDraw {
             attributes: &attributes,
         })];
         let groups = [&paint_layout, &ctx.texture_layout];
-        let fill = ctx.pipeline("path", &module, &buffers, &groups);
+        let fills = modules
+            .each_ref()
+            .map(|module| ctx.pipeline("path", module, &buffers, &groups));
         let clip = |label, pass_op| {
             let face = wgpu::StencilFaceState {
                 compare: wgpu::CompareFunction::Equal,
@@ -277,13 +317,13 @@ impl PathDraw {
                 },
                 bias: wgpu::DepthBiasState::default(),
             };
-            ctx.pipeline_with(label, &module, &buffers, &groups, stencil, false)
+            ctx.pipeline_with(label, module, &buffers, &groups, stencil, false)
         };
         let clip_push = clip("path clip push", wgpu::StencilOperation::IncrementClamp);
         let clip_pop = clip("path clip pop", wgpu::StencilOperation::DecrementClamp);
         let blank = picture(ctx, "path blank", 1, 1, &[0, 0, 0, 0]);
         self.pipelines = Some(Pipelines {
-            fill,
+            fills,
             clip_push,
             clip_pop,
             paint_layout,
@@ -337,11 +377,13 @@ impl PathDraw {
         Some(&picture.bind_group)
     }
 
-    fn draw_with(
-        &self,
+    /// Draws the item that starts at `range.start` with the pipeline that `pipeline` gives
+    /// for it.
+    fn draw_with<'a>(
+        &'a self,
         pass: &mut wgpu::RenderPass<'_>,
         range: Range<u32>,
-        pipeline: &wgpu::RenderPipeline,
+        pipeline: impl FnOnce(&Item) -> &'a wgpu::RenderPipeline,
     ) {
         if range.is_empty() {
             return;
@@ -365,7 +407,7 @@ impl PathDraw {
         let Ok(offset) = u32::try_from(item.slot as usize * SLOT_BYTES) else {
             return;
         };
-        pass.set_pipeline(pipeline);
+        pass.set_pipeline(pipeline(&item));
         pass.set_bind_group(1, &buffers.paint_group, &[offset]);
         pass.set_bind_group(2, picture, &[]);
         pass.set_vertex_buffer(0, vertices.slice(..));
@@ -427,7 +469,7 @@ impl GpuDraw for PathDraw {
 
     fn draw(&self, _ctx: &GpuContext, pass: &mut wgpu::RenderPass<'_>, range: Range<u32>) {
         if let Some(pipelines) = &self.pipelines {
-            self.draw_with(pass, range, &pipelines.fill);
+            self.draw_with(pass, range, |item| &pipelines.fills[item.pipeline as usize]);
         }
     }
 }
@@ -570,23 +612,23 @@ fn encode_raw(
 mod tests {
     use da_ui_model::{GradientStop, LinePattern, NoiseKind, Paint, PointF, Rgba};
 
-    use super::{KIND_LINEAR, KIND_SOLID, MAX_STOPS, PAINT_BYTES, PictureId, encode};
+    use super::{
+        KIND_LINEAR, KIND_SOLID, MAX_STOPS, PAINT_BYTES, PaintPipeline, PictureId, encode,
+    };
 
     #[test]
-    fn the_shader_is_valid_wgsl() {
+    fn the_shader_of_each_paint_is_valid_wgsl() {
         use wgpu::naga;
-        let source = format!(
-            "{}\n{}",
-            crate::gpu::context::VIEWPORT_WGSL,
-            include_str!("shaders/path.wgsl")
-        );
-        let module = naga::front::wgsl::parse_str(&source).expect("the WGSL parses");
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::empty(),
-        )
-        .validate(&module)
-        .expect("the WGSL is valid");
+        for kind in PaintPipeline::ALL {
+            let source = format!("{}\n{}", crate::gpu::context::VIEWPORT_WGSL, kind.source());
+            let module = naga::front::wgsl::parse_str(&source).expect("the WGSL parses");
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::empty(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|error| panic!("the WGSL of {kind:?} is not valid: {error}"));
+        }
     }
 
     fn word(bytes: &[u8; PAINT_BYTES], at: usize) -> [u8; 4] {

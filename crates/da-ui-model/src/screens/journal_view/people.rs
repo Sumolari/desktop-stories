@@ -24,7 +24,7 @@ use crate::{
 };
 
 use super::book::Frame;
-use super::{JournalView, SectionOut, ids};
+use super::{JournalView, SectionOut, ids, in_open_wrappers};
 
 /// The color of the "Talk N" labels (`.jr-talk`).
 const TALK: Rgba = Rgba::rgb(0x8A, 0x72, 0x55);
@@ -823,15 +823,7 @@ fn footers(out: &mut SectionOut, view: &PeopleView<'_>, page: usize, count: usiz
             rgba(74, 53, 32, 0.2)
         };
         let focused = view.focus == Some(id);
-        out.items.extend(boxed(
-            device,
-            8.0 * k,
-            Paint::Solid(Rgba {
-                a: 0,
-                ..paper::JOURNAL
-            }),
-            Some((k, if focused { ink::RUST } else { border })),
-        ));
+        let look = view.journal.focus_look.filter(|_| focused);
         let middle = device.y + device.height / 2.0;
         let draw_symbols = |items: &mut Vec<DrawItem>, x: f32| {
             if !enabled {
@@ -839,7 +831,7 @@ fn footers(out: &mut SectionOut, view: &PeopleView<'_>, page: usize, count: usiz
                     opacity: 115,
                     filter: None,
                     cache: None,
-                    rotation: None,
+                    transform: None,
                     fade: None,
                 }));
             }
@@ -849,17 +841,43 @@ fn footers(out: &mut SectionOut, view: &PeopleView<'_>, page: usize, count: usiz
             }
             end
         };
-        let mut cursor = device.x + 10.0 * k;
-        if newer {
-            cursor = draw_symbols(&mut out.items, cursor) + gap * k;
-            out.items.push(ctx.text(cursor, middle, text));
-        } else {
-            out.items.push(ctx.text(cursor, middle, text));
-            cursor += (label_w + gap) * k;
-            draw_symbols(&mut out.items, cursor);
-        }
+        let draw = |items: &mut Vec<DrawItem>, focused: bool| {
+            items.extend(boxed(
+                device,
+                8.0 * k,
+                // A lifted button covers the page under it.
+                Paint::Solid(Rgba {
+                    a: if focused && look.is_some() {
+                        u8::MAX
+                    } else {
+                        0
+                    },
+                    ..paper::JOURNAL
+                }),
+                Some((k, if focused { ink::RUST } else { border })),
+            ));
+            let mut cursor = device.x + 10.0 * k;
+            if newer {
+                cursor = draw_symbols(items, cursor) + gap * k;
+                items.push(ctx.text(cursor, middle, text));
+            } else {
+                items.push(ctx.text(cursor, middle, text));
+                cursor += (label_w + gap) * k;
+                draw_symbols(items, cursor);
+            }
+        };
+        // The page shows the button with no focus; the focused button is the focus mark
+        // over it, so that a move of the focus does not draw the page again.
+        draw(&mut out.items, false);
         if focused {
-            out.items.push(focus_ring(ctx, device, 8.0 * k));
+            let mut button = Vec::new();
+            draw(&mut button, true);
+            if look.is_some() {
+                crate::focus_look::mark(&mut button, 0, device, 8.0 * k, look, k);
+            } else {
+                button.push(focus_ring(ctx, device, 8.0 * k));
+            }
+            out.focus_mark = in_open_wrappers(&out.items, |mark| mark.extend(button));
         }
         if enabled {
             out.hits

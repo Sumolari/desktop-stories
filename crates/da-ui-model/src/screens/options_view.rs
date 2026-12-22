@@ -499,6 +499,7 @@ impl OptionsPage {
             continue_prompt: None,
             back_prompt: view.sheet.back_prompt.clone(),
             second_prompt: view.sheet.second_prompt.clone(),
+            focus_look: view.sheet.focus_look,
         };
         let tab_h = if short { 34.0 } else { 40.0 };
         let frame = |height: f32| Sheet {
@@ -555,15 +556,19 @@ impl OptionsPage {
         let mut order = std::mem::take(&mut out.focus_order);
 
         let strip = out.slot(TABS_SLOT).unwrap_or_default();
-        let (tab_items, tab_hits, tab_node) = self.tabs(&draw, strip, tab, view.values.debug);
+        let (tab_items, tab_hits, tab_node) = self.tabs(&draw, strip, tab, view);
         items.extend(tab_items);
         hits.extend(tab_hits);
         dialog.children.push(tab_node);
         order.push(tab_id(tab, view.values.debug));
 
-        let clip = RectF::new(area.x - 8.0 * k, area.y, area.width + 16.0 * k, area.height);
+        let room = view.sheet.focus_look.map_or(8.0 * k, |_| {
+            crate::focus_look::room(RectF::new(0.0, 0.0, area.width, 0.0), k)
+        });
+        let clip = RectF::new(area.x - room, area.y, area.width + 2.0 * room, area.height);
         let mut body = Body::new(draw_ctx(&draw), area, area.y - self.scroll.offset(), clip);
         body.focus = self.focus;
+        body.look = view.sheet.focus_look;
         body.focus_base = u32::try_from(order.len()).unwrap_or(0);
         self.fill(&mut body, view, tab, in_sheet);
         items.push(DrawItem::PushClip(Shape::Rect(clip)));
@@ -616,14 +621,16 @@ impl OptionsPage {
         }
     }
 
-    /// The tab strip (`.options-tabs`): its items, hit regions and tab list node.
+    /// The tab strip (`.options-tabs`): its items, hit regions and tab list node. With the
+    /// focus look, the focused tab lifts on a background of its own.
     fn tabs(
         &self,
         draw: &Ctx<'_>,
         strip: RectF,
         tab: OptionsTab,
-        debug: bool,
+        view: &OptionsView<'_>,
     ) -> (Vec<DrawItem>, Vec<crate::hit::HitRegion>, A11yNode) {
+        let debug = view.values.debug;
         let k = draw.s;
         let mut items = Vec::new();
         let mut hits = Vec::new();
@@ -646,10 +653,13 @@ impl OptionsPage {
                 strip.height - 2.0 * pad,
             );
             let selected = name == tab;
-            if selected {
+            let focused = self.focus == Some(id);
+            let look = view.sheet.focus_look.filter(|_| focused);
+            let start = items.len();
+            if selected || look.is_some() {
                 items.push(DrawItem::Fill {
                     shape: round_rect(rect, 9.0 * k),
-                    paint: Paint::Solid(panel::LINE),
+                    paint: Paint::Solid(if selected { panel::LINE } else { panel::P3 }),
                 });
             }
             let color = if selected {
@@ -661,7 +671,9 @@ impl OptionsPage {
             text.style.weight = 700;
             let text_w = draw.text_width(&text);
             items.push(draw.text(rect.x + (rect.width - text_w) / 2.0, rect.center().y, text));
-            if self.focus == Some(id) {
+            if look.is_some() {
+                crate::focus_look::mark(&mut items, start, rect, 9.0 * k, look, k);
+            } else if focused {
                 items.push(focus_ring(draw, rect, 9.0 * k));
             }
             hits.push(hit(id, rect, 1002, selected.then_some(1)));

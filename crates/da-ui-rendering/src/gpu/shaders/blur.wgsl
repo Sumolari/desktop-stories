@@ -1,13 +1,17 @@
-// One direction of a Gaussian blur (the backdrop of a dialog): a triangle that covers the
-// target, and for each pixel the weighted mean of the source along `blur.step`. The
-// sampler repeats the edge pixels outside the source.
+// One pass of the blur of a backdrop: a triangle that covers the target, and for each
+// pixel the weighted sum of the source at `blur.step` times each tap offset, on both sides.
+// The sampler is bilinear and repeats the edge pixels outside the source: a tap between
+// two texels reads both (the weights and offsets come from `BlurDraw`).
 
 struct Blur {
-    // One output pixel in source UV units, along the blur direction.
+    // One texel of the source in UV units, along the blur direction.
     step: vec2<f32>,
-    // The standard deviation and the count of samples on each side, in output pixels.
-    sigma: f32,
-    radius: f32,
+    // The count of taps on each side.
+    taps: f32,
+    // The weight of the middle texel.
+    middle: f32,
+    // The taps: offset in texels and weight, two in each vector.
+    pairs: array<vec4<f32>, 16>,
 }
 
 struct VertexOut {
@@ -30,17 +34,14 @@ fn vs(@builtin(vertex_index) index: u32) -> VertexOut {
 
 @fragment
 fn fs(in: VertexOut) -> @location(0) vec4<f32> {
-    var sum = textureSampleLevel(source, source_sampler, in.uv, 0.0);
-    var total = 1.0;
-    let radius = i32(blur.radius);
-    let spread = 2.0 * blur.sigma * blur.sigma;
-    for (var k = 1; k <= radius; k++) {
-        let distance = f32(k);
-        let weight = exp(-distance * distance / spread);
-        let offset = blur.step * distance;
-        sum += weight * (textureSampleLevel(source, source_sampler, in.uv + offset, 0.0)
+    var sum = blur.middle * textureSampleLevel(source, source_sampler, in.uv, 0.0);
+    let taps = u32(blur.taps);
+    for (var k = 0u; k < taps; k++) {
+        let pair = blur.pairs[k / 2u];
+        let tap = select(pair.zw, pair.xy, k % 2u == 0u);
+        let offset = blur.step * tap.x;
+        sum += tap.y * (textureSampleLevel(source, source_sampler, in.uv + offset, 0.0)
             + textureSampleLevel(source, source_sampler, in.uv - offset, 0.0));
-        total += 2.0 * weight;
     }
-    return sum / total;
+    return sum;
 }

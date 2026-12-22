@@ -5,19 +5,27 @@
 //! commands. A command is a range of one kind of item with its scissor rect and stencil
 //! reference. Then it uploads the vertices and records one render pass for each target, the
 //! layers first (inner to outer), the frame last.
+//!
+//! A scene that must draw whole (a layer or a backdrop in the damage) can start from a kept
+//! picture of its lower parts ([`Prefix`]): when the lower parts did not change, only the
+//! parts above them draw. On the Apple TV HD, the journal took 80 ms to draw whole, and each
+//! move of the thumb on a lifted tab changes only the lifted part on top.
 
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 
-use da_ui_model::{Backdrop, CacheKey, Damage, DrawItem, IntRect, Layer, Scene, Shape, TextureId};
+use da_ui_model::{
+    Backdrop, CacheKey, Damage, DrawItem, IntRect, Layer, Part, Scene, Shape, TextureId,
+};
 
-use super::backdrop::{BlurDraw, BlurStep, SHRINK};
+use super::backdrop::{BlurDraw, BlurStep, shrink};
 
 use super::context::{GpuContext, GpuDraw, SAMPLE_COUNT, STENCIL_FORMAT, TARGET_FORMAT, Viewport};
 use super::fog::FogDraw;
 use super::glyphs::GlyphDraw;
 use super::images::{ImageDraw, target_texture};
+use super::item_area::{layer_end, layer_items_area, shape_bounds};
 use super::layers::LayerDraw;
 use super::paint::{ClipOp, PathDraw};
 use super::shadow::ShadowDraw;
@@ -53,7 +61,22 @@ struct Target {
     commands: Vec<Command>,
     /// The count of open path clips in this target: the stencil reference of its items.
     depth: u32,
+    /// For a target that holds only a part of the frame area (a small layer, see
+    /// `GpuRenderer::layer_area`): where it is, its stencil and its viewport.
+    place: Option<Place>,
 }
+
+/// A target that holds `area` of the scene (its texture may be larger: the pool keeps sizes
+/// in steps of [`LAYER_STEP`]).
+struct Place {
+    area: IntRect,
+    stencil: wgpu::TextureView,
+    viewport: wgpu::BindGroup,
+}
+
+/// The sizes of the targets of small layers are multiples of this, so that the pool has
+/// them again when a layer moves or grows a little.
+const LAYER_STEP: u32 = 64;
 
 /// One step of the frame in the order of the GPU work.
 enum Step {
@@ -62,6 +85,78 @@ enum Step {
     /// The blur of a backdrop, between two passes of its target.
     Blur(BlurStep),
 }
+
+/// The picture of the lower parts of a scene: the frame of `parts` alone.
+struct Prefix {
+    parts: Vec<Part>,
+    width: u32,
+    height: u32,
+    view: wgpu::TextureView,
+}
+
+/// The most kept pictures of lower parts: one 1080p picture takes 8 MB.
+const MAX_LEVELS: usize = 3;
+
+/// The most layers that [`LayerCache`] keeps: the journal cover and its sections.
+const MAX_CACHED_LAYERS: usize = 8;
+
+/// The drawn layers with a [`CacheKey`] (`Layer::cache`), at the scene size: a layer with a
+/// kept key draws as its picture, with no work for its items. The least used goes first.
+#[derive(Default)]
+struct LayerCache {
+    clock: u64,
+    entries: Vec<CachedLayer>,
+}
+
+struct CachedLayer {
+    key: CacheKey,
+    size: (u32, u32),
+    view: wgpu::TextureView,
+    used: u64,
+}
+
+impl LayerCache {
+    fn get(&mut self, key: CacheKey, size: (u32, u32)) -> Option<wgpu::TextureView> {
+        self.clock += 1;
+        let entry = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.key == key && entry.size == size)?;
+        entry.used = self.clock;
+        Some(entry.view.clone())
+    }
+
+    fn contains(&self, key: CacheKey, size: (u32, u32)) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.key == key && entry.size == size)
+    }
+
+    fn insert(&mut self, key: CacheKey, size: (u32, u32), view: wgpu::TextureView) {
+        self.clock += 1;
+        self.entries.retain(|entry| entry.key != key);
+        if self.entries.len() >= MAX_CACHED_LAYERS
+            && let Some(oldest) = (0..self.entries.len()).min_by_key(|&at| self.entries[at].used)
+        {
+            self.entries.swap_remove(oldest);
+        }
+        self.entries.push(CachedLayer {
+            key,
+            size,
+            view,
+            used: self.clock,
+        });
+    }
+}
+
+/// The layer of a picture that covers the target.
+const PLAIN_LAYER: Layer = Layer {
+    opacity: u8::MAX,
+    filter: None,
+    cache: None,
+    transform: None,
+    fade: None,
+};
 
 struct Frame {
     texture: wgpu::Texture,
@@ -95,6 +190,19 @@ pub struct GpuRenderer {
     /// The viewports of the last frames, one for each target size: the full scene, and the
     /// targets of the parts. A part at another place moves the viewport of its size.
     viewports: Vec<((i32, i32), Viewport)>,
+    /// The viewports of the targets of small layers, by the area of the target, the last
+    /// used last.
+    layer_viewports: Vec<(IntRect, Viewport)>,
+    /// The kept pictures of the lower parts, from the fewest parts (see
+    /// `GpuRenderer::start_from_prefix`).
+    levels: Vec<Prefix>,
+    cached_layers: LayerCache,
+    /// The pieces of warm-up work for [`Renderer::warm_step`], the oldest first.
+    warm_queue: std::collections::VecDeque<Scene>,
+    /// The textures of old levels, with their sizes, for the next levels.
+    spares: Vec<(wgpu::TextureView, u32, u32)>,
+    /// The parts and size of the last scene that drew whole.
+    previous: (Vec<Part>, u32, u32),
 }
 
 /// The sides of the pooled targets of a part of the scene are multiples of this many pixels.
@@ -203,6 +311,12 @@ impl GpuRenderer {
             pool: TargetPool::default(),
             pending: None,
             viewports: Vec::new(),
+            layer_viewports: Vec::new(),
+            levels: Vec::new(),
+            cached_layers: LayerCache::default(),
+            warm_queue: std::collections::VecDeque::new(),
+            spares: Vec::new(),
+            previous: (Vec::new(), 0, 0),
         }
     }
 
@@ -406,6 +520,7 @@ impl GpuRenderer {
             clear: wgpu::Color::BLACK,
             commands: Vec::new(),
             depth: 0,
+            place: None,
         };
         let stencil = self.pooled(PoolKind::Stencil, width, height);
         (target, stencil, area, (width, height))
@@ -488,19 +603,34 @@ impl GpuRenderer {
     /// Walks the scene: gives the targets in the order to draw them (the frame last).
     /// Walks the parts of the scene in `full`: gives the targets in the order to draw them
     /// (the frame last).
-    fn record(&mut self, scene: &Scene, root: Target, full: IntRect) -> Vec<Step> {
+    /// Only the parts in `parts` (indices of `scene.parts`) draw.
+    fn record(
+        &mut self,
+        scene: &Scene,
+        parts: Range<usize>,
+        root: Target,
+        full: IntRect,
+    ) -> Vec<Step> {
         let text = self.text.clone();
         let mut done = Vec::new();
         let mut open = vec![root];
         let mut layers: Vec<Layer> = Vec::new();
         let mut shadow_keys = HashSet::new();
-        for part in &scene.parts {
+        let all_parts = parts == (0..scene.parts.len());
+        for part in &scene.parts[parts] {
             let Some(bounds) = part.bounds.intersection(&full) else {
                 continue;
             };
             // The scissor of each open clip, and the stencil range of a path clip.
             let mut clips: Vec<(IntRect, Option<Range<u32>>)> = vec![(bounds, None)];
-            for item in &part.items {
+            // The open layers in a kept layer, whose items do not draw.
+            let mut skipped = 0_usize;
+            for (index, item) in part.items.iter().enumerate() {
+                if skip_in_kept_layer(item, &mut skipped)
+                    || self.draw_kept_layer(item, scene, &mut open, &mut skipped)
+                {
+                    continue;
+                }
                 let scissor = clips.last().map_or(bounds, |clip| clip.0);
                 let depth = open.last().map_or(0, |target| target.depth);
                 let command = |kind, range| Command {
@@ -510,6 +640,7 @@ impl GpuRenderer {
                     stencil: depth,
                 };
                 match item {
+                    DrawItem::Lift(_) => {}
                     DrawItem::FillRect { rect, color } => {
                         let range = self.images.push_rect(*rect, *color);
                         push(&mut open, command(Kind::PlainImage, range));
@@ -566,13 +697,8 @@ impl GpuRenderer {
                         // The stencil of a layer starts empty: a path clip outside the layer
                         // clips its items only by the scissor (the bounds of the shape).
                         layers.push(*layer);
-                        open.push(Target {
-                            view: self.pooled_target(scene.width, scene.height),
-                            samples: self.pooled_samples(scene.width, scene.height),
-                            clear: wgpu::Color::TRANSPARENT,
-                            commands: Vec::new(),
-                            depth: 0,
-                        });
+                        let area = layer_area(&part.items[index..], bounds, scene, text.as_deref());
+                        open.push(self.layer_target(layer, scene, area));
                     }
                     DrawItem::PopLayer => {
                         self.close_layer(scene, &mut layers, &mut open, &mut done);
@@ -585,7 +711,7 @@ impl GpuRenderer {
         }
         // `Scene::check` makes sure that each layer has its pop, so only the frame is open.
         done.extend(open.into_iter().rev().map(Step::Draw));
-        if full == scene.rect() {
+        if full == scene.rect() && all_parts {
             // A frame of a part of the scene does not walk all shadows.
             self.shadows.keep_only(&shadow_keys);
         }
@@ -617,14 +743,21 @@ impl GpuRenderer {
             clear: first.clear,
             commands: Vec::new(),
             depth: 0,
+            place: None,
         };
         done.push(Step::Draw(first));
-        let size = (width.div_ceil(SHRINK), height.div_ceil(SHRINK));
+        let shrink = shrink(backdrop.sigma);
+        let smaller = std::iter::successors(Some(2), |&step| Some(step * 2))
+            .take_while(|&step| step <= shrink)
+            .map(|step| self.pooled_target(width.div_ceil(step), height.div_ceil(step)))
+            .collect();
+        let size = (width.div_ceil(shrink), height.div_ceil(shrink));
         let result = self.pooled_target(size.0, size.1);
-        #[expect(clippy::cast_precision_loss, reason = "a small constant")]
-        let sigma = backdrop.sigma / SHRINK as f32;
+        #[expect(clippy::cast_precision_loss, reason = "a small power of two")]
+        let sigma = backdrop.sigma / shrink as f32;
         done.push(Step::Blur(BlurStep {
             source: source.clone(),
+            smaller,
             across: self.pooled_target(size.0, size.1),
             result: result.clone(),
             size,
@@ -634,7 +767,7 @@ impl GpuRenderer {
             opacity: u8::MAX,
             filter: None,
             cache: None,
-            rotation: None,
+            transform: None,
             fade: None,
         };
         let range = self.layers.push(&self.ctx, &source, width, height, &layer);
@@ -682,6 +815,98 @@ impl GpuRenderer {
         }
     }
 
+    /// The target of `layer`: its own texture for a layer to keep, one of the pool that
+    /// holds only `area` of the scene, or one of the pool of the scene size.
+    fn layer_target(&mut self, layer: &Layer, scene: &Scene, area: Option<IntRect>) -> Target {
+        if let (None, Some(area)) = (layer.cache, area) {
+            let size = (
+                area.width.next_multiple_of(LAYER_STEP),
+                area.height.next_multiple_of(LAYER_STEP),
+            );
+            let area = IntRect::new(area.x, area.y, size.0, size.1);
+            return Target {
+                view: self.pooled_target(size.0, size.1),
+                samples: self.pooled_samples(size.0, size.1),
+                clear: wgpu::Color::TRANSPARENT,
+                commands: Vec::new(),
+                depth: 0,
+                place: Some(Place {
+                    area,
+                    stencil: self.pooled(PoolKind::Stencil, size.0, size.1),
+                    viewport: self.layer_viewport(area),
+                }),
+            };
+        }
+        let view = if layer.cache.is_some() {
+            target_texture(&self.ctx, scene.width, scene.height)
+        } else {
+            self.pooled_target(scene.width, scene.height)
+        };
+        Target {
+            view,
+            samples: self.pooled_samples(scene.width, scene.height),
+            clear: wgpu::Color::TRANSPARENT,
+            commands: Vec::new(),
+            depth: 0,
+            place: None,
+        }
+    }
+
+    /// The bind group of a viewport for a target that holds `area` of the scene.
+    fn layer_viewport(&mut self, area: IntRect) -> wgpu::BindGroup {
+        let at = self
+            .layer_viewports
+            .iter()
+            .position(|(kept, _)| *kept == area);
+        let entry = if let Some(at) = at {
+            self.layer_viewports.remove(at)
+        } else {
+            if self.layer_viewports.len() >= MAX_LAYER_VIEWPORTS {
+                self.layer_viewports.remove(0);
+            }
+            let viewport = self
+                .ctx
+                .viewport_at((area.x, area.y), area.width, area.height);
+            (area, viewport)
+        };
+        let group = entry.1.bind_group.clone();
+        self.layer_viewports.push(entry);
+        group
+    }
+
+    /// Draws `item` from [`LayerCache`] into the inner open target when it is a layer that
+    /// the cache keeps, and sets `skipped` to skip its items. False when it is not: then its
+    /// items must draw.
+    fn draw_kept_layer(
+        &mut self,
+        item: &DrawItem,
+        scene: &Scene,
+        open: &mut [Target],
+        skipped: &mut usize,
+    ) -> bool {
+        let size = (scene.width, scene.height);
+        let DrawItem::PushLayer(layer) = item else {
+            return false;
+        };
+        let Some(view) = layer
+            .cache
+            .and_then(|key| self.cached_layers.get(key, size))
+        else {
+            return false;
+        };
+        let range = self.layers.push(&self.ctx, &view, size.0, size.1, layer);
+        if let Some(below) = open.last_mut() {
+            below.commands.push(Command {
+                kind: Kind::Layer,
+                range,
+                scissor: scene.rect(),
+                stencil: below.depth,
+            });
+        }
+        *skipped = 1;
+        true
+    }
+
     /// Ends the inner open layer: its target goes to `done`, and its composite goes into the
     /// target below. As the CPU back end, the composite has no clip (but the stencil of a path
     /// clip around the layer applies).
@@ -695,9 +920,18 @@ impl GpuRenderer {
         let (Some(layer), Some(target)) = (layers.pop(), open.pop()) else {
             return;
         };
-        let range = self
-            .layers
-            .push(&self.ctx, &target.view, scene.width, scene.height, &layer);
+        if let Some(key) = layer.cache {
+            self.cached_layers
+                .insert(key, (scene.width, scene.height), target.view.clone());
+        }
+        let range = match &target.place {
+            Some(place) => self
+                .layers
+                .push_at(&self.ctx, &target.view, place.area, &layer),
+            None => self
+                .layers
+                .push(&self.ctx, &target.view, scene.width, scene.height, &layer),
+        };
         done.push(Step::Draw(target));
         if let Some(below) = open.last_mut() {
             below.commands.push(Command {
@@ -728,12 +962,16 @@ impl GpuRenderer {
                     continue;
                 }
             };
+            let (area, stencil, bind_group) = match &target.place {
+                Some(place) => (place.area, &place.stencil, &place.viewport),
+                None => (area, stencil, &viewport.bind_group),
+            };
             let plain = target
                 .commands
                 .iter()
                 .all(|command| matches!(command.kind, Kind::PlainImage) && command.stencil == 0);
             if plain {
-                self.encode_plain(encoder, target, area, viewport);
+                self.encode_plain(encoder, target, area, bind_group);
                 continue;
             }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -762,7 +1000,7 @@ impl GpuRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_bind_group(0, &viewport.bind_group, &[]);
+            pass.set_bind_group(0, bind_group, &[]);
             for command in &target.commands {
                 let IntRect {
                     x,
@@ -808,7 +1046,7 @@ impl GpuRenderer {
         encoder: &mut wgpu::CommandEncoder,
         target: &Target,
         area: IntRect,
-        viewport: &Viewport,
+        bind_group: &wgpu::BindGroup,
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("ui plain"),
@@ -826,7 +1064,7 @@ impl GpuRenderer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_bind_group(0, &viewport.bind_group, &[]);
+        pass.set_bind_group(0, bind_group, &[]);
         for command in &target.commands {
             let Some(inside) = command.scissor.intersection(&area) else {
                 continue;
@@ -884,6 +1122,7 @@ impl Renderer for GpuRenderer {
                     clear: wgpu::Color::BLACK,
                     commands: Vec::new(),
                     depth: 0,
+                    place: None,
                 },
                 frame.stencil.clone(),
                 scene.rect(),
@@ -891,7 +1130,12 @@ impl Renderer for GpuRenderer {
             ),
         };
         let part_view = (area != scene.rect()).then(|| root.view.clone());
-        let targets = self.record(scene, root, area);
+        let (mut targets, root, first) = if part_view.is_none() {
+            self.start_from_prefix(scene, root)
+        } else {
+            (Vec::new(), root, 0)
+        };
+        targets.extend(self.record(scene, first..scene.parts.len(), root, area));
         self.upload();
         let mut encoder = self
             .pending
@@ -932,12 +1176,49 @@ impl Renderer for GpuRenderer {
         Ok(Damage::full(scene.width, scene.height))
     }
 
+    /// Queues the warm-up of `scene` in pieces of about one frame of work on the Apple TV
+    /// HD ([`Self::warm_step`]): first the parts that draw as they are (their glyphs,
+    /// shadow masks and scaled images), then each of its layers with a cache key that
+    /// [`LayerCache`] does not have yet. The frame that shows those layers then draws only
+    /// their pictures (the sections of the journal). One step took up to 63 ms.
     fn warm(&mut self, scene: &Scene) {
+        if scene.check().is_err() {
+            return;
+        }
+        let (rest, new_layers) = self.split_new_layers(scene);
+        let pieces = new_layers.parts.into_iter().map(|part| Scene {
+            parts: vec![part],
+            ..Scene::new(scene.width, scene.height)
+        });
+        self.warm_queue.extend(std::iter::once(rest).chain(pieces));
+        let over = self.warm_queue.len().saturating_sub(MAX_WARM_PIECES);
+        self.warm_queue.drain(..over);
+    }
+
+    fn warm_step(&mut self) -> bool {
+        while let Some(piece) = self.warm_queue.pop_front() {
+            if self.warm_now(&piece) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// The most pieces of warm-up work that the GPU renderer keeps; the oldest go first.
+const MAX_WARM_PIECES: usize = 16;
+
+impl GpuRenderer {
+    /// Does the warm-up of `scene` now (see [`Renderer::warm`]). False when there was no
+    /// work: a scene of another size, or only layers that the cache has now.
+    fn warm_now(&mut self, scene: &Scene) -> bool {
         let Some(frame) = &self.frame else {
-            return;
+            return false;
         };
-        if scene.check().is_err() || (frame.width, frame.height) != (scene.width, scene.height) {
-            return;
+        if (frame.width, frame.height) != (scene.width, scene.height)
+            || scene.parts.iter().all(|part| part.items.is_empty())
+        {
+            return false;
         }
         let root = Target {
             view: frame.view.clone(),
@@ -945,23 +1226,220 @@ impl Renderer for GpuRenderer {
             clear: wgpu::Color::BLACK,
             commands: Vec::new(),
             depth: 0,
+            place: None,
         };
+        let stencil = frame.stencil.clone();
+        let size = (scene.width, scene.height);
+        let (rest, new_layers) = self.split_new_layers(scene);
         self.begin_frame();
-        let _: Vec<Step> = self.record(scene, root, scene.rect());
+        let _: Vec<Step> = self.record(&rest, 0..rest.parts.len(), root, scene.rect());
+        let scratch = Target {
+            view: self.pooled_target(size.0, size.1),
+            samples: self.pooled_samples(size.0, size.1),
+            clear: wgpu::Color::TRANSPARENT,
+            commands: Vec::new(),
+            depth: 0,
+            place: None,
+        };
+        let mut steps = self.record(
+            &new_layers,
+            0..new_layers.parts.len(),
+            scratch,
+            scene.rect(),
+        );
+        // The scratch target: only the layers in it are of use.
+        steps.pop();
+        if steps.is_empty() && rest.parts.iter().all(|part| part.items.is_empty()) {
+            return false;
+        }
         self.upload();
         // New scaled images are cached when they are made: make them now.
         let mut encoder = new_encoder(&self.ctx);
         self.images.encode_scales(&self.ctx, &mut encoder);
+        if !steps.is_empty() {
+            let index = self.viewport_index((0, 0), size);
+            self.encode(
+                &mut encoder,
+                &steps,
+                &stencil,
+                scene.rect(),
+                &self.viewports[index].1,
+            );
+        }
         self.ctx.queue.submit(
             self.ctx
                 .take_uploads()
                 .into_iter()
                 .chain([encoder.finish()]),
         );
+        true
     }
-}
 
-impl GpuRenderer {
+    /// `scene` without its layers that have a cache key that [`LayerCache`] does not keep,
+    /// and those layers, each in a part of its own.
+    fn split_new_layers(&self, scene: &Scene) -> (Scene, Scene) {
+        let size = (scene.width, scene.height);
+        let mut rest = Scene::new(scene.width, scene.height);
+        let mut new = Scene::new(scene.width, scene.height);
+        for part in &scene.parts {
+            let mut kept = Vec::new();
+            let mut index = 0;
+            while let Some(item) = part.items.get(index) {
+                let new_key = match item {
+                    DrawItem::PushLayer(layer) => layer
+                        .cache
+                        .filter(|&key| !self.cached_layers.contains(key, size)),
+                    _ => None,
+                };
+                if new_key.is_none() {
+                    kept.push(item.clone());
+                    index += 1;
+                    continue;
+                }
+                let end = index + layer_end(&part.items[index..]);
+                new.parts.push(Part {
+                    items: part.items[index..=end.min(part.items.len() - 1)].to_vec(),
+                    ..part.clone()
+                });
+                index = end + 1;
+            }
+            rest.parts.push(Part {
+                items: kept,
+                ..part.clone()
+            });
+        }
+        (rest, new)
+    }
+
+    /// For a scene that draws whole: the steps that draw its lower parts into kept pictures
+    /// ([`Prefix`]), `root` with the top picture in it, and the index of the first part that
+    /// must still draw. With no picture to use, `root` as it is and 0.
+    ///
+    /// The pictures are levels: each holds more parts than the one under it, and starts from
+    /// it. A frame keeps the levels that its parts still match, then adds a level that ends
+    /// after the last part with a backdrop under its first change (a blur is the most work,
+    /// and the parts over it change more often: the journal sections over the journal),
+    /// one for the parts under its first change, and, when only the top part changed, one
+    /// for all its parts but the top one, which changes most. (When a lower part changed too, as the
+    /// lifted tab under the debug frame graph, the next frame cannot use that level.) In the
+    /// journal, a new section draws only the section into the top level, and a
+    /// move of the lifted tab draws only the tab. A level must hold a layer or a backdrop:
+    /// else the damage of a change draws only its area.
+    fn start_from_prefix(&mut self, scene: &Scene, mut root: Target) -> (Vec<Step>, Target, usize) {
+        let size = (scene.width, scene.height);
+        let changed = self.first_change(scene);
+        let fits = |prefix: &Prefix| {
+            (prefix.width, prefix.height) == size
+                && prefix.parts.len() < scene.parts.len()
+                && scene.parts[..prefix.parts.len()] == prefix.parts[..]
+        };
+        let valid = self.levels.iter().take_while(|prefix| fits(prefix)).count();
+        for old in self.levels.drain(valid..) {
+            self.spares.push((old.view, old.width, old.height));
+        }
+        let heavy = |count: usize| {
+            scene.parts[..count]
+                .iter()
+                .flat_map(|part| &part.items)
+                .any(|item| matches!(item, DrawItem::PushLayer(_) | DrawItem::Backdrop(_)))
+        };
+        let after_backdrop = scene.parts[..changed.min(scene.parts.len())]
+            .iter()
+            .rposition(|part| {
+                part.items
+                    .iter()
+                    .any(|item| matches!(item, DrawItem::Backdrop(_)))
+            })
+            .map_or(0, |index| index + 1);
+        let mut steps = Vec::new();
+        let below_top = scene.parts.len() - 1;
+        for count in [after_backdrop, changed, below_top]
+            .into_iter()
+            .filter(|&count| count <= changed)
+        {
+            let top = self.levels.last().map_or(0, |prefix| prefix.parts.len());
+            if count > top && heavy(count) {
+                steps.extend(self.draw_prefix(scene, count));
+            }
+        }
+        let Some(prefix) = self.levels.last() else {
+            return (steps, root, 0);
+        };
+        let range = self
+            .layers
+            .push(&self.ctx, &prefix.view, size.0, size.1, &PLAIN_LAYER);
+        root.commands.push(Command {
+            kind: Kind::Layer,
+            range,
+            scissor: scene.rect(),
+            stencil: 0,
+        });
+        (steps, root, prefix.parts.len())
+    }
+
+    /// The index of the first part of `scene` that changed since the last whole scene (the
+    /// count of parts when none did). Keeps `scene` as the last whole scene.
+    fn first_change(&mut self, scene: &Scene) -> usize {
+        let (previous, width, height) = &self.previous;
+        let changed = if (*width, *height) == (scene.width, scene.height) {
+            scene
+                .parts
+                .iter()
+                .zip(previous)
+                .position(|(part, old)| part != old)
+                .unwrap_or_else(|| previous.len().min(scene.parts.len()))
+        } else {
+            0
+        };
+        self.previous = (scene.parts.clone(), scene.width, scene.height);
+        changed
+    }
+
+    /// The steps that draw the first `count` parts of `scene` into a new top level: the
+    /// picture of the level under it, then the parts after that level. With
+    /// [`MAX_LEVELS`] levels, the lowest one goes.
+    fn draw_prefix(&mut self, scene: &Scene, count: usize) -> Vec<Step> {
+        let size = (scene.width, scene.height);
+        let view = match self.spares.pop() {
+            Some((view, width, height)) if (width, height) == size => view,
+            _ => target_texture(&self.ctx, scene.width, scene.height),
+        };
+        let mut target = Target {
+            view: view.clone(),
+            samples: self.pooled_samples(scene.width, scene.height),
+            clear: wgpu::Color::BLACK,
+            commands: Vec::new(),
+            depth: 0,
+            place: None,
+        };
+        let start = if let Some(below) = self.levels.last() {
+            let range = self
+                .layers
+                .push(&self.ctx, &below.view, size.0, size.1, &PLAIN_LAYER);
+            target.commands.push(Command {
+                kind: Kind::Layer,
+                range,
+                scissor: scene.rect(),
+                stencil: 0,
+            });
+            below.parts.len()
+        } else {
+            0
+        };
+        let steps = self.record(scene, start..count, target, scene.rect());
+        if self.levels.len() >= MAX_LEVELS {
+            let lowest = self.levels.remove(0);
+            self.spares.push((lowest.view, lowest.width, lowest.height));
+        }
+        self.levels.push(Prefix {
+            parts: scene.parts[..count].to_vec(),
+            width: scene.width,
+            height: scene.height,
+            view,
+        });
+        steps
+    }
+
     /// Starts the items of a frame.
     fn begin_frame(&mut self) {
         self.pool.begin_frame();
@@ -993,6 +1471,49 @@ impl Kind {
     }
 }
 
+/// The most viewports of small layers that the renderer keeps.
+const MAX_LAYER_VIEWPORTS: usize = 8;
+
+/// The area of the scene for the target of the layer that `items` starts with, when a
+/// target of that area is enough and much smaller than the scene: the area of its items
+/// in `bounds` (the items of a part draw only there), or `bounds` when an item has no
+/// known area. `None` for a layer to keep, or one with a backdrop or a layer to keep in it
+/// (they use targets of the scene size).
+fn layer_area(
+    items: &[DrawItem],
+    bounds: IntRect,
+    scene: &Scene,
+    text: Option<&Text>,
+) -> Option<IntRect> {
+    let inside = &items[..=layer_end(items)];
+    let whole = inside.iter().any(|item| match item {
+        DrawItem::PushLayer(layer) => layer.cache.is_some(),
+        DrawItem::Backdrop(_) => true,
+        _ => false,
+    });
+    if whole {
+        return None;
+    }
+    let area =
+        layer_items_area(items, text).map_or(Some(bounds), |area| area.intersection(&bounds))?;
+    let pixels = |rect: IntRect| u64::from(rect.width) * u64::from(rect.height);
+    (pixels(area) * 2 < pixels(scene.rect())).then_some(area)
+}
+
+/// True when `item` is in a kept layer whose picture drew (`skipped` open layers there),
+/// so it does not draw; counts the layers that open and close in it.
+fn skip_in_kept_layer(item: &DrawItem, skipped: &mut usize) -> bool {
+    if *skipped == 0 {
+        return false;
+    }
+    match item {
+        DrawItem::PushLayer(_) => *skipped += 1,
+        DrawItem::PopLayer => *skipped -= 1,
+        _ => {}
+    }
+    true
+}
+
 fn new_encoder(ctx: &GpuContext) -> wgpu::CommandEncoder {
     ctx.device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor::default())
@@ -1022,29 +1543,6 @@ const fn extent(width: u32, height: u32) -> wgpu::Extent3d {
         width,
         height,
         depth_or_array_layers: 1,
-    }
-}
-
-/// The whole-pixel bounds of a clip shape. Exact for rects; for other shapes the bounds only.
-fn shape_bounds(shape: &Shape) -> Option<IntRect> {
-    match shape {
-        Shape::Rect(rect) | Shape::RoundRect { rect, .. } | Shape::Ellipse(rect) => {
-            Some(rect.round_out())
-        }
-        Shape::RingArc {
-            center,
-            outer_radius,
-            ..
-        } => Some(
-            da_ui_model::RectF {
-                x: center.x - outer_radius,
-                y: center.y - outer_radius,
-                width: outer_radius * 2.0,
-                height: outer_radius * 2.0,
-            }
-            .round_out(),
-        ),
-        Shape::Polygon(_) | Shape::Path(_) => None,
     }
 }
 
@@ -1095,7 +1593,7 @@ mod tests {
                     opacity: 128,
                     filter: Some(Filter::Sepia { amount: 0.8 }),
                     cache: None,
-                    rotation: None,
+                    transform: None,
                     fade: None,
                 }),
                 DrawItem::FillRect {
@@ -1107,6 +1605,57 @@ mod tests {
             ],
         });
         scene
+    }
+
+    /// The journal: the game, the chrome with the backdrop, a section, a top part. A new
+    /// section must not blur the game again (the Apple TV HD took 66 ms for that frame).
+    #[test]
+    fn a_kept_picture_ends_after_the_backdrop() {
+        let Some(mut gpu) = gpu() else {
+            return;
+        };
+        let part = |id, color, backdrop: bool| {
+            let mut items = Vec::new();
+            if backdrop {
+                items.push(DrawItem::Backdrop(da_ui_model::Backdrop {
+                    rect: IntRect::new(0, 0, 32, 24),
+                    sigma: 4.0,
+                    tint: Rgba {
+                        a: 40,
+                        ..Rgba::rgb(0, 0, 0)
+                    },
+                }));
+            }
+            items.push(DrawItem::FillRect {
+                rect: IntRect::new(4, 4, 8, 8),
+                color,
+            });
+            Part {
+                id: PartId(id),
+                bounds: IntRect::new(0, 0, 32, 24),
+                items,
+            }
+        };
+        let journal = |section: u8, top: u8| {
+            let mut scene = Scene::new(32, 24);
+            scene.parts = vec![
+                part(1, Rgba::rgb(200, 30, 40), false),
+                part(2, Rgba::rgb(20, 30, 40), true),
+                part(3, Rgba::rgb(section, 0, 0), false),
+                part(4, Rgba::rgb(0, top, 0), false),
+            ];
+            scene
+        };
+        let mut draw = |scene: &Scene| {
+            gpu.render(scene, &Damage::full(32, 24)).expect("a frame");
+            gpu.levels
+                .iter()
+                .map(|level| level.parts.len())
+                .collect::<Vec<_>>()
+        };
+        let _ = draw(&journal(1, 1));
+        assert_eq!(draw(&journal(1, 2)), [2, 3], "the top part changed");
+        assert_eq!(draw(&journal(2, 2)), [2], "a new section keeps the blur");
     }
 
     #[test]

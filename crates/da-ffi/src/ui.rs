@@ -602,6 +602,17 @@ impl Game {
             .unwrap_or_default()
     }
 
+    /// The time in ms of each part of the last frame (ui, fog, upload, draw, present), then
+    /// of its warm-up (a part of draw).
+    pub fn ui_last_frame(&self) -> Vec<f64> {
+        self.with_ui(|host, _| {
+            let mut parts = host.last_frame_parts().to_vec();
+            parts.push(host.last_frame_warm());
+            parts
+        })
+        .unwrap_or_default()
+    }
+
     /// The mean time in ms of each part of a frame since the last call; starts a new count.
     pub fn ui_timing(&self) -> String {
         self.with_ui(|host, _| host.take_timing().summary())

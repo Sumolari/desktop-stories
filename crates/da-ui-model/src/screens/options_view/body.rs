@@ -178,6 +178,8 @@ pub struct Body<'c> {
     pub y: f32,
     pub z: i32,
     pub focus: Option<WidgetId>,
+    /// The focus look of tvOS in place of the focus ring.
+    pub look: Option<crate::focus_look::FocusLook>,
     pub focus_base: u32,
     pub items: Vec<DrawItem>,
     pub hits: Vec<HitRegion>,
@@ -203,6 +205,7 @@ impl<'c> Body<'c> {
             y: 0.0,
             z: 1002,
             focus: None,
+            look: None,
             focus_base: 0,
             items: Vec::new(),
             hits: Vec::new(),
@@ -283,7 +286,15 @@ impl<'c> Body<'c> {
     }
 
     /// The hit region, the focus place, the focus ring and the node of a control.
-    pub fn control(&mut self, id: WidgetId, rect: RectF, radius: f32, node: A11yNode) {
+    /// The hit region, the focus and the node of a control whose items start at `start`.
+    pub fn control(
+        &mut self,
+        start: usize,
+        id: WidgetId,
+        rect: RectF,
+        radius: f32,
+        node: A11yNode,
+    ) {
         if let Some(visible) = intersect(rect, self.view) {
             let index = self.focus_base + u32::try_from(self.order.len()).unwrap_or(0);
             self.hits.push(hit(id, visible, self.z, Some(index)));
@@ -294,7 +305,12 @@ impl<'c> Body<'c> {
             bottom: rect.y + rect.height - self.origin,
         });
         if self.focus == Some(id) {
-            self.items.push(focus_ring(&self.ctx, rect, radius));
+            if self.look.is_some() {
+                let (scale, px) = (crate::focus_look::LIFT_SCALE, self.px(1.0));
+                crate::focus_look::wrap(&mut self.items, start, rect, radius, scale, px);
+            } else {
+                self.items.push(focus_ring(&self.ctx, rect, radius));
+            }
         }
         self.nodes.push(node.with_bounds(rect.round_out()));
     }
@@ -341,6 +357,7 @@ impl<'c> Body<'c> {
     /// A slider row (`.options-slider`).
     pub fn slider(&mut self, spec: &SliderSpec<'_>) {
         self.item();
+        let start = self.items.len();
         let head = self.line(15.0);
         let mid = self.abs(self.y) + head / 2.0;
         self.text(
@@ -381,7 +398,7 @@ impl<'c> Body<'c> {
             .with_value(spec.value.clone());
         let mut node = node;
         node.focusable = true;
-        self.control(spec.id, track, self.px(8.0), node);
+        self.control(start, spec.id, track, self.px(8.0), node);
         self.tracks.push((spec.id, track));
         self.y += self.px(16.0);
         if spec.marks > 0 {
@@ -408,6 +425,7 @@ impl<'c> Body<'c> {
     /// A switch row (`.options-switch`): the label in capitals, the track on the right.
     pub fn switch(&mut self, id: WidgetId, label: &str, on: bool, description: Option<&str>) {
         self.item();
+        let start = self.items.len();
         let track_w = self.px(51.0);
         let track_h = self.px(31.0);
         let room = (self.width - track_w - self.px(12.0)).max(1.0);
@@ -464,7 +482,26 @@ impl<'c> Body<'c> {
         node.clickable = true;
         node.description = description.map(str::to_owned);
         let row = RectF::new(self.left, top, self.width, row_h);
-        self.control(id, row, self.px(8.0), node);
+        if self.focus == Some(id) && self.look.is_some() {
+            // The row has no background of its own: a lifted row shows its shadow through
+            // the gaps, and the light falls on the track.
+            self.items.insert(
+                start,
+                DrawItem::Fill {
+                    shape: round_rect(
+                        RectF::new(
+                            row.x - self.px(12.0),
+                            row.y,
+                            row.width + self.px(24.0),
+                            row.height,
+                        ),
+                        self.px(8.0),
+                    ),
+                    paint: Paint::Solid(panel::P3),
+                },
+            );
+        }
+        self.control(start, id, row, self.px(8.0), node);
         self.y += row_h;
     }
 
@@ -535,6 +572,7 @@ impl<'c> Body<'c> {
 
     /// One button at `rect`.
     pub fn button(&mut self, button: &ButtonSpec<'_>, rect: RectF, look: Look) {
+        let start = self.items.len();
         let alpha = if button.disabled { DISABLED } else { 1.0 };
         let pressed = button.pressed == Some(true);
         let (fill, border) = if pressed {
@@ -574,7 +612,7 @@ impl<'c> Body<'c> {
         if button.disabled {
             self.nodes.push(node.with_bounds(rect.round_out()));
         } else {
-            self.control(button.id, rect, self.px(look.radius), node);
+            self.control(start, button.id, rect, self.px(look.radius), node);
         }
     }
 
@@ -681,6 +719,7 @@ impl<'c> Body<'c> {
     /// The Copy seed button after a copy: a check and "Seed copied" in green. Screen readers
     /// read the new name.
     fn copied_button(&mut self, id: WidgetId, rect: RectF) {
+        let start = self.items.len();
         let words = da_i18n::text("options-seed-copied");
         self.items.extend(boxed(
             rect,
@@ -712,7 +751,7 @@ impl<'c> Body<'c> {
         node.live = Some(A11yLive::Polite);
         node.focusable = true;
         node.clickable = true;
-        self.control(id, rect, self.px(CHOICE.radius), node);
+        self.control(start, id, rect, self.px(CHOICE.radius), node);
     }
 
     /// A muted text (`.muted-text`), wrapped.
@@ -825,6 +864,7 @@ impl<'c> Body<'c> {
             x += widths[index] + self.px(columns.gap);
         }
         if let Some(reset) = row.reset {
+            let start = self.items.len();
             let size = self.px(28.0);
             let rect = RectF::new(x, mid - size / 2.0, size, size);
             self.items.extend(boxed(
@@ -847,7 +887,7 @@ impl<'c> Body<'c> {
             node.focusable = true;
             node.clickable = true;
             node.description = Some(da_i18n::text("options-reset-action").to_owned());
-            self.control(reset, rect, size / 2.0, node);
+            self.control(start, reset, rect, size / 2.0, node);
         }
         group.children = std::mem::replace(&mut self.nodes, outer_nodes);
         let height = inner + 2.0 * pad;
@@ -899,6 +939,7 @@ impl<'c> Body<'c> {
         heights: &[f32],
         content: f32,
     ) {
+        let start = self.items.len();
         let border = if cell.waiting {
             gold::GOLD
         } else if cell.conflict {
@@ -942,7 +983,7 @@ impl<'c> Body<'c> {
         node.focusable = true;
         node.clickable = true;
         node.toggled = Some(cell.waiting);
-        self.control(cell.id, rect, self.px(8.0), node);
+        self.control(start, cell.id, rect, self.px(8.0), node);
     }
 
     /// The foot of the Controls tab: a muted hint and the Reset all button.

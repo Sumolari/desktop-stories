@@ -21,6 +21,7 @@ dialog-save-link = Guardar Partida…
 dialog-open-link = Cargar Partida…
 dialog-save-title = Guardar Partida
 dialog-save-body = La partida se guarda en el archivo { $file } en la carpeta de descargas de tu navegador. El juego original también puede abrirlo.
+dialog-save-body-device = La partida se guarda en el archivo { $file } en este dispositivo. «Cargar Partida» abre la última partida guardada.
 dialog-save = Guardar
 dialog-cannot-save = Ahora no puedes guardar. El juego solo guarda mientras el héroe está vivo y juega: no durante un texto, un cambio de zona ni el final de la partida. Cierra este diálogo e inténtalo más tarde.
 dialog-open-title = Abrir Partida

@@ -1,13 +1,15 @@
 // The fills and strokes of shapes, and the stencil writes of path clips.
 // The paint is in group 1 (a uniform with a dynamic offset), its picture in group 2.
 // Colors in the uniform are straight alpha; the output is premultiplied alpha.
+// `KIND` comes before this source: each kind of paint has its own pipeline, so that the
+// shader of a kind has only its own code. One shader for all kinds took 170 ms for the
+// journal on the Apple TV HD (A8), against 0.2 ms for a shader with one color.
 
 const MAX_STOPS: u32 = 8u;
 const SOLID: u32 = 0u;
 const LINEAR: u32 = 1u;
 const RADIAL: u32 = 2u;
-const LINES: u32 = 3u;
-const NOISE: u32 = 4u;
+const PICTURE: u32 = 3u;
 
 struct PathPaint {
     // kind, stop count, unused, unused
@@ -46,38 +48,38 @@ fn premultiply(color: vec4<f32>) -> vec4<f32> {
 }
 
 // The color at `t` with pad spread: the first color before the first stop, the last after.
+// Each stop mixes toward its color by the part of its span before `t`. The loop has a
+// fixed count, so the compiler can unroll it and read the stops at fixed places.
 fn gradient(t: f32) -> vec4<f32> {
     let count = min(paint.header.y, MAX_STOPS);
-    if t <= stop_offset(0u) {
-        return paint.colors[0];
-    }
-    for (var index = 1u; index < count; index = index + 1u) {
-        let to = stop_offset(index);
-        if t <= to {
+    var color = paint.colors[0];
+    for (var index = 1u; index < MAX_STOPS; index = index + 1u) {
+        if index < count {
             let low = stop_offset(index - 1u);
+            let to = stop_offset(index);
             let span = to - low;
-            var amount = 0.0;
+            var amount = select(0.0, 1.0, t > to);
             if span > 0.0 {
-                amount = (t - low) / span;
+                amount = clamp((t - low) / span, 0.0, 1.0);
             }
-            return mix(paint.colors[index - 1u], paint.colors[index], amount);
+            color = mix(color, paint.colors[index], amount);
         }
     }
-    return paint.colors[count - 1u];
+    return color;
 }
 
 // The texel under `local` (scene pixels from the scene origin) of the picture repeated from
-// the scene origin, as `FilterQuality::Nearest`.
+// the scene origin, as `FilterQuality::Nearest`. The middle of the pixel keeps the division
+// away from the edges of the tile, where a GPU division can round to the next tile.
 fn texel(local: vec2<f32>) -> vec4<f32> {
-    let size = vec2<i32>(textureDimensions(picture));
-    let at = ((vec2<i32>(floor(local)) % size) + size) % size;
-    return textureLoad(picture, at, 0);
+    let size = vec2<f32>(textureDimensions(picture));
+    let at = min(floor(fract((floor(local) + 0.5) / size) * size), size - 1.0);
+    return textureLoad(picture, vec2<i32>(at), 0);
 }
 
 @fragment
 fn fs(in: VertexOut) -> @location(0) vec4<f32> {
-    let kind = paint.header.x;
-    if kind == LINEAR {
+    if KIND == LINEAR {
         let start = paint.geometry.xy;
         let along = paint.geometry.zw - start;
         let length_squared = dot(along, along);
@@ -87,17 +89,14 @@ fn fs(in: VertexOut) -> @location(0) vec4<f32> {
         }
         return premultiply(gradient(t));
     }
-    if kind == RADIAL {
+    if KIND == RADIAL {
         var t = 0.0;
         if paint.geometry.z > 0.0 {
             t = distance(in.local, paint.geometry.xy) / paint.geometry.z;
         }
         return premultiply(gradient(t));
     }
-    if kind == LINES {
-        return texel(in.local);
-    }
-    if kind == NOISE {
+    if KIND == PICTURE {
         return texel(in.local) * paint.extra.x;
     }
     return premultiply(paint.colors[0]);

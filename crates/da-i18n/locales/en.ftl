@@ -21,6 +21,7 @@ dialog-save-link = Save game…
 dialog-open-link = Load game…
 dialog-save-title = Save this game
 dialog-save-body = The game goes into the file { $file } in the downloads folder of your browser. The original game can open it too.
+dialog-save-body-device = The game goes into the file { $file } on this device. "Load game" opens the newest saved game.
 dialog-save = Save
 dialog-cannot-save = You cannot save now. The game saves only while the hero is alive and plays: not during a text, a zone change or the end of the game. Close this dialog and try again later.
 dialog-open-title = Open a game file

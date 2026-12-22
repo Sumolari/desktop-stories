@@ -1965,15 +1965,36 @@ fn the_journal_warms_up_once_before_its_first_open() {
         "the sections warm in frames one after the other: {frames:?}"
     );
     assert_eq!(ui.journal_section(), Section::People);
-    let (_, _, scene) = &warms[0];
-    assert_eq!(scene.parts.len(), 1);
+    let keys = |parts: &[crate::Part]| -> Vec<(crate::PartId, Option<crate::CacheKey>)> {
+        parts
+            .iter()
+            .filter_map(|part| {
+                part.items.iter().find_map(|item| match item {
+                    crate::DrawItem::PushLayer(layer) if layer.cache.is_some() => {
+                        Some((part.id, layer.cache))
+                    }
+                    _ => None,
+                })
+            })
+            .collect()
+    };
+    let first = &warms[warms.len() - sections].2;
+    assert_eq!(
+        keys(&first.parts).len(),
+        2,
+        "the cover and the section have keys"
+    );
     ui.event(&mut play, key("KeyJ", true), ms(3300));
     ui.event(&mut play, key("KeyJ", false), ms(3301));
     let open = ui
         .frame(&mut play, ms(3302))
         .scene
         .expect("the journal draws");
-    assert!(open.parts.iter().any(|part| part.id == scene.parts[0].id));
+    assert_eq!(
+        keys(&open.parts),
+        keys(&first.parts),
+        "the open journal has the pictures of the warm-up"
+    );
     for frame in 0..100 {
         assert!(ui.frame(&mut play, ms(3400 + 16 * frame)).warm.is_none());
     }
@@ -2187,6 +2208,178 @@ mod siri_remote {
         ui.event(&mut play, xbox(&[]), ms(11));
         ui.frame(&mut play, ms(12));
         assert_eq!(ui.screens(), [ScreenId::Dialog(DialogId::Pause)]);
+    }
+
+    /// The journal with the focus on a lifted tab, on the tvOS layout with a remote.
+    fn journal_on_a_lifted_tab(frame_graph: bool) -> (Ui, Play) {
+        let (ui, play, _) = desktop();
+        lift_a_journal_tab(ui, play, frame_graph)
+    }
+
+    /// [`journal_on_a_lifted_tab`] in a world of the original game (`binary/`).
+    fn journal_of_a_world_on_a_lifted_tab() -> (Ui, Play) {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+        let read = |name: &str| std::fs::read(root.join(name)).unwrap();
+        let game =
+            da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
+        let mut play = Play::new(game, 0);
+        play.start_world().unwrap();
+        let mut ui = ui(Viewport::new(1440.0, 900.0, 1.0));
+        // The terrains of the world map are made in frames with no screen.
+        for _ in 0..1000 {
+            let _ = ui.frame(&mut play, Duration::ZERO);
+        }
+        lift_a_journal_tab(ui, play, false)
+    }
+
+    fn lift_a_journal_tab(mut ui: Ui, mut play: Play, frame_graph: bool) -> (Ui, Play) {
+        use crate::input::gamepad_ids::RemoteKind;
+        const UP: usize = 12;
+        play.set_debug_mode(frame_graph);
+        play.set_toggle(da_frontend::Toggle::FrameStats, frame_graph);
+        ui.set_tv_stand_in(Some(RemoteKind::Clickpad));
+        press(&mut ui, &mut play, BACK, 10);
+        press(&mut ui, &mut play, DOWN, 20);
+        press(&mut ui, &mut play, DOWN, 30);
+        press(&mut ui, &mut play, PRESS, 50);
+        assert_eq!(ui.screens(), [ScreenId::Journal]);
+        press(&mut ui, &mut play, UP, 60);
+        assert!(ui.focus_look.is_some(), "the focus look is on");
+        (ui, play)
+    }
+
+    /// The user measured 5 fps in the journal on the Apple TV (2026-12-22). With no input,
+    /// after the rise of the lifted tab, a frame draws nothing, also with slow frames.
+    #[test]
+    fn a_still_journal_with_a_lifted_tab_draws_no_frames() {
+        let (mut ui, mut play) = journal_on_a_lifted_tab(false);
+        let drawn: Vec<u64> = (400..3400)
+            .step_by(200)
+            .filter(|&time| {
+                ui.event(&mut play, remote(&[]), ms(time));
+                ui.frame(&mut play, ms(time)).scene.is_some()
+            })
+            .collect();
+        assert!(
+            drawn.iter().all(|&time| time < 800),
+            "frames after the rise that drew a scene: {drawn:?}"
+        );
+    }
+
+    /// The cache keys of the kept layers of `parts`.
+    fn picture_keys(parts: &[crate::Part]) -> Vec<crate::CacheKey> {
+        parts
+            .iter()
+            .flat_map(|part| &part.items)
+            .filter_map(|item| match item {
+                crate::DrawItem::PushLayer(layer) => layer.cache,
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The user (2026-12-22): a new section must take one frame. With the journal open on
+    /// the tabs, the warm-up makes the other sections as a move on the tabs shows them, and
+    /// the next section then shows a picture of the warm-up.
+    #[test]
+    #[ignore = "needs the original game files in binary/"]
+    fn an_open_journal_warms_up_the_sections_of_the_tabs() {
+        const DOWN_ON_TABS: usize = 13;
+        let (mut ui, mut play) = journal_of_a_world_on_a_lifted_tab();
+        let mut warmed = Vec::new();
+        for time in (400..2400).step_by(20) {
+            ui.event(&mut play, remote(&[]), ms(time));
+            if let Some(scene) = ui.frame(&mut play, ms(time)).warm {
+                warmed.extend(picture_keys(&scene.parts));
+            }
+        }
+        assert!(
+            warmed.len() >= 4,
+            "two sections, each with two keys: {warmed:?}"
+        );
+        press(&mut ui, &mut play, DOWN_ON_TABS, 2500);
+        let scene = ui
+            .frame(&mut play, ms(2600))
+            .scene
+            .or_else(|| ui.previous.as_ref().map(|previous| previous.0.clone()))
+            .expect("a scene");
+        let shown = picture_keys(&scene.parts);
+        assert_eq!(shown.len(), 2, "{shown:?}");
+        assert!(
+            shown.iter().all(|key| warmed.contains(key)),
+            "the new section shows warm pictures: {shown:?} of {warmed:?}"
+        );
+    }
+
+    /// With the focus on the page, the warm-up also makes the section as the tabs show it:
+    /// the move back to the tabs takes the tab out of the section picture, and the
+    /// Apple TV HD took 83 ms to draw that frame.
+    #[test]
+    #[ignore = "needs the original game files in binary/"]
+    fn an_open_journal_warms_up_its_section_for_the_move_to_the_tabs() {
+        const LEFT: usize = 14;
+        const RIGHT: usize = 15;
+        let (mut ui, mut play) = journal_of_a_world_on_a_lifted_tab();
+        press(&mut ui, &mut play, RIGHT, 400);
+        assert!(!ui.modal.journal.on_tabs(), "the focus is on the page");
+        let mut warmed = Vec::new();
+        for time in (420..2400).step_by(20) {
+            ui.event(&mut play, remote(&[]), ms(time));
+            if let Some(scene) = ui.frame(&mut play, ms(time)).warm {
+                warmed.extend(picture_keys(&scene.parts));
+            }
+        }
+        press(&mut ui, &mut play, LEFT, 2500);
+        assert!(ui.modal.journal.on_tabs(), "the focus is on the tabs");
+        let scene = ui
+            .previous
+            .as_ref()
+            .map(|previous| previous.0.clone())
+            .expect("a scene");
+        let shown = picture_keys(&scene.parts);
+        assert_eq!(shown.len(), 2, "{shown:?}");
+        assert!(
+            shown.iter().all(|key| warmed.contains(key)),
+            "the tabs show warm pictures: {shown:?} of {warmed:?}"
+        );
+    }
+
+    /// The user (2026-12-22): in debug mode the frame graph shows over the journal. It is the
+    /// top part, over the lifted tab, and it changes with the frames.
+    #[test]
+    fn the_frame_graph_shows_over_the_journal() {
+        let (mut ui, mut play) = journal_on_a_lifted_tab(true);
+        let mut drawn = 0;
+        let mut last: Option<Vec<crate::Part>> = None;
+        for time in (400..1400).step_by(200) {
+            ui.event(&mut play, remote(&[]), ms(time));
+            if let Some(scene) = ui.frame(&mut play, ms(time)).scene {
+                drawn += 1;
+                let ids: Vec<_> = scene.parts.iter().map(|part| part.id).collect();
+                assert_eq!(
+                    ids.last(),
+                    Some(&crate::hud::part_id::FRAME_GRAPH),
+                    "{ids:?}"
+                );
+                assert!(ids.contains(&crate::focus_look::PART), "{ids:?}");
+                // A change under the lifted tab (the HUD under the blur, the journal) draws
+                // all of it again.
+                if let Some(old) = &last {
+                    let changed: Vec<_> = scene
+                        .parts
+                        .iter()
+                        .filter(|part| !old.contains(part))
+                        .map(|part| part.id)
+                        .filter(|&id| {
+                            id != crate::hud::part_id::FRAME_GRAPH && id != crate::focus_look::PART
+                        })
+                        .collect();
+                    assert_eq!(changed, [], "only the graph and the lifted tab change");
+                }
+                last = Some(scene.parts);
+            }
+        }
+        assert!(drawn >= 4, "the graph changes: {drawn} scenes");
     }
 
     #[test]

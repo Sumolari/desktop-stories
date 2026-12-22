@@ -223,14 +223,24 @@ fn legend(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
             };
             let top = y + (height - entry.height) / 2.0;
             let symbols_mid = top + entry.symbols_h / 2.0;
-            let after = draw_group(
+            let end = draw_group(
                 ctx,
                 &mut items,
                 &entry.symbols,
                 entry.inverted_t,
                 x,
                 symbols_mid,
-            ) + ctx.px(6.0);
+            );
+            // The HOLD tag (the last symbol) fills while Play/Pause stays down (the user,
+            // 2026-12-22).
+            if let Some(percent) = state.push_hold
+                && entry.symbols.last() == Some(&Symbol::HoldTag)
+            {
+                let (w, h) = ctx.symbol_size(&Symbol::HoldTag);
+                let tag = RectF::new(end - w, symbols_mid - h / 2.0, w, h);
+                items.extend(ctx.hold_progress(tag, percent));
+            }
+            let after = end + ctx.px(6.0);
             let (text_x, first_mid) = if entry.below {
                 (x, top + entry.symbols_h + line_h / 2.0)
             } else {
