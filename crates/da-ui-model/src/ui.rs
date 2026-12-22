@@ -261,6 +261,24 @@ pub struct FrameOut {
     pub requests: Vec<HostRequest>,
     /// The changes of the accessibility tree, or `None` when it did not change.
     pub a11y: Option<TreeUpdate>,
+    /// A scene to give to `Renderer::warm` after the draw of `scene`, or `None`: a screen
+    /// that is not open yet, so that its first frame is not slow.
+    pub warm: Option<Scene>,
+}
+
+impl FrameOut {
+    /// A frame with nothing to draw.
+    fn no_scene(scale: f64, cursor: Cursor, requests: Vec<HostRequest>) -> Self {
+        Self {
+            scene: None,
+            damage: Damage::default(),
+            scale,
+            cursor,
+            requests,
+            a11y: None,
+            warm: None,
+        }
+    }
 }
 
 /// Pixels of a texture for the renderer (the game picture or the tile atlas): straight
@@ -313,12 +331,17 @@ pub struct Ui {
     a11y: A11yTree,
     /// The last scene, and the state, layout and screens that made it.
     previous: Option<(Scene, HudState, Layout, modal::ScreensView)>,
+    /// HUD parts from the frames before (`hud::build_kept`).
+    hud_cache: hud::HudCache,
     /// The root of the last accessibility tree.
     last_root: Option<A11yNode>,
     /// The number of the game picture; it grows at each change.
     game_frame: u64,
     /// The host must upload the game picture at the next frame.
     upload: bool,
+    /// The game picture changed while the journal covered it: the picture behind the
+    /// journal stays still, and the new one comes when the journal closes.
+    held_picture: bool,
     /// The ring picture of the last upload, until the host takes it.
     game_ring: Option<GameRing>,
     /// Make the ring as steps for a GPU ([`Self::set_ring_steps`]).
@@ -389,9 +412,11 @@ impl Ui {
             focus: None,
             a11y: A11yTree::new(),
             previous: None,
+            hud_cache: hud::HudCache::default(),
             last_root: None,
             game_frame: 0,
             upload: true,
+            held_picture: false,
             game_ring: None,
             ring_steps: false,
             walls: (None, Vec::new()),
@@ -691,7 +716,12 @@ impl Ui {
         for event in self.remote.tick(time) {
             play.control(event);
         }
+        let covered = self.screens().contains(&ScreenId::Journal);
         if play.advance_to(time) {
+            self.held_picture = true;
+        }
+        if self.held_picture && !covered {
+            self.held_picture = false;
             self.game_frame += 1;
             self.upload = true;
         }
@@ -701,6 +731,7 @@ impl Ui {
         }
         self.follow_language(play);
         self.follow_screens(play, time);
+        self.prepare_terrains(play);
         if self.tooltip.is_some_and(|(_, end)| time >= end) {
             self.tooltip = None;
         }
@@ -715,14 +746,7 @@ impl Ui {
         let cursor = self.cursor(play);
         let scale = self.scale();
         let Some(window) = self.window.clone() else {
-            return FrameOut {
-                scene: None,
-                damage: Damage::default(),
-                scale,
-                cursor,
-                requests,
-                a11y: None,
-            };
+            return FrameOut::no_scene(scale, cursor, requests);
         };
         let mut state = self.hud_state(play, time);
         state.game_frame = self.game_frame;
@@ -738,18 +762,19 @@ impl Ui {
                 });
         if unchanged {
             return FrameOut {
-                scene: None,
-                damage: Damage::default(),
-                scale,
-                cursor,
-                requests,
-                a11y: None,
+                warm: self.warm_scene(play, &window, state.input, time),
+                ..FrameOut::no_scene(scale, cursor, requests)
             };
         }
         let out = if window.too_small {
             hud::build_too_small(&window.layout.viewport, self.painter.as_ref())
         } else {
-            let mut out = hud::build(&state, &window.layout, self.painter.as_ref());
+            let mut out = hud::build_kept(
+                &state,
+                &window.layout,
+                self.painter.as_ref(),
+                &mut self.hud_cache,
+            );
             self.build_screens(&mut out, play, &window.layout, &state);
             out
         };
@@ -771,6 +796,7 @@ impl Ui {
             Some((old, ..)) => scene.damage_since(old),
             None => Damage::full(width, height),
         };
+        let warm = self.warm_scene(play, &window, state.input, time);
         self.previous = Some((scene.clone(), state, window.layout, screens));
         FrameOut {
             scene: Some(scene),
@@ -779,7 +805,29 @@ impl Ui {
             cursor,
             requests,
             a11y,
+            warm,
         }
+    }
+
+    /// The scene of [`FrameOut::warm`] (see `Ui::warm_journal`), at the size of the scenes
+    /// of `window`.
+    fn warm_scene(
+        &mut self,
+        play: &Play,
+        window: &WindowLayout,
+        input: InputKind,
+        time: Duration,
+    ) -> Option<Scene> {
+        if window.too_small {
+            return None;
+        }
+        let (width, height) = device_size(&window.layout.viewport);
+        let part = self.warm_journal(play, &window.layout, input, (width, height), time)?;
+        Some(Scene {
+            width,
+            height,
+            parts: vec![part],
+        })
     }
 
     /// The full accessibility tree, for the first update of an adapter

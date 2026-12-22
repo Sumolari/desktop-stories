@@ -162,6 +162,8 @@ pub struct MeshCache {
     capacity: usize,
     clock: u64,
     meshes: HashMap<Vec<u32>, (u64, Option<Arc<Mesh>>)>,
+    /// The key of the last call: a call that finds its mesh makes no new key.
+    key: Vec<u32>,
     hits: u64,
     misses: u64,
 }
@@ -173,6 +175,7 @@ impl MeshCache {
             capacity: capacity.max(1),
             clock: 0,
             meshes: HashMap::new(),
+            key: Vec::new(),
             hits: 0,
             misses: 0,
         }
@@ -182,8 +185,8 @@ impl MeshCache {
     /// `None` if the shape gives no triangles (the cache keeps that result too).
     pub fn get(&mut self, shape: &Shape, kind: MeshKind<'_>, scale: f32) -> Option<Arc<Mesh>> {
         self.clock += 1;
-        let key = key(shape, kind, scale);
-        if let Some((used, mesh)) = self.meshes.get_mut(&key) {
+        write_key(&mut self.key, shape, kind, scale);
+        if let Some((used, mesh)) = self.meshes.get_mut(self.key.as_slice()) {
             *used = self.clock;
             self.hits += 1;
             return mesh.clone();
@@ -203,7 +206,8 @@ impl MeshCache {
             let (_, &mut last_dropped, _) = used.select_nth_unstable(cut);
             self.meshes.retain(|_, (used, _)| *used > last_dropped);
         }
-        self.meshes.insert(key, (self.clock, mesh.clone()));
+        self.meshes
+            .insert(self.key.clone(), (self.clock, mesh.clone()));
         mesh
     }
 
@@ -230,8 +234,9 @@ impl MeshCache {
 }
 
 /// The bits of all numbers that change the mesh. The paint of a stroke does not change it.
-fn key(shape: &Shape, kind: MeshKind<'_>, scale: f32) -> Vec<u32> {
-    let mut key = vec![scale.to_bits()];
+fn write_key(key: &mut Vec<u32>, shape: &Shape, kind: MeshKind<'_>, scale: f32) {
+    key.clear();
+    key.push(scale.to_bits());
     match kind {
         MeshKind::Fill => key.push(0),
         MeshKind::Stroke(stroke) => {
@@ -310,7 +315,6 @@ fn key(shape: &Shape, kind: MeshKind<'_>, scale: f32) -> Vec<u32> {
             }
         }
     }
-    key
 }
 
 #[cfg(test)]

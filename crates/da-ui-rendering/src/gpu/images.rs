@@ -10,7 +10,7 @@ use std::ops::Range;
 
 use da_ui_model::{Image, IntRect, Rgba, TextureId};
 
-use super::context::{GpuContext, GpuDraw, TARGET_FORMAT, f32_bytes};
+use super::context::{GpuContext, GpuDraw, TARGET_FORMAT};
 use crate::{Texture, TextureSlot};
 
 const SHADER: &str = include_str!("shaders/image.wgsl");
@@ -90,7 +90,7 @@ impl Vertices {
     }
 
     fn upload(&mut self, ctx: &GpuContext, label: &str) {
-        ctx.write_vertices(&mut self.buffer, label, &f32_bytes(&self.floats));
+        ctx.write_vertex_floats(&mut self.buffer, label, &self.floats);
     }
 }
 
@@ -370,11 +370,27 @@ impl GpuDraw for ImageDraw {
     }
 
     fn draw(&self, _ctx: &GpuContext, pass: &mut wgpu::RenderPass<'_>, range: Range<u32>) {
+        self.draw_with(pass, range, &self.pipeline);
+    }
+}
+
+impl ImageDraw {
+    /// As [`GpuDraw::draw`], in a pass with one sample and no stencil.
+    pub fn draw_plain(&self, pass: &mut wgpu::RenderPass<'_>, range: Range<u32>) {
+        self.draw_with(pass, range, &self.scale_pipeline);
+    }
+
+    fn draw_with(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        range: Range<u32>,
+        pipeline: &wgpu::RenderPipeline,
+    ) {
         let (Some(buffer), Some(group)) = (&self.vertices.buffer, self.groups.get(&range.start))
         else {
             return;
         };
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(1, group, &[]);
         pass.set_vertex_buffer(0, buffer.slice(..));
         pass.draw(range, 0..1);

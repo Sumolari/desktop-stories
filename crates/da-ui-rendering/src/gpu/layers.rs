@@ -7,7 +7,7 @@ use std::ops::Range;
 
 use da_ui_model::{Filter, Layer};
 
-use super::context::{GpuContext, GpuDraw, f32_bytes};
+use super::context::{GpuContext, GpuDraw};
 
 const SHADER: &str = include_str!("shaders/layer.wgsl");
 /// Floats in one vertex: position (2), uv (2), opacity and sepia amount (2).
@@ -139,7 +139,7 @@ impl GpuDraw for LayerDraw {
     }
 
     fn upload(&mut self, ctx: &GpuContext) {
-        ctx.write_vertices(&mut self.buffer, "layer vertices", &f32_bytes(&self.floats));
+        ctx.write_vertex_floats(&mut self.buffer, "layer vertices", &self.floats);
     }
 
     fn draw(&self, _ctx: &GpuContext, pass: &mut wgpu::RenderPass<'_>, range: Range<u32>) {

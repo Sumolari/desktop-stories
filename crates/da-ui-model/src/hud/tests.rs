@@ -740,3 +740,28 @@ fn the_title_shows_the_name_as_text_without_art_and_the_art_in_its_room() {
         );
     }
 }
+
+/// The kept parts follow each change of the health and its roll, in each layout: the
+/// compact portrait layout shows the health in the inventory head too.
+#[test]
+fn kept_parts_follow_the_health_roll_in_each_layout() {
+    for viewport in viewports() {
+        let layout = compute_layout(viewport);
+        let mut cache = HudCache::default();
+        let mut state = sample_state();
+        for step in 0..6u8 {
+            state.health_points = 30 + i16::from(step) * 5;
+            state.health_roll = Some(roller::HealthRoll {
+                from: 20,
+                progress: f32::from(step) / 6.0,
+            });
+            let kept = build_kept(&state, &layout, &FakePainter, &mut cache);
+            assert_eq!(
+                kept,
+                build(&state, &layout, &FakePainter),
+                "{:?}, step {step}",
+                layout.kind
+            );
+        }
+    }
+}

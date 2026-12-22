@@ -734,6 +734,7 @@ dependencies = [
  "da-ui-model",
  "lyon_tessellation",
  "pollster",
+ "rustc-hash 2.1.4",
  "tiny-skia",
  "wgpu",
 ]

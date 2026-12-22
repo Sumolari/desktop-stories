@@ -1,7 +1,8 @@
-// The ring picture as palette indexes: the steps of `da_render::ring_tiles` in their order,
-// one instance each. Red is the palette index / 255, green is 1 for a pixel that shows
-// something. A fill (kind 0) writes its index; a tile reads the tile atlas (palette indexes
-// / 255 in red), and a transparent tile (kind 2) does not write index 0.
+// The ring picture: the steps of `da_render::ring_tiles` in their order, one instance each,
+// in the colors of the palette (as `palette.wgsl` gives them from indexes). A fill (kind 0)
+// writes the color of its index; a tile reads the tile atlas (palette indexes / 255 in red),
+// and a transparent tile (kind 2) does not write index 0. A pixel with no step stays
+// transparent black.
 
 struct Step {
     // Left, top, right and bottom of the drawn part, in ring pixels.
@@ -19,6 +20,7 @@ struct VertexOut {
 }
 
 @group(1) @binding(0) var atlas: texture_2d<f32>;
+@group(2) @binding(1) var palette: texture_2d<f32>;
 
 @vertex
 fn vs(@builtin(vertex_index) corner: u32, step: Step) -> VertexOut {
@@ -43,5 +45,5 @@ fn fs(in: VertexOut) -> @location(0) vec4<f32> {
             discard;
         }
     }
-    return vec4<f32>(index / 255.0, 1.0, 0.0, 1.0);
+    return vec4<f32>(textureLoad(palette, vec2<i32>(i32(index), 0), 0).rgb, 1.0);
 }

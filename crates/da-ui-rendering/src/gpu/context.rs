@@ -26,6 +26,7 @@
 //!   `draw`; a module must not change them.
 
 use std::ops::Range;
+use std::sync::Mutex;
 
 /// The format of the target textures (offscreen and layers).
 pub const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -68,7 +69,21 @@ pub struct GpuContext {
     pub texture_layout: wgpu::BindGroupLayout,
     pub nearest: wgpu::Sampler,
     pub linear: wgpu::Sampler,
+    uploads: Mutex<Uploads>,
 }
+
+/// The buffer writes of the next frame. A `Queue::write_buffer` makes a new staging buffer
+/// at each call, and a new buffer is a kernel call; the belt keeps its staging buffers.
+struct Uploads {
+    belt: wgpu::util::StagingBelt,
+    encoder: Option<wgpu::CommandEncoder>,
+    /// The bytes of a write before the copy to the belt, kept for the next writes: the
+    /// mapped memory of the belt is write-only.
+    scratch: Vec<u8>,
+}
+
+/// The size of each staging buffer of [`Uploads::belt`]: more than the vertices of most frames.
+const UPLOAD_CHUNK_BYTES: u64 = 256 * 1024;
 
 /// The viewport bind group of one target size.
 pub struct Viewport {
@@ -125,6 +140,11 @@ impl GpuContext {
         };
         let nearest = sampler("nearest", wgpu::FilterMode::Nearest);
         let linear = sampler("linear", wgpu::FilterMode::Linear);
+        let uploads = Mutex::new(Uploads {
+            belt: wgpu::util::StagingBelt::new(device.clone(), UPLOAD_CHUNK_BYTES),
+            encoder: None,
+            scratch: Vec::new(),
+        });
         Self {
             device,
             queue,
@@ -132,7 +152,52 @@ impl GpuContext {
             texture_layout,
             nearest,
             linear,
+            uploads,
         }
+    }
+
+    /// Writes `bytes` into `buffer` from offset 0, as `Queue::write_buffer` does: the write
+    /// comes before the commands of the next submit, which must start with
+    /// [`Self::take_uploads`].
+    pub fn write_buffer(&self, buffer: &wgpu::Buffer, bytes: &[u8]) {
+        self.write_with(buffer, bytes.len(), |out| out.copy_from_slice(bytes));
+    }
+
+    /// As [`Self::write_buffer`], with `len` bytes that `fill` writes into place.
+    fn write_with(&self, buffer: &wgpu::Buffer, len: usize, fill: impl FnOnce(&mut [u8])) {
+        let size = wgpu::BufferSize::new(len as u64)
+            .filter(|size| size.get().is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT));
+        let (Some(size), Ok(mut uploads)) = (size, self.uploads.lock()) else {
+            let mut bytes = vec![0; len];
+            fill(&mut bytes);
+            self.queue.write_buffer(buffer, 0, &bytes);
+            return;
+        };
+        let Uploads {
+            belt,
+            encoder,
+            scratch,
+        } = &mut *uploads;
+        let encoder = encoder.get_or_insert_with(|| {
+            self.device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("uploads"),
+                })
+        });
+        scratch.clear();
+        scratch.resize(len, 0);
+        fill(scratch);
+        belt.write_buffer(encoder, buffer, 0, size)
+            .copy_from_slice(scratch);
+    }
+
+    /// The commands of the writes of [`Self::write_buffer`] since the last call. Submit them
+    /// first; the belt takes its staging buffers back when the GPU is done with them.
+    pub fn take_uploads(&self) -> Option<wgpu::CommandBuffer> {
+        let mut uploads = self.uploads.lock().ok()?;
+        let encoder = uploads.encoder.take()?;
+        uploads.belt.finish_and_recall_on_submit(&encoder);
+        Some(encoder.finish())
     }
 
     /// A viewport uniform for a target of `width × height` device pixels.
@@ -343,23 +408,45 @@ impl GpuContext {
     /// Puts `bytes` in `buffer`: in the buffer that is there when it is large enough, else
     /// in a new buffer with room to grow. A phone pays much for a new buffer in each frame.
     pub fn write_vertices(&self, buffer: &mut Option<wgpu::Buffer>, label: &str, bytes: &[u8]) {
-        if bytes.is_empty() {
+        self.write_vertices_with(buffer, label, bytes.len(), |out| {
+            out.copy_from_slice(bytes);
+        });
+    }
+
+    /// As [`Self::write_vertices`], with the little-endian bytes of `values`.
+    pub fn write_vertex_floats(
+        &self,
+        buffer: &mut Option<wgpu::Buffer>,
+        label: &str,
+        values: &[f32],
+    ) {
+        self.write_vertices_with(buffer, label, values.len() * 4, |out| {
+            for (bytes, value) in out.as_chunks_mut::<4>().0.iter_mut().zip(values) {
+                *bytes = value.to_le_bytes();
+            }
+        });
+    }
+
+    fn write_vertices_with(
+        &self,
+        buffer: &mut Option<wgpu::Buffer>,
+        label: &str,
+        len: usize,
+        fill: impl FnOnce(&mut [u8]),
+    ) {
+        if len == 0 {
             return;
         }
-        match buffer {
-            Some(old) if old.size() >= bytes.len() as u64 => {
-                self.queue.write_buffer(old, 0, bytes);
-            }
-            _ => {
-                let new = self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some(label),
-                    size: bytes.len().next_power_of_two() as u64,
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
-                self.queue.write_buffer(&new, 0, bytes);
-                *buffer = Some(new);
-            }
+        if buffer.as_ref().is_none_or(|old| old.size() < len as u64) {
+            *buffer = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: len.next_power_of_two() as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        if let Some(buffer) = buffer {
+            self.write_with(buffer, len, fill);
         }
     }
 }

@@ -12,12 +12,12 @@
 //! or repack before any vertex is made. The bands of the spans are solid quads in the same
 //! pipeline, so they keep their order with the glyphs.
 
-use std::collections::HashMap;
 use std::hash::Hash;
 use std::ops::Range;
 use std::sync::Arc;
 
 use da_ui_model::{RectF, Rgba, TextLine};
+use rustc_hash::FxHashMap as HashMap;
 
 use super::context::{GpuContext, GpuDraw};
 use crate::text::{GlyphImage, GlyphKey, GlyphPixels, Text};
@@ -144,7 +144,7 @@ impl<K: Copy + Eq + Hash> AtlasLayout<K> {
         Self {
             packer: ShelfPacker::new(first_side.clamp(1, max_side)),
             max_side,
-            slots: HashMap::new(),
+            slots: HashMap::default(),
         }
     }
 
@@ -306,7 +306,7 @@ impl GlyphDraw {
         Self {
             pipeline,
             layout: AtlasLayout::new(FIRST_SIDE, max_side),
-            images: HashMap::new(),
+            images: HashMap::default(),
             texture: None,
             quads: Vec::new(),
             vertices: None,

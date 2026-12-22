@@ -302,6 +302,30 @@ fn a_ctrl_click_in_the_view_is_a_right_click_until_its_release() {
     );
 }
 
+/// The game picture stays still behind the journal; the newest picture comes when the
+/// journal closes.
+#[test]
+fn the_game_picture_stays_still_behind_the_journal() {
+    let (mut ui, mut play, _) = desktop();
+    ui.event(&mut play, key("KeyJ", true), ms(5));
+    ui.event(&mut play, key("KeyJ", false), ms(6));
+    ui.frame(&mut play, ms(7));
+    assert_eq!(ui.screens(), [ScreenId::Journal]);
+    let frame = ui.game_frame;
+    let uploads = (0..300)
+        .map(|step| ui.frame(&mut play, ms(8 + step * 16)))
+        .filter(|out| out.requests.contains(&HostRequest::UploadGamePicture))
+        .count();
+    assert_eq!((ui.game_frame, uploads), (frame, 0));
+    assert!(ui.held_picture, "the picture changed behind the journal");
+    ui.event(&mut play, key("Escape", true), ms(5000));
+    ui.event(&mut play, key("Escape", false), ms(5000));
+    let out = ui.frame(&mut play, ms(5001));
+    assert_eq!(ui.screens(), []);
+    assert!(out.requests.contains(&HostRequest::UploadGamePicture));
+    assert_eq!(ui.game_frame, frame + 1);
+}
+
 #[test]
 fn the_journal_opens_the_game_gets_no_action_and_esc_closes_it() {
     let (mut ui, mut play, _) = desktop();
@@ -1860,6 +1884,99 @@ fn the_sound_button_mutes_the_core_and_tells_the_host() {
             .iter()
             .any(|r| matches!(r, HostRequest::Mute(_)))
     );
+}
+
+/// The frames with no screen work out the terrains of the world map a few at a time, so the
+/// journal has all of them before it opens.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn the_terrains_of_the_world_map_are_ready_before_the_journal_opens() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+    let read = |name: &str| std::fs::read(root.join(name)).unwrap();
+    let game =
+        da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
+    let mut play = Play::new(game, 0);
+    play.start_world().unwrap();
+    let mut ui = ui(Viewport::new(1440.0, 900.0, 1.0));
+    let zones: Vec<u16> = play
+        .world_map()
+        .expect("a world map")
+        .cells
+        .iter()
+        .filter_map(|cell| cell.zone)
+        .collect();
+    ui.frame(&mut play, ms(16));
+    let waiting = ui
+        .modal
+        .journal
+        .missing_terrains(zones.iter().copied())
+        .len();
+    assert!(
+        waiting > 0,
+        "one frame does not do all {} zones",
+        zones.len()
+    );
+    let frames = waiting.div_ceil(super::modal::TERRAINS_PER_FRAME) as u64;
+    for frame in 2..frames + 2 {
+        ui.frame(&mut play, ms(16 * frame));
+    }
+    assert_eq!(ui.modal.journal.missing_terrains(zones), Vec::<u16>::new());
+}
+
+/// When the terrains are ready, one frame for each section gives the journal part for a
+/// warm-up, before the journal opens, first the section that opens; no frame gives it again
+/// while the journal does not change or shows. The warm-ups do not change the journal state.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn the_journal_warms_up_once_before_its_first_open() {
+    use crate::screens::journal_view::Section;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+    let read = |name: &str| std::fs::read(root.join(name)).unwrap();
+    let game =
+        da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
+    let mut play = Play::new(game, 0);
+    play.start_world().unwrap();
+    let mut ui = ui(Viewport::new(1440.0, 900.0, 1.0));
+    let mut warms = Vec::new();
+    for frame in 1..200 {
+        if let Some(scene) = ui.frame(&mut play, ms(16 * frame)).warm {
+            warms.push((frame, play.journal().len(), scene));
+        }
+    }
+    let lengths: Vec<usize> = warms.iter().map(|(_, length, _)| *length).collect();
+    let mut unique = lengths.clone();
+    unique.dedup();
+    assert!(!warms.is_empty(), "no warm-up");
+    let sections = Section::ALL.len();
+    assert_eq!(
+        lengths,
+        unique
+            .iter()
+            .flat_map(|&length| std::iter::repeat_n(length, sections))
+            .collect::<Vec<_>>(),
+        "one warm-up for each section and journal length"
+    );
+    let frames: Vec<u64> = warms.iter().map(|(frame, ..)| *frame).collect();
+    assert!(
+        frames
+            .windows(sections)
+            .step_by(sections)
+            .all(|group| group.windows(2).all(|pair| pair[1] == pair[0] + 1)),
+        "the sections warm in frames one after the other: {frames:?}"
+    );
+    assert_eq!(ui.journal_section(), Section::People);
+    let (_, _, scene) = &warms[0];
+    assert_eq!(scene.parts.len(), 1);
+    ui.event(&mut play, key("KeyJ", true), ms(3300));
+    ui.event(&mut play, key("KeyJ", false), ms(3301));
+    let open = ui
+        .frame(&mut play, ms(3302))
+        .scene
+        .expect("the journal draws");
+    assert!(open.parts.iter().any(|part| part.id == scene.parts[0].id));
+    for frame in 0..100 {
+        assert!(ui.frame(&mut play, ms(3400 + 16 * frame)).warm.is_none());
+    }
 }
 
 /// W11: a held S key (with the repeats of the system) walks on, as a held Down arrow does.

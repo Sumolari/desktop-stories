@@ -208,6 +208,7 @@ impl PathDraw {
             slot,
             picture,
         });
+        self.vertices.reserve(mesh.indices.len() * VERTEX_FLOATS);
         for index in &mesh.indices {
             let Some([x, y]) = usize::try_from(*index)
                 .ok()
@@ -383,11 +384,6 @@ impl GpuDraw for PathDraw {
         let Some(pipelines) = &self.pipelines else {
             return;
         };
-        let vertex_bytes: Vec<u8> = self
-            .vertices
-            .iter()
-            .flat_map(|value| value.to_le_bytes())
-            .collect();
         let needed = self.paints.len().max(SLOT_BYTES);
         let paints_fit = self
             .buffers
@@ -423,9 +419,9 @@ impl GpuDraw for PathDraw {
         }
         if let Some(buffers) = &mut self.buffers {
             if !self.paints.is_empty() {
-                ctx.queue.write_buffer(&buffers.paints, 0, &self.paints);
+                ctx.write_buffer(&buffers.paints, &self.paints);
             }
-            ctx.write_vertices(&mut buffers.vertices, "path vertices", &vertex_bytes);
+            ctx.write_vertex_floats(&mut buffers.vertices, "path vertices", &self.vertices);
         }
     }
 

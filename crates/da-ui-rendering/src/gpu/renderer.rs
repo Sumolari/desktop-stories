@@ -26,6 +26,10 @@ use crate::{RenderError, Renderer, Text, Texture, TextureSlot};
 #[derive(Clone, Copy)]
 enum Kind {
     Image,
+    /// An image with no turn or a fill rect: its edges are on whole pixels, so its samples
+    /// are all in or all out. A target with only these and no path clip draws with one
+    /// sample and no stencil (see `GpuRenderer::encode`): the same pixels for less work.
+    PlainImage,
     Layer,
     Shadow,
     Path,
@@ -85,8 +89,9 @@ pub struct GpuRenderer {
     frame: Option<Frame>,
     /// The targets of layers and backdrops, for the next frames.
     pool: TargetPool,
-    /// Commands that go with the next frame in its submit (the fog blocks).
-    pending: Vec<wgpu::CommandBuffer>,
+    /// The encoder of the next frame, when work before the frame (the fog blocks) records
+    /// into it: the frame then sends one command buffer to the GPU.
+    pending: Option<wgpu::CommandEncoder>,
     /// The viewports of the last frames, one for each target size: the full scene, and the
     /// targets of the parts. A part at another place moves the viewport of its size.
     viewports: Vec<((i32, i32), Viewport)>,
@@ -196,7 +201,7 @@ impl GpuRenderer {
             device_pixel_ratio: 1.0,
             frame: None,
             pool: TargetPool::default(),
-            pending: Vec::new(),
+            pending: None,
             viewports: Vec::new(),
         }
     }
@@ -211,10 +216,10 @@ impl GpuRenderer {
         ring: &da_ui_model::fog::PlayAreaRing,
     ) -> bool {
         let fog = self.fog.get_or_insert_with(|| FogDraw::new(&self.ctx));
-        let Some(out) = fog.draw(&self.ctx, masks, ring) else {
+        let encoder = self.pending.get_or_insert_with(|| new_encoder(&self.ctx));
+        let Some(out) = fog.draw(&self.ctx, encoder, masks, ring) else {
             return false;
         };
-        self.pending.extend(out.commands);
         self.images
             .set_gpu_texture(&self.ctx, id, out.texture, out.size);
         true
@@ -237,10 +242,10 @@ impl GpuRenderer {
         tiles: &da_ui_model::fog::PlayAreaTiles,
     ) -> bool {
         let fog = self.fog.get_or_insert_with(|| FogDraw::new(&self.ctx));
-        let Some(out) = fog.draw_tiles(&self.ctx, masks, tiles) else {
+        let encoder = self.pending.get_or_insert_with(|| new_encoder(&self.ctx));
+        let Some(out) = fog.draw_tiles(&self.ctx, encoder, masks, tiles) else {
             return false;
         };
-        self.pending.extend(out.commands);
         self.images
             .set_gpu_texture(&self.ctx, id, out.texture, out.size);
         true
@@ -270,6 +275,12 @@ impl GpuRenderer {
     #[must_use]
     pub fn frame_texture(&self) -> Option<&wgpu::Texture> {
         self.frame.as_ref().map(|frame| &frame.texture)
+    }
+
+    /// Waits until the GPU did all the work that it got (a benchmark waits after each frame,
+    /// as an app waits for the display).
+    pub fn wait_for_gpu(&self) {
+        let _ = self.ctx.device.poll(wgpu::PollType::wait_indefinitely());
     }
 
     /// The pixels of the last frame: RGBA8, row by row, opaque. It waits for the GPU. `None`
@@ -501,11 +512,11 @@ impl GpuRenderer {
                 match item {
                     DrawItem::FillRect { rect, color } => {
                         let range = self.images.push_rect(*rect, *color);
-                        push(&mut open, command(Kind::Image, range));
+                        push(&mut open, command(Kind::PlainImage, range));
                     }
                     DrawItem::Image(image) => {
                         if let Some(range) = self.images.push_image(&self.ctx, image) {
-                            push(&mut open, command(Kind::Image, range));
+                            push(&mut open, command(Kind::of_image(image), range));
                         }
                     }
                     DrawItem::Fill { shape, paint } => {
@@ -717,6 +728,14 @@ impl GpuRenderer {
                     continue;
                 }
             };
+            let plain = target
+                .commands
+                .iter()
+                .all(|command| matches!(command.kind, Kind::PlainImage) && command.stencil == 0);
+            if plain {
+                self.encode_plain(encoder, target, area, viewport);
+                continue;
+            }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ui"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -770,7 +789,7 @@ impl GpuRenderer {
                     }
                     Kind::Path => &self.paths,
                     Kind::Glyph => &self.glyphs,
-                    Kind::Image => &self.images,
+                    Kind::Image | Kind::PlainImage => &self.images,
                     Kind::Layer => &self.layers,
                     Kind::Shadow => &self.shadows,
                 };
@@ -779,6 +798,46 @@ impl GpuRenderer {
             // The GL back end resolves the samples with `glBlitFramebuffer`, which obeys the
             // scissor: without this, it resolves only the scissor of the last command.
             pass.set_scissor_rect(0, 0, area.width, area.height);
+        }
+    }
+
+    /// The pass of a target with only [`Kind::PlainImage`] commands: straight into the
+    /// target, with one sample and no stencil.
+    fn encode_plain(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &Target,
+        area: IntRect,
+        viewport: &Viewport,
+    ) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("ui plain"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &target.view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(target.clear),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_bind_group(0, &viewport.bind_group, &[]);
+        for command in &target.commands {
+            let Some(inside) = command.scissor.intersection(&area) else {
+                continue;
+            };
+            pass.set_scissor_rect(
+                (inside.x - area.x).cast_unsigned(),
+                (inside.y - area.y).cast_unsigned(),
+                inside.width,
+                inside.height,
+            );
+            self.images.draw_plain(&mut pass, command.range.clone());
         }
     }
 }
@@ -815,13 +874,7 @@ impl Renderer for GpuRenderer {
             Some(frame) if (frame.width, frame.height) == (scene.width, scene.height) => frame,
             _ => self.make_frame(scene.width, scene.height),
         };
-        self.pool.begin_frame();
-        self.images.begin_frame();
-        self.layers.begin_frame();
-        self.shadows.begin_frame();
-        self.paths.begin_frame();
-        self.glyphs.begin_frame();
-        self.paths.set_css_scale(self.device_pixel_ratio);
+        self.begin_frame();
         let (root, stencil, area, target_size) = match area {
             Some(area) => self.part_target(area, limit),
             None => (
@@ -839,15 +892,11 @@ impl Renderer for GpuRenderer {
         };
         let part_view = (area != scene.rect()).then(|| root.view.clone());
         let targets = self.record(scene, root, area);
-        self.images.upload(&self.ctx);
-        self.layers.upload(&self.ctx);
-        self.shadows.upload(&self.ctx);
-        self.paths.upload(&self.ctx);
-        self.glyphs.upload(&self.ctx);
+        self.upload();
         let mut encoder = self
-            .ctx
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            .pending
+            .take()
+            .unwrap_or_else(|| new_encoder(&self.ctx));
         self.images.encode_scales(&self.ctx, &mut encoder);
         let index = self.viewport_index((area.x, area.y), target_size);
         self.encode(
@@ -873,19 +922,99 @@ impl Renderer for GpuRenderer {
                 extent(area.width, area.height),
             );
         }
-        let pending = std::mem::take(&mut self.pending);
-        self.ctx
-            .queue
-            .submit(pending.into_iter().chain([encoder.finish()]));
+        self.ctx.queue.submit(
+            self.ctx
+                .take_uploads()
+                .into_iter()
+                .chain([encoder.finish()]),
+        );
         self.frame = Some(frame);
         Ok(Damage::full(scene.width, scene.height))
     }
+
+    fn warm(&mut self, scene: &Scene) {
+        let Some(frame) = &self.frame else {
+            return;
+        };
+        if scene.check().is_err() || (frame.width, frame.height) != (scene.width, scene.height) {
+            return;
+        }
+        let root = Target {
+            view: frame.view.clone(),
+            samples: frame.samples.clone(),
+            clear: wgpu::Color::BLACK,
+            commands: Vec::new(),
+            depth: 0,
+        };
+        self.begin_frame();
+        let _: Vec<Step> = self.record(scene, root, scene.rect());
+        self.upload();
+        // New scaled images are cached when they are made: make them now.
+        let mut encoder = new_encoder(&self.ctx);
+        self.images.encode_scales(&self.ctx, &mut encoder);
+        self.ctx.queue.submit(
+            self.ctx
+                .take_uploads()
+                .into_iter()
+                .chain([encoder.finish()]),
+        );
+    }
 }
 
-fn push(open: &mut [Target], command: Command) {
-    if let Some(target) = open.last_mut() {
-        target.commands.push(command);
+impl GpuRenderer {
+    /// Starts the items of a frame.
+    fn begin_frame(&mut self) {
+        self.pool.begin_frame();
+        self.images.begin_frame();
+        self.layers.begin_frame();
+        self.shadows.begin_frame();
+        self.paths.begin_frame();
+        self.glyphs.begin_frame();
+        self.paths.set_css_scale(self.device_pixel_ratio);
     }
+
+    /// Sends the items of the frame to the GPU, after the scene walk.
+    fn upload(&mut self) {
+        self.images.upload(&self.ctx);
+        self.layers.upload(&self.ctx);
+        self.shadows.upload(&self.ctx);
+        self.paths.upload(&self.ctx);
+        self.glyphs.upload(&self.ctx);
+    }
+}
+
+impl Kind {
+    fn of_image(image: &da_ui_model::Image) -> Self {
+        if image.rotation_deg == 0.0 {
+            Self::PlainImage
+        } else {
+            Self::Image
+        }
+    }
+}
+
+fn new_encoder(ctx: &GpuContext) -> wgpu::CommandEncoder {
+    ctx.device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default())
+}
+
+/// Adds `command` to the inner open target. Glyphs that follow glyphs with the same scissor
+/// and stencil join their command: the glyph draws need no other state, so they are one
+/// draw call.
+fn push(open: &mut [Target], command: Command) {
+    let Some(target) = open.last_mut() else {
+        return;
+    };
+    if let Some(last) = target.commands.last_mut()
+        && matches!((last.kind, command.kind), (Kind::Glyph, Kind::Glyph))
+        && last.scissor == command.scissor
+        && last.stencil == command.stencil
+        && last.range.end == command.range.start
+    {
+        last.range.end = command.range.end;
+        return;
+    }
+    target.commands.push(command);
 }
 
 const fn extent(width: u32, height: u32) -> wgpu::Extent3d {

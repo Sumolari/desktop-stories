@@ -425,7 +425,7 @@ pub struct JournalOut {
 pub const SCROLL_STEP: f32 = 120.0;
 
 /// The view state of the journal screen.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct JournalScreen {
     section: Section,
     /// The first People page that shows (book form: an even page).
@@ -480,6 +480,20 @@ impl JournalScreen {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The zones of `zones` whose terrain the screen does not keep yet, each once.
+    pub fn missing_terrains(&self, zones: impl IntoIterator<Item = u16>) -> Vec<u16> {
+        let missing: std::collections::BTreeSet<u16> = zones
+            .into_iter()
+            .filter(|zone| !self.terrains.contains_key(zone))
+            .collect();
+        missing.into_iter().collect()
+    }
+
+    /// Keeps the terrain of `zone` (`Play::zone_terrain`) before the screen needs it.
+    pub fn keep_terrain(&mut self, zone: u16, terrain: Option<Terrain>) {
+        self.terrains.entry(zone).or_insert(terrain);
     }
 
     /// Sets the seed of the decorations of a game; each page picks its own from it.

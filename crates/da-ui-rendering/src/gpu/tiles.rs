@@ -1,7 +1,8 @@
 //! The ring picture of the play area on the GPU: the same pixels as
 //! `Play::play_area_ring` of `da_frontend`, from the steps of `Play::play_area_tiles`. The tile atlas goes up once as palette indexes
-//! (`shaders/tiles.wgsl` draws the steps into a picture of indexes), and
-//! `shaders/palette.wgsl` changes the indexes into colors with the palette of the scene.
+//! (`shaders/tiles.wgsl` draws the steps in the colors of the palette of the scene, in one
+//! pass). The frame of the start-up image goes up as indexes, and `shaders/palette.wgsl`
+//! changes them into colors.
 
 use da_ui_model::fog::{PlayAreaTiles, RING_PICTURE, RingPicture, RingRect, RingStep};
 
@@ -24,7 +25,6 @@ pub struct TilesDraw {
     /// The tile atlas as palette indexes, the number of tiles in a row and its bind group.
     atlas: Option<(i32, wgpu::BindGroup)>,
     indexes: wgpu::Texture,
-    indexes_view: wgpu::TextureView,
     palette: wgpu::Texture,
     palette_inputs: wgpu::BindGroup,
     steps: wgpu::Buffer,
@@ -60,7 +60,7 @@ impl TilesDraw {
             "ring tiles",
             &module,
             &[Some(steps_layout)],
-            &[&atlas_layout],
+            &[&atlas_layout, &palette_layout],
             None,
             true,
         );
@@ -68,8 +68,13 @@ impl TilesDraw {
         let palette_pipeline =
             ctx.pipeline_with("ring palette", &module, &[], &[&palette_layout], None, true);
         let side = RING_PICTURE.cast_unsigned();
-        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
-        let indexes = texture(ctx, "ring indexes", side, side, usage);
+        let indexes = texture(
+            ctx,
+            "ring indexes",
+            side,
+            side,
+            wgpu::TextureUsages::empty(),
+        );
         let indexes_view = indexes.create_view(&wgpu::TextureViewDescriptor::default());
         let palette = texture(ctx, "ring palette", 256, 1, wgpu::TextureUsages::empty());
         let palette_view = palette.create_view(&wgpu::TextureViewDescriptor::default());
@@ -93,7 +98,6 @@ impl TilesDraw {
             atlas_layout,
             atlas: None,
             indexes,
-            indexes_view,
             palette,
             palette_inputs,
             steps: steps_buffer(ctx, 1024),
@@ -185,7 +189,7 @@ impl TilesDraw {
                 if (bytes.len() as u64) > self.steps.size() {
                     self.steps = steps_buffer(ctx, steps.len().next_power_of_two());
                 }
-                ctx.queue.write_buffer(&self.steps, 0, bytes);
+                ctx.write_buffer(&self.steps, bytes);
                 Some(u32::try_from(steps.len()).ok()?)
             }
             RingPicture::Frame(frame) => {
@@ -203,12 +207,14 @@ impl TilesDraw {
         self.drawn = Some((content, palette.clone()));
         write(ctx, &self.palette, &palette);
         if let Some(count) = count {
-            let mut pass = begin(encoder, "ring tiles", &self.indexes_view);
+            let mut pass = begin(encoder, "ring tiles", ring);
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.viewport.bind_group, &[]);
             pass.set_bind_group(1, atlas, &[]);
+            pass.set_bind_group(2, &self.palette_inputs, &[]);
             pass.set_vertex_buffer(0, self.steps.slice(..));
             pass.draw(0..6, 0..count);
+            return Some(true);
         }
         let mut pass = begin(encoder, "ring palette", ring);
         pass.set_pipeline(&self.palette_pipeline);

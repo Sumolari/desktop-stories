@@ -298,6 +298,9 @@ pub struct A11yTree {
     sent: HashMap<NodeId, Node>,
     root: Option<NodeId>,
     focus: Option<NodeId>,
+    /// The tree and the focus of the last update: the same again sends nothing, with no
+    /// work on the nodes.
+    last: Option<(A11yNode, Option<WidgetId>)>,
 }
 
 impl A11yTree {
@@ -320,7 +323,9 @@ impl A11yTree {
         root: &A11yNode,
         focus: Option<WidgetId>,
     ) -> Result<TreeUpdate, A11yError> {
-        let (nodes, focus) = flatten(root, focus)?;
+        let (nodes, focus_id) = flatten(root, focus)?;
+        self.last = Some((root.clone(), focus));
+        let focus = focus_id;
         self.sent = nodes.iter().cloned().collect();
         self.root = Some(node_id(root.id));
         self.focus = Some(focus);
@@ -351,7 +356,16 @@ impl A11yTree {
         if self.root != Some(node_id(root.id)) {
             return self.full_update(root, focus).map(Some);
         }
-        let (nodes, focus) = flatten(root, focus)?;
+        if self
+            .last
+            .as_ref()
+            .is_some_and(|(last, last_focus)| last == root && *last_focus == focus)
+        {
+            return Ok(None);
+        }
+        let (nodes, focus_id) = flatten(root, focus)?;
+        self.last = Some((root.clone(), focus));
+        let focus = focus_id;
         let changed: Vec<(NodeId, Node)> = nodes
             .iter()
             .filter(|(id, node)| self.sent.get(id) != Some(node))

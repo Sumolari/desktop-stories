@@ -3,6 +3,11 @@
 //! two passes (across, then down). The renderer then draws the result, the blurred texture
 //! in the backdrop rect and the tint at the start of a new pass of the target.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use wgpu::util::DeviceExt;
+
 use super::context::{GpuContext, f32_bytes};
 
 const SHADER: &str = include_str!("shaders/blur.wgsl");
@@ -22,10 +27,17 @@ pub struct BlurStep {
     pub sigma: f32,
 }
 
+/// The most parameter sets that [`BlurDraw`] keeps; more empties the store.
+const KEPT_PARAMS: usize = 16;
+
 /// The pipeline of the blur passes.
 pub struct BlurDraw {
     pipeline: wgpu::RenderPipeline,
     params: wgpu::BindGroupLayout,
+    /// The uniform buffers and bind groups of the pass parameters, by the bits of the
+    /// values: a new buffer for each pass, written through the queue, was most of the
+    /// CPU time of the blur.
+    kept: Mutex<HashMap<[u32; 4], (wgpu::Buffer, wgpu::BindGroup)>>,
 }
 
 impl BlurDraw {
@@ -55,7 +67,45 @@ impl BlurDraw {
             None,
             true,
         );
-        Self { pipeline, params }
+        Self {
+            pipeline,
+            params,
+            kept: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// The bind group of the uniform `values`: kept, or new.
+    fn params_group(&self, ctx: &GpuContext, values: [f32; 4]) -> wgpu::BindGroup {
+        let key = values.map(f32::to_bits);
+        let Ok(mut kept) = self.kept.lock() else {
+            return self.new_params(ctx, values).1;
+        };
+        if !kept.contains_key(&key) && kept.len() >= KEPT_PARAMS {
+            kept.clear();
+        }
+        kept.entry(key)
+            .or_insert_with(|| self.new_params(ctx, values))
+            .1
+            .clone()
+    }
+
+    fn new_params(&self, ctx: &GpuContext, values: [f32; 4]) -> (wgpu::Buffer, wgpu::BindGroup) {
+        let buffer = ctx
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("blur"),
+                contents: &f32_bytes(&values),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("blur"),
+            layout: &self.params,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            }],
+        });
+        (buffer, group)
     }
 
     /// Records the two passes of `step`. `viewport` is the bind group 0 of all pipelines.
@@ -74,22 +124,7 @@ impl BlurDraw {
             (&step.across, &step.result, [0.0, 1.0 / height]),
         ];
         for (source, target, direction) in passes {
-            let buffer = ctx.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("blur"),
-                size: 16,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let values = [direction[0], direction[1], step.sigma, radius];
-            ctx.queue.write_buffer(&buffer, 0, &f32_bytes(&values));
-            let params = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("blur"),
-                layout: &self.params,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: buffer.as_entire_binding(),
-                }],
-            });
+            let params = self.params_group(ctx, [direction[0], direction[1], step.sigma, radius]);
             let texture = ctx.texture_bind_group(source, &ctx.linear);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("blur"),

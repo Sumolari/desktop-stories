@@ -10,6 +10,7 @@ publish.workspace = true
 da-ui-model = { path = "../da-ui-model" }
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
 lyon_tessellation = "1"
+rustc-hash = "2"
 tiny-skia = "0.12"
 wgpu = { version = "31", features = ["webgl"] }
 

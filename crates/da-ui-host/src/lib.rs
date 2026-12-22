@@ -295,9 +295,14 @@ impl UiHost {
             let scale = self.dpr() / self.scale;
             self.a11y.push(A11yUpdate { update, scale });
         }
-        out.scene
+        let shown = out
+            .scene
             .as_ref()
-            .is_some_and(|scene| self.draw(scene, &out.damage))
+            .is_some_and(|scene| self.draw(scene, &out.damage));
+        if let Some(scene) = &out.warm {
+            self.warm(scene);
+        }
+        shown
     }
 
     /// The timing since the last call; starts a new count.
@@ -494,6 +499,16 @@ impl UiHost {
     }
 
     /// Draws the scene of a frame. Gives whether the host has new pixels to show.
+    /// Gives `scene` to `Renderer::warm`; its time counts as render time.
+    fn warm(&mut self, scene: &da_ui_model::Scene) {
+        let Some(output) = self.output.as_mut() else {
+            return;
+        };
+        let start = (self.clock)();
+        output.renderer().warm(scene);
+        self.timing.add(3, (self.clock)() - start);
+    }
+
     fn draw(&mut self, scene: &da_ui_model::Scene, damage: &da_ui_model::Damage) -> bool {
         let Some(output) = self.output.as_mut() else {
             return false;

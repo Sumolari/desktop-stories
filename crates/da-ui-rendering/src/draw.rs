@@ -127,4 +127,9 @@ pub trait Renderer {
     ///
     /// When the scene is not valid or its size is not possible.
     fn render(&mut self, scene: &Scene, damage: &Damage) -> Result<Damage, RenderError>;
+
+    /// Makes what `scene` needs (glyph pictures, shadow masks, path meshes) and keeps it,
+    /// but draws nothing: a later frame with these items does not wait for them. Call it
+    /// after [`Self::render`], at a time when a longer frame does not show.
+    fn warm(&mut self, _scene: &Scene) {}
 }

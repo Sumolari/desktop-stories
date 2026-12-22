@@ -21,11 +21,9 @@ const CLOSED_BARS: usize = 4;
 /// The size of the uniform `Fog` of the shader: 16 vectors of 4 numbers.
 const UNIFORM_BYTES: u64 = 16 * 16;
 
-/// The blocks of one picture: the commands that make them (the renderer submits them with
-/// its next frame, in one submit), and the texture and its size.
+/// The blocks of one picture: the texture and its size. The commands that make them are in
+/// the encoder that the draw got.
 pub struct FogOut {
-    /// `None` when the blocks did not change.
-    pub commands: Option<wgpu::CommandBuffer>,
     pub texture: wgpu::Texture,
     pub size: (u32, u32),
 }
@@ -114,6 +112,7 @@ impl FogDraw {
     pub fn draw(
         &mut self,
         ctx: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
         masks: &FogMasks,
         ring: &PlayAreaRing,
     ) -> Option<FogOut> {
@@ -129,14 +128,10 @@ impl FogDraw {
         let (width, height) = self.prepare(ctx, masks)?;
         write(ctx, &self.ring, &picture.rgba);
         self.tiles.forget();
-        let mut encoder = ctx
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fog") });
         let uniforms = uniform_bytes(&masks.grid, ring.style, ring.zone);
-        self.encode_fog(ctx, &mut encoder, &uniforms)?;
+        self.encode_fog(ctx, encoder, &uniforms)?;
         self.drawn = None;
         Some(FogOut {
-            commands: Some(encoder.finish()),
             texture: self.target.as_ref()?.texture.clone(),
             size: (width, height),
         })
@@ -152,6 +147,7 @@ impl FogDraw {
     pub fn draw_tiles(
         &mut self,
         ctx: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
         masks: &FogMasks,
         tiles: &PlayAreaTiles,
     ) -> Option<FogOut> {
@@ -159,22 +155,13 @@ impl FogDraw {
             return None;
         }
         let (width, height) = self.prepare(ctx, masks)?;
-        let mut encoder = ctx
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("ring"),
-            });
-        let ring_changed = self
-            .tiles
-            .encode(ctx, &mut encoder, tiles, &self.ring_view)?;
+        let ring_changed = self.tiles.encode(ctx, encoder, tiles, &self.ring_view)?;
         let uniforms = uniform_bytes(&masks.grid, tiles.ring.style, tiles.ring.zone);
-        let same = !ring_changed && self.drawn.as_ref() == Some(&uniforms);
-        if !same {
-            self.encode_fog(ctx, &mut encoder, &uniforms)?;
+        if ring_changed || self.drawn.as_ref() != Some(&uniforms) {
+            self.encode_fog(ctx, encoder, &uniforms)?;
             self.drawn = Some(uniforms);
         }
         Some(FogOut {
-            commands: (!same).then(|| encoder.finish()),
             texture: self.target.as_ref()?.texture.clone(),
             size: (width, height),
         })
@@ -223,7 +210,7 @@ impl FogDraw {
         encoder: &mut wgpu::CommandEncoder,
         uniforms: &[u8],
     ) -> Option<()> {
-        ctx.queue.write_buffer(&self.uniforms, 0, uniforms);
+        ctx.write_buffer(&self.uniforms, uniforms);
         let target = self.target.as_ref()?;
         let mut pass = begin(encoder, "fog", &target.view);
         pass.set_pipeline(&self.pipeline);

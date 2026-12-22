@@ -152,6 +152,14 @@ struct Host {
 }
 
 impl Host {
+    /// Waits for the GPU after a frame, outside the measured time: an app waits for the
+    /// display between frames, so the GPU work of the frames does not pile up.
+    fn wait_for_gpu(&self) {
+        if let AnyRenderer::Gpu(gpu) = &self.renderer {
+            gpu.wait_for_gpu();
+        }
+    }
+
     /// The play-area picture of a frame with [`HostRequest::UploadGamePicture`], as
     /// `WebUi::upload_picture` of `da-web` makes it.
     fn upload_picture(&mut self, ui: &mut Ui, play: &da_frontend::Play) -> String {
@@ -369,10 +377,14 @@ fn run(
             }
         }
         let draw_start = Instant::now();
-        let draw = out.scene.as_ref().map(|scene| {
+        let mut draw = out.scene.as_ref().map(|scene| {
             let _: Option<Damage> = host.renderer.render(scene, &out.damage).ok();
             draw_start.elapsed()
         });
+        if let Some(warm) = &out.warm {
+            host.renderer.warm(warm);
+            draw = Some(draw_start.elapsed());
+        }
         if let Some(scene) = &out.scene {
             save_shot(
                 &case,
@@ -383,6 +395,7 @@ fn run(
             );
         }
         let all = start.elapsed();
+        host.wait_for_gpu();
         if frame < WARM_FRAMES {
             continue;
         }
@@ -572,7 +585,12 @@ fn journal_frame(
     if let Some(scene) = &out.scene {
         let _: Option<Damage> = host.renderer.render(scene, &out.damage).ok();
     }
-    [ui_end - start, draw_start - ui_end, draw_start.elapsed()]
+    if let Some(warm) = &out.warm {
+        host.renderer.warm(warm);
+    }
+    let draw = draw_start.elapsed();
+    host.wait_for_gpu();
+    [ui_end - start, draw_start - ui_end, draw]
 }
 
 /// The journal: the scripted player plays each seed for `BENCH_SECONDS` (default 60), so that
@@ -641,7 +659,8 @@ fn benchmark_journal() {
                         split(&frames[0]),
                         split(slowest),
                     );
-                    if ui.screens().is_empty() != step.starts_with("close") {
+                    let journal = ui.screens() == [da_ui_model::screens::ScreenId::Journal];
+                    if journal == step.starts_with("close") {
                         println!("  the journal does not show as the steps ask: seed skipped");
                         break;
                     }

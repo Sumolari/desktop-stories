@@ -462,6 +462,76 @@ impl HudOut {
 /// the result is empty (use [`build_too_small`]).
 #[must_use]
 pub fn build(state: &HudState, layout: &Layout, painter: &dyn HudPainter) -> HudOut {
+    build_kept(state, layout, painter, &mut HudCache::default())
+}
+
+/// The fields of [`HudState`] that the inventory reads.
+type InventoryKey = (
+    (Vec<HudItem>, Option<usize>, Option<HudItem>, ItemPrompts),
+    (InputKind, f32, Option<DragState>, bool),
+    (Option<WidgetId>, Option<WidgetId>, Option<usize>),
+    (Option<roller::HealthRoll>, (i16, i16), Option<String>),
+);
+
+/// A part of the HUD with the state, the layout and the language that it comes from.
+type Kept<K> = Option<(K, Layout, da_i18n::Language, HudOut)>;
+
+/// Parts of the HUD from the frames before, with the state that they come from (see
+/// [`build_kept`]): their builds measure much text.
+#[derive(Debug, Default)]
+pub struct HudCache {
+    legend: Kept<(Vec<LegendItem>, InputKind)>,
+    health: Kept<InventoryKey>,
+    inventory: Kept<InventoryKey>,
+}
+
+/// Puts into `out` the output of `build`: the kept output when `key` and `layout` are
+/// the same as when it was kept. With debug assertions, it builds again and checks that the
+/// kept output is the same: a key that misses a field fails the tests.
+fn kept<K: PartialEq>(
+    slot: &mut Kept<K>,
+    key: K,
+    layout: &Layout,
+    out: &mut HudOut,
+    build: impl Fn(&mut HudOut),
+) {
+    let language = da_i18n::current();
+    let fresh = |slot: &mut Kept<K>, key: K| {
+        let mut piece = HudOut::default();
+        build(&mut piece);
+        *slot = Some((key, layout.clone(), language, piece));
+    };
+    match slot {
+        Some((old_key, old_layout, old_language, piece))
+            if *old_key == key && old_layout == layout && *old_language == language =>
+        {
+            if cfg!(debug_assertions) {
+                let mut check = HudOut::default();
+                build(&mut check);
+                assert_eq!(
+                    check, *piece,
+                    "a kept HUD part is not the same as a new build"
+                );
+            }
+        }
+        _ => fresh(slot, key),
+    }
+    if let Some((.., piece)) = slot {
+        out.parts.extend(piece.parts.iter().cloned());
+        out.hits.extend(piece.hits.iter().copied());
+        out.a11y.extend(piece.a11y.iter().cloned());
+    }
+}
+
+/// As [`build`], with the health, the inventory and the legend from `cache` when their
+/// state did not change.
+#[must_use]
+pub fn build_kept(
+    state: &HudState,
+    layout: &Layout,
+    painter: &dyn HudPainter,
+    cache: &mut HudCache,
+) -> HudOut {
     let mut out = HudOut::default();
     if !layout.is_supported() {
         return out;
@@ -470,12 +540,59 @@ pub fn build(state: &HudState, layout: &Layout, painter: &dyn HudPainter) -> Hud
     play::build(&mut out, state, &ctx);
     paused::build_blur(&mut out, state, &ctx);
     title::build(&mut out, state, &ctx);
-    health::build(&mut out, state, &ctx);
-    inventory::build(&mut out, state, &ctx);
+    let mut inventory_key = (
+        (
+            state.items.clone(),
+            state.selected,
+            state.weapon.clone(),
+            state.item_prompts.clone(),
+        ),
+        (
+            state.input,
+            state.inventory_scroll,
+            state.drag,
+            state.push_mode,
+        ),
+        (state.hover, state.focus, state.tooltip),
+        (
+            state.health_roll,
+            (state.health_level, state.health_points),
+            state
+                .frame_graph
+                .as_ref()
+                .and_then(frame_graph::FrameGraph::place_text),
+        ),
+    );
+    // The health part reads only fields of this key. The inventory reads the health only in
+    // the status line of the compact portrait layout: the health roll changes each frame
+    // while it turns, so out of that layout the inventory key has no health.
+    kept(
+        &mut cache.health,
+        inventory_key.clone(),
+        layout,
+        &mut out,
+        |piece| health::build(piece, state, &ctx),
+    );
+    if layout.kind != crate::layout::LayoutKind::CompactPortrait {
+        inventory_key.3.0 = None;
+        inventory_key.3.1 = (0, 0);
+    }
+    kept(
+        &mut cache.inventory,
+        inventory_key,
+        layout,
+        &mut out,
+        |piece| {
+            inventory::build(piece, state, &ctx);
+        },
+    );
     if state.frame_graph.is_some() {
         frame_graph::build(&mut out, state, &ctx);
     } else {
-        legend::build(&mut out, state, &ctx);
+        let legend_key = (state.legend.clone(), state.input);
+        kept(&mut cache.legend, legend_key, layout, &mut out, |piece| {
+            legend::build(piece, state, &ctx);
+        });
     }
     corner::build(&mut out, state, &ctx);
     touch::build(&mut out, state, &ctx);

@@ -13,7 +13,6 @@ mod glyphs;
 mod paragraph;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use cosmic_text::fontdb::{Database, Source};
@@ -22,6 +21,7 @@ use cosmic_text::{
     Shaping, Style, SwashCache, Weight, Wrap,
 };
 use da_ui_model::{FontFamily, PointF, RectF, Rgba, TextLine, TextMeasure, TextSpan, TextStyle};
+use rustc_hash::FxHashMap as HashMap;
 use tiny_skia::{Mask, Paint, PixmapMut, Rect, Transform};
 
 pub use glyphs::{GlyphImage, GlyphKey, GlyphPixels};
@@ -216,9 +216,9 @@ impl Text {
                 alegreya,
                 spectral,
                 mono,
-                lines: HashMap::new(),
-                paragraphs: HashMap::new(),
-                glyphs: HashMap::new(),
+                lines: HashMap::default(),
+                paragraphs: HashMap::default(),
+                glyphs: HashMap::default(),
                 device_pixel_ratio: 1.0,
             }),
         }

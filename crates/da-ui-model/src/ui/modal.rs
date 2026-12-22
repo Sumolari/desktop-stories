@@ -41,6 +41,16 @@ use da_input::{
 };
 
 use super::{GamePicture, HostRequest, SoundFontNote, Ui};
+
+/// The time that the journal does not change before a warm-up (see `Ui::warm_journal`): a
+/// new line comes with a speech bubble, whose first frames are slow already.
+const WARM_AFTER: Duration = Duration::from_millis(500);
+
+/// The zones whose terrain a frame with no screen works out (see `Ui::prepare_terrains`).
+pub(super) const TERRAINS_PER_FRAME: usize = 2;
+
+/// The world, the scene size and the journal length of a journal warm-up.
+type WarmKey = (i32, (u32, u32), usize);
 use crate::a11y::A11yAction;
 use crate::dialogs::{
     DialogAnswer, DialogEffect, DialogId, Dialogs, dialog_answer_for_chord, dialog_placement,
@@ -50,6 +60,7 @@ use crate::hud::{HudOut, HudState};
 use crate::input::detect::InputKind;
 use crate::input::fling::{Fling, Glide};
 use crate::input::gamepad::{BUTTON_DOWN, GamepadPoll};
+use crate::input::gamepad_ids::PadFamily;
 use crate::input::key_style::KeyStyle;
 use crate::input::to_core::PointerSample;
 use crate::input::{PointerButton, PointerKind, PointerPhase, WheelUnit};
@@ -60,7 +71,7 @@ use crate::screens::about::{AboutScreen, AboutView};
 use crate::screens::dialog_view::{self, DialogExtras};
 use crate::screens::help::{HelpScreen, HelpView, PageInput, picture_rgba, picture_texture};
 use crate::screens::journal_view::{
-    JournalInput, JournalScreen, JournalView, Section, journal_prompts, speaker_tile,
+    JournalInput, JournalOut, JournalScreen, JournalView, Section, journal_prompts, speaker_tile,
 };
 use crate::screens::options_view::{self, OptionsInput, OptionsPage, OptionsValues, OptionsView};
 use crate::screens::sheet::{ListScroll, SheetCtx};
@@ -116,12 +127,21 @@ pub(super) struct Modal {
     pub(super) help: HelpScreen,
     pub(super) about: AboutScreen,
     pub(super) options: OptionsPage,
-    journal: JournalScreen,
+    pub(super) journal: JournalScreen,
     /// The Map button or the map key opened the journal: it shows the Map section.
     open_map: bool,
     /// The seed of the world now (0 for a game with no world), which is also the seed of the
     /// decorations of the journal.
     world_seed: Option<u32>,
+    /// The world whose map zones `terrain_queue` has.
+    terrain_world: Option<i32>,
+    /// The zones of the world map whose terrain the journal does not keep yet.
+    terrain_queue: Vec<u16>,
+    /// The world, the scene size and the journal length of the last journal warm-up
+    /// (`Ui::warm_journal`), and the number of its sections that are warm.
+    warmed: Option<(WarmKey, usize)>,
+    /// The journal length, and the time when it became this length.
+    journal_since: (usize, Duration),
     /// The item tiles that the map and the journal show (for the tile atlas).
     pub(super) screen_tiles: Vec<u16>,
     /// The help pictures that the host has.
@@ -381,6 +401,126 @@ impl Ui {
         self.previous = None;
     }
 
+    /// The journal page of this frame (see `JournalScreen::build`).
+    fn journal_out(
+        &mut self,
+        play: &Play,
+        layout: &Layout,
+        input: InputKind,
+        family: PadFamily,
+        key_style: KeyStyle,
+    ) -> JournalOut {
+        let map = play.world_map();
+        let seed = play.world_seed().map_or(0, i32::cast_unsigned);
+        if self.modal.world_seed != Some(seed) {
+            self.modal.world_seed = Some(seed);
+            self.modal.journal.set_seed(seed);
+        }
+        let prompts = journal_prompts(input, play.binding_table(), family, key_style);
+        let requests = play.journal_requests();
+        let terrain = |zone| play.zone_terrain(zone);
+        let item_name = |tile| play.item_name(tile).to_owned();
+        let cells = map.as_ref().map_or(0, |map| map.cells.len());
+        let mention_named = |name: &str| play.mention_named(name);
+        let teleports: Vec<usize> = (0..cells)
+            .filter(|&cell| play.can_teleport_to(cell))
+            .collect();
+        let face = |speaker| match speaker {
+            Speaker::Character(character) => play.character_face(character),
+            _ => speaker_tile(speaker),
+        };
+        self.modal.journal.build(&JournalView {
+            layout,
+            painter: self.painter.as_ref(),
+            input,
+            prompts: &prompts,
+            lines: play.journal(),
+            requests: &requests,
+            map: map.as_ref(),
+            has_map: play.has_map(),
+            terrain: &terrain,
+            item_name: &item_name,
+            teleports: &teleports,
+            mention_named: &mention_named,
+            face: &face,
+        })
+    }
+
+    /// The journal part for the renderer to warm up (`FrameOut::warm`): for each world,
+    /// scene size and journal length, one section in each frame (the section that opens
+    /// first, then the others), on a frame with no screen, after the terrains of the world
+    /// map are ready (`Self::prepare_terrains`), and [`WARM_AFTER`] after the last change
+    /// of the journal. New journal lines come with a speech bubble, while the game waits
+    /// for the player. The first view of each section then makes no glyph pictures, shadow
+    /// masks or meshes. The build of another section works on the journal state and then
+    /// puts the state back as it was.
+    pub(super) fn warm_journal(
+        &mut self,
+        play: &Play,
+        layout: &Layout,
+        input: InputKind,
+        size: (u32, u32),
+        time: Duration,
+    ) -> Option<Part> {
+        let length = play.journal().len();
+        if self.modal.journal_since.0 != length {
+            self.modal.journal_since = (length, time);
+        }
+        let key = (play.world_seed()?, size, length);
+        if !self.screens().is_empty()
+            || time.saturating_sub(self.modal.journal_since.1) < WARM_AFTER
+            || !self.modal.terrain_queue.is_empty()
+            || self.modal.terrain_world != Some(key.0)
+        {
+            return None;
+        }
+        let done = match self.modal.warmed {
+            Some((warmed, done)) if warmed == key => done,
+            _ => 0,
+        };
+        let current = self.modal.journal.section();
+        let section = std::iter::once(current)
+            .chain(Section::ALL.into_iter().filter(|&one| one != current))
+            .nth(done)?;
+        self.modal.warmed = Some((key, done + 1));
+        let saved = (section != current).then(|| self.modal.journal.clone());
+        if saved.is_some() {
+            let _ = self.modal.journal.set_section(section);
+        }
+        let family = self.pad_family(self.tracker.gamepad_id());
+        let key_style = self.platform.key_style();
+        let part = self
+            .journal_out(play, layout, input, family, key_style)
+            .part;
+        if let Some(saved) = saved {
+            self.modal.journal = saved;
+        }
+        Some(part)
+    }
+
+    /// At each frame with no screen: the terrains of a few zones of the world map, so that
+    /// the journal has them when it opens (`Play::zone_terrain` reads each pixel of a zone).
+    pub(super) fn prepare_terrains(&mut self, play: &Play) {
+        if !self.screens().is_empty() {
+            return;
+        }
+        let world = play.world_seed();
+        if world != self.modal.terrain_world {
+            self.modal.terrain_world = world;
+            self.modal.terrain_queue = play.world_map().map_or_default(|map| {
+                self.modal
+                    .journal
+                    .missing_terrains(map.cells.iter().filter_map(|cell| cell.zone))
+            });
+        }
+        let count = self.modal.terrain_queue.len().min(TERRAINS_PER_FRAME);
+        for zone in self.modal.terrain_queue.drain(..count) {
+            self.modal
+                .journal
+                .keep_terrain(zone, play.zone_terrain(zone));
+        }
+    }
+
     /// At each frame, after the game ticks: the screens follow the game, then the actions
     /// and the requests of the core.
     pub(super) fn follow_screens(&mut self, play: &mut Play, time: Duration) {
@@ -605,40 +745,7 @@ impl Ui {
             };
             let page = match screen {
                 ScreenId::Journal => {
-                    let map = play.world_map();
-                    let seed = play.world_seed().map_or(0, i32::cast_unsigned);
-                    if self.modal.world_seed != Some(seed) {
-                        self.modal.world_seed = Some(seed);
-                        self.modal.journal.set_seed(seed);
-                    }
-                    let prompts = journal_prompts(input, table, family, key_style);
-                    let requests = play.journal_requests();
-                    let terrain = |zone| play.zone_terrain(zone);
-                    let item_name = |tile| play.item_name(tile).to_owned();
-                    let cells = map.as_ref().map_or(0, |map| map.cells.len());
-                    let mention_named = |name: &str| play.mention_named(name);
-                    let teleports: Vec<usize> = (0..cells)
-                        .filter(|&cell| play.can_teleport_to(cell))
-                        .collect();
-                    let face = |speaker| match speaker {
-                        Speaker::Character(character) => play.character_face(character),
-                        _ => speaker_tile(speaker),
-                    };
-                    let built = self.modal.journal.build(&JournalView {
-                        layout,
-                        painter: self.painter.as_ref(),
-                        input,
-                        prompts: &prompts,
-                        lines: play.journal(),
-                        requests: &requests,
-                        map: map.as_ref(),
-                        has_map: play.has_map(),
-                        terrain: &terrain,
-                        item_name: &item_name,
-                        teleports: &teleports,
-                        mention_named: &mention_named,
-                        face: &face,
-                    });
+                    let built = self.journal_out(play, layout, input, family, key_style);
                     self.modal.screen_tiles.extend(&built.tiles);
                     (built.part, built.hits, built.node, built.focus)
                 }

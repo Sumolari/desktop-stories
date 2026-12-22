@@ -470,6 +470,103 @@ fn a_shadow_that_moves_draws_as_on_a_new_renderer() {
     assert_eq!(draw(&mut kept, &still), first);
 }
 
+/// Rects and images with no turn draw with one sample and no stencil: the same pixels as in
+/// the pass with four samples that a path in the scene needs (the path here is clear).
+#[test]
+fn plain_images_draw_as_in_the_pass_with_samples() {
+    let (width, height) = (200u32, 160u32);
+    let plain = vec![
+        DrawItem::FillRect {
+            rect: IntRect::new(0, 0, width, height),
+            color: scenes::PAPER,
+        },
+        DrawItem::FillRect {
+            rect: IntRect::new(13, 7, 51, 33),
+            color: da_ui_model::Rgba::rgb(0x80, 0x20, 0x10),
+        },
+        scenes::image(
+            TextureId::GameView { frame: 1 },
+            IntRect::new(0, 2, 16, 14),
+            IntRect::new(36, 24, 128, 112),
+            0.0,
+            255,
+        ),
+        scenes::image(
+            TextureId::Tiles,
+            IntRect::new(0, 0, 8, 8),
+            IntRect::new(150, 100, 37, 29),
+            0.0,
+            160,
+        ),
+    ];
+    let mut with_path = plain.clone();
+    with_path.push(scenes::fill(
+        da_ui_model::Shape::Ellipse(scenes::rect(20.0, 20.0, 50.5, 40.5)),
+        da_ui_model::Rgba {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 0,
+        },
+    ));
+    let draw = |items: Vec<DrawItem>| {
+        let mut renderer = gpu()?;
+        for (id, texture) in standard_textures() {
+            renderer.set_texture(id, texture);
+        }
+        let scene = scenes::one_part(width, height, items);
+        renderer
+            .render(&scene, &Damage::full(width, height))
+            .expect("a frame");
+        renderer.read_pixels()
+    };
+    let (Some(one_sample), Some(four_samples)) = (draw(plain), draw(with_path)) else {
+        return;
+    };
+    assert_eq!(one_sample, four_samples);
+}
+
+/// A warm-up draws nothing, and a later frame with the warmed items draws as on a new
+/// renderer: glyphs, shadow masks, meshes and turned images that the warm-up made.
+#[test]
+fn a_warmed_scene_draws_nothing_and_later_draws_as_on_a_new_renderer() {
+    let draw = |renderer: &mut GpuRenderer, scene: &Scene| {
+        renderer
+            .render(scene, &Damage::full(scene.width, scene.height))
+            .expect("a frame");
+        renderer.read_pixels().expect("the GPU frame reads back")
+    };
+    let with_textures = |mut renderer: GpuRenderer| {
+        for (id, texture) in standard_textures() {
+            renderer.set_texture(id, texture);
+        }
+        renderer
+    };
+    for warmed in [
+        scenes::images(),
+        scenes::shadows(),
+        scenes::text(),
+        scenes::image_shadows(),
+        scenes::layers(),
+        scenes::rich_scene(3),
+    ] {
+        let Some(renderer) = gpu() else {
+            return;
+        };
+        let mut kept = with_textures(renderer);
+        let plain = scenes::one_part(warmed.width, warmed.height, vec![scenes::background()]);
+        let before = draw(&mut kept, &plain);
+        kept.warm(&warmed);
+        assert_eq!(
+            kept.read_pixels().expect("pixels"),
+            before,
+            "the warm-up drew"
+        );
+        let mut fresh = with_textures(gpu().expect("an adapter"));
+        assert_eq!(draw(&mut kept, &warmed), draw(&mut fresh, &warmed));
+    }
+}
+
 /// The same rule with only the image: the part that the GPU back end has now.
 #[test]
 fn the_gpu_game_view_image_alone_equals_the_picture_at_the_integer_scale() {

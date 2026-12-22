@@ -183,7 +183,7 @@ pub fn render_layer(layer: &NoiseLayer, width: u32, height: u32, scale: f32) -> 
     let used = used_channels(layer.color_matrix.as_ref());
     let scale = f64::from(scale);
     let row_width = pixmap.width() as usize;
-    for (index, pixel) in pixmap.pixels_mut().iter_mut().enumerate() {
+    let color = |index: usize| {
         #[allow(clippy::cast_precision_loss)]
         let point = [
             ((index % row_width) as f64 + 0.5) / scale + SAMPLE_OFFSET,
@@ -203,9 +203,38 @@ pub fn render_layer(layer: &NoiseLayer, width: u32, height: u32, scale: f32) -> 
                 *value = SRGB.at(*value);
             }
         }
-        *pixel = premultiply(rgba);
+        premultiply(rgba)
+    };
+    let pixels = pixmap.pixels_mut();
+    let fill = |first: usize, part: &mut [PremultipliedColorU8]| {
+        for (offset, pixel) in part.iter_mut().enumerate() {
+            *pixel = color(first + offset);
+        }
+    };
+    // Each pixel is on its own, so the rows go to the cores: a renderer makes the noise
+    // when it starts, and the Apple TV HD has two slow cores.
+    let workers = worker_count();
+    if workers == 1 {
+        fill(0, pixels);
+    } else {
+        let part = (pixels.len() / row_width).div_ceil(workers).max(1) * row_width;
+        std::thread::scope(|scope| {
+            for (number, chunk) in pixels.chunks_mut(part).enumerate() {
+                let fill = &fill;
+                scope.spawn(move || fill(number * part, chunk));
+            }
+        });
     }
     pixmap
+}
+
+/// The threads that work on a noise layer: one in a browser (no threads in wasm).
+fn worker_count() -> usize {
+    if cfg!(target_arch = "wasm32") {
+        1
+    } else {
+        std::thread::available_parallelism().map_or(1, |count| count.get().min(8))
+    }
 }
 
 fn new_pixmap(width: u32, height: u32) -> Pixmap {

@@ -74,6 +74,13 @@ impl Renderer for AnyRenderer {
             Self::Cpu(renderer) => renderer.render(scene, damage),
         }
     }
+
+    fn warm(&mut self, scene: &Scene) {
+        match self {
+            Self::Gpu(renderer) => renderer.warm(scene),
+            Self::Cpu(renderer) => renderer.warm(scene),
+        }
+    }
 }
 
 impl AnyRenderer {

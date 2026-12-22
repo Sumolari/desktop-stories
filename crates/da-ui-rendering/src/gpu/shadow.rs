@@ -406,13 +406,14 @@ fn params_group(
     mask: &GpuMask,
     clip: &GpuMask,
 ) -> wgpu::BindGroup {
-    let buffer = ctx.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("shadow params"),
-        size: PARAMS_SIZE,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    ctx.queue.write_buffer(&buffer, 0, &f32_bytes(params));
+    let buffer = wgpu::util::DeviceExt::create_buffer_init(
+        &ctx.device,
+        &wgpu::util::BufferInitDescriptor {
+            label: Some("shadow params"),
+            contents: &f32_bytes(params),
+            usage: wgpu::BufferUsages::UNIFORM,
+        },
+    );
     ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("shadow"),
         layout,
