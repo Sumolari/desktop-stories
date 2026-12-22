@@ -186,37 +186,53 @@ impl Frame {
         let book_scale = (safe.width / BOOK_WIDTH)
             .min((safe.height - BAR_BOOK) / BOOK_HEIGHT)
             .min(BOOK_MAX_SCALE);
-        let short = book_scale < BOOK_MIN_SCALE
-            && safe.width >= SHORT_BOOK_MIN_WIDTH
-            && safe.width >= safe.height * SHORT_BOOK_RATIO;
-        let (form, scale, width, height, bar) =
-            if book_scale >= BOOK_MIN_SCALE && safe.width >= safe.height - BAR_BOOK {
-                (Form::Book, book_scale, BOOK_WIDTH, BOOK_HEIGHT, BAR_BOOK)
-            } else if short {
-                (
-                    Form::Book,
-                    1.0,
-                    safe.width,
-                    safe.height - BAR_PAGE,
-                    BAR_PAGE,
-                )
+        // A TV gets the short book at the largest book scale times the layout scale: the
+        // text reads from a sofa (the user, 2026-12-22), and the content takes the sizes of
+        // the page form, made for small windows, so it fits the smaller book.
+        let tv = (layout.kind == crate::layout::LayoutKind::TvRails).then(|| {
+            #[expect(clippy::cast_possible_truncation, reason = "a scale fits in f32")]
+            let scale = BOOK_MAX_SCALE * layout.scale as f32;
+            scale
+        });
+        let short = tv.is_some()
+            || (book_scale < BOOK_MIN_SCALE
+                && safe.width >= SHORT_BOOK_MIN_WIDTH
+                && safe.width >= safe.height * SHORT_BOOK_RATIO);
+        let (form, scale, width, height, bar) = if let Some(scale) = tv {
+            (
+                Form::Book,
+                scale,
+                safe.width / scale,
+                (safe.height - BAR_BOOK) / scale,
+                BAR_BOOK,
+            )
+        } else if book_scale >= BOOK_MIN_SCALE && safe.width >= safe.height - BAR_BOOK {
+            (Form::Book, book_scale, BOOK_WIDTH, BOOK_HEIGHT, BAR_BOOK)
+        } else if short {
+            (
+                Form::Book,
+                1.0,
+                safe.width,
+                safe.height - BAR_PAGE,
+                BAR_PAGE,
+            )
+        } else {
+            let page_height = safe.height - BAR_PAGE;
+            let scale = if safe.width >= PAGE_WIDE_FROM {
+                (safe.width / 560.0)
+                    .min(page_height / 800.0)
+                    .clamp(1.0, PAGE_MAX_SCALE)
             } else {
-                let page_height = safe.height - BAR_PAGE;
-                let scale = if safe.width >= PAGE_WIDE_FROM {
-                    (safe.width / 560.0)
-                        .min(page_height / 800.0)
-                        .clamp(1.0, PAGE_MAX_SCALE)
-                } else {
-                    1.0
-                };
-                (
-                    Form::Page,
-                    scale,
-                    (safe.width / scale).min(PAGE_MAX_WIDTH),
-                    page_height / scale,
-                    BAR_PAGE,
-                )
+                1.0
             };
+            (
+                Form::Page,
+                scale,
+                (safe.width / scale).min(PAGE_MAX_WIDTH),
+                page_height / scale,
+                BAR_PAGE,
+            )
+        };
         let free = safe.height - bar - height * scale;
         let origin = PointF::new(
             (safe.x + safe.width / 2.0 - width * scale / 2.0) * dpr,

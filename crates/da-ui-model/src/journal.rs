@@ -404,11 +404,13 @@ pub struct BlockItem {
 }
 
 /// A thing to put on pages: a head that shows again at the top of each part of the block,
-/// and items. A part is never shorter than `min_height` (the mini map).
+/// and items. A part is never shorter than `min_height` (the mini map). A part that does
+/// not end the block keeps `tail` under its items (the "continues" line).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Block {
     pub head: f32,
     pub min_height: f32,
+    pub tail: f32,
     pub items: Vec<BlockItem>,
 }
 
@@ -445,7 +447,12 @@ pub fn paginate(blocks: &[Block], page_height: f32, gap: f32) -> Vec<Vec<Part>> 
             let mut to = from;
             while to < items.len() {
                 let next = height + items[to].height;
-                if start + block.min_height.max(next) > page_height {
+                let tail = if to + 1 < items.len() {
+                    block.tail
+                } else {
+                    0.0
+                };
+                if start + block.min_height.max(next + tail) > page_height {
                     break;
                 }
                 height = next;
@@ -472,7 +479,8 @@ pub fn paginate(blocks: &[Block], page_height: f32, gap: f32) -> Vec<Vec<Part>> 
                 to,
                 continued: from > 0,
             });
-            used = start + block.min_height.max(height);
+            let tail = if to < items.len() { block.tail } else { 0.0 };
+            used = start + block.min_height.max(height + tail);
             from = to;
             if from < items.len() {
                 new_page(&mut page, &mut used);
@@ -502,18 +510,41 @@ pub enum EntryItem<'a> {
     /// A "Talk N" label. It stays on the page of the next item.
     TalkLabel(&'a str),
     /// One line of a talk: one paragraph on the page.
-    Line(&'a str),
+    /// Row `row` of the `rows` rows of one line of a talk in the width of the metrics: a
+    /// long line goes on to the next page at a row, not over the page buttons (the user,
+    /// 2026-12-22).
+    Row {
+        text: &'a str,
+        row: usize,
+        rows: usize,
+    },
 }
 
-/// The items of `entry`: for each talk, its label and its lines.
+/// The items of `entry`: for each talk, its label and the rows of its lines.
 #[must_use]
-pub fn entry_items(entry: &PersonEntry) -> Vec<EntryItem<'_>> {
+pub fn entry_items<'a>(
+    entry: &'a PersonEntry,
+    metrics: &PeopleMetrics,
+    measure: &dyn TextMeasure,
+) -> Vec<EntryItem<'a>> {
     let mut items = Vec::new();
     for talk in &entry.talks {
         if let Some(label) = &talk.label {
             items.push(EntryItem::TalkLabel(label));
         }
-        items.extend(talk.lines.iter().map(|line| EntryItem::Line(&line.text)));
+        for line in &talk.lines {
+            let text = line.text.as_str();
+            let rows = wrap_text(
+                text,
+                metrics.body_width,
+                &metrics.line,
+                &metrics.line_caps,
+                measure,
+            )
+            .len()
+            .max(1);
+            items.extend((0..rows).map(|row| EntryItem::Row { text, row, rows }));
+        }
     }
     items
 }
@@ -521,7 +552,7 @@ pub fn entry_items(entry: &PersonEntry) -> Vec<EntryItem<'_>> {
 /// The subtitle of the head of an entry part: only a part after a page break has one (W25).
 #[must_use]
 pub fn head_subtitle(continued: bool) -> Option<&'static str> {
-    continued.then_some("continued")
+    continued.then(|| da_i18n::text("journal-continued"))
 }
 
 /// The two forms of the journal.
@@ -746,24 +777,16 @@ pub fn item_height(item: EntryItem<'_>, metrics: &PeopleMetrics, measure: &dyn T
                     measure,
                 ) * metrics.talk_line_height
         }
-        EntryItem::Line(text) => {
-            let lines = wrap_text(
-                text,
-                metrics.body_width,
-                &metrics.line,
-                &metrics.line_caps,
-                measure,
-            )
-            .len();
-            #[expect(
-                clippy::cast_precision_loss,
-                reason = "a text has few lines, so the count is exact in f32"
-            )]
-            let lines = lines as f32;
-            lines * metrics.line_height + metrics.line_padding_bottom
-        }
+        EntryItem::Row { row, rows, .. } if row + 1 < rows => return metrics.line_height,
+        EntryItem::Row { .. } => metrics.line_height + metrics.line_padding_bottom,
     };
     height + ITEM_SLACK
+}
+
+/// The height of the "continues" line under a part that goes on to the next page.
+#[must_use]
+pub fn tail_height(metrics: &PeopleMetrics) -> f32 {
+    metrics.head_gap + metrics.subtitle_line_height
 }
 
 /// The blocks of `entries` for [`paginate`].
@@ -778,11 +801,19 @@ pub fn people_blocks(
         .map(|entry| Block {
             head: head_height(entry, metrics, measure),
             min_height: metrics.mini_map_height,
-            items: entry_items(entry)
+            tail: tail_height(metrics),
+            items: entry_items(entry, metrics, measure)
                 .into_iter()
                 .map(|item| BlockItem {
                     height: item_height(item, metrics, measure),
-                    keep_with_next: matches!(item, EntryItem::TalkLabel(_)),
+                    // A label stays with its line; a paragraph leaves no single row at the
+                    // end or at the start of a page.
+                    keep_with_next: match item {
+                        EntryItem::TalkLabel(_) => true,
+                        EntryItem::Row { row, rows, .. } => {
+                            rows > 1 && (row == 0 || row + 2 == rows)
+                        }
+                    },
                 })
                 .collect(),
         })
@@ -1106,6 +1137,7 @@ mod tests {
         Block {
             head,
             min_height,
+            tail: 0.0,
             items: heights
                 .iter()
                 .enumerate()
@@ -1264,8 +1296,11 @@ mod tests {
         assert!(first.items[0].keep_with_next);
         let label = metrics.talk_padding_top + metrics.talk_line_height + 1.0;
         assert!((first.items[0].height - label).abs() < 1e-3);
+        // The line is 4 rows: the pages can break between them.
         let four_lines = 4.0 * metrics.line_height + metrics.line_padding_bottom + 1.0;
-        assert!((first.items[1].height - four_lines).abs() < 1e-3);
+        let rows: f32 = first.items[1..5].iter().map(|item| item.height).sum();
+        assert_eq!(first.items.len(), 5);
+        assert!((rows - four_lines).abs() < 1e-3);
         // "continued" at 6.5 px a letter: 1 line in 100 px.
         let head = metrics.name_line_height
             + metrics.head_gap
@@ -1274,10 +1309,16 @@ mod tests {
         assert!((first.head - head).abs() < 1e-3);
         assert!((first.min_height - 101.0).abs() < 1e-4);
 
-        // A page with room for the head and the label but not the line: the label goes
-        // with the line to the next part, never alone.
+        // A page with room for the head and the label but not one row: the label goes
+        // with the first 2 rows to the next part, never alone.
         let pages = page_people(&entries, &metrics, &FixedWidth, first.head + label + 20.0);
-        assert_eq!(pages[0], [part(0, 0, 2, false)]);
+        assert_eq!(pages[0], [part(0, 0, 3, false)]);
+        // A page with room for the head, the label, 2 rows and the "continues" line: the
+        // line breaks after 2 rows, and the rest goes on the next page.
+        let room = first.head + label + 2.0 * metrics.line_height + tail_height(&metrics);
+        let pages = page_people(&entries, &metrics, &FixedWidth, room + 3.0);
+        assert_eq!(pages[0], [part(0, 0, 3, false)]);
+        assert_eq!(pages[1][0], part(0, 3, 5, true));
         for page in &pages {
             for part in page {
                 let items = &blocks[part.block].items;

@@ -22,7 +22,7 @@ use da_frontend::{
 use da_ui_model::hud::{TILES_PER_ROW, tile_source};
 use da_ui_model::input::detect::InputKind;
 use da_ui_model::input::gamepad_ids::PadFamily;
-use da_ui_model::layout::{Viewport, compute_layout};
+use da_ui_model::layout::{Insets, Viewport, compute_layout};
 use da_ui_model::screens::journal_view::{
     JournalScreen, JournalView, journal_prompts, speaker_tile,
 };
@@ -313,6 +313,41 @@ fn side_by_side(name: &str, reference: &str, pixels: &Pixmap) {
 /// The seed of the golden pictures: it gives the most decorations: a coffee ring, the ticket
 /// and two clips (checked in `journal_view::tests`).
 const SEED: u32 = 48;
+
+#[test]
+fn journal_people_tv() {
+    let (mut lines, map, table) = (fake_lines(), fake_map(), BindingTable::default());
+    // A talk too long for one page: it goes on to the next page (the user, 2026-12-22).
+    let mut long = lines[lines.len() - 1].clone();
+    long.sequence += 1;
+    long.talk += 1;
+    long.text = "Hace muchos años, cuando era joven, trabajé en unas excavaciones en el \
+        desierto. Encontramos un templo enterrado bajo la arena, con pasillos llenos de \
+        trampas y paredes cubiertas de signos que nadie sabía leer. Una noche, el jefe de la \
+        expedición desapareció con el MAPA del templo, y nunca volvimos a verle. Dicen que \
+        aún vaga por las dunas buscando la cámara secreta. Si la encuentra usted, Dr. Jones, \
+        tenga cuidado: nadie que haya entrado ha vuelto para contarlo."
+        .to_owned();
+    lines.push(long);
+    let shot = Shot {
+        viewport: Viewport::new(1920.0, 1080.0, 1.0)
+            .with_tv(true)
+            .with_safe_area(Insets {
+                top: 60.0,
+                right: 80.0,
+                bottom: 60.0,
+                left: 80.0,
+            }),
+        input: InputKind::Gamepad,
+        lines: &lines,
+        map: Some(&map),
+        terrain: &fake_terrain,
+        table: &table,
+        seed: SEED,
+    };
+    let pixels = draw(&shot, &fake_textures);
+    check_golden("journal-people-tv-1920x1080", &pixels);
+}
 
 #[test]
 fn journal_people_1440x900() {

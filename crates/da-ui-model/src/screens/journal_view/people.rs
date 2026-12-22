@@ -372,11 +372,39 @@ pub(super) fn rich_text(
     metrics: &RichLines,
     measure: &dyn crate::TextMeasure,
 ) -> f32 {
+    rich_rows(
+        items,
+        text,
+        (left, top),
+        width,
+        metrics,
+        measure,
+        0..usize::MAX,
+    )
+    .0
+}
+
+/// [`rich_text`] for the lines `rows` of the paragraph only. Gives the height of the lines
+/// and the bytes of `text` that they show.
+fn rich_rows(
+    items: &mut Vec<DrawItem>,
+    text: &str,
+    (left, top): (f32, f32),
+    width: f32,
+    metrics: &RichLines,
+    measure: &dyn crate::TextMeasure,
+    rows: std::ops::Range<usize>,
+) -> (f32, std::ops::Range<usize>) {
     let runs = text_runs(text);
-    let lines = wrap_text(text, width, &metrics.line, &metrics.caps, measure);
+    let all = wrap_text(text, width, &metrics.line, &metrics.caps, measure);
+    let lines = &all[rows.start.min(all.len())..rows.end.min(all.len())];
+    let shown = match (lines.first(), lines.last()) {
+        (Some(first), Some(last)) => first.start..last.end,
+        _ => 0..0,
+    };
     let mut y = top;
     let offset = (metrics.line_height - metrics.line.size_px * LINE_HEIGHT_EM) / 2.0;
-    for line in &lines {
+    for line in lines {
         let text_y = y + offset;
         let mut x = left;
         let mut spans: Vec<TextSpan> = Vec::new();
@@ -418,7 +446,7 @@ pub(super) fn rich_text(
     }
     #[expect(clippy::cast_precision_loss, reason = "a text has few lines")]
     let height = lines.len() as f32 * metrics.line_height;
-    height
+    (height, shown)
 }
 
 fn inset(rect: RectF, by: f32) -> RectF {
@@ -553,8 +581,9 @@ pub fn build(view: &PeopleView<'_>) -> PeopleOut {
                 y += ENTRY_GAP * k;
             }
             let entry = &entries[part.block];
-            let all = entry_items(entry);
+            let all = entry_items(entry, &metrics, ctx.painter);
             let shown = &all[part.from..part.to.min(all.len())];
+            let continues = part.to < all.len();
             let (height, node, tiles) = draw_entry(
                 &mut out.items,
                 ctx,
@@ -563,7 +592,7 @@ pub fn build(view: &PeopleView<'_>) -> PeopleOut {
                 &metrics,
                 entry,
                 shown,
-                part.continued,
+                (part.continued, continues),
                 PointF::new(content.x, y),
                 &mut ids,
                 frame.content_form(),
@@ -660,8 +689,10 @@ fn line(
     })
 }
 
-/// One part of an entry at `at` (device px): the mini map, the head and the items. Gives
-/// the height, the accessibility node and the tiles.
+/// One part of an entry at `at` (device px): the mini map, the head, the items and, when
+/// the entry goes on to the next page, the "continues" line. `(after_break, goes_on)`: the
+/// part does not start, or does not end, the entry. Gives the height, the accessibility
+/// node and the tiles.
 #[expect(clippy::too_many_arguments, reason = "the parts of one entry")]
 fn draw_entry(
     items: &mut Vec<DrawItem>,
@@ -671,7 +702,7 @@ fn draw_entry(
     metrics: &PeopleMetrics,
     entry: &PersonEntry,
     shown: &[EntryItem<'_>],
-    continued: bool,
+    (after_break, goes_on): (bool, bool),
     at: PointF,
     ids: &mut NodeIds,
     form: Form,
@@ -704,7 +735,7 @@ fn draw_entry(
         width,
     ));
     y += metrics.name_line_height;
-    let subtitle = head_subtitle(continued);
+    let subtitle = head_subtitle(after_break);
     if let Some(subtitle) = subtitle {
         y += metrics.head_gap;
         items.push(line(
@@ -727,9 +758,11 @@ fn draw_entry(
     group
         .children
         .push(A11yNode::new(ids.take(), A11yRole::Image).with_name(map_name));
-    for item in shown {
-        match *item {
+    let mut index = 0;
+    while index < shown.len() {
+        match shown[index] {
             EntryItem::TalkLabel(label) => {
+                index += 1;
                 y += metrics.talk_padding_top;
                 items.push(line(
                     label.to_uppercase(),
@@ -745,28 +778,88 @@ fn draw_entry(
                     .children
                     .push(A11yNode::new(ids.take(), A11yRole::Heading).with_name(label));
             }
-            EntryItem::Line(text) => {
-                y += rich_text(
-                    items,
-                    text,
-                    left,
-                    y,
-                    width,
-                    &RichLines::of(metrics),
-                    ctx.painter,
-                );
+            EntryItem::Row { .. } => {
+                let (count, height, label, ends) =
+                    paragraph(items, ctx, metrics, &shown[index..], (left, y), width);
+                index += count;
+                y += height;
+                group
+                    .children
+                    .push(A11yNode::new(ids.take(), A11yRole::Label).with_name(label));
+                if !ends {
+                    continue;
+                }
                 y += metrics.line_padding_bottom;
-                group.children.push(
-                    A11yNode::new(ids.take(), A11yRole::Label)
-                        .with_name(crate::mention::plain(text)),
-                );
             }
         }
         y += k;
     }
+    if goes_on {
+        y += continues_line(items, metrics, left, y, width);
+    }
     let height = (y - at.y).max(metrics.mini_map_height);
     group.bounds = Some(RectF::new(at.x, at.y, left - at.x + width, height).round_out());
     (height, group, tile.into_iter().collect())
+}
+
+/// "continues…" under a part that goes on to the next page. Gives its height
+/// ([`crate::journal::tail_height`]).
+fn continues_line(
+    items: &mut Vec<DrawItem>,
+    metrics: &PeopleMetrics,
+    left: f32,
+    top: f32,
+    width: f32,
+) -> f32 {
+    items.push(line(
+        da_i18n::text("journal-continues").to_owned(),
+        metrics.subtitle,
+        ink::TEXT,
+        left,
+        top + metrics.head_gap,
+        metrics.subtitle_line_height,
+        width,
+    ));
+    crate::journal::tail_height(metrics)
+}
+
+/// The rows of one paragraph at the start of `rest`, which starts with a row, at `at`
+/// (device px). Gives the count of rows, their height, their plain text and if they end
+/// the paragraph.
+fn paragraph(
+    items: &mut Vec<DrawItem>,
+    ctx: &Ctx<'_>,
+    metrics: &PeopleMetrics,
+    rest: &[EntryItem<'_>],
+    at: (f32, f32),
+    width: f32,
+) -> (usize, f32, String, bool) {
+    let Some(&EntryItem::Row { text, row, rows }) = rest.first() else {
+        return (1, 0.0, String::new(), true);
+    };
+    let count = rest
+        .iter()
+        .zip(row..)
+        .take_while(|(item, want)| {
+            matches!(item, EntryItem::Row { text: other, row, .. }
+                if std::ptr::eq(*other, text) && row == want)
+        })
+        .count();
+    let (height, bytes) = rich_rows(
+        items,
+        text,
+        at,
+        width,
+        &RichLines::of(metrics),
+        ctx.painter,
+        row..row + count,
+    );
+    (
+        count,
+        height,
+        crate::mention::plain(&text[bytes]),
+        row + count >= rows,
+    )
 }
 
 /// The footers of the People pages: Newer, the page numbers and Older.

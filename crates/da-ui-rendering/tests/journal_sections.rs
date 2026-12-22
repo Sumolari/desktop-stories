@@ -19,7 +19,7 @@ use da_frontend::{
 use da_ui_model::hud::TILES_PER_ROW;
 use da_ui_model::input::detect::InputKind;
 use da_ui_model::input::gamepad_ids::PadFamily;
-use da_ui_model::layout::{Viewport, compute_layout};
+use da_ui_model::layout::{Insets, Viewport, compute_layout};
 use da_ui_model::screens::journal_view::map_sheet::cell_id;
 use da_ui_model::screens::journal_view::{
     JournalScreen, JournalView, Section, journal_prompts, speaker_tile,
@@ -341,6 +341,36 @@ fn shot(width: f64, height: f64, dpr: f64, input: InputKind, section: Section) -
         section,
         details: None,
     }
+}
+
+/// An Apple TV: 1920 × 1080 points and the safe area of tvOS.
+fn tv_viewport() -> Viewport {
+    Viewport::new(1920.0, 1080.0, 1.0)
+        .with_tv(true)
+        .with_safe_area(Insets {
+            top: 60.0,
+            right: 80.0,
+            bottom: 60.0,
+            left: 80.0,
+        })
+}
+
+#[test]
+fn journal_hints_tv() {
+    let pixels = draw(&Shot {
+        viewport: tv_viewport(),
+        ..shot(1920.0, 1080.0, 1.0, InputKind::Gamepad, Section::Hints)
+    });
+    check_golden("journal-hints-tv-1920x1080", &pixels);
+}
+
+#[test]
+fn journal_map_tv() {
+    let pixels = draw(&Shot {
+        viewport: tv_viewport(),
+        ..shot(1920.0, 1080.0, 1.0, InputKind::Gamepad, Section::Map)
+    });
+    check_golden("journal-map-tv-1920x1080", &pixels);
 }
 
 #[test]

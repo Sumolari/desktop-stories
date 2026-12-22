@@ -319,6 +319,23 @@ fn a_lifted_tab_holds_its_fastener() {
     assert_eq!(outside.count(), 0, "the clip is not under the lift too");
 }
 
+/// The user (2026-12-22): on a TV the text of the journal reads from a sofa.
+#[test]
+fn on_a_tv_the_journal_is_a_short_book_with_larger_text() {
+    let desk = Frame::new(&compute_layout(Viewport::new(1920.0, 1080.0, 1.0)));
+    let tv = Frame::new(&compute_layout(
+        Viewport::new(1920.0, 1080.0, 1.0).with_tv(true),
+    ));
+    assert!(tv.short && tv.form == Form::Book);
+    assert_eq!(tv.content_form(), Form::Page);
+    assert!(
+        tv.scale >= desk.scale * 1.5,
+        "{} on a TV, {} on a desk",
+        tv.scale,
+        desk.scale
+    );
+}
+
 /// The user (2026-12-22): on tvOS the title and "Paused" grow with the Back button, as the
 /// dialogs do.
 #[test]
