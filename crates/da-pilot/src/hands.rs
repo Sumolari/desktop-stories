@@ -94,18 +94,35 @@ impl Hands {
 
     fn hold(&mut self, hold: Buttons, events: &mut Vec<InputEvent>) {
         let shift = hold.contains(Buttons::PUSH);
-        for (buttons, down) in [
-            (self.held.without(hold), false),
-            (hold.without(self.held), true),
-        ] {
+        let (released, added) = (self.held.without(hold), hold.without(self.held));
+        // As in the original, the release of any key (also Shift after a pull) ends the walk
+        // of a held walk key, and the system repeats only the last key pressed (also Shift
+        // pressed during a walk): a player presses the walk key again, after the other keys.
+        let again = if released.with(added).is_empty() {
+            Buttons::NONE
+        } else {
+            hold.common(self.held).common(walk_keys())
+        };
+        let mut send = |buttons: Buttons, down: bool| {
             for (button, code, name) in KEYS {
                 if buttons.contains(button) {
                     events.push(key(code, name, down, shift));
                 }
             }
-        }
+        };
+        send(released.with(again), false);
+        let pressed = added.with(again);
+        send(pressed.without(walk_keys()), true);
+        send(pressed.common(walk_keys()), true);
         self.held = hold;
     }
+}
+
+/// The buttons of the eight walk keys.
+fn walk_keys() -> Buttons {
+    KEYS[..8]
+        .iter()
+        .fold(Buttons::NONE, |all, &(button, ..)| all.with(button))
 }
 
 /// A key goes down and up.
@@ -166,7 +183,7 @@ mod tests {
     }
 
     #[test]
-    fn a_held_key_goes_up_only_when_the_next_intent_does_not_hold_it() {
+    fn a_held_walk_key_is_pressed_again_after_shift_goes_down() {
         let mut hands = Hands::default();
         let mut events = Vec::new();
         hands.hold(Buttons::UP, &mut events);
@@ -175,10 +192,29 @@ mod tests {
             events,
             [
                 key("ArrowUp", "ArrowUp", true, false),
-                key("ShiftLeft", "Shift", true, true)
+                key("ArrowUp", "ArrowUp", false, true),
+                key("ShiftLeft", "Shift", true, true),
+                key("ArrowUp", "ArrowUp", true, true),
             ]
         );
         assert_eq!(hands.release().len(), 2);
         assert_eq!(hands.release(), []);
+    }
+
+    #[test]
+    fn a_held_walk_key_goes_up_and_down_again_after_the_release_of_another_key() {
+        let mut hands = Hands::default();
+        let mut events = Vec::new();
+        hands.hold(Buttons::DOWN.with(Buttons::PUSH), &mut events);
+        events.clear();
+        hands.hold(Buttons::DOWN, &mut events);
+        assert_eq!(
+            events,
+            [
+                key("ArrowDown", "ArrowDown", false, false),
+                key("ShiftLeft", "Shift", false, false),
+                key("ArrowDown", "ArrowDown", true, false),
+            ]
+        );
     }
 }
