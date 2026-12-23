@@ -974,3 +974,53 @@ fn compare_shadows_alone() {
     }
     compare("shadows_alone", &scene, &standard_textures());
 }
+
+/// The picture of a large kept layer draws in bands over several warm-up steps; the frame
+/// that shows it then has the pixels of the layer drawn whole on a new renderer. Its items
+/// cross the bands: text lines, shadows, a clip, and layers with an opacity and a filter.
+#[test]
+fn a_kept_layer_that_warms_up_in_bands_draws_as_whole() {
+    let mut items = vec![
+        scenes::background(),
+        scenes::layer(255, None, Some(da_ui_model::CacheKey(9))),
+    ];
+    for line in 0..30u8 {
+        items.push(scenes::text_line(da_ui_model::PointF::new(
+            f32::from(line % 3) * 9.0,
+            f32::from(line) * 2.0,
+        )));
+    }
+    for scene in [scenes::shadows(), scenes::layers(), scenes::text()] {
+        items.extend(scene.parts[0].items[1..].iter().cloned());
+    }
+    items.push(DrawItem::PopLayer);
+    let scene = scenes::one_part(scenes::WIDTH, scenes::HEIGHT, items);
+    let draw = |renderer: &mut GpuRenderer, scene: &Scene| {
+        renderer
+            .render(scene, &Damage::full(scene.width, scene.height))
+            .expect("a frame");
+        renderer.read_pixels().expect("the GPU frame reads back")
+    };
+    let with_text = |mut renderer: GpuRenderer| {
+        renderer.set_text(Rc::new(Text::new()));
+        renderer
+    };
+    let Some(mut kept) = gpu().map(with_text) else {
+        return;
+    };
+    let plain = scenes::one_part(scene.width, scene.height, vec![scenes::background()]);
+    let before = draw(&mut kept, &plain);
+    kept.warm(&scene);
+    let mut steps = 0;
+    while kept.warm_step() {
+        steps += 1;
+    }
+    assert!(steps > 3, "the layer draws in bands: {steps} steps");
+    assert_eq!(
+        kept.read_pixels().expect("pixels"),
+        before,
+        "the warm-up drew"
+    );
+    let mut fresh = with_text(gpu().expect("an adapter"));
+    assert_eq!(draw(&mut kept, &scene), draw(&mut fresh, &scene));
+}

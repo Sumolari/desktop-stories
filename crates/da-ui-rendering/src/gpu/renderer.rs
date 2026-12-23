@@ -25,7 +25,7 @@ use super::context::{GpuContext, GpuDraw, SAMPLE_COUNT, STENCIL_FORMAT, TARGET_F
 use super::fog::FogDraw;
 use super::glyphs::GlyphDraw;
 use super::images::{ImageDraw, premultiplied, target_texture};
-use super::item_area::{layer_end, layer_items_area, shape_bounds};
+use super::item_area::{band_items, layer_end, layer_items_area, shape_bounds};
 use super::layers::LayerDraw;
 use super::paint::{ClipOp, PathDraw};
 use super::shadow::ShadowDraw;
@@ -158,6 +158,31 @@ const PLAIN_LAYER: Layer = Layer {
     fade: None,
 };
 
+/// A piece of warm-up work ([`Renderer::warm_step`]).
+struct WarmPiece {
+    scene: Scene,
+    band: Option<Band>,
+}
+
+/// One band of the picture of a kept layer that draws over several pieces of warm-up work,
+/// from the top down.
+#[derive(Clone, Copy)]
+struct Band {
+    key: CacheKey,
+    rect: IntRect,
+    index: usize,
+    count: usize,
+}
+
+/// The picture of a kept layer that draws in bands, after the band `done`: `spare` is the
+/// texture that the next band draws into (it first copies `picture`).
+struct Banded {
+    key: CacheKey,
+    done: usize,
+    picture: wgpu::TextureView,
+    spare: Option<wgpu::TextureView>,
+}
+
 struct Frame {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -198,7 +223,10 @@ pub struct GpuRenderer {
     levels: Vec<Prefix>,
     cached_layers: LayerCache,
     /// The pieces of warm-up work for [`Renderer::warm_step`], the oldest first.
-    warm_queue: std::collections::VecDeque<Scene>,
+    warm_queue: std::collections::VecDeque<WarmPiece>,
+    banded: Option<Banded>,
+    /// The band that draws now (`Self::warm_now`), and the picture that it read.
+    band_now: Option<(Band, Option<wgpu::TextureView>)>,
     /// The textures of old levels, with their sizes, for the next levels.
     spares: Vec<(wgpu::TextureView, u32, u32)>,
     /// The parts and size of the last scene that drew whole.
@@ -409,6 +437,8 @@ impl GpuRenderer {
             levels: Vec::new(),
             cached_layers: LayerCache::default(),
             warm_queue: std::collections::VecDeque::new(),
+            banded: None,
+            band_now: None,
             spares: Vec::new(),
             previous: (Vec::new(), 0, 0),
             pass_clock: None,
@@ -950,6 +980,39 @@ impl GpuRenderer {
     /// The target of `layer`: its own texture for a layer to keep, one of the pool that
     /// holds only `area` of the scene, or one of the pool of the scene size.
     fn layer_target(&mut self, layer: &Layer, scene: &Scene, area: Option<IntRect>) -> Target {
+        if let Some((band, read)) = &mut self.band_now
+            && layer.cache == Some(band.key)
+        {
+            let (view, previous) = match self.banded.take() {
+                Some(banded) if banded.key == band.key => (banded.spare, Some(banded.picture)),
+                _ => (None, None),
+            };
+            let view = view.unwrap_or_else(|| target_texture(&self.ctx, scene.width, scene.height));
+            let commands = previous
+                .iter()
+                .map(|picture| Command {
+                    kind: Kind::Layer,
+                    range: self.layers.push(
+                        &self.ctx,
+                        picture,
+                        scene.width,
+                        scene.height,
+                        &PLAIN_LAYER,
+                    ),
+                    scissor: scene.rect(),
+                    stencil: 0,
+                })
+                .collect();
+            *read = previous;
+            return Target {
+                view,
+                samples: self.pooled_samples(scene.width, scene.height),
+                clear: wgpu::Color::TRANSPARENT,
+                commands,
+                depth: 0,
+                place: None,
+            };
+        }
         if let (None, Some(area)) = (layer.cache, area) {
             let size = (
                 area.width.next_multiple_of(LAYER_STEP),
@@ -1027,11 +1090,12 @@ impl GpuRenderer {
             return false;
         };
         let range = self.layers.push(&self.ctx, &view, size.0, size.1, layer);
+        let scissor = self.composite_scissor(scene);
         if let Some(below) = open.last_mut() {
             below.commands.push(Command {
                 kind: Kind::Layer,
                 range,
-                scissor: scene.rect(),
+                scissor,
                 stencil: below.depth,
             });
         }
@@ -1052,9 +1116,25 @@ impl GpuRenderer {
         let (Some(layer), Some(target)) = (layers.pop(), open.pop()) else {
             return;
         };
-        if let Some(key) = layer.cache {
-            self.cached_layers
-                .insert(key, (scene.width, scene.height), target.view.clone());
+        match (&mut self.band_now, layer.cache) {
+            (Some((band, read)), Some(key)) if band.key == key && band.index + 1 < band.count => {
+                self.banded = Some(Banded {
+                    key,
+                    done: band.index,
+                    picture: target.view.clone(),
+                    spare: read.take(),
+                });
+            }
+            // A layer in a band has only the items of the band.
+            (None, Some(key)) => {
+                self.cached_layers
+                    .insert(key, (scene.width, scene.height), target.view.clone());
+            }
+            (Some((band, _)), Some(key)) if band.key == key => {
+                self.cached_layers
+                    .insert(key, (scene.width, scene.height), target.view.clone());
+            }
+            _ => {}
         }
         let range = match &target.place {
             Some(place) => self
@@ -1065,14 +1145,23 @@ impl GpuRenderer {
                 .push(&self.ctx, &target.view, scene.width, scene.height, &layer),
         };
         done.push(Step::Draw(target));
+        let scissor = self.composite_scissor(scene);
         if let Some(below) = open.last_mut() {
             below.commands.push(Command {
                 kind: Kind::Layer,
                 range,
-                scissor: scene.rect(),
+                scissor,
                 stencil: below.depth,
             });
         }
+    }
+
+    /// The scissor of the composite of a layer: the scene (as the CPU back end, with no
+    /// clip), or the band that draws now, which has only the items of the band.
+    fn composite_scissor(&self, scene: &Scene) -> IntRect {
+        self.band_now
+            .as_ref()
+            .map_or(scene.rect(), |(band, _)| band.rect)
     }
 
     /// Records the passes of `steps` into targets that show `area` of the scene, with the
@@ -1432,11 +1521,15 @@ impl Renderer for GpuRenderer {
         if !group.is_empty() {
             prepare.push(one_part(group));
         }
-        let pieces = new_layers.parts.into_iter().map(|part| Scene {
-            parts: vec![part],
-            ..Scene::new(scene.width, scene.height)
-        });
-        self.warm_queue.extend(prepare.into_iter().chain(pieces));
+        let prepare = prepare
+            .into_iter()
+            .map(|scene| WarmPiece { scene, band: None });
+        let pieces: Vec<WarmPiece> = new_layers
+            .parts
+            .into_iter()
+            .flat_map(|part| self.layer_pieces(scene, part))
+            .collect();
+        self.warm_queue.extend(prepare.chain(pieces));
         let over = self.warm_queue.len().saturating_sub(MAX_WARM_PIECES);
         self.warm_queue.drain(..over);
     }
@@ -1461,6 +1554,12 @@ const MAX_WARM_PIECES: usize = 512;
 /// units 9 to 17 ms when the device was slow: 42 % of that was the submit of the piece.
 const WARM_COST: usize = 24;
 
+/// The cost above which the picture of a kept layer draws in bands, one for each
+/// `BAND_COST` (see `GpuRenderer::layer_pieces`).
+const BAND_COST: usize = 4 * WARM_COST;
+/// The most bands of one picture.
+const MAX_BANDS: usize = 8;
+
 /// The cost of `item` in a warm-up piece: about one unit for each new glyph (a text line
 /// costs its characters), a whole piece for a shadow (a blur on the CPU).
 fn warm_cost(item: &DrawItem) -> usize {
@@ -1478,10 +1577,24 @@ fn warm_cost(item: &DrawItem) -> usize {
 impl GpuRenderer {
     /// Does the warm-up of `scene` now (see [`Renderer::warm`]). False when there was no
     /// work: a scene of another size, or only layers that the cache has now.
-    fn warm_now(&mut self, scene: &Scene) -> bool {
+    fn warm_now(&mut self, piece: &WarmPiece) -> bool {
+        let scene = &piece.scene;
         let Some(frame) = &self.frame else {
             return false;
         };
+        if let Some(band) = piece.band {
+            let next = match &self.banded {
+                Some(banded) if banded.key == band.key => banded.done + 1,
+                _ => 0,
+            };
+            if band.index != next {
+                return false;
+            }
+            if band.index == 0 {
+                self.banded = None;
+            }
+            self.band_now = Some((band, None));
+        }
         if (frame.width, frame.height) != (scene.width, scene.height)
             || scene.parts.iter().all(|part| part.items.is_empty())
         {
@@ -1508,12 +1621,9 @@ impl GpuRenderer {
             depth: 0,
             place: None,
         };
-        let mut steps = self.record(
-            &new_layers,
-            0..new_layers.parts.len(),
-            scratch,
-            scene.rect(),
-        );
+        let full = piece.band.map_or(scene.rect(), |band| band.rect);
+        let mut steps = self.record(&new_layers, 0..new_layers.parts.len(), scratch, full);
+        self.band_now = None;
         // The scratch target: only the layers in it are of use.
         steps.pop();
         if steps.is_empty() && rest.parts.iter().all(|part| part.items.is_empty()) {
@@ -1544,6 +1654,71 @@ impl GpuRenderer {
 
     /// `scene` without its layers that have a cache key that [`LayerCache`] does not keep,
     /// and those layers, each in a part of its own.
+    /// The warm-up pieces of `part`, a layer to keep (`Self::split_new_layers`): one, or one
+    /// for each band of its picture, from the top down, when its items cost more than
+    /// [`BAND_COST`] (the Apple TV HD took up to 22 ms for the picture of a whole journal
+    /// section: most of it was the encode of the draws). A layer with a transform or with a
+    /// backdrop draws whole.
+    fn layer_pieces(&self, scene: &Scene, part: Part) -> Vec<WarmPiece> {
+        let whole = |part: Part| {
+            vec![WarmPiece {
+                scene: Scene {
+                    parts: vec![part],
+                    ..Scene::new(scene.width, scene.height)
+                },
+                band: None,
+            }]
+        };
+        let Some(DrawItem::PushLayer(Layer {
+            cache: Some(key),
+            transform: None,
+            ..
+        })) = part.items.first()
+        else {
+            return whole(part);
+        };
+        let key = *key;
+        if part
+            .items
+            .iter()
+            .any(|item| matches!(item, DrawItem::Backdrop(_)))
+        {
+            return whole(part);
+        }
+        let cost: usize = part.items.iter().map(warm_cost).sum();
+        let count = (cost / BAND_COST).min(MAX_BANDS);
+        let area = layer_items_area(&part.items, self.text.as_deref())
+            .map_or(Some(part.bounds), |area| area.intersection(&part.bounds))
+            .and_then(|area| area.intersection(&scene.rect()));
+        #[expect(clippy::cast_possible_truncation, reason = "at most MAX_BANDS")]
+        let bands = count as u32;
+        let Some(area) = area.filter(|area| bands > 1 && area.height >= bands) else {
+            return whole(part);
+        };
+        (0..bands)
+            .map(|index| {
+                let top = area.y + (area.height * index / bands).cast_signed();
+                let bottom = area.y + (area.height * (index + 1) / bands).cast_signed();
+                let rect = IntRect::new(area.x, top, area.width, (bottom - top).cast_unsigned());
+                WarmPiece {
+                    scene: Scene {
+                        parts: vec![Part {
+                            items: band_items(&part.items, rect, self.text.as_deref()),
+                            ..part.clone()
+                        }],
+                        ..Scene::new(scene.width, scene.height)
+                    },
+                    band: Some(Band {
+                        key,
+                        rect,
+                        index: index as usize,
+                        count,
+                    }),
+                }
+            })
+            .collect()
+    }
+
     fn split_new_layers(&self, scene: &Scene) -> (Scene, Scene) {
         let size = (scene.width, scene.height);
         let mut rest = Scene::new(scene.width, scene.height);

@@ -21,6 +21,61 @@ pub fn layer_items_area(items: &[DrawItem], text: Option<&Text>) -> Option<IntRe
     items_area(&items[1..layer_end(items)], text)
 }
 
+/// The layer that `items` starts with, for a picture that draws in bands (see
+/// `GpuRenderer::warm`): the clips and the layers stay, a drawing item that cannot change
+/// pixels in `band` goes, and so does a layer with no drawing item left. All items of a
+/// layer with a transform stay (their bounds are in the space of that layer).
+pub fn band_items(items: &[DrawItem], band: IntRect, text: Option<&Text>) -> Vec<DrawItem> {
+    let end = layer_end(items);
+    let mut out = vec![items[0].clone()];
+    out.extend(items_in_band(&items[1..end], band, text));
+    out.push(items[end].clone());
+    out
+}
+
+fn items_in_band(items: &[DrawItem], band: IntRect, text: Option<&Text>) -> Vec<DrawItem> {
+    let mut out = Vec::new();
+    let mut index = 0;
+    while let Some(item) = items.get(index) {
+        if let DrawItem::PushLayer(layer) = item {
+            let end = index + layer_end(&items[index..]);
+            let inside = if layer.transform.is_some() {
+                items[index + 1..end].to_vec()
+            } else {
+                items_in_band(&items[index + 1..end], band, text)
+            };
+            if inside.iter().any(draws) {
+                out.push(item.clone());
+                out.extend(inside);
+                out.push(items[end].clone());
+            }
+            index = end + 1;
+            continue;
+        }
+        let in_band = !draws(item)
+            || items_area(std::slice::from_ref(item), text)
+                .is_none_or(|area| area.intersection(&band).is_some());
+        if in_band {
+            out.push(item.clone());
+        }
+        index += 1;
+    }
+    out
+}
+
+const fn draws(item: &DrawItem) -> bool {
+    matches!(
+        item,
+        DrawItem::FillRect { .. }
+            | DrawItem::Image(_)
+            | DrawItem::Fill { .. }
+            | DrawItem::Stroke { .. }
+            | DrawItem::Text(_)
+            | DrawItem::Shadow(_)
+            | DrawItem::ImageShadow(_)
+    )
+}
+
 fn items_area(items: &[DrawItem], text: Option<&Text>) -> Option<IntRect> {
     let mut area = IntRect::new(0, 0, 0, 0);
     let mut index = 0;
