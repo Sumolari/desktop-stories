@@ -534,7 +534,11 @@ impl UiHost {
     fn set_output(&mut self, play: &Play, output: Output, choice: String) {
         self.output = Some(output);
         self.choice = choice;
-        self.apply_dpr();
+        // Before the first viewport the ratio is not known yet: `set_viewport` sets it, and a
+        // ratio of 1 now would make the slow noise tile for nothing.
+        if self.viewport.is_some() {
+            self.apply_dpr();
+        }
         self.ui.textures_lost();
         let gpu = self
             .output

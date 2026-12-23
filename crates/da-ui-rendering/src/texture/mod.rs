@@ -29,12 +29,14 @@
 //! Chromium uses at most 9 octaves (`fe_turbulence.cc` of Blink); the spec and this port have
 //! no limit. Skia computes in `f32`; this port computes in `f64`, as the reference code.
 
+pub mod cache;
 pub mod lines;
 pub mod turbulence;
 
 use da_ui_model::NoiseKind;
 use tiny_skia::{Pixmap, PixmapMut, PixmapPaint, PremultipliedColorU8, Transform};
 
+pub use cache::{cached_noise_tile, set_cache_folder};
 pub use lines::line_pattern;
 use turbulence::{LANES, USE_LANES};
 pub use turbulence::{Row, StitchTile, Turbulence, TurbulenceParams, TurbulenceType};
@@ -130,6 +132,29 @@ pub const NOISE_TILE_CSS: f32 = 400.0;
 /// CSS pixel. It does not depend on the scene size, so a resize does not make it again.
 #[must_use]
 pub fn noise_tile(kind: NoiseKind, scale: f32) -> Pixmap {
+    let (layers, side) = tile_layers(kind, scale);
+    render_layers(&layers, side, side, scale)
+}
+
+/// The rows `rows` of [`noise_tile`], one after the other, with the bytes that
+/// [`noise_tile`] gives for them; a row past the tile gives no bytes.
+#[must_use]
+pub fn noise_tile_rows(kind: NoiseKind, scale: f32, rows: &[u32]) -> Vec<u8> {
+    let (layers, side) = tile_layers(kind, scale);
+    let set = LayerSet::new(&layers, side, scale);
+    let row_bytes = side as usize * 4;
+    let mut bytes = Vec::new();
+    for &row in rows.iter().filter(|&&row| row < side) {
+        let start = bytes.len();
+        bytes.resize(start + row_bytes, 0);
+        set.band(row as usize, &mut bytes[start..]);
+    }
+    bytes
+}
+
+/// The layers of [`noise_tile`] with their stitch, and the side of the tile in device
+/// pixels.
+fn tile_layers(kind: NoiseKind, scale: f32) -> ([NoiseLayer; 3], u32) {
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -143,7 +168,7 @@ pub fn noise_tile(kind: NoiseKind, scale: f32) -> Pixmap {
         width: css,
         height: css,
     };
-    noise_layers(kind, side, side, scale, Some(tile))
+    (layers(kind, Some(tile)), side)
 }
 
 fn noise_layers(
@@ -153,13 +178,16 @@ fn noise_layers(
     scale: f32,
     stitch: Option<StitchTile>,
 ) -> Pixmap {
-    let layers = match kind {
+    render_layers(&layers(kind, stitch), width, height, scale)
+}
+
+fn layers(kind: NoiseKind, stitch: Option<StitchTile>) -> [NoiseLayer; 3] {
+    match kind {
         NoiseKind::Leather => [LEATHER_MOTTLE, LEATHER_CREASES, LEATHER_GRAIN].map(|mut layer| {
             layer.turbulence.stitch = stitch;
             layer
         }),
-    };
-    render_layers(&layers, width, height, scale)
+    }
 }
 
 /// Makes the result of one filter as Chromium does: the noise in the filter color space, the
@@ -180,26 +208,61 @@ pub fn render_layer(layer: &NoiseLayer, width: u32, height: u32, scale: f32) -> 
 /// bytes of one whole `draw_pixmap`.
 fn render_layers(layers: &[NoiseLayer], width: u32, height: u32, scale: f32) -> Pixmap {
     let mut pixmap = new_pixmap(width, height);
-    let painters: Vec<LayerPainter> = layers.iter().map(LayerPainter::new).collect();
-    let width = pixmap.width();
-    let scale = f64::from(scale);
-    let columns: Vec<f64> = (0..width as usize)
-        .map(|column| user_point(column, scale))
-        .collect();
-    let row_bytes = width as usize * 4;
-    let band = |first_row: usize, bytes: &mut [u8]| {
+    let set = LayerSet::new(layers, pixmap.width(), scale);
+    let row_bytes = pixmap.width() as usize * 4;
+    let data = pixmap.data_mut();
+    let workers = worker_count();
+    if workers == 1 {
+        set.band(0, data);
+    } else {
+        let rows = (data.len() / row_bytes).div_ceil(workers).max(1);
+        std::thread::scope(|scope| {
+            for (number, bytes) in data.chunks_mut(rows * row_bytes).enumerate() {
+                let set = &set;
+                scope.spawn(move || set.band(number * rows, bytes));
+            }
+        });
+    }
+    pixmap
+}
+
+/// The layers of [`render_layers`] for one width and scale.
+struct LayerSet {
+    painters: Vec<LayerPainter>,
+    /// The [`user_point`] of each column.
+    columns: Vec<f64>,
+    scale: f64,
+    width: u32,
+}
+
+impl LayerSet {
+    fn new(layers: &[NoiseLayer], width: u32, scale: f32) -> Self {
+        let scale = f64::from(scale);
+        Self {
+            painters: layers.iter().map(LayerPainter::new).collect(),
+            columns: (0..width as usize)
+                .map(|column| user_point(column, scale))
+                .collect(),
+            scale,
+            width,
+        }
+    }
+
+    /// Makes whole rows from row `first_row` into `bytes`, which must be clear.
+    fn band(&self, first_row: usize, bytes: &mut [u8]) {
+        let row_bytes = self.width as usize * 4;
         #[allow(clippy::cast_possible_truncation)]
         let rows = (bytes.len() / row_bytes) as u32;
-        let Some(mut out) = PixmapMut::from_bytes(bytes, width, rows) else {
+        let Some(mut out) = PixmapMut::from_bytes(bytes, self.width, rows) else {
             return;
         };
-        let mut painters = painters.iter();
+        let mut painters = self.painters.iter();
         if let Some(first) = painters.next() {
-            first.fill(first_row, &columns, scale, out.pixels_mut());
+            first.fill(first_row, &self.columns, self.scale, out.pixels_mut());
         }
         for painter in painters {
-            let mut top = new_pixmap(width, rows);
-            painter.fill(first_row, &columns, scale, top.pixels_mut());
+            let mut top = new_pixmap(self.width, rows);
+            painter.fill(first_row, &self.columns, self.scale, top.pixels_mut());
             out.draw_pixmap(
                 0,
                 0,
@@ -209,21 +272,7 @@ fn render_layers(layers: &[NoiseLayer], width: u32, height: u32, scale: f32) -> 
                 None,
             );
         }
-    };
-    let data = pixmap.data_mut();
-    let workers = worker_count();
-    if workers == 1 {
-        band(0, data);
-    } else {
-        let rows = (data.len() / row_bytes).div_ceil(workers).max(1);
-        std::thread::scope(|scope| {
-            for (number, bytes) in data.chunks_mut(rows * row_bytes).enumerate() {
-                let band = &band;
-                scope.spawn(move || band(number * rows, bytes));
-            }
-        });
     }
-    pixmap
 }
 
 /// One layer, with the parts of its color that are the same at each pixel.

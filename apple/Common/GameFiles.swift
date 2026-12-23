@@ -105,6 +105,13 @@ struct GameFiles {
         return base.appendingPathComponent("DeskAdv/Thumbnails", isDirectory: true)
     }
 
+    /// The noise textures of the renderer: a cache, which the renderer makes again when it
+    /// is gone.
+    static var texturesFolder: URL {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("DeskAdv/Textures", isDirectory: true)
+    }
+
     /// The folders of the save picker, and of Share files on tvOS.
     static var shareFolders: ShareFolders {
         ShareFolders(saves: savesFolder.path, thumbnails: thumbnailsFolder.path,

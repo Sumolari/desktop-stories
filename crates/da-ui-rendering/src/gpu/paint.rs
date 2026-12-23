@@ -356,7 +356,7 @@ impl PathDraw {
     fn noise_picture(&mut self, ctx: &GpuContext, kind: NoiseKind) -> PictureId {
         let scale = self.css_scale;
         self.noise.entry(kind).or_insert_with(|| {
-            let pixmap = texture::noise_tile(kind, scale);
+            let pixmap = texture::cached_noise_tile(kind, scale);
             picture(
                 ctx,
                 "path noise",

@@ -67,6 +67,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             .map_err(|error| format!("no folder for the options: {error:?}"))?,
     };
     std::fs::create_dir_all(&data_folder)?;
+    da_ui_rendering::texture::set_cache_folder(texture_cache(&options, &data_folder));
     let languages: Vec<String> = sys_locale::get_locales().collect();
     da_i18n::set_current(da_i18n::Language::negotiate(&languages));
 
@@ -103,6 +104,18 @@ fn run() -> Result<(), Box<dyn Error>> {
         play = new_play;
         folder = kept_folder(&data_folder);
     }
+}
+
+/// The folder of the noise textures, a cache: on Windows in the `%LOCALAPPDATA%` folder, so it
+/// does not move with a roaming profile; in the data folder when the options give one, or
+/// when there is no `%LOCALAPPDATA%` folder.
+fn texture_cache(options: &Options, data_folder: &Path) -> PathBuf {
+    let local = std::env::var_os("LOCALAPPDATA")
+        .filter(|_| cfg!(windows) && options.data_folder.is_none())
+        .map(|folder| PathBuf::from(folder).join("DeskAdv"));
+    local
+        .unwrap_or_else(|| data_folder.to_path_buf())
+        .join("Textures")
 }
 
 /// The folder with the copies of the files that the player gave.

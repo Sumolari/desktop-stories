@@ -47,7 +47,7 @@ impl PaintTextures {
                 let scale = self.scale;
                 self.noise
                     .entry(*kind)
-                    .or_insert_with(|| texture::noise_tile(*kind, scale));
+                    .or_insert_with(|| texture::cached_noise_tile(*kind, scale));
             }
             // The pattern is in device pixels already, so the scale is 1.
             Paint::Lines(pattern) if !self.lines.iter().any(|(known, _)| known == pattern) => {

@@ -322,9 +322,12 @@ impl Game {
 
 /// Starts the slow work of the launch on threads, before the game and its view are there:
 /// the music SoundFont (the first world waits for it; [`Game::new`] starts it too) and the
-/// GPU device (see [`Game::ui_attach_metal_layer`]). The app calls it once at launch.
+/// GPU device (see [`Game::ui_attach_metal_layer`]). It also sets `texture_cache`, the folder
+/// where the renderer keeps the noise textures, which are slow to make. The app calls it once
+/// at launch.
 #[uniffi::export]
-pub fn prefetch_launch() {
+pub fn prefetch_launch(texture_cache: String) {
+    da_ui_rendering::texture::set_cache_folder(texture_cache.into());
     da_frontend::prefetch_sound_font();
     ui::prefetch_gpu();
 }
