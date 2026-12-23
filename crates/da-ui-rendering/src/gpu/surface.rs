@@ -11,7 +11,7 @@
 //! The host makes the `wgpu::Instance` and the surface (for example
 //! `SurfaceTarget::Canvas` on the web), then calls [`connect`].
 
-use crate::gpu::{GpuContext, GpuRenderer};
+use crate::gpu::{GpuContext, GpuDraws, GpuRenderer};
 use crate::select::{Choice, CpuReason, missing};
 
 /// The surface and the blit to it.
@@ -58,12 +58,12 @@ pub async fn connect(
         .connect(surface, width, height)
 }
 
-/// A GPU device before a surface: [`open`] can run on another thread while the host makes
-/// its window (on the Apple TV HD the device took 300 ms).
+/// A GPU device and the draws of its renderer before a surface: [`open`] can run on another
+/// thread while the host makes its window (on the Apple TV HD the device took 300 ms, and the
+/// draws 50 ms).
 pub struct OpenGpu {
     adapter: wgpu::Adapter,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    draws: GpuDraws,
 }
 
 /// Opens a device of `instance`, for `compatible_surface` when the surface is there already.
@@ -95,8 +95,7 @@ pub async fn open(
         .map_err(|error| CpuReason::NoDevice(error.to_string()))?;
     Ok(OpenGpu {
         adapter,
-        device,
-        queue,
+        draws: GpuDraws::new(GpuContext::new(device, queue)),
     })
 }
 
@@ -117,11 +116,8 @@ impl OpenGpu {
         width: u32,
         height: u32,
     ) -> Result<(GpuRenderer, SurfaceOutput, Choice), CpuReason> {
-        let Self {
-            adapter,
-            device,
-            queue,
-        } = self;
+        let Self { adapter, draws } = self;
+        let device = &draws.context().device;
         let mut config = surface
             .get_default_config(&adapter, width.max(1), height.max(1))
             .ok_or_else(|| CpuReason::Missing("no surface format".to_owned()))?;
@@ -141,10 +137,10 @@ impl OpenGpu {
             config.alpha_mode = wgpu::CompositeAlphaMode::Opaque;
         }
         config.present_mode = wgpu::PresentMode::Fifo;
-        surface.configure(&device, &config);
+        surface.configure(device, &config);
         let info = adapter.get_info();
-        let blit = Blit::new(&device, view_format);
-        let renderer = GpuRenderer::new(GpuContext::new(device, queue));
+        let blit = Blit::new(device, view_format);
+        let renderer = GpuRenderer::from_draws(draws);
         let output = SurfaceOutput {
             surface,
             config,

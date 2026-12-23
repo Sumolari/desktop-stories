@@ -154,7 +154,19 @@ impl GameData {
     /// # Errors
     /// Returns an error when a file cannot be unpacked or decoded.
     pub fn from_bytes(daw_file: &[u8], exe_file: &[u8]) -> Result<Self, LoadError> {
-        Self::read(daw_file, ProgramParts::read(exe_file)?)
+        // The two files do not depend on each other: the executable goes to another core
+        // (on the Apple TV HD the two took 20 and 9 ms at the start). No threads on the web.
+        if cfg!(target_arch = "wasm32") {
+            return Self::read(daw_file, ProgramParts::read(exe_file)?);
+        }
+        std::thread::scope(|scope| {
+            let program = scope.spawn(|| ProgramParts::read(exe_file));
+            let data = Self::read_data(daw_file);
+            let program = program
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+            Ok(data?.with_program(program))
+        })
     }
 
     /// Whether the game can read the game data file.
@@ -171,6 +183,22 @@ impl GameData {
     /// Returns an error when the file cannot be unpacked or decoded.
     pub fn check_program(exe_file: &[u8]) -> Result<(), LoadError> {
         ProgramParts::read(exe_file).map(drop)
+    }
+
+    /// The game data file, with the parts of the executable empty.
+    fn read_data(daw_file: &[u8]) -> Result<Self, LoadError> {
+        Self::read(daw_file, ProgramParts::empty())
+    }
+
+    fn with_program(self, program: ProgramParts) -> Self {
+        Self {
+            palette: program.palette,
+            strings: program.strings,
+            dialogs: program.dialogs,
+            icons: program.icons,
+            bitmaps: program.bitmaps,
+            ..self
+        }
     }
 
     fn read(daw_file: &[u8], program: ProgramParts) -> Result<Self, LoadError> {

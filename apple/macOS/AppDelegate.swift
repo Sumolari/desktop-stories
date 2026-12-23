@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         prefetchLaunch(textureCache: GameFiles.texturesFolder.path)
+        AudioOutput.prepare()
         // One game window: no tab bar and no tab items in the View and Window menus.
         NSWindow.allowsAutomaticWindowTabbing = false
         NSApplication.shared.mainMenu = menu()

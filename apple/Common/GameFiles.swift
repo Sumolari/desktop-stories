@@ -123,27 +123,44 @@ struct GameFiles {
     /// Caches where the app can write. A real Apple TV lets an app write only in Caches,
     /// which the system can empty when it needs room; the tvOS Simulator also lets it
     /// write in Documents. The data of an earlier version in Caches moves once to a folder
-    /// that lasts.
+    /// that lasts. The probe writes a file in each place (tens of milliseconds at the start
+    /// on the Apple TV HD), so the app keeps the place that it found for the same system
+    /// version, while its folder is there.
     private static let tvFolder: URL = {
         let manager = FileManager.default
         let places: [FileManager.SearchPathDirectory] = [
             .documentDirectory, .applicationSupportDirectory, .cachesDirectory,
         ]
-        let caches = manager.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("DeskAdv", isDirectory: true)
-        for place in places {
-            let folder = manager.urls(for: place, in: .userDomainMask)[0]
+        let folder = { (place: FileManager.SearchPathDirectory) in
+            manager.urls(for: place, in: .userDomainMask)[0]
                 .appendingPathComponent("DeskAdv", isDirectory: true)
-            guard canWrite(in: folder) else { continue }
-            if folder != caches {
-                moveContents(of: caches, to: folder)
+        }
+        let caches = folder(.cachesDirectory)
+        let system = ProcessInfo.processInfo.operatingSystemVersionString
+        let defaults = UserDefaults.standard
+        if let kept = defaults.dictionary(forKey: tvFolderKey),
+           kept["system"] as? String == system,
+           let raw = kept["place"] as? UInt,
+           let place = FileManager.SearchPathDirectory(rawValue: raw),
+           places.contains(place),
+           manager.fileExists(atPath: folder(place).path) {
+            return folder(place)
+        }
+        for place in places {
+            let found = folder(place)
+            guard canWrite(in: found) else { continue }
+            if found != caches {
+                moveContents(of: caches, to: found)
             }
-            print("app folder: \(folder.path)")
-            return folder
+            defaults.set(["system": system, "place": place.rawValue], forKey: tvFolderKey)
+            print("app folder: \(found.path)")
+            return found
         }
         try? manager.createDirectory(at: caches, withIntermediateDirectories: true)
         return caches
     }()
+
+    private static let tvFolderKey = "appFolder"
 
     private static func canWrite(in folder: URL) -> Bool {
         let manager = FileManager.default
@@ -233,8 +250,14 @@ struct GameFiles {
     }
 
     /// The files that the game can read.
-    var given: Given {
-        let names = files.filter { Self.check($0.key, at: $0.value) == true }.keys
+    var given: Given { given(known: []) }
+
+    /// [`given`], with the files of `known` (lowercase names) taken as good without a check:
+    /// the files that the game read already.
+    func given(known: Set<String>) -> Given {
+        let names = files.filter {
+            known.contains($0.key) || Self.check($0.key, at: $0.value) == true
+        }.keys
         func name(_ url: URL?) -> String? {
             url.map { $0.lastPathComponent.lowercased() }.flatMap { names.contains($0) ? $0 : nil }
         }

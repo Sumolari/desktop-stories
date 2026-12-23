@@ -43,6 +43,7 @@ use da_session::Session;
 
 pub use crate::audio::{
     AUDIO_RATE, DRIVER_FILES, MAX_VOLUME, Synthesizer, Volume, prefetch_sound_font,
+    wait_for_sound_font,
 };
 pub use crate::autoplay::{Autoplay, AutoplayStats, BENCHMARK_SEEDS};
 pub use crate::frame_stats::{FrameRates, FrameStats};

@@ -15,7 +15,7 @@ pub mod surface;
 pub mod tiles;
 
 pub use context::{GpuContext, GpuDraw};
-pub use renderer::GpuRenderer;
+pub use renderer::{GpuDraws, GpuRenderer};
 
 /// A GPU device with no surface, for drawing to textures.
 pub struct Headless {

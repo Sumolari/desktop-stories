@@ -334,23 +334,71 @@ impl TargetPool {
     }
 }
 
+/// The draws of a [`GpuRenderer`] with their pipelines, before the renderer. The shaders
+/// and pipelines are slow to make (about 50 ms on the Apple TV HD), and these parts can go to
+/// another thread, which the renderer (with its text) cannot: a host can make them on the
+/// thread that opens the device (see [`super::surface::open`]).
+pub struct GpuDraws {
+    ctx: GpuContext,
+    images: ImageDraw,
+    layers: LayerDraw,
+    shadows: ShadowDraw,
+    blur: BlurDraw,
+    paths: PathDraw,
+    glyphs: GlyphDraw,
+    fog: FogDraw,
+}
+
+impl GpuDraws {
+    #[must_use]
+    pub fn new(ctx: GpuContext) -> Self {
+        let mut paths = PathDraw::default();
+        paths.prepare_pipelines(&ctx);
+        Self {
+            images: ImageDraw::new(&ctx),
+            layers: LayerDraw::new(&ctx),
+            shadows: ShadowDraw::new(&ctx),
+            blur: BlurDraw::new(&ctx),
+            paths,
+            glyphs: GlyphDraw::new(&ctx),
+            fog: FogDraw::new(&ctx),
+            ctx,
+        }
+    }
+
+    #[must_use]
+    pub const fn context(&self) -> &GpuContext {
+        &self.ctx
+    }
+}
+
 impl GpuRenderer {
     #[must_use]
     pub fn new(ctx: GpuContext) -> Self {
-        let images = ImageDraw::new(&ctx);
-        let layers = LayerDraw::new(&ctx);
-        let shadows = ShadowDraw::new(&ctx);
-        let blur = BlurDraw::new(&ctx);
-        let glyphs = GlyphDraw::new(&ctx);
+        Self::from_draws(GpuDraws::new(ctx))
+    }
+
+    #[must_use]
+    pub fn from_draws(draws: GpuDraws) -> Self {
+        let GpuDraws {
+            ctx,
+            images,
+            layers,
+            shadows,
+            blur,
+            paths,
+            glyphs,
+            fog,
+        } = draws;
         Self {
             ctx,
             images,
             layers,
             shadows,
             blur,
-            paths: PathDraw::default(),
+            paths,
             glyphs,
-            fog: None,
+            fog: Some(fog),
             text: None,
             device_pixel_ratio: 1.0,
             frame: None,

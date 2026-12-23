@@ -64,7 +64,9 @@ final class GameSession {
         // The languages of the system for this app: on iOS the language of the app in
         // Settings comes first.
         game.uiSetSystemLanguages(tags: Locale.preferredLanguages)
-        Self.tellGameFiles(game: game, files: files)
+        // The game read the data and the program already: no second check of them.
+        let read = [files.data, files.program].compactMap { $0?.lastPathComponent.lowercased() }
+        Self.tellGameFiles(game: game, files: files, known: Set(read))
         do {
             try game.uiSetSaveFolders(
                 folders: GameFiles.shareFolders,
@@ -89,11 +91,13 @@ final class GameSession {
             // The original starts a game in a new world at its start, without a key.
             try? game.startWorld()
         }
-        audio = AudioOutput(game: game)
+        // The output started at launch (`AudioOutput.prepare`): it plays from the first frame.
+        audio = AudioOutput.take()
         if audio == nil {
             print("audio: no output")
         }
         audio?.muted = Self.alwaysMuted
+        audio?.play(game)
         languageObserver = NotificationCenter.default.addObserver(
             forName: NSLocale.currentLocaleDidChangeNotification, object: nil, queue: .main
         ) { [weak game] _ in
@@ -105,9 +109,9 @@ final class GameSession {
     /// Reads and checks the game files on `filesQueue` (it took 112 ms of the launch on the
     /// Apple TV HD), then tells the game on the main thread. The first frame does not show
     /// them.
-    private static func tellGameFiles(game: Game, files: GameFiles) {
+    private static func tellGameFiles(game: Game, files: GameFiles, known: Set<String> = []) {
         filesQueue.async {
-            let given = files.given
+            let given = files.given(known: known)
             DispatchQueue.main.async {
                 game.uiSetGameFiles(files: UiGameFiles(
                     data: given.data, program: given.program, sounds: UInt32(given.sounds),

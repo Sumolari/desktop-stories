@@ -267,6 +267,11 @@ impl PathDraw {
         u32::try_from(self.vertices.len() / VERTEX_FLOATS).unwrap_or(u32::MAX)
     }
 
+    /// Makes the pipelines now, not at the first push.
+    pub fn prepare_pipelines(&mut self, ctx: &GpuContext) {
+        self.ensure_pipelines(ctx);
+    }
+
     fn ensure_pipelines(&mut self, ctx: &GpuContext) {
         if self.pipelines.is_some() {
             return;

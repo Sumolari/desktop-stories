@@ -332,6 +332,22 @@ pub fn prefetch_launch(texture_cache: String) {
     ui::prefetch_gpu();
 }
 
+/// Waits until the SoundFont that [`prefetch_launch`] reads is ready. The audio output of
+/// the app starts after it: both read much from the storage, and the first world needs the
+/// SoundFont first.
+#[uniffi::export]
+pub fn wait_for_sound_font() {
+    da_frontend::wait_for_sound_font();
+}
+
+/// The rate of the samples of [`Game::mix_audio`], in samples a second, for an audio output
+/// that starts before the game.
+#[must_use]
+#[uniffi::export]
+pub fn audio_rate() -> u32 {
+    AUDIO_RATE
+}
+
 /// Whether the game can read `bytes` as its file `name`; `None` when it has no use for a file
 /// with this name.
 #[must_use]

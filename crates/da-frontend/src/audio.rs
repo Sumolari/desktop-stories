@@ -667,6 +667,13 @@ pub fn prefetch_sound_font() {
     }
 }
 
+/// Waits until the bundled SoundFont is read (see [`prefetch_sound_font`]); reads it when no
+/// thread does. Does nothing without the feature `bundled-soundfont`.
+pub fn wait_for_sound_font() {
+    #[cfg(feature = "bundled-soundfont")]
+    BUNDLED.get_or_init(read_bundled);
+}
+
 /// The bank of the Windows 3.1 Ad Lib driver: its resources 256 (the bank) and 257 (the
 /// drum map).
 fn adlib_bank(driver: &[u8]) -> Result<Bank, String> {
