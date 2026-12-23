@@ -1,6 +1,7 @@
 //! The [`HudPainter`] of `da_ui_model::hud`: text widths from [`Text`] and the input symbols
 //! from [`crate::icons`].
 
+use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -13,12 +14,25 @@ use crate::text::Text;
 /// The text and symbol services of the fonts in the binary.
 pub struct Painter {
     text: Rc<Text>,
+    /// The last symbols that [`HudPainter::symbol`] drew, most recent last: a journal
+    /// build draws the same symbols at the same places again, and an icon made from its
+    /// SVG paths was 7 % of the UI work of the journal on the Apple TV HD.
+    drawn: RefCell<Vec<Drawn>>,
 }
+
+/// A symbol, its rect and scale (as bits), and its items.
+type Drawn = (Symbol, [u32; 5], Vec<DrawItem>);
+
+/// The most symbols that [`Painter`] keeps.
+const DRAWN: usize = 64;
 
 impl Painter {
     #[must_use]
     pub fn new(text: Rc<Text>) -> Self {
-        Self { text }
+        Self {
+            text,
+            drawn: RefCell::default(),
+        }
     }
 }
 
@@ -91,8 +105,22 @@ impl HudPainter for Painter {
     }
 
     fn symbol(&self, symbol: &Symbol, rect: RectF, scale: f32) -> Vec<DrawItem> {
-        icon(symbol)
+        let place = [rect.x, rect.y, rect.width, rect.height, scale].map(f32::to_bits);
+        let mut drawn = self.drawn.borrow_mut();
+        if let Some((.., items)) = drawn
+            .iter()
+            .rev()
+            .find(|(kept, kept_place, _)| *kept_place == place && kept == symbol)
+        {
+            return items.clone();
+        }
+        let items = icon(symbol)
             .draw(rect, scale, &IconText::new(&self.text))
-            .items
+            .items;
+        if drawn.len() >= DRAWN {
+            drawn.remove(0);
+        }
+        drawn.push((symbol.clone(), place, items.clone()));
+        items
     }
 }

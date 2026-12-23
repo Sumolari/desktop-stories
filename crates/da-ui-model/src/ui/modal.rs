@@ -66,6 +66,10 @@ type WarmKey = (i32, (u32, u32), usize, Option<OpenView>);
 /// The world and the scene size of the text warm-up.
 type MeasureKey = (i32, (u32, u32));
 
+/// The focus that a screen with its own focus set in a build (`Modal::own_focus`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct OwnFocus(pub(super) Option<WidgetId>);
+
 /// The text warm-up away from this thread (`Ui::prepare_step`).
 #[derive(Clone, Copy, Debug, Default)]
 enum Prepared {
@@ -234,6 +238,10 @@ pub(super) struct Modal {
     /// shaped (`Ui::warm_journal`).
     measured: (Option<MeasureKey>, usize),
     prepared: Prepared,
+    /// The focus of the top screen of the last build, when the screen keeps its own focus
+    /// (`Ui::build_screens_once`); and that of the build before it (`Ui::frame`).
+    pub(super) own_focus: Option<OwnFocus>,
+    pub(super) last_own_focus: Option<OwnFocus>,
     /// The scene size and the input of the last warm-up of the pause menu
     /// (`Ui::warm_pause`).
     pause_warmed: Option<((u32, u32), InputKind)>,
@@ -1279,6 +1287,7 @@ impl Ui {
         }
         out.a11y = nodes;
         let focus_first = std::mem::take(&mut self.modal.focus_first);
+        self.modal.own_focus = own_focus.map(OwnFocus);
         if let Some(focus) = own_focus {
             // These screens keep their own focus.
             self.focus = focus;

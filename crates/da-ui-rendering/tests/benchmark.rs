@@ -671,3 +671,104 @@ fn benchmark_journal() {
         }
     }
 }
+
+/// The steps of the TV journal benchmark: a Siri Remote button and its name.
+const TV_STEPS: [(usize, &str); 12] = [
+    (TV_BACK, "pause"),
+    (TV_DOWN, "to items"),
+    (TV_DOWN, "to journal"),
+    (TV_PRESS, "open"),
+    (TV_UP, "to the tabs"),
+    (TV_DOWN, "tab 2"),
+    (TV_DOWN, "tab 3"),
+    (TV_UP, "tab 2 back"),
+    (TV_RIGHT, "to the page"),
+    (TV_DOWN, "page focus"),
+    (TV_LEFT, "to the tabs 2"),
+    (TV_UP, "tab 1"),
+];
+const TV_PRESS: usize = 0;
+const TV_BACK: usize = 9;
+const TV_UP: usize = 12;
+const TV_DOWN: usize = 13;
+const TV_LEFT: usize = 14;
+const TV_RIGHT: usize = 15;
+
+fn remote(buttons: &[usize]) -> da_ui_model::input::InputEvent {
+    let mut pressed = vec![0.0; 17];
+    for &button in buttons {
+        pressed[button] = 1.0;
+    }
+    da_ui_model::input::InputEvent::Gamepad {
+        index: 0,
+        id: da_ui_model::input::gamepad_ids::SIRI_REMOTE_ID.to_owned(),
+        buttons: pressed,
+        axes: vec![0.0; 4],
+    }
+}
+
+/// The journal on the TV with the Siri Remote: as [`benchmark_journal`], with the steps of
+/// [`TV_STEPS`] (the focus look: each move lifts the new control). For each step it prints
+/// the UI work of the first and the slowest frame, of all frames, and the frames with UI
+/// work, in ms. `BENCH_SECONDS` (default 60) as in [`benchmark_journal`].
+#[test]
+#[ignore = "a benchmark: needs the original game files in binary/"]
+fn benchmark_tv_journal() {
+    let Some(game) = game() else {
+        println!("no original game files in binary/: the benchmark is skipped");
+        return;
+    };
+    let seconds: u32 = std::env::var("BENCH_SECONDS")
+        .ok()
+        .and_then(|seconds| seconds.parse().ok())
+        .unwrap_or(60);
+    let ms = |time: Duration| time.as_secs_f64() * 1000.0;
+    let screen = screens()
+        .into_iter()
+        .find(|screen| screen.tv)
+        .expect("a TV screen");
+    for seed in seeds() {
+        let Some((mut play, mut player, mut host, mut ui)) = start(&game, true, &screen, seed)
+        else {
+            println!("tv: no GPU adapter or no world of seed {seed}");
+            continue;
+        };
+        let mut time = Duration::ZERO;
+        for _ in 0..seconds * 60 {
+            time += FRAME;
+            play.autoplay(&mut player, time);
+            let _: [Duration; 3] = journal_frame(&mut host, &mut ui, &mut play, time);
+        }
+        println!(
+            "tv seed {seed}: {:<14} {:>7} {:>7} {:>7} {:>6}   (ui ms)",
+            "step", "first", "max", "all", "built"
+        );
+        let mut totals = [0.0_f64; 2];
+        for (button, step) in TV_STEPS {
+            ui.event(&mut play, remote(&[button]), time);
+            ui.event(&mut play, remote(&[]), time + Duration::from_millis(1));
+            let frames: Vec<f64> = (0..JOURNAL_STEP_FRAMES)
+                .map(|_| {
+                    time += FRAME;
+                    ms(journal_frame(&mut host, &mut ui, &mut play, time)[0])
+                })
+                .collect();
+            let built = frames.iter().filter(|&&frame| frame > 0.3).count();
+            let all: f64 = frames.iter().sum();
+            if step.contains("tab") || step.contains("page") {
+                totals[0] += all;
+                totals[1] += frames.iter().copied().fold(0.0, f64::max);
+            }
+            println!(
+                "  {step:<14} {:>7.3} {:>7.3} {:>7.3} {built:>6}",
+                frames[0],
+                frames.iter().copied().fold(0.0, f64::max),
+                all,
+            );
+        }
+        println!(
+            "  focus moves: all {:.3} ms, sum of the slowest frames {:.3} ms",
+            totals[0], totals[1]
+        );
+    }
+}

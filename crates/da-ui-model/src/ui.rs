@@ -383,9 +383,9 @@ pub struct Ui {
     focus_moved: (Option<WidgetId>, Duration),
     /// The focus look of tvOS in this frame: on the tvOS layout, with a Siri Remote.
     focus_look: Option<crate::focus_look::FocusLook>,
-    /// The parts of the last build with their [`crate::DrawItem::Lift`] items, when they
-    /// have one, and the look of the last scene: a new look draws only the lifted part.
-    unlifted: Option<Vec<crate::Part>>,
+    /// The lifted controls of the last build ([`crate::DrawItem::Lift`]), and the look of
+    /// the last scene: a new look draws only the lifted part (`Self::lift_only`).
+    lifts: Vec<crate::Lift>,
     /// The cache keys of the journal pictures (`Self::keep_journal_pictures`).
     picture_keys: picture_keys::PictureKeys,
     shown_look: Option<crate::focus_look::FocusLook>,
@@ -478,7 +478,7 @@ impl Ui {
             tv_stand_in: None,
             focus_moved: (None, Duration::ZERO),
             focus_look: None,
-            unlifted: None,
+            lifts: Vec::new(),
             picture_keys: picture_keys::PictureKeys::default(),
             shown_look: None,
             health_roller: crate::hud::roller::Roller::default(),
@@ -880,8 +880,10 @@ impl Ui {
         });
         self.follow_focus_look(&window.layout, state.input, time);
         let screens = self.screens_view(play);
-        let unchanged =
-            self.previous
+        // A look that comes or goes puts the items of the lifted controls in other parts.
+        let unchanged = self.shown_look.is_some() == self.focus_look.is_some()
+            && self
+                .previous
                 .as_ref()
                 .is_some_and(|(_, old_state, old_layout, old_screens)| {
                     *old_state == state && *old_layout == window.layout && *old_screens == screens
@@ -928,6 +930,17 @@ impl Ui {
             None => Damage::full(width, height),
         };
         let warm = self.warm_scene(play, &window, state.input, time, true, &mut requests);
+        // A screen that keeps its own focus (the journal) drew its new focus in this build.
+        // When this build started with the focus of its last build, the HUD drew no focus of
+        // its own, so the next frame needs no build for the new focus: on the Apple TV HD
+        // each move of the focus in the journal built it twice.
+        let built_focus = self.modal.own_focus;
+        if let Some(modal::OwnFocus(focus)) = built_focus
+            && self.modal.last_own_focus == Some(modal::OwnFocus(state.focus))
+        {
+            state.focus = focus;
+        }
+        self.modal.last_own_focus = built_focus;
         self.previous = Some((Arc::clone(&scene), state, window.layout, screens));
         FrameOut {
             scene: Some(scene),
@@ -943,7 +956,7 @@ impl Ui {
     /// The built `parts` with their lifted controls in the lift part; keeps them as built
     /// for [`Self::lift_only`].
     fn resolve_lifts(&mut self, mut parts: Vec<crate::Part>) -> Vec<crate::Part> {
-        self.unlifted = crate::focus_look::has_lift(&parts).then(|| parts.clone());
+        self.lifts = crate::focus_look::lifts(&parts);
         crate::focus_look::resolve(&mut parts, self.focus_look);
         self.shown_look = self.focus_look;
         self.keep_journal_pictures(&mut parts);
@@ -993,25 +1006,41 @@ impl Ui {
         }
     }
 
-    /// Only the focus look can have changed since the last build: the parts of the last
-    /// build with the new lifted part, or `None` when there is nothing new to draw.
+    /// Only the focus look can have changed since the last build, and it was on and stays
+    /// on: the last scene with the new lifted part, or `None` when there is nothing new to
+    /// draw. The other parts are as they were; the host has drawn the last scene and let it
+    /// go, so its parts move into the new scene with no copy (on the Apple TV HD the copy,
+    /// the compare and the drop of all parts were a third of the UI work of a rise frame).
     fn lift_only(&mut self, (width, height): (u32, u32)) -> Option<(Arc<Scene>, Damage)> {
+        use crate::focus_look::{PART, lift_part};
         if self.shown_look == self.focus_look {
             return None;
         }
         self.shown_look = self.focus_look;
-        let mut parts = self.unlifted.clone()?;
-        crate::focus_look::resolve(&mut parts, self.focus_look);
-        self.keep_journal_pictures(&mut parts);
-        split_backdrops(&mut parts);
-        self.raise_frame_graph(&mut parts);
-        let scene = Arc::new(Scene {
-            width,
-            height,
-            parts,
-        });
+        let new = lift_part(&self.lifts, self.focus_look?);
+        let over_screen = !self.screens().is_empty();
         let previous = self.previous.as_mut()?;
-        let damage = scene.damage_since(&previous.0);
+        let shown = previous.0.parts.iter().any(|part| part.id == PART);
+        if (previous.0.width, previous.0.height) != (width, height) || (new.is_none() && !shown) {
+            return None;
+        }
+        let mut scene = Arc::unwrap_or_clone(std::mem::take(&mut previous.0));
+        let at = scene.parts.iter().position(|part| part.id == PART);
+        let old = at.map(|at| scene.parts.remove(at));
+        let mut damage = Damage::default();
+        if old != new {
+            for part in old.iter().chain(&new) {
+                damage.add(part.bounds);
+            }
+        }
+        if let Some(new) = new {
+            scene.parts.insert(at.unwrap_or(scene.parts.len()), new);
+            if over_screen {
+                crate::hud::frame_graph::raise(&mut scene.parts);
+            }
+        }
+        damage.clip(scene.rect());
+        let scene = Arc::new(scene);
         previous.0 = Arc::clone(&scene);
         Some((scene, damage))
     }

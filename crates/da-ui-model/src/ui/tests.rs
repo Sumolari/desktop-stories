@@ -2497,6 +2497,32 @@ mod siri_remote {
         (ui, play)
     }
 
+    /// A frame of the rise of a lift changes only the lifted part (`Ui::lift_only`), and the
+    /// frame after a move of the journal focus builds nothing (`Ui::frame`): the scene that
+    /// each frame shows is the scene that a full build of the same frame makes.
+    #[test]
+    fn a_rise_frame_equals_a_full_build() {
+        const DOWN_ON_TABS: usize = 13;
+        let (mut ui, mut play) = journal_on_a_lifted_tab(true);
+        press(&mut ui, &mut play, DOWN_ON_TABS, 400);
+        let mut lifted = 0;
+        for time in (404..600).step_by(16) {
+            ui.event(&mut play, remote(&[]), ms(time));
+            let shown = ui.previous.as_ref().map(|(scene, ..)| Arc::clone(scene));
+            let rise = match ui.frame(&mut play, ms(time)).scene {
+                Some(rise) => {
+                    lifted += 1;
+                    rise
+                }
+                None => shown.expect("a shown scene"),
+            };
+            ui.previous = None;
+            let full = ui.frame(&mut play, ms(time)).scene.expect("a full build");
+            assert_eq!(rise.parts, full.parts, "frame at {time} ms");
+        }
+        assert!(lifted > 2, "rise frames: {lifted}");
+    }
+
     /// The user measured 5 fps in the journal on the Apple TV (2026-12-22). With no input,
     /// after the rise of the lifted tab, a frame draws nothing, also with slow frames.
     #[test]

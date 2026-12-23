@@ -72,8 +72,7 @@ pub fn wrap(
 /// Takes each [`DrawItem::Lift`] out of `parts`. With `look`, the lifted controls go to a
 /// new part [`PART`] at the end; with none, their items stay in place as they are.
 pub fn resolve(parts: &mut Vec<Part>, look: Option<FocusLook>) {
-    let mut lifted = Vec::new();
-    let mut bounds: Option<RectF> = None;
+    let mut lifts = Vec::new();
     for part in parts.iter_mut() {
         if !part
             .items
@@ -86,32 +85,45 @@ pub fn resolve(parts: &mut Vec<Part>, look: Option<FocusLook>) {
         let items = std::mem::replace(&mut part.items, Vec::with_capacity(capacity));
         for item in items {
             match (item, look) {
-                (DrawItem::Lift(control), Some(look)) => {
-                    let (items, area) = lift(control, look);
-                    lifted.extend(items);
-                    bounds = Some(bounds.map_or(area, |bounds| union(bounds, area)));
-                }
+                (DrawItem::Lift(control), Some(_)) => lifts.push(control),
                 (DrawItem::Lift(control), None) => part.items.extend(control.items),
                 (item, _) => part.items.push(item),
             }
         }
     }
-    if let Some(bounds) = bounds {
-        parts.push(Part {
-            id: PART,
-            bounds: bounds.round_out(),
-            items: lifted,
-        });
+    if let Some(part) = look.and_then(|look| lift_part(&lifts, look)) {
+        parts.push(part);
     }
 }
 
-/// Whether `parts` hold a [`DrawItem::Lift`].
+/// The lifted controls of `parts` (each [`DrawItem::Lift`]), in order.
 #[must_use]
-pub fn has_lift(parts: &[Part]) -> bool {
-    parts.iter().any(|part| {
-        part.items
-            .iter()
-            .any(|item| matches!(item, DrawItem::Lift(_)))
+pub fn lifts(parts: &[Part]) -> Vec<Lift> {
+    parts
+        .iter()
+        .flat_map(|part| &part.items)
+        .filter_map(|item| match item {
+            DrawItem::Lift(control) => Some(control.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The part [`PART`] of the lifted `controls` with `look`, as [`resolve`] makes it; none
+/// with no control.
+#[must_use]
+pub fn lift_part(controls: &[Lift], look: FocusLook) -> Option<Part> {
+    let mut items = Vec::new();
+    let mut bounds: Option<RectF> = None;
+    for control in controls {
+        let (lifted, area) = lift(control.clone(), look);
+        items.extend(lifted);
+        bounds = Some(bounds.map_or(area, |bounds| union(bounds, area)));
+    }
+    Some(Part {
+        id: PART,
+        bounds: bounds?.round_out(),
+        items,
     })
 }
 
