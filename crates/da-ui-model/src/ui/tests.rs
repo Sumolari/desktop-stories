@@ -919,7 +919,7 @@ fn the_tile_atlas_has_the_tiles_of_the_hud_at_their_places() {
 
 mod screens {
     use super::*;
-    use crate::dialogs::{DialogId, Dialogs};
+    use crate::dialogs::DialogId;
     use crate::dialogs::{SeedKey, SeedPad};
     use crate::screens::ScreenId;
     use crate::screens::dialog_view::{dialog_widget, seed_key_id as key_id, widget_id as dialog};
@@ -1107,15 +1107,35 @@ mod screens {
         assert_eq!(ui.screens(), [ScreenId::Dialog(DialogId::NewGame)]);
     }
 
+    /// Share files: Restart asks the host to start again, only when both needed game files
+    /// are there.
+    #[test]
+    fn share_files_restarts_only_with_the_needed_files() {
+        let (mut ui, mut play) = opened(DialogId::ShareFiles);
+        let mut files = crate::screens::files::Given {
+            data: Some("desktop.daw".to_owned()),
+            ..Default::default()
+        };
+        ui.set_game_files(files.clone());
+        tap_key(&mut ui, &mut play, "Enter", ms(3));
+        let out = ui.frame(&mut play, ms(4));
+        assert!(!out.requests.contains(&HostRequest::RestartGame));
+        files.program = Some("deskadv.exe".to_owned());
+        ui.set_game_files(files);
+        tap_key(&mut ui, &mut play, "Enter", ms(5));
+        let out = ui.frame(&mut play, ms(6));
+        assert!(out.requests.contains(&HostRequest::RestartGame));
+    }
+
     #[test]
     fn gamepad_a_continues_and_gamepad_b_closes() {
         // Rule R1.
-        let (mut ui, mut play) = opened(DialogId::OpenGame);
+        let (mut ui, mut play) = opened(DialogId::GameFiles);
         ui.event(&mut play, pad(&[0]), ms(3));
         ui.event(&mut play, pad(&[]), ms(4));
         let out = ui.frame(&mut play, ms(5));
-        assert!(out.requests.contains(&HostRequest::OpenFile));
-        assert_eq!(ui.screens(), [ScreenId::Dialog(DialogId::OpenGame)]);
+        assert!(out.requests.contains(&HostRequest::ChangeFiles));
+        assert_eq!(ui.screens(), [ScreenId::Dialog(DialogId::GameFiles)]);
 
         ui.event(&mut play, pad(&[1]), ms(6));
         ui.event(&mut play, pad(&[]), ms(7));
@@ -1148,7 +1168,7 @@ mod screens {
     /// The user (2026-12-22): Cancel takes the focus in a dialog with two buttons too.
     #[test]
     fn in_a_dialog_with_two_buttons_the_d_pad_reaches_cancel() {
-        let (mut ui, mut play) = opened(DialogId::OpenGame);
+        let (mut ui, mut play) = opened(DialogId::Replay);
         assert_eq!(ui.focus, Some(dialog::CONTINUE));
         ui.event(&mut play, pad(&[15]), ms(3));
         ui.event(&mut play, pad(&[]), ms(4));
@@ -1283,7 +1303,7 @@ mod screens {
 
     #[test]
     fn tab_moves_the_focus_and_enter_clicks_the_focused_button() {
-        let (mut ui, mut play) = opened(DialogId::OpenGame);
+        let (mut ui, mut play) = opened(DialogId::Replay);
         assert_eq!(
             ui.focus,
             Some(dialog::CONTINUE),
@@ -1299,7 +1319,7 @@ mod screens {
     /// A28: Space clicks the focused control of a dialog, as Enter.
     #[test]
     fn space_clicks_the_focused_button() {
-        let (mut ui, mut play) = opened(DialogId::OpenGame);
+        let (mut ui, mut play) = opened(DialogId::Replay);
         tap_key(&mut ui, &mut play, "Tab", ms(3));
         assert_eq!(ui.focus, Some(dialog::CLOSE));
         ui.frame(&mut play, ms(4));
@@ -1318,7 +1338,7 @@ mod screens {
     }
 
     #[test]
-    fn save_gives_the_world_file_to_the_host() {
+    fn save_gives_the_world_file_to_the_host_in_a_new_save() {
         let (mut ui, mut play) = opened(DialogId::SaveGame);
         if !play.can_save_world() {
             // The test game cannot save now: the note shows and Save is off.
@@ -1327,11 +1347,14 @@ mod screens {
         }
         tap_key(&mut ui, &mut play, "Enter", ms(3));
         let out = ui.frame(&mut play, ms(4));
-        assert!(
-            out.requests
-                .iter()
-                .any(|request| matches!(request, HostRequest::SaveFile { name, .. } if name == Dialogs::world_file_name()))
-        );
+        let written = out.requests.iter().position(|request| {
+            matches!(request, HostRequest::WriteSave { name, picture: Some(_), .. } if name == "SAVE0001.WLD")
+        });
+        let listed = out
+            .requests
+            .iter()
+            .rposition(|request| *request == HostRequest::ListSaves);
+        assert!(written.is_some() && listed > written, "{:?}", out.requests);
         assert_eq!(ui.screens(), []);
     }
 
@@ -2465,7 +2488,7 @@ mod siri_remote {
                         .collect();
                     assert_eq!(changed, [], "only the graph and the lifted tab change");
                 }
-                last = Some(scene.parts);
+                last = Some(scene.parts.clone());
             }
         }
         assert!(drawn >= 4, "the graph changes: {drawn} scenes");

@@ -16,6 +16,8 @@ da-title-logo = { path = "../da-title-logo" }
 da-ui-host = { path = "../da-ui-host" }
 da-ui-model = { path = "../da-ui-model" }
 da-ui-rendering = { path = "../da-ui-rendering" }
+# The time zone of the system, for the dates of the saves.
+jiff = "1.1"
 pollster = "1"
 raw-window-handle = "0.6"
 sdl3 = { version = "0.23", features = ["raw-window-handle"] }

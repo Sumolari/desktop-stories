@@ -203,6 +203,10 @@ pub struct GpuRenderer {
     spares: Vec<(wgpu::TextureView, u32, u32)>,
     /// The parts and size of the last scene that drew whole.
     previous: (Vec<Part>, u32, u32),
+    /// Debug tool ([`GpuRenderer::set_pass_clock`]): the clock of the pass timer.
+    pass_clock: Option<fn() -> f64>,
+    /// The passes of the last render and their GPU ms, with the pass timer.
+    pass_times: Vec<(String, f64)>,
 }
 
 /// The sides of the pooled targets of a part of the scene are multiples of this many pixels.
@@ -237,29 +241,71 @@ struct PoolKey {
     height: u32,
 }
 
-/// A free texture of the pool goes after this many frames that do not use it. The damaged
-/// area changes between a few sizes, and some frames draw all of the scene: the textures of
-/// a part must stay over such frames.
+/// A free texture of the pool can go after this many frames that do not use it, when the
+/// free textures are over [`TargetPool::budget`]. The damaged area changes between a few
+/// sizes, and some frames draw all of the scene: the textures of a part must stay over such
+/// frames.
 const KEEP_FRAMES: u32 = 30;
+
+/// The bytes of free textures that the pool keeps however long they are not used. In the
+/// game few frames draw, so 30 frames are a few seconds; then the first frame of the pause
+/// menu made its blur targets again (25 ms on the Apple TV HD).
+const POOL_BUDGET_BYTES: u64 = 128 * 1024 * 1024;
 
 /// Targets of layers, backdrops and parts that the next frames use again. A phone pays much
 /// to make a texture of the screen size (and its samples) in each frame, and the Apple TV HD
 /// pays some ms to make or drop the textures of a part.
-#[derive(Default)]
 struct TargetPool {
     /// The free textures, with the number of frames that did not use them.
     free: Vec<(PoolKey, wgpu::TextureView, u32)>,
     used: Vec<(PoolKey, wgpu::TextureView)>,
+    budget: u64,
+}
+
+impl Default for TargetPool {
+    fn default() -> Self {
+        Self {
+            free: Vec::new(),
+            used: Vec::new(),
+            budget: POOL_BUDGET_BYTES,
+        }
+    }
+}
+
+impl PoolKey {
+    /// The bytes of the texture, as if all kinds had memory (samples and stencils are
+    /// transient where the GPU allows it).
+    fn bytes(self) -> u64 {
+        let texels = u64::from(self.width) * u64::from(self.height);
+        match self.kind {
+            PoolKind::Target => texels * 4,
+            PoolKind::Samples | PoolKind::Stencil => texels * 4 * u64::from(SAMPLE_COUNT),
+        }
+    }
 }
 
 impl TargetPool {
-    /// The targets of the last frame are free again; targets that the last [`KEEP_FRAMES`]
-    /// frames did not use go.
+    /// The targets of the last frame are free again. While the free textures are over
+    /// [`Self::budget`], the one unused for the longest time goes, if the last
+    /// [`KEEP_FRAMES`] frames did not use it.
     fn begin_frame(&mut self) {
-        self.free.retain_mut(|(_, _, idle)| {
+        for (_, _, idle) in &mut self.free {
             *idle += 1;
-            *idle <= KEEP_FRAMES
-        });
+        }
+        let mut bytes: u64 = self.free.iter().map(|(key, _, _)| key.bytes()).sum();
+        while bytes > self.budget {
+            let Some(oldest) = self
+                .free
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, _, idle))| *idle > KEEP_FRAMES)
+                .max_by_key(|(_, (_, _, idle))| *idle)
+                .map(|(index, _)| index)
+            else {
+                break;
+            };
+            bytes -= self.free.swap_remove(oldest).0.bytes();
+        }
         self.free
             .extend(self.used.drain(..).map(|(key, view)| (key, view, 0)));
     }
@@ -317,7 +363,21 @@ impl GpuRenderer {
             warm_queue: std::collections::VecDeque::new(),
             spares: Vec::new(),
             previous: (Vec::new(), 0, 0),
+            pass_clock: None,
+            pass_times: Vec::new(),
         }
+    }
+
+    /// Debug tool: with a clock (ms), each render sends each pass to the GPU alone and waits
+    /// for it, to measure its GPU time ([`Self::take_pass_times`]). The waits make the
+    /// frames slower; use it only to find where the GPU time goes.
+    pub fn set_pass_clock(&mut self, clock: Option<fn() -> f64>) {
+        self.pass_clock = clock;
+    }
+
+    /// The passes of the last render with the pass timer: what each pass drew and its GPU ms.
+    pub fn take_pass_times(&mut self) -> Vec<(String, f64)> {
+        std::mem::take(&mut self.pass_times)
     }
 
     /// Makes the blocks of the play area of `ring` with the fog shader into the slot of `id`
@@ -549,10 +609,13 @@ impl GpuRenderer {
         self.viewports.len() - 1
     }
 
-    /// The rect of the scene to draw again: the bounds of `damage` when the last frame has
-    /// the rest and the rect is much smaller than the scene. `None`: draw all of the scene.
-    /// Layers and backdrops in the rect need targets of the scene size, so they draw all.
-    fn damaged_area(&self, scene: &Scene, damage: &Damage) -> Option<IntRect> {
+    /// The rect of the scene to draw again and the first part to draw there: the bounds of
+    /// `damage` when the last frame has the rest and the rect is much smaller than the scene.
+    /// `None`: draw all of the scene. The parts in the rect draw from a kept picture of the
+    /// lower parts ([`Prefix`]) when one fits the scene, else from the first part. A backdrop
+    /// in the parts that draw, or a layer that needs a target of the scene size, makes all
+    /// of the scene draw: those targets take the viewport of the frame.
+    fn damaged_area(&self, scene: &Scene, damage: &Damage) -> Option<(IntRect, usize)> {
         let frame = self.frame.as_ref()?;
         if (frame.width, frame.height) != (scene.width, scene.height) {
             return None;
@@ -567,16 +630,40 @@ impl GpuRenderer {
         if pixels(area) * 10 > pixels(scene.rect()) * 6 {
             return None;
         }
-        let needs_scene_size = scene
-            .parts
+        let size = (scene.width, scene.height);
+        let first = self
+            .levels
             .iter()
-            .filter(|part| part.bounds.intersection(&area).is_some())
-            .flat_map(|part| &part.items)
-            .any(|item| matches!(item, DrawItem::PushLayer(_) | DrawItem::Backdrop(_)));
-        (!needs_scene_size).then_some(area)
+            .rev()
+            .find(|prefix| {
+                (prefix.width, prefix.height) == size
+                    && prefix.parts.len() < scene.parts.len()
+                    && scene.parts[..prefix.parts.len()] == prefix.parts[..]
+            })
+            .map_or(0, |prefix| prefix.parts.len());
+        let text = self.text.as_deref();
+        // The bounds of each part as `Self::record` takes them: in the area.
+        let fits = scene.parts[first..]
+            .iter()
+            .filter_map(|part| Some((part, part.bounds.intersection(&area)?)))
+            .all(|(part, bounds)| {
+                part.items
+                    .iter()
+                    .enumerate()
+                    .all(|(index, item)| match item {
+                        DrawItem::Backdrop(_) => false,
+                        DrawItem::PushLayer(layer) => match layer.cache {
+                            Some(key) => self.cached_layers.contains(key, size),
+                            None => layer_area(&part.items[index..], bounds, scene, text).is_some(),
+                        },
+                        _ => true,
+                    })
+            });
+        fits.then_some((area, first))
     }
 
-    /// A render attachment with [`SAMPLE_COUNT`] samples.
+    /// A render attachment with [`SAMPLE_COUNT`] samples, which a pass clears and does not
+    /// keep ([`GpuContext::pass_attachment`]).
     fn sampled_view(
         &self,
         label: &str,
@@ -593,7 +680,7 @@ impl GpuRenderer {
                 sample_count: SAMPLE_COUNT,
                 dimension: wgpu::TextureDimension::D2,
                 format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                usage: self.ctx.pass_attachment,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             })
@@ -966,11 +1053,7 @@ impl GpuRenderer {
                 Some(place) => (place.area, &place.stencil, &place.viewport),
                 None => (area, stencil, &viewport.bind_group),
             };
-            let plain = target
-                .commands
-                .iter()
-                .all(|command| matches!(command.kind, Kind::PlainImage) && command.stencil == 0);
-            if plain {
+            if self.is_plain(target) {
                 self.encode_plain(encoder, target, area, bind_group);
                 continue;
             }
@@ -1039,8 +1122,58 @@ impl GpuRenderer {
         }
     }
 
-    /// The pass of a target with only [`Kind::PlainImage`] commands: straight into the
-    /// target, with one sample and no stencil.
+    /// [`Self::encode`] with the pass timer: the uploads, then each step, each sent alone,
+    /// with a wait for the GPU after each one.
+    fn encode_timed(
+        &self,
+        clock: fn() -> f64,
+        first: wgpu::CommandEncoder,
+        steps: &[Step],
+        stencil: &wgpu::TextureView,
+        area: IntRect,
+        viewport: usize,
+    ) -> Vec<(String, f64)> {
+        let mut times = Vec::new();
+        let start = clock();
+        self.ctx
+            .queue
+            .submit(self.ctx.take_uploads().into_iter().chain([first.finish()]));
+        self.wait_for_gpu();
+        times.push(("uploads".to_owned(), clock() - start));
+        for step in steps {
+            let mut encoder = new_encoder(&self.ctx);
+            self.encode(
+                &mut encoder,
+                std::slice::from_ref(step),
+                stencil,
+                area,
+                &self.viewports[viewport].1,
+            );
+            let start = clock();
+            self.ctx.queue.submit([encoder.finish()]);
+            self.wait_for_gpu();
+            let plain = matches!(step, Step::Draw(target) if self.is_plain(target));
+            times.push((describe(step, plain), clock() - start));
+        }
+        times
+    }
+
+    /// True when `target` has only plain images and plain layer composites
+    /// ([`LayerDraw::is_plain`]) and no path clip: its pass draws the same pixels with one
+    /// sample and no stencil ([`Self::encode_plain`]).
+    fn is_plain(&self, target: &Target) -> bool {
+        target.commands.iter().all(|command| {
+            command.stencil == 0
+                && match command.kind {
+                    Kind::PlainImage => true,
+                    Kind::Layer => self.layers.is_plain(&command.range),
+                    _ => false,
+                }
+        })
+    }
+
+    /// The pass of a target of [`Self::is_plain`]: straight into the target, with one sample
+    /// and no stencil.
     fn encode_plain(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -1075,7 +1208,10 @@ impl GpuRenderer {
                 inside.width,
                 inside.height,
             );
-            self.images.draw_plain(&mut pass, command.range.clone());
+            match command.kind {
+                Kind::Layer => self.layers.draw_plain(&mut pass, command.range.clone()),
+                _ => self.images.draw_plain(&mut pass, command.range.clone()),
+            }
         }
     }
 }
@@ -1113,8 +1249,12 @@ impl Renderer for GpuRenderer {
             _ => self.make_frame(scene.width, scene.height),
         };
         self.begin_frame();
-        let (root, stencil, area, target_size) = match area {
-            Some(area) => self.part_target(area, limit),
+        let mut first = 0;
+        let (mut root, stencil, area, target_size) = match area {
+            Some((area, from)) => {
+                first = from;
+                self.part_target(area, limit)
+            }
             None => (
                 Target {
                     view: frame.view.clone(),
@@ -1133,7 +1273,27 @@ impl Renderer for GpuRenderer {
         let (mut targets, root, first) = if part_view.is_none() {
             self.start_from_prefix(scene, root)
         } else {
-            (Vec::new(), root, 0)
+            if first > 0
+                && let Some(prefix) = self
+                    .levels
+                    .iter()
+                    .find(|prefix| prefix.parts.len() == first)
+            {
+                let range = self.layers.push(
+                    &self.ctx,
+                    &prefix.view,
+                    scene.width,
+                    scene.height,
+                    &PLAIN_LAYER,
+                );
+                root.commands.push(Command {
+                    kind: Kind::Layer,
+                    range,
+                    scissor: scene.rect(),
+                    stencil: 0,
+                });
+            }
+            (Vec::new(), root, first)
         };
         targets.extend(self.record(scene, first..scene.parts.len(), root, area));
         self.upload();
@@ -1143,28 +1303,20 @@ impl Renderer for GpuRenderer {
             .unwrap_or_else(|| new_encoder(&self.ctx));
         self.images.encode_scales(&self.ctx, &mut encoder);
         let index = self.viewport_index((area.x, area.y), target_size);
-        self.encode(
-            &mut encoder,
-            &targets,
-            &stencil,
-            area,
-            &self.viewports[index].1,
-        );
-        if let Some(view) = part_view {
-            encoder.copy_texture_to_texture(
-                view.texture().as_image_copy(),
-                wgpu::TexelCopyTextureInfo {
-                    texture: &frame.texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d {
-                        x: area.x.cast_unsigned(),
-                        y: area.y.cast_unsigned(),
-                        z: 0,
-                    },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                extent(area.width, area.height),
+        if let Some(clock) = self.pass_clock {
+            self.pass_times = self.encode_timed(clock, encoder, &targets, &stencil, area, index);
+            encoder = new_encoder(&self.ctx);
+        } else {
+            self.encode(
+                &mut encoder,
+                &targets,
+                &stencil,
+                area,
+                &self.viewports[index].1,
             );
+        }
+        if let Some(view) = part_view {
+            copy_part(&mut encoder, &view, &frame.texture, area);
         }
         self.ctx.queue.submit(
             self.ctx
@@ -1177,20 +1329,69 @@ impl Renderer for GpuRenderer {
     }
 
     /// Queues the warm-up of `scene` in pieces of about one frame of work on the Apple TV
-    /// HD ([`Self::warm_step`]): first the parts that draw as they are (their glyphs,
-    /// shadow masks and scaled images), then each of its layers with a cache key that
-    /// [`LayerCache`] does not have yet. The frame that shows those layers then draws only
-    /// their pictures (the sections of the journal). One step took up to 63 ms.
+    /// HD ([`Self::warm_step`]): first the drawing items in groups of [`WARM_COST`], with
+    /// no clips and layers (they fill the caches: glyphs, shadow masks, meshes and scaled
+    /// images), then each of its layers with a cache key that [`LayerCache`] does not have
+    /// yet. The frame that shows those layers then draws only their pictures (the sections
+    /// of the journal).
     fn warm(&mut self, scene: &Scene) {
         if scene.check().is_err() {
             return;
         }
         let (rest, new_layers) = self.split_new_layers(scene);
+        let size = (scene.width, scene.height);
+        let mut leaves = Vec::new();
+        for part in rest.parts.iter().chain(&new_layers.parts) {
+            let mut index = 0;
+            while let Some(item) = part.items.get(index) {
+                match item {
+                    DrawItem::PushLayer(layer)
+                        if layer
+                            .cache
+                            .is_some_and(|key| self.cached_layers.contains(key, size)) =>
+                    {
+                        index += layer_end(&part.items[index..]);
+                        continue;
+                    }
+                    DrawItem::FillRect { .. }
+                    | DrawItem::Image(_)
+                    | DrawItem::Fill { .. }
+                    | DrawItem::Stroke { .. }
+                    | DrawItem::Text(_)
+                    | DrawItem::Shadow(_)
+                    | DrawItem::ImageShadow(_) => leaves.push(item.clone()),
+                    _ => {}
+                }
+                index += 1;
+            }
+        }
+        let one_part = |items: Vec<DrawItem>| Scene {
+            parts: vec![Part {
+                id: da_ui_model::PartId(0),
+                bounds: scene.rect(),
+                items,
+            }],
+            ..Scene::new(scene.width, scene.height)
+        };
+        let mut prepare = Vec::new();
+        let mut group = Vec::new();
+        let mut cost = 0;
+        for item in leaves {
+            cost += warm_cost(&item);
+            group.push(item);
+            if cost >= WARM_COST {
+                prepare.push(one_part(std::mem::take(&mut group)));
+                cost = 0;
+            }
+        }
+        if !group.is_empty() {
+            prepare.push(one_part(group));
+        }
         let pieces = new_layers.parts.into_iter().map(|part| Scene {
             parts: vec![part],
             ..Scene::new(scene.width, scene.height)
         });
-        self.warm_queue.extend(std::iter::once(rest).chain(pieces));
+        self.warm_queue.extend(prepare.into_iter().chain(pieces));
         let over = self.warm_queue.len().saturating_sub(MAX_WARM_PIECES);
         self.warm_queue.drain(..over);
     }
@@ -1206,7 +1407,27 @@ impl Renderer for GpuRenderer {
 }
 
 /// The most pieces of warm-up work that the GPU renderer keeps; the oldest go first.
-const MAX_WARM_PIECES: usize = 16;
+const MAX_WARM_PIECES: usize = 512;
+
+/// The cost of one piece of warm-up work that fills the caches (glyph pictures, shadow masks,
+/// path meshes, scaled images) with no draw, in [`warm_cost`] units. The items of a whole
+/// journal section took up to 105 ms on the Apple TV HD, and 16 items up to 33 ms; the
+/// layers then draw from full caches.
+const WARM_COST: usize = 96;
+
+/// The cost of `item` in a warm-up piece: about one unit for each new glyph (a text line
+/// costs its characters), half a piece for a shadow (a blur on the CPU).
+fn warm_cost(item: &DrawItem) -> usize {
+    match item {
+        DrawItem::Text(line) => line
+            .spans
+            .iter()
+            .map(|span| span.text.chars().count())
+            .sum(),
+        DrawItem::Shadow(_) | DrawItem::ImageShadow(_) => WARM_COST / 2,
+        _ => 4,
+    }
+}
 
 impl GpuRenderer {
     /// Does the warm-up of `scene` now (see [`Renderer::warm`]). False when there was no
@@ -1514,6 +1735,64 @@ fn skip_in_kept_layer(item: &DrawItem, skipped: &mut usize) -> bool {
         _ => {}
     }
     true
+}
+
+/// Copies the target of the damaged `area` (`view`) into its place in the frame.
+fn copy_part(
+    encoder: &mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    frame: &wgpu::Texture,
+    area: IntRect,
+) {
+    encoder.copy_texture_to_texture(
+        view.texture().as_image_copy(),
+        wgpu::TexelCopyTextureInfo {
+            texture: frame,
+            mip_level: 0,
+            origin: wgpu::Origin3d {
+                x: area.x.cast_unsigned(),
+                y: area.y.cast_unsigned(),
+                z: 0,
+            },
+            aspect: wgpu::TextureAspect::All,
+        },
+        extent(area.width, area.height),
+    );
+}
+
+/// What a step draws, for the pass timer: the pass kind, the target size and the item
+/// count of each kind of command (I image, i plain image, L layer, S shadow, P path,
+/// G glyph, C clip).
+fn describe(step: &Step, plain: bool) -> String {
+    let target = match step {
+        Step::Blur(_) => return "blur".to_owned(),
+        Step::Draw(target) => target,
+    };
+    let mut counts = std::collections::BTreeMap::<char, u32>::new();
+    for command in &target.commands {
+        let letter = match command.kind {
+            Kind::Image => 'I',
+            Kind::PlainImage => 'i',
+            Kind::Layer => 'L',
+            Kind::Shadow => 'S',
+            Kind::Path => 'P',
+            Kind::Glyph => 'G',
+            Kind::Clip(_) => 'C',
+        };
+        *counts.entry(letter).or_default() += command.range.len().try_into().unwrap_or(u32::MAX);
+    }
+    let texture = target.view.texture();
+    let kinds: Vec<String> = counts
+        .into_iter()
+        .map(|(letter, count)| format!("{letter}{count}"))
+        .collect();
+    format!(
+        "{} {}x{} {}",
+        if plain { "plain" } else { "msaa" },
+        texture.width(),
+        texture.height(),
+        kinds.join(" ")
+    )
 }
 
 fn new_encoder(ctx: &GpuContext) -> wgpu::CommandEncoder {
@@ -1848,6 +2127,7 @@ mod tests {
     fn a_free_target_stays_for_some_frames_that_do_not_use_it() {
         let Some(gpu) = gpu() else { return };
         let (mut pool, key) = pool_with_target(&gpu.ctx, (512, 256));
+        pool.budget = 0;
         for _ in 0..super::KEEP_FRAMES {
             pool.begin_frame();
         }
@@ -1858,5 +2138,15 @@ mod tests {
             pool.begin_frame();
         }
         assert!(pool.take(key).is_none(), "the target went");
+    }
+
+    #[test]
+    fn a_free_target_in_the_budget_stays() {
+        let Some(gpu) = gpu() else { return };
+        let (mut pool, key) = pool_with_target(&gpu.ctx, (512, 256));
+        for _ in 0..=super::KEEP_FRAMES * 4 {
+            pool.begin_frame();
+        }
+        assert!(pool.take(key).is_some(), "the target is still in the pool");
     }
 }

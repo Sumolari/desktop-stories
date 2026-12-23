@@ -77,6 +77,7 @@ impl SoundFontNote {
 #[cfg(test)]
 mod tests;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use accesskit::{ActionRequest, TreeUpdate};
@@ -98,6 +99,7 @@ use crate::input::remote::{RemoteCommand, RemoteContext, RemoteInput, Thumb};
 use crate::input::to_core::CoreInput;
 use crate::input::{InputEvent, Mods};
 use crate::layout::{Layout, Viewport, WindowLayout, window_layout};
+use crate::saves::SavePicture;
 use crate::screens::files::Given;
 use crate::screens::{KeyRoute, ScreenId, ScreenKey, ScreenStack};
 use crate::{Damage, PointF, Scene, TextureId, WidgetId};
@@ -139,6 +141,34 @@ impl Platform {
             self,
             Self::MacOs | Self::Ios | Self::Windows | Self::Linux | Self::SteamDeck
         )
+    }
+
+    /// The saves are in a folder that the player can see (Show folder of the picker): a
+    /// desktop system.
+    #[must_use]
+    pub const fn has_save_folder(&self) -> bool {
+        matches!(
+            self,
+            Self::MacOs | Self::Windows | Self::Linux | Self::SteamDeck
+        )
+    }
+
+    /// The button of the picker that gives a save to the player: Download in a browser,
+    /// Share… on iOS; none elsewhere (the folder of a desktop system shows the files).
+    #[must_use]
+    pub fn save_export(&self) -> Option<&'static str> {
+        match self {
+            Self::Web { .. } => Some(da_i18n::text("saves-download")),
+            Self::Ios => Some(da_i18n::text("saves-share")),
+            _ => None,
+        }
+    }
+
+    /// The app shares its files with a server of its own (Share files): tvOS, which has no
+    /// file box and no other way to get files.
+    #[must_use]
+    pub const fn has_file_server(&self) -> bool {
+        matches!(self, Self::TvOs)
     }
 
     /// The app can end itself: a desktop system (Options shows Quit). Not a browser (a page
@@ -224,11 +254,42 @@ pub enum HostRequest {
     /// The player chose another synthesizer: after a failed load, the host may load the
     /// SoundFont again.
     RetrySoundFont,
-    /// Open a saved game file: the host shows its file box for `*.wld` and gives the bytes
-    /// to [`Ui::open_file`].
+    /// Open a saved game file that is not in the list of saves (Other file… of the
+    /// picker): the host shows its file box for `*.wld` and gives the bytes to
+    /// [`Ui::open_file`].
     OpenFile,
-    /// Save `bytes` (a saved game, `*.wld`) in a file with the name `name`.
-    SaveFile { name: String, bytes: Vec<u8> },
+    /// Give the saved games again with [`Ui::set_saves`]: at the start, when the picker
+    /// opens, and after a change.
+    ListSaves,
+    /// Write `bytes` (a saved game, `*.wld`) into the save `name` (a new file, or in place
+    /// of the file), and cache `picture` as its thumbnail. A [`Self::ListSaves`] follows.
+    WriteSave {
+        name: String,
+        bytes: Vec<u8>,
+        picture: Option<SavePicture>,
+    },
+    /// Delete the save `name` and its thumbnail. A [`Self::ListSaves`] follows.
+    DeleteSave { name: String },
+    /// Cache `picture` as the thumbnail of the save `name` as it was at `modified_ms`.
+    CacheSavePicture {
+        name: String,
+        modified_ms: i64,
+        picture: SavePicture,
+    },
+    /// Give the save `name` to the player: a download in a browser, the share sheet on
+    /// iOS ([`Platform::save_export`]).
+    ExportSave { name: String, bytes: Vec<u8> },
+    /// Show the folder of the saves in the file manager ([`Platform::has_save_folder`]).
+    OpenSavesFolder,
+    /// A save thumbnail shows for the first time: get it with [`Ui::save_picture`] and
+    /// upload it as its texture.
+    UploadSavePicture(u32),
+    /// Start (`true`) or stop the file server of the app (tvOS, Share files); give its
+    /// state with [`Ui::set_share_state`].
+    ShareFiles(bool),
+    /// Share files: start the game again with the game files that are there now (tvOS).
+    /// Keep the game in progress first, as when the app ends.
+    RestartGame,
     /// Not sent yet.
     OpenUrl(String),
     /// Go into (`true`) or out of the full screen. Not sent yet.
@@ -251,7 +312,8 @@ pub enum HostRequest {
 #[derive(Clone, Debug)]
 pub struct FrameOut {
     /// The scene to draw, or `None` when nothing changed: draw nothing, present nothing.
-    pub scene: Option<Scene>,
+    /// Shared with the scene that the next frame compares with, in place of a copy.
+    pub scene: Option<Arc<Scene>>,
     /// The areas of the scene that changed since the last scene. Full for the first scene
     /// and after a viewport change. Empty when `scene` is `None`.
     pub damage: Damage,
@@ -341,7 +403,7 @@ pub struct Ui {
     focus: Option<WidgetId>,
     a11y: A11yTree,
     /// The last scene, and the state, layout and screens that made it.
-    previous: Option<(Scene, HudState, Layout, modal::ScreensView)>,
+    previous: Option<(Arc<Scene>, HudState, Layout, modal::ScreensView)>,
     /// HUD parts from the frames before (`hud::build_kept`).
     hud_cache: hud::HudCache,
     /// The root of the last accessibility tree.
@@ -400,7 +462,9 @@ impl Ui {
     pub fn new(platform: Platform, painter: Box<dyn HudPainter>) -> Self {
         let first = platform.first_input();
         let mut modal = modal::Modal::default();
-        modal.dialogs.set_file_boxes(platform.has_file_boxes());
+        modal
+            .dialogs
+            .set_file_boxes(platform.has_file_boxes() || matches!(platform, Platform::Web { .. }));
         Self {
             platform,
             painter,
@@ -438,7 +502,8 @@ impl Ui {
             walls: (None, Vec::new()),
             toggles: Toggles::default(),
             host_muted: false,
-            requests: Vec::new(),
+            // The picker needs the names of the saves before the first save.
+            requests: vec![HostRequest::ListSaves],
             inventory_scroll: 0.0,
             bubble_step: None,
             tooltip: None,
@@ -790,6 +855,7 @@ impl Ui {
         self.next_game_picture(play, time);
         self.follow_language(play);
         self.follow_screens(play, time);
+        self.read_one_save(play);
         self.prepare_terrains(play);
         if self.tooltip.is_some_and(|(_, end)| time >= end) {
             self.tooltip = None;
@@ -851,17 +917,17 @@ impl Ui {
         self.bubble_step = out.bubble_step;
         self.hits = out.hits.iter().copied().collect();
         let (width, height) = device_size(&window.layout.viewport);
-        let scene = Scene {
+        let scene = Arc::new(Scene {
             width,
             height,
             parts: self.resolve_lifts(out.parts),
-        };
+        });
         let damage = match &self.previous {
             Some((old, ..)) => scene.damage_since(old),
             None => Damage::full(width, height),
         };
         let warm = self.warm_scene(play, &window, state.input, time, true, &mut requests);
-        self.previous = Some((scene.clone(), state, window.layout, screens));
+        self.previous = Some((Arc::clone(&scene), state, window.layout, screens));
         FrameOut {
             scene: Some(scene),
             damage,
@@ -928,7 +994,7 @@ impl Ui {
 
     /// Only the focus look can have changed since the last build: the parts of the last
     /// build with the new lifted part, or `None` when there is nothing new to draw.
-    fn lift_only(&mut self, (width, height): (u32, u32)) -> Option<(Scene, Damage)> {
+    fn lift_only(&mut self, (width, height): (u32, u32)) -> Option<(Arc<Scene>, Damage)> {
         if self.shown_look == self.focus_look {
             return None;
         }
@@ -938,14 +1004,14 @@ impl Ui {
         self.keep_journal_pictures(&mut parts);
         split_backdrops(&mut parts);
         self.raise_frame_graph(&mut parts);
-        let scene = Scene {
+        let scene = Arc::new(Scene {
             width,
             height,
             parts,
-        };
+        });
         let previous = self.previous.as_mut()?;
         let damage = scene.damage_since(&previous.0);
-        previous.0 = scene.clone();
+        previous.0 = Arc::clone(&scene);
         Some((scene, damage))
     }
 

@@ -95,6 +95,7 @@ fn draw_with(
         copy: true,
         copied,
         files: desktop,
+        share: false,
         quit: desktop,
         minimize: desktop,
         opener,

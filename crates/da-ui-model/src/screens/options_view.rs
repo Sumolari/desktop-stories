@@ -144,13 +144,14 @@ const FAMILIES: [(PadFamily, &str); 7] = [
 
 /// The dialogs that Options links to, with the text ids of the links. Quit is last: it shows
 /// only on a desktop system ([`OptionsView::quit`]).
-const LINKS: [(DialogId, &str); 7] = [
+const LINKS: [(DialogId, &str); 8] = [
     (DialogId::NewGame, "dialog-new-game"),
     (DialogId::SaveGame, "options-link-save"),
     (DialogId::OpenGame, "options-link-open"),
     (DialogId::Help, "dialog-help"),
     (DialogId::About, "dialog-about"),
     (DialogId::GameFiles, "dialog-game-files"),
+    (DialogId::ShareFiles, "options-link-share-files"),
     (DialogId::Quit, "options-link-quit"),
 ];
 
@@ -330,6 +331,9 @@ pub struct OptionsView<'a> {
     pub copied: bool,
     /// The player can give the game files: the link to [`DialogId::GameFiles`] shows.
     pub files: bool,
+    /// The app has a file server (`Platform::has_file_server`): the link to
+    /// [`DialogId::ShareFiles`] shows.
+    pub share: bool,
     /// The app can quit (`Platform::can_quit`): the Quit link and the row of
     /// `UiAction::Quit` show.
     pub quit: bool,
@@ -702,6 +706,7 @@ impl OptionsPage {
             .enumerate()
             .filter(|&(_, &(dialog, _))| match dialog {
                 DialogId::GameFiles => view.files,
+                DialogId::ShareFiles => view.share,
                 DialogId::Quit => view.quit,
                 _ => true,
             })

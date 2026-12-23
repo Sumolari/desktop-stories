@@ -633,16 +633,40 @@ impl Audio {
 
 /// The bank of the Windows 3.1 Ad Lib driver: its resources 256 (the bank) and 257 (the
 /// drum map).
-/// The SoundFont in the program, with the feature `bundled-soundfont`.
+/// The SoundFont in the program, with the feature `bundled-soundfont`: read once for the
+/// process. Its unpack took 100 ms on the Apple TV HD when the first world opened, so
+/// [`prefetch_sound_font`] reads it on a thread at launch; a call before the end waits.
+#[cfg(feature = "bundled-soundfont")]
+static BUNDLED: std::sync::OnceLock<Option<Arc<da_audio::soundfont::SoundFont>>> =
+    std::sync::OnceLock::new();
+
+#[cfg(feature = "bundled-soundfont")]
+fn read_bundled() -> Option<Arc<da_audio::soundfont::SoundFont>> {
+    da_audio::soundfont::load(da_audio::soundfont::FLUID_PACKED).ok()
+}
+
 fn bundled_sound_font() -> Option<LoadedSoundFont> {
     #[cfg(feature = "bundled-soundfont")]
     {
-        da_audio::soundfont::load(da_audio::soundfont::FLUID_PACKED)
-            .ok()
+        BUNDLED
+            .get_or_init(read_bundled)
+            .clone()
             .map(LoadedSoundFont)
     }
     #[cfg(not(feature = "bundled-soundfont"))]
     None
+}
+
+/// Starts to read the bundled SoundFont on a thread (see [`bundled_sound_font`]). Does
+/// nothing without the feature `bundled-soundfont`, on the web (no threads) and after the
+/// first call.
+pub fn prefetch_sound_font() {
+    #[cfg(all(feature = "bundled-soundfont", not(target_arch = "wasm32")))]
+    if BUNDLED.get().is_none() {
+        let _ = std::thread::Builder::new()
+            .name("sound font".into())
+            .spawn(|| BUNDLED.get_or_init(read_bundled));
+    }
 }
 
 fn adlib_bank(driver: &[u8]) -> Result<Bank, String> {

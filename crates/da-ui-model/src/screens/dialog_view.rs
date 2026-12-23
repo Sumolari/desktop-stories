@@ -12,8 +12,7 @@
 //! (their own screen code draws them).
 
 use super::sheet::{
-    self, Block, Button, Choice, Close, Field, Link, ListScroll, PadKey, Run, Sheet, SheetCtx,
-    SheetOut,
+    self, Block, Button, Choice, Close, Field, Link, ListScroll, PadKey, Sheet, SheetCtx, SheetOut,
 };
 use crate::a11y::{A11yNode, A11yRole};
 use crate::dialogs::{DialogButton, DialogId, Dialogs, WORLD_SIZES, text};
@@ -70,8 +69,18 @@ pub mod widget_id {
     pub const SEED_PAD: WidgetId = WidgetId(3163);
     /// Game files: the node of the row `n`.
     pub const FILE_ROW_FIRST: WidgetId = WidgetId(3170);
+    /// The footer buttons of the save picker, and Share files.
+    pub const SAVE_DELETE: WidgetId = WidgetId(3180);
+    pub const SAVE_EXPORT: WidgetId = WidgetId(3181);
+    pub const SAVE_OTHER: WidgetId = WidgetId(3182);
+    pub const SAVE_FOLDER: WidgetId = WidgetId(3183);
+    pub const SHARE_FILES: WidgetId = WidgetId(3184);
+    /// The row `n` of the save picker is `SAVE_ROW_FIRST + n` (at most
+    /// `saves::MAX_SAVES + 1` rows).
+    pub const SAVE_ROW_FIRST: WidgetId = WidgetId(3200);
 }
 
+pub mod save_list;
 mod seed_pad;
 pub use seed_pad::key_id as seed_key_id;
 
@@ -92,7 +101,7 @@ const ITEMS_TOP_FADE: f32 = 24.0;
 const FILES_SLOT: u32 = 2;
 
 /// The dialogs, for their node ids.
-pub const DIALOG_ORDER: [DialogId; 14] = [
+pub const DIALOG_ORDER: [DialogId; 15] = [
     DialogId::NewGame,
     DialogId::SaveGame,
     DialogId::OpenGame,
@@ -107,6 +116,7 @@ pub const DIALOG_ORDER: [DialogId; 14] = [
     DialogId::Quit,
     DialogId::Replay,
     DialogId::GameFiles,
+    DialogId::ShareFiles,
 ];
 
 /// The id of the node of `dialog`.
@@ -136,6 +146,12 @@ pub fn button(id: WidgetId) -> Option<DialogButton> {
         w::PAUSE_MAP => DialogButton::PauseMap,
         w::PAUSE_JOURNAL => DialogButton::PauseJournal,
         w::PAUSE_OPTIONS => DialogButton::PauseOptions,
+        w::SAVE_DELETE => DialogButton::SaveDelete,
+        w::SAVE_EXPORT => DialogButton::SaveExport,
+        w::SAVE_OTHER => DialogButton::SaveOtherFile,
+        w::SAVE_FOLDER => DialogButton::SaveFolder,
+        w::SHARE_FILES => DialogButton::ShareFiles,
+        id if let Some(row) = save_list::row_of(id) => DialogButton::SaveRow(row),
         WidgetId(n)
             if (w::ITEM_FIRST.0..w::ITEM_FIRST.0 + MAX_LISTED_ITEMS as u64).contains(&n) =>
         {
@@ -182,9 +198,11 @@ pub struct DialogExtras {
     pub seed_spotlight: bool,
     /// Game files: the files that the game uses.
     pub files: Given,
-    /// The app keeps the saved games in a folder of its own (tvOS: no save box and no
-    /// downloads), so Save this game does not name the downloads of a browser.
-    pub saves_in_app: bool,
+    /// The save picker: the label of the button that gives a save to the player
+    /// (`Platform::save_export`), Show folder, and Share files.
+    pub save_export: Option<&'static str>,
+    pub save_folder: bool,
+    pub file_server: bool,
 }
 
 /// The width of New game in two columns, in CSS px.
@@ -298,8 +316,6 @@ pub fn build(
         label: text::close(),
     };
     let cancel = Button::secondary(widget_id::CLOSE, text::cancel()).pad(PadKey::Back);
-    let (save_before, save_after) = text::save_body(extras.saves_in_app);
-    let file = Dialogs::world_file_name();
     let score = dialogs.score().map(|score| score.to_string());
     let message = dialogs.message_paragraphs();
     let blocks = match dialog {
@@ -352,39 +368,13 @@ pub fn build(
                 ]),
             ],
         ),
-        DialogId::SaveGame => {
-            let runs = vec![
-                Run {
-                    text: &save_before,
-                    strong: false,
-                },
-                Run {
-                    text: file,
-                    strong: true,
-                },
-                Run {
-                    text: &save_after,
-                    strong: false,
-                },
-            ];
-            let mut blocks = vec![title(text::save_title()), Block::Text(runs)];
-            if dialogs.cannot_save() {
-                blocks.push(Block::Note(text::cannot_save()));
-            }
-            blocks.push(Block::Buttons(vec![
-                Button::primary(widget_id::CONTINUE, text::save()).disabled(dialogs.cannot_save()),
-                cancel,
-            ]));
-            blocks
+        DialogId::SaveGame | DialogId::OpenGame => {
+            let saving = dialog == DialogId::SaveGame;
+            return Some(save_list::picker(ctx, dialogs, extras, &mut spec, saving));
         }
-        DialogId::OpenGame => vec![
-            title(text::open_title()),
-            sheet::text(text::open_body()),
-            Block::Buttons(vec![
-                Button::primary(widget_id::CONTINUE, text::choose_file()),
-                cancel,
-            ]),
-        ],
+        DialogId::ShareFiles => {
+            return Some(save_list::share_files(ctx, dialogs, extras, &mut spec));
+        }
         DialogId::NoJournal => {
             if extras.close_button {
                 spec.close = Some(close);
@@ -557,9 +547,13 @@ pub fn build(
 
 /// The rows of Game files: the checklist of the files screen.
 fn file_rows(ctx: &SheetCtx<'_>, out: &mut SheetOut, given: &Given) {
-    let Some(slot) = out.slot(FILES_SLOT) else {
-        return;
-    };
+    if let Some(slot) = out.slot(FILES_SLOT) {
+        checklist_in(ctx, out, given, slot);
+    }
+}
+
+/// The checklist of the game files at the top of `slot` (device px), as wide as `slot`.
+fn checklist_in(ctx: &SheetCtx<'_>, out: &mut SheetOut, given: &Given, slot: RectF) {
     let draw = ctx.draw();
     let area = RectF::new(slot.x / draw.s, slot.y / draw.s, slot.width / draw.s, 0.0);
     let (mut items, rows) = files::checklist(&draw, given, area);

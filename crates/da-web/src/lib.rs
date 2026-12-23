@@ -63,6 +63,8 @@ pub struct WebGame {
     ui: Option<ui::WebUi>,
     /// The scripted player of the benchmark (`?bench`), after [`WebGame::bench_start`].
     bench: Option<Autoplay>,
+    /// The saves that the page gives, from `ui_saves_begin` to `ui_saves_end` (`ui.rs`).
+    saves: Vec<da_ui_model::saves::SaveFile>,
 }
 
 #[wasm_bindgen]
@@ -190,6 +192,9 @@ impl WebGame {
 
     /// Keeps the world file of a "Guardar Mundo" for the page.
     fn take_requests(&mut self) {
+        if self.ui.is_some() {
+            return;
+        }
         for request in self.play.take_requests() {
             let Request::SaveWorld { bytes, .. } = request;
             self.world_file = Some(bytes);
@@ -377,6 +382,7 @@ impl WebGame {
             world_file: None,
             ui: None,
             bench: None,
+            saves: Vec::new(),
         }
     }
 }

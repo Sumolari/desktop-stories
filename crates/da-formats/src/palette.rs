@@ -57,9 +57,11 @@ impl Palette {
     /// # Errors
     /// Returns an error when no block, or more than one block, has the shape of a palette.
     pub fn find_in_executable(exe: &[u8]) -> Result<(usize, Self), Error> {
+        let quick = QuickCheck::new(exe);
         let candidates: Vec<(usize, &[u8; PALETTE_LEN])> = exe
             .windows(PALETTE_LEN)
             .enumerate()
+            .filter(|(offset, _)| quick.can_be_palette(*offset))
             .filter_map(|(offset, block)| Some((offset, block.first_chunk::<PALETTE_LEN>()?)))
             .filter(|(_, block)| looks_like_palette(block))
             .collect();
@@ -75,6 +77,42 @@ impl Palette {
     #[must_use]
     pub fn color(&self, index: u8) -> Rgb {
         self.0[usize::from(index)]
+    }
+}
+
+/// Two tables that reject most offsets before [`looks_like_palette`], with the same
+/// result: the check of each offset with a set of 256 colors took 62 ms on the Apple TV HD.
+struct QuickCheck {
+    /// At each byte: the bytes from it, in steps of [`ENTRY_LEN`], that are zero.
+    zeros: Vec<usize>,
+    /// At each byte: the entries up to it, in steps of [`ENTRY_LEN`], whose color differs
+    /// from the entry before.
+    changes: Vec<usize>,
+}
+
+impl QuickCheck {
+    fn new(exe: &[u8]) -> Self {
+        let mut zeros = vec![0; exe.len() + ENTRY_LEN];
+        for at in (0..exe.len()).rev() {
+            if exe[at] == 0 {
+                zeros[at] = zeros[at + ENTRY_LEN] + 1;
+            }
+        }
+        let mut changes = vec![0; exe.len()];
+        for at in ENTRY_LEN..exe.len().saturating_sub(2) {
+            let differs = exe[at..at + 3] != exe[at - ENTRY_LEN..at - ENTRY_LEN + 3];
+            changes[at] = changes[at - ENTRY_LEN] + usize::from(differs);
+        }
+        Self { zeros, changes }
+    }
+
+    /// False when the block at `offset` cannot pass [`looks_like_palette`]: an entry has no
+    /// zero byte, or the block has fewer color changes than [`MIN_DISTINCT_COLORS`] - 1 (a
+    /// block has at most one more color than changes).
+    fn can_be_palette(&self, offset: usize) -> bool {
+        let last = offset + PALETTE_LEN - ENTRY_LEN;
+        self.zeros[offset + 3] >= COLORS
+            && self.changes[last] - self.changes[offset] + 1 >= MIN_DISTINCT_COLORS
     }
 }
 

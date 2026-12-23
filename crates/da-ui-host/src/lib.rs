@@ -11,6 +11,11 @@
 //!    [`UiHost::dirty`] from [`UiHost::cpu_frame`].
 //! 6. After each frame: [`UiHost::cursor`], [`UiHost::take_requests`] and
 //!    [`UiHost::take_a11y`].
+//!
+//! A host with a file system gives its saves folder with [`UiHost::set_save_folder`]: then
+//! [`UiHost`] serves the requests of the saves itself (see [`save_folder`]).
+
+pub mod save_folder;
 
 use std::rc::Rc;
 
@@ -58,6 +63,12 @@ pub struct Timing {
     pub last: [f64; 5],
     /// The part of `last` draw time that the warm-up took (`Renderer::warm`).
     pub last_warm: f64,
+    /// The part of `last` present time that the surface took to give a texture (a wait for
+    /// a free drawable: the display and the GPU are behind, not work of the frame).
+    pub last_wait: f64,
+    /// With [`UiHost::set_measure_gpu`]: the ms from the submit of the last frame until the
+    /// GPU did all of its work.
+    pub last_gpu: f64,
 }
 
 impl Timing {
@@ -111,6 +122,13 @@ pub struct UiHost {
     log: Vec<String>,
     timing: Timing,
     debug: bool,
+    measure_gpu: bool,
+    measure_passes: bool,
+    /// With [`UiHost::set_measure_gpu`]: the passes of the last draw and their GPU ms.
+    last_passes: String,
+    saves: Option<save_folder::SaveFolder>,
+    /// The time zone of the host for the dates of the saves (minutes east of UTC).
+    utc_offset_minutes: i32,
 }
 
 impl UiHost {
@@ -138,7 +156,81 @@ impl UiHost {
             log: Vec::new(),
             timing: Timing::default(),
             debug,
+            measure_gpu: false,
+            measure_passes: false,
+            last_passes: String::new(),
+            saves: None,
+            utc_offset_minutes: 0,
         }
+    }
+
+    /// Debug tool: after each draw, wait for the GPU and measure its time
+    /// ([`Timing::last_gpu`]); with `passes`, the GPU time of each of its passes instead
+    /// ([`Self::last_passes`]: each pass then goes to the GPU alone, with about 2 ms more on
+    /// the Apple TV HD). The waits stop the CPU from working ahead of the GPU, so the frame
+    /// rate can fall; use it only to find where the time goes.
+    pub const fn set_measure_gpu(&mut self, on: bool, passes: bool) {
+        self.measure_gpu = on;
+        self.measure_passes = on && passes;
+    }
+
+    /// The saves of this host are in `folder`; `utc_offset_minutes` is its time zone. Call
+    /// it before the first frame.
+    pub fn set_save_folder(&mut self, folder: save_folder::SaveFolder, utc_offset_minutes: i32) {
+        self.saves = Some(folder);
+        self.utc_offset_minutes = utc_offset_minutes;
+    }
+
+    /// The saves folder of [`Self::set_save_folder`].
+    #[must_use]
+    pub const fn save_folder(&self) -> Option<&save_folder::SaveFolder> {
+        self.saves.as_ref()
+    }
+
+    /// Reads the saves folder again (another program changed it).
+    pub fn reload_saves(&mut self) {
+        if let Some(folder) = &self.saves {
+            self.ui.set_saves(folder.list(), self.utc_offset_minutes);
+        }
+    }
+
+    /// Serves a request of the saves with the saves folder; gives back the other requests,
+    /// and all when the host has no folder.
+    fn serve_save(&mut self, request: HostRequest) -> Option<HostRequest> {
+        if let HostRequest::UploadSavePicture(id) = request {
+            if let Some(output) = self.output.as_mut() {
+                upload(output, self.ui.save_picture(id));
+            }
+            return None;
+        }
+        let Some(folder) = &self.saves else {
+            return Some(request);
+        };
+        let failed = match request {
+            HostRequest::ListSaves => {
+                self.ui.set_saves(folder.list(), self.utc_offset_minutes);
+                Ok(())
+            }
+            HostRequest::WriteSave {
+                name,
+                bytes,
+                picture,
+            } => folder.write(&name, &bytes, picture.as_ref()),
+            HostRequest::DeleteSave { name } => folder.delete(&name),
+            HostRequest::CacheSavePicture {
+                name,
+                modified_ms,
+                picture,
+            } => {
+                folder.cache_picture(&name, modified_ms, &picture);
+                Ok(())
+            }
+            request => return Some(request),
+        };
+        if let Err(error) = failed {
+            self.log.push(format!("saves: {error}"));
+        }
+        None
     }
 
     /// The UI model, for the settings of the host (pointers, notes).
@@ -266,6 +358,8 @@ impl UiHost {
     pub fn frame(&mut self, play: &mut Play, time: std::time::Duration) -> bool {
         self.timing.last = [0.0; 5];
         self.timing.last_warm = 0.0;
+        self.timing.last_wait = 0.0;
+        self.timing.last_gpu = 0.0;
         let start = (self.clock)();
         let out = self.ui.frame(play, time);
         self.timing.frames += 1;
@@ -291,7 +385,11 @@ impl UiHost {
                         upload(output, self.ui.help_picture(play, number));
                     }
                 }
-                request => self.requests.push(request),
+                request => {
+                    if let Some(request) = self.serve_save(request) {
+                        self.requests.push(request);
+                    }
+                }
             }
         }
         if let Some(update) = out.a11y {
@@ -316,6 +414,8 @@ impl UiHost {
         let timing = std::mem::take(&mut self.timing);
         self.timing.last = timing.last;
         self.timing.last_warm = timing.last_warm;
+        self.timing.last_wait = timing.last_wait;
+        self.timing.last_gpu = timing.last_gpu;
         timing
     }
 
@@ -329,6 +429,24 @@ impl UiHost {
     #[must_use]
     pub const fn last_frame_warm(&self) -> f64 {
         self.timing.last_warm
+    }
+
+    /// The ms of the last frame that the surface took to give a texture ([`Timing::last_wait`]).
+    #[must_use]
+    pub const fn last_frame_wait(&self) -> f64 {
+        self.timing.last_wait
+    }
+
+    /// With [`Self::set_measure_gpu`]: the passes of the last draw and the GPU ms of each.
+    #[must_use]
+    pub fn last_passes(&self) -> &str {
+        &self.last_passes
+    }
+
+    /// The GPU ms of the last frame ([`Timing::last_gpu`]).
+    #[must_use]
+    pub const fn last_frame_gpu(&self) -> f64 {
+        self.timing.last_gpu
     }
 
     /// The size of the last scene in device pixels.
@@ -406,7 +524,11 @@ impl UiHost {
     /// Keeps the requests that the last input made (for example `OpenFile`), so that the
     /// host serves them in the event of the press: a browser shows a file box only then.
     fn take_event_requests(&mut self) {
-        self.requests.extend(self.ui.take_requests());
+        for request in self.ui.take_requests() {
+            if let Some(request) = self.serve_save(request) {
+                self.requests.push(request);
+            }
+        }
     }
 
     fn set_output(&mut self, play: &Play, output: Output, choice: String) {
@@ -540,9 +662,20 @@ impl UiHost {
         let Some(output) = self.output.as_mut() else {
             return false;
         };
+        if let AnyRenderer::Gpu(renderer) = output.renderer() {
+            renderer.set_pass_clock(self.measure_passes.then_some(self.clock));
+        }
         let start = (self.clock)();
         self.timing.scenes += 1;
         let result = output.renderer().render(scene, damage);
+        if let AnyRenderer::Gpu(renderer) = output.renderer() {
+            self.last_passes = renderer
+                .take_pass_times()
+                .iter()
+                .map(|(pass, ms)| format!("{pass}: {ms:.1}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+        }
         let render_end = (self.clock)();
         self.timing.add(3, render_end - start);
         let drawn = match result {
@@ -556,10 +689,16 @@ impl UiHost {
         match output {
             Output::Gpu(AnyRenderer::Gpu(renderer), surface) => {
                 self.dirty.clear();
+                if self.measure_gpu {
+                    renderer.wait_for_gpu();
+                    self.timing.last_gpu = (self.clock)() - render_end;
+                }
+                let present_start = (self.clock)();
                 let (width, height) = scaled(self.size, self.scale);
-                let shown = surface.present(renderer, width, height);
-                self.timing.add(4, (self.clock)() - render_end);
-                shown
+                let presented = surface.present(renderer, width, height, self.clock);
+                self.timing.add(4, (self.clock)() - present_start);
+                self.timing.last_wait = presented.wait;
+                presented.shown
             }
             Output::Gpu(..) => false,
             Output::Cpu(_) => {

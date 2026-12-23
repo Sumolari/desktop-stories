@@ -193,6 +193,7 @@ fn build_connected(
         copy: true,
         copied: false,
         files,
+        share: false,
         quit: true,
         minimize: true,
         opener: None,

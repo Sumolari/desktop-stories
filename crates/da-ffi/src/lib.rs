@@ -21,8 +21,10 @@ use da_frontend::{
 };
 use da_input::{Change, Device, GamepadPoller, PointerAction, PointerEvent, Transition, w3c_key};
 
+mod share;
 mod ui;
 
+pub use share::{FileShare, QrCode, ShareFolders, qr_code};
 pub use ui::{
     UiCursor, UiFrameSize, UiHelpTopic, UiMenuCommand, UiPixels, UiPlatform, UiPointerKind,
     UiPointerPhase, UiRequest,
@@ -251,6 +253,12 @@ struct Inner {
     /// The player of the play test ([`Game::playtest_start`]).
     #[cfg(feature = "playtest")]
     pilot: Option<da_pilot::Pilot>,
+    /// The folders of Share files ([`Game::ui_set_save_folders`]) and its server while
+    /// the dialog shows.
+    share_folders: Option<share::ShareFolders>,
+    share: Option<da_file_server::FileServer>,
+    /// Requests of this crate for the app, before those of the UI.
+    ui_requests: Vec<UiRequest>,
 }
 
 impl Inner {
@@ -296,6 +304,9 @@ impl Game {
                 bench: None,
                 #[cfg(feature = "playtest")]
                 pilot: None,
+                share_folders: None,
+                share: None,
+                ui_requests: Vec::new(),
             }),
             ui: std::sync::Mutex::new(None),
         }
@@ -307,6 +318,15 @@ impl Game {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+}
+
+/// Starts the slow work of the launch on threads, before the game and its view are there:
+/// the music SoundFont (the first world waits for it; [`Game::new`] starts it too) and the
+/// GPU device (see [`Game::ui_attach_metal_layer`]). The app calls it once at launch.
+#[uniffi::export]
+pub fn prefetch_launch() {
+    da_frontend::prefetch_sound_font();
+    ui::prefetch_gpu();
 }
 
 /// Whether the game can read `bytes` as its file `name`; `None` when it has no use for a file
@@ -329,6 +349,7 @@ impl Game {
     #[uniffi::constructor]
     pub fn new(daw: &[u8], exe: &[u8], first_zone: u16) -> Result<Self, GameError> {
         use std::hash::{BuildHasher, RandomState};
+        da_frontend::prefetch_sound_font();
         let game = GameData::from_bytes(daw, exe).map_err(failed)?;
         let mut play = Play::new(game, first_zone);
         // RandomState has random keys of the system.

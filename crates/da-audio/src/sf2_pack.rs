@@ -112,20 +112,27 @@ pub fn unpack(packed: &[u8]) -> Result<Vec<u8>, Error> {
         .ok_or(Error::Truncated(KIND))?;
     let mut out = Vec::with_capacity(length);
     out.extend_from_slice(&bytes_around[..sample_start]);
-    let mut samples: Vec<i32> = Vec::with_capacity(count);
     let mut bits = BitReader::new(&packed[stream_start..]);
-    while samples.len() < count {
-        let order = bits.read(ORDER_BITS)? as usize;
+    // The last three samples, for the prediction of `predict`; 0 before the first.
+    let (mut last, mut second, mut third) = (0_i32, 0_i32, 0_i32);
+    let mut done = 0;
+    while done < count {
+        let order = bits.read(ORDER_BITS)?;
         let k = bits.read(K_BITS)?;
-        let end = (samples.len() + BLOCK).min(count);
-        while samples.len() < end {
+        let end = (done + BLOCK).min(count);
+        while done < end {
             let value = (bits.unary()? << k) | bits.read(k)?;
-            let index = samples.len();
-            let sample = predict(&samples, index, order) + unzigzag(value);
-            let sample =
-                i16::try_from(sample).map_err(|_| Error::Unsupported(format!("{KIND} data")))?;
-            samples.push(i32::from(sample));
+            let predicted = match order {
+                1 => last,
+                2 => 2 * last - second,
+                3 => 3 * last - 3 * second + third,
+                _ => 0,
+            };
+            let sample = i16::try_from(predicted + unzigzag(value))
+                .map_err(|_| Error::Unsupported(format!("{KIND} data")))?;
+            (third, second, last) = (second, last, i32::from(sample));
             out.extend(sample.to_le_bytes());
+            done += 1;
         }
     }
     out.extend_from_slice(&bytes_around[sample_start..]);

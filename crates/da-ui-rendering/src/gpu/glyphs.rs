@@ -22,8 +22,9 @@ use rustc_hash::FxHashMap as HashMap;
 use super::context::{GpuContext, GpuDraw};
 use crate::text::{GlyphImage, GlyphKey, GlyphPixels, Text};
 
-/// The side of a new atlas, in texels.
-const FIRST_SIDE: u32 = 512;
+/// The side of a new atlas, in texels: the journal and the HUD at 1080p need more than 512,
+/// and each growth writes all glyphs again.
+const FIRST_SIDE: u32 = 1024;
 /// The largest atlas side that we ask for (the device limit can make it smaller).
 const MAX_SIDE: u32 = 4096;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -386,14 +387,51 @@ impl GlyphDraw {
         self.texture = Some((texture, bind_group));
     }
 
-    fn write_glyph(&self, queue: &wgpu::Queue, key: GlyphKey) {
+    /// Writes all glyphs of the layout in one write of the whole atlas: one copy in place of
+    /// one copy per glyph (thousands after a growth).
+    fn write_all(&self, ctx: &GpuContext) {
+        let Some((texture, _)) = &self.texture else {
+            return;
+        };
+        let side = texture.width() as usize;
+        let mut atlas = vec![0; side * side * 4];
+        for (key, slot) in self.layout.slots() {
+            let Some(image) = self.images.get(&key) else {
+                continue;
+            };
+            let pixels = rgba_pixels(image);
+            let row = slot.width as usize * 4;
+            for (y, source) in pixels
+                .chunks_exact(row)
+                .take(slot.height as usize)
+                .enumerate()
+            {
+                let at = ((slot.y as usize + y) * side + slot.x as usize) * 4;
+                if let Some(out) = atlas.get_mut(at..at + row) {
+                    out.copy_from_slice(source);
+                }
+            }
+        }
+        ctx.write_texture(
+            texture.as_image_copy(),
+            &atlas,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(texture.width() * 4),
+                rows_per_image: Some(texture.height()),
+            },
+            texture.size(),
+        );
+    }
+
+    fn write_glyph(&self, ctx: &GpuContext, key: GlyphKey) {
         let (Some((texture, _)), Some(slot), Some(image)) =
             (&self.texture, self.layout.slot(key), self.images.get(&key))
         else {
             return;
         };
         let pixels = rgba_pixels(image);
-        queue.write_texture(
+        ctx.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture,
                 mip_level: 0,
@@ -499,16 +537,13 @@ impl GpuDraw for GlyphDraw {
         match placed {
             Placed::Added(keys) if !fresh => {
                 for key in keys {
-                    self.write_glyph(&ctx.queue, key);
+                    self.write_glyph(ctx, key);
                 }
             }
             _ => {
                 let layout = &self.layout;
                 self.images.retain(|key, _| layout.slot(*key).is_some());
-                let keys: Vec<GlyphKey> = layout.slots().map(|(key, _)| key).collect();
-                for key in keys {
-                    self.write_glyph(&ctx.queue, key);
-                }
+                self.write_all(ctx);
             }
         }
         let bytes = self.vertex_bytes();

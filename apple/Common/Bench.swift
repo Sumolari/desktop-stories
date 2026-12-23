@@ -342,7 +342,11 @@ final class PerfLog {
 /// focus to the tabs, holds and moves the thumb, and swipes over the tabs, while the app
 /// measures the frames of each step and logs them (`perf-journal:` lines). The steps and
 /// their start times in seconds are in `steps`. `--perf-screens`: the same for Options
-/// and Help (`perf-screens:` lines).
+/// and Help (`perf-screens:` lines). The work of a frame does not count the wait for a free
+/// drawable (the display and the GPU are behind); `wait` gives it. `--perf-gpu` also
+/// waits for the GPU after each draw and gives its time (`gpu`); `--perf-passes` gives the
+/// GPU time of each pass of the slow frames (`perf-passes:` lines). The frame rate can then
+/// fall.
 final class PerfScript {
     private struct Step {
         let name: String
@@ -418,11 +422,34 @@ final class PerfScript {
     private var frameStart: Double?
     private var intervals: [Double] = []
     private var work: [Double] = []
+    private var waits: [Double] = []
+    private var gpu: [Double] = []
 
     private init(game: Game, steps: [Step], label: String) {
         self.game = game
         self.steps = steps
         self.label = label
+    }
+
+    /// The frame graph of debug builds draws each 100 ms: off while the script runs, as in
+    /// a release build. The value before the script, to put back at the end.
+    private var graphWas: Bool?
+
+    private func setUp() {
+        let arguments = ProcessInfo.processInfo.arguments
+        let passes = arguments.contains("--perf-passes")
+        if passes || arguments.contains("--perf-gpu") {
+            game.uiMeasureGpu(on: true, passes: passes)
+        }
+        graphWas = game.toggles().first { $0.name == "frame-stats" }?.on
+        try? game.setToggle(name: "frame-stats", on: false)
+    }
+
+    private func tearDown() {
+        game.uiMeasureGpu(on: false, passes: false)
+        if let graphWas {
+            try? game.setToggle(name: "frame-stats", on: graphWas)
+        }
     }
 
     static func fromArguments(game: Game) -> PerfScript? {
@@ -443,6 +470,9 @@ final class PerfScript {
     /// The start of a frame: the remote of this moment. True while the script runs: the
     /// real gamepads must then stay quiet, as their idle state would lift the thumb.
     func frame(now: Double) -> Bool {
+        if self.begin == nil {
+            setUp()
+        }
         let begin = self.begin ?? now
         self.begin = begin
         let seconds = (now - begin) / 1000
@@ -455,6 +485,7 @@ final class PerfScript {
             index += 1
             if index == steps.count - 1 {
                 print("\(label): done")
+                tearDown()
             } else if let menu = steps[index].menu {
                 game.uiMenu(command: menu, timeMs: now)
             }
@@ -475,15 +506,25 @@ final class PerfScript {
 
     func frameDone() {
         guard let frameStart, let begin, index < steps.count - 1 else { return }
-        let ms = GameSession.now - frameStart
+        let last = game.uiLastFrame()
+        let wait = last.count > 6 ? last[6] : 0
+        let ms = GameSession.now - frameStart - wait
         work.append(ms)
-        // A frame of more than 15 ms leaves too little time at 50 Hz: what took the time.
-        if ms > 15 {
-            let parts = game.uiLastFrame().map { String(format: "%.1f", $0) }
+        waits.append(wait)
+        if last.count > 7, last[7] > 0 {
+            gpu.append(last[7])
+        }
+        // The goal: no frame with more than 8 ms of work.
+        if ms > 8 {
+            let parts = last.map { String(format: "%.1f", $0) }
             print(String(
-                format: "perf-slow: %@ +%.2f s: work %.1f ms; ui fog upload draw present warm %@",
+                format: "perf-slow: %@ +%.2f s: work %.1f ms; ui fog upload draw present warm wait gpu %@",
                 steps[index].name, (frameStart - begin) / 1000 - steps[index].start, ms,
                 parts.joined(separator: " ")))
+        }
+        let passes = game.uiLastPasses()
+        if ms > 8, !passes.isEmpty {
+            print("perf-passes: \(steps[index].name): \(passes)")
         }
     }
 
@@ -491,18 +532,25 @@ final class PerfScript {
         let name = steps[index].name
         let sortedIntervals = intervals.sorted()
         let sortedWork = work.sorted()
+        let sortedWaits = waits.sorted()
+        let sortedGpu = gpu.sorted()
         func at(_ values: [Double], _ part: Double) -> Double {
             values.isEmpty ? 0 : values[min(values.count - 1, Int(Double(values.count) * part))]
         }
         let seconds = steps[index + 1].start - steps[index].start
         print(String(
             format: "%@: %@: %.1f fps; interval p50 %.1f p95 %.1f max %.1f ms; "
-                + "work mean %.2f p95 %.2f max %.2f ms; %@",
+                + "work mean %.2f p95 %.2f max %.2f ms; wait p95 %.1f max %.1f; "
+                + "gpu p50 %.1f p95 %.1f max %.1f (%d); %@",
             label, name, Double(intervals.count) / seconds, at(sortedIntervals, 0.5),
             at(sortedIntervals, 0.95), sortedIntervals.last ?? 0,
             sortedWork.isEmpty ? 0 : sortedWork.reduce(0, +) / Double(sortedWork.count),
-            at(sortedWork, 0.95), sortedWork.last ?? 0, game.uiTiming()))
+            at(sortedWork, 0.95), sortedWork.last ?? 0, at(sortedWaits, 0.95),
+            sortedWaits.last ?? 0, at(sortedGpu, 0.5), at(sortedGpu, 0.95), sortedGpu.last ?? 0,
+            sortedGpu.count, game.uiTiming()))
         intervals = []
         work = []
+        waits = []
+        gpu = []
     }
 }

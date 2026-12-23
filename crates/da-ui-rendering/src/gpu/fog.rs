@@ -299,7 +299,7 @@ pub(super) fn texture(
 
 pub(super) fn write(ctx: &GpuContext, texture: &wgpu::Texture, rgba: &[u8]) {
     let size = texture.size();
-    ctx.queue.write_texture(
+    ctx.write_texture(
         texture.as_image_copy(),
         rgba,
         wgpu::TexelCopyBufferLayout {

@@ -13,10 +13,10 @@ use std::time::Duration;
 
 use da_engine::GameEnd;
 use da_formats::help::Help;
-use da_frontend::ItemKind;
+use da_frontend::{ItemKind, WorldSummary};
 use da_input::{Control, GamepadButton};
 use da_ui_model::dialogs::{
-    DialogCore, DialogId, Dialogs, GameView, SeedKey, SeedPad, dialog_placement,
+    DialogCore, DialogId, Dialogs, GameView, SeedKey, SeedPad, ShareState, dialog_placement,
 };
 use da_ui_model::focus_look::{self, FocusLook};
 use da_ui_model::hud::{HudItem, TILES_PER_ROW};
@@ -24,6 +24,7 @@ use da_ui_model::input::gamepad_ids::PadFamily;
 use da_ui_model::input::prompts::PromptSymbol;
 use da_ui_model::input::symbols::{KeyCap, gamepad_glyph};
 use da_ui_model::layout::{Insets, Viewport, compute_layout};
+use da_ui_model::saves::{PICTURE_SIDE, SaveFile, SavePicture};
 use da_ui_model::screens::dialog_view::{self, DialogExtras, widget_id};
 use da_ui_model::screens::files::Given;
 use da_ui_model::screens::sheet::SheetCtx;
@@ -100,11 +101,79 @@ fn dialogs(dialog: DialogId, can_save: bool) -> Dialogs {
             ];
             dialogs.follow_game(&mut core, &mut stack, time);
         }
+        DialogId::SaveGame | DialogId::OpenGame => {
+            dialogs.saves_mut().set(saves(), 60);
+            let summaries = [
+                Some(WorldSummary {
+                    goal: Some("Ídolo de oro".to_owned()),
+                    puzzles: 12,
+                    solved: 7,
+                }),
+                Some(WorldSummary {
+                    goal: None,
+                    puzzles: 9,
+                    solved: 0,
+                }),
+                None,
+            ];
+            for (index, summary) in summaries.iter().enumerate() {
+                dialogs.saves_mut().read(index, summary.as_ref(), None);
+            }
+            let _ = dialogs.open(&mut core, &mut stack, dialog, time);
+        }
+        DialogId::ShareFiles => {
+            let _ = dialogs.open(&mut core, &mut stack, dialog, time);
+            dialogs.set_share(ShareState::Running {
+                url: "http://192.168.1.20:8080".to_owned(),
+                code: "4821".to_owned(),
+            });
+        }
         _ => {
             let _ = dialogs.open(&mut core, &mut stack, dialog, time);
         }
     }
     dialogs
+}
+
+/// Three saves: two with a thumbnail (stripes of two colors), the last one broken.
+fn saves() -> Vec<SaveFile> {
+    let thumb = |a: [u8; 3], b: [u8; 3]| {
+        let side = PICTURE_SIDE as usize;
+        let rgba = (0..side * side)
+            .flat_map(|at| {
+                let [r, g, bl] = if ((at % side) / 24).is_multiple_of(2) {
+                    a
+                } else {
+                    b
+                };
+                [r, g, bl, 255]
+            })
+            .collect();
+        Some(SavePicture {
+            width: PICTURE_SIDE,
+            height: PICTURE_SIDE,
+            rgba,
+        })
+    };
+    let file = |name: &str, modified_ms, picture| SaveFile {
+        name: name.to_owned(),
+        modified_ms,
+        bytes: vec![1, 2, 3],
+        picture,
+    };
+    vec![
+        file(
+            "SAVE0003.WLD",
+            1_797_982_200_000,
+            thumb([180, 140, 60], [70, 110, 40]),
+        ),
+        file(
+            "SAVE0002.WLD",
+            1_797_900_000_000,
+            thumb([60, 90, 150], [200, 190, 160]),
+        ),
+        file("SAVE0001.WLD", 1_797_000_000_000, None),
+    ]
 }
 
 /// The files of Game files: all but the help.
@@ -331,7 +400,9 @@ fn draw_picture(picture: &Picture, state: &Dialogs) -> Pixmap {
         items_scroll: None,
         seed_spotlight,
         files: files(),
-        saves_in_app: false,
+        save_export: None,
+        save_folder: !viewport.tv,
+        file_server: viewport.tv,
     };
     let sheet = dialog_view::build(&ctx, state, dialog, &extras).expect("a dialog sheet");
     #[expect(
@@ -362,6 +433,15 @@ fn draw_picture(picture: &Picture, state: &Dialogs) -> Pixmap {
     renderer.set_device_pixel_ratio(1.0);
     renderer.set_text(Rc::clone(&text));
     renderer.set_texture(TextureId::Tiles, tiles());
+    for index in 0..state.saves().rows().len() {
+        let Some(TextureId::Picture { id, .. }) = state.saves().texture(index) else {
+            continue;
+        };
+        let picture = state.saves().picture(id).expect("the picture of a texture");
+        let texture =
+            Texture::new(picture.width, picture.height, picture.rgba).expect("a thumbnail size");
+        renderer.set_texture(picture.texture, texture);
+    }
     if over_the_hud {
         renderer.set_texture(TextureId::Art, hud_picture());
     }
@@ -461,6 +541,39 @@ fn save_game_when_the_game_cannot_save() {
 #[test]
 fn open_game() {
     check(DialogId::OpenGame, true, "open-game");
+}
+
+#[test]
+fn share_files() {
+    check(DialogId::ShareFiles, true, "share-files");
+}
+
+/// The save picker on the TV, with Share files and the focus on the second save.
+#[test]
+fn open_game_on_tv() {
+    let tv = Viewport::new(1920.0, 1080.0, 1.0)
+        .with_tv(true)
+        .with_safe_area(Insets {
+            top: 60.0,
+            right: 80.0,
+            bottom: 60.0,
+            left: 80.0,
+        });
+    let picture = Picture {
+        viewport: tv,
+        dialog: DialogId::OpenGame,
+        can_save: true,
+        count: 5,
+        focus: dialog_view::save_list::row_id(1),
+        xbox: true,
+        over_the_hud: false,
+        seed_spotlight: false,
+        lifted: true,
+    };
+    check_golden(
+        "dialog-open-game-tv-1920x1080",
+        &draw_picture(&picture, &dialogs(DialogId::OpenGame, true)),
+    );
 }
 
 #[test]

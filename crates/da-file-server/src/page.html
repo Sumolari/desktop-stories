@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="{{lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}}</title>
+<style>
+  :root { color-scheme: dark; --gold: #d9a441; --ink: #efe6d2; --muted: #b5a88c; --panel: #221c15; --line: #4a3e2c; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #14100c; color: var(--ink); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 22px; letter-spacing: .08em; text-transform: uppercase; margin: 0 0 20px; }
+  h2 { font-size: 16px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin: 28px 0 10px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+  form { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  input[type=text] { font: inherit; font-size: 22px; letter-spacing: .2em; width: 9em; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--line); background: #15110d; color: var(--ink); }
+  button, .button { font: inherit; font-weight: 600; padding: 8px 14px; border-radius: 10px; border: 1px solid var(--line); background: #2c241b; color: var(--ink); cursor: pointer; text-decoration: none; display: inline-block; }
+  button.primary { background: var(--gold); color: #1b140c; border-color: var(--gold); }
+  button.danger { color: #f0a08c; }
+  ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+  li { display: flex; align-items: center; gap: 12px; padding: 8px; border: 1px solid var(--line); border-radius: 12px; background: #1a1510; }
+  li img, li .thumb { width: 56px; height: 56px; border-radius: 8px; image-rendering: pixelated; background: #0f0c09; flex: none; }
+  li .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  li .name small { display: block; color: var(--muted); }
+  .drop { margin-top: 28px; border: 2px dashed var(--line); border-radius: 14px; padding: 28px 16px; text-align: center; color: var(--muted); }
+  .drop.over { border-color: var(--gold); color: var(--ink); }
+  #status { min-height: 1.5em; margin-top: 12px; }
+  .error { color: #f0a08c; }
+  .empty { color: var(--muted); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title"></h1>
+  <section id="login" class="card" hidden>
+    <form id="code-form">
+      <label for="code" id="code-label"></label>
+      <input id="code" type="text" inputmode="numeric" autocomplete="off" maxlength="6">
+      <button class="primary" type="submit">OK</button>
+    </form>
+    <p id="code-error" class="error" hidden></p>
+  </section>
+  <section id="files" hidden>
+    <h2 id="saves-title"></h2>
+    <ul id="saves"></ul>
+    <h2 id="game-title"></h2>
+    <ul id="game"></ul>
+    <div class="drop" id="drop">
+      <p id="drop-text"></p>
+      <label class="button"><span id="choose"></span><input id="picker" type="file" multiple hidden></label>
+    </div>
+    <p id="status"></p>
+  </section>
+  <p id="closed" class="error" hidden></p>
+</main>
+<script>
+"use strict";
+const T = {{texts}};
+const text = (id, file) => (T[id] || id).replace("{file}", file || "");
+const $ = (id) => document.getElementById(id);
+let code = new URLSearchParams(location.search).get("code") || sessionStorage.getItem("code") || "";
+
+$("title").textContent = text("title");
+$("code-label").textContent = text("code-prompt");
+$("saves-title").textContent = text("saves");
+$("game-title").textContent = text("game-files");
+$("drop-text").textContent = text("drop");
+$("choose").textContent = text("choose");
+
+const api = (path, options = {}) =>
+  fetch("/api/" + path, { ...options, headers: { "X-Code": code, ...(options.headers || {}) } });
+
+function status(message, error) {
+  $("status").textContent = message;
+  $("status").className = error ? "error" : "";
+}
+
+function row(kind, entry) {
+  const li = document.createElement("li");
+  if (kind === "saves") {
+    const img = document.createElement("img");
+    img.alt = "";
+    img.src = "/api/thumbs/" + encodeURIComponent(entry.name) + "?code=" + code + "&v=" + entry.modified;
+    img.onerror = () => { img.removeAttribute("src"); img.className = "thumb"; };
+    li.append(img);
+  }
+  const name = document.createElement("div");
+  name.className = "name";
+  name.textContent = entry.name;
+  const small = document.createElement("small");
+  small.textContent = new Date(entry.modified).toLocaleString() + " · " + Math.max(1, Math.round(entry.size / 1024)) + " KB";
+  name.append(small);
+  const download = document.createElement("a");
+  download.className = "button";
+  download.textContent = text("download");
+  download.href = "/api/" + kind + "/" + encodeURIComponent(entry.name) + "?code=" + code;
+  download.download = entry.name;
+  const remove = document.createElement("button");
+  remove.className = "danger";
+  remove.textContent = text("delete");
+  remove.onclick = async () => {
+    if (!confirm(text("delete-ask", entry.name))) return;
+    const answer = await api(kind + "/" + encodeURIComponent(entry.name), { method: "DELETE" });
+    if (!answer.ok) status(text("failed", entry.name), true);
+    refresh();
+  };
+  li.append(name, download, remove);
+  return li;
+}
+
+function fill(kind, entries) {
+  const list = $(kind);
+  list.replaceChildren(...entries.map((entry) => row(kind, entry)));
+  if (entries.length === 0) {
+    const li = document.createElement("li");
+    li.className = "empty";
+    li.textContent = text("empty");
+    list.append(li);
+  }
+}
+
+let shown = "";
+async function refresh() {
+  let answer;
+  try {
+    answer = await api("files");
+  } catch (error) {
+    $("files").hidden = true;
+    $("closed").hidden = false;
+    $("closed").textContent = text("closed");
+    return;
+  }
+  if (answer.status === 403) {
+    sessionStorage.removeItem("code");
+    $("files").hidden = true;
+    $("login").hidden = false;
+    if (code) {
+      $("code-error").hidden = false;
+      $("code-error").textContent = text("code-wrong");
+    }
+    return;
+  }
+  const json = await answer.text();
+  sessionStorage.setItem("code", code);
+  $("login").hidden = true;
+  $("closed").hidden = true;
+  $("files").hidden = false;
+  if (json === shown) return;
+  shown = json;
+  const files = JSON.parse(json);
+  fill("saves", files.saves);
+  fill("game", files.game);
+}
+
+async function send(files) {
+  for (const file of files) {
+    const kind = /\.wld$/i.test(file.name) ? "saves" : "game";
+    try {
+      const answer = await api(kind + "/" + encodeURIComponent(file.name), { method: "PUT", body: file });
+      if (answer.ok) status(text("sent", file.name));
+      else if (answer.status === 422) status(text("refused", file.name), true);
+      else status(text("failed", file.name), true);
+    } catch (error) {
+      status(text("failed", file.name), true);
+    }
+  }
+  refresh();
+}
+
+$("code-form").onsubmit = (event) => {
+  event.preventDefault();
+  code = $("code").value.trim();
+  refresh();
+};
+$("picker").onchange = () => { send([...$("picker").files]); $("picker").value = ""; };
+const drop = $("drop");
+drop.ondragover = (event) => { event.preventDefault(); drop.classList.add("over"); };
+drop.ondragleave = () => drop.classList.remove("over");
+drop.ondrop = (event) => {
+  event.preventDefault();
+  drop.classList.remove("over");
+  send([...event.dataTransfer.files]);
+};
+if (location.search) history.replaceState(null, "", "/");
+refresh();
+// Only with a good code: each wrong code counts against the lock of the server.
+setInterval(() => { if (!$("files").hidden) refresh(); }, 3000);
+</script>
+</body>
+</html>

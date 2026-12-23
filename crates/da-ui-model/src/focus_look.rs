@@ -82,7 +82,8 @@ pub fn resolve(parts: &mut Vec<Part>, look: Option<FocusLook>) {
         {
             continue;
         }
-        let items = std::mem::take(&mut part.items);
+        let capacity = part.items.len();
+        let items = std::mem::replace(&mut part.items, Vec::with_capacity(capacity));
         for item in items {
             match (item, look) {
                 (DrawItem::Lift(control), Some(look)) => {

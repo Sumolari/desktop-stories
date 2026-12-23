@@ -150,8 +150,16 @@ final class GameHost: NSObject {
                 }
             case .changeFiles:
                 changeFiles()
-            case .saveFile(let name, let bytes):
-                save(name: name, bytes: bytes)
+            case .openSavesFolder:
+                NSWorkspace.shared.open(GameFiles.savesFolder)
+            case .gameFilesChanged:
+                session.gameFilesChanged()
+            case .restartGame:
+                // Only Share files of tvOS asks for it.
+                break
+            case .exportSave:
+                // Show folder gives the files on macOS: the picker has no Export here.
+                break
             case .openUrl(let url):
                 if let url = URL(string: url) {
                     NSWorkspace.shared.open(url)
@@ -172,13 +180,9 @@ final class GameHost: NSObject {
                 view.window?.miniaturize(nil)
             }
         }
-        for case .saveWorld(let name, let bytes) in game.takeRequests() {
-            save(name: name, bytes: bytes)
-        }
     }
 
     private var openBox: NSOpenPanel?
-    private var saveBox: NSSavePanel?
 
     private func makeFileBoxes() {
         let world = UTType(filenameExtension: "wld", conformingTo: .data) ?? .data
@@ -188,11 +192,6 @@ final class GameHost: NSObject {
             box.canChooseDirectories = false
             box.allowedContentTypes = [world]
             openBox = box
-        }
-        if saveBox == nil {
-            let box = NSSavePanel()
-            box.allowedContentTypes = [world]
-            saveBox = box
         }
     }
 
@@ -207,19 +206,6 @@ final class GameHost: NSObject {
                   let bytes = try? Data(contentsOf: url)
             else { return }
             done(bytes)
-        }
-    }
-
-    private func save(name: String, bytes: Data) {
-        guard let window = view.window else { return }
-        makeFileBoxes()
-        guard let box = saveBox else { return }
-        box.nameFieldStringValue = name
-        let resume = session.pauseForPanel()
-        box.beginSheetModal(for: window) { response in
-            resume()
-            guard response == .OK, let url = box.url else { return }
-            try? bytes.write(to: url)
         }
     }
 

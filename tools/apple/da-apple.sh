@@ -2,7 +2,7 @@
 # The Apple app (apple/README.md). Subcommands:
 #   core               build the Rust core and the Swift bindings (build-core.sh)
 #   project            make apple/DeskAdv.xcodeproj from apple/project.yml (XcodeGen)
-#   build [PLATFORM]   build the app without signing; PLATFORM is ios, tvos, macos or all
+#   build [PLATFORM]   build the app without signing (so without iCloud); PLATFORM is ios, tvos, macos or all
 #   release            build the release apps of macOS: universal, arm64 and x86_64
 #   playtest           build the macOS app for the play test (crates/da-playtest)
 #   open               open the project in Xcode
@@ -27,7 +27,7 @@ build() {
   xcode /usr/bin/xcodebuild -quiet -project "$apple/DeskAdv.xcodeproj" -scheme "$scheme" \
     -configuration Debug -destination "$destination" \
     -derivedDataPath "${3:-$apple/build/DerivedData}" \
-    CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+    CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO DA_ICLOUD=NO build
   echo "da-apple: built $scheme"
 }
 

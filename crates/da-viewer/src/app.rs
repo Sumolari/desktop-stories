@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use da_frontend::{Play, Request};
+use da_frontend::Play;
 use da_ui_host::UiHost;
+use da_ui_host::save_folder::SaveFolder;
 use da_ui_model::input::InputEvent;
 use da_ui_model::ui::{Cursor, HostRequest, Platform};
 use sdl3::EventPump;
@@ -144,6 +145,10 @@ impl App {
         host.ui_mut().set_pointers(false, true);
         host.ui_mut().set_game_files(files::given(game_folder));
         host.ui_mut().set_title_art(Some(da_title_logo::ART));
+        match SaveFolder::new(saves_folder(&data_folder), data_folder.join("Thumbnails")) {
+            Ok(folder) => host.set_save_folder(folder, utc_offset_minutes()),
+            Err(error) => eprintln!("saves: no folder ({error})"),
+        }
         let languages: Vec<String> = sys_locale::get_locales().collect();
         host.ui_mut().set_system_languages(&languages);
         // The original starts a game in a new world at its start, without a key.
@@ -408,7 +413,14 @@ impl App {
         for request in self.host.take_requests() {
             match request {
                 HostRequest::OpenFile => self.open_box(),
-                HostRequest::SaveFile { name, bytes } => self.save_box(&name, bytes),
+                HostRequest::OpenSavesFolder => {
+                    if let Some(folder) = self.host.save_folder() {
+                        let url = file_url(folder.path());
+                        if let Err(error) = sdl3::url::open_url(&url) {
+                            eprintln!("{url}: {error}");
+                        }
+                    }
+                }
                 HostRequest::OpenUrl(url) => {
                     if let Err(error) = sdl3::url::open_url(&url) {
                         eprintln!("{url}: {error}");
@@ -429,12 +441,18 @@ impl App {
                 HostRequest::UploadGamePicture
                 | HostRequest::UploadTiles
                 | HostRequest::UploadPicture(_)
-                | HostRequest::RetrySoundFont => {}
+                | HostRequest::RetrySoundFont
+                // `UiHost` serves the saves with its folder; a desktop has no Export and no
+                // Share files.
+                | HostRequest::ListSaves
+                | HostRequest::WriteSave { .. }
+                | HostRequest::DeleteSave { .. }
+                | HostRequest::CacheSavePicture { .. }
+                | HostRequest::UploadSavePicture(_)
+                | HostRequest::ExportSave { .. }
+                | HostRequest::ShareFiles(_)
+                | HostRequest::RestartGame => {}
             }
-        }
-        let saves = lock(&self.play).take_requests();
-        for Request::SaveWorld { name, bytes } in saves {
-            self.save_box(name, bytes);
         }
         next
     }
@@ -442,11 +460,6 @@ impl App {
     fn open_box(&mut self) {
         let resume = self.pause_for_box();
         self.files.open(&self.screen, resume);
-    }
-
-    fn save_box(&mut self, name: &str, bytes: Vec<u8>) {
-        let resume = self.pause_for_box();
-        self.files.save(&self.screen, name, bytes, resume);
     }
 
     /// The game pauses while a file box shows. Gives whether the end of the box ends the
@@ -457,9 +470,9 @@ impl App {
         resume
     }
 
-    /// Writes or reads the files that the player chose in the boxes.
+    /// Opens the world file that the player chose in the box.
     fn serve_files(&mut self) {
-        while let Ok(FileChoice { path, save, resume }) = self.files.receiver.try_recv() {
+        while let Ok(FileChoice { path, resume }) = self.files.receiver.try_recv() {
             if resume {
                 if self.screen.window().has_input_focus() {
                     self.set_paused(false);
@@ -468,11 +481,8 @@ impl App {
                 }
             }
             let Some(path) = path else { continue };
-            let done = match save {
-                Some(bytes) => std::fs::write(&path, bytes),
-                None => std::fs::read(&path)
-                    .map(|bytes| self.host.open_file(&mut lock(&self.play), &bytes, now())),
-            };
+            let done = std::fs::read(&path)
+                .map(|bytes| self.host.open_file(&mut lock(&self.play), &bytes, now()));
             if let Err(error) = done {
                 eprintln!("{}: {error}", path.display());
             }
@@ -494,12 +504,10 @@ fn cursors() -> Vec<(Cursor, sdl3::mouse::Cursor)> {
     .collect()
 }
 
-/// The answer of a file box.
+/// The answer of the open box.
 struct FileChoice {
     /// The file, or `None` when the player canceled.
     path: Option<PathBuf>,
-    /// The bytes to write, or `None` for a file to open.
-    save: Option<Vec<u8>>,
     resume: bool,
 }
 
@@ -523,28 +531,12 @@ impl FileBoxes {
     }
 
     /// The function that gets the answer of a box.
-    fn answer(&self, save: Option<Vec<u8>>, resume: bool) -> dialog::DialogCallback {
+    fn answer(&self, resume: bool) -> dialog::DialogCallback {
         let sender = self.sender.clone();
-        let mut save = Some(save);
         Box::new(move |result, _| {
             let path = result.ok().and_then(|paths| paths.into_iter().next());
-            let choice = FileChoice {
-                path,
-                save: save.take().flatten(),
-                resume,
-            };
-            sender.send(choice).ok();
+            sender.send(FileChoice { path, resume }).ok();
         })
-    }
-
-    fn save(&self, screen: &Screen, name: &str, bytes: Vec<u8>, resume: bool) {
-        let shown = dialog::show_save_file_dialog(
-            &WORLD_FILTERS,
-            Some(name),
-            screen.window(),
-            self.answer(Some(bytes), resume),
-        );
-        self.check(shown, resume);
     }
 
     fn open(&self, screen: &Screen, resume: bool) {
@@ -553,7 +545,7 @@ impl FileBoxes {
             None::<&Path>,
             false,
             screen.window(),
-            self.answer(None, resume),
+            self.answer(resume),
         );
         self.check(shown, resume);
     }
@@ -562,12 +554,43 @@ impl FileBoxes {
     fn check(&self, shown: Result<(), dialog::DialogError>, resume: bool) {
         if let Err(error) = shown {
             eprintln!("no file box: {error}");
-            let choice = FileChoice {
-                path: None,
-                save: None,
-                resume,
-            };
-            self.sender.send(choice).ok();
+            self.sender.send(FileChoice { path: None, resume }).ok();
         }
     }
+}
+
+/// The folder of the saves: Saved Games on Windows, else `Saves` in the folder of the app.
+fn saves_folder(data_folder: &Path) -> PathBuf {
+    #[cfg(windows)]
+    if let Ok(folder) = sdl3::filesystem::get_user_folder(sdl3::filesystem::Folder::SAVEDGAMES) {
+        return folder.join("DeskAdv");
+    }
+    data_folder.join("Saves")
+}
+
+/// The time zone of the system now, in minutes east of UTC.
+fn utc_offset_minutes() -> i32 {
+    jiff::tz::TimeZone::system()
+        .to_offset(jiff::Timestamp::now())
+        .seconds()
+        / 60
+}
+
+/// A `file:` URL of `path`, for the file manager of the system.
+fn file_url(path: &Path) -> String {
+    use std::fmt::Write as _;
+    let text = path.to_string_lossy().replace('\\', "/");
+    let mut url = String::from(if text.starts_with('/') {
+        "file://"
+    } else {
+        "file:///"
+    });
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~:".contains(&byte) {
+            url.push(char::from(byte));
+        } else {
+            let _ = write!(url, "%{byte:02X}");
+        }
+    }
+    url
 }

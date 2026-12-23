@@ -421,6 +421,8 @@ pub struct SheetOut {
     pub list: Option<ListScroll>,
     /// The field in the spotlight, when one is.
     pub spotlight: Option<Spotlight>,
+    /// The ids of the model pictures that the sheet shows (the save thumbnails).
+    pub pictures: Vec<u32>,
 }
 
 /// A field in the spotlight ([`Field::spotlight`]), in device px.

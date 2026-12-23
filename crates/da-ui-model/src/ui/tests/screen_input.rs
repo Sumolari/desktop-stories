@@ -516,7 +516,7 @@ fn a_held_key_of_a_screen_gives_no_repeat_to_the_game() {
 
 #[test]
 fn shift_tab_goes_back_round_the_controls_of_a_dialog() {
-    let (mut ui, mut play) = opened(DialogId::OpenGame);
+    let (mut ui, mut play) = opened(DialogId::Replay);
     let mut order = vec![ui.focus];
     tap(&mut ui, &mut play, "Tab", 10);
     order.push(ui.focus);

@@ -210,7 +210,7 @@ impl ImageDraw {
         if !texture.fits_at(origin, (old.width, old.height)) {
             return;
         }
-        ctx.queue.write_texture(
+        ctx.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &old.texture,
                 mip_level: 0,
@@ -471,7 +471,7 @@ fn upload(
 /// Puts `rgba` (premultiplied, the size of `texture`) in `texture`.
 fn write(ctx: &GpuContext, texture: &wgpu::Texture, rgba: &[u8]) {
     let size = texture.size();
-    ctx.queue.write_texture(
+    ctx.write_texture(
         texture.as_image_copy(),
         rgba,
         wgpu::TexelCopyBufferLayout {

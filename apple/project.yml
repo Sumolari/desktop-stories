@@ -26,6 +26,19 @@ settings:
     INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.adventure-games
     # XcodeGen turns this on for iOS and tvOS only.
     DEAD_CODE_STRIPPING: YES
+    # iCloud sync of the saves and the game files (Common/CloudFiles.swift): YES gives the
+    # entitlement of the target (DA_ICLOUD_ENTITLEMENTS) and the container in Info.plist
+    # (DACloudContainer). Set YES only when the developer account has the container
+    # iCloud.dev.deskadv.app and the App ID has iCloud: else the signing of each device
+    # build fails. Xcode checks the signing with the value of this file, not with a
+    # command-line value. On macOS it needs a Developer ID or App Store profile too:
+    # macOS stops an app with iCloud entitlements and no provisioning profile.
+    DA_ICLOUD: NO
+    DA_CLOUD_CONTAINER_YES: iCloud.dev.deskadv.app
+    DA_CLOUD_CONTAINER_NO: ""
+    DA_CLOUD_CONTAINER: $(DA_CLOUD_CONTAINER_$(DA_ICLOUD))
+    DA_ICLOUD_ENTITLEMENTS_NO: ""
+    CODE_SIGN_ENTITLEMENTS: $(DA_ICLOUD_ENTITLEMENTS_$(DA_ICLOUD))
   configs:
     Release:
       # Remove the symbols in each release build, not only in an archive. The dSYM file
@@ -69,7 +82,7 @@ targets:
     templates: [App]
     platform: iOS
     # The UIKit host of the Rust UI.
-    sources: [iOS]
+    sources: [iOS, UIKitCommon]
     # XcodeGen writes this file; Xcode adds the keys of the INFOPLIST_KEY settings.
     info:
       path: iOS/Info.plist
@@ -81,6 +94,7 @@ targets:
         # iPhone: the display link may run above 60 Hz on a ProMotion screen (Apple,
         # "Optimizing iPhone and iPad apps to support ProMotion displays").
         CADisableMinimumFrameDurationOnPhone: true
+        DACloudContainer: $(DA_CLOUD_CONTAINER)
         # Game Mode: LSSupportsGameMode from iOS 18.6, GCSupportsGameMode before.
         LSSupportsGameMode: true
         GCSupportsGameMode: true
@@ -93,6 +107,7 @@ targets:
         PRODUCT_NAME: DeskAdv
         # The icon set of iOS/Assets.xcassets: one 1024 px square, iOS rounds the corners.
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        DA_ICLOUD_ENTITLEMENTS_YES: iOS/DeskAdv.entitlements
         # The one team of the developer account (an individual team).
         DEVELOPMENT_TEAM: YOUR_TEAM_ID
         TARGETED_DEVICE_FAMILY: "1,2"
@@ -104,20 +119,30 @@ targets:
         INFOPLIST_KEY_UIRequiresFullScreen: NO
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
         INFOPLIST_KEY_GCSupportsControllerUserInteraction: YES
+        # The Files app and the Finder show Documents, with the folder Saves of the picker.
         INFOPLIST_KEY_UIFileSharingEnabled: YES
-        INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: NO
+        INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
   DeskAdv-tvOS:
     templates: [App]
     platform: tvOS
     # The UIKit host of the Rust UI.
-    sources: [tvOS]
+    sources: [tvOS, UIKitCommon]
+    info:
+      path: tvOS/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        DACloudContainer: $(DA_CLOUD_CONTAINER)
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.deskadv.app
         PRODUCT_NAME: DeskAdv
         DEVELOPMENT_TEAM: YOUR_TEAM_ID
+        DA_ICLOUD_ENTITLEMENTS_YES: tvOS/DeskAdv.entitlements
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_GCSupportsControllerUserInteraction: YES
+        # One scene (`AppDelegate` gives its delegate): tvOS 27 needs the scene life cycle.
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         # Rust has no standard library for an x86_64 tvOS simulator.
         "EXCLUDED_ARCHS[sdk=appletvsimulator*]": x86_64
   DeskAdv-macOS:
@@ -133,6 +158,7 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         # The languages of the app: iOS shows the language choice of the app in Settings.
         CFBundleLocalizations: [en, es]
+        DACloudContainer: $(DA_CLOUD_CONTAINER)
         # Game Mode (macOS 26 and later).
         LSSupportsGameMode: true
         # The files of the original game, so that the app icon in the Dock takes them
@@ -164,3 +190,4 @@ targets:
         ENABLE_USER_SELECTED_FILES: readwrite
         ENABLE_HARDENED_RUNTIME: YES
         CODE_SIGN_IDENTITY: "-"
+        DA_ICLOUD_ENTITLEMENTS_YES: macOS/DeskAdv-iCloud.entitlements

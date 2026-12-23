@@ -41,7 +41,9 @@ use da_input::{
 use da_render::{BubbleButton, MissingTile, TextView};
 use da_session::Session;
 
-pub use crate::audio::{AUDIO_RATE, DRIVER_FILES, MAX_VOLUME, Synthesizer, Volume};
+pub use crate::audio::{
+    AUDIO_RATE, DRIVER_FILES, MAX_VOLUME, Synthesizer, Volume, prefetch_sound_font,
+};
 pub use crate::autoplay::{Autoplay, AutoplayStats, BENCHMARK_SEEDS};
 pub use crate::frame_stats::{FrameRates, FrameStats};
 pub use crate::game_files::check_game_file;
@@ -64,8 +66,8 @@ pub use da_enhancements::ITEM_PLACEHOLDER;
 use da_formats::help::Help as HelpFile;
 pub use da_i18n::{Language, LanguageChoice};
 pub use da_render::{
-    BlockedTiles, Edge, OldZone, RING_SIZE, RingEdges, RingFrame, RingPicture, RingRect, RingStep,
-    RingStyle, RingTiles, RingZone, TRANSPARENT_INDEX,
+    BlockedTiles, Edge, OldZone, RING_SIZE, RgbImage, RingEdges, RingFrame, RingPicture, RingRect,
+    RingStep, RingStyle, RingTiles, RingZone, TRANSPARENT_INDEX,
 };
 
 /// The timer of the text dialog (`SetTimer`, `seg4:0xC5DC`). At each tick it scrolls the
@@ -353,6 +355,16 @@ pub struct Play {
     /// The tiles of the mentions by their names in capitals, for [`Play::mention_named`].
     mentions_by_name: std::collections::HashMap<String, u16>,
     ui_input: ui_bindings::UiInput,
+}
+
+/// What the save picker shows of a world file ([`Play::world_file_summary`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorldSummary {
+    /// The name of the item that the story asks for, if the world has one.
+    pub goal: Option<String>,
+    /// The puzzles of the world (its gates and the goal) and how many are solved.
+    pub puzzles: usize,
+    pub solved: usize,
 }
 
 /// Something that only the front end can do, for a command of the original.
@@ -1401,6 +1413,34 @@ impl Play {
         scene.start_up_image = false;
         scene.zone_change_frame = None;
         game_area(&self.game, &scene)
+    }
+
+    /// The goal and the puzzles of the world file `bytes`, for the save picker. `None` for
+    /// a file that is not a world.
+    #[must_use]
+    pub fn world_file_summary(&self, bytes: &[u8]) -> Option<WorldSummary> {
+        let file = save_extension::split(bytes);
+        let state =
+            world_file::load(file.original, &self.game, Random::from(CRand::new(1))).ok()?;
+        let map = state.world.map.as_ref();
+        let gates = map.map_or(0, |map| {
+            map.cells.iter().filter(|c| c.gate.is_some()).count()
+        });
+        let solved = map.map_or(0, |map| {
+            map.cells
+                .iter()
+                .filter(|cell| cell.gate.is_some() && cell.solved)
+                .count()
+        });
+        let goal = map
+            .and_then(|map| map.goal_item)
+            .map(|item| self.item_name(item).to_owned())
+            .filter(|name| !name.is_empty());
+        Some(WorldSummary {
+            goal,
+            puzzles: gates,
+            solved,
+        })
     }
 
     /// "Abrir Mundo" with the file that the front end read: a new game in the world of

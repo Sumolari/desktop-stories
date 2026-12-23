@@ -5,6 +5,10 @@
 //! texture and draws it as one quad in the shadow color. An inner shadow also keeps the shape
 //! coverage (a second mask with no blur) and multiplies by it, as the CPU clips to the shape.
 //!
+//! The parameters of the shadows of a frame go in one uniform buffer, one slot each (a
+//! dynamic offset); each mask keeps one bind group. A new buffer and a new bind group for
+//! each shadow that moved cost much on the Apple TV HD.
+//!
 //! Use: [`ShadowDraw::push`] for each shadow item (it gives the range to draw), then
 //! [`GpuDraw::upload`] and [`GpuDraw::draw`] as for each [`GpuDraw`]. Call
 //! [`ShadowDraw::keep_only`] with the keys of the scene: it drops the masks that were not used
@@ -81,6 +85,12 @@ fn fs(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 /// The byte size of `Params` in [`SHADER`]: four `vec4<f32>`.
 const PARAMS_SIZE: u64 = 64;
 
+/// The distance between two parameter slots: the largest `min_uniform_buffer_offset_alignment`.
+const SLOT_BYTES: usize = 256;
+
+/// The smallest parameter buffer: the slots of 64 shadows.
+const MIN_PARAMS_BYTES: u64 = 64 * SLOT_BYTES as u64;
+
 /// One alpha mask on the GPU: an `R8` texture at 1 / `factor` of the mask size (see
 /// [`ShadowMask`]); the shader scales it up as `crate::blur::scale_up` does.
 struct GpuMask {
@@ -104,36 +114,18 @@ struct Entry {
     texture: GpuMask,
     /// For an inner shadow: the coverage of the shape and its mask.
     clip: Option<(ShadowMask, GpuMask)>,
-    groups: Groups,
+    group: KeptGroup,
 }
 
-/// The bind groups of one mask by their parameters ([`params`]), the last used last: a
-/// shadow that does not move uses the same bind group in each frame. The groups go with
-/// their mask, so a group never shows an old mask.
-#[derive(Default)]
-struct Groups(Vec<([u32; 16], wgpu::BindGroup)>);
+/// The bind group of a mask, with the [`ShadowDraw::generation`] of the parameter buffer
+/// that it binds. The group goes with its mask, so a group never shows an old mask.
+type KeptGroup = Option<(u64, wgpu::BindGroup)>;
 
-/// The bind groups that a mask keeps: enough for a few shadows of one key at other places.
-const KEPT_GROUPS: usize = 4;
-
-impl Groups {
-    /// The bind group of `params`; `make` makes it when the mask has none.
-    fn get(
-        &mut self,
-        params: &[f32; 16],
-        make: impl FnOnce() -> wgpu::BindGroup,
-    ) -> wgpu::BindGroup {
-        let key = params.map(f32::to_bits);
-        let group = match self.0.iter().position(|(kept, _)| *kept == key) {
-            Some(at) => self.0.remove(at).1,
-            None => make(),
-        };
-        if self.0.len() == KEPT_GROUPS {
-            self.0.remove(0);
-        }
-        self.0.push((key, group.clone()));
-        group
-    }
+/// One shadow of the frame: the key of its mask, and the byte offset of its parameters.
+struct Item {
+    key: CacheKey,
+    image: bool,
+    offset: u32,
 }
 
 impl Entry {
@@ -156,14 +148,22 @@ pub struct ShadowDraw {
     no_clip: GpuMask,
     entries: HashMap<CacheKey, Entry>,
     /// The masks of [`ImageShadow`]s, with the texture slot of their picture.
-    image_entries: HashMap<CacheKey, (TextureSlot, ShadowMask, GpuMask, Groups)>,
+    image_entries: HashMap<CacheKey, (TextureSlot, ShadowMask, GpuMask, KeptGroup)>,
     /// The alpha of each texture (white, premultiplied) that an [`ImageShadow`] can use. The
     /// game view changes at each frame and casts no shadow, so it is not kept.
     alphas: HashMap<TextureSlot, Pixmap>,
     /// The frames that used each kept mask.
     recent: Recent,
-    /// One bind group for each shadow of the frame, in push order.
-    items: Vec<wgpu::BindGroup>,
+    /// The shadows of the frame, in push order.
+    items: Vec<Item>,
+    /// The parameters of [`Self::items`], one slot each.
+    params: Vec<u8>,
+    buffer: Option<wgpu::Buffer>,
+    /// Grows at each new [`Self::buffer`]: the bind groups of an older one are no use.
+    generation: u64,
+    /// The bind group and the offset of each item, from [`GpuDraw::upload`]; `None` for a
+    /// mask that went.
+    groups: Vec<Option<(wgpu::BindGroup, u32)>>,
 }
 
 impl ShadowDraw {
@@ -189,7 +189,7 @@ impl ShadowDraw {
                         visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                         ty: wgpu::BindingType::Buffer {
                             ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
+                            has_dynamic_offset: true,
                             min_binding_size: wgpu::BufferSize::new(PARAMS_SIZE),
                         },
                         count: None,
@@ -210,35 +210,40 @@ impl ShadowDraw {
             recent: Recent::new(),
             alphas: HashMap::new(),
             items: Vec::new(),
+            params: Vec::new(),
+            buffer: None,
+            generation: 0,
+            groups: Vec::new(),
         }
     }
 
     /// Adds `shadow` to the frame. Makes its mask if its key is new. Gives the range to draw;
     /// an empty range if the shape has no area.
     pub fn push(&mut self, ctx: &GpuContext, shadow: &Shadow) -> Range<u32> {
-        let group = self.bind_group(ctx, shadow);
-        self.push_group(group)
+        let values = self.shape_params(ctx, shadow);
+        self.push_item(shadow.mask_key(), false, values)
     }
 
     /// Adds `shadow` (the shadow of the alpha of a picture) to the frame, as
     /// [`ShadowDraw::push`].
     pub fn push_image(&mut self, ctx: &GpuContext, shadow: &ImageShadow) -> Range<u32> {
-        let group = self.image_bind_group(ctx, shadow);
-        self.push_group(group)
+        let values = self.image_params(ctx, shadow);
+        self.push_item(shadow.mask_key(), true, values)
     }
 
-    fn push_group(&mut self, group: Option<wgpu::BindGroup>) -> Range<u32> {
+    fn push_item(&mut self, key: CacheKey, image: bool, values: Option<[f32; 16]>) -> Range<u32> {
         let at = u32::try_from(self.items.len()).unwrap_or(u32::MAX);
-        match group {
-            Some(bind_group) => {
-                self.items.push(bind_group);
-                at..at + 1
-            }
-            None => at..at,
-        }
+        let (Some(values), Ok(offset)) = (values, u32::try_from(self.params.len())) else {
+            return at..at;
+        };
+        self.params.extend(f32_bytes(&values));
+        self.params.resize(offset as usize + SLOT_BYTES, 0);
+        self.items.push(Item { key, image, offset });
+        at..at + 1
     }
 
-    fn bind_group(&mut self, ctx: &GpuContext, shadow: &Shadow) -> Option<wgpu::BindGroup> {
+    /// The parameters of `shadow`; makes its mask if its key is new.
+    fn shape_params(&mut self, ctx: &GpuContext, shadow: &Shadow) -> Option<[f32; 16]> {
         let entry = match self.entries.entry(shadow.mask_key()) {
             Slot::Occupied(slot) => slot.into_mut(),
             Slot::Vacant(slot) => slot.insert(Entry::new(ctx, shadow)?),
@@ -249,43 +254,32 @@ impl ShadowDraw {
             None => None,
         };
         let (clip_mask, clip_origin) = clip.unwrap_or((&self.no_clip, (0, 0)));
-        let values = params(
+        Some(params(
             (&entry.texture, origin),
             (clip_mask, clip_origin),
             clip.is_some(),
             shadow.color,
-        );
-        let texture = &entry.texture;
-        Some(entry.groups.get(&values, || {
-            params_group(ctx, &self.layout, &values, texture, clip_mask)
-        }))
+        ))
     }
 
-    fn image_bind_group(
-        &mut self,
-        ctx: &GpuContext,
-        shadow: &ImageShadow,
-    ) -> Option<wgpu::BindGroup> {
+    /// The parameters of `shadow`; makes its mask if its key is new.
+    fn image_params(&mut self, ctx: &GpuContext, shadow: &ImageShadow) -> Option<[f32; 16]> {
         let slot = TextureSlot::from(shadow.image.texture);
-        let (_, mask, texture, groups) = match self.image_entries.entry(shadow.mask_key()) {
+        let (_, mask, texture, _) = match self.image_entries.entry(shadow.mask_key()) {
             Slot::Occupied(entry) => entry.into_mut(),
             Slot::Vacant(entry) => {
                 let mask = ShadowMask::of_image(self.alphas.get(&slot)?, shadow)?;
                 let texture = upload_mask(ctx, &mask);
-                entry.insert((slot, mask, texture, Groups::default()))
+                entry.insert((slot, mask, texture, None))
             }
         };
         let origin = mask.image_origin(shadow);
-        let values = params(
+        Some(params(
             (texture, origin),
             (&self.no_clip, (0, 0)),
             false,
             shadow.color,
-        );
-        let texture = &*texture;
-        Some(groups.get(&values, || {
-            params_group(ctx, &self.layout, &values, texture, &self.no_clip)
-        }))
+        ))
     }
 
     /// Keeps the alpha of `texture` for the shadows of its pictures, and drops the masks
@@ -398,29 +392,26 @@ fn params(
     params
 }
 
-/// The bind group of one shadow: its [`params`], its mask and its clip mask.
+/// The bind group of one mask: the parameter buffer (at a dynamic offset), the mask and
+/// its clip mask.
 fn params_group(
     ctx: &GpuContext,
     layout: &wgpu::BindGroupLayout,
-    params: &[f32; 16],
+    buffer: &wgpu::Buffer,
     mask: &GpuMask,
     clip: &GpuMask,
 ) -> wgpu::BindGroup {
-    let buffer = wgpu::util::DeviceExt::create_buffer_init(
-        &ctx.device,
-        &wgpu::util::BufferInitDescriptor {
-            label: Some("shadow params"),
-            contents: &f32_bytes(params),
-            usage: wgpu::BufferUsages::UNIFORM,
-        },
-    );
     ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("shadow"),
         layout,
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
-                resource: buffer.as_entire_binding(),
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(PARAMS_SIZE),
+                }),
             },
             wgpu::BindGroupEntry {
                 binding: 1,
@@ -437,21 +428,80 @@ fn params_group(
 impl GpuDraw for ShadowDraw {
     fn begin_frame(&mut self) {
         self.items.clear();
+        self.params.clear();
     }
 
-    /// The masks and the parameters go to the GPU in [`ShadowDraw::push`].
-    fn upload(&mut self, _ctx: &GpuContext) {}
+    /// The masks go to the GPU in [`ShadowDraw::push`]; the parameters go here.
+    fn upload(&mut self, ctx: &GpuContext) {
+        self.groups.clear();
+        if self.items.is_empty() {
+            return;
+        }
+        let size = self.params.len() as u64;
+        if self
+            .buffer
+            .as_ref()
+            .is_none_or(|buffer| buffer.size() < size)
+        {
+            self.buffer = Some(ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("shadow params"),
+                size: size.next_power_of_two().max(MIN_PARAMS_BYTES),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+            self.generation += 1;
+        }
+        let Self {
+            layout,
+            no_clip,
+            entries,
+            image_entries,
+            items,
+            params,
+            buffer: Some(buffer),
+            generation,
+            groups,
+            ..
+        } = self
+        else {
+            return;
+        };
+        ctx.write_buffer(buffer, params);
+        for item in items.iter() {
+            let found = if item.image {
+                image_entries
+                    .get_mut(&item.key)
+                    .map(|(_, _, texture, kept)| (&*texture, &*no_clip, kept))
+            } else {
+                entries.get_mut(&item.key).map(|entry| {
+                    let clip = entry.clip.as_ref().map_or(&*no_clip, |(_, clip)| clip);
+                    (&entry.texture, clip, &mut entry.group)
+                })
+            };
+            groups.push(found.map(|(mask, clip, kept)| {
+                let group = match kept {
+                    Some((made, group)) if made == generation => group.clone(),
+                    _ => {
+                        let group = params_group(ctx, layout, buffer, mask, clip);
+                        *kept = Some((*generation, group.clone()));
+                        group
+                    }
+                };
+                (group, item.offset)
+            }));
+        }
+    }
 
     fn draw(&self, _ctx: &GpuContext, pass: &mut wgpu::RenderPass<'_>, range: Range<u32>) {
         for index in range {
-            let Some(bind_group) = usize::try_from(index)
+            let Some(Some((bind_group, offset))) = usize::try_from(index)
                 .ok()
-                .and_then(|index| self.items.get(index))
+                .and_then(|index| self.groups.get(index))
             else {
                 continue;
             };
             pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(1, bind_group, &[]);
+            pass.set_bind_group(1, bind_group, &[*offset]);
             pass.draw(0..6, 0..1);
         }
     }
@@ -472,7 +522,7 @@ impl Entry {
             mask,
             texture,
             clip,
-            groups: Groups::default(),
+            group: None,
         })
     }
 }
@@ -520,7 +570,7 @@ fn upload(ctx: &GpuContext, alpha: &[u8], width: u32, height: u32) -> GpuMask {
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
-    ctx.queue.write_texture(
+    ctx.write_texture(
         texture.as_image_copy(),
         alpha,
         wgpu::TexelCopyBufferLayout {

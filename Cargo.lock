@@ -544,8 +544,10 @@ name = "da-ffi"
 version = "0.1.0"
 dependencies = [
  "da-engine",
+ "da-file-server",
  "da-formats",
  "da-frontend",
+ "da-i18n",
  "da-input",
  "da-pilot",
  "da-title-logo",
@@ -556,6 +558,10 @@ dependencies = [
  "uniffi",
  "wgpu",
 ]
+
+[[package]]
+name = "da-file-server"
+version = "0.1.0"
 
 [[package]]
 name = "da-formats"
@@ -718,6 +724,7 @@ dependencies = [
  "da-frontend",
  "da-i18n",
  "da-input",
+ "qrcodegen",
 ]
 
 [[package]]
@@ -751,6 +758,7 @@ dependencies = [
  "da-ui-host",
  "da-ui-model",
  "da-ui-rendering",
+ "jiff",
  "pollster",
  "raw-window-handle",
  "sdl3",
@@ -1336,10 +1344,12 @@ checksum = "379ed44bd4e16d3926160e2b3a78b79ca0952ef5c037f124f554842ba272ef92"
 dependencies = [
  "jiff-core",
  "jiff-static",
+ "jiff-tzdb-platform",
  "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+ "windows-link",
 ]
 
 [[package]]
@@ -1361,6 +1371,21 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "jiff-tzdb"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
+
+[[package]]
+name = "jiff-tzdb-platform"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc65b284afcfa8f6cf189c7274c805505314a7ab975c60e1f548bff56525420e"
+dependencies = [
+ "jiff-tzdb",
 ]
 
 [[package]]
@@ -2048,6 +2073,12 @@ dependencies = [
  "prost-types",
  "thiserror",
 ]
+
+[[package]]
+name = "qrcodegen"
+version = "1.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4339fc7a1021c9c1621d87f5e3505f2805c8c105420ba2f2a4df86814590c142"
 
 [[package]]
 name = "quote"

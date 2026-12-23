@@ -24,8 +24,10 @@ playtest = ["dep:da-pilot"]
 
 [dependencies]
 da-engine = { path = "../da-engine" }
+da-file-server = { path = "../da-file-server" }
 da-formats = { path = "../da-formats" }
 da-frontend = { path = "../da-frontend" }
+da-i18n = { path = "../da-i18n" }
 da-input = { path = "../da-input" }
 da-pilot = { path = "../da-pilot", optional = true }
 da-ui-host = { path = "../da-ui-host" }

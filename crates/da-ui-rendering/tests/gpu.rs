@@ -787,6 +787,114 @@ fn frames_from_the_kept_lower_parts_equal_whole_frames() {
     }
 }
 
+/// A damaged rect over a backdrop starts from the kept picture of the lower parts: the
+/// frames have the pixels of the same scenes drawn whole. The top square moves in a small
+/// half-clear layer, so that the rect also holds a layer.
+#[test]
+fn a_damaged_rect_over_a_backdrop_draws_as_a_whole_frame() {
+    let Some(mut kept) = gpu() else {
+        return;
+    };
+    let mut last: Option<IntRect> = None;
+    let mut parts_drawn = 0;
+    for (index, top) in [10.0, 10.0, 30.0, 50.0, 52.0, 52.0, 90.0]
+        .into_iter()
+        .enumerate()
+    {
+        let mut scene = backdrop_with_top(0, 50.0, top);
+        let items = &mut scene.parts.last_mut().expect("a top part").items;
+        items.insert(
+            0,
+            DrawItem::PushLayer(da_ui_model::Layer {
+                opacity: 128,
+                filter: None,
+                cache: None,
+                transform: None,
+                fade: None,
+            }),
+        );
+        items.push(DrawItem::PopLayer);
+        #[expect(clippy::cast_possible_truncation, reason = "a small test position")]
+        let square = IntRect::new(top as i32 - 2, 28, 20, 20);
+        let damage = match last.replace(square) {
+            Some(old) if index > 1 => {
+                parts_drawn += 1;
+                let mut damage = Damage::default();
+                damage.add(old.union(&square));
+                damage
+            }
+            _ => Damage::full(scene.width, scene.height),
+        };
+        kept.render(&scene, &damage)
+            .expect("the GPU draws the scene");
+        let mut whole = gpu().expect("a second renderer");
+        whole
+            .render(&scene, &Damage::full(scene.width, scene.height))
+            .expect("the GPU draws the scene");
+        let (got, want) = (kept.read_pixels().unwrap(), whole.read_pixels().unwrap());
+        let worst = pixel_diffs(&got, &want).max().unwrap_or(0);
+        assert!(worst <= 1, "frame {index}: a channel differs by {worst}");
+    }
+    assert!(parts_drawn > 0);
+}
+
+/// A frame that draws only a damaged rect, in a part with a small layer whose items are
+/// out of that rect, has the pixels of the scene drawn whole (the layer must not take a
+/// target of the scene size with the stencil of the rect).
+#[test]
+fn a_damaged_rect_beside_a_small_layer_draws_as_a_whole_frame() {
+    let Some(mut kept) = gpu() else {
+        return;
+    };
+    let layer = DrawItem::PushLayer(da_ui_model::Layer {
+        opacity: 128,
+        filter: None,
+        cache: None,
+        transform: None,
+        fade: None,
+    });
+    let shape = |x, y, size| da_ui_model::Shape::Rect(scenes::rect(x, y, size, size));
+    let mut last: Option<IntRect> = None;
+    for (index, left) in [10.0, 14.0, 18.0, 22.0].into_iter().enumerate() {
+        let mut scene = Scene::new(320, 240);
+        let bounds = IntRect::new(0, 0, scene.width, scene.height);
+        scene.parts.push(da_ui_model::Part {
+            id: da_ui_model::PartId(0),
+            bounds,
+            items: vec![scenes::fill(shape(0.0, 0.0, 320.0), scenes::BLUE)],
+        });
+        scene.parts.push(da_ui_model::Part {
+            id: da_ui_model::PartId(1),
+            bounds,
+            items: vec![
+                layer.clone(),
+                scenes::fill(shape(240.0, 160.0, 40.0), scenes::GOLD),
+                DrawItem::PopLayer,
+                scenes::fill(shape(left, 20.0, 16.0), scenes::GOLD),
+            ],
+        });
+        #[expect(clippy::cast_possible_truncation, reason = "a small test position")]
+        let square = IntRect::new(left as i32 - 1, 19, 18, 18);
+        let damage = match last.replace(square) {
+            Some(old) => {
+                let mut damage = Damage::default();
+                damage.add(old.union(&square));
+                damage
+            }
+            None => Damage::full(scene.width, scene.height),
+        };
+        kept.render(&scene, &damage)
+            .expect("the GPU draws the scene");
+        let mut whole = gpu().expect("a second renderer");
+        whole
+            .render(&scene, &Damage::full(scene.width, scene.height))
+            .expect("the GPU draws the scene");
+        let (got, want) = (kept.read_pixels().unwrap(), whole.read_pixels().unwrap());
+        let worst = pixel_diffs(&got, &want).max().unwrap_or(0);
+        assert!(worst <= 1, "frame {index}: a channel differs by {worst}");
+    }
+}
+
 /// The shadows of the alpha of pictures, straight, turned and half clear.
 /// The GPU blurs a texture of half the size with sampled weights; the CPU blurs at the full
 /// size with three boxes. The pixels stay in the tolerance.

@@ -13,10 +13,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private var host: GameHost?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        prefetchLaunch()
         // One game window: no tab bar and no tab items in the View and Window menus.
         NSWindow.allowsAutomaticWindowTabbing = false
         NSApplication.shared.mainMenu = menu()
         startOrAsk()
+        CloudFiles.shared?.start { [weak self] changes in self?.cloudChanged(changes) }
         if Playtest.folder == nil {
             NSApplication.shared.activate(ignoringOtherApps: true)
         }
@@ -211,6 +213,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+
+    /// iCloud brought other game files: the files window of the first start and Options show
+    /// them.
+    private func cloudChanged(_ changes: CloudFiles.Changes) {
+        guard changes.game else { return }
+        if host == nil, filesWindow != nil {
+            showFilesWindow()
+        }
+        host?.session.gameFilesChanged()
+    }
+
+    /// The last saves go to iCloud before the app ends, for 5 seconds at most.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let cloud = CloudFiles.shared else { return .terminateNow }
+        var answered = false
+        let answer = {
+            guard !answered else { return }
+            answered = true
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        cloud.sync(answer)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: answer)
+        return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {

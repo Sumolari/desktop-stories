@@ -39,7 +39,18 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
         becomeFirstResponder()
         if session == nil && filesView == nil {
             start()
+            CloudFiles.shared?.start { [weak self] changes in self?.cloudChanged(changes) }
         }
+    }
+
+    /// iCloud brought other game files: the files screen of the first start and Options show
+    /// them.
+    private func cloudChanged(_ changes: CloudFiles.Changes) {
+        guard changes.game else { return }
+        if session == nil, filesView != nil {
+            showFiles()
+        }
+        session?.gameFilesChanged()
     }
 
     // MARK: Start
@@ -207,6 +218,18 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
         if background {
             session?.saveProfile()
             keepGame()
+            syncCloudInBackground()
+        }
+    }
+
+    /// The last saves go to iCloud: the background task asks for the time.
+    private func syncCloudInBackground() {
+        guard let cloud = CloudFiles.shared else { return }
+        let task = UIApplication.shared.beginBackgroundTask(withName: "iCloud sync")
+        cloud.sync {
+            if task != .invalid {
+                UIApplication.shared.endBackgroundTask(task)
+            }
         }
     }
 
@@ -310,8 +333,16 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
                 openWorld { session.game.uiOpenFile(bytes: $0, timeMs: GameSession.now) }
             case .changeFiles:
                 changeFiles()
-            case .saveFile(let name, let bytes):
+            case .exportSave(let name, let bytes):
                 save(name: name, bytes: bytes)
+            case .gameFilesChanged:
+                session.gameFilesChanged()
+            case .restartGame:
+                // Only Share files of tvOS asks for it.
+                break
+            case .openSavesFolder:
+                // The Files app shows the saves folder: the picker has no Show folder here.
+                break
             case .openUrl(let url):
                 if let url = URL(string: url) {
                     UIApplication.shared.open(url)
@@ -328,9 +359,6 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
                 // itself.
                 break
             }
-        }
-        for case .saveWorld(let name, let bytes) in session.game.takeRequests() {
-            save(name: name, bytes: bytes)
         }
     }
 

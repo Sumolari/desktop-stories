@@ -13,6 +13,8 @@ da-formats = { path = "../da-formats" }
 da-frontend = { path = "../da-frontend", default-features = false }
 da-i18n = { path = "../da-i18n" }
 da-input = { path = "../da-input" }
+# The QR code of Share files (MIT).
+qrcodegen = "1.8"
 
 [dev-dependencies]
 da-engine = { path = "../da-engine", features = ["test-support"] }

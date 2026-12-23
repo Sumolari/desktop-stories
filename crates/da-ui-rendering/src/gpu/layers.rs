@@ -2,7 +2,7 @@
 //! this module blends the texture into the target below with the opacity and the filter, turned
 //! by the transform of the layer (with bilinear filtering).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use da_ui_model::{Filter, IntRect, Layer};
@@ -19,6 +19,12 @@ const ATTRIBUTES: [wgpu::VertexAttribute; 3] =
 /// The layer composites of a frame.
 pub struct LayerDraw {
     pipeline: wgpu::RenderPipeline,
+    /// For passes with one sample and no stencil (`GpuRenderer::encode`).
+    plain_pipeline: wgpu::RenderPipeline,
+    /// The starts of the composites with no turn and no fade: their edges are on whole
+    /// pixels, so their samples are all in or all out, and they draw the same pixels with
+    /// one sample.
+    plain: HashSet<u32>,
     floats: Vec<f32>,
     buffer: Option<wgpu::Buffer>,
     groups: HashMap<u32, wgpu::BindGroup>,
@@ -34,8 +40,18 @@ impl LayerDraw {
             attributes: &ATTRIBUTES,
         })];
         let pipeline = ctx.pipeline("layer", &module, &buffers, &[&ctx.texture_layout]);
+        let plain_pipeline = ctx.pipeline_with(
+            "layer plain",
+            &module,
+            &buffers,
+            &[&ctx.texture_layout],
+            None,
+            true,
+        );
         Self {
             pipeline,
+            plain_pipeline,
+            plain: HashSet::new(),
             floats: Vec::new(),
             buffer: None,
             groups: HashMap::new(),
@@ -136,8 +152,37 @@ impl LayerDraw {
         }
         self.groups
             .insert(start, ctx.texture_bind_group(view, sampler));
+        if layer.transform.is_none() && layer.fade.is_none() {
+            self.plain.insert(start);
+        }
         let count = u32::try_from(self.floats.len() / FLOATS).unwrap_or(u32::MAX);
         start..count
+    }
+
+    /// True when the composite of `range` has its edges on whole pixels (no turn, no fade).
+    #[must_use]
+    pub fn is_plain(&self, range: &Range<u32>) -> bool {
+        self.plain.contains(&range.start)
+    }
+
+    /// Draws a composite of [`Self::is_plain`] into a pass with one sample and no stencil.
+    pub fn draw_plain(&self, pass: &mut wgpu::RenderPass<'_>, range: Range<u32>) {
+        self.draw_with(pass, range, &self.plain_pipeline);
+    }
+
+    fn draw_with(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        range: Range<u32>,
+        pipeline: &wgpu::RenderPipeline,
+    ) {
+        let (Some(buffer), Some(group)) = (&self.buffer, self.groups.get(&range.start)) else {
+            return;
+        };
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(1, group, &[]);
+        pass.set_vertex_buffer(0, buffer.slice(..));
+        pass.draw(range, 0..1);
     }
 }
 
@@ -145,6 +190,7 @@ impl GpuDraw for LayerDraw {
     fn begin_frame(&mut self) {
         self.floats.clear();
         self.groups.clear();
+        self.plain.clear();
     }
 
     fn upload(&mut self, ctx: &GpuContext) {
@@ -152,12 +198,6 @@ impl GpuDraw for LayerDraw {
     }
 
     fn draw(&self, _ctx: &GpuContext, pass: &mut wgpu::RenderPass<'_>, range: Range<u32>) {
-        let (Some(buffer), Some(group)) = (&self.buffer, self.groups.get(&range.start)) else {
-            return;
-        };
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(1, group, &[]);
-        pass.set_vertex_buffer(0, buffer.slice(..));
-        pass.draw(range, 0..1);
+        self.draw_with(pass, range, &self.pipeline);
     }
 }

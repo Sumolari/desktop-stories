@@ -12,16 +12,17 @@
 //! Port of `web/ui/screens/dialogs/model.js` and of the state parts of `dialogs.js` and
 //! `pages.js` (commit `43f7f98`).
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use da_engine::GameEnd;
-use da_engine::world_file;
 use da_formats::help::{Help as HelpFile, Span, Topic};
 use da_frontend::{BindingTable, Chord, Play, UiAction};
 use da_input::KeyCode;
 
 use crate::hit::FocusDirection;
 use crate::layout::OptionsPopup;
+use crate::saves::Saves;
 use crate::screens::{ScreenCore, ScreenId, ScreenKey, ScreenStack};
 
 /// The dialogs and pages. Options links to the first five.
@@ -48,6 +49,9 @@ pub enum DialogId {
     /// The files that the game uses, and the button that changes them
     /// ([`DialogEffect::ChangeFiles`]).
     GameFiles,
+    /// The address, the QR code and the code of the file server of the app (tvOS): other
+    /// devices download, add and delete saves and game files while it shows.
+    ShareFiles,
 }
 
 impl DialogId {
@@ -69,6 +73,7 @@ impl DialogId {
             Self::Quit => text::quit_title(),
             Self::Replay => text::replay_title(),
             Self::GameFiles => text::game_files(),
+            Self::ShareFiles => da_i18n::text("share-files-title"),
         }
     }
 
@@ -106,8 +111,6 @@ pub mod text {
         save = "dialog-save",
         cannot_save = "dialog-cannot-save",
         open_title = "dialog-open-title",
-        open_body = "dialog-open-body",
-        choose_file = "dialog-choose-file",
         no_journal_title = "dialog-no-journal-title",
         no_journal_body = "dialog-no-journal-body",
         continue_ = "dialog-continue",
@@ -137,23 +140,6 @@ pub mod text {
         replay_body = "dialog-replay-body",
         game_files = "dialog-game-files",
         change_files = "dialog-change-files",
-    }
-
-    /// The body of Save this game, split at the file name: the text before it and after it.
-    /// `in_app`: the app keeps the file in a folder of its own, not in the downloads.
-    #[must_use]
-    pub fn save_body(in_app: bool) -> (String, String) {
-        const MARK: &str = "\u{1}";
-        let id = if in_app {
-            "dialog-save-body-device"
-        } else {
-            "dialog-save-body"
-        };
-        let body = da_i18n::text_with(id, &[("file", MARK.into())]);
-        match body.split_once(MARK) {
-            Some((before, after)) => (before.to_owned(), after.to_owned()),
-            None => (body, String::new()),
-        }
     }
 }
 
@@ -736,6 +722,16 @@ pub enum DialogButton {
     PauseOptions,
     /// The Items list: selects the item at this index of the inventory.
     Item(usize),
+    /// The save picker: row `n` (in Save, row 0 is "New save"). A press selects it; a
+    /// press on the selected row saves or opens.
+    SaveRow(usize),
+    SaveDelete,
+    SaveExport,
+    /// The file box of the system (or of the browser) for a file that is not in the list.
+    SaveOtherFile,
+    SaveFolder,
+    /// Opens Share files over the picker or Options.
+    ShareFiles,
 }
 
 /// A scroll of the page that shows (Help).
@@ -770,6 +766,14 @@ pub enum DialogEffect {
     Quit,
     /// Game files: the host shows its files screen.
     ChangeFiles,
+    /// The save picker: delete the selected save (the second press of Delete).
+    DeleteSave,
+    /// The save picker: download (web) or share (iOS) the selected save.
+    ExportSave,
+    /// The save picker: show the folder of the saves in the file manager of the system.
+    OpenSavesFolder,
+    /// Share files: Restart.
+    RestartGame,
 }
 
 /// The result of a key in a dialog.
@@ -882,13 +886,31 @@ pub struct Dialogs {
     help: HelpNavigation,
     /// Help: the topic of the open popup note.
     help_note: Option<usize>,
-    /// About: the notices, made one time.
-    notices: Option<String>,
+    /// About: the notices, made one time (shared: the UI keeps a copy of the dialogs of the
+    /// last frame).
+    notices: Option<Arc<str>>,
     /// The license notice of the title art ([`Self::set_art_notice`]).
     art_notice: &'static str,
-    /// The host has the file boxes of its system: Save and Open show them at once, with no
-    /// dialog of their own (see [`Self::open`]).
+    /// The host has a file box for a world file that is not in the list of saves (Other
+    /// file… of the picker).
     file_boxes: bool,
+    /// The saved games of the picker.
+    saves: Saves,
+    /// The state of the file server that Share files shows.
+    share: ShareState,
+}
+
+/// The state of the file server of the host ([`DialogId::ShareFiles`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ShareState {
+    #[default]
+    Starting,
+    /// Other devices open `url`; the page asks for `code` (the QR code has it).
+    Running {
+        url: String,
+        code: String,
+    },
+    Failed(String),
 }
 
 impl Dialogs {
@@ -906,9 +928,32 @@ impl Dialogs {
         }
     }
 
-    /// The host has the file boxes of its system (a native app, not a browser or tvOS).
+    /// The host has a file box for a world file (Other file… of the picker): not tvOS.
     pub const fn set_file_boxes(&mut self, on: bool) {
         self.file_boxes = on;
+    }
+
+    #[must_use]
+    pub const fn file_boxes(&self) -> bool {
+        self.file_boxes
+    }
+
+    #[must_use]
+    pub const fn saves(&self) -> &Saves {
+        &self.saves
+    }
+
+    pub const fn saves_mut(&mut self) -> &mut Saves {
+        &mut self.saves
+    }
+
+    #[must_use]
+    pub const fn share(&self) -> &ShareState {
+        &self.share
+    }
+
+    pub fn set_share(&mut self, state: ShareState) {
+        self.share = state;
     }
 
     /// The world size that New game shows as chosen.
@@ -1044,12 +1089,6 @@ impl Dialogs {
         self.cannot_save
     }
 
-    /// The name of the world file that Save gives.
-    #[must_use]
-    pub const fn world_file_name() -> &'static str {
-        world_file::DEFAULT_NAME
-    }
-
     /// The score of Story complete.
     #[must_use]
     pub const fn score(&self) -> Option<u16> {
@@ -1080,10 +1119,8 @@ impl Dialogs {
     }
 
     /// Opens a dialog on top of the stack with the state of the game now. Options uses it
-    /// for its links. With the file boxes of the system ([`Self::set_file_boxes`]), Save
-    /// saves at once (the host asks where) and Open gives [`DialogEffect::ChooseWorldFile`],
-    /// with no dialog. The Save dialog still opens when the game cannot save now: it tells
-    /// why.
+    /// for its links. Save and Open show the save picker; the Save dialog tells why when
+    /// the game cannot save now.
     pub fn open<C: DialogCore + ?Sized>(
         &mut self,
         core: &mut C,
@@ -1091,22 +1128,17 @@ impl Dialogs {
         dialog: DialogId,
         time: Duration,
     ) -> Option<DialogEffect> {
-        if self.file_boxes {
-            match dialog {
-                DialogId::SaveGame if core.can_save_world() => {
-                    core.save_world_command(time);
-                    return None;
-                }
-                DialogId::OpenGame => return Some(DialogEffect::ChooseWorldFile),
-                _ => {}
-            }
-        }
         match dialog {
             DialogId::NewGame => {
                 self.world_size = shown_world_size(core.world_size());
                 self.prefill_seed(core, time);
             }
-            DialogId::SaveGame => self.cannot_save = !core.can_save_world(),
+            DialogId::SaveGame => {
+                self.cannot_save = !core.can_save_world();
+                self.saves.open(true);
+            }
+            DialogId::OpenGame => self.saves.open(false),
+            DialogId::ShareFiles => self.share = ShareState::Starting,
             DialogId::Help => {
                 let count = core.help_file().map_or(0, |help| help.topics.len());
                 self.help = HelpNavigation::new(count);
@@ -1115,10 +1147,9 @@ impl Dialogs {
             DialogId::About => {
                 let art_notice = self.art_notice;
                 self.notices
-                    .get_or_insert_with(|| about_notices_with(art_notice));
+                    .get_or_insert_with(|| about_notices_with(art_notice).into());
             }
-            DialogId::OpenGame
-            | DialogId::StoryComplete
+            DialogId::StoryComplete
             | DialogId::GameOver
             | DialogId::NoJournal
             | DialogId::GameMessage
@@ -1249,8 +1280,22 @@ impl Dialogs {
                         None => Self::start_new_game(core, stack, time),
                     }
                 }
-                DialogId::SaveGame => self.save(core, stack, time),
-                DialogId::OpenGame => return used(Some(DialogEffect::ChooseWorldFile)),
+                DialogId::SaveGame => {
+                    let target = self.saves.selected_save(true).map(|row| row.name.clone());
+                    self.saves.set_target(target);
+                    self.save(core, stack, time);
+                }
+                DialogId::OpenGame => {
+                    let bytes = self
+                        .saves
+                        .selected_save(false)
+                        .filter(|row| !row.broken)
+                        .map(|row| row.bytes.clone());
+                    if let Some(bytes) = bytes {
+                        self.world_file_chosen(core, stack, &bytes, time);
+                    }
+                }
+                DialogId::ShareFiles => return used(Some(DialogEffect::RestartGame)),
                 DialogId::NoJournal | DialogId::Pause => {
                     stack.close(core, dialog.screen(), time);
                 }
@@ -1372,8 +1417,42 @@ impl Dialogs {
                 stack.close(core, DialogId::Pause.screen(), time);
                 return Some(DialogEffect::SelectItem(index));
             }
+            DialogButton::SaveRow(row) => {
+                let saving = dialog == DialogId::SaveGame;
+                if !self.saves.select(row, saving) {
+                    return self
+                        .answer(core, stack, dialog, DialogAnswer::Ok, time)
+                        .effect;
+                }
+            }
+            DialogButton::SaveDelete => return self.press_delete(dialog == DialogId::SaveGame),
+            DialogButton::SaveExport => return Some(DialogEffect::ExportSave),
+            DialogButton::SaveOtherFile => return Some(DialogEffect::ChooseWorldFile),
+            DialogButton::SaveFolder => return Some(DialogEffect::OpenSavesFolder),
+            DialogButton::ShareFiles => return self.open(core, stack, DialogId::ShareFiles, time),
         }
         None
+    }
+
+    /// Delete of the picker: the first press arms it (its label asks again), the second
+    /// deletes the selected save.
+    fn press_delete(&mut self, saving: bool) -> Option<DialogEffect> {
+        let name = self.saves.selected_save(saving)?.name.clone();
+        if self.saves.delete_armed.as_ref() == Some(&name) {
+            self.saves.delete_armed = None;
+            Some(DialogEffect::DeleteSave)
+        } else {
+            self.saves.delete_armed = Some(name);
+            None
+        }
+    }
+
+    /// The save picker: Delete was pressed once on the selected save.
+    #[must_use]
+    pub fn delete_armed(&self, saving: bool) -> bool {
+        self.saves
+            .selected_save(saving)
+            .is_some_and(|row| self.saves.delete_armed.as_ref() == Some(&row.name))
     }
 
     /// Answers the question of the core that a menu command can ask during a game: the
@@ -1920,19 +1999,6 @@ mod tests {
         assert_eq!(dialogs.seed_text(), "5", "the seed of the player stays");
     }
 
-    /// The user (2026-12-22): on tvOS, Save this game does not name the downloads of a
-    /// browser.
-    #[test]
-    fn an_app_that_keeps_its_saves_names_no_browser() {
-        let (before, after) = super::text::save_body(true);
-        let browser = super::text::save_body(false);
-        assert_ne!((before.clone(), after.clone()), browser);
-        assert!(
-            !before.is_empty() && !after.is_empty(),
-            "the file name is inside"
-        );
-    }
-
     #[test]
     fn save_works_only_when_the_game_can_save() {
         let mut core = FakeCore::default();
@@ -1950,44 +2016,86 @@ mod tests {
         assert_eq!(core.game_calls(), [Call::Save]);
     }
 
-    /// A native app has the file boxes of its system: Save and Open show them at once.
+    fn save(name: &str, modified_ms: i64) -> crate::saves::SaveFile {
+        crate::saves::SaveFile {
+            name: name.to_owned(),
+            modified_ms,
+            bytes: vec![1, 2],
+            picture: None,
+        }
+    }
+
+    /// Save shows the picker: "New save" saves into a new file, a save row replaces that
+    /// save; a press selects a row and a press on the selected row saves.
     #[test]
-    fn with_system_file_boxes_save_and_open_need_no_dialog() {
-        let mut core = FakeCore::default();
+    fn the_save_picker_saves_into_a_new_file_or_replaces_the_chosen_save() {
+        let mut core = FakeCore {
+            can_save: true,
+            ..FakeCore::default()
+        };
         let mut stack = ScreenStack::new();
         let mut dialogs = Dialogs::new();
-        dialogs.set_file_boxes(true);
-        let effect = dialogs.open(&mut core, &mut stack, DialogId::OpenGame, T);
-        assert_eq!(effect, Some(DialogEffect::ChooseWorldFile));
-        assert_eq!(stack.top(), None);
-        // The game cannot save now: the dialog tells why.
+        dialogs
+            .saves_mut()
+            .set(vec![save("SAVE0002.WLD", 20), save("SAVE0001.WLD", 10)], 0);
         assert_eq!(
             dialogs.open(&mut core, &mut stack, DialogId::SaveGame, T),
             None
         );
         assert_eq!(stack.top(), Some(screen(DialogId::SaveGame)));
-        stack = ScreenStack::new();
-        core.can_save = true;
-        assert_eq!(
-            dialogs.open(&mut core, &mut stack, DialogId::SaveGame, T),
-            None
-        );
-        assert_eq!(stack.top(), None);
+        dialogs.press(&mut core, &mut stack, DialogButton::Continue, T);
         assert_eq!(core.game_calls(), [Call::Save]);
+        assert_eq!(dialogs.saves_mut().take_target(), "SAVE0003.WLD");
+
+        dialogs.open(&mut core, &mut stack, DialogId::SaveGame, T);
+        dialogs.press(&mut core, &mut stack, DialogButton::SaveRow(2), T);
+        assert_eq!(
+            stack.top(),
+            Some(screen(DialogId::SaveGame)),
+            "selected only"
+        );
+        dialogs.press(&mut core, &mut stack, DialogButton::SaveRow(2), T);
+        assert_eq!(stack.top(), None);
+        assert_eq!(dialogs.saves_mut().take_target(), "SAVE0001.WLD");
+    }
+
+    /// Delete asks again with its label; the second press deletes. Another row disarms it.
+    #[test]
+    fn delete_needs_two_presses_on_the_same_save() {
+        let mut core = FakeCore::default();
+        let mut stack = ScreenStack::new();
+        let mut dialogs = Dialogs::new();
+        dialogs
+            .saves_mut()
+            .set(vec![save("A.WLD", 20), save("B.WLD", 10)], 0);
+        dialogs.open(&mut core, &mut stack, DialogId::OpenGame, T);
+        let delete = |dialogs: &mut Dialogs, core: &mut FakeCore, stack: &mut ScreenStack| {
+            dialogs.press(core, stack, DialogButton::SaveDelete, T)
+        };
+        assert_eq!(delete(&mut dialogs, &mut core, &mut stack), None);
+        assert!(dialogs.delete_armed(false));
+        dialogs.press(&mut core, &mut stack, DialogButton::SaveRow(1), T);
+        assert!(!dialogs.delete_armed(false));
+        assert_eq!(delete(&mut dialogs, &mut core, &mut stack), None);
+        assert_eq!(
+            delete(&mut dialogs, &mut core, &mut stack),
+            Some(DialogEffect::DeleteSave)
+        );
     }
 
     #[test]
-    fn open_asks_the_host_for_a_file_and_a_file_without_journal_shows_the_note() {
+    fn open_opens_the_chosen_save_and_a_file_without_journal_shows_the_note() {
         let mut core = FakeCore {
             without_journal: true,
             ..FakeCore::default()
         };
         let mut stack = ScreenStack::new();
         let mut dialogs = Dialogs::new();
+        dialogs.saves_mut().set(vec![save("A.WLD", 20)], 0);
         dialogs.open(&mut core, &mut stack, DialogId::OpenGame, T);
-        let effect = dialogs.press(&mut core, &mut stack, DialogButton::Continue, T);
+        let effect = dialogs.press(&mut core, &mut stack, DialogButton::SaveOtherFile, T);
         assert_eq!(effect, Some(DialogEffect::ChooseWorldFile));
-        dialogs.world_file_chosen(&mut core, &mut stack, &[1, 2], T);
+        dialogs.press(&mut core, &mut stack, DialogButton::Continue, T);
         assert_eq!(core.game_calls(), [Call::Open(vec![1, 2])]);
         assert_eq!(stack.screens(), [ScreenId::Dialog(DialogId::NoJournal)]);
         let b = Chord::new(Control::Gamepad(GamepadButton::East));

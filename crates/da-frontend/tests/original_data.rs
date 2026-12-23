@@ -631,6 +631,22 @@ fn a_world_file_gives_the_picture_of_its_game_area() {
     assert_eq!(run.play.world_file_picture(b"not a world"), None);
 }
 
+/// The save picker labels a save with the goal and the solved puzzles of its world.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn a_world_file_gives_its_goal_and_puzzles() {
+    let mut run = Run::new();
+    run.wait(3000);
+    let bytes = run.play.world_file_now().expect("a world file");
+    let summary = run.play.world_file_summary(&bytes).expect("a summary");
+    assert!(summary.goal.is_some(), "{summary:?}");
+    assert!(
+        summary.puzzles > 0 && summary.solved <= summary.puzzles,
+        "{summary:?}"
+    );
+    assert_eq!(run.play.world_file_summary(b"not a world"), None);
+}
+
 /// "Guardar Mundo" asks the front end to save the world file. A world file opens the game
 /// again, another file shows string `0xE008`.
 #[test]

@@ -20,7 +20,8 @@
 //!   R4). The Map button and the map key open the journal on its Map section, only when
 //!   the player has the map item (A57: the Map section is the only world map). "Read in
 //!   People" of the Map section opens People at the talks of that zone.
-//! - Requests of the core: "Guardar Mundo" gives [`HostRequest::SaveFile`]. A change of the
+//! - Requests of the core: "Guardar Mundo" gives [`HostRequest::WriteSave`] into the save that
+//!   the picker chose (or a new one). A change of the
 //!   synthesizer gives [`HostRequest::RetrySoundFont`]. [`UiAction::Help`] (F1, Ctrl+U)
 //!   opens the Help page.
 //! - The actions of the menus of the original ([`UiAction::MENU`], the Ctrl keys) work while
@@ -41,6 +42,8 @@ use da_input::{
 };
 
 use super::{GamePicture, HostRequest, SoundFontNote, Ui};
+use crate::dialogs::ShareState;
+use crate::saves::{SaveFile, SavePicture};
 
 /// The time that the journal does not change before a warm-up (see `Ui::warm_journal`): a
 /// new line comes with a speech bubble, whose first frames are slow already.
@@ -415,10 +418,76 @@ impl Ui {
         self.modal.pages += 1;
     }
 
+    /// The saved games of the host, after [`HostRequest::ListSaves`] (or at any time):
+    /// `utc_offset_minutes` is the time zone of the host, for the dates.
+    pub fn set_saves(&mut self, files: Vec<SaveFile>, utc_offset_minutes: i32) {
+        self.modal
+            .dialogs
+            .saves_mut()
+            .set(files, utc_offset_minutes);
+        // The row of a deleted save is gone: the focus goes to the row selected now.
+        if self
+            .focus
+            .and_then(dialog_view::save_list::row_of)
+            .is_some()
+        {
+            self.focus = Some(dialog_view::save_list::row_id(
+                self.modal.dialogs.saves().selected,
+            ));
+        }
+        self.modal.pages += 1;
+    }
+
+    /// The state of the dialogs (the saves of the picker, the state of Share files).
+    #[must_use]
+    pub const fn dialogs(&self) -> &Dialogs {
+        &self.modal.dialogs
+    }
+
+    /// The pixels of a save thumbnail for [`HostRequest::UploadSavePicture`].
+    #[must_use]
+    pub fn save_picture(&self, id: u32) -> Option<GamePicture> {
+        self.modal.dialogs.saves().picture(id)
+    }
+
+    /// The state of the file server after [`HostRequest::ShareFiles`].
+    pub fn set_share_state(&mut self, state: ShareState) {
+        self.modal.dialogs.set_share(state);
+        self.modal.pages += 1;
+    }
+
+    /// Reads one save that has no label yet: its label, and its thumbnail if the host had
+    /// none in its cache (which then gets it).
+    pub(super) fn read_one_save(&mut self, play: &Play) {
+        let saves = self.modal.dialogs.saves();
+        let Some(index) = saves.next_missing() else {
+            return;
+        };
+        let row = &saves.rows()[index];
+        let summary = play.world_file_summary(&row.bytes);
+        let picture = row
+            .picture
+            .is_none()
+            .then(|| play.world_file_picture(&row.bytes))
+            .flatten()
+            .map(|image| SavePicture::from_game_area(&image));
+        let (name, modified_ms) = (row.name.clone(), row.modified_ms);
+        let saves = self.modal.dialogs.saves_mut();
+        if let Some(picture) = saves.read(index, summary.as_ref(), picture) {
+            self.requests.push(HostRequest::CacheSavePicture {
+                name,
+                modified_ms,
+                picture,
+            });
+        }
+        self.modal.pages += 1;
+    }
+
     /// The renderer lost its textures (a new renderer): the pictures come again, and the
     /// next frame gives a full scene.
     pub fn textures_lost(&mut self) {
         self.modal.pictures.clear();
+        self.modal.dialogs.saves_mut().textures_lost();
         self.upload = true;
         self.previous = None;
     }
@@ -629,10 +698,18 @@ impl Ui {
         }
         for request in play.take_requests() {
             match request {
-                Request::SaveWorld { name, bytes } => self.requests.push(HostRequest::SaveFile {
-                    name: name.to_owned(),
-                    bytes,
-                }),
+                Request::SaveWorld { bytes, .. } => {
+                    let name = self.modal.dialogs.saves_mut().take_target();
+                    let picture = play
+                        .game_area_picture()
+                        .map(|image| SavePicture::from_game_area(&image));
+                    self.requests.push(HostRequest::WriteSave {
+                        name,
+                        bytes,
+                        picture,
+                    });
+                    self.requests.push(HostRequest::ListSaves);
+                }
             }
         }
         if self.host_muted != play.muted() {
@@ -664,6 +741,12 @@ impl Ui {
                     }
                 }
                 (ScreenId::Options, false) => self.modal.options.hidden(),
+                (ScreenId::Dialog(DialogId::SaveGame | DialogId::OpenGame), true) => {
+                    self.requests.push(HostRequest::ListSaves);
+                }
+                (ScreenId::Dialog(DialogId::ShareFiles), shown) => {
+                    self.requests.push(HostRequest::ShareFiles(shown));
+                }
                 (ScreenId::Journal, true) => {
                     self.modal.journal.reset();
                     if std::mem::take(&mut self.modal.open_map) {
@@ -809,8 +892,11 @@ impl Ui {
             items_scroll: self.modal.items_scroll,
             seed_spotlight: self.seed_spotlight(),
             files: self.game_files.clone().unwrap_or_default(),
-            saves_in_app: self.platform == crate::ui::Platform::TvOs,
+            save_export: self.platform.save_export(),
+            save_folder: self.platform.has_save_folder(),
+            file_server: self.platform.has_file_server(),
         };
+        self.follow_save_focus();
         let (width, height) = super::device_size(&layout.viewport);
         let window = IntRect::new(0, 0, width, height);
         let mut nodes = Vec::new();
@@ -860,7 +946,9 @@ impl Ui {
                         system_language: self.system_language,
                         seed: play.world_seed(),
                         copy: self.platform != super::Platform::TvOs,
-                        files: self.game_files.is_some(),
+                        // On tvOS, Share files shows the game files.
+                        files: self.game_files.is_some() && !self.platform.has_file_server(),
+                        share: self.platform.has_file_server(),
                         quit: self.platform.can_quit(),
                         minimize: self.platform.can_minimize(),
                         copied: self.modal.seed_copied_until.is_some(),
@@ -899,6 +987,11 @@ impl Ui {
                         bounds: window,
                         items: sheet.items,
                     });
+                    for &id in &sheet.pictures {
+                        if self.modal.dialogs.saves_mut().needs_upload_id(id) {
+                            self.requests.push(HostRequest::UploadSavePicture(id));
+                        }
+                    }
                     if top {
                         out.hits.extend(sheet.hits);
                         nodes.extend(sheet.node);
@@ -930,6 +1023,19 @@ impl Ui {
             self.focus = focus;
         } else if focus_first && matches!(input, InputKind::Keyboard | InputKind::Gamepad) {
             self.focus = self.modal.primary;
+        }
+    }
+
+    /// The save picker: the row with the focus of the keyboard or the gamepad is the
+    /// selected row, which the footer buttons use.
+    fn follow_save_focus(&mut self) {
+        let saving = match self.stack.top() {
+            Some(ScreenId::Dialog(DialogId::SaveGame)) => true,
+            Some(ScreenId::Dialog(DialogId::OpenGame)) => false,
+            _ => return,
+        };
+        if let Some(row) = self.focus.and_then(dialog_view::save_list::row_of) {
+            self.modal.dialogs.saves_mut().select(row, saving);
         }
     }
 
@@ -1366,6 +1472,33 @@ impl Ui {
             Some(DialogEffect::LeaveSeed) => self.focus = None,
             Some(DialogEffect::Quit) => self.requests.push(HostRequest::Quit),
             Some(DialogEffect::ChangeFiles) => self.requests.push(HostRequest::ChangeFiles),
+            Some(DialogEffect::RestartGame) => {
+                if self
+                    .game_files
+                    .as_ref()
+                    .is_some_and(crate::screens::files::Given::ready)
+                {
+                    self.requests.push(HostRequest::RestartGame);
+                }
+            }
+            Some(effect @ (DialogEffect::DeleteSave | DialogEffect::ExportSave)) => {
+                let saving = self.stack.top() == Some(ScreenId::Dialog(DialogId::SaveGame));
+                if let Some(row) = self.modal.dialogs.saves().selected_save(saving) {
+                    let name = row.name.clone();
+                    if effect == DialogEffect::DeleteSave {
+                        // Delete turns off on "New save": the focus stays on the list.
+                        self.focus = Some(dialog_view::save_list::row_id(
+                            self.modal.dialogs.saves().selected,
+                        ));
+                        self.requests.push(HostRequest::DeleteSave { name });
+                        self.requests.push(HostRequest::ListSaves);
+                    } else {
+                        let bytes = row.bytes.clone();
+                        self.requests.push(HostRequest::ExportSave { name, bytes });
+                    }
+                }
+            }
+            Some(DialogEffect::OpenSavesFolder) => self.requests.push(HostRequest::OpenSavesFolder),
             Some(DialogEffect::Scroll(scroll)) => {
                 match top {
                     Some(Top::Help) => {

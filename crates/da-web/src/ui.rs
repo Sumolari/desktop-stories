@@ -339,9 +339,7 @@ impl WebGame {
         if let Some(bench) = bench {
             play.autoplay(bench, duration(time_ms));
         }
-        let changed = web.frame(play, duration(time_ms));
-        self.take_requests();
-        changed
+        web.frame(play, duration(time_ms))
     }
 
     /// With `?debug`: the mean time in ms of each part of a frame since the last call, and
@@ -546,7 +544,47 @@ impl WebGame {
         if let Some(web) = self.ui.as_mut() {
             web.text_entered(text);
         }
-        self.take_requests();
+    }
+
+    /// The saves of the page (`IndexedDB`), after a `listSaves` request: `ui_saves_begin`,
+    /// `ui_saves_add` for each save, then `ui_saves_end`.
+    pub fn ui_saves_begin(&mut self) {
+        self.saves.clear();
+    }
+
+    /// One save: `picture` is its thumbnail (RGBA, `saves::PICTURE_SIDE` px a side), or
+    /// empty.
+    pub fn ui_saves_add(
+        &mut self,
+        name: String,
+        modified_ms: f64,
+        bytes: Vec<u8>,
+        picture: Vec<u8>,
+    ) {
+        #[expect(clippy::cast_possible_truncation, reason = "a date in ms fits in i64")]
+        let modified_ms = modified_ms as i64;
+        let side = da_ui_model::saves::PICTURE_SIDE;
+        let picture = Some(da_ui_model::saves::SavePicture {
+            width: side,
+            height: side,
+            rgba: picture,
+        })
+        .filter(da_ui_model::saves::SavePicture::is_valid);
+        self.saves.push(da_ui_model::saves::SaveFile {
+            name,
+            modified_ms,
+            bytes,
+            picture,
+        });
+    }
+
+    /// The end of the list: the picker shows it. `utc_offset_minutes` is the time zone of
+    /// the browser, as `-new Date().getTimezoneOffset()`.
+    pub fn ui_saves_end(&mut self, utc_offset_minutes: i32) {
+        let saves = std::mem::take(&mut self.saves);
+        if let Some(web) = self.ui.as_mut() {
+            web.ui_mut().set_saves(saves, utc_offset_minutes);
+        }
     }
 
     /// The page read the world file that the player chose after an `openFile` request:
@@ -569,7 +607,6 @@ impl WebGame {
         if let Some(web) = ui.as_mut() {
             web.event(play, event, duration(time_ms));
         }
-        self.take_requests();
     }
 
     /// The log lines of the UI since the last call.
@@ -659,9 +696,13 @@ mod request {
     use da_ui_model::ui::HostRequest;
     use wasm_bindgen::prelude::*;
 
-    /// A request of the UI to the page. `kind` is `openFile`, `saveFile` (with `name` and
-    /// `bytes`), `openUrl` (with `url`), `fullscreen` (with `on`), `mute` (with `on`),
-    /// `retrySoundFont`, or `copyText` (with `text`: put it on the clipboard).
+    /// A request of the UI to the page. `kind` is `openFile` (a world file that is not in
+    /// the saves), `openUrl` (with `url`), `fullscreen` (with `on`), `mute` (with `on`),
+    /// `retrySoundFont`, `copyText` (with `text`: put it on the clipboard), or one of the
+    /// saves in `IndexedDB`: `listSaves` (give them with `ui_saves_begin`…), `writeSave`
+    /// (`name`, `bytes`, `picture`), `deleteSave` (`name`), `cacheSavePicture` (`name`,
+    /// `modified`, `picture`) and `exportSave` (`name`, `bytes`: download it). A
+    /// `picture` is RGBA, `saves::PICTURE_SIDE` px a side, or empty.
     #[wasm_bindgen(getter_with_clone)]
     pub struct UiRequest {
         pub kind: String,
@@ -670,6 +711,8 @@ mod request {
         pub text: String,
         pub on: bool,
         pub bytes: Vec<u8>,
+        pub picture: Vec<u8>,
+        pub modified: f64,
     }
 
     impl UiRequest {
@@ -681,6 +724,8 @@ mod request {
                 text: String::new(),
                 on: false,
                 bytes: Vec::new(),
+                picture: Vec::new(),
+                modified: 0.0,
             };
             match request {
                 HostRequest::UploadGamePicture
@@ -689,13 +734,46 @@ mod request {
                 // A page cannot close or minimize itself: the UI does not send these to a
                 // browser (`Platform::can_quit`).
                 | HostRequest::Quit
-                | HostRequest::Minimize => return None,
+                | HostRequest::Minimize
+                // `UiHost` uploads the thumbnails; a page has no folder to show and no
+                // file server.
+                | HostRequest::UploadSavePicture(_)
+                | HostRequest::OpenSavesFolder
+                | HostRequest::ShareFiles(_)
+                | HostRequest::RestartGame => return None,
                 HostRequest::OpenFile => "openFile",
                 HostRequest::ChangeFiles => "changeFiles",
-                HostRequest::SaveFile { name, bytes } => {
+                HostRequest::ListSaves => "listSaves",
+                HostRequest::WriteSave {
+                    name,
+                    bytes,
+                    picture,
+                } => {
                     out.name = name;
                     out.bytes = bytes;
-                    "saveFile"
+                    out.picture = picture.map_or_else(Vec::new, |picture| picture.rgba);
+                    "writeSave"
+                }
+                HostRequest::DeleteSave { name } => {
+                    out.name = name;
+                    "deleteSave"
+                }
+                HostRequest::CacheSavePicture {
+                    name,
+                    modified_ms,
+                    picture,
+                } => {
+                    out.name = name;
+                    #[expect(clippy::cast_precision_loss, reason = "a date in ms fits in f64")]
+                    let modified = modified_ms as f64;
+                    out.modified = modified;
+                    out.picture = picture.rgba;
+                    "cacheSavePicture"
+                }
+                HostRequest::ExportSave { name, bytes } => {
+                    out.name = name;
+                    out.bytes = bytes;
+                    "exportSave"
                 }
                 HostRequest::OpenUrl(url) => {
                     out.url = url;
@@ -1204,19 +1282,31 @@ mod tests {
     }
 
     #[test]
-    fn the_open_dialog_asks_the_page_for_a_file() {
+    fn the_open_dialog_asks_the_page_for_its_saves() {
         let mut game = started();
         let web = game.ui.as_mut().expect("the UI");
         web.open_dialog(&mut game.play, DialogId::OpenGame, duration(6000.0));
         game.ui_frame(6010.0);
-        game.ui_take_requests();
-        press_key(&mut game, "Enter", 6020.0);
         let kinds: Vec<String> = game
             .ui_take_requests()
             .into_iter()
             .map(|request| request.kind)
             .collect();
-        assert_eq!(kinds, ["openFile"]);
+        assert!(kinds.contains(&"listSaves".to_owned()), "{kinds:?}");
+        game.ui_saves_begin();
+        game.ui_saves_add("SAVE0001.WLD".to_owned(), 1.0, vec![1, 2, 3], Vec::new());
+        game.ui_saves_end(0);
+        game.ui_frame(6020.0);
+        let ui = game.ui.as_ref().expect("the UI").ui();
+        let save = &ui.dialogs().saves().rows()[0];
+        assert!(save.broken, "the UI read the save: not a world file");
+        press_key(&mut game, "Enter", 6030.0);
+        game.ui_frame(6040.0);
+        assert_eq!(
+            game.ui.as_ref().expect("the UI").ui().screens(),
+            [ScreenId::Dialog(DialogId::OpenGame)],
+            "a broken save does not open"
+        );
     }
 
     #[test]
@@ -1231,14 +1321,24 @@ mod tests {
             assert!(UiRequest::new(request.clone()).is_none(), "{request:?}");
         }
         let new = |request| UiRequest::new(request).expect("a request for the page");
-        let save = new(HostRequest::SaveFile {
+        let save = new(HostRequest::WriteSave {
             name: "A.WLD".to_owned(),
             bytes: vec![1, 2],
+            picture: None,
         });
         assert_eq!(
             (save.kind.as_str(), save.name.as_str(), save.bytes),
-            ("saveFile", "A.WLD", vec![1, 2])
+            ("writeSave", "A.WLD", vec![1, 2])
         );
+        let export = new(HostRequest::ExportSave {
+            name: "A.WLD".to_owned(),
+            bytes: vec![3],
+        });
+        assert_eq!(
+            (export.kind.as_str(), export.bytes),
+            ("exportSave", vec![3])
+        );
+        assert_eq!(new(HostRequest::ListSaves).kind, "listSaves");
         let url = new(HostRequest::OpenUrl("a:b".to_owned()));
         assert_eq!((url.kind.as_str(), url.url.as_str()), ("openUrl", "a:b"));
         let copy = new(HostRequest::CopyText("42".to_owned()));

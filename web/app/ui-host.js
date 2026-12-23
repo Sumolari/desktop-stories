@@ -10,6 +10,7 @@ import { WebGame } from "./wasm.js";
 import { downloadFile } from "./files.js";
 import { onSoundFontNote, retrySoundFont, setMuted, startAudio } from "./audio.js";
 import { createA11yMirror } from "./a11y-mirror.js";
+import { serveSaveRequest } from "./saves-store.js";
 
 /**
  * Makes the host in `container` (an element that fills the window), with the hidden input
@@ -141,6 +142,10 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
 
   function serveRequests() {
     for (const request of game.ui_take_requests()) {
+      if (serveSaveRequest(game, request, { log, done: frameNow })) {
+        request.free();
+        continue;
+      }
       switch (request.kind) {
         case "openFile":
           fileInput.click();
@@ -148,7 +153,7 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
         case "changeFiles":
           onChangeFiles();
           break;
-        case "saveFile":
+        case "exportSave":
           downloadFile(request.bytes, request.name);
           break;
         case "openUrl":

@@ -492,7 +492,7 @@ fn picture(ctx: &GpuContext, label: &str, width: u32, height: u32, rgba: &[u8]) 
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
-    ctx.queue.write_texture(
+    ctx.write_texture(
         wgpu::TexelCopyTextureInfo {
             texture: &made,
             mip_level: 0,

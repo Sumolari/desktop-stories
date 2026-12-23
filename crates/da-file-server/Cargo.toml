@@ -1,0 +1,10 @@
+[package]
+name = "da-file-server"
+description = "A small HTTP server on the local network: other devices download, add and delete the saved games and the game files of an app with no file box (tvOS)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

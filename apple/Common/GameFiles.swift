@@ -35,9 +35,14 @@ struct GameFiles {
         try? FileManager.default.removeItem(at: newFolder)
     }
 
-    /// Puts the files in `newFolder` in place of all the files in `storedFolder`.
+    /// Puts the files in `newFolder` in place of all the files in `storedFolder`. The list of
+    /// the iCloud sync stays, so that the sync deletes the old files in iCloud too.
     static func useNewFiles() throws {
         let manager = FileManager.default
+        let list = storedFolder.appendingPathComponent(CloudFiles.listName)
+        if manager.fileExists(atPath: list.path) {
+            try? manager.copyItem(at: list, to: newFolder.appendingPathComponent(CloudFiles.listName))
+        }
         if manager.fileExists(atPath: storedFolder.path) {
             _ = try manager.replaceItemAt(storedFolder, withItemAt: newFolder)
         } else {
@@ -70,18 +75,94 @@ struct GameFiles {
         if let folder = Playtest.folder {
             return folder
         }
-        // tvOS gives an app no lasting local folder: only Caches, which the system can empty
-        // when it needs room.
         #if os(tvOS)
-        let place = FileManager.SearchPathDirectory.cachesDirectory
+        return tvFolder
         #else
-        let place = FileManager.SearchPathDirectory.applicationSupportDirectory
-        #endif
-        let base = FileManager.default.urls(for: place, in: .userDomainMask)[0]
+        let base = FileManager.default.urls(
+            for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let folder = base.appendingPathComponent("DeskAdv", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder
+        #endif
     }
+
+    /// The saved games: the save picker lists this folder. On iOS it is in Documents, which
+    /// the Files app and the Finder show.
+    static var savesFolder: URL {
+        #if os(iOS)
+        let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let folder = base.appendingPathComponent("Saves", isDirectory: true)
+        #else
+        let folder = appSupport.appendingPathComponent("Saves", isDirectory: true)
+        #endif
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    /// The thumbnails of the saves: a cache, which the UI makes again when it is gone.
+    static var thumbnailsFolder: URL {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("DeskAdv/Thumbnails", isDirectory: true)
+    }
+
+    /// The folders of the save picker, and of Share files on tvOS.
+    static var shareFolders: ShareFolders {
+        ShareFolders(saves: savesFolder.path, thumbnails: thumbnailsFolder.path,
+                     game: storedFolder.path)
+    }
+
+    #if os(tvOS)
+    /// The folder of the app on the TV: the first of Documents, Application Support and
+    /// Caches where the app can write. A real Apple TV lets an app write only in Caches,
+    /// which the system can empty when it needs room; the tvOS Simulator also lets it
+    /// write in Documents. The data of an earlier version in Caches moves once to a folder
+    /// that lasts.
+    private static let tvFolder: URL = {
+        let manager = FileManager.default
+        let places: [FileManager.SearchPathDirectory] = [
+            .documentDirectory, .applicationSupportDirectory, .cachesDirectory,
+        ]
+        let caches = manager.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("DeskAdv", isDirectory: true)
+        for place in places {
+            let folder = manager.urls(for: place, in: .userDomainMask)[0]
+                .appendingPathComponent("DeskAdv", isDirectory: true)
+            guard canWrite(in: folder) else { continue }
+            if folder != caches {
+                moveContents(of: caches, to: folder)
+            }
+            print("app folder: \(folder.path)")
+            return folder
+        }
+        try? manager.createDirectory(at: caches, withIntermediateDirectories: true)
+        return caches
+    }()
+
+    private static func canWrite(in folder: URL) -> Bool {
+        let manager = FileManager.default
+        let probe = folder.appendingPathComponent(".probe")
+        do {
+            try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data([1]).write(to: probe)
+            try manager.removeItem(at: probe)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Moves each item of `old` that `new` does not have, but the thumbnails (a cache).
+    private static func moveContents(of old: URL, to new: URL) {
+        let manager = FileManager.default
+        let items = (try? manager.contentsOfDirectory(at: old, includingPropertiesForKeys: nil)) ?? []
+        for item in items where item.lastPathComponent != "Thumbnails" {
+            let target = new.appendingPathComponent(item.lastPathComponent)
+            if !manager.fileExists(atPath: target.path) {
+                try? manager.moveItem(at: item, to: target)
+            }
+        }
+    }
+    #endif
 
     /// The kinds of the files that the game can use, for the file box: the data, the
     /// program, the sounds, the music, the help and the drivers, each unpacked and packed

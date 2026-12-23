@@ -17,7 +17,12 @@
 //! Positions from the app are in points; this module multiplies them by the scale of the
 //! screen, as the UI works in device pixels.
 
+use std::path::PathBuf;
+
+use da_file_server::FileServer;
 use da_ui_host::UiHost;
+use da_ui_host::save_folder::SaveFolder;
+use da_ui_model::dialogs::ShareState;
 use da_ui_model::input::{
     InputEvent, Mods, PointerButton, PointerButtons, PointerKind, PointerPhase, WheelUnit,
 };
@@ -25,6 +30,7 @@ use da_ui_model::layout::{Insets, Viewport};
 use da_ui_model::screens::files::Given;
 use da_ui_model::ui::{Cursor, HostRequest, Platform, Ui};
 
+use crate::share::{self, ShareFolders};
 use crate::{Game, GameError, duration, failed};
 
 /// The UI state, which only the thread that made it may use (the UI model and the renderer
@@ -72,16 +78,24 @@ pub enum UiCursor {
 /// A request of the UI to the app.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum UiRequest {
-    /// Show an open box for a world file, then give the bytes to [`Game::ui_open_file`].
+    /// Show an open box for a world file that is not in the saves folder, then give the
+    /// bytes to [`Game::ui_open_file`].
     OpenFile,
     /// Show the files screen, so that the player can give other game files. Comes only after
     /// [`Game::ui_set_game_files`].
     ChangeFiles,
-    /// Show a save box for `name` with `bytes`.
-    SaveFile {
+    /// Give the save `name` to the player: the share sheet (iOS).
+    ExportSave {
         name: String,
         bytes: Vec<u8>,
     },
+    /// Show the saves folder of [`Game::ui_set_save_folders`] (macOS: the Finder).
+    OpenSavesFolder,
+    /// Share files changed the game files: give them again with [`Game::ui_set_game_files`].
+    GameFilesChanged,
+    /// Share files: keep the game in progress, then start a new `Game` with the game files
+    /// that are there now.
+    RestartGame,
     OpenUrl {
         url: String,
     },
@@ -218,6 +232,30 @@ impl Game {
                 help: files.help,
             });
         });
+    }
+
+    /// The folders of the saves, of their thumbnails and of the game files, and the time zone
+    /// of the device (minutes east of UTC). Call it after [`Game::ui_start`] and before
+    /// the first frame: the save picker lists this folder, and Share files (tvOS) shares
+    /// the three folders.
+    ///
+    /// # Errors
+    /// When a folder cannot be made.
+    pub fn ui_set_save_folders(
+        &self,
+        folders: ShareFolders,
+        utc_offset_minutes: i32,
+    ) -> Result<(), GameError> {
+        let folder = SaveFolder::new(
+            PathBuf::from(&folders.saves),
+            PathBuf::from(&folders.thumbnails),
+        )
+        .map_err(failed)?;
+        self.with_ui(|host, inner| {
+            host.set_save_folder(folder, utc_offset_minutes);
+            inner.share_folders = Some(folders);
+        });
+        Ok(())
     }
 
     /// Draws with the GPU on `layer`, the address of the `CAMetalLayer` of the game view
@@ -434,7 +472,6 @@ impl Game {
                 UiMenuCommand::Pause => play.set_paused(true, time),
                 UiMenuCommand::Resume => play.set_paused(false, time),
             }
-            inner.collect_requests();
         });
     }
 
@@ -478,7 +515,6 @@ impl Game {
         self.with_ui(|host, inner| {
             let topic = usize::try_from(index).unwrap_or(usize::MAX);
             host.open_help_topic(&mut inner.play, topic, duration(time_ms));
-            inner.collect_requests();
         });
     }
 
@@ -501,12 +537,10 @@ impl Game {
             #[cfg(feature = "playtest")]
             if let Some(pilot) = &mut inner.pilot {
                 let frame = pilot.frame(host, &mut inner.play, duration(time_ms));
-                inner.collect_requests();
                 return frame.expect("the files of the play test can be written");
             }
-            let changed = host.frame(&mut inner.play, duration(time_ms));
-            inner.collect_requests();
-            changed
+            follow_share(host, inner);
+            host.frame(&mut inner.play, duration(time_ms))
         })
         .unwrap_or(false)
     }
@@ -574,11 +608,16 @@ impl Game {
 
     /// The requests of the UI to the app since the last call.
     pub fn ui_take_requests(&self) -> Vec<UiRequest> {
-        self.with_ui(|host, _| {
-            host.take_requests()
-                .into_iter()
-                .filter_map(request)
-                .collect()
+        self.with_ui(|host, inner| {
+            let mut out = std::mem::take(&mut inner.ui_requests);
+            for request in host.take_requests() {
+                if let HostRequest::ShareFiles(on) = request {
+                    share_files(host, inner, on);
+                } else {
+                    out.extend(self::request(request));
+                }
+            }
+            out
         })
         .unwrap_or_default()
     }
@@ -587,7 +626,6 @@ impl Game {
     pub fn ui_open_file(&self, bytes: &[u8], time_ms: f64) {
         self.with_ui(|host, inner| {
             host.open_file(&mut inner.play, bytes, duration(time_ms));
-            inner.collect_requests();
         });
     }
 
@@ -603,14 +641,29 @@ impl Game {
     }
 
     /// The time in ms of each part of the last frame (ui, fog, upload, draw, present), then
-    /// of its warm-up (a part of draw).
+    /// of its warm-up (a part of draw), its wait for a drawable (a part of present) and, with
+    /// [`Self::ui_measure_gpu`], its GPU time.
     pub fn ui_last_frame(&self) -> Vec<f64> {
         self.with_ui(|host, _| {
             let mut parts = host.last_frame_parts().to_vec();
             parts.push(host.last_frame_warm());
+            parts.push(host.last_frame_wait());
+            parts.push(host.last_frame_gpu());
             parts
         })
         .unwrap_or_default()
+    }
+
+    /// Debug tool: wait for the GPU after each draw and measure its time, or with `passes`
+    /// the time of each pass (`da_ui_host::UiHost::set_measure_gpu`).
+    pub fn ui_measure_gpu(&self, on: bool, passes: bool) {
+        self.with_ui(|host, _| host.set_measure_gpu(on, passes));
+    }
+
+    /// With [`Self::ui_measure_gpu`]: the passes of the last draw and the GPU ms of each.
+    pub fn ui_last_passes(&self) -> String {
+        self.with_ui(|host, _| host.last_passes().to_owned())
+            .unwrap_or_default()
     }
 
     /// The mean time in ms of each part of a frame since the last call; starts a new count.
@@ -646,8 +699,47 @@ impl Game {
                 return;
             }
             host.event(&mut inner.play, event, duration(time_ms));
-            inner.collect_requests();
         });
+    }
+}
+
+/// Starts or stops the server of Share files, and tells the UI its state.
+fn share_files(host: &mut UiHost, inner: &mut crate::Inner, on: bool) {
+    inner.share = None;
+    if !on {
+        return;
+    }
+    let Some(folders) = &inner.share_folders else {
+        host.ui_mut()
+            .set_share_state(ShareState::Failed("no folders".to_owned()));
+        return;
+    };
+    let state = match FileServer::start(folders.folders(), share::page_texts()) {
+        Ok(server) => {
+            let state = ShareState::Running {
+                url: server.url().to_owned(),
+                code: server.code().to_owned(),
+            };
+            inner.share = Some(server);
+            state
+        }
+        Err(error) => ShareState::Failed(share::start_error(&error)),
+    };
+    host.ui_mut().set_share_state(state);
+}
+
+/// What Share files changed: the saves go to the picker again; the app reads the game
+/// files again.
+fn follow_share(host: &mut UiHost, inner: &mut crate::Inner) {
+    let Some(server) = &inner.share else {
+        return;
+    };
+    let changes = server.take_changes();
+    if changes.saves {
+        host.reload_saves();
+    }
+    if changes.game_files {
+        inner.ui_requests.push(UiRequest::GameFilesChanged);
     }
 }
 
@@ -657,10 +749,20 @@ fn request(request: HostRequest) -> Option<UiRequest> {
         | HostRequest::UploadTiles
         | HostRequest::UploadPicture(_)
         // The web page loads the SoundFont; the app has it in the program.
-        | HostRequest::RetrySoundFont => return None,
+        | HostRequest::RetrySoundFont
+        // `UiHost` serves the saves with the folder of `Game::ui_set_save_folders`;
+        // `ui_take_requests` serves Share files.
+        | HostRequest::ListSaves
+        | HostRequest::WriteSave { .. }
+        | HostRequest::DeleteSave { .. }
+        | HostRequest::CacheSavePicture { .. }
+        | HostRequest::UploadSavePicture(_)
+        | HostRequest::ShareFiles(_) => return None,
         HostRequest::OpenFile => UiRequest::OpenFile,
         HostRequest::ChangeFiles => UiRequest::ChangeFiles,
-        HostRequest::SaveFile { name, bytes } => UiRequest::SaveFile { name, bytes },
+        HostRequest::RestartGame => UiRequest::RestartGame,
+        HostRequest::ExportSave { name, bytes } => UiRequest::ExportSave { name, bytes },
+        HostRequest::OpenSavesFolder => UiRequest::OpenSavesFolder,
         HostRequest::OpenUrl(url) => UiRequest::OpenUrl { url },
         HostRequest::Fullscreen(on) => UiRequest::Fullscreen { on },
         HostRequest::Mute(on) => UiRequest::Mute { on },
@@ -722,12 +824,46 @@ impl<T> Drop for MainThread<T> {
 unsafe impl<T> Send for MainThread<T> {}
 
 /// The `wgpu` surface on the `CAMetalLayer` of the app.
+/// Opens the GPU device on a thread for the first [`Game::ui_attach_metal_layer`].
+pub(crate) fn prefetch_gpu() {
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
+    metal::prefetch();
+}
+
 mod metal {
     use da_ui_rendering::GpuRenderer;
     use da_ui_rendering::gpu::surface::{SurfaceOutput, connect as connect_surface};
     use da_ui_rendering::select::Choice;
 
     use crate::{GameError, failed};
+
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
+    type Prepared = std::thread::JoinHandle<(
+        wgpu::Instance,
+        Result<da_ui_rendering::gpu::surface::OpenGpu, da_ui_rendering::select::CpuReason>,
+    )>;
+
+    /// The device that [`prefetch`] opens; the first [`connect`] takes it.
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
+    static PREPARED: std::sync::Mutex<Option<Prepared>> = std::sync::Mutex::new(None);
+
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
+    pub(super) fn prefetch() {
+        let mut prepared = PREPARED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if prepared.is_none() {
+            *prepared = std::thread::Builder::new()
+                .name("gpu".into())
+                .spawn(|| {
+                    let instance = instance();
+                    let gpu =
+                        pollster::block_on(da_ui_rendering::gpu::surface::open(&instance, None));
+                    (instance, gpu)
+                })
+                .ok();
+        }
+    }
 
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
     pub(super) fn connect(
@@ -741,6 +877,32 @@ mod metal {
         if layer.is_null() {
             return Err(failed("no layer"));
         }
+        let prepared = PREPARED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .and_then(|thread| thread.join().ok());
+        let (instance, gpu) = match prepared {
+            Some((instance, gpu)) => (instance, gpu.ok()),
+            None => (instance(), None),
+        };
+        // SAFETY: Swift gives the address of the `CAMetalLayer` of its game view on the main
+        // thread, and keeps the view (and so the layer) while the game draws. wgpu checks
+        // the class of the layer and keeps its own reference to it.
+        #[allow(unsafe_code, reason = "wgpu has no safe target for a CAMetalLayer")]
+        let surface = unsafe {
+            instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer))
+        }
+        .map_err(failed)?;
+        match gpu {
+            Some(gpu) if gpu.supports(&surface) => gpu.connect(surface, width, height),
+            _ => pollster::block_on(connect_surface(&instance, surface, width, height)),
+        }
+        .map_err(|reason| failed(format!("{reason:?}")))
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
+    fn instance() -> wgpu::Instance {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = wgpu::Backends::METAL;
         // The Metal of the iOS and tvOS simulators stops the app at the test of indirect
@@ -751,17 +913,7 @@ mod metal {
         {
             descriptor.flags |= wgpu::InstanceFlags::STRICT_WEBGPU_COMPLIANCE;
         }
-        let instance = wgpu::Instance::new(descriptor);
-        // SAFETY: Swift gives the address of the `CAMetalLayer` of its game view on the main
-        // thread, and keeps the view (and so the layer) while the game draws. wgpu checks
-        // the class of the layer and keeps its own reference to it.
-        #[allow(unsafe_code, reason = "wgpu has no safe target for a CAMetalLayer")]
-        let surface = unsafe {
-            instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer))
-        }
-        .map_err(failed)?;
-        pollster::block_on(connect_surface(&instance, surface, width, height))
-            .map_err(|reason| failed(format!("{reason:?}")))
+        wgpu::Instance::new(descriptor)
     }
 
     /// Other systems (the tests on Linux): no Metal.
@@ -1092,17 +1244,88 @@ mod tests {
     }
 
     #[test]
-    fn open_asks_for_a_file_and_takes_its_bytes() {
+    fn open_shows_the_picker_and_takes_the_bytes_of_another_file() {
         let game = started(UiPlatform::MacOs);
         game.ui_take_requests();
         game.ui_menu(UiMenuCommand::Open, 6000.0);
-        assert_eq!(game.ui_take_requests(), [UiRequest::OpenFile]);
+        game.ui_frame(6010.0);
+        assert_eq!(
+            screens(&game),
+            [da_ui_model::screens::ScreenId::Dialog(
+                da_ui_model::dialogs::DialogId::OpenGame
+            )]
+        );
         game.take_log();
         game.ui_open_file(b"not a world", 6030.0);
         assert_eq!(
             game.take_log(),
             ["Abrir Mundo: the file is not a world file"]
         );
+    }
+
+    /// Share files (tvOS): the server runs while the dialog shows, and a save that a phone
+    /// sends shows in the picker.
+    #[test]
+    fn share_files_runs_the_server_while_its_dialog_shows() {
+        use da_ui_model::dialogs::{DialogId, ShareState};
+        let root = std::env::temp_dir().join(format!("da-ffi-share-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let folder = |name: &str| root.join(name).to_string_lossy().into_owned();
+        let game = started(UiPlatform::TvOs);
+        game.ui_set_save_folders(
+            ShareFolders {
+                saves: folder("Saves"),
+                thumbnails: folder("Thumbnails"),
+                game: folder("GameFiles"),
+            },
+            60,
+        )
+        .expect("the folders");
+        // A save made with a key goes into the folder: the UI frame, not the event, takes
+        // the world file of the game. The test game can save only in a world.
+        if game.with_ui(|_, inner| inner.play.can_save_world()) == Some(true) {
+            game.ui_menu(UiMenuCommand::Save, 5000.0);
+            game.ui_frame(5010.0);
+            press_key(&game, "Enter", 5020.0);
+            game.ui_frame(5030.0);
+            game.ui_take_requests();
+            assert!(root.join("Saves/SAVE0001.WLD").is_file());
+            std::fs::remove_file(root.join("Saves/SAVE0001.WLD")).expect("the save");
+        }
+        game.with_ui(|host, inner| {
+            host.open_dialog(&mut inner.play, DialogId::ShareFiles, duration(6000.0));
+        });
+        game.ui_frame(6010.0);
+        game.ui_take_requests();
+        let state = game.with_ui(|host, _| host.ui().dialogs().share().clone());
+        let running = game.with_ui(|_, inner| inner.share.is_some());
+        match state {
+            Some(ShareState::Running { url, code }) => {
+                assert!(url.starts_with("http://") && code.len() == 6);
+                assert_eq!(running, Some(true));
+                std::fs::write(root.join("Saves/SAVE0007.WLD"), b"x").expect("a save");
+                // The server tells the change; here the test writes the file itself.
+                game.with_ui(|host, _| host.reload_saves());
+                let names = game.with_ui(|host, _| {
+                    host.ui()
+                        .dialogs()
+                        .saves()
+                        .rows()
+                        .iter()
+                        .map(|row| row.name.clone())
+                        .collect::<Vec<_>>()
+                });
+                assert_eq!(names, Some(vec!["SAVE0007.WLD".to_owned()]));
+            }
+            // A machine with no network: the dialog tells why.
+            Some(ShareState::Failed(reason)) => assert_ne!(reason, ""),
+            other => panic!("no state: {other:?}"),
+        }
+        press_key(&game, "Escape", 6100.0);
+        game.ui_frame(6110.0);
+        game.ui_take_requests();
+        assert_eq!(screens(&game), []);
+        assert_eq!(game.with_ui(|_, inner| inner.share.is_some()), Some(false));
     }
 
     #[test]
@@ -1126,6 +1349,9 @@ mod tests {
             HostRequest::UploadTiles,
             HostRequest::UploadPicture(1),
             HostRequest::RetrySoundFont,
+            HostRequest::ListSaves,
+            HostRequest::UploadSavePicture(1),
+            HostRequest::ShareFiles(true),
         ] {
             assert_eq!(request(upload), None);
         }
@@ -1133,15 +1359,16 @@ mod tests {
             (HostRequest::OpenFile, UiRequest::OpenFile),
             (HostRequest::ChangeFiles, UiRequest::ChangeFiles),
             (
-                HostRequest::SaveFile {
+                HostRequest::ExportSave {
                     name: "A.WLD".to_owned(),
                     bytes: vec![1],
                 },
-                UiRequest::SaveFile {
+                UiRequest::ExportSave {
                     name: "A.WLD".to_owned(),
                     bytes: vec![1],
                 },
             ),
+            (HostRequest::OpenSavesFolder, UiRequest::OpenSavesFolder),
             (
                 HostRequest::OpenUrl("a:b".to_owned()),
                 UiRequest::OpenUrl {

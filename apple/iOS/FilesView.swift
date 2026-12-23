@@ -36,15 +36,14 @@ final class FilesView: UIView, UIDropInteractionDelegate {
         addInteraction(UIDropInteraction(delegate: self))
 
         let title = UILabel()
-        title.attributedText = NSAttributedString(
-            string: Texts.text(changes ? "apple-files-change-title" : "apple-files-title").uppercased(),
-            attributes: [.font: Fonts.title(26), .foregroundColor: Palette.title, .kern: 26 * 0.1])
+        title.attributedText = gameTitle(
+            Texts.text(changes ? "apple-files-change-title" : "apple-files-title"))
         title.numberOfLines = 0
-        let text = label(
+        let text = gameLabel(
             Texts.text(changes ? "apple-files-change-intro" : "apple-files-intro-device"),
             Fonts.text(17), Palette.secondary)
         drop.addAction(UIAction { [weak self] _ in self?.onChoose() }, for: .primaryActionTriggered)
-        let note = label(Texts.text("apple-files-optional-note"), Fonts.text(15), Palette.secondary)
+        let note = gameLabel(Texts.text("apple-files-optional-note"), Fonts.text(15), Palette.secondary)
         message.font = Fonts.text(15)
         message.textColor = Palette.error
         message.numberOfLines = 0
@@ -230,19 +229,6 @@ final class FilesView: UIView, UIDropInteractionDelegate {
     }
 }
 
-/// A text that wraps, with the line box of the Rust UI (1.3 em, `LINE_HEIGHT_EM`).
-private func label(_ text: String, _ font: UIFont, _ color: UIColor,
-                   _ alignment: NSTextAlignment = .natural) -> UILabel {
-    let lines = NSMutableParagraphStyle()
-    lines.lineSpacing = font.pointSize * 0.3
-    lines.alignment = alignment
-    let label = UILabel()
-    label.attributedText = NSAttributedString(
-        string: text, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: lines])
-    label.numberOfLines = 0
-    return label
-}
-
 /// The drop place: a dashed frame with a folder and the words. A tap opens the file box.
 private final class DropPlace: UIControl {
     private let border = CAShapeLayer()
@@ -261,8 +247,8 @@ private final class DropPlace: UIControl {
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 40, weight: .light)))
         icon.tintColor = Palette.gold
         icon.contentMode = .center
-        let title = label(Texts.text("apple-files-choose-folder"), Fonts.heading(18), Palette.text, .center)
-        let hint = label(Texts.text("apple-files-drop-from-files"), Fonts.text(16), Palette.secondary, .center)
+        let title = gameLabel(Texts.text("apple-files-choose-folder"), Fonts.heading(18), Palette.text, .center)
+        let hint = gameLabel(Texts.text("apple-files-drop-from-files"), Fonts.text(16), Palette.secondary, .center)
         let column = UIStackView(arrangedSubviews: [icon, title, hint])
         column.axis = .vertical
         column.alignment = .center
@@ -303,167 +289,3 @@ private final class DropPlace: UIControl {
     }
 }
 
-/// One row of the checklist: a mark, the name, and the state at the right (a file name,
-/// a count, NEEDED or Optional).
-private final class CheckRow: UIView {
-    enum State {
-        case file(String)
-        case count(Int)
-        case needed
-        case optional
-    }
-
-    private let mark = UIImageView()
-    private let nameLabel = UILabel()
-    private let value = UILabel()
-    private let badge = UILabel()
-
-    init(name: String) {
-        super.init(frame: .zero)
-        nameLabel.text = name
-        nameLabel.textColor = Palette.text
-        mark.preferredSymbolConfiguration = .init(pointSize: 18, weight: .medium)
-        badge.attributedText = NSAttributedString(
-            string: Texts.text("apple-files-needed").uppercased(),
-            attributes: [.font: Fonts.heading(12), .foregroundColor: Palette.background, .kern: 12 * 0.08])
-        badge.backgroundColor = Palette.title
-        badge.textAlignment = .center
-        badge.layer.cornerRadius = 4
-        badge.clipsToBounds = true
-        let space = UIView()
-        space.setContentHuggingPriority(.init(1), for: .horizontal)
-        let row = UIStackView(arrangedSubviews: [mark, nameLabel, space, value, badge])
-        row.spacing = 12
-        row.alignment = .center
-        row.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(row)
-        NSLayoutConstraint.activate([
-            row.topAnchor.constraint(equalTo: topAnchor, constant: 12),
-            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
-            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
-            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
-            badge.widthAnchor.constraint(equalToConstant: badge.intrinsicContentSize.width + 14),
-            badge.heightAnchor.constraint(equalToConstant: 24),
-        ])
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("made in code")
-    }
-
-    func show(_ state: State) {
-        var done = false
-        var needed = false
-        switch state {
-        case .file(let name):
-            done = true
-            value.text = name
-            value.font = Fonts.mono(14)
-            value.textColor = Palette.doneText
-        case .count(let count):
-            done = true
-            value.text = Texts.text("apple-files-found", String(count))
-            value.font = Fonts.text(16)
-            value.textColor = Palette.secondary
-        case .needed:
-            needed = true
-        case .optional:
-            value.text = Texts.text("apple-files-optional")
-            value.font = Fonts.text(16)
-            value.textColor = Palette.secondary
-        }
-        badge.isHidden = !needed
-        value.isHidden = needed
-        nameLabel.font = Fonts.text(17, weight: needed ? 600 : 400)
-        mark.image = UIImage(systemName: done ? "checkmark.circle" : "circle.dashed")
-        mark.tintColor = done ? Palette.done : needed ? Palette.title : Palette.dashed
-        isAccessibilityElement = true
-        accessibilityLabel = [nameLabel.text, needed ? Texts.text("apple-files-needed").lowercased() : value.text].compactMap { $0 }.joined(separator: ", ")
-    }
-}
-
-private final class Divider: UIView {
-    init() {
-        super.init(frame: .zero)
-        backgroundColor = Palette.line
-        heightAnchor.constraint(equalToConstant: 1).isActive = true
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("made in code")
-    }
-}
-
-/// A button as the Rust UI draws one (`ButtonKind` in `da-ui-model/src/screens/sheet.rs`):
-/// 48 points high, corner 12, Josefin Sans in capitals with a tracking of 0.06 em. The main
-/// button is gold with dark text, the other one has only a border; at 45 % opacity while
-/// disabled.
-private final class GameButton: UIButton {
-    init(title: String, primary: Bool) {
-        super.init(frame: .zero)
-        setAttributedTitle(NSAttributedString(
-            string: title.uppercased(),
-            attributes: [
-                .font: Fonts.heading(16), .kern: 16 * 0.06,
-                .foregroundColor: primary ? Palette.background : Palette.text,
-            ]),
-            for: .normal)
-        if primary {
-            backgroundColor = Palette.gold
-        } else {
-            layer.borderWidth = 1
-            layer.borderColor = Palette.lineStrong.cgColor
-        }
-        layer.cornerRadius = 12
-        heightAnchor.constraint(equalToConstant: 48).isActive = true
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("made in code")
-    }
-
-    override var isEnabled: Bool {
-        didSet { alpha = isEnabled ? 1 : 0.45 }
-    }
-
-    /// The title with its capitals in the middle of the button (`GameFonts.capitalsShift`).
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        titleLabel?.frame.origin.y += GameFonts.capitalsShift(Fonts.heading(16))
-    }
-}
-
-/// The fonts of the Rust UI (`FontRole` in `da-ui-model/src/theme.rs`).
-private enum Fonts {
-    static func title(_ size: CGFloat) -> UIFont { GameFonts.font(.josefinSans, size: size, weight: 700) }
-    static func heading(_ size: CGFloat) -> UIFont { GameFonts.font(.josefinSans, size: size, weight: 700) }
-    /// The `Ui` role: the interface text of the dialogs.
-    static func text(_ size: CGFloat, weight: CGFloat = 400) -> UIFont {
-        GameFonts.font(.josefinSans, size: size, weight: weight)
-    }
-    static func mono(_ size: CGFloat) -> UIFont { GameFonts.font(.jetBrainsMono, size: size) }
-}
-
-/// The colours of the Rust UI (`da-ui-model/src/theme.rs`).
-private enum Palette {
-    static let background = rgb(0x17, 0x13, 0x0F)
-    static let well = rgb(0x1A, 0x15, 0x11)
-    static let line = rgb(0x3A, 0x2F, 0x22)
-    static let lineStrong = rgb(0x4A, 0x3B, 0x2A)
-    static let dashed = rgb(0x6B, 0x5A, 0x3E)
-    static let title = rgb(0xF0, 0xC4, 0x6A)
-    static let gold = rgb(0xD9, 0xA4, 0x41)
-    static let text = rgb(0xF2, 0xE8, 0xD5)
-    static let secondary = rgb(0xBF, 0xAE, 0x90)
-    static let done = rgb(0x7F, 0xAE, 0x6A)
-    static let doneText = rgb(0xB9, 0xE0, 0xA5)
-    static let error = rgb(0xE8, 0x82, 0x6A)
-    static let dropTarget = UIColor(red: 0xD9 / 255, green: 0xA4 / 255, blue: 0x41 / 255, alpha: 0.1)
-
-    private static func rgb(_ r: Int, _ g: Int, _ b: Int) -> UIColor {
-        UIColor(red: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(b) / 255, alpha: 1)
-    }
-}

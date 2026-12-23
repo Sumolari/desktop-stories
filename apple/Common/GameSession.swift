@@ -64,10 +64,14 @@ final class GameSession {
         // The languages of the system for this app: on iOS the language of the app in
         // Settings comes first.
         game.uiSetSystemLanguages(tags: Locale.preferredLanguages)
-        let given = files.given
-        game.uiSetGameFiles(files: UiGameFiles(
-            data: given.data, program: given.program, sounds: UInt32(given.sounds),
-            music: UInt32(given.music), help: given.help))
+        Self.tellGameFiles(game: game, files: files)
+        do {
+            try game.uiSetSaveFolders(
+                folders: GameFiles.shareFolders,
+                utcOffsetMinutes: Int32(TimeZone.current.secondsFromGMT() / 60))
+        } catch {
+            print("saves: no folder (\(error))")
+        }
         if let folder = Playtest.folder {
             Playtest.keepFullSpeed()
             do {
@@ -95,6 +99,30 @@ final class GameSession {
         ) { [weak game] _ in
             game?.uiSetSystemLanguages(tags: Locale.preferredLanguages)
         }
+    }
+
+    /// Tells the UI the files that the game uses, for Options.
+    /// Reads and checks the game files on `filesQueue` (it took 112 ms of the launch on the
+    /// Apple TV HD), then tells the game on the main thread. The first frame does not show
+    /// them.
+    private static func tellGameFiles(game: Game, files: GameFiles) {
+        filesQueue.async {
+            let given = files.given
+            DispatchQueue.main.async {
+                game.uiSetGameFiles(files: UiGameFiles(
+                    data: given.data, program: given.program, sounds: UInt32(given.sounds),
+                    music: UInt32(given.music), help: given.help))
+            }
+        }
+    }
+
+    private static let filesQueue = DispatchQueue(label: "game files", qos: .utility)
+
+    /// Share files changed the game files: Options shows them again. The game uses the new
+    /// files at the next start.
+    func gameFilesChanged() {
+        let files = GameFiles.find() ?? GameFiles(folder: GameFiles.storedFolder)
+        Self.tellGameFiles(game: game, files: files)
     }
 
     /// Gives the game the sound, driver and help files of `files`.
@@ -268,19 +296,30 @@ final class GameSession {
     private let keepsGame: Bool
     private var lastKeep = -Double.infinity
     private var keptBytes: Data?
+    /// The writes of the kept game in play: a write on the main thread took a frame on the
+    /// Apple TV HD.
+    private static let keepQueue = DispatchQueue(label: "kept game", qos: .utility)
 
     /// Keeps the world file every `keepInterval`, and at once with `once` (when the app
-    /// goes to the background). The game cannot be saved at all times (a speech, a zone
-    /// change, the end of a world): then the last kept file stays.
+    /// goes to the background or ends: then the write is done before the return). The game
+    /// cannot be saved at all times (a speech, a zone change, the end of a world): then the
+    /// last kept file stays.
     func keepGame(now: Double, at once: Bool = false) {
         guard keepsGame, once || now - lastKeep >= Self.keepInterval else { return }
         lastKeep = now
         guard let bytes = game.worldFileNow(), bytes != keptBytes else { return }
-        do {
-            try bytes.write(to: Self.keptGameURL, options: .atomic)
-            keptBytes = bytes
-        } catch {
-            print("kept game: not written (\(error))")
+        keptBytes = bytes
+        let write = {
+            do {
+                try bytes.write(to: Self.keptGameURL, options: .atomic)
+            } catch {
+                print("kept game: not written (\(error))")
+            }
+        }
+        if once {
+            Self.keepQueue.sync(execute: write)
+        } else {
+            Self.keepQueue.async(execute: write)
         }
     }
 

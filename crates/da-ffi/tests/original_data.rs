@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use da_ffi::{Game, ShellRequest, UiMenuCommand, UiPlatform};
+use da_ffi::{Game, ShareFolders, UiMenuCommand, UiPlatform};
 
 fn file(name: &str) -> Vec<u8> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../binary");
@@ -29,14 +29,26 @@ fn run(game: &Game, from_ms: u32, to_ms: u32) {
     }
 }
 
-/// "Guardar Mundo" from the menu of the app gives the file once, and the file opens the
-/// same place in a new game.
+/// "Guardar Mundo" from the menu of the app writes a new save into the saves folder (the
+/// UI frame takes the file, not the shell), and the file opens the same place in a new game.
 #[test]
 #[ignore = "needs the original game files in binary/"]
 fn a_game_saves_from_the_app_menu_and_opens_in_a_new_game() {
     let game = game();
     game.start_world().expect("a world");
     start_ui(&game);
+    let root = std::env::temp_dir().join(format!("da-ffi-saves-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let folder = |name: &str| root.join(name).to_string_lossy().into_owned();
+    game.ui_set_save_folders(
+        ShareFolders {
+            saves: folder("Saves"),
+            thumbnails: folder("Thumbnails"),
+            game: folder("GameFiles"),
+        },
+        0,
+    )
+    .expect("the folders");
     game.take_requests();
     game.ui_menu(UiMenuCommand::Save, 5010.0);
     run(&game, 5020, 5040);
@@ -46,17 +58,16 @@ fn a_game_saves_from_the_app_menu_and_opens_in_a_new_game() {
         );
     }
     run(&game, 5060, 5100);
-    let requests = game.take_requests();
-    let [ShellRequest::SaveWorld { name, bytes }] = requests.as_slice() else {
-        panic!("one save request: {} requests", requests.len());
-    };
-    assert_eq!(name, "SAVEGAME.WLD");
-    assert!(bytes.starts_with(b"INDYSAV44"));
+    game.ui_take_requests();
     assert_eq!(game.take_requests(), []);
+    let bytes = std::fs::read(root.join("Saves/SAVE0001.WLD")).expect("the new save");
+    assert!(bytes.starts_with(b"INDYSAV44"));
+    let thumbnails = std::fs::read_dir(root.join("Thumbnails")).expect("the thumbnails");
+    assert_eq!(thumbnails.count(), 1);
 
     let again = self::game();
     start_ui(&again);
-    again.ui_open_file(bytes, 5010.0);
+    again.ui_open_file(&bytes, 5010.0);
     run(&again, 5020, 9000);
     let place = |game: &Game| {
         let status = game.status();
@@ -65,6 +76,7 @@ fn a_game_saves_from_the_app_menu_and_opens_in_a_new_game() {
     assert!(place(&game).contains("zone"), "{}", game.status());
     assert_eq!(place(&again), place(&game));
     assert!(again.world_file_now().is_some());
+    std::fs::remove_dir_all(&root).expect("the test folder");
 }
 
 #[test]

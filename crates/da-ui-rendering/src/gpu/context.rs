@@ -69,11 +69,18 @@ pub struct GpuContext {
     pub texture_layout: wgpu::BindGroupLayout,
     pub nearest: wgpu::Sampler,
     pub linear: wgpu::Sampler,
+    /// The usage of the attachments that live only in one pass (the samples and the stencil
+    /// of a pass, which it clears and does not keep): transient where that saves memory. On
+    /// the Apple TV HD the samples of each 1080p target took 33 MB, and the first frames of
+    /// the journal waited 20 ms to get them.
+    pub pass_attachment: wgpu::TextureUsages,
     uploads: Mutex<Uploads>,
 }
 
-/// The buffer writes of the next frame. A `Queue::write_buffer` makes a new staging buffer
-/// at each call, and a new buffer is a kernel call; the belt keeps its staging buffers.
+/// The buffer and texture writes of the next frame. A `Queue::write_buffer` or
+/// `Queue::write_texture` makes a new staging buffer at each call, and wgpu frees it in a
+/// later submit: on the Apple TV HD each new and each freed buffer is a kernel call (a submit
+/// took up to 24 ms). The belt keeps its staging buffers.
 struct Uploads {
     belt: wgpu::util::StagingBelt,
     encoder: Option<wgpu::CommandEncoder>,
@@ -84,6 +91,11 @@ struct Uploads {
 
 /// The size of each staging buffer of [`Uploads::belt`]: more than the vertices of most frames.
 const UPLOAD_CHUNK_BYTES: u64 = 256 * 1024;
+
+/// The largest texture write that goes through [`Uploads::belt`]: a larger one makes a
+/// staging buffer of its size, which the belt would keep. The ring picture of the play area
+/// (352 × 352 RGBA, about 0.5 MB) goes each game tick.
+const BELT_TEXTURE_BYTES: u64 = 1024 * 1024;
 
 /// The viewport bind group of one target size.
 pub struct Viewport {
@@ -140,6 +152,11 @@ impl GpuContext {
         };
         let nearest = sampler("nearest", wgpu::FilterMode::Nearest);
         let linear = sampler("linear", wgpu::FilterMode::Linear);
+        let pass_attachment = if device.adapter_info().transient_saves_memory == Some(true) {
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TRANSIENT_ATTACHMENT
+        } else {
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+        };
         let uploads = Mutex::new(Uploads {
             belt: wgpu::util::StagingBelt::new(device.clone(), UPLOAD_CHUNK_BYTES),
             encoder: None,
@@ -152,6 +169,7 @@ impl GpuContext {
             texture_layout,
             nearest,
             linear,
+            pass_attachment,
             uploads,
         }
     }
@@ -191,6 +209,111 @@ impl GpuContext {
             .copy_from_slice(scratch);
     }
 
+    /// Writes `data` into a texture, as `Queue::write_texture` does (with one layer): the
+    /// write comes before the commands of the next submit, which must start with
+    /// [`Self::take_uploads`].
+    pub fn write_texture(
+        &self,
+        destination: wgpu::TexelCopyTextureInfo<'_>,
+        data: &[u8],
+        layout: wgpu::TexelCopyBufferLayout,
+        size: wgpu::Extent3d,
+    ) {
+        let row = destination
+            .texture
+            .format()
+            .block_copy_size(Some(destination.aspect))
+            .map(|bytes| u64::from(bytes) * u64::from(size.width));
+        let stride = layout.bytes_per_row.map(u64::from).or(row);
+        let height = u64::from(size.height);
+        let padded =
+            row.map(|row| row.next_multiple_of(u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)));
+        let end = row
+            .zip(stride)
+            .map(|(row, stride)| layout.offset + stride * height.saturating_sub(1) + row);
+        let total = padded
+            .map(|padded| padded * height)
+            .and_then(wgpu::BufferSize::new)
+            .filter(|total| total.get() <= BELT_TEXTURE_BYTES);
+        let alignment = wgpu::BufferSize::new(u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT));
+        let (
+            Some(row),
+            Some(stride),
+            Some(padded),
+            Some(total),
+            Some(alignment),
+            Some(end),
+            Ok(mut uploads),
+        ) = (
+            row,
+            stride,
+            padded,
+            total,
+            alignment,
+            end,
+            self.uploads.lock(),
+        )
+        else {
+            self.queue.write_texture(destination, data, layout, size);
+            return;
+        };
+        if size.depth_or_array_layers != 1 || end > data.len() as u64 {
+            self.queue.write_texture(destination, data, layout, size);
+            return;
+        }
+        let Uploads {
+            belt,
+            encoder,
+            scratch,
+        } = &mut *uploads;
+        let encoder = encoder.get_or_insert_with(|| {
+            self.device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("uploads"),
+                })
+        });
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "the sizes fit in the data, a slice"
+        )]
+        let (row, stride, padded_bytes, offset) = (
+            row as usize,
+            stride as usize,
+            padded as usize,
+            layout.offset as usize,
+        );
+        scratch.clear();
+        scratch.resize(padded_bytes * size.height as usize, 0);
+        for (y, out) in scratch.chunks_exact_mut(padded_bytes).enumerate() {
+            let start = offset + y * stride;
+            out[..row].copy_from_slice(&data[start..start + row]);
+        }
+        let slice = belt.allocate(total, alignment);
+        let Ok(mut view) = slice.get_mapped_range_mut() else {
+            self.queue.write_texture(destination, data, layout, size);
+            return;
+        };
+        view.copy_from_slice(scratch);
+        drop(view);
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a padded row of a texture side"
+        )]
+        let bytes_per_row = padded_bytes as u32;
+        encoder.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo {
+                buffer: slice.buffer(),
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: slice.offset(),
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: Some(size.height),
+                },
+            },
+            destination,
+            size,
+        );
+    }
+
     /// The commands of the writes of [`Self::write_buffer`] since the last call. Submit them
     /// first; the belt takes its staging buffers back when the GPU is done with them.
     pub fn take_uploads(&self) -> Option<wgpu::CommandBuffer> {
@@ -216,7 +339,7 @@ impl GpuContext {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Self::write_viewport(&self.queue, &buffer, origin, width, height);
+        self.write_viewport(&buffer, origin, width, height);
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("viewport"),
             layout: &self.viewport_layout,
@@ -235,22 +358,10 @@ impl GpuContext {
 
     /// Moves `viewport` so that scene point `origin` is the top left pixel of its target.
     pub fn place_viewport(&self, viewport: &Viewport, origin: (i32, i32)) {
-        Self::write_viewport(
-            &self.queue,
-            &viewport.buffer,
-            origin,
-            viewport.width,
-            viewport.height,
-        );
+        self.write_viewport(&viewport.buffer, origin, viewport.width, viewport.height);
     }
 
-    fn write_viewport(
-        queue: &wgpu::Queue,
-        buffer: &wgpu::Buffer,
-        origin: (i32, i32),
-        width: u32,
-        height: u32,
-    ) {
+    fn write_viewport(&self, buffer: &wgpu::Buffer, origin: (i32, i32), width: u32, height: u32) {
         #[expect(clippy::cast_precision_loss, reason = "sizes are below 2^24")]
         let size = [
             width as f32,
@@ -258,7 +369,7 @@ impl GpuContext {
             origin.0 as f32,
             origin.1 as f32,
         ];
-        queue.write_buffer(buffer, 0, &f32_bytes(&size));
+        self.write_buffer(buffer, &f32_bytes(&size));
     }
 
     /// A bind group for [`Self::texture_layout`].
