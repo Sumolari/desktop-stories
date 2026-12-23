@@ -420,6 +420,7 @@ final class PerfScript {
     private var begin: Double?
     private var index = 0
     private var frameStart: Double?
+    private var workStart: Double?
     private var intervals: [Double] = []
     private var work: [Double] = []
     private var waits: [Double] = []
@@ -480,8 +481,11 @@ final class PerfScript {
             intervals.append(now - frameStart)
         }
         frameStart = now
+        workStart = now
         while index + 1 < steps.count, seconds >= steps[index + 1].start {
             report()
+            // The report is not work of the frame.
+            workStart = GameSession.now
             index += 1
             if index == steps.count - 1 {
                 print("\(label): done")
@@ -505,10 +509,10 @@ final class PerfScript {
     }
 
     func frameDone() {
-        guard let frameStart, let begin, index < steps.count - 1 else { return }
+        guard let frameStart, let workStart, let begin, index < steps.count - 1 else { return }
         let last = game.uiLastFrame()
         let wait = last.count > 6 ? last[6] : 0
-        let ms = GameSession.now - frameStart - wait
+        let ms = GameSession.now - workStart - wait
         work.append(ms)
         waits.append(wait)
         if last.count > 7, last[7] > 0 {

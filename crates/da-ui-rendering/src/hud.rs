@@ -1,6 +1,7 @@
 //! The [`HudPainter`] of `da_ui_model::hud`: text widths from [`Text`] and the input symbols
 //! from [`crate::icons`].
 
+use std::ops::Range;
 use std::rc::Rc;
 
 use da_ui_model::hud::{HudPainter, Symbol, WalkHeld};
@@ -61,6 +62,10 @@ const fn quarters(held: WalkHeld) -> WalkQuarters {
 impl TextMeasure for Painter {
     fn width(&self, text: &str, style: &TextStyle) -> f32 {
         self.text.width(text, style)
+    }
+
+    fn widths(&self, text: &str, ranges: &[Range<usize>], style: &TextStyle) -> Vec<f32> {
+        self.text.widths(text, ranges, style)
     }
 
     fn baseline(&self, style: &TextStyle) -> f32 {

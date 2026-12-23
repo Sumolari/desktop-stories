@@ -35,7 +35,8 @@
 use std::time::Duration;
 
 use da_frontend::{
-    BindingTable, Chord, MAX_VOLUME, Play, Request, Speaker, Synthesizer, UiAction, Volume,
+    BindingTable, Chord, JournalEntry, MAX_VOLUME, Play, Request, Speaker, Synthesizer, UiAction,
+    Volume,
 };
 use da_input::{
     Change, Control, ControlKind, Device, Direction8, GamepadButton, GamepadStyle, KeyCode, Stick,
@@ -49,6 +50,10 @@ use crate::saves::{SaveFile, SavePicture};
 /// new line comes with a speech bubble, whose first frames are slow already.
 const WARM_AFTER: Duration = Duration::from_millis(500);
 
+/// The journal lines that each step of the text warm-up adds (see `Ui::warm_journal`). A
+/// People build of a whole journal shapes all its text: 22 ms on the Apple TV HD.
+const MEASURE_LINES: usize = 6;
+
 /// The zones whose terrain a frame with no screen works out (see `Ui::prepare_terrains`).
 pub(super) const TERRAINS_PER_FRAME: usize = 2;
 
@@ -56,6 +61,8 @@ pub(super) const TERRAINS_PER_FRAME: usize = 2;
 /// The world, the scene size, the journal length, and for an open journal (with the focus
 /// look) its view: whether the focus is on its tabs, the section, the page and the focus.
 type WarmKey = (i32, (u32, u32), usize, Option<OpenView>);
+/// The world and the scene size of the text warm-up.
+type MeasureKey = (i32, (u32, u32));
 
 type OpenView = (bool, Section, usize, Option<crate::WidgetId>);
 
@@ -162,6 +169,9 @@ pub(super) struct Modal {
     /// The world, the scene size and the journal length of the last journal warm-up
     /// (`Ui::warm_journal`), and the number of its sections that are warm.
     warmed: Option<(WarmKey, usize)>,
+    /// The world and the scene size of the text warm-up, and the journal lines that it
+    /// shaped (`Ui::warm_journal`).
+    measured: (Option<MeasureKey>, usize),
     /// The journal length, and the time when it became this length.
     journal_since: (usize, Duration),
     /// The item tiles that the map and the journal show (for the tile atlas).
@@ -501,6 +511,19 @@ impl Ui {
         family: PadFamily,
         key_style: KeyStyle,
     ) -> JournalOut {
+        self.journal_out_of(play, play.journal(), layout, input, family, key_style)
+    }
+
+    /// [`Self::journal_out`] for the journal `lines`.
+    fn journal_out_of(
+        &mut self,
+        play: &Play,
+        lines: &[JournalEntry],
+        layout: &Layout,
+        input: InputKind,
+        family: PadFamily,
+        key_style: KeyStyle,
+    ) -> JournalOut {
         let map = play.world_map();
         let seed = play.world_seed().map_or(0, i32::cast_unsigned);
         if self.modal.world_seed != Some(seed) {
@@ -525,7 +548,7 @@ impl Ui {
             painter: self.painter.as_ref(),
             input,
             prompts: &prompts,
-            lines: play.journal(),
+            lines,
             requests: &requests,
             map: map.as_ref(),
             has_map: play.has_map(),
@@ -544,7 +567,8 @@ impl Ui {
     /// map are ready (`Self::prepare_terrains`), and [`WARM_AFTER`] after the last change
     /// of the journal. New journal lines come with a speech bubble, while the game waits
     /// for the player. The first view of each section then makes no glyph pictures, shadow
-    /// masks or meshes. The build of another section works on the journal state and then
+    /// masks or meshes. Before, in steps of one frame, People builds of a growing part of the
+    /// journal ([`MEASURE_LINES`] more lines each) shape its text: no frame shapes all of it. The build of another section works on the journal state and then
     /// puts the state back as it was.
     ///
     /// With the focus look (tvOS), also while the journal is open, the states that one input
@@ -586,6 +610,9 @@ impl Ui {
             Some((warmed, done)) if warmed == key => done,
             _ => 0,
         };
+        if done == 0 && self.measure_step(play, layout, input, (key.0, size)) {
+            return None;
+        }
         let preview = self.open_previews(open.is_some()).get(done).copied()?;
         self.modal.warmed = Some((key, done + 1));
         let journal = &mut self.modal.journal;
@@ -615,6 +642,36 @@ impl Ui {
         crate::focus_look::resolve(&mut parts, self.focus_look);
         self.keep_journal_pictures(&mut parts);
         Some(parts)
+    }
+
+    /// One step of the text warm-up of `Self::warm_journal`: false when the text of the
+    /// journal is shaped already.
+    fn measure_step(
+        &mut self,
+        play: &Play,
+        layout: &Layout,
+        input: InputKind,
+        key: MeasureKey,
+    ) -> bool {
+        let lines = play.journal();
+        let measured = match self.modal.measured {
+            (Some(measured_key), measured) if measured_key == key => measured.min(lines.len()),
+            _ => 0,
+        };
+        let upto = (measured + MEASURE_LINES).min(lines.len());
+        self.modal.measured = (Some(key), upto);
+        if upto == lines.len() {
+            return false;
+        }
+        let saved = self.modal.journal.clone();
+        if self.modal.journal.section() != Section::People {
+            let _ = self.modal.journal.set_section(Section::People);
+        }
+        let family = self.pad_family(self.tracker.gamepad_id());
+        let key_style = self.platform.key_style();
+        let _ = self.journal_out_of(play, &lines[..upto], layout, input, family, key_style);
+        self.modal.journal = saved;
+        true
     }
 
     /// The states of the journal for the warm-up, the likely first. Closed: each section, the

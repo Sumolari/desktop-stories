@@ -1460,11 +1460,11 @@ const MAX_WARM_PIECES: usize = 512;
 /// The cost of one piece of warm-up work that fills the caches (glyph pictures, shadow masks,
 /// path meshes, scaled images) with no draw, in [`warm_cost`] units. The items of a whole
 /// journal section took up to 105 ms on the Apple TV HD, and 16 items up to 33 ms; the
-/// layers then draw from full caches.
-const WARM_COST: usize = 96;
+/// layers then draw from full caches. Pieces of 96 units took up to 16 ms there.
+const WARM_COST: usize = 48;
 
 /// The cost of `item` in a warm-up piece: about one unit for each new glyph (a text line
-/// costs its characters), half a piece for a shadow (a blur on the CPU).
+/// costs its characters), a whole piece for a shadow (a blur on the CPU).
 fn warm_cost(item: &DrawItem) -> usize {
     match item {
         DrawItem::Text(line) => line
@@ -1472,7 +1472,7 @@ fn warm_cost(item: &DrawItem) -> usize {
             .iter()
             .map(|span| span.text.chars().count())
             .sum(),
-        DrawItem::Shadow(_) | DrawItem::ImageShadow(_) => WARM_COST / 2,
+        DrawItem::Shadow(_) | DrawItem::ImageShadow(_) => WARM_COST,
         _ => 4,
     }
 }

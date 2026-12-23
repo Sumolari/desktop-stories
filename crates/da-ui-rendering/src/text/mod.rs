@@ -13,6 +13,7 @@ mod glyphs;
 mod paragraph;
 
 use std::cell::RefCell;
+use std::ops::Range;
 use std::sync::Arc;
 
 use cosmic_text::fontdb::{Database, Source};
@@ -407,6 +408,26 @@ impl TextMeasure for Text {
             .borrow_mut()
             .line(&RunKey::new([(text, style)], None))
             .width
+    }
+
+    /// Shapes `text` once, and adds the advances of the glyphs that start in each range: a
+    /// new buffer for each word was most of the time of the first build of a journal page
+    /// (22 ms on the Apple TV HD).
+    fn widths(&self, text: &str, ranges: &[Range<usize>], style: &TextStyle) -> Vec<f32> {
+        let shape = self
+            .state
+            .borrow_mut()
+            .line(&RunKey::new([(text, style)], None));
+        let mut widths = vec![0.0; ranges.len()];
+        for glyph in &shape.glyphs {
+            let index = ranges.partition_point(|range| range.end <= glyph.start);
+            if let Some(range) = ranges.get(index)
+                && range.contains(&glyph.start)
+            {
+                widths[index] += glyph.w;
+            }
+        }
+        widths
     }
 
     fn baseline(&self, style: &TextStyle) -> f32 {

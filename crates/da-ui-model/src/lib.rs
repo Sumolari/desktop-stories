@@ -279,6 +279,15 @@ pub struct TextStyle {
 pub trait TextMeasure {
     /// The width in device pixels of `text` on one line in `style`.
     fn width(&self, text: &str, style: &TextStyle) -> f32;
+    /// The width in device pixels of each part `ranges` of `text` on one line in `style`:
+    /// for the words of a paragraph. The ranges are in order and do not overlap. The
+    /// default measures each part alone; a measure with fonts can shape `text` once.
+    fn widths(&self, text: &str, ranges: &[std::ops::Range<usize>], style: &TextStyle) -> Vec<f32> {
+        ranges
+            .iter()
+            .map(|range| self.width(&text[range.clone()], style))
+            .collect()
+    }
     /// From the top of the line box of a one-style line in `style` down to its baseline, in
     /// device pixels. The default is for measures with no fonts.
     fn baseline(&self, style: &TextStyle) -> f32 {

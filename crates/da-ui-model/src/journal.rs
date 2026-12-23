@@ -671,27 +671,32 @@ pub fn wrap_text(
     caps: &TextStyle,
     measure: &dyn TextMeasure,
 ) -> Vec<Range<usize>> {
-    let runs = text_runs(text);
-    let width_of = |range: Range<usize>| -> f32 {
-        runs.iter()
-            .filter_map(|run| {
-                let start = run.bytes.start.max(range.start);
-                let end = run.bytes.end.min(range.end);
-                (start < end).then(|| {
-                    if let Some(mention) = &run.mention {
-                        return mention.width(regular, measure);
-                    }
-                    let style = if run.caps { caps } else { regular };
-                    measure.width(&text[start..end], style)
-                })
+    let words = words(text);
+    let mut widths = vec![0.0; words.len()];
+    for run in text_runs(text) {
+        // The parts of the words in the run, from the run start.
+        let (indexes, parts): (Vec<usize>, Vec<Range<usize>>) = words
+            .iter()
+            .enumerate()
+            .filter_map(|(index, word)| {
+                let start = run.bytes.start.max(word.start);
+                let end = run.bytes.end.min(word.end);
+                (start < end).then(|| (index, start - run.bytes.start..end - run.bytes.start))
             })
-            .sum()
-    };
+            .unzip();
+        let style = if run.caps { caps } else { regular };
+        let part_widths = run.mention.as_ref().map_or_else(
+            || measure.widths(&text[run.bytes.clone()], &parts, style),
+            |mention| vec![mention.width(regular, measure); parts.len()],
+        );
+        for (index, width) in indexes.into_iter().zip(part_widths) {
+            widths[index] += width;
+        }
+    }
     let space = measure.width(" ", regular);
     let mut lines = Vec::new();
     let mut line: Option<(Range<usize>, f32)> = None;
-    for word in words(text) {
-        let width = width_of(word.clone());
+    for (word, width) in words.into_iter().zip(widths) {
         let new_paragraph = line
             .as_ref()
             .is_some_and(|(current, _)| text[current.end..word.start].contains('\n'));

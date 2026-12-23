@@ -435,3 +435,31 @@ fn alegreya_italic_slants_the_upright_glyphs() {
     let (a, b) = (draw(upright), draw(italic));
     assert_ne!(a.data(), b.data(), "the italic glyph is slanted");
 }
+
+#[test]
+fn widths_of_words_match_each_word_alone() {
+    let text = Text::new();
+    let words = "Indy talks to the Sheriff about the old WHIP, then the map: 12 zones.";
+    let ranges: Vec<std::ops::Range<usize>> = words
+        .split(' ')
+        .scan(0, |start, word| {
+            let range = *start..*start + word.len();
+            *start += word.len() + 1;
+            Some(range)
+        })
+        .collect();
+    for style in [
+        style(FontFamily::Spectral, 400, 18.0, 0.0),
+        style(FontFamily::JosefinSans, 700, 13.0, 0.1),
+    ] {
+        let together = text.widths(words, &ranges, &style);
+        for (range, width) in ranges.iter().zip(together) {
+            let alone = text.width(&words[range.clone()], &style);
+            assert!(
+                (width - alone).abs() < 0.5,
+                "{:?}: {width} together, {alone} alone",
+                &words[range.clone()]
+            );
+        }
+    }
+}

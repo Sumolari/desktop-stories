@@ -400,10 +400,10 @@ impl UiHost {
             .scene
             .as_ref()
             .is_some_and(|scene| self.draw(scene, &out.damage));
+        // One piece of warm-up work in a frame: the build of a warm-up scene is one.
         if let Some(scene) = &out.warm {
             self.warm(scene);
-        }
-        if out.scene.is_none() {
+        } else if out.scene.is_none() {
             self.warm_step();
         }
         shown
