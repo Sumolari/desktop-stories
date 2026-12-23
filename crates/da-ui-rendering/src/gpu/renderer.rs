@@ -1809,16 +1809,16 @@ fn copy_part(
     );
 }
 
-/// What a step draws, for the pass timer: the pass kind, the target size and the item
-/// count of each kind of command (I image, i plain image, L layer, S shadow, P path,
-/// G glyph, C clip), and the scissor area of the layers in megapixels (the most that they
-/// fill).
+/// What a step draws, for the pass timer: the pass kind, the target size, for each kind of
+/// command (I image, i plain image, L layer, S shadow, P path, G glyph, C clip) the count
+/// of its items (vertices for paths) and after a slash the count of its commands (draw
+/// calls), and the scissor area of the layers in megapixels (the most that they fill).
 fn describe(step: &Step, plain: bool) -> String {
     let target = match step {
         Step::Blur(_) => return "blur".to_owned(),
         Step::Draw(target) => target,
     };
-    let mut counts = std::collections::BTreeMap::<char, u32>::new();
+    let mut counts = std::collections::BTreeMap::<char, (u32, u32)>::new();
     let mut layer_pixels = 0_u64;
     for command in &target.commands {
         if matches!(command.kind, Kind::Layer) {
@@ -1833,12 +1833,14 @@ fn describe(step: &Step, plain: bool) -> String {
             Kind::Glyph => 'G',
             Kind::Clip(_) => 'C',
         };
-        *counts.entry(letter).or_default() += command.range.len().try_into().unwrap_or(u32::MAX);
+        let count = counts.entry(letter).or_default();
+        count.0 += u32::try_from(command.range.len()).unwrap_or(u32::MAX);
+        count.1 += 1;
     }
     let texture = target.view.texture();
     let kinds: Vec<String> = counts
         .into_iter()
-        .map(|(letter, count)| format!("{letter}{count}"))
+        .map(|(letter, (items, commands))| format!("{letter}{items}/{commands}"))
         .collect();
     #[expect(clippy::cast_precision_loss, reason = "a pixel count for a log")]
     let layer_megapixels = layer_pixels as f64 / 1e6;

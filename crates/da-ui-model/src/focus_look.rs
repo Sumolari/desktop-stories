@@ -139,17 +139,20 @@ fn lift(control: Lift, look: FocusLook) -> (Vec<DrawItem>, RectF) {
     let offset = PointF::new(pull_x * PULL_PX * px, pull_y * PULL_PX * px);
     // Few font sizes during the rise: steps of 1 %.
     let scale = ((1.0 + (full - 1.0) * ease) * 100.0).round() / 100.0;
-    let lifted = RectF::new(
-        center.x - rect.width * scale / 2.0 + offset.x,
-        center.y - rect.height * scale / 2.0 + offset.y,
-        rect.width * scale,
-        rect.height * scale,
+    // The shadow has the form of the complete lift in all the rise, and only fades in: a
+    // shadow of a new form or blur needs a new blurred mask, which took most of a frame of
+    // the Apple TV HD.
+    let complete = RectF::new(
+        center.x - rect.width * full / 2.0 + offset.x,
+        center.y - rect.height * full / 2.0 + offset.y,
+        rect.width * full,
+        rect.height * full,
     );
     items.push(shadow(
         SHADOW_KEY,
-        round_rect(lifted, radius * scale),
+        round_rect(complete, radius * full),
         12.0 * px * ease,
-        30.0 * px * ease,
+        30.0 * px,
         Rgba {
             r: 0,
             g: 0,
@@ -160,6 +163,7 @@ fn lift(control: Lift, look: FocusLook) -> (Vec<DrawItem>, RectF) {
     let grow = Grow {
         center,
         scale,
+        complete: full,
         offset,
     };
     let light = PointF::new(
@@ -212,7 +216,7 @@ fn lift(control: Lift, look: FocusLook) -> (Vec<DrawItem>, RectF) {
     items.push(grow.item(light));
     items.extend(control.map(|item| grow.item(item)));
     // The shadow offset, and three standard deviations of its blur (half the blur radius).
-    (items, inset(lifted, -(12.0 + 1.5 * 30.0 + 2.0) * px))
+    (items, inset(complete, -(12.0 + 1.5 * 30.0 + 2.0) * px))
 }
 
 /// The rect of a shape that has one.
@@ -249,14 +253,28 @@ pub fn room(rect: RectF, px: f32) -> f32 {
     rect.width.max(rect.height) * (LIFT_SCALE - 1.0) / 2.0 + (PULL_PX + 30.0) * px
 }
 
-/// A scale by `scale` around `center`, then a move by `offset`.
+/// A scale by `scale` around `center`, then a move by `offset`. Shadows take the scale of
+/// the complete lift, `complete`, in all the rise (see [`lift`]).
+#[derive(Clone, Copy)]
 struct Grow {
     center: PointF,
     scale: f32,
+    complete: f32,
     offset: PointF,
 }
 
 impl Grow {
+    /// The grow of the shadows and its scale.
+    fn of_shadows(self) -> (Self, f32) {
+        (
+            Self {
+                scale: self.complete,
+                ..self
+            },
+            self.complete,
+        )
+    }
+
     fn point(&self, point: PointF) -> PointF {
         PointF::new(
             self.center.x + self.offset.x + (point.x - self.center.x) * self.scale,
@@ -402,19 +420,25 @@ impl Grow {
                     .collect(),
                 max_width: line.max_width.map(|width| width * s),
             }),
-            DrawItem::Shadow(shadow) => DrawItem::Shadow(crate::Shadow {
-                shape: self.shape(shadow.shape),
-                offset: PointF::new(shadow.offset.x * s, shadow.offset.y * s),
-                blur_px: shadow.blur_px * s,
-                spread_px: shadow.spread_px * s,
-                ..shadow
-            }),
-            DrawItem::ImageShadow(shadow) => DrawItem::ImageShadow(crate::ImageShadow {
-                image: self.image(shadow.image),
-                offset: PointF::new(shadow.offset.x * s, shadow.offset.y * s),
-                blur_px: shadow.blur_px * s,
-                ..shadow
-            }),
+            DrawItem::Shadow(shadow) => {
+                let (grow, s) = self.of_shadows();
+                DrawItem::Shadow(crate::Shadow {
+                    shape: grow.shape(shadow.shape),
+                    offset: PointF::new(shadow.offset.x * s, shadow.offset.y * s),
+                    blur_px: shadow.blur_px * s,
+                    spread_px: shadow.spread_px * s,
+                    ..shadow
+                })
+            }
+            DrawItem::ImageShadow(shadow) => {
+                let (grow, s) = self.of_shadows();
+                DrawItem::ImageShadow(crate::ImageShadow {
+                    image: grow.image(shadow.image),
+                    offset: PointF::new(shadow.offset.x * s, shadow.offset.y * s),
+                    blur_px: shadow.blur_px * s,
+                    ..shadow
+                })
+            }
             DrawItem::PushClip(shape) => DrawItem::PushClip(self.shape(shape)),
             DrawItem::Backdrop(backdrop) => DrawItem::Backdrop(crate::Backdrop {
                 rect: self.rect(backdrop.rect.into()).round_out(),
@@ -591,6 +615,7 @@ mod tests {
         let grow = Grow {
             center: PointF::new(50.0, 50.0),
             scale: 2.0,
+            complete: 2.0,
             offset: PointF::new(3.0, 0.0),
         };
         let turned = DrawItem::PushLayer(crate::Layer {
@@ -610,6 +635,40 @@ mod tests {
         let transform = layer.transform.expect("the turn stays");
         assert_eq!(transform.center, PointF::new(73.0, 30.0));
         assert!((transform.degrees + 90.0).abs() < 1e-6);
+    }
+
+    /// All the rise uses the same shadow masks, of the lift and of the control: each new mask
+    /// is a blur on the CPU.
+    #[test]
+    fn the_shadow_keeps_its_mask_in_all_the_rise() {
+        let rect = RectF::new(10.0, 10.0, 100.0, 40.0);
+        let keys: std::collections::HashSet<_> = [0.0, 0.3, 0.7, 1.0]
+            .into_iter()
+            .flat_map(|rise| [(rise, (0.0, 0.0)), (rise, (0.5, -0.5))])
+            .map(|(rise, pull)| {
+                let mut items = vec![
+                    shadow(1, round_rect(rect, 8.0), 2.0, 6.0, Rgba::rgb(0, 0, 0)),
+                    DrawItem::FillRect {
+                        rect: rect.round_out(),
+                        color: Rgba::rgb(1, 2, 3),
+                    },
+                ];
+                wrap(&mut items, 0, rect, 8.0, LIFT_SCALE, 2.0);
+                let (lifted, _) = match items.remove(0) {
+                    DrawItem::Lift(control) => lift(control, FocusLook { pull, rise }),
+                    other => panic!("not a lift: {other:?}"),
+                };
+                lifted
+                    .iter()
+                    .filter_map(|item| match item {
+                        DrawItem::Shadow(shadow) => Some(shadow.mask_key()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(keys.len(), 1, "{keys:?}");
+        assert_eq!(keys.iter().next().map(Vec::len), Some(2));
     }
 
     #[test]
