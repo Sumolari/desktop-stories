@@ -33,10 +33,10 @@ pub mod lines;
 pub mod turbulence;
 
 use da_ui_model::NoiseKind;
-use tiny_skia::{Pixmap, PixmapPaint, PremultipliedColorU8, Transform};
+use tiny_skia::{Pixmap, PixmapMut, PixmapPaint, PremultipliedColorU8, Transform};
 
 pub use lines::line_pattern;
-pub use turbulence::{StitchTile, Turbulence, TurbulenceParams, TurbulenceType};
+pub use turbulence::{Row, StitchTile, Turbulence, TurbulenceParams, TurbulenceType};
 
 /// The offset in user space (CSS px) that Skia adds to the center of a pixel before it
 /// samples the noise. See the module doc.
@@ -152,25 +152,13 @@ fn noise_layers(
     scale: f32,
     stitch: Option<StitchTile>,
 ) -> Pixmap {
-    let mut pixmap = new_pixmap(width, height);
-    match kind {
-        NoiseKind::Leather => {
-            for layer in [&LEATHER_MOTTLE, &LEATHER_CREASES, &LEATHER_GRAIN] {
-                let mut layer = *layer;
-                layer.turbulence.stitch = stitch;
-                let top = render_layer(&layer, width, height, scale);
-                pixmap.draw_pixmap(
-                    0,
-                    0,
-                    top.as_ref(),
-                    &PixmapPaint::default(),
-                    Transform::identity(),
-                    None,
-                );
-            }
-        }
-    }
-    pixmap
+    let layers = match kind {
+        NoiseKind::Leather => [LEATHER_MOTTLE, LEATHER_CREASES, LEATHER_GRAIN].map(|mut layer| {
+            layer.turbulence.stitch = stitch;
+            layer
+        }),
+    };
+    render_layers(&layers, width, height, scale)
 }
 
 /// Makes the result of one filter as Chromium does: the noise in the filter color space, the
@@ -178,57 +166,154 @@ fn noise_layers(
 /// then premultiplied alpha at 8 bits.
 #[must_use]
 pub fn render_layer(layer: &NoiseLayer, width: u32, height: u32, scale: f32) -> Pixmap {
+    render_layers(std::slice::from_ref(layer), width, height, scale)
+}
+
+/// Makes each layer as [`render_layer`] and draws each one over the ones before it, with
+/// the tiny-skia source-over of `draw_pixmap`. The first layer is the result as it is: over
+/// clear pixels, source-over gives the source again.
+///
+/// Each pixel is on its own, so bands of rows go to the cores: a renderer makes the noise
+/// when it starts, and the Apple TV HD has two slow cores. Each band makes all the layers
+/// and draws them; the blend of a pixel does not depend on its place, so the bands give the
+/// bytes of one whole `draw_pixmap`.
+fn render_layers(layers: &[NoiseLayer], width: u32, height: u32, scale: f32) -> Pixmap {
     let mut pixmap = new_pixmap(width, height);
-    let turbulence = Turbulence::new(&layer.turbulence);
-    let used = used_channels(layer.color_matrix.as_ref());
+    let painters: Vec<LayerPainter> = layers.iter().map(LayerPainter::new).collect();
+    let width = pixmap.width();
     let scale = f64::from(scale);
-    let row_width = pixmap.width() as usize;
-    let color = |index: usize| {
-        #[allow(clippy::cast_precision_loss)]
-        let point = [
-            ((index % row_width) as f64 + 0.5) / scale + SAMPLE_OFFSET,
-            ((index / row_width) as f64 + 0.5) / scale + SAMPLE_OFFSET,
-        ];
-        let mut rgba = [0.0; 4];
-        for (channel, value) in rgba.iter_mut().enumerate() {
-            if used[channel] {
-                *value = turbulence.channel(channel, point);
-            }
+    let columns: Vec<f64> = (0..width as usize)
+        .map(|column| user_point(column, scale))
+        .collect();
+    let row_bytes = width as usize * 4;
+    let band = |first_row: usize, bytes: &mut [u8]| {
+        #[allow(clippy::cast_possible_truncation)]
+        let rows = (bytes.len() / row_bytes) as u32;
+        let Some(mut out) = PixmapMut::from_bytes(bytes, width, rows) else {
+            return;
+        };
+        let mut painters = painters.iter();
+        if let Some(first) = painters.next() {
+            first.fill(first_row, &columns, scale, out.pixels_mut());
         }
-        if let Some(matrix) = &layer.color_matrix {
-            rgba = apply_matrix(matrix, rgba);
-        }
-        if layer.linear_rgb {
-            for value in &mut rgba[..3] {
-                *value = SRGB.at(*value);
-            }
-        }
-        premultiply(rgba)
-    };
-    let pixels = pixmap.pixels_mut();
-    let fill = |first: usize, part: &mut [PremultipliedColorU8]| {
-        for (offset, pixel) in part.iter_mut().enumerate() {
-            *pixel = color(first + offset);
+        for painter in painters {
+            let mut top = new_pixmap(width, rows);
+            painter.fill(first_row, &columns, scale, top.pixels_mut());
+            out.draw_pixmap(
+                0,
+                0,
+                top.as_ref(),
+                &PixmapPaint::default(),
+                Transform::identity(),
+                None,
+            );
         }
     };
-    // Each pixel is on its own, so the rows go to the cores: a renderer makes the noise
-    // when it starts, and the Apple TV HD has two slow cores.
+    let data = pixmap.data_mut();
     let workers = worker_count();
     if workers == 1 {
-        fill(0, pixels);
+        band(0, data);
     } else {
-        let part = (pixels.len() / row_width).div_ceil(workers).max(1) * row_width;
+        let rows = (data.len() / row_bytes).div_ceil(workers).max(1);
         std::thread::scope(|scope| {
-            for (number, chunk) in pixels.chunks_mut(part).enumerate() {
-                let fill = &fill;
-                scope.spawn(move || fill(number * part, chunk));
+            for (number, bytes) in data.chunks_mut(rows * row_bytes).enumerate() {
+                let band = &band;
+                scope.spawn(move || band(number * rows, bytes));
             }
         });
     }
     pixmap
 }
 
-/// The threads that work on a noise layer: one in a browser (no threads in wasm).
+/// One layer, with the parts of its color that are the same at each pixel.
+struct LayerPainter {
+    turbulence: Turbulence,
+    color_matrix: Option<[f64; 20]>,
+    linear_rgb: bool,
+    used: [bool; 4],
+    /// The channels whose matrix row has a zero for each input: their value (after the
+    /// change to sRGB) is the last value of the row, the same at each pixel.
+    fixed: [Option<f64>; 4],
+}
+
+impl LayerPainter {
+    fn new(layer: &NoiseLayer) -> Self {
+        let mut fixed = [None; 4];
+        if let Some(matrix) = &layer.color_matrix {
+            for (channel, value) in fixed.iter_mut().enumerate() {
+                let row = &matrix[channel * 5..channel * 5 + 5];
+                if row[..4].iter().all(|&factor| factor == 0.0) {
+                    let constant = row[4].clamp(0.0, 1.0);
+                    *value = Some(if layer.linear_rgb && channel < 3 {
+                        SRGB.at(constant)
+                    } else {
+                        constant
+                    });
+                }
+            }
+        }
+        Self {
+            turbulence: Turbulence::new(&layer.turbulence),
+            color_matrix: layer.color_matrix,
+            linear_rgb: layer.linear_rgb,
+            used: used_channels(layer.color_matrix.as_ref()),
+            fixed,
+        }
+    }
+
+    /// Fills `pixels`, whole rows from row `first_row` of the layer; `columns` has the
+    /// [`user_point`] of each column.
+    fn fill(
+        &self,
+        first_row: usize,
+        columns: &[f64],
+        scale: f64,
+        pixels: &mut [PremultipliedColorU8],
+    ) {
+        for (number, row_pixels) in pixels.chunks_mut(columns.len()).enumerate() {
+            let row = self.turbulence.row(user_point(first_row + number, scale));
+            for (pixel, &x) in row_pixels.iter_mut().zip(columns) {
+                *pixel = self.color(&row, x);
+            }
+        }
+    }
+
+    fn color(&self, row: &Row<'_>, x: f64) -> PremultipliedColorU8 {
+        let mut rgba = [0.0; 4];
+        for (channel, value) in rgba.iter_mut().enumerate() {
+            if self.used[channel] {
+                *value = row.channel(channel, x);
+            }
+        }
+        if let Some(matrix) = &self.color_matrix {
+            let noise = rgba;
+            for (channel, value) in rgba.iter_mut().enumerate() {
+                *value = self.fixed[channel].unwrap_or_else(|| {
+                    let converted = matrix_row(matrix, channel, noise);
+                    if self.linear_rgb && channel < 3 {
+                        SRGB.at(converted)
+                    } else {
+                        converted
+                    }
+                });
+            }
+        } else if self.linear_rgb {
+            for value in &mut rgba[..3] {
+                *value = SRGB.at(*value);
+            }
+        }
+        premultiply(rgba)
+    }
+}
+
+/// The place in user space where pixel `pixel` of a row or column samples the noise.
+fn user_point(pixel: usize, scale: f64) -> f64 {
+    #[allow(clippy::cast_precision_loss)]
+    let pixel = pixel as f64;
+    (pixel + 0.5) / scale + SAMPLE_OFFSET
+}
+
+/// The threads that work on the noise: one in a browser (no threads in wasm).
 fn worker_count() -> usize {
     if cfg!(target_arch = "wasm32") {
         1
@@ -257,14 +342,10 @@ fn used_channels(matrix: Option<&[f64; 20]>) -> [bool; 4] {
     used
 }
 
-fn apply_matrix(matrix: &[f64; 20], rgba: [f64; 4]) -> [f64; 4] {
-    let mut out = [0.0; 4];
-    for (row, value) in out.iter_mut().enumerate() {
-        let m = &matrix[row * 5..row * 5 + 5];
-        *value = (m[0] * rgba[0] + m[1] * rgba[1] + m[2] * rgba[2] + m[3] * rgba[3] + m[4])
-            .clamp(0.0, 1.0);
-    }
-    out
+/// Row `row` of `feColorMatrix` on `rgba`, clamped to 0..1.
+fn matrix_row(matrix: &[f64; 20], row: usize, rgba: [f64; 4]) -> f64 {
+    let m = &matrix[row * 5..row * 5 + 5];
+    (m[0] * rgba[0] + m[1] * rgba[1] + m[2] * rgba[2] + m[3] * rgba[3] + m[4]).clamp(0.0, 1.0)
 }
 
 /// The steps of [`SrgbTable`].
