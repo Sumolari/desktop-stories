@@ -24,7 +24,7 @@ use super::backdrop::{BlurDraw, BlurStep, shrink};
 use super::context::{GpuContext, GpuDraw, SAMPLE_COUNT, STENCIL_FORMAT, TARGET_FORMAT, Viewport};
 use super::fog::FogDraw;
 use super::glyphs::GlyphDraw;
-use super::images::{ImageDraw, target_texture};
+use super::images::{ImageDraw, premultiplied, target_texture};
 use super::item_area::{layer_end, layer_items_area, shape_bounds};
 use super::layers::LayerDraw;
 use super::paint::{ClipOp, PathDraw};
@@ -897,6 +897,7 @@ impl GpuRenderer {
             result: result.clone(),
             size,
             sigma,
+            tint: premultiplied(backdrop.tint),
         }));
         let layer = Layer {
             opacity: u8::MAX,
@@ -905,29 +906,25 @@ impl GpuRenderer {
             transform: None,
             fade: None,
         };
-        let range = self.layers.push(&self.ctx, &source, width, height, &layer);
-        next.commands.push(Command {
-            kind: Kind::Layer,
-            range,
-            scissor: scene.rect(),
-            stencil: 0,
-        });
         let inside = backdrop
             .rect
             .intersection(&scissor)
             .unwrap_or(IntRect::new(scissor.x, scissor.y, 0, 0));
+        // The blur of an opaque target is opaque: over all the scene it hides the source.
+        if inside != scene.rect() || next.clear.a < 1.0 {
+            let range = self.layers.push(&self.ctx, &source, width, height, &layer);
+            next.commands.push(Command {
+                kind: Kind::Layer,
+                range,
+                scissor: scene.rect(),
+                stencil: 0,
+            });
+        }
         let range = self
             .layers
             .push_stretched(&self.ctx, &result, width, height);
         next.commands.push(Command {
             kind: Kind::Layer,
-            range,
-            scissor: inside,
-            stencil: 0,
-        });
-        let range = self.images.push_rect(backdrop.rect, backdrop.tint);
-        next.commands.push(Command {
-            kind: Kind::Image,
             range,
             scissor: inside,
             stencil: 0,
@@ -1586,14 +1583,15 @@ impl GpuRenderer {
     ///
     /// The pictures are levels: each holds more parts than the one under it, and starts from
     /// it. A frame keeps the levels that its parts still match, then adds a level that ends
-    /// after the last part with a backdrop under its first change (a blur is the most work,
-    /// and the parts over it change more often: the journal sections over the journal),
-    /// one for the parts under its first change, and, when only the top part changed, one
-    /// for all its parts but the top one, which changes most. (When a lower part changed too, as the
-    /// lifted tab under the debug frame graph, the next frame cannot use that level.) In the
-    /// journal, a new section draws only the section into the top level, and a
-    /// move of the lifted tab draws only the tab. A level must hold a layer or a backdrop:
-    /// else the damage of a change draws only its area.
+    /// after the last part with a backdrop under its top part (a blur is the most work, and
+    /// the parts over it change more often: the journal sections over the journal; the parts
+    /// under it seldom change again in the next frame, as the paused game when the pause
+    /// menu opens), one for the parts under its first change, and, when only the top part
+    /// changed, one for all its parts but the top one, which changes most. (When a lower
+    /// part changed too, as the lifted tab under the debug frame graph, the next frame cannot
+    /// use that level.) In the journal, a new section draws only the section into the top
+    /// level, and a move of the lifted tab draws only the tab. A level must hold a layer or a
+    /// backdrop: else the damage of a change draws only its area.
     fn start_from_prefix(&mut self, scene: &Scene, mut root: Target) -> (Vec<Step>, Target, usize) {
         let size = (scene.width, scene.height);
         let changed = self.first_change(scene);
@@ -1612,7 +1610,8 @@ impl GpuRenderer {
                 .flat_map(|part| &part.items)
                 .any(|item| matches!(item, DrawItem::PushLayer(_) | DrawItem::Backdrop(_)))
         };
-        let after_backdrop = scene.parts[..changed.min(scene.parts.len())]
+        let below_top = scene.parts.len() - 1;
+        let after_backdrop = scene.parts[..below_top]
             .iter()
             .rposition(|part| {
                 part.items
@@ -1621,13 +1620,15 @@ impl GpuRenderer {
             })
             .map_or(0, |index| index + 1);
         let mut steps = Vec::new();
-        let below_top = scene.parts.len() - 1;
         // A level of all the parts is of no use: the next frame can keep only a level
         // under its top part.
-        for count in [after_backdrop, changed, below_top]
+        let mut counts: Vec<usize> = [changed, below_top]
             .into_iter()
             .filter(|&count| count <= changed.min(below_top))
-        {
+            .chain([after_backdrop])
+            .collect();
+        counts.sort_unstable();
+        for count in counts {
             let top = self.levels.last().map_or(0, |prefix| prefix.parts.len());
             if count > top && heavy(count) {
                 steps.extend(self.draw_prefix(scene, count));
@@ -1810,14 +1811,19 @@ fn copy_part(
 
 /// What a step draws, for the pass timer: the pass kind, the target size and the item
 /// count of each kind of command (I image, i plain image, L layer, S shadow, P path,
-/// G glyph, C clip).
+/// G glyph, C clip), and the scissor area of the layers in megapixels (the most that they
+/// fill).
 fn describe(step: &Step, plain: bool) -> String {
     let target = match step {
         Step::Blur(_) => return "blur".to_owned(),
         Step::Draw(target) => target,
     };
     let mut counts = std::collections::BTreeMap::<char, u32>::new();
+    let mut layer_pixels = 0_u64;
     for command in &target.commands {
+        if matches!(command.kind, Kind::Layer) {
+            layer_pixels += u64::from(command.scissor.width) * u64::from(command.scissor.height);
+        }
         let letter = match command.kind {
             Kind::Image => 'I',
             Kind::PlainImage => 'i',
@@ -1834,8 +1840,10 @@ fn describe(step: &Step, plain: bool) -> String {
         .into_iter()
         .map(|(letter, count)| format!("{letter}{count}"))
         .collect();
+    #[expect(clippy::cast_precision_loss, reason = "a pixel count for a log")]
+    let layer_megapixels = layer_pixels as f64 / 1e6;
     format!(
-        "{} {}x{} {}",
+        "{} {}x{} {} (L {layer_megapixels:.1} Mpx)",
         if plain { "plain" } else { "msaa" },
         texture.width(),
         texture.height(),
@@ -1982,7 +1990,7 @@ mod tests {
                 .map(|level| level.parts.len())
                 .collect::<Vec<_>>()
         };
-        let _ = draw(&journal(1, 1));
+        assert_eq!(draw(&journal(1, 1)), [2], "the first frame keeps the blur");
         assert_eq!(draw(&journal(1, 2)), [2, 3], "the top part changed");
         assert_eq!(draw(&journal(2, 2)), [2], "a new section keeps the blur");
     }

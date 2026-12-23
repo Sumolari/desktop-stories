@@ -907,6 +907,15 @@ pub const LIFTED_PIXELS: [(u32, u32, bool); 6] = [
 /// Thin bars of four colors under a backdrop with a blur of `sigma` over most of the
 /// scene: the large blurs of the journal and the dialogs (10 CSS px at a scale of 1.5 to 3).
 pub fn wide_backdrop(sigma: f32) -> Scene {
+    backdrop_over(sigma, IntRect::new(40, 30, 400, 260))
+}
+
+/// As [`wide_backdrop`], with the backdrop over all the scene (a dialog over the game).
+pub fn full_backdrop(sigma: f32) -> Scene {
+    backdrop_over(sigma, IntRect::new(0, 0, 480, 320))
+}
+
+fn backdrop_over(sigma: f32, backdrop: IntRect) -> Scene {
     let (width, height) = (480, 320);
     let colors = [RED, BLUE, GOLD, INK];
     let mut items = vec![DrawItem::FillRect {
@@ -931,7 +940,7 @@ pub fn wide_backdrop(sigma: f32) -> Scene {
                 id: PartId(2),
                 bounds: IntRect::new(0, 0, width, height),
                 items: vec![DrawItem::Backdrop(Backdrop {
-                    rect: IntRect::new(40, 30, 400, 260),
+                    rect: backdrop,
                     sigma,
                     tint: Rgba {
                         r: 10,

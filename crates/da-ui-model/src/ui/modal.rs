@@ -985,8 +985,34 @@ impl Ui {
 
     /// Adds the open screens to `out`. Only the top one gets hit regions and an
     /// accessibility node, and it is the only child of the root then (a modal screen).
-    #[expect(clippy::too_many_lines, reason = "one arm for each kind of screen")]
+    /// A screen that just opened gets its first focus from its build: then it builds again
+    /// with that focus, so that the next frame does not change all of it (on the Apple TV
+    /// HD, the pause menu drew all the screen again in its second frame).
     pub(super) fn build_screens(
+        &mut self,
+        out: &mut HudOut,
+        play: &Play,
+        layout: &Layout,
+        state: &HudState,
+    ) {
+        let first = self.modal.focus_first;
+        let before = (
+            self.focus,
+            out.parts.len(),
+            out.hits.len(),
+            self.requests.len(),
+        );
+        self.build_screens_once(out, play, layout, state);
+        if first && self.focus != before.0 {
+            out.parts.truncate(before.1);
+            out.hits.truncate(before.2);
+            self.requests.truncate(before.3);
+            self.build_screens_once(out, play, layout, state);
+        }
+    }
+
+    #[expect(clippy::too_many_lines, reason = "one arm for each kind of screen")]
+    fn build_screens_once(
         &mut self,
         out: &mut HudOut,
         play: &Play,

@@ -1,8 +1,10 @@
 //! The blur of [`da_ui_model::Backdrop`] on the GPU. The renderer ends the pass of the
 //! target at the backdrop; this module makes the result smaller in steps of half the size
-//! (each pixel the mean of 2 × 2), then blurs it in two passes (across, then down). The
-//! renderer then draws the result, the blurred texture stretched in the backdrop rect and
-//! the tint at the start of a new pass of the target.
+//! (each pixel the mean of 2 × 2), then blurs it in two passes (across, then down); the
+//! last pass also puts the tint over the result. The renderer then draws the result, the
+//! blurred and tinted texture stretched in the backdrop rect, at the start of a new pass of
+//! the target. On the Apple TV HD each full-screen draw of a 1080p pass took about 3 ms of
+//! the GPU: the tint as a rect of its own was one more.
 //!
 //! A large blur works on a smaller texture ([`shrink`]): it keeps at least
 //! [`MIN_SMALL_SIGMA`] texels of standard deviation there, so the stretched result stays
@@ -50,6 +52,8 @@ pub struct BlurStep {
     pub size: (u32, u32),
     /// The standard deviation in pixels of the result.
     pub sigma: f32,
+    /// The premultiplied color over the result.
+    pub tint: [f32; 4],
 }
 
 /// The most parameter sets that [`BlurDraw`] keeps; more empties the store.
@@ -60,9 +64,9 @@ pub struct BlurDraw {
     pipeline: wgpu::RenderPipeline,
     params: wgpu::BindGroupLayout,
     /// The uniform buffers and bind groups of the pass parameters, by the bits of the
-    /// direction and the sigma: a new buffer for each pass, written through the queue, was
-    /// most of the CPU time of the blur.
-    kept: Mutex<HashMap<[u32; 3], (wgpu::Buffer, wgpu::BindGroup)>>,
+    /// direction, the sigma and the tint: a new buffer for each pass, written through the
+    /// queue, was most of the CPU time of the blur.
+    kept: Mutex<HashMap<[u32; 7], (wgpu::Buffer, wgpu::BindGroup)>>,
 }
 
 impl BlurDraw {
@@ -100,17 +104,23 @@ impl BlurDraw {
     }
 
     /// The bind group of a pass along `step` (one source texel in UV units) with a blur of
-    /// `sigma` texels (0: one bilinear sample): kept, or new.
-    fn params_group(&self, ctx: &GpuContext, step: [f32; 2], sigma: f32) -> wgpu::BindGroup {
-        let key = [step[0], step[1], sigma].map(f32::to_bits);
+    /// `sigma` texels (0: one bilinear sample) and `tint` over the result: kept, or new.
+    fn params_group(
+        &self,
+        ctx: &GpuContext,
+        step: [f32; 2],
+        sigma: f32,
+        tint: [f32; 4],
+    ) -> wgpu::BindGroup {
+        let key = [step[0], step[1], sigma, tint[0], tint[1], tint[2], tint[3]].map(f32::to_bits);
         let Ok(mut kept) = self.kept.lock() else {
-            return self.new_params(ctx, step, sigma).1;
+            return self.new_params(ctx, step, sigma, tint).1;
         };
         if !kept.contains_key(&key) && kept.len() >= KEPT_PARAMS {
             kept.clear();
         }
         kept.entry(key)
-            .or_insert_with(|| self.new_params(ctx, step, sigma))
+            .or_insert_with(|| self.new_params(ctx, step, sigma, tint))
             .1
             .clone()
     }
@@ -120,10 +130,12 @@ impl BlurDraw {
         ctx: &GpuContext,
         step: [f32; 2],
         sigma: f32,
+        tint: [f32; 4],
     ) -> (wgpu::Buffer, wgpu::BindGroup) {
         let (middle, taps) = linear_taps(sigma);
         #[expect(clippy::cast_precision_loss, reason = "at most MAX_TAPS")]
         let mut values = vec![step[0], step[1], taps.len() as f32, middle];
+        values.extend(tint);
         for slot in 0..MAX_TAPS {
             let (offset, weight) = taps.get(slot).copied().unwrap_or_default();
             values.extend([offset, weight]);
@@ -158,14 +170,21 @@ impl BlurDraw {
         let (width, height) = (step.size.0 as f32, step.size.1 as f32);
         let mut passes = Vec::new();
         let mut from = &step.source;
+        let none = [0.0; 4];
         for smaller in &step.smaller {
-            passes.push((from, smaller, [0.0, 0.0], 0.0));
+            passes.push((from, smaller, [0.0, 0.0], 0.0, none));
             from = smaller;
         }
-        passes.push((from, &step.across, [1.0 / width, 0.0], step.sigma));
-        passes.push((&step.across, &step.result, [0.0, 1.0 / height], step.sigma));
-        for (source, target, direction, sigma) in passes {
-            let params = self.params_group(ctx, direction, sigma);
+        passes.push((from, &step.across, [1.0 / width, 0.0], step.sigma, none));
+        passes.push((
+            &step.across,
+            &step.result,
+            [0.0, 1.0 / height],
+            step.sigma,
+            step.tint,
+        ));
+        for (source, target, direction, sigma, tint) in passes {
+            let params = self.params_group(ctx, direction, sigma, tint);
             let texture = ctx.texture_bind_group(source, &ctx.linear);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("blur"),

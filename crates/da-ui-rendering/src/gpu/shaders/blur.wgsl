@@ -10,6 +10,8 @@ struct Blur {
     taps: f32,
     // The weight of the middle texel.
     middle: f32,
+    // The premultiplied color over the result (0 before the last pass).
+    tint: vec4<f32>,
     // The taps: offset in texels and weight, two in each vector.
     pairs: array<vec4<f32>, 16>,
 }
@@ -43,5 +45,5 @@ fn fs(in: VertexOut) -> @location(0) vec4<f32> {
         sum += tap.y * (textureSampleLevel(source, source_sampler, in.uv + offset, 0.0)
             + textureSampleLevel(source, source_sampler, in.uv - offset, 0.0));
     }
-    return sum;
+    return blur.tint + sum * (1.0 - blur.tint.a);
 }

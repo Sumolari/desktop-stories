@@ -2316,6 +2316,31 @@ mod siri_remote {
         assert_eq!(play.selected_item().map(|item| item.index), Some(1));
     }
 
+    /// The pause menu has the focus in its first frame: the next frame changes only the
+    /// lift of the focused button, not the whole menu.
+    #[test]
+    fn the_frame_after_the_pause_menu_opens_changes_only_the_lift() {
+        use crate::input::gamepad_ids::RemoteKind;
+        let (mut ui, mut play, _) = desktop();
+        ui.set_tv_stand_in(Some(RemoteKind::Clickpad));
+        ui.frame(&mut play, ms(5));
+        ui.event(&mut play, remote(&[BACK]), ms(10));
+        ui.event(&mut play, remote(&[]), ms(11));
+        let first = ui.frame(&mut play, ms(12));
+        assert_eq!(ui.screens(), [ScreenId::Dialog(DialogId::Pause)]);
+        let scene = first.scene.expect("the pause menu");
+        let next = ui.frame(&mut play, ms(32));
+        let area: u64 = next
+            .damage
+            .rects()
+            .iter()
+            .map(|rect| u64::from(rect.width) * u64::from(rect.height))
+            .sum();
+        let whole = u64::from(scene.width) * u64::from(scene.height);
+        assert!(next.scene.is_some(), "the lift rises");
+        assert!(area * 4 < whole, "damage {:?}", next.damage.rects());
+    }
+
     /// The web debug switch `?tv`: tvOS layout, and an Xbox pad acts as the remote.
     #[test]
     fn a_gamepad_stands_in_for_the_remote_in_tv_debug_mode() {

@@ -904,7 +904,9 @@ fn compare_backdrop() {
 }
 
 /// The large blurs of the journal and the dialogs: the GPU blurs a smaller picture, the CPU
-/// the whole one. The pixels stay in the tolerance.
+/// the whole one. The pixels stay in the tolerance. Over all the scene, the GPU draws only
+/// the blurred and tinted picture; there the edges are a known gap: the GPU sampler repeats
+/// the edge pixels, and the CPU blur does not.
 #[test]
 fn compare_wide_backdrops() {
     for sigma in [15.0, 20.0, 30.0] {
@@ -913,7 +915,38 @@ fn compare_wide_backdrops() {
             &scenes::wide_backdrop(sigma),
             &standard_textures(),
         );
+        compare_known_gap(
+            &format!("full_backdrop_{sigma}"),
+            &scenes::full_backdrop(sigma),
+            &standard_textures(),
+        );
     }
+}
+
+/// A backdrop over all the scene: away from the edges (three sigmas, where the edge gap of
+/// [`compare_wide_backdrops`] ends), the GPU blurred and tinted picture is the CPU one.
+#[test]
+fn a_full_backdrop_matches_away_from_the_edges() {
+    let sigma = 15.0;
+    let scene = scenes::full_backdrop(sigma);
+    let Some((cpu, gpu)) = draw_both(&scene, &standard_textures()) else {
+        return;
+    };
+    let margin = 3 * 15;
+    let width = scene.width as usize;
+    let inner = |pixels: &[u8]| -> Vec<u8> {
+        pixels
+            .chunks_exact(width * 4)
+            .skip(margin)
+            .take(scene.height as usize - 2 * margin)
+            .flat_map(|row| row[margin * 4..(width - margin) * 4].to_vec())
+            .collect()
+    };
+    let (bad, largest) = bad_pixels(&inner(&cpu), &inner(&gpu));
+    assert_eq!(
+        bad, 0,
+        "{bad} inner pixels differ; largest difference {largest}"
+    );
 }
 
 /// A layer with a fade at the top and the bottom, and a turned layer with a hard top edge.
