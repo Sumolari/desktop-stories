@@ -116,6 +116,10 @@ impl TextMeasure for Preparer<'_> {
     fn cap_height(&self, style: &TextStyle) -> f32 {
         self.painter.cap_height(style)
     }
+
+    fn real_widths(&self) -> bool {
+        false
+    }
 }
 
 impl HudPainter for Preparer<'_> {

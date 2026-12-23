@@ -1791,9 +1791,41 @@ fn place_mark(
 
 /// The drawn decorations: the liquid marks of each page (under the page shading) and the
 /// edge items (over the pages).
+#[derive(Clone, Debug)]
 pub struct Drawn {
     pub marks: Vec<Vec<DrawItem>>,
     pub edge: Vec<DrawItem>,
+}
+
+/// The geometry, the decorations, whether the sides are open, and the blocked rects of a
+/// spread: all that [`draw`] reads, with the text widths.
+pub type KeptKey = (Frame, Decorations, bool, Vec<RectF>);
+
+/// The decorations of the last spreads that [`draw`] drew, most recent last: each move
+/// of the focus builds the journal again, and the place search of the decorations was half
+/// of the journal build.
+#[derive(Clone, Debug, Default)]
+pub struct Kept(Vec<(KeptKey, Drawn)>);
+
+/// The most spreads that [`Kept`] keeps: more than the sections.
+const KEPT: usize = 8;
+
+impl Kept {
+    /// The kept decorations of `key`, or those that `draw` gives for it, which it keeps.
+    pub fn get_or_draw(&mut self, key: KeptKey, draw: impl FnOnce(&KeptKey) -> Drawn) -> Drawn {
+        if let Some(at) = self.0.iter().position(|(kept, _)| *kept == key) {
+            let entry = self.0.remove(at);
+            let drawn = entry.1.clone();
+            self.0.push(entry);
+            return drawn;
+        }
+        let drawn = draw(&key);
+        if self.0.len() >= KEPT {
+            self.0.remove(0);
+        }
+        self.0.push((key, drawn.clone()));
+        drawn
+    }
 }
 
 /// Places and draws the decorations of a spread in `space`.

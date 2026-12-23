@@ -770,5 +770,35 @@ fn benchmark_tv_journal() {
             "  focus moves: all {:.3} ms, sum of the slowest frames {:.3} ms",
             totals[0], totals[1]
         );
+        // BENCH_REPEAT more moves between tab 1 and tab 2: a stable mean, and samples for a
+        // profiler.
+        let repeat: u32 = std::env::var("BENCH_REPEAT")
+            .ok()
+            .and_then(|repeat| repeat.parse().ok())
+            .unwrap_or(0);
+        let mut moves = Vec::new();
+        for index in 0..repeat * 2 {
+            let button = if index % 2 == 0 { TV_DOWN } else { TV_UP };
+            ui.event(&mut play, remote(&[button]), time);
+            ui.event(&mut play, remote(&[]), time + Duration::from_millis(1));
+            let frames: Vec<f64> = (0..JOURNAL_STEP_FRAMES)
+                .map(|_| {
+                    time += FRAME;
+                    ms(journal_frame(&mut host, &mut ui, &mut play, time)[0])
+                })
+                .collect();
+            moves.push(frames);
+        }
+        if let Some(count) = (repeat > 0).then_some(f64::from(repeat * 2)) {
+            let first = moves.iter().map(|frames| frames[0]).sum::<f64>() / count;
+            let all = moves
+                .iter()
+                .map(|frames| frames.iter().sum::<f64>())
+                .sum::<f64>()
+                / count;
+            println!(
+                "  {count} tab moves: first frame {first:.4} ms, all frames {all:.4} ms (mean)"
+            );
+        }
     }
 }

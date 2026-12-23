@@ -514,6 +514,8 @@ pub struct JournalScreen {
     /// The decorations of each page that showed: the section and its first page that
     /// shows. A page gets them once, when it shows first.
     decorations: BTreeMap<(usize, usize), book::Decorations>,
+    /// Shared by the clones of the screen: the previews of the warm-up build a clone.
+    kept_decor: std::rc::Rc<std::cell::RefCell<decor::Kept>>,
     /// The number of journal lines at the last build.
     last_len: Option<usize>,
     /// "Read in People": the zone to show at the next build.
@@ -540,6 +542,7 @@ impl Default for JournalScreen {
             form: Form::Book,
             seed: 0,
             decorations: BTreeMap::new(),
+            kept_decor: std::rc::Rc::default(),
             last_len: None,
             pending_zone: None,
             focus: None,
@@ -1105,6 +1108,7 @@ impl JournalScreen {
             prompts: view.prompts,
             focus: ring,
             decorations: &decorations,
+            kept_decor: &self.kept_decor,
             focus_look: view.focus_look,
         };
         let mut built = book::begin(&frame, &state, view);

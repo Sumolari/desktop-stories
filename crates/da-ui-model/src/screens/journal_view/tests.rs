@@ -89,9 +89,13 @@ impl Fixture {
     }
 
     fn build(&self, screen: &mut JournalScreen) -> JournalOut {
+        self.build_with(screen, &FakePainter)
+    }
+
+    fn build_with(&self, screen: &mut JournalScreen, painter: &dyn HudPainter) -> JournalOut {
         let view = JournalView {
             layout: &self.layout,
-            painter: &FakePainter,
+            painter,
             input: self.input,
             prompts: &self.prompts,
             lines: &self.lines,
@@ -680,6 +684,59 @@ fn each_page_has_its_own_decorations() {
         decorations.windows(2).any(|pair| pair[0] != pair[1]),
         "the pages do not all look the same"
     );
+}
+
+/// The widths of [`FakePainter`], but 0 for the label of a ticket, and no real widths
+/// (as the text warm-up of `Ui::prepare_step`).
+struct CollectingPainter;
+
+impl TextMeasure for CollectingPainter {
+    fn width(&self, text: &str, style: &TextStyle) -> f32 {
+        if text.contains('º') {
+            0.0
+        } else {
+            FakePainter.width(text, style)
+        }
+    }
+
+    fn real_widths(&self) -> bool {
+        false
+    }
+}
+
+impl HudPainter for CollectingPainter {
+    fn symbol_size(&self, symbol: &Symbol, scale: f32) -> (f32, f32) {
+        FakePainter.symbol_size(symbol, scale)
+    }
+
+    fn symbol(&self, symbol: &Symbol, rect: RectF, scale: f32) -> Vec<DrawItem> {
+        FakePainter.symbol(symbol, rect, scale)
+    }
+}
+
+/// The decorations of a build with no real widths are not kept ([`decor::Kept`]): the
+/// next build draws the ticket with its real width.
+#[test]
+fn decorations_from_no_real_widths_are_not_kept() {
+    let seed = (0..1000)
+        .find(|&seed| {
+            book::pick_decorations(seed)
+                .kinds()
+                .any(|kind| kind == decor::Kind::Ticket)
+        })
+        .expect("a seed with a ticket");
+    let fixture = Fixture::new(1440.0, 900.0, many_talks(3));
+    let mut fresh = JournalScreen::new();
+    fresh.set_seed(seed);
+    let expected = fixture.build(&mut fresh).part.items;
+    let mut screen = JournalScreen::new();
+    screen.set_seed(seed);
+    let collected = fixture
+        .build_with(&mut screen, &CollectingPainter)
+        .part
+        .items;
+    assert_ne!(collected, expected, "the ticket width counts");
+    assert_eq!(fixture.build(&mut screen).part.items, expected);
 }
 
 /// A page keeps the decorations that it got when it showed first.

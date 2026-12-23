@@ -308,6 +308,11 @@ pub trait TextMeasure {
     fn preparing(&self) -> bool {
         false
     }
+    /// False when the widths are not the widths of the texts (a measure that only collects
+    /// the texts gives 0): then a result made from them must not be kept.
+    fn real_widths(&self) -> bool {
+        true
+    }
 }
 
 /// The radius of each corner of a rounded rect, in device pixels.

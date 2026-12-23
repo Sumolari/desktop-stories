@@ -432,6 +432,8 @@ pub struct FrameState<'a> {
     pub prompts: &'a JournalPrompts,
     pub focus: Option<WidgetId>,
     pub decorations: &'a Decorations,
+    /// The decorations of the last spreads ([`super::decor::Kept`]).
+    pub kept_decor: &'a std::cell::RefCell<super::decor::Kept>,
     /// The focus look of tvOS: the focused tab lifts in place of the focus ring.
     pub focus_look: Option<crate::focus_look::FocusLook>,
 }
@@ -1254,13 +1256,25 @@ fn decorate(
             Vec::new()
         })
         .collect();
-    let space = super::decor::Space::new(frame.width, frame.height, frame.pages(), &blocked);
-    let space = if frame.form == Form::Page {
-        space.open_sides()
-    } else {
-        space
+    let open_sides = frame.form == Form::Page;
+    let draw = |blocked: &[RectF]| {
+        let space = super::decor::Space::new(frame.width, frame.height, frame.pages(), blocked);
+        let space = if open_sides {
+            space.open_sides()
+        } else {
+            space
+        };
+        super::decor::draw(frame, state.decorations, space, view.painter)
     };
-    let drawn = super::decor::draw(frame, state.decorations, space, view.painter);
+    let drawn = if view.painter.real_widths() {
+        let key = (*frame, *state.decorations, open_sides, blocked);
+        state
+            .kept_decor
+            .borrow_mut()
+            .get_or_draw(key, |key| draw(&key.3))
+    } else {
+        draw(&blocked)
+    };
     for (at, marks) in begun.marks_at.iter().zip(drawn.marks).rev() {
         items.splice(*at..*at, marks);
     }
