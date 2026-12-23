@@ -41,9 +41,11 @@ pub fn cached_noise_tile(kind: NoiseKind, scale: f32) -> Pixmap {
     if made {
         let file = tile_file(folder, kind, scale);
         let bytes = file_bytes(&tile);
-        // No threads on the web, which has no cache folder.
+        // The web has no threads (and no cache folder): there the write is on this thread.
         #[cfg(not(target_arch = "wasm32"))]
         std::thread::spawn(move || store(&file, &bytes));
+        #[cfg(target_arch = "wasm32")]
+        store(&file, &bytes);
     }
     tile
 }
