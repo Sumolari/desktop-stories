@@ -41,17 +41,37 @@ pub fn blur_alpha(alpha: &mut [u8], width: usize, height: usize, sigma: f32) {
         return;
     }
     let passes = windows(size).map(|(before, after)| Pass::new(before, after));
-    let mut out = Vec::new();
-    for row in alpha.chunks_exact_mut(width) {
-        for pass in &passes {
-            pass.run(row, &mut out);
-            row.copy_from_slice(&out);
-        }
-    }
+    // The passes along the rows run down the columns of the turned mask: a pass down the
+    // columns keeps one sum for each column and reads the memory in order, so the compiler
+    // can use SIMD for it.
+    let mut turned = vec![0; alpha.len()];
+    turn(alpha, &mut turned, width, height);
     let mut other = vec![0; alpha.len()];
     for pass in &passes {
-        pass.run_columns(alpha, &mut other, width);
-        alpha.copy_from_slice(&other);
+        pass.run_columns(&turned, &mut other, height);
+        std::mem::swap(&mut turned, &mut other);
+    }
+    let mut columns = other;
+    turn(&turned, &mut columns, height, width);
+    for pass in &passes {
+        pass.run_columns(&columns, &mut turned, width);
+        std::mem::swap(&mut columns, &mut turned);
+    }
+    alpha.copy_from_slice(&columns);
+}
+
+/// Writes `source` (`width × height`, row by row) turned into `out`: its columns become
+/// the rows of `out` (`height × width`). The work goes in blocks that fit in the cache.
+fn turn(source: &[u8], out: &mut [u8], width: usize, height: usize) {
+    const BLOCK: usize = 32;
+    for top in (0..height).step_by(BLOCK) {
+        for left in (0..width).step_by(BLOCK) {
+            for y in top..(top + BLOCK).min(height) {
+                for x in left..(left + BLOCK).min(width) {
+                    out[x * height + y] = source[y * width + x];
+                }
+            }
+        }
     }
 }
 
@@ -66,60 +86,31 @@ fn windows(size: usize) -> [(usize, usize); 3] {
     }
 }
 
-/// One box pass: the window, and the rounded mean of a sum, `(sum + count / 2) / count`. A
-/// division for each pixel is slow, so the mean is a multiplication by `magic` =
-/// ⌈2³² / count⌉ and a shift. It is exact when `n × count < 2³²` for each `n = sum + count / 2`
-/// (Granlund and Montgomery, "Division by invariant integers using multiplication", 1994):
-/// `n < 256 × count`, so for `count` < [`MAGIC_COUNT_LIMIT`].
+/// One box pass: the window, and the rounded mean of a sum, `⌊n / count⌋` with
+/// `n = sum + count / 2`. A division for each pixel is slow, so the mean is
+/// `⌊(n + 0.5) × inverse⌋` in `f32`, with `inverse = 1 / count`, which SIMD can do. It is
+/// exact: `(n + 0.5) / count` is at least `0.5 / count` (2⁻¹³ for `count` <
+/// [`FLOAT_COUNT_LIMIT`]) from each whole number, and the `f32` product, of a mean of at
+/// most 255 and an `n` below 2²⁴, is within 2⁻¹⁵ of it.
 struct Pass {
     before: usize,
     after: usize,
-    count: usize,
-    magic: u64,
+    count: u32,
+    inverse: f32,
 }
 
 /// The largest window + 1 for which [`Pass`] multiplies; a larger window divides.
-const MAGIC_COUNT_LIMIT: usize = 4096;
+const FLOAT_COUNT_LIMIT: u32 = 4096;
 
 impl Pass {
     fn new(before: usize, after: usize) -> Self {
-        let count = before + after + 1;
-        let divisor = count as u64;
+        let count = u32::try_from(before + after + 1).unwrap_or(u32::MAX);
         Self {
             before,
             after,
             count,
-            magic: (1u64 << 32).div_ceil(divisor),
-        }
-    }
-
-    fn mean(&self, sum: usize) -> u8 {
-        let rounded = sum + self.count / 2;
-        let mean = if self.count < MAGIC_COUNT_LIMIT {
-            ((rounded as u64 * self.magic) >> 32) as usize
-        } else {
-            rounded / self.count
-        };
-        u8::try_from(mean).unwrap_or(u8::MAX)
-    }
-
-    /// The pass along one line.
-    fn run(&self, line: &[u8], out: &mut Vec<u8>) {
-        let len = line.len();
-        out.clear();
-        let mut sum: usize = line
-            .iter()
-            .take(self.after + 1)
-            .map(|&v| usize::from(v))
-            .sum();
-        for x in 0..len {
-            out.push(self.mean(sum));
-            if let Some(&entering) = line.get(x + self.after + 1) {
-                sum += usize::from(entering);
-            }
-            if x >= self.before {
-                sum -= usize::from(line[x - self.before]);
-            }
+            #[expect(clippy::cast_precision_loss, reason = "a window below 2²⁴")]
+            inverse: 1.0 / count as f32,
         }
     }
 
@@ -128,24 +119,43 @@ impl Pass {
     fn run_columns(&self, source: &[u8], out: &mut [u8], width: usize) {
         let height = source.len() / width;
         let row = |y: usize| &source[y * width..(y + 1) * width];
-        let mut sums = vec![0usize; width];
+        let mut sums = vec![0u32; width];
         for y in 0..=self.after.min(height - 1) {
             for (sum, &value) in sums.iter_mut().zip(row(y)) {
-                *sum += usize::from(value);
+                *sum += u32::from(value);
             }
         }
-        for y in 0..height {
-            for (target, &sum) in out[y * width..(y + 1) * width].iter_mut().zip(&sums) {
-                *target = self.mean(sum);
-            }
-            if y + self.after + 1 < height {
-                for (sum, &value) in sums.iter_mut().zip(row(y + self.after + 1)) {
-                    *sum += usize::from(value);
+        let zeros = vec![0u8; width];
+        let half = self.count / 2;
+        for (y, target) in out.chunks_exact_mut(width).enumerate() {
+            let entering = if y + self.after + 1 < height {
+                row(y + self.after + 1)
+            } else {
+                &zeros
+            };
+            let leaving = if y >= self.before {
+                row(y - self.before)
+            } else {
+                &zeros
+            };
+            let sums = sums.iter_mut().zip(entering).zip(leaving);
+            if self.count < FLOAT_COUNT_LIMIT {
+                for (target, ((sum, &entering), &leaving)) in target.iter_mut().zip(sums) {
+                    #[expect(clippy::cast_precision_loss, reason = "below 2²⁴, exact")]
+                    let n = (*sum + half) as f32;
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "a mean from 0 to 255; `as` rounds down"
+                    )]
+                    let mean = ((n + 0.5) * self.inverse) as u8;
+                    *target = mean;
+                    *sum = *sum + u32::from(entering) - u32::from(leaving);
                 }
-            }
-            if y >= self.before {
-                for (sum, &value) in sums.iter_mut().zip(row(y - self.before)) {
-                    *sum -= usize::from(value);
+            } else {
+                for (target, ((sum, &entering), &leaving)) in target.iter_mut().zip(sums) {
+                    *target = u8::try_from((*sum + half) / self.count).unwrap_or(u8::MAX);
+                    *sum = *sum + u32::from(entering) - u32::from(leaving);
                 }
             }
         }
@@ -241,7 +251,203 @@ pub fn scale_up(
 
 #[cfg(test)]
 mod tests {
-    use super::{blur_alpha, box_size, reach};
+    use super::{FLOAT_COUNT_LIMIT, Pass, blur_alpha, box_size, reach, windows};
+
+    /// The blur before the passes ran down the columns of a turned mask: the reference.
+    mod reference {
+        use super::windows;
+
+        pub(super) fn blur_alpha(alpha: &mut [u8], width: usize, height: usize, sigma: f32) {
+            assert_eq!(alpha.len(), width * height, "the mask size is not correct");
+            let size = super::box_size(sigma);
+            if size <= 1 || width == 0 || height == 0 {
+                return;
+            }
+            let passes = windows(size).map(|(before, after)| Pass::new(before, after));
+            let mut out = Vec::new();
+            for row in alpha.chunks_exact_mut(width) {
+                for pass in &passes {
+                    pass.run(row, &mut out);
+                    row.copy_from_slice(&out);
+                }
+            }
+            let mut other = vec![0; alpha.len()];
+            for pass in &passes {
+                pass.run_columns(alpha, &mut other, width);
+                alpha.copy_from_slice(&other);
+            }
+        }
+
+        /// One box pass: the window, and the rounded mean of a sum, `(sum + count / 2) / count`. A
+        /// division for each pixel is slow, so the mean is a multiplication by `magic` =
+        /// ⌈2³² / count⌉ and a shift. It is exact when `n × count < 2³²` for each `n = sum + count / 2`
+        /// (Granlund and Montgomery, "Division by invariant integers using multiplication", 1994):
+        /// `n < 256 × count`, so for `count` < [`MAGIC_COUNT_LIMIT`].
+        struct Pass {
+            before: usize,
+            after: usize,
+            count: usize,
+            magic: u64,
+        }
+
+        /// The largest window + 1 for which [`Pass`] multiplies; a larger window divides.
+        const MAGIC_COUNT_LIMIT: usize = 4096;
+
+        impl Pass {
+            fn new(before: usize, after: usize) -> Self {
+                let count = before + after + 1;
+                let divisor = count as u64;
+                Self {
+                    before,
+                    after,
+                    count,
+                    magic: (1u64 << 32).div_ceil(divisor),
+                }
+            }
+
+            fn mean(&self, sum: usize) -> u8 {
+                let rounded = sum + self.count / 2;
+                let mean = if self.count < MAGIC_COUNT_LIMIT {
+                    ((rounded as u64 * self.magic) >> 32) as usize
+                } else {
+                    rounded / self.count
+                };
+                u8::try_from(mean).unwrap_or(u8::MAX)
+            }
+
+            /// The pass along one line.
+            fn run(&self, line: &[u8], out: &mut Vec<u8>) {
+                let len = line.len();
+                out.clear();
+                let mut sum: usize = line
+                    .iter()
+                    .take(self.after + 1)
+                    .map(|&v| usize::from(v))
+                    .sum();
+                for x in 0..len {
+                    out.push(self.mean(sum));
+                    if let Some(&entering) = line.get(x + self.after + 1) {
+                        sum += usize::from(entering);
+                    }
+                    if x >= self.before {
+                        sum -= usize::from(line[x - self.before]);
+                    }
+                }
+            }
+
+            /// The pass along each column of `source` (rows of `width`), into `out`: one sum for each
+            /// column, row after row, so the memory is read in order.
+            fn run_columns(&self, source: &[u8], out: &mut [u8], width: usize) {
+                let height = source.len() / width;
+                let row = |y: usize| &source[y * width..(y + 1) * width];
+                let mut sums = vec![0usize; width];
+                for y in 0..=self.after.min(height - 1) {
+                    for (sum, &value) in sums.iter_mut().zip(row(y)) {
+                        *sum += usize::from(value);
+                    }
+                }
+                for y in 0..height {
+                    for (target, &sum) in out[y * width..(y + 1) * width].iter_mut().zip(&sums) {
+                        *target = self.mean(sum);
+                    }
+                    if y + self.after + 1 < height {
+                        for (sum, &value) in sums.iter_mut().zip(row(y + self.after + 1)) {
+                            *sum += usize::from(value);
+                        }
+                    }
+                    if y >= self.before {
+                        for (sum, &value) in sums.iter_mut().zip(row(y - self.before)) {
+                            *sum -= usize::from(value);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Random values from a seed (xorshift), for masks with soft and hard parts.
+    fn noise(seed: u32, count: usize) -> Vec<u8> {
+        let mut state = seed.max(1);
+        (0..count)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                let value = state.to_le_bytes()[0];
+                if value < 96 {
+                    0
+                } else if value > 200 {
+                    255
+                } else {
+                    value
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_float_mean_is_the_whole_division_for_each_sum() {
+        let counts = (1..=300).chain([1000, 2047, FLOAT_COUNT_LIMIT - 1]);
+        for count in counts {
+            let pass = Pass::new(0, usize::try_from(count - 1).unwrap_or(0));
+            let half = count / 2;
+            for sum in 0..=255 * count {
+                #[expect(clippy::cast_precision_loss, reason = "below 2²⁴, exact")]
+                let n = (sum + half) as f32;
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "the cast of the pass"
+                )]
+                let mean = ((n + 0.5) * pass.inverse) as u32;
+                assert_eq!(mean, (sum + half) / count, "count {count}, sum {sum}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_blur_gives_the_same_values_as_the_reference() {
+        for (seed, (width, height, sigma)) in [
+            (1, 1, 2.0),
+            (1, 40, 3.0),
+            (40, 1, 3.0),
+            (7, 9, 1.0),
+            (64, 33, 3.13),
+            (335, 409, 3.13),
+            (29, 409, 9.4),
+            (120, 80, 0.7),
+            (200, 150, 25.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut fast = noise(u32::try_from(seed).unwrap_or(1) + 1, width * height);
+            let mut slow = fast.clone();
+            blur_alpha(&mut fast, width, height, sigma);
+            reference::blur_alpha(&mut slow, width, height, sigma);
+            assert!(fast == slow, "{width}x{height}, sigma {sigma}");
+        }
+    }
+
+    /// The time of the blur of the largest shadow mask of the journal (`benchmark`: the
+    /// checks skip it). `cargo test --release -p da-ui-rendering --lib benchmark --
+    /// --nocapture`.
+    #[test]
+    fn benchmark_blur_alpha() {
+        let (width, height, sigma) = (335, 409, 3.13);
+        let source = noise(3, width * height);
+        let time = |blur: fn(&mut [u8], usize, usize, f32)| {
+            let start = std::time::Instant::now();
+            for _ in 0..200 {
+                let mut alpha = source.clone();
+                blur(&mut alpha, width, height, sigma);
+                std::hint::black_box(&alpha);
+            }
+            start.elapsed().as_secs_f64() * 1000.0 / 200.0
+        };
+        let (fast, slow) = (time(blur_alpha), time(reference::blur_alpha));
+        println!("blur_alpha {width}x{height} sigma {sigma}: {fast:.3} ms, reference {slow:.3} ms");
+    }
 
     #[test]
     fn the_box_size_follows_the_specification() {
