@@ -75,6 +75,14 @@ impl TextMeasure for Painter {
     fn cap_height(&self, style: &TextStyle) -> f32 {
         self.text.cap_height(style)
     }
+
+    fn prepare(&self, text: &str, style: &TextStyle) -> bool {
+        self.text.prepare(text, style)
+    }
+
+    fn preparing(&self) -> bool {
+        self.text.preparing()
+    }
 }
 
 impl HudPainter for Painter {

@@ -1457,8 +1457,9 @@ const MAX_WARM_PIECES: usize = 512;
 /// The cost of one piece of warm-up work that fills the caches (glyph pictures, shadow masks,
 /// path meshes, scaled images) with no draw, in [`warm_cost`] units. The items of a whole
 /// journal section took up to 105 ms on the Apple TV HD, and 16 items up to 33 ms; the
-/// layers then draw from full caches. Pieces of 96 units took up to 16 ms there.
-const WARM_COST: usize = 48;
+/// layers then draw from full caches. Pieces of 96 units took up to 16 ms there, and of 48
+/// units 9 to 17 ms when the device was slow: 42 % of that was the submit of the piece.
+const WARM_COST: usize = 24;
 
 /// The cost of `item` in a warm-up piece: about one unit for each new glyph (a text line
 /// costs its characters), a whole piece for a shadow (a blur on the CPU).

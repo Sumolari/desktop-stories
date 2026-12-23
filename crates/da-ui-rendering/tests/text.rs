@@ -480,3 +480,48 @@ fn a_wrapped_talk_fits_its_width_after_each_line_end() {
         assert!(width <= max_width + 1.0, "{:?}: {width}", &talk[line]);
     }
 }
+
+/// The shaper thread of `TextMeasure::prepare` loads the fonts in the same order, so its
+/// shapes give the same widths and glyph keys (with the font ids) as shapes made here.
+#[test]
+fn prepared_texts_measure_and_draw_as_texts_shaped_here() {
+    let prepared = Text::new();
+    let here = Text::new();
+    let words = "Indy talks to the Sheriff about the old WHIP,\nthen the map: ¡Ñandú!";
+    let ranges = [0..4, 5..10, 49..53, 63..70];
+    let styles = [
+        style(FontFamily::Alegreya, 400, 24.0, 0.0),
+        style(FontFamily::AlegreyaItalic, 700, 18.0, 0.05),
+        style(FontFamily::Mono, 400, 13.0, 0.0),
+    ];
+    for style in &styles {
+        assert!(prepared.prepare(words, style), "the shaper starts");
+    }
+    let start = std::time::Instant::now();
+    while prepared.preparing() {
+        assert!(start.elapsed().as_secs() < 30, "the shaper ends its work");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    for style in &styles {
+        assert_eq!(
+            prepared.widths(words, &ranges, style),
+            here.widths(words, &ranges, style)
+        );
+        for paragraph in words.split('\n') {
+            let line = TextLine {
+                origin: PointF::new(3.0, 4.0),
+                spans: vec![TextSpan {
+                    text: paragraph.to_owned(),
+                    style: *style,
+                    color: INK,
+                    band: None,
+                }],
+                max_width: None,
+            };
+            assert_eq!(
+                prepared.layout_line(&line).glyphs,
+                here.layout_line(&line).glyphs
+            );
+        }
+    }
+}

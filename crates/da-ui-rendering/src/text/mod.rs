@@ -11,6 +11,7 @@
 
 mod glyphs;
 mod paragraph;
+mod shaper;
 
 use std::cell::RefCell;
 use std::ops::Range;
@@ -182,6 +183,8 @@ struct State {
     paragraphs: HashMap<RunKey, Arc<Vec<paragraph::LineRange>>>,
     glyphs: HashMap<GlyphKey, Option<Arc<GlyphImage>>>,
     device_pixel_ratio: f32,
+    /// Made at the first [`TextMeasure::prepare`]; `Err` when there is no thread for it.
+    shaper: Option<Result<shaper::Shaper, ()>>,
 }
 
 impl Default for Text {
@@ -198,30 +201,8 @@ impl Text {
     /// If a font in the binary has no family name (a build error).
     #[must_use]
     pub fn new() -> Self {
-        let mut db = Database::new();
-        let mut family_of = |bytes: &'static [u8]| {
-            let id = db.load_font_source(Source::Binary(Arc::new(bytes)))[0];
-            db.face(id).expect("the font was just loaded").families[0]
-                .0
-                .clone()
-        };
-        let josefin_sans = family_of(JOSEFIN_SANS);
-        let alegreya = family_of(ALEGREYA);
-        let spectral = family_of(SPECTRAL);
-        let mono = family_of(MONO);
         Self {
-            state: RefCell::new(State {
-                fonts: FontSystem::new_with_locale_and_db("es-ES".to_owned(), db),
-                scaler: SwashCache::new(),
-                josefin_sans,
-                alegreya,
-                spectral,
-                mono,
-                lines: HashMap::default(),
-                paragraphs: HashMap::default(),
-                glyphs: HashMap::default(),
-                device_pixel_ratio: 1.0,
-            }),
+            state: RefCell::new(State::new()),
         }
     }
 
@@ -418,8 +399,7 @@ impl TextMeasure for Text {
     fn widths(&self, text: &str, ranges: &[Range<usize>], style: &TextStyle) -> Vec<f32> {
         let mut widths = vec![0.0; ranges.len()];
         let mut state = self.state.borrow_mut();
-        let separator = |c| matches!(c, '\n' | '\r' | '\u{1c}'..='\u{1e}' | '\u{85}' | '\u{2029}');
-        for paragraph in text.split(separator) {
+        for paragraph in text.split(is_paragraph_end) {
             let start = paragraph.as_ptr() as usize - text.as_ptr() as usize;
             let shape = state.line(&RunKey::new([(paragraph, style)], None));
             for glyph in &shape.glyphs {
@@ -442,6 +422,20 @@ impl TextMeasure for Text {
     fn cap_height(&self, style: &TextStyle) -> f32 {
         self.font_metrics(style).cap_height
     }
+
+    fn prepare(&self, text: &str, style: &TextStyle) -> bool {
+        let state = &mut *self.state.borrow_mut();
+        text.split(is_paragraph_end)
+            .all(|paragraph| state.prepare(RunKey::new([(paragraph, style)], None)))
+    }
+
+    fn preparing(&self) -> bool {
+        self.state.borrow_mut().take_shapes()
+    }
+}
+
+fn is_paragraph_end(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{1c}'..='\u{1e}' | '\u{85}' | '\u{2029}')
 }
 
 fn line_key(line: &TextLine) -> RunKey {
@@ -454,6 +448,35 @@ fn line_key(line: &TextLine) -> RunKey {
 }
 
 impl State {
+    /// Loads the four fonts from the binary, always in the same order: the font ids of the
+    /// glyphs of each `State` are then the same (the shaper has one of its own).
+    fn new() -> Self {
+        let mut db = Database::new();
+        let mut family_of = |bytes: &'static [u8]| {
+            let id = db.load_font_source(Source::Binary(Arc::new(bytes)))[0];
+            db.face(id).expect("the font was just loaded").families[0]
+                .0
+                .clone()
+        };
+        let josefin_sans = family_of(JOSEFIN_SANS);
+        let alegreya = family_of(ALEGREYA);
+        let spectral = family_of(SPECTRAL);
+        let mono = family_of(MONO);
+        Self {
+            fonts: FontSystem::new_with_locale_and_db("es-ES".to_owned(), db),
+            scaler: SwashCache::new(),
+            josefin_sans,
+            alegreya,
+            spectral,
+            mono,
+            lines: HashMap::default(),
+            paragraphs: HashMap::default(),
+            glyphs: HashMap::default(),
+            device_pixel_ratio: 1.0,
+            shaper: None,
+        }
+    }
+
     fn clear_caches(&mut self) {
         self.lines.clear();
         self.paragraphs.clear();
@@ -525,11 +548,44 @@ impl State {
                 glyphs: run.glyphs.to_vec(),
             },
         ));
+        self.keep_line(key.clone(), Arc::clone(&shape));
+        shape
+    }
+
+    fn keep_line(&mut self, key: RunKey, shape: Arc<LineShape>) {
         if self.lines.len() >= CACHE_LIMIT {
             self.lines.clear();
         }
-        self.lines.insert(key.clone(), Arc::clone(&shape));
-        shape
+        self.lines.insert(key, shape);
+    }
+
+    /// Sends `key` to the shaper, if it is not kept already. False when there is no shaper.
+    fn prepare(&mut self, key: RunKey) -> bool {
+        if self.lines.contains_key(&key) {
+            return true;
+        }
+        let shaper = self.shaper.get_or_insert_with(shaper::Shaper::start);
+        let sent = shaper.as_mut().is_ok_and(|shaper| shaper.send(key));
+        if !sent {
+            self.shaper = Some(Err(()));
+        }
+        sent
+    }
+
+    /// Keeps the shapes that the shaper made. True while it has more to make.
+    fn take_shapes(&mut self) -> bool {
+        let Some(Ok(shaper)) = &mut self.shaper else {
+            return false;
+        };
+        let (ready, waiting) = shaper.take();
+        let lost = waiting.is_none();
+        for (key, shape) in ready {
+            self.keep_line(key, shape);
+        }
+        if lost {
+            self.shaper = Some(Err(()));
+        }
+        waiting.unwrap_or(false)
     }
 
     fn glyph(&mut self, key: GlyphKey) -> Option<Arc<GlyphImage>> {

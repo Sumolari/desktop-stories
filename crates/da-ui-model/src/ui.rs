@@ -888,7 +888,8 @@ impl Ui {
                 });
         if unchanged {
             let (scene, damage) = self.lift_only(device_size(&window.layout.viewport)).unzip();
-            let warm = self.warm_scene(play, &window, state.input, time, false, &mut requests);
+            let lifted = scene.is_some();
+            let warm = self.warm_scene(play, &window, state.input, time, lifted, &mut requests);
             return FrameOut {
                 scene,
                 damage: damage.unwrap_or_default(),
@@ -1016,18 +1017,19 @@ impl Ui {
     }
 
     /// The scene of [`FrameOut::warm`] (see `Ui::warm_pause` and `Ui::warm_journal`), at the
-    /// size of the scenes of `window`. Over a screen, none in a frame with a `new_scene`:
-    /// the build of the warm-up would add to a frame of input.
+    /// size of the scenes of `window`. Over a screen, none in a frame that draws (`drawn`: a
+    /// new scene, or the rise of a lift): the build of the warm-up would add to a frame of
+    /// input or of an animation.
     fn warm_scene(
         &mut self,
         play: &Play,
         window: &WindowLayout,
         input: InputKind,
         time: Duration,
-        new_scene: bool,
+        drawn: bool,
         requests: &mut Vec<HostRequest>,
     ) -> Option<Scene> {
-        if window.too_small || (new_scene && !self.screens().is_empty()) {
+        if window.too_small || (drawn && !self.screens().is_empty()) {
             return None;
         }
         let (width, height) = device_size(&window.layout.viewport);

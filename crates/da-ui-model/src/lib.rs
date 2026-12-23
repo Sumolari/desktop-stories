@@ -298,6 +298,16 @@ pub trait TextMeasure {
     fn cap_height(&self, style: &TextStyle) -> f32 {
         style.size_px * 0.7
     }
+    /// Starts to shape each paragraph of `text` in `style` away from this thread, so that
+    /// a later [`Self::widths`] or [`Self::width`] of it does not shape it here. False
+    /// when this measure cannot (the default).
+    fn prepare(&self, _text: &str, _style: &TextStyle) -> bool {
+        false
+    }
+    /// True while texts of [`Self::prepare`] are still to shape.
+    fn preparing(&self) -> bool {
+        false
+    }
 }
 
 /// The radius of each corner of a rounded rect, in device pixels.

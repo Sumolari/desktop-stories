@@ -32,6 +32,7 @@
 //!
 //! [`ScreenStack::ui_action`]: crate::screens::ScreenStack::ui_action
 
+use std::cell::Cell;
 use std::time::Duration;
 
 use da_frontend::{
@@ -51,8 +52,9 @@ use crate::saves::{SaveFile, SavePicture};
 const WARM_AFTER: Duration = Duration::from_millis(500);
 
 /// The journal lines that each step of the text warm-up adds (see `Ui::warm_journal`). A
-/// People build of a whole journal shapes all its text: 22 ms on the Apple TV HD.
-const MEASURE_LINES: usize = 6;
+/// People build of a whole journal shapes all its text: 22 ms on the Apple TV HD; a step of
+/// 6 lines took 8 to 13 ms there.
+const MEASURE_LINES: usize = 2;
 
 /// The zones whose terrain a frame with no screen works out (see `Ui::prepare_terrains`).
 pub(super) const TERRAINS_PER_FRAME: usize = 2;
@@ -63,6 +65,64 @@ pub(super) const TERRAINS_PER_FRAME: usize = 2;
 type WarmKey = (i32, (u32, u32), usize, Option<OpenView>);
 /// The world and the scene size of the text warm-up.
 type MeasureKey = (i32, (u32, u32));
+
+/// The text warm-up away from this thread (`Ui::prepare_step`).
+#[derive(Clone, Copy, Debug, Default)]
+enum Prepared {
+    #[default]
+    Nothing,
+    /// The world, the scene size, the journal length, and the number of sections that gave
+    /// their texts.
+    Sections(MeasureKey, usize, usize),
+    /// The painter cannot shape away from this thread: the text warm-up is here.
+    NoThread,
+}
+
+/// The painter of a build that only gives its texts to [`TextMeasure::prepare`] (see
+/// `Ui::prepare_step`): each width is 0. `all` becomes false when the painter cannot
+/// prepare a text.
+struct Preparer<'a> {
+    painter: &'a dyn HudPainter,
+    all: &'a Cell<bool>,
+}
+
+impl Preparer<'_> {
+    fn note(&self, text: &str, style: &TextStyle) {
+        if !self.painter.prepare(text, style) {
+            self.all.set(false);
+        }
+    }
+}
+
+impl TextMeasure for Preparer<'_> {
+    fn width(&self, text: &str, style: &TextStyle) -> f32 {
+        self.note(text, style);
+        0.0
+    }
+
+    fn widths(&self, text: &str, ranges: &[std::ops::Range<usize>], style: &TextStyle) -> Vec<f32> {
+        self.note(text, style);
+        vec![0.0; ranges.len()]
+    }
+
+    fn baseline(&self, style: &TextStyle) -> f32 {
+        self.painter.baseline(style)
+    }
+
+    fn cap_height(&self, style: &TextStyle) -> f32 {
+        self.painter.cap_height(style)
+    }
+}
+
+impl HudPainter for Preparer<'_> {
+    fn symbol_size(&self, symbol: &Symbol, scale: f32) -> (f32, f32) {
+        self.painter.symbol_size(symbol, scale)
+    }
+
+    fn symbol(&self, symbol: &Symbol, rect: RectF, scale: f32) -> Vec<DrawItem> {
+        self.painter.symbol(symbol, rect, scale)
+    }
+}
 
 type OpenView = (bool, Section, usize, Option<crate::WidgetId>);
 
@@ -83,7 +143,7 @@ use crate::dialogs::{
     DialogAnswer, DialogEffect, DialogId, Dialogs, dialog_answer_for_chord, dialog_placement,
 };
 use crate::hit::FocusDirection;
-use crate::hud::{HudOut, HudState};
+use crate::hud::{HudOut, HudPainter, HudState, Symbol};
 use crate::input::detect::InputKind;
 use crate::input::fling::{Fling, Glide};
 use crate::input::gamepad::{BUTTON_DOWN, GamepadPoll};
@@ -104,7 +164,7 @@ use crate::screens::journal_view::{
 use crate::screens::options_view::{self, OptionsInput, OptionsPage, OptionsValues, OptionsView};
 use crate::screens::sheet::{ListScroll, SheetCtx};
 use crate::screens::{ActionOutcome, ScreenContext, ScreenId, ScreenKey};
-use crate::{IntRect, Part, PartId, PointF, WidgetId};
+use crate::{DrawItem, IntRect, Part, PartId, PointF, RectF, TextMeasure, TextStyle, WidgetId};
 
 /// The scene parts of the dialogs: 200 + the index in the stack (Help, About, Options and
 /// the journal have their own parts: 260, 261, 280 and 290).
@@ -173,6 +233,7 @@ pub(super) struct Modal {
     /// The world and the scene size of the text warm-up, and the journal lines that it
     /// shaped (`Ui::warm_journal`).
     measured: (Option<MeasureKey>, usize),
+    prepared: Prepared,
     /// The scene size and the input of the last warm-up of the pause menu
     /// (`Ui::warm_pause`).
     pause_warmed: Option<((u32, u32), InputKind)>,
@@ -515,7 +576,14 @@ impl Ui {
         family: PadFamily,
         key_style: KeyStyle,
     ) -> JournalOut {
-        self.journal_out_of(play, play.journal(), layout, input, family, key_style)
+        self.journal_out_of(
+            play,
+            play.journal(),
+            layout,
+            input,
+            (family, key_style),
+            None,
+        )
     }
 
     /// [`Self::journal_out`] for the journal `lines`.
@@ -525,8 +593,8 @@ impl Ui {
         lines: &[JournalEntry],
         layout: &Layout,
         input: InputKind,
-        family: PadFamily,
-        key_style: KeyStyle,
+        (family, key_style): (PadFamily, KeyStyle),
+        prepare: Option<&Cell<bool>>,
     ) -> JournalOut {
         let map = play.world_map();
         let seed = play.world_seed().map_or(0, i32::cast_unsigned);
@@ -547,9 +615,17 @@ impl Ui {
             Speaker::Character(character) => play.character_face(character),
             _ => speaker_tile(speaker),
         };
+        let preparer = prepare.map(|all| Preparer {
+            painter: self.painter.as_ref(),
+            all,
+        });
+        let painter: &dyn HudPainter = match &preparer {
+            Some(preparer) => preparer,
+            None => self.painter.as_ref(),
+        };
         self.modal.journal.build(&JournalView {
             layout,
-            painter: self.painter.as_ref(),
+            painter,
             input,
             prompts: &prompts,
             lines,
@@ -571,9 +647,9 @@ impl Ui {
     /// map are ready (`Self::prepare_terrains`), and [`WARM_AFTER`] after the last change
     /// of the journal. New journal lines come with a speech bubble, while the game waits
     /// for the player. The first view of each section then makes no glyph pictures, shadow
-    /// masks or meshes. Before, in steps of one frame, People builds of a growing part of the
-    /// journal ([`MEASURE_LINES`] more lines each) shape its text: no frame shapes all of it. The build of another section works on the journal state and then
-    /// puts the state back as it was.
+    /// masks or meshes. Before, in steps of one frame, the text of the journal is shaped
+    /// (`Self::measure_step`): no frame shapes all of it. The build of another section works
+    /// on the journal state and then puts the state back as it was.
     ///
     /// With the focus look (tvOS), also while the journal is open, the states that one input
     /// can show next ([`Self::open_previews`]). The parts are as in the scene, with their GPU
@@ -649,7 +725,9 @@ impl Ui {
     }
 
     /// One step of the text warm-up of `Self::warm_journal`: false when the text of the
-    /// journal is shaped already.
+    /// journal is shaped already. With a painter that can, the text is shaped away from this
+    /// thread (`Self::prepare_step`); else People builds of a growing part of the journal
+    /// shape it here, [`MEASURE_LINES`] more lines in each frame.
     fn measure_step(
         &mut self,
         play: &Play,
@@ -657,6 +735,9 @@ impl Ui {
         input: InputKind,
         key: MeasureKey,
     ) -> bool {
+        if !matches!(self.modal.prepared, Prepared::NoThread) {
+            return self.prepare_step(play, layout, input, key);
+        }
         let lines = play.journal();
         let measured = match self.modal.measured {
             (Some(measured_key), measured) if measured_key == key => measured.min(lines.len()),
@@ -671,10 +752,53 @@ impl Ui {
         if self.modal.journal.section() != Section::People {
             let _ = self.modal.journal.set_section(Section::People);
         }
-        let family = self.pad_family(self.tracker.gamepad_id());
-        let key_style = self.platform.key_style();
-        let _ = self.journal_out_of(play, &lines[..upto], layout, input, family, key_style);
+        let keys = (
+            self.pad_family(self.tracker.gamepad_id()),
+            self.platform.key_style(),
+        );
+        let _ = self.journal_out_of(play, &lines[..upto], layout, input, keys, None);
         self.modal.journal = saved;
+        true
+    }
+
+    /// One step of the text warm-up away from this thread: in each frame a build of one
+    /// section gives its texts to [`TextMeasure::prepare`], with no shaping and widths of 0
+    /// (a build with no shaping, as the Apple TV HD measured: half of a People build was
+    /// shaping); then the frames wait until the shapes are ready. False when they are.
+    fn prepare_step(
+        &mut self,
+        play: &Play,
+        layout: &Layout,
+        input: InputKind,
+        key: MeasureKey,
+    ) -> bool {
+        let length = play.journal().len();
+        let done = match self.modal.prepared {
+            Prepared::Sections(prepared, prepared_length, done)
+                if (prepared, prepared_length) == (key, length) =>
+            {
+                done
+            }
+            _ => 0,
+        };
+        let Some(&section) = Section::ALL.get(done) else {
+            return self.painter.preparing();
+        };
+        self.modal.prepared = Prepared::Sections(key, length, done + 1);
+        let saved = self.modal.journal.clone();
+        if self.modal.journal.section() != section {
+            let _ = self.modal.journal.set_section(section);
+        }
+        let keys = (
+            self.pad_family(self.tracker.gamepad_id()),
+            self.platform.key_style(),
+        );
+        let all = Cell::new(true);
+        let _ = self.journal_out_of(play, play.journal(), layout, input, keys, Some(&all));
+        self.modal.journal = saved;
+        if !all.get() {
+            self.modal.prepared = Prepared::NoThread;
+        }
         true
     }
 

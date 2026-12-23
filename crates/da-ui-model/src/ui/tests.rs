@@ -2020,12 +2020,81 @@ fn the_pause_menu_warms_up_once_for_each_size() {
     assert_eq!(pauses(&mut ui, &mut play, 61), 1);
 }
 
+/// A painter that prepares each text (`TextMeasure::prepare`), whose shapes are ready
+/// after a few frames.
+struct PreparingPainter {
+    texts: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    busy: std::cell::Cell<u32>,
+}
+
+impl crate::TextMeasure for PreparingPainter {
+    fn width(&self, text: &str, style: &TextStyle) -> f32 {
+        FakePainter.width(text, style)
+    }
+
+    fn prepare(&self, text: &str, _style: &TextStyle) -> bool {
+        self.texts.borrow_mut().push(text.to_owned());
+        self.busy.set(3);
+        true
+    }
+
+    fn preparing(&self) -> bool {
+        let busy = self.busy.get();
+        self.busy.set(busy.saturating_sub(1));
+        busy > 0
+    }
+}
+
+impl HudPainter for PreparingPainter {
+    fn symbol_size(&self, symbol: &Symbol, scale: f32) -> (f32, f32) {
+        FakePainter.symbol_size(symbol, scale)
+    }
+
+    fn symbol(&self, symbol: &Symbol, rect: RectF, scale: f32) -> Vec<DrawItem> {
+        FakePainter.symbol(symbol, rect, scale)
+    }
+}
+
 /// When the terrains are ready, one frame for each section gives the journal part for a
 /// warm-up, before the journal opens, first the section that opens; no frame gives it again
 /// while the journal does not change or shows. The warm-ups do not change the journal state.
 #[test]
 #[ignore = "needs the original game files in binary/"]
 fn the_journal_warms_up_once_before_its_first_open() {
+    let _ = journal_warms_up_once_before_its_first_open(Box::new(FakePainter), "");
+}
+
+/// As `the_journal_warms_up_once_before_its_first_open`, with a painter that shapes the
+/// texts away from the thread of the UI: the text warm-up gives it each journal line.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn the_journal_warms_up_once_with_texts_shaped_away() {
+    let texts = std::rc::Rc::default();
+    let play = journal_warms_up_once_before_its_first_open(
+        Box::new(PreparingPainter {
+            texts: std::rc::Rc::clone(&texts),
+            busy: std::cell::Cell::new(0),
+        }),
+        "DA-JOURNAL 2\n1\t1\t1\t\thero\t0\t\t\tAh, my home far from home...\n2\t2\t1\t\thero\t0\t\t\tThe WHIP is here.\\nAnd a second line.\n",
+    );
+    let texts = texts.borrow();
+    assert!(!play.journal().is_empty(), "the journal has lines");
+    for line in play.journal() {
+        assert!(
+            texts
+                .iter()
+                .any(|text| !text.is_empty() && line.text.starts_with(text.as_str())),
+            "{:?} is prepared",
+            line.text
+        );
+    }
+}
+
+/// With `journal`, the journal text (`Play::load_journal`) of the world.
+fn journal_warms_up_once_before_its_first_open(
+    painter: Box<dyn HudPainter>,
+    journal: &str,
+) -> Play {
     use crate::screens::journal_view::Section;
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
     let read = |name: &str| std::fs::read(root.join(name)).unwrap();
@@ -2033,7 +2102,16 @@ fn the_journal_warms_up_once_before_its_first_open() {
         da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
     let mut play = Play::new(game, 0);
     play.start_world().unwrap();
-    let mut ui = ui(Viewport::new(1440.0, 900.0, 1.0));
+    if !journal.is_empty() {
+        play.load_journal(journal).unwrap();
+    }
+    let mut ui = Ui::new(
+        Platform::Web {
+            name: "Linux".to_owned(),
+        },
+        painter,
+    );
+    ui.set_viewport(Viewport::new(1440.0, 900.0, 1.0));
     let mut warms = Vec::new();
     for frame in 1..200 {
         if let Some(scene) = ui.frame(&mut play, ms(16 * frame)).warm {
@@ -2100,6 +2178,7 @@ fn the_journal_warms_up_once_before_its_first_open() {
     for frame in 0..100 {
         assert!(ui.frame(&mut play, ms(3400 + 16 * frame)).warm.is_none());
     }
+    play
 }
 
 /// The tiles of a warm-up section (the faces of People) come into the atlas in the frame
