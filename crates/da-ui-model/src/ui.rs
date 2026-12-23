@@ -1015,9 +1015,9 @@ impl Ui {
         Some((scene, damage))
     }
 
-    /// The scene of [`FrameOut::warm`] (see `Ui::warm_journal`), at the size of the scenes
-    /// of `window`. Over a screen, none in a frame with a `new_scene`: the build of the
-    /// warm-up would add to a frame of input.
+    /// The scene of [`FrameOut::warm`] (see `Ui::warm_pause` and `Ui::warm_journal`), at the
+    /// size of the scenes of `window`. Over a screen, none in a frame with a `new_scene`:
+    /// the build of the warm-up would add to a frame of input.
     fn warm_scene(
         &mut self,
         play: &Play,
@@ -1031,6 +1031,13 @@ impl Ui {
             return None;
         }
         let (width, height) = device_size(&window.layout.viewport);
+        if let Some(parts) = self.warm_pause(play, &window.layout, input, (width, height)) {
+            return Some(Scene {
+                width,
+                height,
+                parts,
+            });
+        }
         let parts = self.warm_journal(play, &window.layout, input, (width, height), time)?;
         let tiles = std::mem::take(&mut self.modal.warm_tiles);
         if self.take_in(tiles) && !requests.contains(&HostRequest::UploadTiles) {

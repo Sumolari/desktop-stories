@@ -1992,6 +1992,34 @@ fn the_terrains_of_the_world_map_are_ready_before_the_journal_opens() {
     assert_eq!(ui.modal.journal.missing_terrains(zones), Vec::<u16>::new());
 }
 
+/// Whether a text line of `scene` reads `words` (in any case).
+fn shows_text(scene: &crate::Scene, words: &str) -> bool {
+    scene.parts.iter().flat_map(|part| &part.items).any(|item| {
+        matches!(item, crate::DrawItem::Text(line)
+            if line.spans.iter().any(|span| span.text.to_lowercase() == words.to_lowercase()))
+    })
+}
+
+/// A frame with no screen gives the pause menu for a warm-up once: its first frames then
+/// make no glyph pictures or shadow masks. A new scene size gives it again.
+#[test]
+fn the_pause_menu_warms_up_once_for_each_size() {
+    let mut play = play();
+    let mut ui = ui(Viewport::new(1440.0, 900.0, 1.0));
+    let resume = da_i18n::text("dialog-resume");
+    let pauses = |ui: &mut Ui, play: &mut Play, from: u64| {
+        (from..from + 30)
+            .filter_map(|frame| ui.frame(play, ms(16 * frame)).warm)
+            .filter(|scene| shows_text(scene, resume))
+            .count()
+    };
+    assert_eq!(pauses(&mut ui, &mut play, 1), 1);
+    assert!(ui.screens().is_empty(), "the warm-up opens no screen");
+    assert_eq!(pauses(&mut ui, &mut play, 31), 0);
+    ui.set_viewport(Viewport::new(1280.0, 800.0, 1.0));
+    assert_eq!(pauses(&mut ui, &mut play, 61), 1);
+}
+
 /// When the terrains are ready, one frame for each section gives the journal part for a
 /// warm-up, before the journal opens, first the section that opens; no frame gives it again
 /// while the journal does not change or shows. The warm-ups do not change the journal state.
@@ -2012,6 +2040,11 @@ fn the_journal_warms_up_once_before_its_first_open() {
             warms.push((frame, play.journal().len(), scene));
         }
     }
+    let (_, _, pause) = warms.remove(0);
+    assert!(
+        shows_text(&pause, da_i18n::text("dialog-resume")),
+        "the pause menu warms first"
+    );
     let lengths: Vec<usize> = warms.iter().map(|(_, length, _)| *length).collect();
     let mut unique = lengths.clone();
     unique.dedup();

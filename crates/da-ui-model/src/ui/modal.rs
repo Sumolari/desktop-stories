@@ -89,6 +89,7 @@ use crate::input::fling::{Fling, Glide};
 use crate::input::gamepad::{BUTTON_DOWN, GamepadPoll};
 use crate::input::gamepad_ids::PadFamily;
 use crate::input::key_style::KeyStyle;
+use crate::input::prompts::PromptSymbol;
 use crate::input::to_core::PointerSample;
 use crate::input::{PointerButton, PointerKind, PointerPhase, WheelUnit};
 use crate::layout::Layout;
@@ -172,6 +173,9 @@ pub(super) struct Modal {
     /// The world and the scene size of the text warm-up, and the journal lines that it
     /// shaped (`Ui::warm_journal`).
     measured: (Option<MeasureKey>, usize),
+    /// The scene size and the input of the last warm-up of the pause menu
+    /// (`Ui::warm_pause`).
+    pause_warmed: Option<((u32, u32), InputKind)>,
     /// The journal length, and the time when it became this length.
     journal_since: (usize, Duration),
     /// The item tiles that the map and the journal show (for the tile atlas).
@@ -674,6 +678,97 @@ impl Ui {
         true
     }
 
+    /// The prompts of Close and of the second button with `input`, and the extras of the
+    /// dialogs.
+    fn dialog_inputs(
+        &self,
+        play: &Play,
+        input: InputKind,
+    ) -> (Option<PromptSymbol>, Option<PromptSymbol>, DialogExtras) {
+        let table = play.binding_table();
+        let family = self.pad_family(self.tracker.gamepad_id());
+        let key_style = self.platform.key_style();
+        let back_prompt = (input == InputKind::Gamepad)
+            .then(|| {
+                crate::input::prompts::action_prompt(
+                    table,
+                    UiAction::CloseDialog,
+                    input,
+                    family,
+                    key_style,
+                )
+            })
+            .flatten();
+        let second_prompt = (input == InputKind::Gamepad)
+            .then(|| {
+                crate::input::prompts::action_prompt(table, SECOND_ACTION, input, family, key_style)
+            })
+            .flatten();
+        let extras = DialogExtras {
+            can_save: play.can_save_world(),
+            menu_keys: matches!(input, InputKind::Keyboard | InputKind::Mouse),
+            link_pads: (input == InputKind::Gamepad && family.remote().is_none()).then_some(family),
+            close_button: matches!(input, InputKind::Mouse | InputKind::Touch),
+            save_keys: link_caps(table, UiAction::SaveGame, key_style),
+            open_keys: link_caps(table, UiAction::OpenGame, key_style),
+            has_map: play.has_map(),
+            items: play
+                .hud()
+                .inventory
+                .iter()
+                .map(|&tile| crate::hud::HudItem {
+                    tile,
+                    name: play.item_name(tile).to_owned(),
+                    kind: play.item_kind(tile),
+                })
+                .collect(),
+            selected: play.hud().selected.map(|selected| selected.index),
+            items_scroll: self.modal.items_scroll,
+            seed_spotlight: self.seed_spotlight(),
+            files: self.game_files.clone().unwrap_or_default(),
+            save_export: self.platform.save_export(),
+            save_folder: self.platform.has_save_folder(),
+            file_server: self.platform.has_file_server(),
+        };
+        (back_prompt, second_prompt, extras)
+    }
+
+    /// The parts of the pause menu for the renderer to warm up (`FrameOut::warm`), once for
+    /// each scene size and input, on a frame with no screen: its first frames shaped its
+    /// texts and made its glyph pictures and shadow masks (22 ms on the Apple TV HD).
+    pub(super) fn warm_pause(
+        &mut self,
+        play: &Play,
+        layout: &Layout,
+        input: InputKind,
+        size: (u32, u32),
+    ) -> Option<Vec<Part>> {
+        let key = (size, input);
+        if !self.screens().is_empty() || self.modal.pause_warmed == Some(key) {
+            return None;
+        }
+        self.modal.pause_warmed = Some(key);
+        let (back_prompt, second_prompt, extras) = self.dialog_inputs(play, input);
+        let ctx = SheetCtx {
+            layout,
+            painter: self.painter.as_ref(),
+            placement: dialog_placement(Some(layout.options_popup)),
+            focus: Some(dialog_view::widget_id::CONTINUE),
+            continue_prompt: None,
+            back_prompt,
+            second_prompt,
+            focus_look: self.focus_look,
+        };
+        let sheet = dialog_view::build(&ctx, &self.modal.dialogs, DialogId::Pause, &extras)?;
+        let mut parts = vec![Part {
+            id: PartId(PART_FIRST),
+            bounds: IntRect::new(0, 0, size.0, size.1),
+            items: sheet.items,
+        }];
+        crate::focus_look::resolve(&mut parts, self.focus_look);
+        Some(parts)
+    }
+
     /// The states of the journal for the warm-up, the likely first. Closed: each section, the
     /// one that opens first. Open: what one move or press shows: on the tabs, the other
     /// sections; in the page, the page that the focused page button turns to, the focus on
@@ -911,48 +1006,7 @@ impl Ui {
         let family = self.pad_family(pad_id);
         let connected = (!pad_id.is_empty()).then_some(family);
         let key_style = self.platform.key_style();
-        let back_prompt = (input == InputKind::Gamepad)
-            .then(|| {
-                crate::input::prompts::action_prompt(
-                    table,
-                    UiAction::CloseDialog,
-                    input,
-                    family,
-                    key_style,
-                )
-            })
-            .flatten();
-        let second_prompt = (input == InputKind::Gamepad)
-            .then(|| {
-                crate::input::prompts::action_prompt(table, SECOND_ACTION, input, family, key_style)
-            })
-            .flatten();
-        let extras = DialogExtras {
-            can_save: play.can_save_world(),
-            menu_keys: matches!(input, InputKind::Keyboard | InputKind::Mouse),
-            link_pads: (input == InputKind::Gamepad && family.remote().is_none()).then_some(family),
-            close_button: matches!(input, InputKind::Mouse | InputKind::Touch),
-            save_keys: link_caps(table, UiAction::SaveGame, key_style),
-            open_keys: link_caps(table, UiAction::OpenGame, key_style),
-            has_map: play.has_map(),
-            items: play
-                .hud()
-                .inventory
-                .iter()
-                .map(|&tile| crate::hud::HudItem {
-                    tile,
-                    name: play.item_name(tile).to_owned(),
-                    kind: play.item_kind(tile),
-                })
-                .collect(),
-            selected: play.hud().selected.map(|selected| selected.index),
-            items_scroll: self.modal.items_scroll,
-            seed_spotlight: self.seed_spotlight(),
-            files: self.game_files.clone().unwrap_or_default(),
-            save_export: self.platform.save_export(),
-            save_folder: self.platform.has_save_folder(),
-            file_server: self.platform.has_file_server(),
-        };
+        let (back_prompt, second_prompt, extras) = self.dialog_inputs(play, input);
         self.follow_save_focus();
         let (width, height) = super::device_size(&layout.viewport);
         let window = IntRect::new(0, 0, width, height);
