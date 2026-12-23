@@ -1,6 +1,17 @@
 //! The Perlin turbulence function of `feTurbulence`, line for line from the C reference code
 //! of SVG 1.1 (Second Edition), section 15.24 (see the module doc of [`super`]).
 
+/// The SIMD type of [`Row::turbulence_lanes`] and its lane count.
+type Lanes = wide::f64x2;
+pub const LANES: usize = 2;
+
+/// Whether the noise uses [`Row::channel_lanes`] in place of [`Row::channel`]: only on
+/// tvOS. Both give the same bits. Measured on 2026-12-23 at the start of the app, the lanes
+/// did about 12 % less noise work on the A8 of the Apple TV HD; on one core of an Apple
+/// silicon Mac they were about 10 % slower than the scalar code, and four lanes were
+/// about twice as slow.
+pub const USE_LANES: bool = cfg!(target_os = "tvos");
+
 /// The value of the attribute `type`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TurbulenceType {
@@ -268,6 +279,89 @@ impl Row<'_> {
         sum
     }
 
+    /// [`Row::turbulence`] at [`LANES`] x of this row at once, in the lanes of SIMD registers. The steps are those of [`Row::turbulence`] in the same order, with no fused
+    /// multiply-add, so each lane gives the same bits as [`Row::turbulence`].
+    #[must_use]
+    pub fn turbulence_lanes(&self, channel: usize, point_x: [f64; LANES]) -> [f64; LANES] {
+        let turbulence = self.turbulence;
+        let selector = &turbulence.lattice_selector;
+        let gradient = &turbulence.gradient[channel];
+        let one = Lanes::splat(1.0);
+        let two = Lanes::splat(2.0);
+        let three = Lanes::splat(3.0);
+        let perlin_n = Lanes::splat(f64::from(PERLIN_N));
+        let mut sum = Lanes::splat(0.0);
+        let mut vec_x = Lanes::from_array(point_x) * Lanes::splat(turbulence.base_frequency.0);
+        let mut inverse_ratio = 1.0;
+        for octave in &self.octaves {
+            let t = vec_x + perlin_n;
+            let whole = t.trunc();
+            let rx0 = t - whole;
+            let rx1 = rx0 - one;
+            // The x and y parts of the gradients of the corners 00, 10, 01 and 11, for each
+            // lane.
+            let mut corner_x = [[0.0; LANES]; 4];
+            let mut corner_y = [[0.0; LANES]; 4];
+            for (lane, &whole) in whole.to_array().iter().enumerate() {
+                #[allow(clippy::cast_possible_truncation)]
+                let mut bx0 = whole as i32;
+                let mut bx1 = bx0 + 1;
+                if let Some((width, wrap_x)) = octave.stitch_x {
+                    if bx0 >= wrap_x {
+                        bx0 -= width;
+                    }
+                    if bx1 >= wrap_x {
+                        bx1 -= width;
+                    }
+                }
+                let i = selector[lattice_index(bx0)];
+                let j = selector[lattice_index(bx1)];
+                let corner_indices = [
+                    selector[i + octave.by0],
+                    selector[j + octave.by0],
+                    selector[i + octave.by1],
+                    selector[j + octave.by1],
+                ];
+                for (corner, index) in corner_indices.into_iter().enumerate() {
+                    corner_x[corner][lane] = gradient[index][0];
+                    corner_y[corner][lane] = gradient[index][1];
+                }
+            }
+            let gx = corner_x.map(Lanes::from_array);
+            let gy = corner_y.map(Lanes::from_array);
+            let ry0 = Lanes::splat(octave.ry0);
+            let ry1 = Lanes::splat(octave.ry1);
+            let sx = rx0 * rx0 * (three - two * rx0);
+            let u00 = rx0 * gx[0] + ry0 * gy[0];
+            let u10 = rx1 * gx[1] + ry0 * gy[1];
+            let u01 = rx0 * gx[2] + ry1 * gy[2];
+            let u11 = rx1 * gx[3] + ry1 * gy[3];
+            let a = u00 + sx * (u10 - u00);
+            let b = u01 + sx * (u11 - u01);
+            let noise = a + Lanes::splat(octave.sy) * (b - a);
+            let weight = Lanes::splat(inverse_ratio);
+            sum += match turbulence.kind {
+                TurbulenceType::FractalNoise => noise * weight,
+                TurbulenceType::Turbulence => noise.abs() * weight,
+            };
+            vec_x *= two;
+            inverse_ratio *= 0.5;
+        }
+        sum.to_array()
+    }
+
+    /// [`Row::channel`] at [`LANES`] x of this row at once (see [`Row::turbulence_lanes`]).
+    #[must_use]
+    pub fn channel_lanes(&self, channel: usize, point_x: [f64; LANES]) -> [f64; LANES] {
+        self.turbulence_lanes(channel, point_x).map(|sum| {
+            let value = match self.turbulence.kind {
+                TurbulenceType::FractalNoise => f64::midpoint(sum, 1.0),
+                TurbulenceType::Turbulence => sum,
+            };
+            value.clamp(0.0, 1.0)
+        })
+    }
+
     /// [`Turbulence::channel`] at the x `point_x` of this row.
     #[must_use]
     pub fn channel(&self, channel: usize, point_x: f64) -> f64 {
@@ -325,6 +419,46 @@ mod tests {
             seed = random(seed);
         }
         assert_eq!(seed, 1_043_618_065);
+    }
+
+    /// [`Row::channel_lanes`] gives the bits of [`Row::channel`], for both kinds, with and
+    /// without a stitch, at points across many lattice cells.
+    #[test]
+    fn lanes_match_one_point_at_a_time() {
+        for (kind, stitch) in [
+            (TurbulenceType::FractalNoise, None),
+            (
+                TurbulenceType::Turbulence,
+                Some(StitchTile {
+                    x: 4.0,
+                    y: 4.0,
+                    width: 40.0,
+                    height: 30.0,
+                }),
+            ),
+        ] {
+            let turbulence = Turbulence::new(&TurbulenceParams {
+                kind,
+                base_frequency: (0.07, 0.11),
+                num_octaves: 4,
+                seed: 5.0,
+                stitch,
+            });
+            for y in 0..20 {
+                let row = turbulence.row(f64::from(y) * 1.7 + 4.25);
+                for x in 0..60 {
+                    let point_x: [f64; LANES] = std::array::from_fn(|lane| {
+                        f64::from(x * 3 + i32::try_from(lane).unwrap_or(0)) * 0.83 + 4.25
+                    });
+                    for channel in 0..4 {
+                        let lanes = row.channel_lanes(channel, point_x);
+                        for (value, &x) in lanes.iter().zip(&point_x) {
+                            assert_eq!(value.to_bits(), row.channel(channel, x).to_bits());
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

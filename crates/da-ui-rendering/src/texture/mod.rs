@@ -36,6 +36,7 @@ use da_ui_model::NoiseKind;
 use tiny_skia::{Pixmap, PixmapMut, PixmapPaint, PremultipliedColorU8, Transform};
 
 pub use lines::line_pattern;
+use turbulence::{LANES, USE_LANES};
 pub use turbulence::{Row, StitchTile, Turbulence, TurbulenceParams, TurbulenceType};
 
 /// The offset in user space (CSS px) that Skia adds to the center of a pixel before it
@@ -272,21 +273,40 @@ impl LayerPainter {
     ) {
         for (number, row_pixels) in pixels.chunks_mut(columns.len()).enumerate() {
             let row = self.turbulence.row(user_point(first_row + number, scale));
-            for (pixel, &x) in row_pixels.iter_mut().zip(columns) {
-                *pixel = self.color(&row, x);
+            let ((lane_pixels, single_pixels), (lane_x, single_x)) = if USE_LANES {
+                (
+                    row_pixels.as_chunks_mut::<LANES>(),
+                    columns.as_chunks::<LANES>(),
+                )
+            } else {
+                ((&mut [][..], row_pixels), (&[][..], columns))
+            };
+            for (pixels, &x) in lane_pixels.iter_mut().zip(lane_x) {
+                let mut noise = [[0.0; 4]; LANES];
+                for channel in (0..4).filter(|&channel| self.used[channel]) {
+                    let values = row.channel_lanes(channel, x);
+                    for (pixel_noise, value) in noise.iter_mut().zip(values) {
+                        pixel_noise[channel] = value;
+                    }
+                }
+                for (pixel, pixel_noise) in pixels.iter_mut().zip(noise) {
+                    *pixel = self.color(pixel_noise);
+                }
+            }
+            for (pixel, &x) in single_pixels.iter_mut().zip(single_x) {
+                let mut noise = [0.0; 4];
+                for channel in (0..4).filter(|&channel| self.used[channel]) {
+                    noise[channel] = row.channel(channel, x);
+                }
+                *pixel = self.color(noise);
             }
         }
     }
 
-    fn color(&self, row: &Row<'_>, x: f64) -> PremultipliedColorU8 {
-        let mut rgba = [0.0; 4];
-        for (channel, value) in rgba.iter_mut().enumerate() {
-            if self.used[channel] {
-                *value = row.channel(channel, x);
-            }
-        }
+    /// The color of a pixel from the noise of each channel (0 where not used).
+    fn color(&self, noise: [f64; 4]) -> PremultipliedColorU8 {
+        let mut rgba = noise;
         if let Some(matrix) = &self.color_matrix {
-            let noise = rgba;
             for (channel, value) in rgba.iter_mut().enumerate() {
                 *value = self.fixed[channel].unwrap_or_else(|| {
                     let converted = matrix_row(matrix, channel, noise);
