@@ -14,6 +14,7 @@
 set -euo pipefail
 
 root="${PROJECT_ROOT:?enter the development shell from the project root}"
+"$root/tools/vendor/wgpu.sh"
 profile="${PROFILE:-release}"
 cargo_profile=()
 if [ "$profile" = release ]; then

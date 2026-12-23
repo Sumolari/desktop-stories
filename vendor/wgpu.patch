@@ -1,0 +1,33 @@
+wgpu-hal: no ICB probe when a Metal device opens
+
+`render_icb_probe_allowed` in wgpu-hal/src/metal/adapter.rs gives `false`.
+
+When wgpu-hal opens a Metal device, it runs a probe that compiles a Metal library and
+draws one indirect command buffer (ICB), to choose how to run multi-draw indirect calls.
+On the Apple TV HD the probe kept the device from the app for about 470 ms at each
+launch. The renderer makes no indirect draws, so the probe and the ICB lowering do
+nothing for it; without the probe, wgpu-hal runs multi-draws with its per-draw loop.
+
+The instance flag `STRICT_WEBGPU_COMPLIANCE` also skips the probe, but with it wgpu finds
+no adapter on the A8 of the Apple TV HD (no `CORE_FEATURES_AND_LIMITS`).
+
+Check after a change: a trace of the launch has no `icb_probe`. Remove this patch when
+wgpu-hal gets a setting for the probe.
+
+diff --git a/wgpu-hal/src/metal/adapter.rs b/wgpu-hal/src/metal/adapter.rs
+index 3d96ba9..1bde4ef 100644
+--- a/wgpu-hal/src/metal/adapter.rs
++++ b/wgpu-hal/src/metal/adapter.rs
+@@ -44,9 +44,9 @@ fn render_icb_probe_allowed(
+     os_type: super::OsType,
+     argument_buffers: Option<MTLArgumentBuffersTier>,
+ ) -> bool {
+-    let tier1_mac =
+-        os_type == super::OsType::Macos && argument_buffers == Some(MTLArgumentBuffersTier::Tier1);
+-    !is_virtual && !tier1_mac
++    // Desktop Adventures (its vendor/wgpu.patch): no ICB probe and no ICB lowering.
++    let _ = (is_virtual, os_type, argument_buffers);
++    false
+ }
+ 
+ /// Maximum number of command buffers for `MTLCommandQueue`s that we create.

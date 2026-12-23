@@ -57,6 +57,12 @@ falls back to the lowest preset), not with the right ones.
 When the packed file is not there, add `--no-default-features` to the command: without
 it, the build of `da-audio` needs the file.
 
+The programs do not unpack the file when they start: the build script of `da-audio`
+(`build.rs`) unpacks it once, and the programs contain the unpacked SoundFont
+(`da_audio::soundfont::FLUID`, 7767760 bytes). Its unpack took 100 ms on the Apple TV HD;
+`rustysynth` reads the unpacked file in less than 1 ms on a Mac. The web page downloads
+the packed file.
+
 The loop of a looped sample keeps a whole number of samples, so the new rate of that
 sample is near 22050 Hz but not always 22050 Hz. A render of the theme at 22050 Hz with
 the result and with the original SoundFont has a correlation of 0.9992.

@@ -205,6 +205,7 @@
               shellHook = ''
                 export PROJECT_ROOT="$PWD"
                 lefthook install
+                tools/vendor/wgpu.sh || echo "tools/vendor/wgpu.sh failed: cargo needs vendor/wgpu" >&2
               '';
             }
           );
@@ -234,6 +235,9 @@
                 AR_x86_64_pc_windows_gnu = "${prefix}ar";
                 RC = "${prefix}windres";
                 CMAKE_GENERATOR = "Ninja";
+                shellHook = ''
+                  tools/vendor/wgpu.sh || echo "tools/vendor/wgpu.sh failed: cargo needs vendor/wgpu" >&2
+                '';
               }
             );
         }

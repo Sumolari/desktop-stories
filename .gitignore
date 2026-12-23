@@ -3,6 +3,8 @@ orig
 
 # Development environment and build output
 .direnv/
+# wgpu with our patch, made by tools/vendor/wgpu.sh
+/vendor/wgpu/
 # No slash at the end: the build folders can be links to another disk.
 target
 binary

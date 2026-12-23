@@ -838,10 +838,8 @@ mod metal {
     use crate::{GameError, failed};
 
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
-    type Prepared = std::thread::JoinHandle<(
-        wgpu::Instance,
-        Result<da_ui_rendering::gpu::surface::OpenGpu, da_ui_rendering::select::CpuReason>,
-    )>;
+    type Prepared =
+        std::thread::JoinHandle<Option<(wgpu::Instance, da_ui_rendering::gpu::surface::OpenGpu)>>;
 
     /// The device that [`prefetch`] opens; the first [`connect`] takes it.
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
@@ -858,8 +856,9 @@ mod metal {
                 .spawn(|| {
                     let instance = instance();
                     let gpu =
-                        pollster::block_on(da_ui_rendering::gpu::surface::open(&instance, None));
-                    (instance, gpu)
+                        pollster::block_on(da_ui_rendering::gpu::surface::open(&instance, None))
+                            .ok()?;
+                    Some((instance, gpu))
                 })
                 .ok();
         }
@@ -877,40 +876,45 @@ mod metal {
         if layer.is_null() {
             return Err(failed("no layer"));
         }
+        let surface_of = |instance: &wgpu::Instance| {
+            // SAFETY: Swift gives the address of the `CAMetalLayer` of its game view on the
+            // main thread, and keeps the view (and so the layer) while the game draws. wgpu
+            // checks the class of the layer and keeps its own reference to it.
+            #[allow(unsafe_code, reason = "wgpu has no safe target for a CAMetalLayer")]
+            unsafe {
+                instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer))
+            }
+            .map_err(failed)
+        };
         let prepared = PREPARED
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
-            .and_then(|thread| thread.join().ok());
-        let (instance, gpu) = match prepared {
-            Some((instance, gpu)) => (instance, gpu.ok()),
-            None => (instance(), None),
-        };
-        // SAFETY: Swift gives the address of the `CAMetalLayer` of its game view on the main
-        // thread, and keeps the view (and so the layer) while the game draws. wgpu checks
-        // the class of the layer and keeps its own reference to it.
-        #[allow(unsafe_code, reason = "wgpu has no safe target for a CAMetalLayer")]
-        let surface = unsafe {
-            instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer))
+            .and_then(|thread| thread.join().ok().flatten());
+        if let Some((instance, gpu)) = prepared {
+            let surface = surface_of(&instance)?;
+            if gpu.supports(&surface)
+                && let Ok(connected) = gpu.connect(surface, width, height)
+            {
+                return Ok(connected);
+            }
         }
-        .map_err(failed)?;
-        match gpu {
-            Some(gpu) if gpu.supports(&surface) => gpu.connect(surface, width, height),
-            _ => pollster::block_on(connect_surface(&instance, surface, width, height)),
-        }
-        .map_err(|reason| failed(format!("{reason:?}")))
+        let instance = instance();
+        let surface = surface_of(&instance)?;
+        pollster::block_on(connect_surface(&instance, surface, width, height))
+            .map_err(|reason| failed(format!("{reason:?}")))
     }
 
+    /// A Metal instance. The probe of indirect command buffers that wgpu-hal 31 runs when it
+    /// opens a device is off in our copy (vendor/wgpu.patch). The iOS and tvOS simulators
+    /// also take the flag `STRICT_WEBGPU_COMPLIANCE`, as before that copy: their Metal
+    /// stopped the app at the probe. The flag limits wgpu to the WebGPU features, which the
+    /// renderer of the web page uses too.
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
     fn instance() -> wgpu::Instance {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = wgpu::Backends::METAL;
-        // The Metal of the iOS and tvOS simulators stops the app at the test of indirect
-        // command buffers that wgpu-hal 31 runs when it opens a device. That test does not
-        // run with this flag. The flag also limits wgpu to the WebGPU features, which the
-        // renderer of the web page uses too.
-        #[cfg(target_abi = "sim")]
-        {
+        if cfg!(target_abi = "sim") {
             descriptor.flags |= wgpu::InstanceFlags::STRICT_WEBGPU_COMPLIANCE;
         }
         wgpu::Instance::new(descriptor)

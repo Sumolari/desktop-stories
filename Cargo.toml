@@ -1,6 +1,24 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["vendor/wgpu"]
+
+# Patched crates from vendor/ (see vendor/README.md). wgpu: all its crates come from
+# vendor/wgpu, so that each has one copy (see tools/vendor/wgpu.sh).
+[patch.crates-io]
+naga = { path = "vendor/wgpu/naga" }
+naga-types = { path = "vendor/wgpu/naga-types" }
+wgpu = { path = "vendor/wgpu/wgpu" }
+wgpu-core = { path = "vendor/wgpu/wgpu-core" }
+wgpu-core-deps-apple = { path = "vendor/wgpu/wgpu-core/platform-deps/apple" }
+wgpu-core-deps-emscripten = { path = "vendor/wgpu/wgpu-core/platform-deps/emscripten" }
+wgpu-core-deps-linux-android-bsd = { path = "vendor/wgpu/wgpu-core/platform-deps/linux-android-bsd" }
+wgpu-core-deps-wasm = { path = "vendor/wgpu/wgpu-core/platform-deps/wasm" }
+wgpu-core-deps-windows = { path = "vendor/wgpu/wgpu-core/platform-deps/windows" }
+wgpu-hal = { path = "vendor/wgpu/wgpu-hal" }
+wgpu-naga-bridge = { path = "vendor/wgpu/wgpu-naga-bridge" }
+wgpu-sync = { path = "vendor/wgpu/wgpu-sync" }
+wgpu-types = { path = "vendor/wgpu/wgpu-types" }
 
 [workspace.package]
 version = "0.1.0"

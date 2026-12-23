@@ -8,7 +8,7 @@ publish.workspace = true
 
 [features]
 default = ["bundled-soundfont"]
-# The packed SoundFont of the modern synthesizer in the program (about 5 MB).
+# The SoundFont of the modern synthesizer in the program, unpacked by build.rs (about 8 MB).
 bundled-soundfont = []
 
 [dependencies]

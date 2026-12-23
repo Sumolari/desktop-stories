@@ -22,6 +22,11 @@ pub const FLUID_FILE_NAME: &str = "fluidr3mono-gm-22050-game.sf2pack";
 #[cfg(feature = "bundled-soundfont")]
 pub const FLUID_PACKED: &[u8] = include_bytes!("../banks/fluidr3mono-gm-22050-game.sf2pack");
 
+/// [`FLUID_PACKED`] unpacked by the build script (`build.rs`): the form for the program,
+/// which reads it with no unpack.
+#[cfg(feature = "bundled-soundfont")]
+pub const FLUID: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/fluid.sf2"));
+
 /// The license and the copyright notices of the SoundFont of the project. Programs that contain the
 /// SoundFont must show them.
 #[must_use]
@@ -549,8 +554,15 @@ mod tests {
 
     #[test]
     #[cfg(feature = "bundled-soundfont")]
+    fn the_unpacked_soundfont_is_the_packed_one() {
+        assert_eq!(crate::sf2_pack::unpack(FLUID_PACKED).unwrap(), FLUID);
+        assert!(!crate::sf2_pack::is_packed(FLUID));
+    }
+
+    #[test]
+    #[cfg(feature = "bundled-soundfont")]
     fn the_bundled_soundfont_plays_the_general_midi_channels_only() {
-        let sound_font = load(FLUID_PACKED).unwrap();
+        let sound_font = load(FLUID).unwrap();
         // Strings (program 48) and the snare drum (key 40) are in the music of the game.
         let peak = |channel: u8, key: u8| {
             let pcm = render(&one_note(channel, 48, key), 22_050, &sound_font).unwrap();

@@ -631,18 +631,16 @@ impl Audio {
     }
 }
 
-/// The bank of the Windows 3.1 Ad Lib driver: its resources 256 (the bank) and 257 (the
-/// drum map).
 /// The SoundFont in the program, with the feature `bundled-soundfont`: read once for the
-/// process. Its unpack took 100 ms on the Apple TV HD when the first world opened, so
-/// [`prefetch_sound_font`] reads it on a thread at launch; a call before the end waits.
+/// process, and early by [`prefetch_sound_font`] on a thread at launch (a call before the
+/// end waits).
 #[cfg(feature = "bundled-soundfont")]
 static BUNDLED: std::sync::OnceLock<Option<Arc<da_audio::soundfont::SoundFont>>> =
     std::sync::OnceLock::new();
 
 #[cfg(feature = "bundled-soundfont")]
 fn read_bundled() -> Option<Arc<da_audio::soundfont::SoundFont>> {
-    da_audio::soundfont::load(da_audio::soundfont::FLUID_PACKED).ok()
+    da_audio::soundfont::load(da_audio::soundfont::FLUID).ok()
 }
 
 fn bundled_sound_font() -> Option<LoadedSoundFont> {
@@ -669,6 +667,8 @@ pub fn prefetch_sound_font() {
     }
 }
 
+/// The bank of the Windows 3.1 Ad Lib driver: its resources 256 (the bank) and 257 (the
+/// drum map).
 fn adlib_bank(driver: &[u8]) -> Result<Bank, String> {
     let resources = ne::resources(driver).map_err(|error| error.to_string())?;
     let resource = |kind: u16| {
