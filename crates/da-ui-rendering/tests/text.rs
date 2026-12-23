@@ -437,15 +437,15 @@ fn alegreya_italic_slants_the_upright_glyphs() {
 }
 
 #[test]
-fn widths_of_words_match_each_word_alone() {
+fn widths_of_words_match_each_word_alone_in_all_paragraphs() {
     let text = Text::new();
-    let words = "Indy talks to the Sheriff about the old WHIP, then the map: 12 zones.";
+    let words = "Indy talks to the Sheriff about the old WHIP,\nthen the map:\n\n12 zones.\r\nSo\u{2029}far.";
     let ranges: Vec<std::ops::Range<usize>> = words
-        .split(' ')
-        .scan(0, |start, word| {
-            let range = *start..*start + word.len();
-            *start += word.len() + 1;
-            Some(range)
+        .split([' ', '\n', '\r', '\u{2029}'])
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let start = word.as_ptr() as usize - words.as_ptr() as usize;
+            start..start + word.len()
         })
         .collect();
     for style in [
@@ -461,5 +461,22 @@ fn widths_of_words_match_each_word_alone() {
                 &words[range.clone()]
             );
         }
+    }
+}
+
+#[test]
+fn a_wrapped_talk_fits_its_width_after_each_line_end() {
+    let text = Text::new();
+    let regular = style(FontFamily::Alegreya, 400, 24.0, 0.0);
+    let caps = style(FontFamily::Alegreya, 700, 24.0, 0.0);
+    let talk = "¿Sabes cómo usar los objetos que vayas encontrando?\nPor ejemplo, para abrir una \
+                puerta tienes que COGER la llave adecuada de la lista de objetos con el ratón y \
+                hacer CLIC sobre la puerta.";
+    let max_width = 360.0;
+    let lines = da_ui_model::journal::wrap_text(talk, max_width, &regular, &caps, &text);
+    assert!(lines.len() >= 5, "{lines:?}");
+    for line in lines {
+        let width = text.width(&talk[line.clone()], &regular);
+        assert!(width <= max_width + 1.0, "{:?}: {width}", &talk[line]);
     }
 }

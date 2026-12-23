@@ -410,21 +410,26 @@ impl TextMeasure for Text {
             .width
     }
 
-    /// Shapes `text` once, and adds the advances of the glyphs that start in each range: a
-    /// new buffer for each word was most of the time of the first build of a journal page
-    /// (22 ms on the Apple TV HD).
+    /// Shapes each paragraph of `text` once, and adds the advances of the glyphs that start
+    /// in each range: a new buffer for each word was most of the time of the first build of
+    /// a journal page (22 ms on the Apple TV HD). Each paragraph is shaped alone, because a
+    /// shaped line has the glyphs of one paragraph only, with positions from its start. The
+    /// split is at each paragraph separator of Unicode (bidi class B), as in cosmic-text.
     fn widths(&self, text: &str, ranges: &[Range<usize>], style: &TextStyle) -> Vec<f32> {
-        let shape = self
-            .state
-            .borrow_mut()
-            .line(&RunKey::new([(text, style)], None));
         let mut widths = vec![0.0; ranges.len()];
-        for glyph in &shape.glyphs {
-            let index = ranges.partition_point(|range| range.end <= glyph.start);
-            if let Some(range) = ranges.get(index)
-                && range.contains(&glyph.start)
-            {
-                widths[index] += glyph.w;
+        let mut state = self.state.borrow_mut();
+        let separator = |c| matches!(c, '\n' | '\r' | '\u{1c}'..='\u{1e}' | '\u{85}' | '\u{2029}');
+        for paragraph in text.split(separator) {
+            let start = paragraph.as_ptr() as usize - text.as_ptr() as usize;
+            let shape = state.line(&RunKey::new([(paragraph, style)], None));
+            for glyph in &shape.glyphs {
+                let at = start + glyph.start;
+                let index = ranges.partition_point(|range| range.end <= at);
+                if let Some(range) = ranges.get(index)
+                    && range.contains(&at)
+                {
+                    widths[index] += glyph.w;
+                }
             }
         }
         widths
