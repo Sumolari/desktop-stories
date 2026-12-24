@@ -175,9 +175,13 @@ final class GameSession {
         if perfScript?.frame(now: now) != true {
             pads.poll(game: game, timeMs: now)
         }
-        guard game.uiFrame(timeMs: now), !gpu else { return nil }
+        drew = game.uiFrame(timeMs: now)
+        guard drew, !gpu else { return nil }
         return game.uiCpuFrame()
     }
+
+    /// The last frame had new pixels.
+    private var drew = false
 
     /// The last part of a frame, after the host served the requests: the profile and the
     /// log, and the debug tools.
@@ -297,6 +301,9 @@ final class GameSession {
 
     /// The time between two writes of the kept game, in ms.
     private static let keepInterval = 5000.0
+    /// The world file takes about 3 ms on the Apple TV HD: a frame with no new pixels makes
+    /// it, unless the frames drew for this long.
+    private static let keepLatest = 3 * keepInterval
     private let keepsGame: Bool
     private var lastKeep = -Double.infinity
     private var keptBytes: Data?
@@ -309,7 +316,8 @@ final class GameSession {
     /// cannot be saved at all times (a speech, a zone change, the end of a world): then the
     /// last kept file stays.
     func keepGame(now: Double, at once: Bool = false) {
-        guard keepsGame, once || now - lastKeep >= Self.keepInterval else { return }
+        let due = (!drew && now - lastKeep >= Self.keepInterval) || now - lastKeep >= Self.keepLatest
+        guard keepsGame, once || due else { return }
         lastKeep = now
         guard let bytes = game.worldFileNow(), bytes != keptBytes else { return }
         keptBytes = bytes
