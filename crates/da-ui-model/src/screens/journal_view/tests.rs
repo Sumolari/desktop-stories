@@ -323,6 +323,40 @@ fn a_lifted_tab_holds_its_fastener() {
     assert_eq!(outside.count(), 0, "the clip is not under the lift too");
 }
 
+/// The side tabs start below the top edge of the pages, on the TV too, where the short book
+/// shares its height between them (the user, 2026-12-24).
+#[test]
+fn the_side_tabs_start_below_the_top_edge_of_the_pages() {
+    let viewports = [
+        Viewport::new(1920.0, 1080.0, 1.0).with_tv(true),
+        Viewport::new(1920.0, 1080.0, 1.0),
+        Viewport::new(1440.0, 900.0, 1.0),
+        Viewport::new(1280.0, 720.0, 1.0),
+    ];
+    for viewport in viewports {
+        let frame = Frame::new(&compute_layout(viewport));
+        if frame.form != Form::Book {
+            continue;
+        }
+        let page_top = frame.pages()[0].y;
+        let first = book::side_tab(frame.shown_book(), 0);
+        assert!(
+            first.y >= page_top,
+            "{}x{} tv {}: tab at {}, page at {page_top}",
+            viewport.width,
+            viewport.height,
+            viewport.tv,
+            first.y
+        );
+        let last = book::side_tab(frame.shown_book(), 2);
+        let shown = frame.shown_book();
+        assert!(
+            last.y + last.height <= shown.y + shown.height,
+            "the last tab is in the book"
+        );
+    }
+}
+
 /// The user (2026-12-22): on a TV the text of the journal reads from a sofa.
 #[test]
 fn on_a_tv_the_journal_is_a_short_book_with_larger_text() {

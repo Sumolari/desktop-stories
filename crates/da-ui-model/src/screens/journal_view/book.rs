@@ -333,7 +333,11 @@ impl Frame {
         match self.form {
             Form::Book => {
                 let width = (book.width - 48.0 - 28.0) / 2.0;
-                let (x, y, h) = (book.x + 24.0 + 14.0, book.y + 22.0, book.height - 44.0);
+                let (x, y, h) = (
+                    book.x + 24.0 + 14.0,
+                    book.y + PAGE_TOP,
+                    book.height - 2.0 * PAGE_TOP,
+                );
                 vec![
                     RectF::new(x, y, width, h),
                     RectF::new(x + width, y, width, h),
@@ -1878,19 +1882,24 @@ pub(super) fn side_tab(book: RectF, index: usize) -> RectF {
     RectF::new(book.x - 44.0, y, 70.0, step - SIDE_TAB_GAP)
 }
 
+/// The cover above and below the pages of the book form, in journal px.
+const PAGE_TOP: f32 = 22.0;
+
 const SIDE_TAB_GAP: f32 = 14.0;
 const SIDE_TAB_LENGTH: f32 = 118.0;
 const SIDE_TAB_TOP: f32 = 70.0;
 
 /// The space above the first side tab and the step from one tab to the next. A cover too
-/// short for the normal tabs (the short book) gets tabs that share its height.
+/// short for the normal tabs (the short book) gets tabs that share its height, from a little
+/// below the top edge of the pages (the user, 2026-12-24) to a little above the bottom of
+/// the cover.
 fn side_tab_rhythm(book: RectF) -> (f32, f32) {
     let step = SIDE_TAB_LENGTH + SIDE_TAB_GAP;
     if book.height >= SIDE_TAB_TOP + 3.0 * step + SIDE_TAB_TOP {
         return (SIDE_TAB_TOP, step);
     }
-    let top = 12.0;
-    (top, (book.height - 2.0 * top + SIDE_TAB_GAP) / 3.0)
+    let (margin, top) = (12.0, PAGE_TOP + 12.0);
+    (top, (book.height - top - margin + SIDE_TAB_GAP) / 3.0)
 }
 
 /// Is the side tab shorter than normal?
