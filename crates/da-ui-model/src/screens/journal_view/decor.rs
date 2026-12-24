@@ -170,6 +170,7 @@ fn part_seed(seed: u32, part: u32) -> u32 {
 /// page content, a tab, the caption or a placed decoration covers it, or when it is out of
 /// the journal. With [`Space::open_sides`] (the page form), the space past the left and
 /// right sides is free: the edge of the screen clips an edge item there.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Space {
     pages: Vec<RectF>,
     open_sides: bool,
@@ -1797,9 +1798,11 @@ pub struct Drawn {
     pub edge: Vec<DrawItem>,
 }
 
-/// The geometry, the decorations, whether the sides are open, and the blocked rects of a
-/// spread: all that [`draw`] reads, with the text widths.
-pub type KeptKey = (Frame, Decorations, bool, Vec<RectF>);
+/// The geometry, the decorations and the free space of a spread: all that [`draw`] reads,
+/// with the text widths. The space is a grid of cells, so a change of the content that
+/// blocks no other cell (the focus ring of a place, under the details bubble) keeps the
+/// decorations.
+pub type KeptKey = (Frame, Decorations, Space);
 
 /// The decorations of the last spreads that [`draw`] drew, most recent last: each move
 /// of the focus builds the journal again, and the place search of the decorations was half
@@ -1826,6 +1829,14 @@ impl Kept {
         self.0.push((key, drawn.clone()));
         drawn
     }
+
+    /// The count of kept spreads, and the edge items of the most recent one.
+    #[cfg(test)]
+    pub(super) fn last(&self) -> (usize, Vec<DrawItem>) {
+        let edge = self.0.last().map(|(_, drawn)| drawn.edge.clone());
+        (self.0.len(), edge.unwrap_or_default())
+    }
+
     /// The most recent kept decorations of the spread, whatever their blocked rects.
     #[must_use]
     pub fn any_of(
@@ -1837,8 +1848,8 @@ impl Kept {
         self.0
             .iter()
             .rev()
-            .find(|((kept_frame, kept, open, _), _)| {
-                kept_frame == frame && kept == decorations && *open == open_sides
+            .find(|((kept_frame, kept, space), _)| {
+                kept_frame == frame && kept == decorations && space.open_sides == open_sides
             })
             .map(|(_, drawn)| drawn.clone())
     }

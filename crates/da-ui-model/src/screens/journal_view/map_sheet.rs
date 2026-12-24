@@ -516,8 +516,15 @@ impl SectionBody for MapSheet {
         };
         let sheet_rect_page = view.pages[sheet_page];
         let hint = hint_items(journal.prompts, journal.input, self.details);
+        let other_hint = hint_items(journal.prompts, journal.input, !self.details);
+        // The row has room for both texts of the details prompt, and the decorations keep
+        // clear of both: the open or close of the details moves no other part.
         let hint_h = if map.is_some() {
-            hint_rows_height(ctx, &hint, sheet_rect_page.width)
+            hint_rows_height(ctx, &hint, sheet_rect_page.width).max(hint_rows_height(
+                ctx,
+                &other_hint,
+                sheet_rect_page.width,
+            ))
         } else {
             0.0
         };
@@ -734,6 +741,7 @@ impl SectionBody for MapSheet {
                     }
                     Part::Hint => {
                         draw_hint(&mut items, ctx, &hint, at, rect.width);
+                        draw_hint(&mut out.keep_clear, ctx, &other_hint, at, rect.width);
                         let words: Vec<String> = hint
                             .iter()
                             .map(|(_, words)| words.replace(CLOSE_ICON, close_icon_name()))
@@ -760,7 +768,7 @@ impl SectionBody for MapSheet {
         }
         self.scroll.keep_pages(view.pages.len().min(2));
 
-        // The details bubble, over the page of the sheet.
+        // The details bubble, over the page of the sheet and its decorations.
         if let Some((page, info, anchor)) = bubble_out {
             let name = info.needed_item.map(|tile| (journal.item_name)(tile));
             let prompts = MapPrompts {
@@ -794,7 +802,7 @@ impl SectionBody for MapSheet {
                     room_css: bounds.width / k,
                 },
             );
-            out.items.extend(built.items);
+            out.over.extend(built.items);
             // Tab order (A46): the places, then the buttons of the bubble.
             out.hits.extend(built.hits.into_iter().map(|mut region| {
                 region.focus = region.focus.map(|order| order + focus_order);

@@ -537,8 +537,9 @@ pub fn finish(
         view,
         begun,
         content_at,
-        &closed_tabs,
+        [&closed_tabs, &body.keep_clear],
     );
+    items.extend(body.over);
     items.splice(begun.tabs_at..begun.tabs_at, closed_tabs);
     if frame.form == Form::Page && body.scrolls {
         fade(&mut items, frame, state, &ctx);
@@ -1231,7 +1232,7 @@ fn clip(items: &mut Vec<DrawItem>, frame: &Frame, clip: Clip) {
 }
 
 /// Places and draws the decorations of the spread ([`super::decor`]) around what
-/// `items` from `content_at` and the closed tabs draw: the liquid marks under the page
+/// `items` from `content_at`, the closed tabs and the keep-clear items draw: the liquid marks under the page
 /// shading, the edge items on top. The page form keeps them clear of its whole content
 /// rect: its content scrolls, and the decorations must not move with it.
 fn decorate(
@@ -1241,14 +1242,15 @@ fn decorate(
     view: &JournalView<'_>,
     begun: &Begun,
     content_at: usize,
-    closed_tabs: &[DrawItem],
+    [closed_tabs, keep_clear]: [&[DrawItem]; 2],
 ) {
-    let content = match frame.form {
-        Form::Book => &items[content_at..],
-        Form::Page => &[],
+    let (content, keep_clear) = match frame.form {
+        Form::Book => (&items[content_at..], keep_clear),
+        Form::Page => (&[][..], &[][..]),
     };
     let blocked: Vec<RectF> = content
         .iter()
+        .chain(keep_clear)
         .chain(closed_tabs)
         .filter_map(|item| item_bounds(item, view.painter))
         .map(|rect| frame.journal_rect(rect))
@@ -1260,21 +1262,19 @@ fn decorate(
         })
         .collect();
     let open_sides = frame.form == Form::Page;
-    let draw = |blocked: &[RectF]| {
-        let space = super::decor::Space::new(frame.width, frame.height, frame.pages(), blocked);
-        let space = if open_sides {
-            space.open_sides()
-        } else {
-            space
-        };
-        super::decor::draw(frame, state.decorations, space, view.painter)
+    let space = super::decor::Space::new(frame.width, frame.height, frame.pages(), &blocked);
+    let space = if open_sides {
+        space.open_sides()
+    } else {
+        space
     };
+    let draw = |space| super::decor::draw(frame, state.decorations, space, view.painter);
     let drawn = if view.painter.real_widths() {
-        let key = (*frame, *state.decorations, open_sides, blocked);
+        let key = (*frame, *state.decorations, space);
         state
             .kept_decor
             .borrow_mut()
-            .get_or_draw(key, |key| draw(&key.3))
+            .get_or_draw(key, |key| draw(key.2.clone()))
     } else {
         // A build that only collects its texts (`Ui::tap_prepare`): the texts of these
         // decorations were measured when they were kept.
@@ -1282,7 +1282,7 @@ fn decorate(
             .kept_decor
             .borrow()
             .any_of(frame, state.decorations, open_sides);
-        kept.unwrap_or_else(|| draw(&blocked))
+        kept.unwrap_or_else(|| draw(space))
     };
     for (at, marks) in begun.marks_at.iter().zip(drawn.marks).rev() {
         items.splice(*at..*at, marks);

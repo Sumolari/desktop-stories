@@ -378,6 +378,13 @@ pub struct SectionOut {
     pub focus: Option<WidgetId>,
     /// Page form: the section scrolls, so the frame draws the fade and the Scroll prompt.
     pub scrolls: bool,
+    /// Items on a level over the decorations of the spread (the details bubble of the map
+    /// sheet): the decorations do not keep clear of them, and they cover the decorations.
+    pub over: Vec<DrawItem>,
+    /// Items that are not drawn, which the decorations keep clear of as of the content: the
+    /// other text of a prompt that changes (the map sheet), so that the change of the text
+    /// does not move the decorations.
+    pub keep_clear: Vec<DrawItem>,
     /// The focus mark, if it is not in `items`: items over the whole journal, which do not
     /// change the picture that a GPU keeps of the section (`Ui::keep_journal_pictures`).
     pub focus_mark: Vec<DrawItem>,

@@ -374,6 +374,70 @@ fn a_move_of_the_selection_changes_only_the_focus_mark() {
     );
 }
 
+/// The details bubble is on a level over the decorations, and the decorations keep clear of
+/// both texts of the details prompt (the user, 2026-12-24): no bubble finds new places for
+/// the decorations, and the bubble draws over the edge items.
+#[test]
+fn the_details_bubble_draws_over_the_decorations_and_keeps_their_places() {
+    let mut fixture = Fixture::book();
+    fixture.map = Some(fake_map());
+    let (mut screen, _) = fixture.open(Section::Map);
+    let table = BindingTable::default();
+    let details = |screen: &mut JournalScreen| {
+        screen.key(&ScreenKey::down(KeyCode::Enter), &table);
+        let out = fixture.build(screen);
+        assert!(screen.map.details_open());
+        out
+    };
+    fixture.build(&mut screen);
+    let (spreads, edge) = screen.kept_decor.0.borrow().last();
+    assert!(!edge.is_empty(), "edge items on the spread");
+    let first = details(&mut screen);
+    assert_eq!(
+        screen.kept_decor.0.borrow().last(),
+        (spreads, edge.clone()),
+        "the decorations of the closed details"
+    );
+    screen.key(&ScreenKey::down(KeyCode::ArrowRight), &table);
+    fixture.build(&mut screen);
+    let second = details(&mut screen);
+    assert_ne!(first.part.items, second.part.items, "another bubble");
+    assert_eq!(
+        screen.kept_decor.0.borrow().last(),
+        (spreads, edge.clone()),
+        "the decorations of the first bubble"
+    );
+    let items = &second.part.items;
+    let at = items
+        .windows(edge.len())
+        .position(|run| run == edge.as_slice())
+        .expect("the edge items in the journal");
+    assert!(
+        find(&second.node, sheet_ids::BUBBLE).is_some() && items.len() > at + edge.len(),
+        "the bubble draws after the edge items"
+    );
+}
+
+/// The prompt row has room for both texts of the details prompt as if they were drawn at
+/// once (the user, 2026-12-24): at each width, also those where only one text wraps, the
+/// open of the details moves neither the chart nor the row.
+#[test]
+fn the_details_prompt_takes_the_room_of_both_its_texts() {
+    let table = BindingTable::default();
+    for width in (360..=1440).step_by(2) {
+        let mut fixture = Fixture::new(f64::from(width), 900.0, 1.0);
+        fixture.map = Some(fake_map());
+        let (mut screen, closed) = fixture.open(Section::Map);
+        screen.key(&ScreenKey::down(KeyCode::Enter), &table);
+        let open = fixture.build(&mut screen);
+        assert!(screen.map.details_open(), "details at width {width}");
+        for id in [sheet_ids::CHART, sheet_ids::PROMPTS] {
+            let bounds = |out: &JournalOut| find(&out.node, id).and_then(|node| node.bounds);
+            assert_eq!(bounds(&closed), bounds(&open), "{id:?} at width {width}");
+        }
+    }
+}
+
 /// A move of the focus between the cards of Hints draws only the focus mark again.
 #[test]
 fn a_move_between_cards_changes_only_the_focus_mark() {
