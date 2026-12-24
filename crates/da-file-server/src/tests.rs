@@ -1,7 +1,7 @@
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, TcpStream};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::{Changes, FileServer, Folders, PageTexts};
 
@@ -11,8 +11,14 @@ fn root(test: &str) -> PathBuf {
     root
 }
 
-/// A server on the loopback address; game files are good when they start with "GOOD".
-fn server(test: &str) -> (FileServer, PathBuf) {
+/// One test server at a time: each server takes the fixed port when it is free, so a
+/// server of another test took the port that a stopped server gave back.
+static TURN: Mutex<()> = Mutex::new(());
+
+/// A server on the loopback address; game files are good when they start with "GOOD". The
+/// guard is the turn of the test: keep it to the end of the test.
+fn server(test: &str) -> (FileServer, PathBuf, MutexGuard<'static, ()>) {
+    let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let root = root(test);
     let folders = Folders {
         saves: root.join("Saves"),
@@ -32,7 +38,7 @@ fn server(test: &str) -> (FileServer, PathBuf) {
     };
     let server =
         FileServer::start_at(IpAddr::V4(Ipv4Addr::LOCALHOST), folders, texts).expect("a server");
-    (server, root)
+    (server, root, turn)
 }
 
 /// The status and the body of a request to `server`.
@@ -67,7 +73,7 @@ fn ask(
 
 #[test]
 fn the_page_shows_with_no_code_and_its_texts_are_escaped() {
-    let (server, _) = server("page");
+    let (server, _, _turn) = server("page");
     let (status, body) = ask(&server, "GET", "/", None, b"");
     assert_eq!(status, 200);
     let page = String::from_utf8(body).expect("text");
@@ -78,7 +84,7 @@ fn the_page_shows_with_no_code_and_its_texts_are_escaped() {
 
 #[test]
 fn the_api_needs_the_code() {
-    let (server, _) = server("code");
+    let (server, _, _turn) = server("code");
     assert_eq!(ask(&server, "GET", "/api/files", None, b"").0, 403);
     assert_eq!(
         ask(&server, "GET", "/api/files", Some("000000x"), b"").0,
@@ -102,7 +108,7 @@ fn the_api_needs_the_code() {
 
 #[test]
 fn saves_go_in_come_out_and_go_away() {
-    let (server, root) = server("saves");
+    let (server, root, _turn) = server("saves");
     let code = server.code().to_owned();
     let code = Some(code.as_str());
     assert_eq!(server.take_changes(), Changes::default());
@@ -156,7 +162,7 @@ fn saves_go_in_come_out_and_go_away() {
 
 #[test]
 fn a_game_file_goes_in_only_when_the_game_can_read_it() {
-    let (server, root) = server("game");
+    let (server, root, _turn) = server("game");
     let code = server.code().to_owned();
     let code = Some(code.as_str());
     assert_eq!(
@@ -192,7 +198,7 @@ fn a_game_file_goes_in_only_when_the_game_can_read_it() {
 
 #[test]
 fn a_stopped_server_answers_no_more() {
-    let (mut server, _) = server("stop");
+    let (mut server, _, _turn) = server("stop");
     let address = server.url().trim_start_matches("http://").to_owned();
     server.stop();
     assert!(TcpStream::connect(address).is_err());
