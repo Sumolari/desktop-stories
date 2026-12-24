@@ -1589,7 +1589,6 @@ impl Renderer for GpuRenderer {
         if scene.check().is_err() {
             return;
         }
-        let (rest, new_layers) = self.split_new_layers(scene);
         let size = (scene.width, scene.height);
         let one_part = |items: Vec<DrawItem>| Scene {
             parts: vec![Part {
@@ -1602,9 +1601,19 @@ impl Renderer for GpuRenderer {
         let mut leaves = Vec::new();
         let mut blurs = Vec::new();
         let mut targets = Vec::new();
-        for part in rest.parts.iter().chain(&new_layers.parts) {
-            let mut index = 0;
-            while let Some(item) = part.items.get(index) {
+        // Each walk: a part and its items from `index` up to `end`. The walks of the whole
+        // parts skip each new layer (`new`) and add a walk of it after them: the items
+        // over the new layers warm up first, as in a split of the scene, with no copy of it.
+        let mut walks: Vec<(&Part, usize, usize, bool)> = scene
+            .parts
+            .iter()
+            .map(|part| (part, 0, part.items.len(), true))
+            .collect();
+        let mut new_layers = Vec::new();
+        let mut walk = 0;
+        while let Some(&(part, mut index, end, whole)) = walks.get(walk) {
+            walk += 1;
+            while let Some(item) = part.items[..end].get(index) {
                 match item {
                     DrawItem::PushLayer(layer)
                         if layer
@@ -1612,6 +1621,17 @@ impl Renderer for GpuRenderer {
                             .is_some_and(|key| self.cached_layers.contains(key, size)) =>
                     {
                         index += layer_end(&part.items[index..]);
+                        continue;
+                    }
+                    DrawItem::PushLayer(layer) if whole && layer.cache.is_some() => {
+                        let last = (index + layer_end(&part.items[index..])).min(end - 1);
+                        walks.push((part, index, last + 1, false));
+                        new_layers.push(Part {
+                            id: part.id,
+                            bounds: part.bounds,
+                            items: part.items[index..=last].to_vec(),
+                        });
+                        index = last + 1;
                         continue;
                     }
                     DrawItem::PushLayer(layer) if layer.cache.is_none() => {
@@ -1656,25 +1676,11 @@ impl Renderer for GpuRenderer {
                 index += 1;
             }
         }
-        let mut prepare = blurs;
-        let mut group = Vec::new();
-        let mut cost = 0;
-        for item in leaves {
-            cost += warm_cost(&item);
-            group.push(item);
-            if cost >= WARM_COST {
-                prepare.push(one_part(std::mem::take(&mut group)));
-                cost = 0;
-            }
-        }
-        if !group.is_empty() {
-            prepare.push(one_part(group));
-        }
-        let prepare = prepare
+        let prepare = blurs
             .into_iter()
+            .chain(warm_groups(leaves).into_iter().map(one_part))
             .map(|scene| Queued::Piece(WarmPiece { scene, band: None }));
         let layers = new_layers
-            .parts
             .into_iter()
             .map(|part| Queued::Layer { size, part });
         self.warm_queue.extend(prepare.chain(targets).chain(layers));
@@ -1734,6 +1740,25 @@ const WARM_COST: usize = 24;
 const BAND_COST: usize = 4 * WARM_COST;
 /// The most bands of one picture.
 const MAX_BANDS: usize = 8;
+
+/// `items` in groups of about [`WARM_COST`], in their order.
+fn warm_groups(items: Vec<DrawItem>) -> Vec<Vec<DrawItem>> {
+    let mut groups = Vec::new();
+    let mut group = Vec::new();
+    let mut cost = 0;
+    for item in items {
+        cost += warm_cost(&item);
+        group.push(item);
+        if cost >= WARM_COST {
+            groups.push(std::mem::take(&mut group));
+            cost = 0;
+        }
+    }
+    if !group.is_empty() {
+        groups.push(group);
+    }
+    groups
+}
 
 /// True when `paint` draws a picture that the path draw makes at its first use (line
 /// patterns and noise).
@@ -1946,14 +1971,16 @@ impl GpuRenderer {
                 }
                 let end = index + layer_end(&part.items[index..]);
                 new.parts.push(Part {
+                    id: part.id,
+                    bounds: part.bounds,
                     items: part.items[index..=end.min(part.items.len() - 1)].to_vec(),
-                    ..part.clone()
                 });
                 index = end + 1;
             }
             rest.parts.push(Part {
+                id: part.id,
+                bounds: part.bounds,
                 items: kept,
-                ..part.clone()
             });
         }
         (rest, new)
