@@ -400,7 +400,13 @@ impl ImageDraw {
 /// A texture of `TARGET_FORMAT` to draw into and to sample.
 #[must_use]
 pub fn target_texture(ctx: &GpuContext, width: u32, height: u32) -> wgpu::TextureView {
-    ctx.device
+    new_target(&ctx.device, width, height)
+}
+
+/// A texture of `TARGET_FORMAT` to draw into and to sample, from `device` (on any thread).
+#[must_use]
+pub fn new_target(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
+    device
         .create_texture(&wgpu::TextureDescriptor {
             label: Some("target"),
             size: wgpu::Extent3d {

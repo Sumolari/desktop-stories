@@ -29,6 +29,7 @@ use super::item_area::{band_items, layer_end, layer_items_area, shape_bounds};
 use super::layers::LayerDraw;
 use super::paint::{ClipOp, PathDraw};
 use super::shadow::ShadowDraw;
+use super::spares::Spares;
 use crate::{RenderError, Renderer, Text, Texture, TextureSlot};
 
 #[derive(Clone, Copy)]
@@ -132,13 +133,24 @@ impl LayerCache {
             .any(|entry| entry.key == key && entry.size == size)
     }
 
-    fn insert(&mut self, key: CacheKey, size: (u32, u32), view: wgpu::TextureView) {
+    /// Keeps `view` as the picture of `key`; gives the pictures that go.
+    fn insert(
+        &mut self,
+        key: CacheKey,
+        size: (u32, u32),
+        view: wgpu::TextureView,
+    ) -> Vec<(wgpu::TextureView, (u32, u32))> {
         self.clock += 1;
-        self.entries.retain(|entry| entry.key != key);
+        let mut gone = Vec::new();
+        while let Some(at) = self.entries.iter().position(|entry| entry.key == key) {
+            let entry = self.entries.swap_remove(at);
+            gone.push((entry.view, entry.size));
+        }
         if self.entries.len() >= MAX_CACHED_LAYERS
             && let Some(oldest) = (0..self.entries.len()).min_by_key(|&at| self.entries[at].used)
         {
-            self.entries.swap_remove(oldest);
+            let entry = self.entries.swap_remove(oldest);
+            gone.push((entry.view, entry.size));
         }
         self.entries.push(CachedLayer {
             key,
@@ -146,6 +158,7 @@ impl LayerCache {
             view,
             used: self.clock,
         });
+        gone
     }
 }
 
@@ -240,8 +253,8 @@ pub struct GpuRenderer {
     /// A warm-up piece walks now (`Self::warm_now`): it holds only some of the shadows of
     /// the scene, so it keeps all masks.
     warming: bool,
-    /// The textures of old levels, with their sizes, for the next levels.
-    spares: Vec<(wgpu::TextureView, u32, u32)>,
+    /// Textures of the scene size for new levels, kept layers and bands.
+    spares: Spares,
     /// The parts and size of the last scene that drew whole.
     previous: (Vec<Part>, u32, u32),
     /// Debug tool ([`GpuRenderer::set_pass_clock`]): the clock of the pass timer.
@@ -432,6 +445,7 @@ impl GpuRenderer {
             fog,
         } = draws;
         Self {
+            spares: Spares::new(&ctx.device),
             ctx,
             images,
             layers,
@@ -453,7 +467,6 @@ impl GpuRenderer {
             banded: None,
             band_now: None,
             warming: false,
-            spares: Vec::new(),
             previous: (Vec::new(), 0, 0),
             pass_clock: None,
             pass_times: Vec::new(),
@@ -998,11 +1011,19 @@ impl GpuRenderer {
         if let Some((band, read)) = &mut self.band_now
             && layer.cache == Some(band.key)
         {
-            let (view, previous) = match self.banded.take() {
-                Some(banded) if banded.key == band.key => (banded.spare, Some(banded.picture)),
-                _ => (None, None),
+            let (view, previous, stale) = match self.banded.take() {
+                Some(banded) if banded.key == band.key => {
+                    (banded.spare, Some(banded.picture), None)
+                }
+                stale => (None, None, stale),
             };
-            let view = view.unwrap_or_else(|| target_texture(&self.ctx, scene.width, scene.height));
+            read.clone_from(&previous);
+            let size = (scene.width, scene.height);
+            if let Some(stale) = stale {
+                let views = std::iter::once(stale.picture).chain(stale.spare);
+                self.spares.retire(views.map(|view| (view, size)));
+            }
+            let view = view.unwrap_or_else(|| self.spares.take(&self.ctx.device, size));
             let commands = previous
                 .iter()
                 .map(|picture| Command {
@@ -1018,7 +1039,6 @@ impl GpuRenderer {
                     stencil: 0,
                 })
                 .collect();
-            *read = previous;
             return Target {
                 view,
                 samples: self.pooled_samples(scene.width, scene.height),
@@ -1048,7 +1068,8 @@ impl GpuRenderer {
             };
         }
         let view = if layer.cache.is_some() {
-            target_texture(&self.ctx, scene.width, scene.height)
+            self.spares
+                .take(&self.ctx.device, (scene.width, scene.height))
         } else {
             self.pooled_target(scene.width, scene.height)
         };
@@ -1142,12 +1163,21 @@ impl GpuRenderer {
             }
             // A layer in a band has only the items of the band.
             (None, Some(key)) => {
-                self.cached_layers
-                    .insert(key, (scene.width, scene.height), target.view.clone());
+                let gone = self.cached_layers.insert(
+                    key,
+                    (scene.width, scene.height),
+                    target.view.clone(),
+                );
+                self.spares.retire(gone);
             }
-            (Some((band, _)), Some(key)) if band.key == key => {
-                self.cached_layers
-                    .insert(key, (scene.width, scene.height), target.view.clone());
+            (Some((band, read)), Some(key)) if band.key == key => {
+                let read = read.take().map(|view| (view, (scene.width, scene.height)));
+                let gone = self.cached_layers.insert(
+                    key,
+                    (scene.width, scene.height),
+                    target.view.clone(),
+                );
+                self.spares.retire(gone.into_iter().chain(read));
             }
             _ => {}
         }
@@ -1397,6 +1427,7 @@ impl Renderer for GpuRenderer {
             _ => self.make_frame(scene.width, scene.height),
         };
         self.begin_frame();
+        self.spares.begin_frame((scene.width, scene.height));
         let mut first = 0;
         let (mut root, stencil, area, target_size) = match area {
             Some((area, from)) => {
@@ -1628,8 +1659,12 @@ impl GpuRenderer {
             if band.index != next {
                 return false;
             }
-            if band.index == 0 {
-                self.banded = None;
+            if band.index == 0
+                && let Some(stale) = self.banded.take()
+            {
+                let views = std::iter::once(stale.picture).chain(stale.spare);
+                self.spares
+                    .retire(views.map(|view| (view, (scene.width, scene.height))));
             }
             self.band_now = Some((band, None));
         }
@@ -1650,6 +1685,7 @@ impl GpuRenderer {
         let size = (scene.width, scene.height);
         let (rest, new_layers) = self.split_new_layers(scene);
         self.begin_frame();
+        self.spares.begin_frame((scene.width, scene.height));
         self.warming = true;
         let _: Vec<Step> = self.record(&rest, 0..rest.parts.len(), root, scene.rect());
         let scratch = Target {
@@ -1833,7 +1869,7 @@ impl GpuRenderer {
         };
         let valid = self.levels.iter().take_while(|prefix| fits(prefix)).count();
         for old in self.levels.drain(valid..) {
-            self.spares.push((old.view, old.width, old.height));
+            self.spares.give(old.view, (old.width, old.height));
         }
         let heavy = |count: usize| {
             scene.parts[..count]
@@ -1903,10 +1939,7 @@ impl GpuRenderer {
     /// [`MAX_LEVELS`] levels, the lowest one goes.
     fn draw_prefix(&mut self, scene: &Scene, count: usize) -> Vec<Step> {
         let size = (scene.width, scene.height);
-        let view = match self.spares.pop() {
-            Some((view, width, height)) if (width, height) == size => view,
-            _ => target_texture(&self.ctx, scene.width, scene.height),
-        };
+        let view = self.spares.take(&self.ctx.device, size);
         let mut target = Target {
             view: view.clone(),
             samples: self.pooled_samples(scene.width, scene.height),
@@ -1932,7 +1965,7 @@ impl GpuRenderer {
         let steps = self.record(scene, start..count, target, scene.rect());
         if self.levels.len() >= MAX_LEVELS {
             let lowest = self.levels.remove(0);
-            self.spares.push((lowest.view, lowest.width, lowest.height));
+            self.spares.give(lowest.view, (lowest.width, lowest.height));
         }
         self.levels.push(Prefix {
             parts: scene.parts[..count].to_vec(),

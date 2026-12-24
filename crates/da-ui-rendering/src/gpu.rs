@@ -11,6 +11,7 @@ pub mod paint;
 pub mod paths;
 mod renderer;
 pub mod shadow;
+mod spares;
 pub mod surface;
 pub mod tiles;
 
