@@ -27,6 +27,7 @@
 
 use std::ops::Range;
 use std::sync::Mutex;
+use std::sync::mpsc::{self, Receiver, Sender};
 
 /// The format of the target textures (offscreen and layers).
 pub const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -75,6 +76,77 @@ pub struct GpuContext {
     /// the journal waited 20 ms to get them.
     pub pass_attachment: wgpu::TextureUsages,
     uploads: Mutex<Uploads>,
+    /// The thread of [`Self::submit_later`] (`None` before the first; `Err` where there is
+    /// none: the web).
+    submits: Mutex<Option<Result<Submits, ()>>>,
+}
+
+/// The submits that a thread makes for [`GpuContext::submit_later`]: on the Apple TV HD the
+/// encode of the passes (`CommandEncoder::finish`) and the submit were half of each warm-up
+/// step and of each drawn frame. Each write and submit of the queue waits for them first
+/// ([`GpuContext::wait_for_submits`]), so the queue gets all in the same order; the next
+/// surface texture waits only for the present of the last one
+/// ([`GpuContext::wait_for_present`]: wgpu gives one surface texture at a time).
+struct Submits {
+    jobs: Sender<Job>,
+    /// For each job when it is done: whether it presented a texture.
+    done: Receiver<bool>,
+    waiting: usize,
+    presents: usize,
+}
+
+struct Job {
+    first: Option<wgpu::CommandBuffer>,
+    encoder: wgpu::CommandEncoder,
+    show: Option<wgpu::SurfaceTexture>,
+}
+
+impl Job {
+    fn run(self, queue: &wgpu::Queue) -> bool {
+        queue.submit(self.first.into_iter().chain([self.encoder.finish()]));
+        self.show.map(|texture| queue.present(texture)).is_some()
+    }
+}
+
+impl Submits {
+    #[cfg(target_family = "wasm")]
+    fn start(_: wgpu::Queue) -> Result<Self, ()> {
+        Err(())
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn start(queue: wgpu::Queue) -> Result<Self, ()> {
+        let (jobs, todo) = mpsc::channel::<Job>();
+        let (made, done) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("gpu submits".to_owned())
+            .spawn(move || {
+                for job in todo {
+                    if made.send(job.run(&queue)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|_| ())?;
+        Ok(Self {
+            jobs,
+            done,
+            waiting: 0,
+            presents: 0,
+        })
+    }
+
+    /// Waits for the jobs until `left` gives true.
+    fn wait_until(&mut self, left: fn(&Self) -> bool) {
+        while !left(self) {
+            let Ok(shown) = self.done.recv() else {
+                (self.waiting, self.presents) = (0, 0);
+                return;
+            };
+            self.waiting -= 1;
+            self.presents -= usize::from(shown);
+        }
+    }
 }
 
 /// The buffer and texture writes of the next frame. A `Queue::write_buffer` or
@@ -171,7 +243,69 @@ impl GpuContext {
             linear,
             pass_attachment,
             uploads,
+            submits: Mutex::new(None),
         }
+    }
+
+    /// Submits `first` and then `encoder`, and presents `show`, on a thread of its own where
+    /// there is one: the next write or submit waits for it.
+    pub fn submit_later(
+        &self,
+        first: Option<wgpu::CommandBuffer>,
+        encoder: wgpu::CommandEncoder,
+        show: Option<wgpu::SurfaceTexture>,
+    ) {
+        let job = Job {
+            first,
+            encoder,
+            show,
+        };
+        let Ok(mut submits) = self.submits.lock() else {
+            job.run(&self.queue);
+            return;
+        };
+        let started = submits.get_or_insert_with(|| Submits::start(self.queue.clone()));
+        let Ok(thread) = started else {
+            drop(submits);
+            job.run(&self.queue);
+            return;
+        };
+        let presents = usize::from(job.show.is_some());
+        match thread.jobs.send(job) {
+            Ok(()) => {
+                thread.waiting += 1;
+                thread.presents += presents;
+            }
+            Err(mpsc::SendError(job)) => {
+                *submits = Some(Err(()));
+                drop(submits);
+                job.run(&self.queue);
+            }
+        }
+    }
+
+    /// Waits for the submits of [`Self::submit_later`].
+    pub fn wait_for_submits(&self) {
+        self.wait_until(|thread| thread.waiting == 0);
+    }
+
+    /// Waits for the presents of [`Self::submit_later`].
+    pub fn wait_for_present(&self) {
+        self.wait_until(|thread| thread.presents == 0);
+    }
+
+    fn wait_until(&self, left: fn(&Submits) -> bool) {
+        if let Ok(mut submits) = self.submits.lock()
+            && let Some(Ok(thread)) = submits.as_mut()
+        {
+            thread.wait_until(left);
+        }
+    }
+
+    /// Submits `buffers`, after the submits of [`Self::submit_later`].
+    pub fn submit(&self, buffers: impl IntoIterator<Item = wgpu::CommandBuffer>) {
+        self.wait_for_submits();
+        self.queue.submit(buffers);
     }
 
     /// Writes `bytes` into `buffer` from offset 0, as `Queue::write_buffer` does: the write
@@ -188,6 +322,7 @@ impl GpuContext {
         let (Some(size), Ok(mut uploads)) = (size, self.uploads.lock()) else {
             let mut bytes = vec![0; len];
             fill(&mut bytes);
+            self.wait_for_submits();
             self.queue.write_buffer(buffer, 0, &bytes);
             return;
         };
@@ -254,10 +389,12 @@ impl GpuContext {
             self.uploads.lock(),
         )
         else {
+            self.wait_for_submits();
             self.queue.write_texture(destination, data, layout, size);
             return;
         };
         if size.depth_or_array_layers != 1 || end > data.len() as u64 {
+            self.wait_for_submits();
             self.queue.write_texture(destination, data, layout, size);
             return;
         }
@@ -290,6 +427,7 @@ impl GpuContext {
         }
         let slice = belt.allocate(total, alignment);
         let Ok(mut view) = slice.get_mapped_range_mut() else {
+            self.wait_for_submits();
             self.queue.write_texture(destination, data, layout, size);
             return;
         };
@@ -321,6 +459,22 @@ impl GpuContext {
         let encoder = uploads.encoder.take()?;
         uploads.belt.finish_and_recall_on_submit(&encoder);
         Some(encoder.finish())
+    }
+
+    /// The encoder of the writes since the last [`Self::take_uploads`], to record more
+    /// commands after them: one command buffer for a frame in place of two (on the Apple TV
+    /// HD the set-up of each Metal command buffer was a part of each frame). Before its
+    /// submit, give it to [`Self::end_uploads`].
+    pub fn take_upload_encoder(&self) -> Option<wgpu::CommandEncoder> {
+        self.uploads.lock().ok()?.encoder.take()
+    }
+
+    /// Ends the writes of an encoder of [`Self::take_upload_encoder`]: call it after
+    /// [`Self::take_uploads`] of the same submit.
+    pub fn end_uploads(&self, encoder: &wgpu::CommandEncoder) {
+        if let Ok(mut uploads) = self.uploads.lock() {
+            uploads.belt.finish_and_recall_on_submit(encoder);
+        }
     }
 
     /// A viewport uniform for a target of `width × height` device pixels.

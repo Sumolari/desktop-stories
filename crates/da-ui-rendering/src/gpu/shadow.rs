@@ -13,10 +13,15 @@
 //! [`GpuDraw::upload`] and [`GpuDraw::draw`] as for each [`GpuDraw`]. Call
 //! [`ShadowDraw::keep_only`] with the keys of the scene: it drops the masks that were not used
 //! for the longest time when the masks do not fit in the budget of [`Recent`].
+//!
+//! For the warm-up, [`ShadowDraw::make_later`] gives a mask to a thread of its own, and
+//! [`ShadowDraw::take_made`] keeps the masks that it made: on the Apple TV HD the blur of
+//! one large shadow took up to 15 ms of a frame.
 
 use std::collections::hash_map::Entry as Slot;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
 use da_ui_model::{CacheKey, ImageShadow, PointF, Rgba, Shadow};
 use tiny_skia::{Pixmap, PremultipliedColorU8};
@@ -164,6 +169,56 @@ pub struct ShadowDraw {
     /// The bind group and the offset of each item, from [`GpuDraw::upload`]; `None` for a
     /// mask that went.
     groups: Vec<Option<(wgpu::BindGroup, u32)>>,
+    /// The thread of [`Self::make_later`]: `Err` where there is none (the web).
+    maker: Option<Result<Maker, ()>>,
+    /// The masks of [`Self::take_made`] since the last [`Self::keep_only`]: they count as
+    /// used, as the masks that a frame made.
+    fresh: HashSet<CacheKey>,
+}
+
+/// The mask of a shadow, and for an inner shadow the coverage of its shape.
+type Masks = (ShadowMask, Option<ShadowMask>);
+
+/// The masks of `shadow`. `None` if the shape has no area.
+fn make_masks(shadow: &Shadow) -> Option<Masks> {
+    let mask = ShadowMask::new(shadow)?;
+    let clip = if shadow.inset {
+        Some(ShadowMask::new(&coverage_of(shadow))?)
+    } else {
+        None
+    };
+    Some((mask, clip))
+}
+
+struct Maker {
+    jobs: Sender<Shadow>,
+    done: Receiver<(CacheKey, Option<Masks>)>,
+    waiting: HashSet<CacheKey>,
+}
+
+impl Maker {
+    fn start() -> Result<Self, ()> {
+        if cfg!(target_family = "wasm") {
+            return Err(());
+        }
+        let (jobs, todo) = mpsc::channel::<Shadow>();
+        let (made, done) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("shadow masks".to_owned())
+            .spawn(move || {
+                for shadow in todo {
+                    if made.send((shadow.mask_key(), make_masks(&shadow))).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|_| ())?;
+        Ok(Self {
+            jobs,
+            done,
+            waiting: HashSet::new(),
+        })
+    }
 }
 
 impl ShadowDraw {
@@ -214,6 +269,53 @@ impl ShadowDraw {
             buffer: None,
             generation: 0,
             groups: Vec::new(),
+            maker: None,
+            fresh: HashSet::new(),
+        }
+    }
+
+    /// Has the mask of `shadow` made on the thread, if it is new. False where there is no
+    /// thread: then a push makes it.
+    pub fn make_later(&mut self, shadow: &Shadow) -> bool {
+        let key = shadow.mask_key();
+        if self.entries.contains_key(&key) {
+            return true;
+        }
+        let Ok(maker) = self.maker.get_or_insert_with(Maker::start) else {
+            return false;
+        };
+        if maker.waiting.contains(&key) {
+            return true;
+        }
+        if maker.jobs.send(shadow.clone()).is_err() {
+            return false;
+        }
+        maker.waiting.insert(key);
+        true
+    }
+
+    /// Keeps the masks that the thread made. True while it makes more.
+    pub fn take_made(&mut self, ctx: &GpuContext) -> bool {
+        let Some(Ok(maker)) = &mut self.maker else {
+            return false;
+        };
+        loop {
+            match maker.done.try_recv() {
+                Ok((key, masks)) => {
+                    maker.waiting.remove(&key);
+                    if let Some(masks) = masks
+                        && !self.entries.contains_key(&key)
+                    {
+                        self.entries.insert(key, Entry::of_masks(ctx, masks));
+                        self.fresh.insert(key);
+                    }
+                }
+                Err(TryRecvError::Empty) => return !maker.waiting.is_empty(),
+                Err(TryRecvError::Disconnected) => {
+                    maker.waiting.clear();
+                    return false;
+                }
+            }
         }
     }
 
@@ -338,6 +440,13 @@ impl ShadowDraw {
     /// The frame used the masks of `used`. Drops the masks that were not used for the longest
     /// time, when the masks do not fit in the budget.
     pub fn keep_only(&mut self, used: &HashSet<CacheKey>) {
+        let joined: HashSet<CacheKey>;
+        let used = if self.fresh.is_empty() {
+            used
+        } else {
+            joined = used.union(&self.fresh).copied().collect();
+            &joined
+        };
         let kept = self
             .entries
             .iter()
@@ -350,6 +459,7 @@ impl ShadowDraw {
         let drop = self.recent.end_frame(used, kept, MASK_BUDGET_BYTES);
         self.entries.retain(|key, _| !drop.contains(key));
         self.image_entries.retain(|key, _| !drop.contains(key));
+        self.fresh.clear();
     }
 
     /// The number of masks kept.
@@ -509,21 +619,21 @@ impl GpuDraw for ShadowDraw {
 
 impl Entry {
     fn new(ctx: &GpuContext, shadow: &Shadow) -> Option<Self> {
-        let mask = ShadowMask::new(shadow)?;
+        Some(Self::of_masks(ctx, make_masks(shadow)?))
+    }
+
+    fn of_masks(ctx: &GpuContext, (mask, clip): Masks) -> Self {
         let texture = upload_mask(ctx, &mask);
-        let clip = if shadow.inset {
-            let clip = ShadowMask::new(&coverage_of(shadow))?;
+        let clip = clip.map(|clip| {
             let texture = upload_mask(ctx, &clip);
-            Some((clip, texture))
-        } else {
-            None
-        };
-        Some(Self {
+            (clip, texture)
+        });
+        Self {
             mask,
             texture,
             clip,
             group: None,
-        })
+        }
     }
 }
 

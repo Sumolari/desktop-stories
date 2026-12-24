@@ -164,6 +164,16 @@ struct WarmPiece {
     band: Option<Band>,
 }
 
+/// The warm-up work in the queue: a piece, or a layer to keep in a scene of `size`, which
+/// becomes its pieces when its turn comes (`GpuRenderer::layer_pieces`). Its split needs
+/// the areas of its texts, so the pictures of their glyphs: the pieces before it make them
+/// (the split of the layers of a journal section took up to 13 ms of a frame on the Apple
+/// TV HD).
+enum Queued {
+    Piece(WarmPiece),
+    Layer { size: (u32, u32), part: Part },
+}
+
 /// One band of the picture of a kept layer that draws over several pieces of warm-up work,
 /// from the top down.
 #[derive(Clone, Copy)]
@@ -223,10 +233,13 @@ pub struct GpuRenderer {
     levels: Vec<Prefix>,
     cached_layers: LayerCache,
     /// The pieces of warm-up work for [`Renderer::warm_step`], the oldest first.
-    warm_queue: std::collections::VecDeque<WarmPiece>,
+    warm_queue: std::collections::VecDeque<Queued>,
     banded: Option<Banded>,
     /// The band that draws now (`Self::warm_now`), and the picture that it read.
     band_now: Option<(Band, Option<wgpu::TextureView>)>,
+    /// A warm-up piece walks now (`Self::warm_now`): it holds only some of the shadows of
+    /// the scene, so it keeps all masks.
+    warming: bool,
     /// The textures of old levels, with their sizes, for the next levels.
     spares: Vec<(wgpu::TextureView, u32, u32)>,
     /// The parts and size of the last scene that drew whole.
@@ -439,6 +452,7 @@ impl GpuRenderer {
             warm_queue: std::collections::VecDeque::new(),
             banded: None,
             band_now: None,
+            warming: false,
             spares: Vec::new(),
             previous: (Vec::new(), 0, 0),
             pass_clock: None,
@@ -532,6 +546,7 @@ impl GpuRenderer {
     /// Waits until the GPU did all the work that it got (a benchmark waits after each frame,
     /// as an app waits for the display).
     pub fn wait_for_gpu(&self) {
+        self.ctx.wait_for_submits();
         let _ = self.ctx.device.poll(wgpu::PollType::wait_indefinitely());
     }
 
@@ -566,7 +581,7 @@ impl GpuRenderer {
                 depth_or_array_layers: 1,
             },
         );
-        self.ctx.queue.submit([encoder.finish()]);
+        self.ctx.submit([encoder.finish()]);
         let (sender, receiver) = std::sync::mpsc::channel();
         buffer.map_async(wgpu::MapMode::Read, .., move |result| {
             let _ = sender.send(result);
@@ -876,7 +891,7 @@ impl GpuRenderer {
         }
         // `Scene::check` makes sure that each layer has its pop, so only the frame is open.
         done.extend(open.into_iter().rev().map(Step::Draw));
-        if full == scene.rect() && all_parts {
+        if full == scene.rect() && all_parts && !self.warming {
             // A frame of a part of the scene does not walk all shadows.
             self.shadows.keep_only(&shadow_keys);
         }
@@ -1270,7 +1285,6 @@ impl GpuRenderer {
         let mut times = Vec::new();
         let start = clock();
         self.ctx
-            .queue
             .submit(self.ctx.take_uploads().into_iter().chain([first.finish()]));
         self.wait_for_gpu();
         times.push(("uploads".to_owned(), clock() - start));
@@ -1284,7 +1298,7 @@ impl GpuRenderer {
                 &self.viewports[viewport].1,
             );
             let start = clock();
-            self.ctx.queue.submit([encoder.finish()]);
+            self.ctx.submit([encoder.finish()]);
             self.wait_for_gpu();
             let plain = matches!(step, Step::Draw(target) if self.is_plain(target));
             times.push((describe(step, plain), clock() - start));
@@ -1431,10 +1445,14 @@ impl Renderer for GpuRenderer {
         };
         targets.extend(self.record(scene, first..scene.parts.len(), root, area));
         self.upload();
-        let mut encoder = self
-            .pending
-            .take()
-            .unwrap_or_else(|| new_encoder(&self.ctx));
+        // With no commands before the writes (fog draws), the passes follow the writes in
+        // one command buffer.
+        let joined = self.pending.is_none() && self.pass_clock.is_none();
+        let mut encoder = match self.pending.take() {
+            Some(pending) => pending,
+            None if joined => self.joined_encoder(),
+            None => new_encoder(&self.ctx),
+        };
         self.images.encode_scales(&self.ctx, &mut encoder);
         let index = self.viewport_index((area.x, area.y), target_size);
         if let Some(clock) = self.pass_clock {
@@ -1452,12 +1470,15 @@ impl Renderer for GpuRenderer {
         if let Some(view) = part_view {
             copy_part(&mut encoder, &view, &frame.texture, area);
         }
-        self.ctx.queue.submit(
-            self.ctx
-                .take_uploads()
-                .into_iter()
-                .chain([encoder.finish()]),
-        );
+        let first = self.ctx.take_uploads();
+        if joined {
+            self.ctx.end_uploads(&encoder);
+        }
+        if self.pass_clock.is_some() {
+            self.ctx.submit(first.into_iter().chain([encoder.finish()]));
+        } else {
+            self.ctx.submit_later(first, encoder, None);
+        }
         self.frame = Some(frame);
         Ok(Damage::full(scene.width, scene.height))
     }
@@ -1465,7 +1486,8 @@ impl Renderer for GpuRenderer {
     /// Queues the warm-up of `scene` in pieces of about one frame of work on the Apple TV
     /// HD ([`Self::warm_step`]): first the drawing items in groups of [`WARM_COST`], with
     /// no clips and layers (they fill the caches: glyphs, shadow masks, meshes and scaled
-    /// images), then each of its layers with a cache key that [`LayerCache`] does not have
+    /// images; a thread makes the new shadow masks, and the pieces wait for it), then each
+    /// of its layers with a cache key that [`LayerCache`] does not have
     /// yet. The frame that shows those layers then draws only their pictures (the sections
     /// of the journal).
     fn warm(&mut self, scene: &Scene) {
@@ -1487,6 +1509,7 @@ impl Renderer for GpuRenderer {
                         index += layer_end(&part.items[index..]);
                         continue;
                     }
+                    DrawItem::Shadow(shadow) if self.shadows.make_later(shadow) => {}
                     DrawItem::FillRect { .. }
                     | DrawItem::Image(_)
                     | DrawItem::Fill { .. }
@@ -1523,19 +1546,32 @@ impl Renderer for GpuRenderer {
         }
         let prepare = prepare
             .into_iter()
-            .map(|scene| WarmPiece { scene, band: None });
-        let pieces: Vec<WarmPiece> = new_layers
+            .map(|scene| Queued::Piece(WarmPiece { scene, band: None }));
+        let layers = new_layers
             .parts
             .into_iter()
-            .flat_map(|part| self.layer_pieces(scene, part))
-            .collect();
-        self.warm_queue.extend(prepare.chain(pieces));
+            .map(|part| Queued::Layer { size, part });
+        self.warm_queue.extend(prepare.chain(layers));
         let over = self.warm_queue.len().saturating_sub(MAX_WARM_PIECES);
         self.warm_queue.drain(..over);
     }
 
     fn warm_step(&mut self) -> bool {
-        while let Some(piece) = self.warm_queue.pop_front() {
+        // The pieces wait for the masks of the thread (`ShadowDraw::make_later`).
+        if self.shadows.take_made(&self.ctx) {
+            return true;
+        }
+        while let Some(next) = self.warm_queue.pop_front() {
+            let piece = match next {
+                Queued::Piece(piece) => piece,
+                Queued::Layer { size, part } => {
+                    let scene = Scene::new(size.0, size.1);
+                    for piece in self.layer_pieces(&scene, part).into_iter().rev() {
+                        self.warm_queue.push_front(Queued::Piece(piece));
+                    }
+                    continue;
+                }
+            };
             if self.warm_now(&piece) {
                 return true;
             }
@@ -1612,6 +1648,7 @@ impl GpuRenderer {
         let size = (scene.width, scene.height);
         let (rest, new_layers) = self.split_new_layers(scene);
         self.begin_frame();
+        self.warming = true;
         let _: Vec<Step> = self.record(&rest, 0..rest.parts.len(), root, scene.rect());
         let scratch = Target {
             view: self.pooled_target(size.0, size.1),
@@ -1624,6 +1661,7 @@ impl GpuRenderer {
         let full = piece.band.map_or(scene.rect(), |band| band.rect);
         let mut steps = self.record(&new_layers, 0..new_layers.parts.len(), scratch, full);
         self.band_now = None;
+        self.warming = false;
         // The scratch target: only the layers in it are of use.
         steps.pop();
         if steps.is_empty() && rest.parts.iter().all(|part| part.items.is_empty()) {
@@ -1631,7 +1669,7 @@ impl GpuRenderer {
         }
         self.upload();
         // New scaled images are cached when they are made: make them now.
-        let mut encoder = new_encoder(&self.ctx);
+        let mut encoder = self.joined_encoder();
         self.images.encode_scales(&self.ctx, &mut encoder);
         if !steps.is_empty() {
             let index = self.viewport_index((0, 0), size);
@@ -1643,13 +1681,21 @@ impl GpuRenderer {
                 &self.viewports[index].1,
             );
         }
-        self.ctx.queue.submit(
-            self.ctx
-                .take_uploads()
-                .into_iter()
-                .chain([encoder.finish()]),
-        );
+        // A warm-up step draws nothing that this frame shows: its submit can come later.
+        let first = self.ctx.take_uploads();
+        self.ctx.end_uploads(&encoder);
+        self.ctx.submit_later(first, encoder, None);
         true
+    }
+
+    /// An encoder that holds the writes since the last submit
+    /// ([`GpuContext::take_upload_encoder`]): the commands that follow it go in the same
+    /// command buffer. Before its submit, give it to [`GpuContext::end_uploads`], after
+    /// [`GpuContext::take_uploads`].
+    fn joined_encoder(&self) -> wgpu::CommandEncoder {
+        self.ctx
+            .take_upload_encoder()
+            .unwrap_or_else(|| new_encoder(&self.ctx))
     }
 
     /// `scene` without its layers that have a cache key that [`LayerCache`] does not keep,
@@ -1695,26 +1741,33 @@ impl GpuRenderer {
         let Some(area) = area.filter(|area| bands > 1 && area.height >= bands) else {
             return whole(part);
         };
-        (0..bands)
+        let rects: Vec<IntRect> = (0..bands)
             .map(|index| {
                 let top = area.y + (area.height * index / bands).cast_signed();
                 let bottom = area.y + (area.height * (index + 1) / bands).cast_signed();
-                let rect = IntRect::new(area.x, top, area.width, (bottom - top).cast_unsigned());
-                WarmPiece {
-                    scene: Scene {
-                        parts: vec![Part {
-                            items: band_items(&part.items, rect, self.text.as_deref()),
-                            ..part.clone()
-                        }],
-                        ..Scene::new(scene.width, scene.height)
-                    },
-                    band: Some(Band {
-                        key,
-                        rect,
-                        index: index as usize,
-                        count,
-                    }),
-                }
+                IntRect::new(area.x, top, area.width, (bottom - top).cast_unsigned())
+            })
+            .collect();
+        let items = band_items(&part.items, &rects, self.text.as_deref());
+        rects
+            .into_iter()
+            .zip(items)
+            .enumerate()
+            .map(|(index, (rect, items))| WarmPiece {
+                scene: Scene {
+                    parts: vec![Part {
+                        id: part.id,
+                        bounds: part.bounds,
+                        items,
+                    }],
+                    ..Scene::new(scene.width, scene.height)
+                },
+                band: Some(Band {
+                    key,
+                    rect,
+                    index,
+                    count,
+                }),
             })
             .collect()
     }

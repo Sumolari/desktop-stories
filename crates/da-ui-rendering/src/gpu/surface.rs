@@ -177,17 +177,20 @@ impl SurfaceOutput {
         let ctx = renderer.context();
         let (width, height) = (width.max(1), height.max(1));
         if (self.config.width, self.config.height) != (width, height) {
+            ctx.wait_for_submits();
             self.config.width = width;
             self.config.height = height;
             self.surface.configure(&ctx.device, &self.config);
         }
         let asked = clock();
+        ctx.wait_for_present();
         let current = self.surface.get_current_texture();
         out.wait = clock() - asked;
         let texture = match current {
             wgpu::CurrentSurfaceTexture::Success(texture)
             | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                ctx.wait_for_submits();
                 self.surface.configure(&ctx.device, &self.config);
                 return out;
             }
@@ -201,8 +204,7 @@ impl SurfaceOutput {
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         self.blit.copy(&ctx.device, &mut encoder, frame, &target);
-        ctx.queue.submit([encoder.finish()]);
-        ctx.queue.present(texture);
+        ctx.submit_later(None, encoder, Some(texture));
         out.shown = true;
         out
     }

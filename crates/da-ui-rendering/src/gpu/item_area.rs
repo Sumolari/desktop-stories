@@ -21,46 +21,66 @@ pub fn layer_items_area(items: &[DrawItem], text: Option<&Text>) -> Option<IntRe
     items_area(&items[1..layer_end(items)], text)
 }
 
-/// The layer that `items` starts with, for a picture that draws in bands (see
-/// `GpuRenderer::warm`): the clips and the layers stay, a drawing item that cannot change
-/// pixels in `band` goes, and so does a layer with no drawing item left. All items of a
-/// layer with a transform stay (their bounds are in the space of that layer).
-pub fn band_items(items: &[DrawItem], band: IntRect, text: Option<&Text>) -> Vec<DrawItem> {
+/// The layer that `items` starts with, for a picture that draws in `bands` (see
+/// `GpuRenderer::warm`), with the items of each band: the clips and the layers stay, a
+/// drawing item that cannot change pixels in the band goes, and so does a layer with no
+/// drawing item left. All items of a layer with a transform stay (their bounds are in the
+/// space of that layer). One walk measures each item once (the area of a text line is its
+/// layout).
+pub fn band_items(
+    items: &[DrawItem],
+    bands: &[IntRect],
+    text: Option<&Text>,
+) -> Vec<Vec<DrawItem>> {
     let end = layer_end(items);
-    let mut out = vec![items[0].clone()];
-    out.extend(items_in_band(&items[1..end], band, text));
-    out.push(items[end].clone());
-    out
+    items_in_bands(&items[1..end], bands, text)
+        .into_iter()
+        .map(|inside| {
+            let mut out = Vec::with_capacity(inside.len() + 2);
+            out.push(items[0].clone());
+            out.extend(inside);
+            out.push(items[end].clone());
+            out
+        })
+        .collect()
 }
 
-fn items_in_band(items: &[DrawItem], band: IntRect, text: Option<&Text>) -> Vec<DrawItem> {
-    let mut out = Vec::new();
+fn items_in_bands(
+    items: &[DrawItem],
+    bands: &[IntRect],
+    text: Option<&Text>,
+) -> Vec<Vec<DrawItem>> {
+    let mut outs = vec![Vec::new(); bands.len()];
     let mut index = 0;
     while let Some(item) = items.get(index) {
         if let DrawItem::PushLayer(layer) = item {
             let end = index + layer_end(&items[index..]);
-            let inside = if layer.transform.is_some() {
-                items[index + 1..end].to_vec()
+            let insides = if layer.transform.is_some() {
+                vec![items[index + 1..end].to_vec(); bands.len()]
             } else {
-                items_in_band(&items[index + 1..end], band, text)
+                items_in_bands(&items[index + 1..end], bands, text)
             };
-            if inside.iter().any(draws) {
-                out.push(item.clone());
-                out.extend(inside);
-                out.push(items[end].clone());
+            for (out, inside) in outs.iter_mut().zip(insides) {
+                if inside.iter().any(draws) {
+                    out.push(item.clone());
+                    out.extend(inside);
+                    out.push(items[end].clone());
+                }
             }
             index = end + 1;
             continue;
         }
-        let in_band = !draws(item)
-            || items_area(std::slice::from_ref(item), text)
-                .is_none_or(|area| area.intersection(&band).is_some());
-        if in_band {
-            out.push(item.clone());
+        let area = draws(item).then(|| items_area(std::slice::from_ref(item), text));
+        for (out, band) in outs.iter_mut().zip(bands) {
+            let in_band =
+                area.is_none_or(|area| area.is_none_or(|area| area.intersection(band).is_some()));
+            if in_band {
+                out.push(item.clone());
+            }
         }
         index += 1;
     }
-    out
+    outs
 }
 
 const fn draws(item: &DrawItem) -> bool {
@@ -256,6 +276,54 @@ mod tests {
     use da_ui_model::{Layer, LayerTransform, Rgba};
 
     use super::*;
+
+    /// Each band has its own drawing items, all clips, and a turned layer whole; a layer
+    /// with no drawing item in a band goes.
+    #[test]
+    fn each_band_has_the_items_that_change_its_pixels() {
+        let layer = |transform| {
+            DrawItem::PushLayer(Layer {
+                opacity: 255,
+                filter: None,
+                cache: None,
+                transform,
+                fade: None,
+            })
+        };
+        let rect = |y| DrawItem::FillRect {
+            rect: IntRect::new(0, y, 100, 10),
+            color: Rgba::rgb(1, 2, 3),
+        };
+        let turn = Some(LayerTransform {
+            degrees: 90.0,
+            ..LayerTransform::NONE
+        });
+        let items = vec![
+            layer(None),
+            DrawItem::PopClip,
+            rect(10),
+            layer(None),
+            rect(110),
+            DrawItem::PopLayer,
+            layer(turn),
+            rect(10),
+            DrawItem::PopLayer,
+            DrawItem::PopLayer,
+        ];
+        let bands = [IntRect::new(0, 0, 100, 50), IntRect::new(0, 100, 100, 50)];
+        let [top, bottom] =
+            <[Vec<DrawItem>; 2]>::try_from(band_items(&items, &bands, None)).expect("two bands");
+        let turned = [layer(turn), rect(10), DrawItem::PopLayer];
+        let mut want_top = vec![layer(None), DrawItem::PopClip, rect(10)];
+        want_top.extend(turned.clone());
+        want_top.push(DrawItem::PopLayer);
+        let mut want_bottom = vec![layer(None), DrawItem::PopClip, layer(None), rect(110)];
+        want_bottom.push(DrawItem::PopLayer);
+        want_bottom.extend(turned);
+        want_bottom.push(DrawItem::PopLayer);
+        assert_eq!(top, want_top);
+        assert_eq!(bottom, want_bottom);
+    }
 
     #[test]
     fn a_turned_layer_covers_its_turned_items() {

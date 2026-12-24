@@ -568,6 +568,44 @@ fn a_warmed_scene_draws_nothing_and_later_draws_as_on_a_new_renderer() {
     }
 }
 
+/// The thread of `ShadowDraw::make_later` makes the masks of the shadows, outer and inner:
+/// after `ShadowDraw::take_made` the push of each shadow makes no mask.
+#[test]
+fn the_mask_thread_makes_the_masks_that_the_pushes_use() {
+    use da_ui_rendering::gpu::shadow::ShadowDraw;
+    let Some(Headless { device, queue, .. }) =
+        pollster::block_on(headless()).expect("the adapter gives a device")
+    else {
+        return;
+    };
+    let ctx = GpuContext::new(device, queue);
+    let mut shadows = ShadowDraw::new(&ctx);
+    let items: Vec<da_ui_model::Shadow> = scenes::shadows()
+        .parts
+        .iter()
+        .flat_map(|part| &part.items)
+        .filter_map(|item| match item {
+            DrawItem::Shadow(shadow) => Some(shadow.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(items.iter().any(|shadow| shadow.inset), "an inner shadow");
+    for shadow in &items {
+        assert!(shadows.make_later(shadow), "the thread takes the mask");
+    }
+    let start = std::time::Instant::now();
+    while shadows.take_made(&ctx) {
+        assert!(start.elapsed().as_secs() < 30, "the thread makes the masks");
+        std::thread::yield_now();
+    }
+    let made = shadows.cached();
+    assert!(made > 0, "masks made");
+    for shadow in &items {
+        let _ = shadows.push(&ctx, shadow);
+    }
+    assert_eq!(shadows.cached(), made, "the pushes made no mask");
+}
+
 /// The same rule with only the image: the part that the GPU back end has now.
 #[test]
 fn the_gpu_game_view_image_alone_equals_the_picture_at_the_integer_scale() {
