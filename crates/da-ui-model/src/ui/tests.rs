@@ -2481,6 +2481,131 @@ mod siri_remote {
         lift_a_journal_tab(ui, play, false)
     }
 
+    /// A painter that shapes away from the thread of the UI (as `PreparingPainter`), and
+    /// keeps the texts that it prepares and the texts that it measures.
+    struct RecordingPainter {
+        prepared: std::rc::Rc<std::cell::RefCell<std::collections::HashSet<String>>>,
+        measured: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+        busy: std::cell::Cell<u32>,
+    }
+
+    impl crate::TextMeasure for RecordingPainter {
+        fn width(&self, text: &str, style: &TextStyle) -> f32 {
+            self.measured.borrow_mut().push(text.to_owned());
+            FakePainter.width(text, style)
+        }
+
+        fn widths(
+            &self,
+            text: &str,
+            ranges: &[std::ops::Range<usize>],
+            style: &TextStyle,
+        ) -> Vec<f32> {
+            self.measured.borrow_mut().push(text.to_owned());
+            FakePainter.widths(text, ranges, style)
+        }
+
+        fn prepare(&self, text: &str, _style: &TextStyle) -> bool {
+            self.prepared.borrow_mut().insert(text.to_owned());
+            self.busy.set(3);
+            true
+        }
+
+        fn preparing(&self) -> bool {
+            let busy = self.busy.get();
+            self.busy.set(busy.saturating_sub(1));
+            busy > 0
+        }
+    }
+
+    impl HudPainter for RecordingPainter {
+        fn symbol_size(&self, symbol: &Symbol, scale: f32) -> (f32, f32) {
+            FakePainter.symbol_size(symbol, scale)
+        }
+
+        fn symbol(&self, symbol: &Symbol, rect: RectF, scale: f32) -> Vec<DrawItem> {
+            FakePainter.symbol(symbol, rect, scale)
+        }
+    }
+
+    /// The warm-up builds of the open journal (its previews: tabs, and taps that move the
+    /// cursor of the map sheet to new places) measure only texts that went to the shaping
+    /// thread first: on the Apple TV HD the shaping of new names took 10 ms of a frame.
+    #[test]
+    #[ignore = "needs the original game files in binary/"]
+    fn the_journal_previews_measure_only_prepared_texts() {
+        const UP: usize = 12;
+        let prepared = std::rc::Rc::default();
+        let measured = std::rc::Rc::default();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+        let read = |name: &str| std::fs::read(root.join(name)).unwrap();
+        let game =
+            da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
+        let mut play = Play::new(game, 0);
+        play.start_world().unwrap();
+        // The map sheet shows the places, each with its own name in the details bubble.
+        play.set_debug_mode(true);
+        assert!(play.debug_action("give-map", Duration::ZERO));
+        assert!(play.debug_action("reveal-map", Duration::ZERO));
+        let mut ui = Ui::new(
+            Platform::Web {
+                name: "Linux".to_owned(),
+            },
+            Box::new(RecordingPainter {
+                prepared: std::rc::Rc::clone(&prepared),
+                measured: std::rc::Rc::clone(&measured),
+                busy: std::cell::Cell::new(0),
+            }),
+        );
+        ui.set_viewport(Viewport::new(1440.0, 900.0, 1.0));
+        for _ in 0..1000 {
+            let _ = ui.frame(&mut play, Duration::ZERO);
+        }
+        let (mut ui, mut play) = lift_a_journal_tab(ui, play, false);
+        let map = crate::screens::journal_view::Section::Map;
+        for at in (100..400).step_by(40) {
+            if ui.modal.journal.section() == map {
+                break;
+            }
+            press(&mut ui, &mut play, DOWN, at);
+        }
+        for at in (400..700).step_by(40) {
+            if ui.modal.journal.on_tabs() {
+                break;
+            }
+            press(&mut ui, &mut play, UP, at);
+        }
+        assert_eq!(ui.modal.journal.section(), map);
+        assert!(
+            ui.modal.journal.on_tabs(),
+            "the focus is on the tab of the map sheet"
+        );
+        press(&mut ui, &mut play, PRESS, 720);
+        assert!(
+            !ui.modal.journal.on_tabs(),
+            "the focus is on the places of the map sheet"
+        );
+        measured.borrow_mut().clear();
+        let mut warm = 0;
+        for time in (900..4000).step_by(16) {
+            ui.event(&mut play, remote(&[]), ms(time));
+            let out = ui.frame(&mut play, ms(time));
+            assert!(
+                out.scene.is_none() || out.warm.is_none(),
+                "frame at {time} ms"
+            );
+            warm += usize::from(out.warm.is_some());
+        }
+        assert!(warm > 2, "warm-up builds: {warm}");
+        let (prepared, measured) = (prepared.borrow(), measured.borrow());
+        // A line of a wrapped text has its own measure.
+        let new: Vec<&String> = measured
+            .iter()
+            .filter(|text| !prepared.iter().any(|whole| whole.contains(text.as_str())))
+            .collect();
+        assert!(new.is_empty(), "measured, not prepared: {new:?}");
+    }
+
     fn lift_a_journal_tab(mut ui: Ui, mut play: Play, frame_graph: bool) -> (Ui, Play) {
         use crate::input::gamepad_ids::RemoteKind;
         const UP: usize = 12;
@@ -2521,6 +2646,96 @@ mod siri_remote {
             assert_eq!(rise.parts, full.parts, "frame at {time} ms");
         }
         assert!(lifted > 2, "rise frames: {lifted}");
+    }
+
+    /// A move of the focus over the tabs takes the journal build of its preview, which the
+    /// warm-up made in the quiet frames before it (`Ui::journal_out_of`): the scene of the
+    /// move is the scene of a build with no kept builds.
+    #[test]
+    fn a_tab_move_takes_the_kept_build_of_its_preview() {
+        const DOWN_ON_TABS: usize = 13;
+        const UP_ON_TABS: usize = 12;
+        let (mut ui, mut play) = journal_of_a_world_on_a_lifted_tab();
+        let mut time = 100;
+        for button in [DOWN_ON_TABS, DOWN_ON_TABS, UP_ON_TABS, UP_ON_TABS] {
+            for _ in 0..200 {
+                time += 16;
+                ui.event(&mut play, remote(&[]), ms(time));
+                let _ = ui.frame(&mut play, ms(time));
+            }
+            assert!(ui.modal.kept_builds.len() > 1, "the previews are kept");
+            let before = ui.modal.journal.clone();
+            time += 16;
+            ui.event(&mut play, remote(&[button]), ms(time));
+            ui.event(&mut play, remote(&[]), ms(time + 1));
+            let start = ui.modal.journal.clone();
+            let hit = ui.modal.kept_builds.iter().any(|kept| kept.before == start);
+            assert!(hit, "a kept build of the state after the move");
+            assert_ne!(start, before, "the move changed the journal");
+            let moved = ui.frame(&mut play, ms(time + 2)).scene.expect("a scene");
+            let after = ui.modal.journal.clone();
+            ui.modal.journal = start;
+            ui.modal.kept_builds.clear();
+            ui.previous = None;
+            let built = ui
+                .frame(&mut play, ms(time + 2))
+                .scene
+                .expect("a full build");
+            assert_eq!(moved.parts, built.parts, "the move at {time} ms");
+            assert_eq!(
+                after, ui.modal.journal,
+                "the state after the move at {time} ms"
+            );
+        }
+    }
+
+    /// The Journal button of the pause menu opens the journal with the build that the
+    /// warm-up made over the pause menu (its prompts, its focus look): the first journal
+    /// frame on the Apple TV HD built the journal (6 ms) with kept builds of the game only.
+    #[test]
+    #[ignore = "needs the original game files in binary/"]
+    fn the_journal_opens_from_the_pause_menu_with_a_kept_build() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+        let read = |name: &str| std::fs::read(root.join(name)).unwrap();
+        let game =
+            da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
+        let mut play = Play::new(game, 0);
+        play.start_world().unwrap();
+        let mut ui = ui(Viewport::new(1440.0, 900.0, 1.0));
+        for _ in 0..1000 {
+            let _ = ui.frame(&mut play, Duration::ZERO);
+        }
+        ui.set_tv_stand_in(Some(crate::input::gamepad_ids::RemoteKind::Clickpad));
+        press(&mut ui, &mut play, BACK, 10);
+        press(&mut ui, &mut play, DOWN, 20);
+        press(&mut ui, &mut play, DOWN, 30);
+        assert_eq!(ui.screens(), [ScreenId::Dialog(DialogId::Pause)]);
+        for time in (100..3000).step_by(16) {
+            ui.event(&mut play, remote(&[]), ms(time));
+            let _ = ui.frame(&mut play, ms(time));
+        }
+        ui.event(&mut play, remote(&[PRESS]), ms(3000));
+        ui.event(&mut play, remote(&[]), ms(3001));
+        assert_eq!(ui.screens(), [ScreenId::Journal]);
+        let start = ui.modal.journal.clone();
+        let builds_of = |ui: &Ui| {
+            ui.modal
+                .kept_builds
+                .iter()
+                .filter(|kept| kept.before == start)
+                .count()
+        };
+        let kept = builds_of(&ui);
+        assert!(kept > 0, "a kept build of the state of the open");
+        let opened = ui.frame(&mut play, ms(3002)).scene.expect("a scene");
+        assert_eq!(builds_of(&ui), kept, "the open took a kept build");
+        let after = ui.modal.journal.clone();
+        ui.modal.journal = start.clone();
+        ui.modal.kept_builds.clear();
+        ui.previous = None;
+        let built = ui.frame(&mut play, ms(3002)).scene.expect("a full build");
+        assert_eq!(opened.parts, built.parts);
+        assert_eq!(after, ui.modal.journal);
     }
 
     /// The user measured 5 fps in the journal on the Apple TV (2026-12-22). With no input,

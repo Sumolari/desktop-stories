@@ -25,7 +25,7 @@ pub const KEEP_FREE: u16 = 305;
 /// A gate, or a cell with a find zone.
 pub const PUZZLE: u16 = 306;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Point {
     pub x: usize,
     pub y: usize,

@@ -11,7 +11,7 @@ use crate::talk;
 use crate::world::{Direction, World};
 
 /// The world map of a generated world.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MapOverview {
     /// [`generator::CELLS`] cells, row by row from the top left.
     pub cells: Vec<MapCell>,
@@ -22,7 +22,7 @@ pub struct MapOverview {
 }
 
 /// One cell of the world map.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MapCell {
     /// The zone of the cell; `None` for a cell without a zone.
     pub zone: Option<u16>,
@@ -48,7 +48,7 @@ pub struct MapCell {
 }
 
 /// The meaning of a locator icon.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CellMark {
     /// An icon without a mark.
     Plain,

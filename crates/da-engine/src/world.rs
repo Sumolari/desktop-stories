@@ -54,7 +54,7 @@ pub const ROOM_KIND: u16 = 8;
 /// onto a tunnel cell does not.
 const TUNNEL_KINDS: [u16; 2] = [6, 7];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Direction {
     Up,
     Down,

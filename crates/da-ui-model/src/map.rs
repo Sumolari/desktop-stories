@@ -581,7 +581,12 @@ impl KeyRepeat {
     pub fn step(&mut self, direction: Option<Direction>, now: Duration) -> bool {
         if direction != self.held {
             self.held = direction;
-            self.next = now + self.delay;
+            // With no held direction, the time is not used: two releases give equal states.
+            self.next = if direction.is_some() {
+                now + self.delay
+            } else {
+                Duration::ZERO
+            };
             return direction.is_some();
         }
         if direction.is_none() || now < self.next {

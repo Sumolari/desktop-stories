@@ -59,12 +59,60 @@ const MEASURE_LINES: usize = 2;
 /// The zones whose terrain a frame with no screen works out (see `Ui::prepare_terrains`).
 pub(super) const TERRAINS_PER_FRAME: usize = 2;
 
-/// The world, the scene size and the journal length of a journal warm-up.
-/// The world, the scene size, the journal length, and for an open journal (with the focus
-/// look) its view: whether the focus is on its tabs, the section, the page and the focus.
-type WarmKey = (i32, (u32, u32), usize, Option<OpenView>);
+/// The world, the scene size and the journal length of a journal warm-up, and where it
+/// runs; [`Modal::warmed_state`] has the state of an open journal.
+type WarmKey = (i32, (u32, u32), usize, WarmOver);
+
+/// What shows under the journal of a warm-up: its builds read the prompts and the focus
+/// look of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WarmOver {
+    /// The game: the closed journal.
+    Game,
+    /// The pause menu, with the focus look: the closed journal, as the Journal button of
+    /// the menu opens it.
+    Pause,
+    /// The open journal, with the focus look.
+    Open,
+}
 /// The world and the scene size of the text warm-up.
 type MeasureKey = (i32, (u32, u32));
+
+/// All that a journal build reads apart from the journal state: the language, the game
+/// (its world, journal lines, requests, map and teleports; the names, faces and terrains
+/// come from the world) and the screen (prompts, layout, input, focus look).
+#[derive(Debug, PartialEq)]
+struct BuildInputs {
+    language: da_i18n::Language,
+    seed: Option<i32>,
+    /// The count of the lines and the last one: a journal only grows in a world.
+    lines: (usize, Option<JournalEntry>),
+    requests: Vec<da_frontend::JournalRequest>,
+    /// A hash of the world map (`Play::world_map`): one compare for each kept build.
+    map: u64,
+    has_map: bool,
+    teleports: Vec<usize>,
+    prompts: JournalPrompts,
+    layout: Layout,
+    input: InputKind,
+    focus_look: bool,
+}
+
+/// One journal build: the journal state before it and after it, what it read, and what it
+/// made. The warm-up builds the states that one input can show next (`Ui::warm_journal`);
+/// the build of the frame of that input then takes the kept one. On the Apple TV HD a
+/// build of the journal took 2 to 5 ms of each move of the focus over the tabs.
+#[derive(Debug)]
+pub(super) struct KeptBuild {
+    pub(super) before: JournalScreen,
+    inputs: BuildInputs,
+    after: JournalScreen,
+    out: JournalOut,
+}
+
+/// The most builds that [`Modal::kept_builds`] keeps: the previews of one state
+/// ([`Ui::open_previews`]) and some states before it.
+const KEPT_BUILDS: usize = 16;
 
 /// The focus that a screen with its own focus set in a build (`Modal::own_focus`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,8 +180,6 @@ impl HudPainter for Preparer<'_> {
     }
 }
 
-type OpenView = (bool, Section, usize, Option<crate::WidgetId>);
-
 /// A journal state for the warm-up (`Ui::warm_journal`).
 #[derive(Clone, Copy)]
 enum Preview {
@@ -141,10 +187,27 @@ enum Preview {
     Closed(Section),
     /// A section with the focus on its tab.
     Tab(Section),
-    /// The focus on a page button of People.
-    Focus(crate::WidgetId),
-    /// The press on the focused page button of People: the next page.
-    Press(crate::WidgetId),
+    /// A tap of a control of the Siri Remote (a press, or one focus step of a swipe), as
+    /// `Ui::screen_pad_down` and the release after it give it to the journal.
+    Tap(Control),
+}
+
+impl Preview {
+    /// Puts `journal` in the state of the preview.
+    fn apply(self, journal: &mut JournalScreen, play: &Play, time: Duration) {
+        match self {
+            Self::Closed(section) => {
+                if section != journal.section() {
+                    let _ = journal.set_section(section);
+                }
+            }
+            Self::Tab(section) => journal.preview_section(section),
+            Self::Tap(control) => {
+                let _ = journal.remote_pad_down(control, play.binding_table(), time);
+                let _ = journal.pad_up(control, time);
+            }
+        }
+    }
 }
 use crate::a11y::A11yAction;
 use crate::dialogs::{
@@ -167,7 +230,8 @@ use crate::screens::about::{AboutScreen, AboutView};
 use crate::screens::dialog_view::{self, DialogExtras};
 use crate::screens::help::{HelpScreen, HelpView, PageInput, picture_rgba, picture_texture};
 use crate::screens::journal_view::{
-    JournalInput, JournalOut, JournalScreen, JournalView, Section, journal_prompts, speaker_tile,
+    JournalInput, JournalOut, JournalPrompts, JournalScreen, JournalView, Section, journal_prompts,
+    speaker_tile,
 };
 use crate::screens::options_view::{self, OptionsInput, OptionsPage, OptionsValues, OptionsView};
 use crate::screens::sheet::{ListScroll, SheetCtx};
@@ -238,10 +302,21 @@ pub(super) struct Modal {
     /// The world, the scene size and the journal length of the last journal warm-up
     /// (`Ui::warm_journal`), and the number of its sections that are warm.
     warmed: Option<(WarmKey, usize)>,
+    /// The state of the open journal of [`Self::warmed`]: a new state starts the warm-up
+    /// again.
+    warmed_state: Option<JournalScreen>,
+    /// The preview of [`Self::warmed`] whose texts went to [`TextMeasure::prepare`] (a tap
+    /// moves the cursor of the map sheet to a place with new names).
+    tap_prepared: Option<(WarmKey, usize)>,
+    /// The warm-up whose build of the shown section changed its state: after the last
+    /// preview, it builds the section again from the new state (`Ui::warm_journal`).
+    unsettled: Option<WarmKey>,
     /// The world and the scene size of the text warm-up, and the journal lines that it
     /// shaped (`Ui::warm_journal`).
     measured: (Option<MeasureKey>, usize),
     prepared: Prepared,
+    /// The journal builds of the last states, most recent last (`Ui::journal_out_of`).
+    pub(super) kept_builds: Vec<KeptBuild>,
     /// The focus of the top screen of the last build, when the screen keeps its own focus
     /// (`Ui::build_screens_once`); and that of the build before it (`Ui::frame`).
     pub(super) own_focus: Option<OwnFocus>,
@@ -616,13 +691,46 @@ impl Ui {
         }
         let prompts = journal_prompts(input, play.binding_table(), family, key_style);
         let requests = play.journal_requests();
-        let terrain = |zone| play.zone_terrain(zone);
-        let item_name = |tile| play.item_name(tile).to_owned();
         let cells = map.as_ref().map_or(0, |map| map.cells.len());
-        let mention_named = |name: &str| play.mention_named(name);
         let teleports: Vec<usize> = (0..cells)
             .filter(|&cell| play.can_teleport_to(cell))
             .collect();
+        let inputs = prepare.is_none().then(|| BuildInputs {
+            language: da_i18n::current(),
+            seed: play.world_seed(),
+            lines: (lines.len(), lines.last().cloned()),
+            requests: requests.clone(),
+            map: {
+                use std::hash::{Hash, Hasher};
+                let mut hasher = std::hash::DefaultHasher::new();
+                map.hash(&mut hasher);
+                hasher.finish()
+            },
+            has_map: play.has_map(),
+            teleports: teleports.clone(),
+            prompts: prompts.clone(),
+            layout: layout.clone(),
+            input,
+            focus_look: self.focus_look.is_some(),
+        });
+        let kept = inputs.as_ref().and_then(|inputs| {
+            self.modal
+                .kept_builds
+                .iter()
+                .position(|kept| kept.inputs == *inputs && kept.before == self.modal.journal)
+        });
+        if let Some(at) = kept {
+            // The build stays: a preview that changes nothing builds the same state again.
+            let kept = self.modal.kept_builds.remove(at);
+            self.modal.journal = kept.after.clone();
+            let out = kept.out.clone();
+            self.modal.kept_builds.push(kept);
+            return out;
+        }
+        let before = inputs.is_some().then(|| self.modal.journal.clone());
+        let terrain = |zone| play.zone_terrain(zone);
+        let item_name = |tile| play.item_name(tile).to_owned();
+        let mention_named = |name: &str| play.mention_named(name);
         let face = |speaker| match speaker {
             Speaker::Character(character) => play.character_face(character),
             _ => speaker_tile(speaker),
@@ -635,7 +743,7 @@ impl Ui {
             Some(preparer) => preparer,
             None => self.painter.as_ref(),
         };
-        self.modal.journal.build(&JournalView {
+        let out = self.modal.journal.build(&JournalView {
             layout,
             painter,
             input,
@@ -650,7 +758,19 @@ impl Ui {
             mention_named: &mention_named,
             face: &face,
             focus_look: self.focus_look,
-        })
+        });
+        if let (Some(before), Some(inputs)) = (before, inputs) {
+            if self.modal.kept_builds.len() >= KEPT_BUILDS {
+                self.modal.kept_builds.remove(0);
+            }
+            self.modal.kept_builds.push(KeptBuild {
+                before,
+                inputs,
+                after: self.modal.journal.clone(),
+                out: out.clone(),
+            });
+        }
+        out
     }
 
     /// The journal parts for the renderer to warm up (`FrameOut::warm`): for each world,
@@ -680,18 +800,18 @@ impl Ui {
         if self.modal.journal_since.0 != length {
             self.modal.journal_since = (length, time);
         }
-        let journal = &self.modal.journal;
-        let open = match self.screens() {
-            [] => None,
-            [ScreenId::Journal] if self.focus_look.is_some() => Some((
-                journal.on_tabs(),
-                journal.section(),
-                journal.page(),
-                journal.focus(),
-            )),
+        let over = match self.screens() {
+            [] => WarmOver::Game,
+            [ScreenId::Dialog(DialogId::Pause)] if self.focus_look.is_some() => WarmOver::Pause,
+            [ScreenId::Journal] if self.focus_look.is_some() => WarmOver::Open,
             _ => return None,
         };
-        let key = (play.world_seed()?, size, length, open);
+        let open = over == WarmOver::Open;
+        let key = (play.world_seed()?, size, length, over);
+        if open && self.modal.warmed_state.as_ref() != Some(&self.modal.journal) {
+            self.modal.warmed_state = Some(self.modal.journal.clone());
+            self.modal.warmed = None;
+        }
         if time.saturating_sub(self.modal.journal_since.1) < WARM_AFTER
             || !self.modal.terrain_queue.is_empty()
             || self.modal.terrain_world != Some(key.0)
@@ -705,35 +825,96 @@ impl Ui {
         if done == 0 && self.measure_step(play, layout, input, (key.0, size)) {
             return None;
         }
-        let preview = self.open_previews(open.is_some()).get(done).copied()?;
+        let Some(preview) = self.open_previews(open).get(done).copied() else {
+            // The next build of the shown section (as the journal opens) starts from the
+            // state of its last build: a kept build of that state.
+            if self.modal.unsettled.take() == Some(key) {
+                let family = self.pad_family(self.tracker.gamepad_id());
+                let key_style = self.platform.key_style();
+                let _ = self.journal_out(play, layout, input, family, key_style);
+            }
+            return None;
+        };
+        if matches!(preview, Preview::Tap(_))
+            && self.tap_prepare(play, layout, input, preview, (key, done), time)
+        {
+            return None;
+        }
         self.modal.warmed = Some((key, done + 1));
         let journal = &mut self.modal.journal;
         // The build of the section that shows keeps its state, as the next build of it.
         let saved = (!matches!(preview, Preview::Closed(section) if section == journal.section()))
             .then(|| journal.clone());
-        match preview {
-            Preview::Closed(section) => {
-                if section != journal.section() {
-                    let _ = journal.set_section(section);
-                }
-            }
-            Preview::Tab(section) => journal.preview_section(section),
-            Preview::Focus(id) => journal.preview_focus(id),
-            Preview::Press(id) => journal.preview_press(id),
-        }
+        let view = |journal: &JournalScreen| {
+            (
+                journal.on_tabs(),
+                journal.section(),
+                journal.page(),
+                journal.focus(),
+            )
+        };
+        let shown = view(journal);
+        preview.apply(journal, play, time);
+        // A tap in a section body (a move over the places of the map sheet) shows the
+        // pictures of the page: only its build is of use (`Self::journal_out_of`).
+        let pictures = !matches!(preview, Preview::Tap(_)) || view(journal) != shown;
         let family = self.pad_family(self.tracker.gamepad_id());
         let key_style = self.platform.key_style();
+        let before = saved.is_none().then(|| self.modal.journal.clone());
         let mut out = self.journal_out(play, layout, input, family, key_style);
-        self.modal.warm_tiles = std::mem::take(&mut out.tiles);
         if let Some(saved) = saved {
             self.modal.journal = saved;
         }
+        if before.is_some_and(|before| before != self.modal.journal) {
+            self.modal.unsettled = Some(key);
+        }
+
+        if !pictures {
+            return None;
+        }
+        self.modal.warm_tiles = std::mem::take(&mut out.tiles);
         let mark = out.take_focus_mark();
         let mut parts = vec![out.take_chrome(), out.part];
         parts.extend(mark);
         crate::focus_look::resolve(&mut parts, self.focus_look);
         self.keep_journal_pictures(&mut parts);
         Some(parts)
+    }
+
+    /// The text step of a tap preview of `Self::warm_journal` (as `Self::prepare_step`): first
+    /// a build that gives its texts to [`TextMeasure::prepare`], then the frames wait for the
+    /// shapes. False when they are ready (or the painter cannot shape away from this thread):
+    /// the Apple TV HD shaped the new names of a tap on the map sheet in its build (10 ms).
+    fn tap_prepare(
+        &mut self,
+        play: &Play,
+        layout: &Layout,
+        input: InputKind,
+        preview: Preview,
+        warm: (WarmKey, usize),
+        time: Duration,
+    ) -> bool {
+        if matches!(self.modal.prepared, Prepared::NoThread) {
+            return false;
+        }
+        if self.modal.tap_prepared == Some(warm) {
+            return self.painter.preparing();
+        }
+        self.modal.tap_prepared = Some(warm);
+        let saved = self.modal.journal.clone();
+        preview.apply(&mut self.modal.journal, play, time);
+        let keys = (
+            self.pad_family(self.tracker.gamepad_id()),
+            self.platform.key_style(),
+        );
+        let all = Cell::new(true);
+        let _ = self.journal_out_of(play, play.journal(), layout, input, keys, Some(&all));
+        self.modal.journal = saved;
+        if !all.get() {
+            self.modal.prepared = Prepared::NoThread;
+            return false;
+        }
+        true
     }
 
     /// One step of the text warm-up of `Self::warm_journal`: false when the text of the
@@ -906,10 +1087,11 @@ impl Ui {
     }
 
     /// The states of the journal for the warm-up, the likely first. Closed: each section, the
-    /// one that opens first. Open: what one move or press shows: on the tabs, the other
-    /// sections; in the page, the page that the focused page button turns to, the focus on
-    /// the other page buttons, and each section with the focus on its tab (the move to the
-    /// tabs takes the tab out of the section picture).
+    /// one that opens first. Open: what one tap of the remote shows (each focus step and the
+    /// press, with the code of the real tap, so that its build is kept for the frame of the
+    /// tap: `Self::journal_out_of`), then each section with the focus on its tab (on the
+    /// tabs, the other sections; the move to the tabs takes the tab out of the section
+    /// picture).
     fn open_previews(&self, open: bool) -> Vec<Preview> {
         let journal = &self.modal.journal;
         let current = journal.section();
@@ -918,22 +1100,20 @@ impl Ui {
         if !open {
             return sections.map(Preview::Closed).collect();
         }
-        if journal.on_tabs() {
-            return sections.skip(1).map(Preview::Tab).collect();
-        }
-        let buttons = journal.page_buttons();
-        let focus = journal.focus().filter(|id| buttons.contains(id));
-        focus
-            .map(Preview::Press)
-            .into_iter()
-            .chain(
-                buttons
-                    .into_iter()
-                    .filter(|&id| Some(id) != focus)
-                    .map(Preview::Focus),
-            )
-            .chain(sections.map(Preview::Tab))
-            .collect()
+        let pad = |button| Preview::Tap(Control::Gamepad(button));
+        let taps = [
+            GamepadButton::DPadUp,
+            GamepadButton::DPadDown,
+            GamepadButton::DPadLeft,
+            GamepadButton::DPadRight,
+            GamepadButton::South,
+        ];
+        let sections: Vec<Preview> = if journal.on_tabs() {
+            sections.skip(1).map(Preview::Tab).collect()
+        } else {
+            sections.map(Preview::Tab).collect()
+        };
+        taps.into_iter().map(pad).chain(sections).collect()
     }
 
     /// At each frame with no screen: the terrains of a few zones of the world map, so that

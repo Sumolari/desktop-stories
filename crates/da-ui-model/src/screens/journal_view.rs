@@ -101,6 +101,7 @@ pub mod people;
 mod tests;
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::time::Duration;
 
 use da_frontend::{
@@ -501,8 +502,23 @@ impl JournalOut {
 /// The step of one scroll action (`SCROLL_STEP` of `journal.js`), in journal px.
 pub const SCROLL_STEP: f32 = 120.0;
 
+/// A cache in the journal state. It changes no output, so two are always equal: the
+/// journal build of a state is kept for an equal state (`Ui::journal_out_of`).
+#[derive(Clone, Debug, Default)]
+struct Cache<T>(T);
+
+impl<T> PartialEq for Cache<T> {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// The journal lines of a build, and the same lines with their mentions marked
+/// ([`marked_lines`]).
+type MarkedLines = Option<(Vec<JournalEntry>, Rc<Vec<JournalEntry>>)>;
+
 /// The view state of the journal screen.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct JournalScreen {
     section: Section,
     /// The first People page that shows (book form: an even page).
@@ -511,11 +527,11 @@ pub struct JournalScreen {
     page_count: usize,
     form: Form,
     seed: u32,
-    /// The decorations of each page that showed: the section and its first page that
-    /// shows. A page gets them once, when it shows first.
-    decorations: BTreeMap<(usize, usize), book::Decorations>,
     /// Shared by the clones of the screen: the previews of the warm-up build a clone.
-    kept_decor: std::rc::Rc<std::cell::RefCell<decor::Kept>>,
+    kept_decor: Cache<Rc<std::cell::RefCell<decor::Kept>>>,
+    /// The mentions of the item names and the people come from the game data, so the
+    /// marks change only with the lines.
+    marked: Cache<MarkedLines>,
     /// The number of journal lines at the last build.
     last_len: Option<usize>,
     /// "Read in People": the zone to show at the next build.
@@ -541,8 +557,8 @@ impl Default for JournalScreen {
             page_count: 0,
             form: Form::Book,
             seed: 0,
-            decorations: BTreeMap::new(),
-            kept_decor: std::rc::Rc::default(),
+            kept_decor: Cache::default(),
+            marked: Cache::default(),
             last_len: None,
             pending_zone: None,
             focus: None,
@@ -579,26 +595,17 @@ impl JournalScreen {
     /// Sets the seed of the decorations of a game; each page picks its own from it.
     pub fn set_seed(&mut self, seed: u32) {
         self.seed = seed;
-        self.decorations.clear();
     }
 
-    /// The decorations of the page that shows now; picked when it shows first.
-    fn page_decorations(&mut self) -> book::Decorations {
-        let index = Section::ALL
-            .iter()
-            .position(|&each| each == self.section)
-            .unwrap_or_default();
+    /// The decorations of the page that shows now (only the seed, the section and the page
+    /// decide them).
+    fn page_decorations(&self) -> book::Decorations {
         let page = if self.section == Section::People {
             self.page
         } else {
             0
         };
-        let seed = self.seed;
-        let section = self.section;
-        *self
-            .decorations
-            .entry((index, page))
-            .or_insert_with(|| book::pick_decorations(book::page_seed(seed, section, page)))
+        book::pick_decorations(book::page_seed(self.seed, self.section, page))
     }
 
     /// The seed of the decorations now.
@@ -965,21 +972,6 @@ impl JournalScreen {
         used
     }
 
-    /// The focus on `id` in the page, as a move of the focus there does: for the warm-up of
-    /// an open journal.
-    pub fn preview_focus(&mut self, id: WidgetId) {
-        self.on_tabs = false;
-        self.pointer_focus = false;
-        self.focus = Some(id);
-    }
-
-    /// The press on the page button `id`, with the focus on it: for the warm-up of an open
-    /// journal.
-    pub fn preview_press(&mut self, id: WidgetId) {
-        self.preview_focus(id);
-        let _ = self.press_page_button(id);
-    }
-
     /// The Map sheet (People and Hints have their own moves in [`Self::remote_pad_down`]).
     fn leaves_at(&mut self, direction: Direction) -> bool {
         self.body().is_none_or(|body| body.leaves_at(direction))
@@ -1073,10 +1065,22 @@ impl JournalScreen {
         }
     }
 
+    /// The lines of `view` with their mentions marked: the kept ones while the lines stay.
+    fn marked_lines(&mut self, view: &JournalView<'_>) -> Rc<Vec<JournalEntry>> {
+        match &self.marked.0 {
+            Some((lines, marked)) if lines.as_slice() == view.lines => Rc::clone(marked),
+            _ => {
+                let marked = Rc::new(marked_lines(view));
+                self.marked.0 = Some((view.lines.to_vec(), Rc::clone(&marked)));
+                marked
+            }
+        }
+    }
+
     /// The screen, its hit regions and its accessibility nodes.
     #[must_use]
     pub fn build(&mut self, view: &JournalView<'_>) -> JournalOut {
-        let marked = marked_lines(view);
+        let marked = self.marked_lines(view);
         let mentioned: Vec<u16> = marked
             .iter()
             .flat_map(|line| crate::mention::marked(&line.text))
@@ -1108,7 +1112,7 @@ impl JournalScreen {
             prompts: view.prompts,
             focus: ring,
             decorations: &decorations,
-            kept_decor: &self.kept_decor,
+            kept_decor: &self.kept_decor.0,
             focus_look: view.focus_look,
         };
         let mut built = book::begin(&frame, &state, view);

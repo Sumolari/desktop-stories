@@ -386,6 +386,9 @@ pub struct Ui {
     /// The lifted controls of the last build ([`crate::DrawItem::Lift`]), and the look of
     /// the last scene: a new look draws only the lifted part (`Self::lift_only`).
     lifts: Vec<crate::Lift>,
+    /// The last gamepad id of [`Self::pad_family`] and its family: the family reads the id
+    /// in lower case, and the UI asks for it several times in each frame.
+    last_pad_family: std::cell::RefCell<(String, PadFamily)>,
     /// The cache keys of the journal pictures (`Self::keep_journal_pictures`).
     picture_keys: picture_keys::PictureKeys,
     shown_look: Option<crate::focus_look::FocusLook>,
@@ -479,6 +482,7 @@ impl Ui {
             focus_moved: (None, Duration::ZERO),
             focus_look: None,
             lifts: Vec::new(),
+            last_pad_family: std::cell::RefCell::new((String::new(), PadFamily::Generic)),
             picture_keys: picture_keys::PictureKeys::default(),
             shown_look: None,
             health_roller: crate::hud::roller::Roller::default(),
@@ -909,6 +913,9 @@ impl Ui {
                 &mut self.hud_cache,
             );
             self.build_screens(&mut out, play, &window.layout, &state);
+            // A screen with its own focus (the journal) sets it in its build: its lift
+            // starts to rise in this frame, not fully lifted for one frame.
+            self.follow_focus_look(&window.layout, state.input, time);
             out
         };
         // The tiles and pictures of this scene, before its draw.
@@ -1263,8 +1270,14 @@ impl Ui {
 
     /// The symbols and the translation of the gamepad with the id `pad_id`.
     fn pad_family(&self, pad_id: &str) -> PadFamily {
-        self.tv_stand_in
-            .map_or_else(|| self.platform.pad_family(pad_id), RemoteKind::family)
+        if let Some(kind) = self.tv_stand_in {
+            return kind.family();
+        }
+        let mut last = self.last_pad_family.borrow_mut();
+        if last.0 != pad_id || pad_id.is_empty() {
+            *last = (pad_id.to_owned(), self.platform.pad_family(pad_id));
+        }
+        last.1
     }
 
     /// Tells the languages of the system, most preferred first (BCP 47 tags, as `es-ES`):
