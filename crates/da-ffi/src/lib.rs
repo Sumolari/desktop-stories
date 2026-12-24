@@ -532,12 +532,18 @@ impl Game {
         AUDIO_RATE
     }
 
-    /// The next `count` samples of the sounds and the music: mono, from -1 to 1.
+    /// The next `count` samples of the sounds and the music: mono, from -1 to 1, as the
+    /// bytes of little-endian `f32` values. Bytes cross to Swift in one copy; a list of
+    /// floats crossed one value at a time, which was a tenth of a CPU core of the Apple TV
+    /// HD on the audio thread.
     #[must_use]
-    pub fn mix_audio(&self, count: u32) -> Vec<f32> {
+    pub fn mix_audio(&self, count: u32) -> Vec<u8> {
         let mut samples = vec![0.0; usize::try_from(count).unwrap_or(0)];
         self.lock().play.mix_audio(&mut samples);
         samples
+            .iter()
+            .flat_map(|sample| sample.to_le_bytes())
+            .collect()
     }
 
     /// Counts a frame at `time_ms`, runs the ticks that are due, and returns whether the
@@ -980,7 +986,7 @@ mod tests {
         assert_eq!(game.audio_rate(), AUDIO_RATE);
         game.set_minimized(true);
         game.set_minimized(false);
-        assert_eq!(game.mix_audio(64), [0.0; 64]);
+        assert_eq!(game.mix_audio(64), [0; 64 * 4]);
     }
 
     /// The status of the game after 2 s with `input` before each frame.

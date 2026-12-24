@@ -115,8 +115,14 @@ fn the_music_sounds_after_the_app_gives_the_sound_files() {
     }
     game.start_world().expect("a world");
     game.frame(0.0);
-    let samples = game.mix_audio(game.audio_rate());
-    assert!(samples.iter().any(|sample| sample.abs() > 0.01));
+    let bytes = game.mix_audio(game.audio_rate());
+    assert!(
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|sample| f32::from_le_bytes(*sample).abs() > 0.01)
+    );
 }
 
 #[test]

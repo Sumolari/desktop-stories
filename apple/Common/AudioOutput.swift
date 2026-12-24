@@ -39,19 +39,30 @@ final class AudioOutput {
         weak var output: AudioOutput?
         let feed = self.feed
         let source = AVAudioSourceNode(format: format) { _, _, frameCount, audioBufferList in
+            // Little-endian Float32 values, as the samples of the format on Apple CPUs.
             let samples = feed.mix(count: frameCount)
+            let size = Int(frameCount) * MemoryLayout<Float>.size
+            let filled = min(samples.count, size)
             #if DEBUG
             output?.probe.calls += 1
-            output?.probe.peak = max(output?.probe.peak ?? 0, samples.map(abs).max() ?? 0)
+            samples.withUnsafeBytes { raw in
+                for offset in stride(from: 0, to: filled, by: MemoryLayout<Float>.size) {
+                    let sample = abs(raw.loadUnaligned(fromByteOffset: offset, as: Float.self))
+                    output?.probe.peak = max(output?.probe.peak ?? 0, sample)
+                }
+            }
             #endif
             let buffers = UnsafeMutableAudioBufferListPointer(audioBufferList)
             for buffer in buffers {
-                guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else {
+                guard let data = buffer.mData else {
                     continue
                 }
-                for index in 0..<Int(frameCount) {
-                    data[index] = index < samples.count ? samples[index] : 0
+                samples.withUnsafeBytes { raw in
+                    if let source = raw.baseAddress {
+                        data.copyMemory(from: source, byteCount: filled)
+                    }
                 }
+                (data + filled).initializeMemory(as: UInt8.self, repeating: 0, count: size - filled)
             }
             return noErr
         }
@@ -125,12 +136,12 @@ final class AudioOutput {
             lock.unlock()
         }
 
-        /// The next samples of the game, or none (silence) before `set`.
-        func mix(count: UInt32) -> [Float] {
+        /// The bytes of the next samples of the game, or none (silence) before `set`.
+        func mix(count: UInt32) -> Data {
             lock.lock()
             let game = self.game
             lock.unlock()
-            return game?.mixAudio(count: count) ?? []
+            return game?.mixAudio(count: count) ?? Data()
         }
     }
 }
