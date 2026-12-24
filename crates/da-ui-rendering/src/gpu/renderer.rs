@@ -184,7 +184,17 @@ struct WarmPiece {
 /// TV HD).
 enum Queued {
     Piece(WarmPiece),
-    Layer { size: (u32, u32), part: Part },
+    Layer {
+        size: (u32, u32),
+        part: Part,
+    },
+    /// The pooled textures of the target of a layer with no cache key: the layer that
+    /// `items` starts with, in a part with `bounds` (`GpuRenderer::make_layer_target`).
+    Target {
+        size: (u32, u32),
+        bounds: IntRect,
+        items: Vec<DrawItem>,
+    },
 }
 
 /// One band of the picture of a kept layer that draws over several pieces of warm-up work,
@@ -314,6 +324,8 @@ struct TargetPool {
     free: Vec<(PoolKey, wgpu::TextureView, u32)>,
     used: Vec<(PoolKey, wgpu::TextureView)>,
     budget: u64,
+    /// The samples and stencils have no memory ([`GpuContext::pass_attachment`]).
+    transient: bool,
 }
 
 impl Default for TargetPool {
@@ -322,17 +334,20 @@ impl Default for TargetPool {
             free: Vec::new(),
             used: Vec::new(),
             budget: POOL_BUDGET_BYTES,
+            transient: false,
         }
     }
 }
 
 impl PoolKey {
-    /// The bytes of the texture, as if all kinds had memory (samples and stencils are
-    /// transient where the GPU allows it).
-    fn bytes(self) -> u64 {
+    /// The bytes of the texture; none for samples and stencils with no memory. Counted
+    /// with memory, they took the budget on the Apple TV HD, and the pool dropped the
+    /// targets of the warm-up before the frames that needed them.
+    fn bytes(self, transient: bool) -> u64 {
         let texels = u64::from(self.width) * u64::from(self.height);
         match self.kind {
             PoolKind::Target => texels * 4,
+            PoolKind::Samples | PoolKind::Stencil if transient => 0,
             PoolKind::Samples | PoolKind::Stencil => texels * 4 * u64::from(SAMPLE_COUNT),
         }
     }
@@ -346,7 +361,12 @@ impl TargetPool {
         for (_, _, idle) in &mut self.free {
             *idle += 1;
         }
-        let mut bytes: u64 = self.free.iter().map(|(key, _, _)| key.bytes()).sum();
+        let transient = self.transient;
+        let mut bytes: u64 = self
+            .free
+            .iter()
+            .map(|(key, _, _)| key.bytes(transient))
+            .sum();
         while bytes > self.budget {
             let Some(oldest) = self
                 .free
@@ -358,7 +378,7 @@ impl TargetPool {
             else {
                 break;
             };
-            bytes -= self.free.swap_remove(oldest).0.bytes();
+            bytes -= self.free.swap_remove(oldest).0.bytes(transient);
         }
         self.free
             .extend(self.used.drain(..).map(|(key, view)| (key, view, 0)));
@@ -444,8 +464,15 @@ impl GpuRenderer {
             glyphs,
             fog,
         } = draws;
+        let pool = TargetPool {
+            transient: ctx
+                .pass_attachment
+                .contains(wgpu::TextureUsages::TRANSIENT_ATTACHMENT),
+            ..TargetPool::default()
+        };
         Self {
             spares: Spares::new(&ctx.device),
+            pool,
             ctx,
             images,
             layers,
@@ -457,7 +484,6 @@ impl GpuRenderer {
             text: None,
             device_pixel_ratio: 1.0,
             frame: None,
-            pool: TargetPool::default(),
             pending: None,
             viewports: Vec::new(),
             layer_viewports: Vec::new(),
@@ -1094,6 +1120,31 @@ impl GpuRenderer {
         }
     }
 
+    /// Makes the pooled textures that [`Self::layer_target`] takes for the layer with no
+    /// cache key that `items` starts with, in a part with `bounds` of a scene of `size`:
+    /// the frame that shows the layer then takes them from the pool (the journal open made
+    /// those of a lifted control, 0.8 ms on the Apple TV HD).
+    fn make_layer_target(&mut self, size: (u32, u32), bounds: IntRect, items: &[DrawItem]) {
+        let scene = Scene::new(size.0, size.1);
+        let Some(bounds) = bounds.intersection(&scene.rect()) else {
+            return;
+        };
+        let text = self.text.clone();
+        let (width, height) = match layer_area(items, bounds, &scene, text.as_deref()) {
+            Some(area) => {
+                let size = (
+                    area.width.next_multiple_of(LAYER_STEP),
+                    area.height.next_multiple_of(LAYER_STEP),
+                );
+                self.pooled(PoolKind::Stencil, size.0, size.1);
+                size
+            }
+            None => size,
+        };
+        self.pooled_target(width, height);
+        self.pooled_samples(width, height);
+    }
+
     /// The bind group of a viewport for a target that holds `area` of the scene.
     fn layer_viewport(&mut self, area: IntRect) -> wgpu::BindGroup {
         let at = self
@@ -1550,6 +1601,7 @@ impl Renderer for GpuRenderer {
         };
         let mut leaves = Vec::new();
         let mut blurs = Vec::new();
+        let mut targets = Vec::new();
         for part in rest.parts.iter().chain(&new_layers.parts) {
             let mut index = 0;
             while let Some(item) = part.items.get(index) {
@@ -1561,6 +1613,14 @@ impl Renderer for GpuRenderer {
                     {
                         index += layer_end(&part.items[index..]);
                         continue;
+                    }
+                    DrawItem::PushLayer(layer) if layer.cache.is_none() => {
+                        let end = index + layer_end(&part.items[index..]);
+                        targets.push(Queued::Target {
+                            size,
+                            bounds: part.bounds,
+                            items: part.items[index..=end].to_vec(),
+                        });
                     }
                     DrawItem::Shadow(shadow) if self.shadows.make_later(shadow) => {}
                     DrawItem::Text(line) => {
@@ -1617,7 +1677,7 @@ impl Renderer for GpuRenderer {
             .parts
             .into_iter()
             .map(|part| Queued::Layer { size, part });
-        self.warm_queue.extend(prepare.chain(layers));
+        self.warm_queue.extend(prepare.chain(targets).chain(layers));
         let over = self.warm_queue.len().saturating_sub(MAX_WARM_PIECES);
         self.warm_queue.drain(..over);
     }
@@ -1640,6 +1700,14 @@ impl Renderer for GpuRenderer {
                     }
                     // The split of a large layer took 4 to 5 ms on the Apple TV HD: its
                     // first piece waits for the next step.
+                    return true;
+                }
+                Queued::Target {
+                    size,
+                    bounds,
+                    items,
+                } => {
+                    self.make_layer_target(size, bounds, &items);
                     return true;
                 }
             };
@@ -2225,30 +2293,59 @@ mod tests {
     /// from the pool (the first frame of the pause menu made them).
     #[test]
     fn the_warm_up_makes_the_targets_of_a_blur() {
-        let Some(mut renderer) = gpu() else {
-            return;
-        };
-        let (width, height) = (96, 64);
         let fill = |x, color| DrawItem::FillRect {
             rect: IntRect::new(x, 0, 24, 64),
             color,
         };
+        the_first_frame_after_the_warm_up_makes_no_target(vec![
+            fill(0, Rgba::rgb(200, 40, 40)),
+            DrawItem::Backdrop(da_ui_model::Backdrop {
+                rect: IntRect::new(0, 0, 96, 64),
+                sigma: 12.0,
+                tint: Rgba {
+                    a: 80,
+                    ..Rgba::rgb(0, 0, 0)
+                },
+            }),
+            fill(40, Rgba::rgb(40, 40, 200)),
+        ]);
+    }
+
+    /// The warm-up makes the target of a layer with no cache key, of the area of its items
+    /// and of the whole scene (the journal open made the target of a lifted control).
+    #[test]
+    fn the_warm_up_makes_the_targets_of_layers() {
+        let layer = DrawItem::PushLayer(Layer {
+            opacity: 128,
+            filter: None,
+            cache: None,
+            transform: None,
+            fade: None,
+        });
+        let fill = |rect| DrawItem::FillRect {
+            rect,
+            color: Rgba::rgb(40, 40, 200),
+        };
+        the_first_frame_after_the_warm_up_makes_no_target(vec![
+            layer.clone(),
+            fill(IntRect::new(4, 4, 20, 10)),
+            DrawItem::PopLayer,
+            layer,
+            fill(IntRect::new(0, 0, 96, 64)),
+            DrawItem::PopLayer,
+        ]);
+    }
+
+    fn the_first_frame_after_the_warm_up_makes_no_target(items: Vec<DrawItem>) {
+        let Some(mut renderer) = gpu() else {
+            return;
+        };
+        let (width, height) = (96, 64);
         let scene = Scene {
             parts: vec![Part {
                 id: PartId(1),
                 bounds: IntRect::new(0, 0, width, height),
-                items: vec![
-                    fill(0, Rgba::rgb(200, 40, 40)),
-                    DrawItem::Backdrop(da_ui_model::Backdrop {
-                        rect: IntRect::new(0, 0, width, height),
-                        sigma: 12.0,
-                        tint: Rgba {
-                            a: 80,
-                            ..Rgba::rgb(0, 0, 0)
-                        },
-                    }),
-                    fill(40, Rgba::rgb(40, 40, 200)),
-                ],
+                items,
             }],
             ..Scene::new(width, height)
         };
@@ -2574,5 +2671,31 @@ mod tests {
             pool.begin_frame();
         }
         assert!(pool.take(key).is_some(), "the target is still in the pool");
+    }
+
+    /// Samples with no memory take none of the budget: they stay, and a target in the
+    /// budget stays with them.
+    #[test]
+    fn free_samples_with_no_memory_stay_with_the_targets_in_the_budget() {
+        let Some(gpu) = gpu() else { return };
+        let (mut pool, key) = pool_with_target(&gpu.ctx, (512, 256));
+        pool.transient = true;
+        pool.budget = key.bytes(true);
+        let samples = super::PoolKey {
+            kind: super::PoolKind::Samples,
+            ..key
+        };
+        pool.keep(
+            samples,
+            &gpu.sampled_view("samples", super::TARGET_FORMAT, 512, 256),
+        );
+        for _ in 0..=super::KEEP_FRAMES * 4 {
+            pool.begin_frame();
+        }
+        assert!(pool.take(key).is_some(), "the target is still in the pool");
+        assert!(
+            pool.take(samples).is_some(),
+            "the samples are still in the pool"
+        );
     }
 }
