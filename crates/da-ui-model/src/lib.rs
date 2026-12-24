@@ -308,6 +308,21 @@ pub trait TextMeasure {
     fn preparing(&self) -> bool {
         false
     }
+    /// The [`Self::width`] of `text` when this measure has its shape now: `None` when a
+    /// width would shape it (the default).
+    fn shaped_width(&self, _text: &str, _style: &TextStyle) -> Option<f32> {
+        None
+    }
+    /// The [`Self::widths`] of the parts of `text` when this measure has the shapes of all
+    /// its paragraphs now: `None` when the widths would shape one (the default).
+    fn shaped_widths(
+        &self,
+        _text: &str,
+        _ranges: &[std::ops::Range<usize>],
+        _style: &TextStyle,
+    ) -> Option<Vec<f32>> {
+        None
+    }
     /// False when the widths are not the widths of the texts (a measure that only collects
     /// the texts gives 0): then a result made from them must not be kept.
     fn real_widths(&self) -> bool {

@@ -2482,11 +2482,27 @@ mod siri_remote {
     }
 
     /// A painter that shapes away from the thread of the UI (as `PreparingPainter`), and
-    /// keeps the texts that it prepares and the texts that it measures.
+    /// keeps the texts that it prepares and the texts that it measures. The prepared texts
+    /// have their shapes when no shaping is left (`TextMeasure::shaped_width`).
     struct RecordingPainter {
         prepared: std::rc::Rc<std::cell::RefCell<std::collections::HashSet<String>>>,
         measured: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
         busy: std::cell::Cell<u32>,
+        shaped: std::cell::RefCell<std::collections::HashSet<String>>,
+    }
+
+    impl RecordingPainter {
+        fn new(
+            prepared: &std::rc::Rc<std::cell::RefCell<std::collections::HashSet<String>>>,
+            measured: &std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+        ) -> Self {
+            Self {
+                prepared: std::rc::Rc::clone(prepared),
+                measured: std::rc::Rc::clone(measured),
+                busy: std::cell::Cell::new(0),
+                shaped: std::cell::RefCell::default(),
+            }
+        }
     }
 
     impl crate::TextMeasure for RecordingPainter {
@@ -2514,7 +2530,30 @@ mod siri_remote {
         fn preparing(&self) -> bool {
             let busy = self.busy.get();
             self.busy.set(busy.saturating_sub(1));
+            if busy <= 1 {
+                let prepared = self.prepared.borrow();
+                self.shaped.borrow_mut().extend(prepared.iter().cloned());
+            }
             busy > 0
+        }
+
+        fn shaped_width(&self, text: &str, style: &TextStyle) -> Option<f32> {
+            self.shaped
+                .borrow()
+                .contains(text)
+                .then(|| FakePainter.width(text, style))
+        }
+
+        fn shaped_widths(
+            &self,
+            text: &str,
+            ranges: &[std::ops::Range<usize>],
+            style: &TextStyle,
+        ) -> Option<Vec<f32>> {
+            self.shaped
+                .borrow()
+                .contains(text)
+                .then(|| FakePainter.widths(text, ranges, style))
         }
     }
 
@@ -2526,6 +2565,60 @@ mod siri_remote {
         fn symbol(&self, symbol: &Symbol, rect: RectF, scale: f32) -> Vec<DrawItem> {
             FakePainter.symbol(symbol, rect, scale)
         }
+    }
+
+    /// The warm-up builds of the closed journal measure only texts that went to the shaping
+    /// thread as they are, the parts of the wrapped lines too: on the Apple TV HD the
+    /// shapes of the parts were the most of a People warm-up build.
+    #[test]
+    #[ignore = "needs the original game files in binary/"]
+    fn the_closed_journal_warm_up_measures_only_prepared_texts() {
+        let prepared = std::rc::Rc::default();
+        let measured = std::rc::Rc::default();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+        let read = |name: &str| std::fs::read(root.join(name)).unwrap();
+        let game =
+            da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
+        let mut play = Play::new(game, 0);
+        play.start_world().unwrap();
+        // Long lines wrap, and the words in capitals are runs of their own.
+        let long = "For example, to open a door you must DRAG the right KEY from the list of items with the mouse and drop it on the door. Stand next to the door, because the actions do not work from afar.";
+        play.load_journal(&format!(
+            "DA-JOURNAL 2\n1\t1\t1\t\thero\t0\t\t\t{long}\n2\t2\t1\t\thero\t0\t\t\t{long} The WHIP is here.\n"
+        ))
+        .unwrap();
+        let mut ui = Ui::new(
+            Platform::Web {
+                name: "Linux".to_owned(),
+            },
+            Box::new(RecordingPainter::new(&prepared, &measured)),
+        );
+        ui.set_viewport(Viewport::new(1440.0, 900.0, 1.0));
+        for _ in 0..1000 {
+            let _ = ui.frame(&mut play, Duration::ZERO);
+        }
+        assert!(!play.journal().is_empty(), "the journal has lines");
+        let mut warm = 0;
+        for time in (600..4000).step_by(16) {
+            measured.borrow_mut().clear();
+            let out = ui.frame(&mut play, ms(time));
+            if out.warm.is_none() {
+                continue;
+            }
+            warm += 1;
+            let shaped = prepared.borrow();
+            let new: Vec<String> = measured
+                .borrow()
+                .iter()
+                .filter(|text| !shaped.contains(text.as_str()))
+                .cloned()
+                .collect();
+            assert!(
+                new.is_empty(),
+                "measured at {time} ms, not prepared: {new:?}"
+            );
+        }
+        assert!(warm > 2, "warm-up builds: {warm}");
     }
 
     /// The warm-up builds of the open journal (its previews: tabs, and taps that move the
@@ -2551,11 +2644,7 @@ mod siri_remote {
             Platform::Web {
                 name: "Linux".to_owned(),
             },
-            Box::new(RecordingPainter {
-                prepared: std::rc::Rc::clone(&prepared),
-                measured: std::rc::Rc::clone(&measured),
-                busy: std::cell::Cell::new(0),
-            }),
+            Box::new(RecordingPainter::new(&prepared, &measured)),
         );
         ui.set_viewport(Viewport::new(1440.0, 900.0, 1.0));
         for _ in 0..1000 {

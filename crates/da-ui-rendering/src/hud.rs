@@ -98,6 +98,19 @@ impl TextMeasure for Painter {
         self.text.preparing()
     }
 
+    fn shaped_width(&self, text: &str, style: &TextStyle) -> Option<f32> {
+        self.text.shaped_width(text, style)
+    }
+
+    fn shaped_widths(
+        &self,
+        text: &str,
+        ranges: &[Range<usize>],
+        style: &TextStyle,
+    ) -> Option<Vec<f32>> {
+        self.text.shaped_widths(text, ranges, style)
+    }
+
     fn cache_id(&self) -> Option<u64> {
         self.text.cache_id()
     }

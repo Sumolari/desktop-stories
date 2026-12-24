@@ -121,6 +121,31 @@ fn spanish_capitals_have_glyphs_in_each_font() {
     }
 }
 
+/// A text has its shaped widths (with no shaping) only after a measure shaped it, and they
+/// are the widths that the measure gives; the HUD painter gives the widths of its text
+/// (the text warm-up of the journal measures with them, through the painter).
+#[test]
+fn the_shaped_widths_come_after_a_measure_and_through_the_painter() {
+    let text = std::rc::Rc::new(Text::new());
+    let painter = da_ui_rendering::hud::Painter::new(std::rc::Rc::clone(&text));
+    let regular = style(FontFamily::JosefinSans, 400, 20.0, 0.0);
+    let parts = [0..6, 6..12];
+    let measures: [&dyn TextMeasure; 2] = [text.as_ref(), &painter];
+    for measure in measures {
+        assert_eq!(measure.shaped_width(SAMPLE, &regular), None);
+        assert_eq!(measure.shaped_widths(SAMPLE, &parts, &regular), None);
+    }
+    let width = text.width(SAMPLE, &regular);
+    let widths = text.widths(SAMPLE, &parts, &regular);
+    for measure in measures {
+        assert_eq!(measure.shaped_width(SAMPLE, &regular), Some(width));
+        assert_eq!(
+            measure.shaped_widths(SAMPLE, &parts, &regular),
+            Some(widths.clone())
+        );
+    }
+}
+
 #[test]
 fn letter_spacing_makes_the_line_wider() {
     let text = Text::new();

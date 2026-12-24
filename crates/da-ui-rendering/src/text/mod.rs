@@ -455,22 +455,32 @@ impl TextMeasure for Text {
     /// shaped line has the glyphs of one paragraph only, with positions from its start. The
     /// split is at each paragraph separator of Unicode (bidi class B), as in cosmic-text.
     fn widths(&self, text: &str, ranges: &[Range<usize>], style: &TextStyle) -> Vec<f32> {
-        let mut widths = vec![0.0; ranges.len()];
         let mut state = self.state.borrow_mut();
-        for paragraph in text.split(is_paragraph_end) {
-            let start = paragraph.as_ptr() as usize - text.as_ptr() as usize;
-            let shape = state.line(&RunKey::new([(paragraph, style)], None));
-            for glyph in &shape.glyphs {
-                let at = start + glyph.start;
-                let index = ranges.partition_point(|range| range.end <= at);
-                if let Some(range) = ranges.get(index)
-                    && range.contains(&at)
-                {
-                    widths[index] += glyph.w;
-                }
-            }
-        }
-        widths
+        part_widths(text, ranges, |paragraph| {
+            Some(state.line(&RunKey::new([(paragraph, style)], None)))
+        })
+        .unwrap_or_default()
+    }
+
+    fn shaped_width(&self, text: &str, style: &TextStyle) -> Option<f32> {
+        let state = self.state.borrow();
+        let shape = state.lines.get(&RunKey::new([(text, style)], None))?;
+        Some(shape.width)
+    }
+
+    fn shaped_widths(
+        &self,
+        text: &str,
+        ranges: &[Range<usize>],
+        style: &TextStyle,
+    ) -> Option<Vec<f32>> {
+        let state = self.state.borrow();
+        part_widths(text, ranges, |paragraph| {
+            state
+                .lines
+                .get(&RunKey::new([(paragraph, style)], None))
+                .cloned()
+        })
     }
 
     fn baseline(&self, style: &TextStyle) -> f32 {
@@ -494,6 +504,29 @@ impl TextMeasure for Text {
     fn cache_id(&self) -> Option<u64> {
         Some(self.id)
     }
+}
+
+/// The widths of the parts `ranges` of `text` from the shape of each paragraph that
+/// `shape` gives; `None` when it gives none for one.
+fn part_widths(
+    text: &str,
+    ranges: &[Range<usize>],
+    mut shape: impl FnMut(&str) -> Option<Arc<LineShape>>,
+) -> Option<Vec<f32>> {
+    let mut widths = vec![0.0; ranges.len()];
+    for paragraph in text.split(is_paragraph_end) {
+        let start = paragraph.as_ptr() as usize - text.as_ptr() as usize;
+        for glyph in &shape(paragraph)?.glyphs {
+            let at = start + glyph.start;
+            let index = ranges.partition_point(|range| range.end <= at);
+            if let Some(range) = ranges.get(index)
+                && range.contains(&at)
+            {
+                widths[index] += glyph.w;
+            }
+        }
+    }
+    Some(widths)
 }
 
 fn is_paragraph_end(c: char) -> bool {

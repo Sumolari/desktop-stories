@@ -47,6 +47,10 @@ use super::{GamePicture, HostRequest, SoundFontNote, Ui};
 use crate::dialogs::ShareState;
 use crate::saves::{SaveFile, SavePicture};
 
+/// The most rounds of builds of [`Ui::prepare_step`]: a text whose shape does not come
+/// (a full cache that clears) must not hold the warm-up.
+const PREPARE_ROUNDS: usize = 4;
+
 /// The time that the journal does not change before a warm-up (see `Ui::warm_journal`): a
 /// new line comes with a speech bubble, whose first frames are slow already.
 const WARM_AFTER: Duration = Duration::from_millis(500);
@@ -123,38 +127,68 @@ pub(super) struct OwnFocus(pub(super) Option<WidgetId>);
 enum Prepared {
     #[default]
     Nothing,
-    /// The world, the scene size, the journal length, and the number of sections that gave
-    /// their texts.
-    Sections(MeasureKey, usize, usize),
+    /// The world, the scene size and the journal length, and in this round the number of
+    /// sections that gave their texts, and whether one gave a text to shape.
+    Sections {
+        key: MeasureKey,
+        length: usize,
+        round: usize,
+        done: usize,
+        sent: bool,
+    },
     /// The painter cannot shape away from this thread: the text warm-up is here.
     NoThread,
 }
 
-/// The painter of a build that only gives its texts to [`TextMeasure::prepare`] (see
-/// `Ui::prepare_step`): each width is 0. `all` becomes false when the painter cannot
-/// prepare a text.
+/// The painter of a build that gives the texts that its painter has no shape of to
+/// [`TextMeasure::prepare`] (see `Ui::prepare_step`): their widths are 0, and the texts
+/// with a shape have their widths.
 struct Preparer<'a> {
     painter: &'a dyn HudPainter,
-    all: &'a Cell<bool>,
+    notes: &'a PrepareNotes,
+}
+
+/// What a build of a [`Preparer`] did.
+struct PrepareNotes {
+    /// False when the painter could not prepare a text.
+    all: Cell<bool>,
+    /// True when the build gave a text to prepare.
+    sent: Cell<bool>,
+}
+
+impl PrepareNotes {
+    const fn new() -> Self {
+        Self {
+            all: Cell::new(true),
+            sent: Cell::new(false),
+        }
+    }
 }
 
 impl Preparer<'_> {
     fn note(&self, text: &str, style: &TextStyle) {
+        self.notes.sent.set(true);
         if !self.painter.prepare(text, style) {
-            self.all.set(false);
+            self.notes.all.set(false);
         }
     }
 }
 
 impl TextMeasure for Preparer<'_> {
     fn width(&self, text: &str, style: &TextStyle) -> f32 {
-        self.note(text, style);
-        0.0
+        self.painter.shaped_width(text, style).unwrap_or_else(|| {
+            self.note(text, style);
+            0.0
+        })
     }
 
     fn widths(&self, text: &str, ranges: &[std::ops::Range<usize>], style: &TextStyle) -> Vec<f32> {
-        self.note(text, style);
-        vec![0.0; ranges.len()]
+        self.painter
+            .shaped_widths(text, ranges, style)
+            .unwrap_or_else(|| {
+                self.note(text, style);
+                vec![0.0; ranges.len()]
+            })
     }
 
     fn baseline(&self, style: &TextStyle) -> f32 {
@@ -686,7 +720,7 @@ impl Ui {
         layout: &Layout,
         input: InputKind,
         (family, key_style): (PadFamily, KeyStyle),
-        prepare: Option<&Cell<bool>>,
+        prepare: Option<&PrepareNotes>,
     ) -> JournalOut {
         let map = play.world_map();
         let seed = play.world_seed().map_or(0, i32::cast_unsigned);
@@ -739,9 +773,9 @@ impl Ui {
             Speaker::Character(character) => play.character_face(character),
             _ => speaker_tile(speaker),
         };
-        let preparer = prepare.map(|all| Preparer {
+        let preparer = prepare.map(|notes| Preparer {
             painter: self.painter.as_ref(),
-            all,
+            notes,
         });
         let painter: &dyn HudPainter = match &preparer {
             Some(preparer) => preparer,
@@ -909,10 +943,10 @@ impl Ui {
             self.pad_family(self.tracker.gamepad_id()),
             self.platform.key_style(),
         );
-        let all = Cell::new(true);
-        let _ = self.journal_out_of(play, play.journal(), layout, input, keys, Some(&all));
+        let notes = PrepareNotes::new();
+        let _ = self.journal_out_of(play, play.journal(), layout, input, keys, Some(&notes));
         self.modal.journal = saved;
-        if !all.get() {
+        if !notes.all.get() {
             self.modal.prepared = Prepared::NoThread;
             return false;
         }
@@ -957,9 +991,12 @@ impl Ui {
     }
 
     /// One step of the text warm-up away from this thread: in each frame a build of one
-    /// section gives its texts to [`TextMeasure::prepare`], with no shaping and widths of 0
+    /// section gives the texts with no shape to [`TextMeasure::prepare`], with no shaping
     /// (a build with no shaping, as the Apple TV HD measured: half of a People build was
-    /// shaping); then the frames wait until the shapes are ready. False when they are.
+    /// shaping); then the frames wait until the shapes are ready. A round that gave texts
+    /// is followed by another, at most [`PREPARE_ROUNDS`]: with the widths of the shapes,
+    /// the lines wrap, and the build measures their parts (the shapes of the parts were
+    /// the most of a People warm-up build on the Apple TV HD). False when they are ready.
     fn prepare_step(
         &mut self,
         play: &Play,
@@ -968,18 +1005,32 @@ impl Ui {
         key: MeasureKey,
     ) -> bool {
         let length = play.journal().len();
-        let done = match self.modal.prepared {
-            Prepared::Sections(prepared, prepared_length, done)
-                if (prepared, prepared_length) == (key, length) =>
-            {
-                done
-            }
-            _ => 0,
+        let (round, done, sent) = match self.modal.prepared {
+            Prepared::Sections {
+                key: prepared,
+                length: prepared_length,
+                round,
+                done,
+                sent,
+            } if (prepared, prepared_length) == (key, length) => (round, done, sent),
+            _ => (0, 0, false),
         };
         let Some(&section) = Section::ALL.get(done) else {
-            return self.painter.preparing();
+            if self.painter.preparing() {
+                return true;
+            }
+            if !sent || round + 1 >= PREPARE_ROUNDS {
+                return false;
+            }
+            self.modal.prepared = Prepared::Sections {
+                key,
+                length,
+                round: round + 1,
+                done: 0,
+                sent: false,
+            };
+            return true;
         };
-        self.modal.prepared = Prepared::Sections(key, length, done + 1);
         let saved = self.modal.journal.clone();
         if self.modal.journal.section() != section {
             let _ = self.modal.journal.set_section(section);
@@ -988,12 +1039,20 @@ impl Ui {
             self.pad_family(self.tracker.gamepad_id()),
             self.platform.key_style(),
         );
-        let all = Cell::new(true);
-        let _ = self.journal_out_of(play, play.journal(), layout, input, keys, Some(&all));
+        let notes = PrepareNotes::new();
+        let _ = self.journal_out_of(play, play.journal(), layout, input, keys, Some(&notes));
         self.modal.journal = saved;
-        if !all.get() {
-            self.modal.prepared = Prepared::NoThread;
-        }
+        self.modal.prepared = if notes.all.get() {
+            Prepared::Sections {
+                key,
+                length,
+                round,
+                done: done + 1,
+                sent: sent || notes.sent.get(),
+            }
+        } else {
+            Prepared::NoThread
+        };
         true
     }
 
