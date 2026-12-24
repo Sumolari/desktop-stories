@@ -585,6 +585,64 @@ impl JournalScreen {
         Self::default()
     }
 
+    /// True when a build of this state makes what a build of `other` makes, with the same
+    /// state after it: as `==`, but the fields that only hold what the last build gave
+    /// (the People page count and the focus order) do not count. The kept builds of the
+    /// warm-up then serve the states that differ only in them (`Ui::journal_out_of`): on
+    /// the Apple TV HD a swipe over the tabs built each section again (5 ms), as their kept
+    /// builds came from the closed journal, with no People page count yet.
+    #[must_use]
+    pub fn builds_as(&self, other: &Self) -> bool {
+        let Self {
+            section,
+            page,
+            page_count: _,
+            form,
+            seed,
+            kept_decor,
+            marked,
+            last_len,
+            pending_zone,
+            focus,
+            pointer_focus,
+            on_tabs,
+            focus_order: _,
+            terrains,
+            hints,
+            map,
+        } = self;
+        *section == other.section
+            && *page == other.page
+            && *form == other.form
+            && *seed == other.seed
+            && *kept_decor == other.kept_decor
+            && *marked == other.marked
+            && *last_len == other.last_len
+            && *pending_zone == other.pending_zone
+            && *focus == other.focus
+            && *pointer_focus == other.pointer_focus
+            && *on_tabs == other.on_tabs
+            && *terrains == other.terrains
+            && *hints == other.hints
+            && *map == other.map
+    }
+
+    /// The state that a build of this state leaves, from `after`: the state after a build
+    /// of a state that [`Self::builds_as`] this one. Only a People build sets the page
+    /// count; the other sections keep the page count of this state.
+    #[must_use]
+    pub fn after_kept_build(&self, after: &Self) -> Self {
+        let page_count = if after.section == Section::People {
+            after.page_count
+        } else {
+            self.page_count
+        };
+        Self {
+            page_count,
+            ..after.clone()
+        }
+    }
+
     /// The zones of `zones` whose terrain the screen does not keep yet, each once.
     pub fn missing_terrains(&self, zones: impl IntoIterator<Item = u16>) -> Vec<u16> {
         let missing: std::collections::BTreeSet<u16> = zones

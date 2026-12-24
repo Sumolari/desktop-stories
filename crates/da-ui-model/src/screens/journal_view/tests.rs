@@ -148,6 +148,34 @@ fn the_form_follows_the_window() {
 
 use super::book::Frame;
 
+/// A state that differs from another only in what the last build gave (the People page
+/// count, the focus order) builds the same, and [`JournalScreen::after_kept_build`] gives the
+/// state that its own build leaves: the warm-up builds of one serve the other.
+#[test]
+fn the_page_count_and_the_focus_order_do_not_change_a_build() {
+    let fixture = Fixture::new(1440.0, 900.0, many_talks(20));
+    let mut screen = JournalScreen::new();
+    fixture.build(&mut screen);
+    assert!(screen.page_count() > 3, "the People pages are counted");
+    for section in [Section::People, Section::Hints, Section::Map] {
+        let _ = screen.set_section(section);
+        fixture.build(&mut screen);
+        let mut other = screen.clone();
+        other.page_count = 0;
+        other.focus_order.clear();
+        assert_ne!(other, screen);
+        assert!(other.builds_as(&screen), "{section:?}");
+        let (mut built, mut other_built) = (screen.clone(), other.clone());
+        let (out, other_out) = (fixture.build(&mut built), fixture.build(&mut other_built));
+        assert_eq!(out.part, other_out.part, "{section:?}");
+        assert_eq!(out.node, other_out.node, "{section:?}");
+        assert_eq!(other.after_kept_build(&built), other_built, "{section:?}");
+    }
+    let mut other = screen.clone();
+    other.page += 2;
+    assert!(!other.builds_as(&screen), "the page counts");
+}
+
 #[test]
 fn the_book_turns_two_pages_and_the_page_form_one() {
     let fixture = Fixture::new(1440.0, 900.0, many_talks(20));

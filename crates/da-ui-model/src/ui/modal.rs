@@ -719,15 +719,14 @@ impl Ui {
             focus_look: self.focus_look.is_some(),
         });
         let kept = inputs.as_ref().and_then(|inputs| {
-            self.modal
-                .kept_builds
-                .iter()
-                .position(|kept| kept.inputs == *inputs && kept.before == self.modal.journal)
+            self.modal.kept_builds.iter().position(|kept| {
+                kept.inputs == *inputs && kept.before.builds_as(&self.modal.journal)
+            })
         });
         if let Some(at) = kept {
             // The build stays: a preview that changes nothing builds the same state again.
             let kept = self.modal.kept_builds.remove(at);
-            self.modal.journal = kept.after.clone();
+            self.modal.journal = self.modal.journal.after_kept_build(&kept.after);
             let out = kept.out.clone();
             self.modal.kept_builds.push(kept);
             return out;
