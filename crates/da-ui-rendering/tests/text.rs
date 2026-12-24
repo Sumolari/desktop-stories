@@ -525,3 +525,43 @@ fn prepared_texts_measure_and_draw_as_texts_shaped_here() {
         }
     }
 }
+
+/// The glyph images of the thread of `make_later` are those that the UI thread makes, and a
+/// line that is sent is not sent again while the thread works or once its glyphs are kept.
+#[test]
+fn the_glyph_thread_makes_the_glyph_images_of_the_ui_thread() {
+    let (made, here) = (Text::new(), Text::new());
+    let lines: Vec<TextLine> = [
+        (FontFamily::Alegreya, 400, 24.0, 3.25),
+        (FontFamily::AlegreyaItalic, 700, 18.0, 7.5),
+        (FontFamily::JosefinSans, 600, 40.0, 0.6),
+    ]
+    .into_iter()
+    .map(|(family, weight, size, x)| {
+        line(
+            x,
+            5.0,
+            vec![span(SAMPLE, style(family, weight, size, 0.0), INK)],
+            None,
+        )
+    })
+    .collect();
+    for line in &lines {
+        assert!(made.make_later(line), "the thread starts");
+        assert!(made.make_later(line), "the line waits");
+    }
+    let start = std::time::Instant::now();
+    while made.take_made() {
+        assert!(start.elapsed().as_secs() < 30, "the thread ends its work");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    for line in &lines {
+        assert!(made.make_later(line), "the glyphs are kept");
+        assert!(!made.take_made(), "nothing was sent again");
+        let glyphs = made.layout_line(line).glyphs;
+        assert_eq!(glyphs, here.layout_line(line).glyphs);
+        for glyph in glyphs {
+            assert_eq!(made.glyph_image(glyph.key), here.glyph_image(glyph.key));
+        }
+    }
+}

@@ -1517,7 +1517,8 @@ impl Renderer for GpuRenderer {
     /// Queues the warm-up of `scene` in pieces of about one frame of work on the Apple TV
     /// HD ([`Self::warm_step`]): first the drawing items in groups of [`WARM_COST`], with
     /// no clips and layers (they fill the caches: glyphs, shadow masks, meshes and scaled
-    /// images; a thread makes the new shadow masks, and the pieces wait for it), then each
+    /// images; threads make the new shadow masks and glyph images, and the pieces wait for
+    /// them), then each
     /// of its layers with a cache key that [`LayerCache`] does not have
     /// yet. The frame that shows those layers then draws only their pictures (the sections
     /// of the journal).
@@ -1541,11 +1542,16 @@ impl Renderer for GpuRenderer {
                         continue;
                     }
                     DrawItem::Shadow(shadow) if self.shadows.make_later(shadow) => {}
+                    DrawItem::Text(line) => {
+                        if let Some(text) = &self.text {
+                            let _ = text.make_later(line);
+                        }
+                        leaves.push(item.clone());
+                    }
                     DrawItem::FillRect { .. }
                     | DrawItem::Image(_)
                     | DrawItem::Fill { .. }
                     | DrawItem::Stroke { .. }
-                    | DrawItem::Text(_)
                     | DrawItem::Shadow(_)
                     | DrawItem::ImageShadow(_) => leaves.push(item.clone()),
                     _ => {}
@@ -1588,8 +1594,10 @@ impl Renderer for GpuRenderer {
     }
 
     fn warm_step(&mut self) -> bool {
-        // The pieces wait for the masks of the thread (`ShadowDraw::make_later`).
-        if self.shadows.take_made(&self.ctx) {
+        // The pieces wait for the masks and the glyph images of the threads
+        // (`ShadowDraw::make_later`, `Text::make_later`).
+        let glyphs = self.text.as_ref().is_some_and(|text| text.take_made());
+        if self.shadows.take_made(&self.ctx) || glyphs {
             return true;
         }
         while let Some(next) = self.warm_queue.pop_front() {

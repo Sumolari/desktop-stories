@@ -9,6 +9,7 @@
 //! The line box: a line is `LINE_HEIGHT_EM` × (largest span size) high, and the glyphs are
 //! centered in it (ascent + descent in the middle, as CSS half-leading).
 
+mod glyph_maker;
 mod glyphs;
 mod paragraph;
 mod shaper;
@@ -187,6 +188,8 @@ struct State {
     device_pixel_ratio: f32,
     /// Made at the first [`TextMeasure::prepare`]; `Err` when there is no thread for it.
     shaper: Option<Result<shaper::Shaper, ()>>,
+    /// Made at the first [`Text::make_later`]; `Err` when there is no thread for it.
+    glyph_maker: Option<Result<glyph_maker::GlyphMaker, ()>>,
 }
 
 impl Default for Text {
@@ -360,6 +363,57 @@ impl Text {
         self.state.borrow_mut().glyph(key)
     }
 
+    /// Sends `line` to a thread that shapes it and makes the images of its glyphs, if some
+    /// of them are not kept yet; [`Self::take_made`] keeps them. False when there is no
+    /// thread for it (the web).
+    pub fn make_later(&self, line: &TextLine) -> bool {
+        let state = &mut *self.state.borrow_mut();
+        let key = line_key(line);
+        let glyphs: Vec<GlyphKey> = match state.lines.get(&key) {
+            Some(shape) => glyph_keys(shape, line).collect(),
+            None => Vec::new(),
+        };
+        let Ok(maker) = state
+            .glyph_maker
+            .get_or_insert_with(glyph_maker::GlyphMaker::start)
+        else {
+            return false;
+        };
+        let known =
+            |glyph: &GlyphKey| state.glyphs.contains_key(glyph) || maker.waiting.contains(glyph);
+        let shaped = state.lines.contains_key(&key) || maker.shapes(&key);
+        if shaped && glyphs.iter().all(known) {
+            return true;
+        }
+        if !maker.send(line, key, &glyphs) {
+            state.glyph_maker = Some(Err(()));
+            return false;
+        }
+        true
+    }
+
+    /// Keeps the shapes and glyph images that the thread of [`Self::make_later`] made. True
+    /// while it makes more.
+    pub fn take_made(&self) -> bool {
+        let state = &mut *self.state.borrow_mut();
+        let Some(Ok(maker)) = &mut state.glyph_maker else {
+            return false;
+        };
+        let (ready, waiting) = maker.take();
+        if waiting.is_none() {
+            state.glyph_maker = Some(Err(()));
+        }
+        for (key, shape, images) in ready {
+            if !state.lines.contains_key(&key) {
+                state.keep_line(key, shape);
+            }
+            for (glyph, image) in images {
+                state.keep_glyph(glyph, image);
+            }
+        }
+        waiting.unwrap_or(false)
+    }
+
     /// Draws `line` into `target`: first the bands of the spans, then the glyphs. With
     /// `clip`, each pixel is multiplied by the mask value (the mask has the size of
     /// `target`).
@@ -446,6 +500,16 @@ fn is_paragraph_end(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\u{1c}'..='\u{1e}' | '\u{85}' | '\u{2029}')
 }
 
+/// The keys of the glyph images of `line` with the shape `shape` (as [`Text::layout_line`]
+/// places them: the subpixel offset is part of the key).
+fn glyph_keys<'a>(shape: &'a LineShape, line: &TextLine) -> impl Iterator<Item = GlyphKey> + 'a {
+    let at = (line.origin.x, line.origin.y + shape.baseline);
+    shape
+        .glyphs
+        .iter()
+        .map(move |glyph| GlyphKey(glyph.physical(at, 1.0).cache_key))
+}
+
 fn line_key(line: &TextLine) -> RunKey {
     RunKey::new(
         line.spans
@@ -482,6 +546,7 @@ impl State {
             glyphs: HashMap::default(),
             device_pixel_ratio: 1.0,
             shaper: None,
+            glyph_maker: None,
         }
     }
 
@@ -605,10 +670,14 @@ impl State {
             .get_image_uncached(&mut self.fonts, key.0)
             .and_then(GlyphImage::from_swash)
             .map(Arc::new);
+        self.keep_glyph(key, image.clone());
+        image
+    }
+
+    fn keep_glyph(&mut self, key: GlyphKey, image: Option<Arc<GlyphImage>>) {
         if self.glyphs.len() >= CACHE_LIMIT {
             self.glyphs.clear();
         }
-        self.glyphs.insert(key, image.clone());
-        image
+        self.glyphs.insert(key, image);
     }
 }
