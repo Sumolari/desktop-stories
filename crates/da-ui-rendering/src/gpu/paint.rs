@@ -187,6 +187,18 @@ impl PathDraw {
         self.meshes.stats()
     }
 
+    /// Sends the mesh of the fill (no `stroke`) or stroke of `shape` to a thread
+    /// ([`MeshCache::make_later`]).
+    pub fn make_later(&mut self, shape: &Shape, stroke: Option<&Stroke>) -> bool {
+        let kind = stroke.map_or(MeshKind::Fill, MeshKind::Stroke);
+        self.meshes.make_later(shape, kind, self.scale)
+    }
+
+    /// Keeps the meshes that the thread made. True while it makes more.
+    pub fn take_made(&mut self) -> bool {
+        self.meshes.take_made()
+    }
+
     /// Adds the fill of `shape` with `paint`. An empty range if it draws nothing.
     pub fn push_fill(&mut self, ctx: &GpuContext, shape: &Shape, paint: &Paint) -> Range<u32> {
         let mesh = self.meshes.get(shape, MeshKind::Fill, self.scale);

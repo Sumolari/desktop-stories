@@ -1517,8 +1517,8 @@ impl Renderer for GpuRenderer {
     /// Queues the warm-up of `scene` in pieces of about one frame of work on the Apple TV
     /// HD ([`Self::warm_step`]): first the drawing items in groups of [`WARM_COST`], with
     /// no clips and layers (they fill the caches: glyphs, shadow masks, meshes and scaled
-    /// images; threads make the new shadow masks and glyph images, and the pieces wait for
-    /// them), then each
+    /// images; threads make the new shadow masks, glyph images and path meshes, and the
+    /// pieces wait for them), then each
     /// of its layers with a cache key that [`LayerCache`] does not have
     /// yet. The frame that shows those layers then draws only their pictures (the sections
     /// of the journal).
@@ -1548,10 +1548,22 @@ impl Renderer for GpuRenderer {
                         }
                         leaves.push(item.clone());
                     }
+                    // With its mesh on the thread, a fill or stroke needs a piece only for
+                    // the picture of its paint: the copy of the vertices of 3 large fills
+                    // took 4 ms of a piece on the Apple TV HD.
+                    DrawItem::Fill { shape, paint } => {
+                        if !self.paths.make_later(shape, None) || has_picture(paint) {
+                            leaves.push(item.clone());
+                        }
+                    }
+                    DrawItem::Stroke { shape, stroke } => {
+                        if !self.paths.make_later(shape, Some(stroke)) || has_picture(&stroke.paint)
+                        {
+                            leaves.push(item.clone());
+                        }
+                    }
                     DrawItem::FillRect { .. }
                     | DrawItem::Image(_)
-                    | DrawItem::Fill { .. }
-                    | DrawItem::Stroke { .. }
                     | DrawItem::Shadow(_)
                     | DrawItem::ImageShadow(_) => leaves.push(item.clone()),
                     _ => {}
@@ -1594,10 +1606,11 @@ impl Renderer for GpuRenderer {
     }
 
     fn warm_step(&mut self) -> bool {
-        // The pieces wait for the masks and the glyph images of the threads
-        // (`ShadowDraw::make_later`, `Text::make_later`).
+        // The pieces wait for the masks, glyph images and path meshes of the threads
+        // (`ShadowDraw::make_later`, `Text::make_later`, `PathDraw::make_later`).
         let glyphs = self.text.as_ref().is_some_and(|text| text.take_made());
-        if self.shadows.take_made(&self.ctx) || glyphs {
+        let meshes = self.paths.take_made();
+        if self.shadows.take_made(&self.ctx) || glyphs || meshes {
             return true;
         }
         while let Some(next) = self.warm_queue.pop_front() {
@@ -1636,6 +1649,15 @@ const WARM_COST: usize = 24;
 const BAND_COST: usize = 4 * WARM_COST;
 /// The most bands of one picture.
 const MAX_BANDS: usize = 8;
+
+/// True when `paint` draws a picture that the path draw makes at its first use (line
+/// patterns and noise).
+const fn has_picture(paint: &da_ui_model::Paint) -> bool {
+    matches!(
+        paint,
+        da_ui_model::Paint::Lines(_) | da_ui_model::Paint::Noise { .. }
+    )
+}
 
 /// The cost of `item` in a warm-up piece: about one unit for each new glyph (a text line
 /// costs its characters), a whole piece for a shadow (a blur on the CPU).

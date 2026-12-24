@@ -6,8 +6,9 @@
 //! `lyon` strokes each dash. The meshes are in scene pixels; [`MeshCache`] keeps them by shape,
 //! stroke and scale.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 
 use da_ui_model::{LineCap, LineJoin, PathCmd, Shape, Stroke};
 use lyon_tessellation::math::point;
@@ -159,6 +160,8 @@ pub enum MeshKind<'a> {
 /// The meshes of the last frames, by shape, stroke and scale. When it has more than
 /// `capacity` meshes, it removes the quarter of the meshes that were not used for the longest time.
 pub struct MeshCache {
+    /// Made at the first [`Self::make_later`]; `Err` when there is no thread for it.
+    maker: Option<Result<Maker, ()>>,
     capacity: usize,
     clock: u64,
     meshes: HashMap<Vec<u32>, (u64, Option<Arc<Mesh>>)>,
@@ -172,6 +175,7 @@ impl MeshCache {
     #[must_use]
     pub fn new(capacity: usize) -> Self {
         Self {
+            maker: None,
             capacity: capacity.max(1),
             clock: 0,
             meshes: HashMap::new(),
@@ -192,12 +196,68 @@ impl MeshCache {
             return mesh.clone();
         }
         self.misses += 1;
-        let mesh = match kind {
-            MeshKind::Fill => fill(shape, scale),
-            MeshKind::Stroke(stroke_style) => stroke(shape, stroke_style, scale),
+        let mesh = make(shape, kind, scale);
+        let key = self.key.clone();
+        self.keep(key, mesh.clone());
+        mesh
+    }
+
+    /// Sends the mesh of `shape` for `kind` at `scale` to a thread that makes it, if it is
+    /// not kept yet; [`Self::take_made`] keeps it. False when there is no thread for it.
+    pub fn make_later(&mut self, shape: &Shape, kind: MeshKind<'_>, scale: f32) -> bool {
+        write_key(&mut self.key, shape, kind, scale);
+        if self.meshes.contains_key(self.key.as_slice()) {
+            return true;
         }
-        .filter(|mesh| !mesh.indices.is_empty())
-        .map(Arc::new);
+        let Ok(maker) = self.maker.get_or_insert_with(Maker::start) else {
+            return false;
+        };
+        if maker.waiting.contains(self.key.as_slice()) {
+            return true;
+        }
+        let stroke = match kind {
+            MeshKind::Fill => None,
+            MeshKind::Stroke(stroke) => Some(stroke.clone()),
+        };
+        let job = (self.key.clone(), shape.clone(), stroke, scale);
+        if maker.jobs.send(job).is_err() {
+            self.maker = Some(Err(()));
+            return false;
+        }
+        maker.waiting.insert(self.key.clone());
+        true
+    }
+
+    /// Keeps the meshes that the thread of [`Self::make_later`] made. True while it makes
+    /// more.
+    pub fn take_made(&mut self) -> bool {
+        let Some(Ok(maker)) = &mut self.maker else {
+            return false;
+        };
+        let mut made = Vec::new();
+        let more = loop {
+            match maker.done.try_recv() {
+                Ok((key, mesh)) => {
+                    maker.waiting.remove(&key);
+                    made.push((key, mesh));
+                }
+                Err(TryRecvError::Empty) => break !maker.waiting.is_empty(),
+                Err(TryRecvError::Disconnected) => {
+                    self.maker = Some(Err(()));
+                    break false;
+                }
+            }
+        };
+        for (key, mesh) in made {
+            self.clock += 1;
+            if !self.meshes.contains_key(&key) {
+                self.keep(key, mesh);
+            }
+        }
+        more
+    }
+
+    fn keep(&mut self, key: Vec<u32>, mesh: Option<Arc<Mesh>>) {
         if self.meshes.len() >= self.capacity {
             // Drop the oldest quarter at once: a search of the oldest mesh for each new mesh
             // is slow when a new screen makes many meshes.
@@ -206,9 +266,7 @@ impl MeshCache {
             let (_, &mut last_dropped, _) = used.select_nth_unstable(cut);
             self.meshes.retain(|_, (used, _)| *used > last_dropped);
         }
-        self.meshes
-            .insert(self.key.clone(), (self.clock, mesh.clone()));
-        mesh
+        self.meshes.insert(key, (self.clock, mesh));
     }
 
     /// The count of meshes in the cache.
@@ -230,6 +288,56 @@ impl MeshCache {
 
     pub fn clear(&mut self) {
         self.meshes.clear();
+    }
+}
+
+/// The mesh of `shape` for `kind` at `scale`; `None` if it gives no triangles.
+fn make(shape: &Shape, kind: MeshKind<'_>, scale: f32) -> Option<Arc<Mesh>> {
+    match kind {
+        MeshKind::Fill => fill(shape, scale),
+        MeshKind::Stroke(stroke_style) => stroke(shape, stroke_style, scale),
+    }
+    .filter(|mesh| !mesh.indices.is_empty())
+    .map(Arc::new)
+}
+
+/// A mesh to make: its key, the shape, the stroke (none for a fill) and the scale.
+type Job = (Vec<u32>, Shape, Option<Stroke>, f32);
+
+/// The thread of [`MeshCache::make_later`] (3 fills of the journal took 4 ms of a frame on the
+/// Apple TV HD).
+struct Maker {
+    jobs: Sender<Job>,
+    done: Receiver<(Vec<u32>, Option<Arc<Mesh>>)>,
+    waiting: HashSet<Vec<u32>>,
+}
+
+impl Maker {
+    #[cfg(target_family = "wasm")]
+    fn start() -> Result<Self, ()> {
+        Err(())
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn start() -> Result<Self, ()> {
+        let (jobs, todo) = std::sync::mpsc::channel::<Job>();
+        let (made, done) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("path meshes".to_owned())
+            .spawn(move || {
+                for (key, shape, stroke, scale) in todo {
+                    let kind = stroke.as_ref().map_or(MeshKind::Fill, MeshKind::Stroke);
+                    if made.send((key, make(&shape, kind, scale))).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|_| ())?;
+        Ok(Self {
+            jobs,
+            done,
+            waiting: HashSet::new(),
+        })
     }
 }
 
@@ -321,7 +429,7 @@ fn write_key(key: &mut Vec<u32>, shape: &Shape, kind: MeshKind<'_>, scale: f32) 
 mod tests {
     use da_ui_model::{Dash, Paint, PathCmd, PointF, Radii, RectF, Rgba, Shape, Stroke};
 
-    use super::{MeshCache, MeshKind, fill, stroke};
+    use super::{MeshCache, MeshKind, fill, make, stroke};
 
     fn inside(mesh: &super::Mesh, left: f32, top: f32, right: f32, bottom: f32) -> bool {
         mesh.vertices.iter().all(|[x, y]| {
@@ -452,5 +560,38 @@ mod tests {
         let (hits, misses) = cache.stats();
         cache.get(&c, MeshKind::Fill, 1.0);
         assert_eq!(cache.stats(), (hits + 1, misses));
+    }
+
+    /// The meshes of the thread are those that `get` makes, and `get` then finds them.
+    #[test]
+    fn the_thread_makes_the_meshes_that_get_finds() {
+        let mut cache = MeshCache::new(16);
+        let star = Shape::Path(vec![
+            PathCmd::MoveTo(PointF::new(10.0, 0.0)),
+            PathCmd::LineTo(PointF::new(13.0, 20.0)),
+            PathCmd::LineTo(PointF::new(0.0, 7.0)),
+            PathCmd::LineTo(PointF::new(20.0, 7.0)),
+            PathCmd::LineTo(PointF::new(7.0, 20.0)),
+            PathCmd::Close,
+        ]);
+        let line = Stroke::new(3.0, Paint::Solid(Rgba::rgb(0, 0, 0)));
+        let kinds = [MeshKind::Fill, MeshKind::Stroke(&line)];
+        for kind in kinds {
+            assert!(cache.make_later(&star, kind, 1.5), "the thread starts");
+            assert!(cache.make_later(&star, kind, 1.5), "the mesh waits");
+        }
+        let start = std::time::Instant::now();
+        while cache.take_made() {
+            assert!(start.elapsed().as_secs() < 30, "the thread ends its work");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(cache.len(), 2);
+        for kind in kinds {
+            let made = cache.get(&star, kind, 1.5).expect("a mesh");
+            let here = make(&star, kind, 1.5).expect("a mesh");
+            assert_eq!(made.vertices, here.vertices);
+            assert_eq!(made.indices, here.indices);
+        }
+        assert_eq!(cache.stats(), (2, 0), "no mesh is made again");
     }
 }
