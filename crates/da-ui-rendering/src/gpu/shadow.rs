@@ -176,6 +176,10 @@ pub struct ShadowDraw {
     fresh: HashSet<CacheKey>,
 }
 
+/// The most mask textures that one [`ShadowDraw::take_made`] makes: in the journal warm-up,
+/// one step that took all made masks took 6 ms on the Apple TV HD.
+const MASKS_PER_TAKE: usize = 8;
+
 /// The mask of a shadow, and for an inner shadow the coverage of its shape.
 type Masks = (ShadowMask, Option<ShadowMask>);
 
@@ -294,18 +298,24 @@ impl ShadowDraw {
         true
     }
 
-    /// Keeps the masks that the thread made. True while it makes more.
+    /// Keeps the masks that the thread made, [`MASKS_PER_TAKE`] at most (more wait for the
+    /// next call). True while it makes more, or more wait.
     pub fn take_made(&mut self, ctx: &GpuContext) -> bool {
         let Some(Ok(maker)) = &mut self.maker else {
             return false;
         };
+        let mut count = 0;
         loop {
+            if count >= MASKS_PER_TAKE {
+                return true;
+            }
             match maker.done.try_recv() {
                 Ok((key, masks)) => {
                     maker.waiting.remove(&key);
                     if let Some(masks) = masks
                         && !self.entries.contains_key(&key)
                     {
+                        count += 1 + usize::from(masks.1.is_some());
                         self.entries.insert(key, Entry::of_masks(ctx, masks));
                         self.fresh.insert(key);
                     }
@@ -701,4 +711,58 @@ fn upload(ctx: &GpuContext, alpha: &[u8], width: u32, height: u32) -> GpuMask {
 
 fn unit(value: u8) -> f32 {
     f32::from(value) / 255.0
+}
+
+#[cfg(test)]
+mod tests {
+    use da_ui_model::{CacheKey, PointF, RectF, Rgba, Shadow, Shape};
+
+    use super::{MASKS_PER_TAKE, ShadowDraw};
+    use crate::gpu::{GpuContext, Headless, headless};
+
+    /// One take makes [`MASKS_PER_TAKE`] masks at most, and the next takes make the rest.
+    #[test]
+    fn a_take_makes_a_few_masks_and_the_next_takes_the_rest() {
+        let Some(Headless { device, queue, .. }) =
+            pollster::block_on(headless()).expect("the adapter gives a device")
+        else {
+            return;
+        };
+        let ctx = GpuContext::new(device, queue);
+        let mut shadows = ShadowDraw::new(&ctx);
+        let count = 3 * MASKS_PER_TAKE;
+        for index in 0..count {
+            let width = f32::from(u16::try_from(index).unwrap());
+            let shadow = Shadow {
+                cache: CacheKey(u64::try_from(index).unwrap() + 1),
+                shape: Shape::Rect(RectF::new(0.0, 0.0, 20.0 + width, 10.0)),
+                offset: PointF::new(0.0, 0.0),
+                blur_px: 4.0,
+                spread_px: 0.0,
+                color: Rgba::rgb(0, 0, 0),
+                inset: false,
+            };
+            assert!(shadows.make_later(&shadow), "the thread takes the mask");
+        }
+        // The thread makes all masks before the first take.
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let start = std::time::Instant::now();
+        let mut takes = Vec::new();
+        loop {
+            let before = shadows.cached();
+            let more = shadows.take_made(&ctx);
+            takes.push(shadows.cached() - before);
+            if !more {
+                break;
+            }
+            assert!(start.elapsed().as_secs() < 30, "the thread makes the masks");
+            std::thread::yield_now();
+        }
+        assert_eq!(takes[0], MASKS_PER_TAKE, "the first take: {takes:?}");
+        assert!(
+            takes.iter().all(|&made| made <= MASKS_PER_TAKE),
+            "{takes:?}"
+        );
+        assert_eq!(shadows.cached(), count);
+    }
 }
