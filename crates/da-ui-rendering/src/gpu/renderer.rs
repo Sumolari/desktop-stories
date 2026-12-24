@@ -1526,7 +1526,8 @@ impl Renderer for GpuRenderer {
     }
 
     /// Queues the warm-up of `scene` in pieces of about one frame of work on the Apple TV
-    /// HD ([`Self::warm_step`]): first the drawing items in groups of [`WARM_COST`], with
+    /// HD ([`Self::warm_step`]): first each blur (it makes the targets of the blur), then the
+    /// drawing items in groups of [`WARM_COST`], with
     /// no clips and layers (they fill the caches: glyphs, shadow masks, meshes and scaled
     /// images; threads make the new shadow masks, glyph images and path meshes, and the
     /// pieces wait for them), then each
@@ -1539,7 +1540,16 @@ impl Renderer for GpuRenderer {
         }
         let (rest, new_layers) = self.split_new_layers(scene);
         let size = (scene.width, scene.height);
+        let one_part = |items: Vec<DrawItem>| Scene {
+            parts: vec![Part {
+                id: da_ui_model::PartId(0),
+                bounds: scene.rect(),
+                items,
+            }],
+            ..Scene::new(scene.width, scene.height)
+        };
         let mut leaves = Vec::new();
+        let mut blurs = Vec::new();
         for part in rest.parts.iter().chain(&new_layers.parts) {
             let mut index = 0;
             while let Some(item) = part.items.get(index) {
@@ -1577,20 +1587,16 @@ impl Renderer for GpuRenderer {
                     | DrawItem::Image(_)
                     | DrawItem::Shadow(_)
                     | DrawItem::ImageShadow(_) => leaves.push(item.clone()),
+                    // A piece of its own makes the targets of the blur, which the pool
+                    // keeps: the first frame of the pause menu made them (1.3 ms on the
+                    // Apple TV HD).
+                    DrawItem::Backdrop(_) => blurs.push(one_part(vec![item.clone()])),
                     _ => {}
                 }
                 index += 1;
             }
         }
-        let one_part = |items: Vec<DrawItem>| Scene {
-            parts: vec![Part {
-                id: da_ui_model::PartId(0),
-                bounds: scene.rect(),
-                items,
-            }],
-            ..Scene::new(scene.width, scene.height)
-        };
-        let mut prepare = Vec::new();
+        let mut prepare = blurs;
         let mut group = Vec::new();
         let mut cost = 0;
         for item in leaves {
@@ -1918,7 +1924,7 @@ impl GpuRenderer {
                 .flat_map(|part| &part.items)
                 .any(|item| matches!(item, DrawItem::PushLayer(_) | DrawItem::Backdrop(_)))
         };
-        let below_top = scene.parts.len() - 1;
+        let below_top = scene.parts.len().saturating_sub(1);
         let after_backdrop = scene.parts[..below_top]
             .iter()
             .rposition(|part| {
@@ -2213,6 +2219,54 @@ mod tests {
     fn gpu() -> Option<GpuRenderer> {
         let Headless { device, queue, .. } = pollster::block_on(headless()).ok()??;
         Some(GpuRenderer::new(GpuContext::new(device, queue)))
+    }
+
+    /// The warm-up makes the targets of a blur: the first frame with the blur takes them
+    /// from the pool (the first frame of the pause menu made them).
+    #[test]
+    fn the_warm_up_makes_the_targets_of_a_blur() {
+        let Some(mut renderer) = gpu() else {
+            return;
+        };
+        let (width, height) = (96, 64);
+        let fill = |x, color| DrawItem::FillRect {
+            rect: IntRect::new(x, 0, 24, 64),
+            color,
+        };
+        let scene = Scene {
+            parts: vec![Part {
+                id: PartId(1),
+                bounds: IntRect::new(0, 0, width, height),
+                items: vec![
+                    fill(0, Rgba::rgb(200, 40, 40)),
+                    DrawItem::Backdrop(da_ui_model::Backdrop {
+                        rect: IntRect::new(0, 0, width, height),
+                        sigma: 12.0,
+                        tint: Rgba {
+                            a: 80,
+                            ..Rgba::rgb(0, 0, 0)
+                        },
+                    }),
+                    fill(40, Rgba::rgb(40, 40, 200)),
+                ],
+            }],
+            ..Scene::new(width, height)
+        };
+        let plain = Scene::new(width, height);
+        renderer
+            .render(&plain, &Damage::full(width, height))
+            .expect("a frame");
+        renderer.warm(&scene);
+        while renderer.warm_step() {}
+        renderer
+            .render(&plain, &Damage::full(width, height))
+            .expect("a frame");
+        let pooled = |renderer: &GpuRenderer| renderer.pool.free.len() + renderer.pool.used.len();
+        let before = pooled(&renderer);
+        renderer
+            .render(&scene, &Damage::full(width, height))
+            .expect("a frame");
+        assert_eq!(pooled(&renderer), before, "the frame made no new target");
     }
 
     fn scene(rotation_deg: f32) -> Scene {
