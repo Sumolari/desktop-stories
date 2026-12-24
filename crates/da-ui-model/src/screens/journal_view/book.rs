@@ -1273,7 +1273,13 @@ fn decorate(
             .borrow_mut()
             .get_or_draw(key, |key| draw(&key.3))
     } else {
-        draw(&blocked)
+        // A build that only collects its texts (`Ui::tap_prepare`): the texts of these
+        // decorations were measured when they were kept.
+        let kept = state
+            .kept_decor
+            .borrow()
+            .any_of(frame, state.decorations, open_sides);
+        kept.unwrap_or_else(|| draw(&blocked))
     };
     for (at, marks) in begun.marks_at.iter().zip(drawn.marks).rev() {
         items.splice(*at..*at, marks);

@@ -183,8 +183,13 @@ impl HudPainter for Preparer<'_> {
 /// A journal state for the warm-up (`Ui::warm_journal`).
 #[derive(Clone, Copy)]
 enum Preview {
-    /// A section of the closed journal, as it opens.
+    /// A section of the closed journal, as it opens (`Ui::follow_screens`): People, or Map
+    /// with the Map button.
     Closed(Section),
+    /// The build again of the last `Closed` preview from the state that its build gave,
+    /// when it gave a focus: the screen that opens builds again with its first focus
+    /// (`Ui::build_screens`).
+    Settle,
     /// A section with the focus on its tab.
     Tab(Section),
     /// A tap of a control of the Siri Remote (a press, or one focus step of a swipe), as
@@ -197,10 +202,10 @@ impl Preview {
     fn apply(self, journal: &mut JournalScreen, play: &Play, time: Duration) {
         match self {
             Self::Closed(section) => {
-                if section != journal.section() {
-                    let _ = journal.set_section(section);
-                }
+                journal.reset();
+                let _ = journal.set_section(section);
             }
+            Self::Settle => {}
             Self::Tab(section) => journal.preview_section(section),
             Self::Tap(control) => {
                 let _ = journal.remote_pad_down(control, play.binding_table(), time);
@@ -308,9 +313,9 @@ pub(super) struct Modal {
     /// The preview of [`Self::warmed`] whose texts went to [`TextMeasure::prepare`] (a tap
     /// moves the cursor of the map sheet to a place with new names).
     tap_prepared: Option<(WarmKey, usize)>,
-    /// The warm-up whose build of the shown section changed its state: after the last
-    /// preview, it builds the section again from the new state (`Ui::warm_journal`).
-    unsettled: Option<WarmKey>,
+    /// The state that the build of the last [`Preview::Closed`] gave, when it gave a focus:
+    /// the next preview, [`Preview::Settle`], builds it.
+    settle: Option<JournalScreen>,
     /// The world and the scene size of the text warm-up, and the journal lines that it
     /// shaped (`Ui::warm_journal`).
     measured: (Option<MeasureKey>, usize),
@@ -825,15 +830,15 @@ impl Ui {
         if done == 0 && self.measure_step(play, layout, input, (key.0, size)) {
             return None;
         }
-        let Some(preview) = self.open_previews(open).get(done).copied() else {
-            // The next build of the shown section (as the journal opens) starts from the
-            // state of its last build: a kept build of that state.
-            if self.modal.unsettled.take() == Some(key) {
-                let family = self.pad_family(self.tracker.gamepad_id());
-                let key_style = self.platform.key_style();
-                let _ = self.journal_out(play, layout, input, family, key_style);
-            }
-            return None;
+        let preview = self.open_previews(open).get(done).copied()?;
+        let settle = if matches!(preview, Preview::Settle) {
+            let Some(state) = self.modal.settle.take() else {
+                self.modal.warmed = Some((key, done + 1));
+                return self.warm_journal(play, layout, input, size, time);
+            };
+            Some(state)
+        } else {
+            None
         };
         if matches!(preview, Preview::Tap(_))
             && self.tap_prepare(play, layout, input, preview, (key, done), time)
@@ -842,9 +847,7 @@ impl Ui {
         }
         self.modal.warmed = Some((key, done + 1));
         let journal = &mut self.modal.journal;
-        // The build of the section that shows keeps its state, as the next build of it.
-        let saved = (!matches!(preview, Preview::Closed(section) if section == journal.section()))
-            .then(|| journal.clone());
+        let saved = journal.clone();
         let view = |journal: &JournalScreen| {
             (
                 journal.on_tabs(),
@@ -854,20 +857,20 @@ impl Ui {
             )
         };
         let shown = view(journal);
-        preview.apply(journal, play, time);
+        match settle {
+            Some(state) => *journal = state,
+            None => preview.apply(journal, play, time),
+        }
         // A tap in a section body (a move over the places of the map sheet) shows the
         // pictures of the page: only its build is of use (`Self::journal_out_of`).
         let pictures = !matches!(preview, Preview::Tap(_)) || view(journal) != shown;
         let family = self.pad_family(self.tracker.gamepad_id());
         let key_style = self.platform.key_style();
-        let before = saved.is_none().then(|| self.modal.journal.clone());
         let mut out = self.journal_out(play, layout, input, family, key_style);
-        if let Some(saved) = saved {
-            self.modal.journal = saved;
+        if matches!(preview, Preview::Closed(_)) {
+            self.modal.settle = out.focus.is_some().then(|| self.modal.journal.clone());
         }
-        if before.is_some_and(|before| before != self.modal.journal) {
-            self.modal.unsettled = Some(key);
-        }
+        self.modal.journal = saved;
 
         if !pictures {
             return None;
@@ -1098,7 +1101,9 @@ impl Ui {
         let sections =
             std::iter::once(current).chain(Section::ALL.into_iter().filter(|&one| one != current));
         if !open {
-            return sections.map(Preview::Closed).collect();
+            return sections
+                .flat_map(|section| [Preview::Closed(section), Preview::Settle])
+                .collect();
         }
         let pad = |button| Preview::Tap(Control::Gamepad(button));
         let taps = [

@@ -1826,6 +1826,22 @@ impl Kept {
         self.0.push((key, drawn.clone()));
         drawn
     }
+    /// The most recent kept decorations of the spread, whatever their blocked rects.
+    #[must_use]
+    pub fn any_of(
+        &self,
+        frame: &Frame,
+        decorations: &Decorations,
+        open_sides: bool,
+    ) -> Option<Drawn> {
+        self.0
+            .iter()
+            .rev()
+            .find(|((kept_frame, kept, open, _), _)| {
+                kept_frame == frame && kept == decorations && *open == open_sides
+            })
+            .map(|(_, drawn)| drawn.clone())
+    }
 }
 
 /// Places and draws the decorations of a spread in `space`.

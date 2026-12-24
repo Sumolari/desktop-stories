@@ -1569,7 +1569,9 @@ impl Renderer for GpuRenderer {
                     for piece in self.layer_pieces(&scene, part).into_iter().rev() {
                         self.warm_queue.push_front(Queued::Piece(piece));
                     }
-                    continue;
+                    // The split of a large layer took 4 to 5 ms on the Apple TV HD: its
+                    // first piece waits for the next step.
+                    return true;
                 }
             };
             if self.warm_now(&piece) {

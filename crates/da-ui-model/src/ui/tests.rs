@@ -2695,12 +2695,22 @@ mod siri_remote {
     #[test]
     #[ignore = "needs the original game files in binary/"]
     fn the_journal_opens_from_the_pause_menu_with_a_kept_build() {
+        journal_opens_from_the_pause_menu_with_a_kept_build(false);
+        journal_opens_from_the_pause_menu_with_a_kept_build(true);
+    }
+
+    /// With the map, the item under Items is Map: the journal opens on its Map section.
+    fn journal_opens_from_the_pause_menu_with_a_kept_build(with_map: bool) {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
         let read = |name: &str| std::fs::read(root.join(name)).unwrap();
         let game =
             da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
         let mut play = Play::new(game, 0);
         play.start_world().unwrap();
+        if with_map {
+            play.set_debug_mode(true);
+            assert!(play.debug_action("give-map", Duration::ZERO));
+        }
         let mut ui = ui(Viewport::new(1440.0, 900.0, 1.0));
         for _ in 0..1000 {
             let _ = ui.frame(&mut play, Duration::ZERO);
@@ -2717,18 +2727,27 @@ mod siri_remote {
         ui.event(&mut play, remote(&[PRESS]), ms(3000));
         ui.event(&mut play, remote(&[]), ms(3001));
         assert_eq!(ui.screens(), [ScreenId::Journal]);
-        let start = ui.modal.journal.clone();
-        let builds_of = |ui: &Ui| {
-            ui.modal
-                .kept_builds
-                .iter()
-                .filter(|kept| kept.before == start)
-                .count()
-        };
-        let kept = builds_of(&ui);
-        assert!(kept > 0, "a kept build of the state of the open");
+        let kept = ui.modal.kept_builds.len();
+        assert!(kept < 16, "room for one more kept build");
         let opened = ui.frame(&mut play, ms(3002)).scene.expect("a scene");
-        assert_eq!(builds_of(&ui), kept, "the open took a kept build");
+        assert_eq!(
+            ui.modal.kept_builds.len(),
+            kept,
+            "the open took a kept build"
+        );
+        let section = if with_map {
+            crate::screens::journal_view::Section::Map
+        } else {
+            crate::screens::journal_view::Section::People
+        };
+        assert_eq!(ui.journal_section(), section);
+        let start = ui
+            .modal
+            .kept_builds
+            .last()
+            .expect("the build of the open")
+            .before
+            .clone();
         let after = ui.modal.journal.clone();
         ui.modal.journal = start.clone();
         ui.modal.kept_builds.clear();

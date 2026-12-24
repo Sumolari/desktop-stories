@@ -84,6 +84,29 @@ pub fn map_prompts(
 
 /// The accessible name of a place: its state, its row and column, and the hero.
 pub(crate) fn place_name(view: CellView, index: usize, hero: bool) -> String {
+    type NameKey = (da_i18n::Language, &'static str, bool, usize, bool);
+    thread_local! {
+        /// Each build of the Map section names all the places: Fluent made about 10 % of
+        /// the journal builds on the Apple TV HD.
+        static NAMES: std::cell::RefCell<std::collections::HashMap<NameKey, String>> =
+            std::cell::RefCell::default();
+    }
+    let key = (
+        da_i18n::current(),
+        place_title(&view),
+        view.seal,
+        index,
+        hero,
+    );
+    NAMES.with_borrow_mut(|names| {
+        names
+            .entry(key)
+            .or_insert_with(|| new_place_name(view, index, hero))
+            .clone()
+    })
+}
+
+fn new_place_name(view: CellView, index: usize, hero: bool) -> String {
     let mut name = da_i18n::text_with(
         "map-place",
         &[
