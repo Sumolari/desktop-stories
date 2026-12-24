@@ -313,6 +313,12 @@ pub trait TextMeasure {
     fn real_widths(&self) -> bool {
         true
     }
+    /// An id that no other measure of the process has: a result made from the widths of
+    /// this measure can be kept under it ([`journal::wrap_text`]). `None` keeps nothing
+    /// (the default).
+    fn cache_id(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// The radius of each corner of a rounded rect, in device pixels.

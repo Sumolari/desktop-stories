@@ -671,6 +671,57 @@ pub fn wrap_text(
     caps: &TextStyle,
     measure: &dyn TextMeasure,
 ) -> Vec<Range<usize>> {
+    type WrapKey = (u64, String, u32, StyleBits, StyleBits);
+    /// The most wraps that are kept; then all go.
+    const KEPT: usize = 4096;
+    thread_local! {
+        /// Each journal build wraps all the lines of People again: the wraps were a third
+        /// of a build of People, and builds of 7 ms were slow frames on the Apple TV HD.
+        static WRAPS: std::cell::RefCell<std::collections::HashMap<WrapKey, Vec<Range<usize>>>> =
+            std::cell::RefCell::default();
+    }
+    let Some(id) = measure.cache_id() else {
+        return new_wrap(text, max_width, regular, caps, measure);
+    };
+    let key = (
+        id,
+        text.to_owned(),
+        max_width.to_bits(),
+        style_bits(regular),
+        style_bits(caps),
+    );
+    if let Some(lines) = WRAPS.with_borrow(|wraps| wraps.get(&key).cloned()) {
+        return lines;
+    }
+    let lines = new_wrap(text, max_width, regular, caps, measure);
+    WRAPS.with_borrow_mut(|wraps| {
+        if wraps.len() >= KEPT {
+            wraps.clear();
+        }
+        wraps.insert(key, lines.clone());
+    });
+    lines
+}
+
+/// The parts of a [`TextStyle`] as keys: family, weight, size and letter spacing.
+type StyleBits = (FontFamily, u16, u32, u32);
+
+fn style_bits(style: &TextStyle) -> StyleBits {
+    (
+        style.family,
+        style.weight,
+        style.size_px.to_bits(),
+        style.letter_spacing_em.to_bits(),
+    )
+}
+
+fn new_wrap(
+    text: &str,
+    max_width: f32,
+    regular: &TextStyle,
+    caps: &TextStyle,
+    measure: &dyn TextMeasure,
+) -> Vec<Range<usize>> {
     let words = words(text);
     let mut widths = vec![0.0; words.len()];
     for run in text_runs(text) {

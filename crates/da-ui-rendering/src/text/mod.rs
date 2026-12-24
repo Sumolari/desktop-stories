@@ -109,6 +109,8 @@ pub struct LineLayout {
 /// access, so the state is in a [`RefCell`].
 pub struct Text {
     state: RefCell<State>,
+    /// [`TextMeasure::cache_id`].
+    id: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -201,8 +203,10 @@ impl Text {
     /// If a font in the binary has no family name (a build error).
     #[must_use]
     pub fn new() -> Self {
+        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         Self {
             state: RefCell::new(State::new()),
+            id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         }
     }
 
@@ -431,6 +435,10 @@ impl TextMeasure for Text {
 
     fn preparing(&self) -> bool {
         self.state.borrow_mut().take_shapes()
+    }
+
+    fn cache_id(&self) -> Option<u64> {
+        Some(self.id)
     }
 }
 

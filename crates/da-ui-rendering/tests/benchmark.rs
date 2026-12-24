@@ -800,5 +800,38 @@ fn benchmark_tv_journal() {
                 "  {count} tab moves: first frame {first:.4} ms, all frames {all:.4} ms (mean)"
             );
         }
+        journal_builds(&mut host, &mut ui, &mut play, &screen, &mut time);
     }
+}
+
+/// `BENCH_BUILDS` frames that each build the journal: the viewport takes one of 20 heights
+/// in turn, more than the kept builds (`Ui::journal_out_of`). The mean UI time, and
+/// samples for a profiler.
+fn journal_builds(
+    host: &mut Host,
+    ui: &mut Ui,
+    play: &mut da_frontend::Play,
+    screen: &Screen,
+    time: &mut Duration,
+) {
+    let builds: u32 = std::env::var("BENCH_BUILDS")
+        .ok()
+        .and_then(|builds| builds.parse().ok())
+        .unwrap_or(0);
+    if builds == 0 {
+        return;
+    }
+    let mut all = 0.0;
+    for index in 0..builds {
+        let mut viewport = screen.viewport;
+        viewport.height -= f64::from(index % 20);
+        ui.set_viewport(viewport);
+        *time += FRAME;
+        all += journal_frame(host, ui, play, *time)[0].as_secs_f64() * 1000.0;
+    }
+    ui.set_viewport(screen.viewport);
+    println!(
+        "  {builds} frames with a journal build: {:.4} ms of UI (mean)",
+        all / f64::from(builds)
+    );
 }

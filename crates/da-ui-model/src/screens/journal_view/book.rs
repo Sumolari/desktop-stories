@@ -515,6 +515,9 @@ pub fn finish(
     let mut items = std::mem::take(&mut begun.items);
     let mut hits = std::mem::take(&mut begun.hits);
     let content_at = items.len();
+    // Room for the tabs, the decorations and the fade after the content: a People spread
+    // had about 40 items after its content.
+    items.reserve(body.items.len() + 128);
     items.extend(body.items);
     hits.extend(body.hits);
     let ctx = frame.ctx(view);

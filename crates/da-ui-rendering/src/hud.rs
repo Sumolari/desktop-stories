@@ -97,6 +97,10 @@ impl TextMeasure for Painter {
     fn preparing(&self) -> bool {
         self.text.preparing()
     }
+
+    fn cache_id(&self) -> Option<u64> {
+        self.text.cache_id()
+    }
 }
 
 impl HudPainter for Painter {
