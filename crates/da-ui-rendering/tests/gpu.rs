@@ -1032,23 +1032,103 @@ fn a_kept_layer_that_warms_up_in_bands_draws_as_whole() {
         items.extend(scene.parts[0].items[1..].iter().cloned());
     }
     items.push(DrawItem::PopLayer);
+    warm_in_bands_and_compare(&scenes::one_part(scenes::WIDTH, scenes::HEIGHT, items));
+}
+
+/// A label turned −90° in a large kept layer, as the side tabs of the journal: the label
+/// crosses the bands of the warm-up, but its items are in the space of its layer, where the
+/// line lies in one band. The tabs lost the part of their label outside that band
+/// (2026-12-24).
+#[test]
+fn a_turned_label_in_a_kept_layer_that_warms_up_in_bands_draws_whole() {
+    let mut items = vec![
+        scenes::background(),
+        scenes::layer(255, None, Some(da_ui_model::CacheKey(10))),
+    ];
+    for line in 0..30u8 {
+        items.push(scenes::text_line(da_ui_model::PointF::new(
+            0.0,
+            f32::from(line) * 2.0,
+        )));
+    }
+    items.extend(turned_label());
+    items.push(DrawItem::PopLayer);
+    warm_in_bands_and_compare(&scenes::one_part(scenes::WIDTH, scenes::HEIGHT, items));
+}
+
+/// A frame of a damaged area that crosses a turned label, away from the line of the label in
+/// the space of its layer, draws as a frame of the whole scene.
+#[test]
+fn a_damaged_area_across_a_turned_label_draws_as_the_whole_scene() {
+    let mut items = vec![scenes::background()];
+    items.extend(turned_label());
     let scene = scenes::one_part(scenes::WIDTH, scenes::HEIGHT, items);
-    let draw = |renderer: &mut GpuRenderer, scene: &Scene| {
-        renderer
-            .render(scene, &Damage::full(scene.width, scene.height))
-            .expect("a frame");
-        renderer.read_pixels().expect("the GPU frame reads back")
+    let Some(mut renderer) = gpu().map(with_text) else {
+        return;
     };
-    let with_text = |mut renderer: GpuRenderer| {
-        renderer.set_text(Rc::new(Text::new()));
-        renderer
+    let plain = scenes::one_part(scene.width, scene.height, vec![scenes::background()]);
+    draw(&mut renderer, &plain);
+    let mut damage = Damage::default();
+    damage.add(IntRect::new(40, 2, 16, 16));
+    renderer.render(&scene, &damage).expect("a frame");
+    let part = renderer.read_pixels().expect("the GPU frame reads back");
+    let mut whole = with_text(gpu().expect("an adapter"));
+    whole
+        .render(&plain, &Damage::full(scene.width, scene.height))
+        .expect("a frame");
+    let expected = draw(&mut whole, &scene);
+    let at = |pixels: &[u8], x: usize, y: usize| {
+        pixels[(y * scene.width as usize + x) * 4..][..4].to_vec()
     };
+    for y in 2..18 {
+        for x in 40..56 {
+            assert_eq!(at(&part, x, y), at(&expected, x, y), "pixel {x}, {y}");
+        }
+    }
+}
+
+/// A text line turned −90° around the middle of the small scene: it crosses the scene from
+/// the bottom to the top.
+fn turned_label() -> Vec<DrawItem> {
+    let center = da_ui_model::PointF::new(48.0, 32.0);
+    vec![
+        DrawItem::PushLayer(da_ui_model::Layer {
+            opacity: 255,
+            filter: None,
+            cache: None,
+            transform: Some(da_ui_model::LayerTransform {
+                center,
+                degrees: -90.0,
+                ..da_ui_model::LayerTransform::NONE
+            }),
+            fade: None,
+        }),
+        scenes::text_line(da_ui_model::PointF::new(4.0, 36.0)),
+        DrawItem::PopLayer,
+    ]
+}
+
+fn draw(renderer: &mut GpuRenderer, scene: &Scene) -> Vec<u8> {
+    renderer
+        .render(scene, &Damage::full(scene.width, scene.height))
+        .expect("a frame");
+    renderer.read_pixels().expect("the GPU frame reads back")
+}
+
+fn with_text(mut renderer: GpuRenderer) -> GpuRenderer {
+    renderer.set_text(Rc::new(Text::new()));
+    renderer
+}
+
+/// Warms `scene` up (its kept layer draws in bands over several steps), then checks that the
+/// warm-up drew nothing and that the frame of `scene` has the pixels of a new renderer.
+fn warm_in_bands_and_compare(scene: &Scene) {
     let Some(mut kept) = gpu().map(with_text) else {
         return;
     };
     let plain = scenes::one_part(scene.width, scene.height, vec![scenes::background()]);
     let before = draw(&mut kept, &plain);
-    kept.warm(&scene);
+    kept.warm(scene);
     let mut steps = 0;
     while kept.warm_step() {
         steps += 1;
@@ -1060,5 +1140,5 @@ fn a_kept_layer_that_warms_up_in_bands_draws_as_whole() {
         "the warm-up drew"
     );
     let mut fresh = with_text(gpu().expect("an adapter"));
-    assert_eq!(draw(&mut kept, &scene), draw(&mut fresh, &scene));
+    assert_eq!(draw(&mut kept, scene), draw(&mut fresh, scene));
 }

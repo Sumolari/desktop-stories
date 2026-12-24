@@ -797,6 +797,7 @@ impl GpuRenderer {
     /// Walks the parts of the scene in `full`: gives the targets in the order to draw them
     /// (the frame last).
     /// Only the parts in `parts` (indices of `scene.parts`) draw.
+    #[expect(clippy::too_many_lines, reason = "one arm for each kind of draw item")]
     fn record(
         &mut self,
         scene: &Scene,
@@ -814,8 +815,10 @@ impl GpuRenderer {
             let Some(bounds) = part.bounds.intersection(&full) else {
                 continue;
             };
-            // The scissor of each open clip, and the stencil range of a path clip.
-            let mut clips: Vec<(IntRect, Option<Range<u32>>)> = vec![(bounds, None)];
+            // The scissor of each open clip, the same with no limit of `full`, and the
+            // stencil range of a path clip.
+            let wide = part.bounds.intersection(&scene.rect()).unwrap_or(bounds);
+            let mut clips: Vec<(IntRect, IntRect, Option<Range<u32>>)> = vec![(bounds, wide, None)];
             // The open layers in a kept layer, whose items do not draw.
             let mut skipped = 0_usize;
             for (index, item) in part.items.iter().enumerate() {
@@ -824,7 +827,7 @@ impl GpuRenderer {
                 {
                     continue;
                 }
-                let scissor = clips.last().map_or(bounds, |clip| clip.0);
+                let (scissor, wide) = clips.last().map_or((bounds, wide), |clip| (clip.0, clip.1));
                 let depth = open.last().map_or(0, |target| target.depth);
                 let command = |kind, range| Command {
                     kind,
@@ -862,10 +865,12 @@ impl GpuRenderer {
                         push(&mut open, command(Kind::Shadow, range));
                     }
                     DrawItem::PushClip(shape) => {
-                        let inside = shape_bounds(shape).map_or(scissor, |rect| {
-                            rect.intersection(&scissor)
-                                .unwrap_or(IntRect::new(scissor.x, scissor.y, 0, 0))
-                        });
+                        let inside = |scissor: IntRect| {
+                            shape_bounds(shape).map_or(scissor, |rect| {
+                                rect.intersection(&scissor)
+                                    .unwrap_or(IntRect::new(scissor.x, scissor.y, 0, 0))
+                            })
+                        };
                         let stencil = (!matches!(shape, Shape::Rect(_))).then(|| {
                             let range = self.paths.push_clip(&self.ctx, shape);
                             push(&mut open, command(Kind::Clip(ClipOp::Push), range.clone()));
@@ -874,11 +879,11 @@ impl GpuRenderer {
                             }
                             range
                         });
-                        clips.push((inside, stencil));
+                        clips.push((inside(scissor), inside(wide), stencil));
                     }
                     DrawItem::PopClip => {
                         if clips.len() > 1
-                            && let Some((_, Some(range))) = clips.pop()
+                            && let Some((_, _, Some(range))) = clips.pop()
                         {
                             push(&mut open, command(Kind::Clip(ClipOp::Pop), range));
                             if let Some(target) = open.last_mut() {
@@ -890,10 +895,16 @@ impl GpuRenderer {
                         // The stencil of a layer starts empty: a path clip outside the layer
                         // clips its items only by the scissor (the bounds of the shape).
                         layers.push(*layer);
-                        let area = layer_area(&part.items[index..], bounds, scene, text.as_deref());
+                        let own = own_space(layer, wide);
+                        let limit = own.as_ref().map_or(bounds, |clip| clip.0);
+                        let area = layer_area(&part.items[index..], limit, scene, text.as_deref());
+                        clips.extend(own);
                         open.push(self.layer_target(layer, scene, area));
                     }
                     DrawItem::PopLayer => {
+                        if layers.last().is_some_and(|layer| layer.transform.is_some()) {
+                            clips.pop();
+                        }
                         self.close_layer(scene, &mut layers, &mut open, &mut done);
                     }
                     DrawItem::Backdrop(backdrop) => {
@@ -2064,6 +2075,15 @@ fn layer_area(
         layer_items_area(items, text).map_or(Some(bounds), |area| area.intersection(&bounds))?;
     let pixels = |rect: IntRect| u64::from(rect.width) * u64::from(rect.height);
     (pixels(area) * 2 < pixels(scene.rect())).then_some(area)
+}
+
+/// The clip of the items of `layer` with a transform: `wide`, the scissor of the part and its
+/// clips. The items are in the space of the layer, where the part and its clips move with the
+/// layer (a lifted control), but where the band of a warm-up step or the damaged area of a
+/// frame does not apply: the composite of the layer has that scissor. In a band, the turned
+/// labels of the journal tabs lost their parts outside the band of their line (2026-12-24).
+fn own_space(layer: &Layer, wide: IntRect) -> Option<(IntRect, IntRect, Option<Range<u32>>)> {
+    layer.transform.map(|_| (wide, wide, None))
 }
 
 /// True when `item` is in a kept layer whose picture drew (`skipped` open layers there),

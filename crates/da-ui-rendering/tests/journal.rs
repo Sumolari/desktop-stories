@@ -19,14 +19,15 @@ use da_engine::generator::Point;
 use da_frontend::{
     BindingTable, CellMark, JournalEntry, KeyStyle, MapCell, MapOverview, Play, Speaker, Terrain,
 };
+use da_ui_model::a11y::A11yNode;
 use da_ui_model::hud::{TILES_PER_ROW, tile_source};
 use da_ui_model::input::detect::InputKind;
 use da_ui_model::input::gamepad_ids::PadFamily;
 use da_ui_model::layout::{Insets, Viewport, compute_layout};
 use da_ui_model::screens::journal_view::{
-    JournalScreen, JournalView, journal_prompts, speaker_tile,
+    JournalOut, JournalScreen, JournalView, Section, journal_prompts, speaker_tile, tab_id,
 };
-use da_ui_model::{Damage, Scene, TextureId};
+use da_ui_model::{Damage, DrawItem, IntRect, Scene, TextureId, WidgetId};
 use da_ui_rendering::hud::Painter;
 use da_ui_rendering::{CpuRenderer, Renderer, Text, Texture};
 use tiny_skia::{IntSize, Pixmap, PixmapPaint, Transform};
@@ -205,6 +206,37 @@ type Textures<'a> = &'a dyn Fn(&[u16]) -> Vec<(TextureId, Texture)>;
 
 /// Draws the journal screen; `textures` gives the textures of the tiles.
 fn draw(shot: &Shot<'_>, textures: Textures<'_>) -> Pixmap {
+    let (out, text) = build(shot);
+    #[expect(clippy::cast_possible_truncation, reason = "a device pixel ratio")]
+    let dpr = shot.viewport.dpr as f32;
+    let mut renderer = CpuRenderer::new();
+    renderer.set_device_pixel_ratio(dpr);
+    renderer.set_text(Rc::clone(&text));
+    for (id, texture) in textures(&out.tiles) {
+        renderer.set_texture(id, texture);
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "screen sizes"
+    )]
+    let (width, height) = (
+        (shot.viewport.width * shot.viewport.dpr).round() as u32,
+        (shot.viewport.height * shot.viewport.dpr).round() as u32,
+    );
+    let scene = Scene {
+        width,
+        height,
+        parts: vec![out.part],
+    };
+    renderer
+        .render(&scene, &Damage::full(width, height))
+        .expect("the scene is valid");
+    renderer.frame().expect("a frame").clone()
+}
+
+/// The journal screen of `shot`, and the text measure of its painter.
+fn build(shot: &Shot<'_>) -> (JournalOut, Rc<Text>) {
     let layout = compute_layout(shot.viewport);
     #[expect(clippy::cast_possible_truncation, reason = "a device pixel ratio")]
     let dpr = shot.viewport.dpr as f32;
@@ -230,31 +262,7 @@ fn draw(shot: &Shot<'_>, textures: Textures<'_>) -> Pixmap {
     };
     let mut screen = JournalScreen::new();
     screen.set_seed(shot.seed);
-    let out = screen.build(&view);
-    let mut renderer = CpuRenderer::new();
-    renderer.set_device_pixel_ratio(dpr);
-    renderer.set_text(Rc::clone(&text));
-    for (id, texture) in textures(&out.tiles) {
-        renderer.set_texture(id, texture);
-    }
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "screen sizes"
-    )]
-    let (width, height) = (
-        (shot.viewport.width * shot.viewport.dpr).round() as u32,
-        (shot.viewport.height * shot.viewport.dpr).round() as u32,
-    );
-    let scene = Scene {
-        width,
-        height,
-        parts: vec![out.part],
-    };
-    renderer
-        .render(&scene, &Damage::full(width, height))
-        .expect("the scene is valid");
-    renderer.frame().expect("a frame").clone()
+    (screen.build(&view), text)
 }
 
 fn fake_textures(_tiles: &[u16]) -> Vec<(TextureId, Texture)> {
@@ -347,6 +355,105 @@ fn journal_people_tv() {
     };
     let pixels = draw(&shot, &fake_textures);
     check_golden("journal-people-tv-1920x1080", &pixels);
+}
+
+/// Each side tab holds its whole turned label, in each language, on a TV and on a desk, with
+/// the keys or the buttons of the tabs (the TV tabs lost a part of their labels,
+/// 2026-12-24).
+#[test]
+fn each_side_tab_holds_its_whole_label() {
+    let (lines, map, table) = (fake_lines(), fake_map(), BindingTable::default());
+    let tv = Viewport::new(1920.0, 1080.0, 1.0)
+        .with_tv(true)
+        .with_safe_area(Insets {
+            top: 60.0,
+            right: 80.0,
+            bottom: 60.0,
+            left: 80.0,
+        });
+    for language in [da_i18n::Language::English, da_i18n::Language::Spanish] {
+        da_i18n::set_current(language);
+        for (viewport, input) in [
+            (tv, InputKind::Gamepad),
+            (Viewport::new(1440.0, 900.0, 1.0), InputKind::Keyboard),
+            (Viewport::new(1440.0, 900.0, 1.0), InputKind::Gamepad),
+        ] {
+            let shot = Shot {
+                viewport,
+                input,
+                lines: &lines,
+                map: Some(&map),
+                terrain: &fake_terrain,
+                table: &table,
+                seed: SEED,
+            };
+            let (out, text) = build(&shot);
+            let tabs: Vec<IntRect> = Section::ALL
+                .iter()
+                .map(|&section| {
+                    find(&out.node, tab_id(section))
+                        .and_then(|node| node.bounds)
+                        .expect("a tab with bounds")
+                })
+                .collect();
+            let labels = turned_labels(&out.part.items, &text);
+            assert_eq!(
+                labels.len(),
+                tabs.len(),
+                "{language:?} {input:?}: a label on each tab"
+            );
+            for (label, tab) in labels.iter().zip(&tabs) {
+                assert!(
+                    tab.intersection(label) == Some(*label),
+                    "{language:?} {input:?} {}x{}: label {label:?} out of its tab {tab:?}",
+                    viewport.width,
+                    viewport.height,
+                );
+            }
+        }
+    }
+    da_i18n::set_current(da_i18n::Language::English);
+}
+
+fn find(node: &A11yNode, id: WidgetId) -> Option<&A11yNode> {
+    if node.id == id {
+        return Some(node);
+    }
+    node.children.iter().find_map(|child| find(child, id))
+}
+
+/// The device pixels of each line in a layer turned −90°, from the top of the scene down: the
+/// line runs from the bottom up.
+fn turned_labels(items: &[DrawItem], text: &Text) -> Vec<IntRect> {
+    let mut labels: Vec<IntRect> = items
+        .windows(2)
+        .filter_map(|pair| match pair {
+            [DrawItem::PushLayer(layer), DrawItem::Text(line)] => {
+                let turn = layer
+                    .transform
+                    .filter(|turn| (turn.degrees + 90.0).abs() < 0.01)?;
+                let width = text.layout_line(line).width;
+                let (start, end) = (line.origin.x, line.origin.x + width);
+                // A turn of −90° around the center takes x to y = center.y − (x − center.x).
+                let top = turn.center.y - (end - turn.center.x);
+                let bottom = turn.center.y - (start - turn.center.x);
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "screen pixels"
+                )]
+                Some(IntRect::new(
+                    turn.center.x as i32,
+                    top.floor() as i32,
+                    1,
+                    (bottom.ceil() - top.floor()) as u32,
+                ))
+            }
+            _ => None,
+        })
+        .collect();
+    labels.sort_by_key(|label| label.y);
+    labels
 }
 
 #[test]
