@@ -1,4 +1,4 @@
-//! The cache keys of the journal pictures (`Ui::keep_journal_pictures`): a hash of the
+//! The cache keys of the journal and pause menu pictures (`Ui::keep_pictures`): a hash of the
 //! items of a part. The last keys stay with their items, so that a part that did not change
 //! (each frame of a lifted tab) needs no new hash.
 //!

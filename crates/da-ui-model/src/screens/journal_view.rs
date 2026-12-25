@@ -386,7 +386,7 @@ pub struct SectionOut {
     /// does not move the decorations.
     pub keep_clear: Vec<DrawItem>,
     /// The focus mark, if it is not in `items`: items over the whole journal, which do not
-    /// change the picture that a GPU keeps of the section (`Ui::keep_journal_pictures`).
+    /// change the picture that a GPU keeps of the section (`Ui::keep_pictures`).
     pub focus_mark: Vec<DrawItem>,
 }
 

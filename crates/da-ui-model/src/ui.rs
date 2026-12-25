@@ -389,7 +389,7 @@ pub struct Ui {
     /// The last gamepad id of [`Self::pad_family`] and its family: the family reads the id
     /// in lower case, and the UI asks for it several times in each frame.
     last_pad_family: std::cell::RefCell<(String, PadFamily)>,
-    /// The cache keys of the journal pictures (`Self::keep_journal_pictures`).
+    /// The cache keys of the journal and pause menu pictures (`Self::keep_pictures`).
     picture_keys: picture_keys::PictureKeys,
     shown_look: Option<crate::focus_look::FocusLook>,
     /// The rolls of the health percent ([`crate::hud::roller`]).
@@ -969,23 +969,24 @@ impl Ui {
         self.lifts = crate::focus_look::lifts(&parts);
         crate::focus_look::resolve(&mut parts, self.focus_look);
         self.shown_look = self.focus_look;
-        self.keep_journal_pictures(&mut parts);
+        let pause = matches!(self.screens(), [ScreenId::Dialog(DialogId::Pause)]);
+        self.keep_pictures(&mut parts, pause);
         split_backdrops(&mut parts);
         self.raise_frame_graph(&mut parts);
         parts
     }
 
-    /// Puts the items of the journal parts in a layer with a cache key from their content
-    /// (after the blur, which reads the parts under it): the GPU keeps the picture of each
-    /// key ([`crate::Layer::cache`]), and draws it in the warm-up of each section
-    /// (`Self::warm_journal`). A new section then draws as one picture: on the Apple TV
-    /// HD it took 40 to 60 ms to draw.
-    fn keep_journal_pictures(&mut self, parts: &mut [crate::Part]) {
+    /// Puts the items of the journal parts, and with `pause` of the pause menu, in a layer
+    /// with a cache key from their content (after the blur, which reads the parts under
+    /// it): the GPU keeps the picture of each key ([`crate::Layer::cache`]), and draws it
+    /// in the warm-ups (`Self::warm_journal`, `Self::warm_pause`). A new section then
+    /// draws as one picture: on the Apple TV HD it took 40 to 60 ms to draw. The frame
+    /// that opens the pause menu then draws its panel from the picture.
+    pub(super) fn keep_pictures(&mut self, parts: &mut [crate::Part], pause: bool) {
         use crate::screens::journal_view::{CHROME_PART, PART};
-        for part in parts
-            .iter_mut()
-            .filter(|part| part.id == CHROME_PART || part.id == PART)
-        {
+        for part in parts.iter_mut().filter(|part| {
+            part.id == CHROME_PART || part.id == PART || (pause && part.id == modal::PAUSE_PART)
+        }) {
             let start = part
                 .items
                 .iter()

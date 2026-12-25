@@ -2755,6 +2755,45 @@ mod siri_remote {
         assert_eq!(opened.parts[..under_blur.len()], under_blur[..]);
     }
 
+    /// The panel of the pause menu is a kept picture with the key of its warm-up, also when
+    /// the warm-up comes before the first input of the remote: the frame that opens the
+    /// menu draws the picture that the renderer drew in the warm-up.
+    #[test]
+    #[ignore = "needs the original game files in binary/"]
+    fn the_pause_menu_panel_has_the_picture_key_of_its_warm_up() {
+        use crate::input::gamepad_ids::RemoteKind;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+        let read = |name: &str| std::fs::read(root.join(name)).unwrap();
+        let game =
+            da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
+        let mut play = Play::new(game, 0);
+        play.start_world().unwrap();
+        let mut ui = ui(Viewport::new(1440.0, 900.0, 1.0));
+        ui.set_tv_stand_in(Some(RemoteKind::Clickpad));
+        let panel_key = |parts: &[crate::Part]| {
+            parts
+                .iter()
+                .filter(|part| part.id == modal::PAUSE_PART)
+                .flat_map(|part| &part.items)
+                .find_map(|item| match item {
+                    DrawItem::PushLayer(layer) => layer.cache,
+                    _ => None,
+                })
+        };
+        let mut warmed = None;
+        for time in (0..1000).step_by(16) {
+            if let Some(warm) = ui.frame(&mut play, ms(time)).warm {
+                warmed = warmed.or(panel_key(&warm.parts));
+            }
+        }
+        assert!(ui.focus_look.is_none(), "no input of the remote yet");
+        let warmed = warmed.expect("a warm-up of the pause menu with the picture of its panel");
+        press(&mut ui, &mut play, BACK, 1010);
+        assert_eq!(ui.screens(), [ScreenId::Dialog(DialogId::Pause)]);
+        let opened = Arc::clone(&ui.previous.as_ref().expect("a scene").0);
+        assert_eq!(panel_key(&opened.parts), Some(warmed));
+    }
+
     fn lift_a_journal_tab(mut ui: Ui, mut play: Play, frame_graph: bool) -> (Ui, Play) {
         use crate::input::gamepad_ids::RemoteKind;
         const UP: usize = 12;

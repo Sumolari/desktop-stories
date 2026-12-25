@@ -299,6 +299,8 @@ use crate::{DrawItem, IntRect, Part, PartId, PointF, RectF, TextMeasure, TextSty
 /// The scene parts of the dialogs: 200 + the index in the stack (Help, About, Options and
 /// the journal have their own parts: 260, 261, 280 and 290).
 const PART_FIRST: u32 = 200;
+/// The part of the pause menu, the first screen.
+pub(super) const PAUSE_PART: PartId = PartId(PART_FIRST);
 
 /// The widget ids of the controls of Options and of the journal (the first id of each range
 /// is the screen node).
@@ -848,7 +850,7 @@ impl Ui {
     ///
     /// With the focus look (tvOS), also while the journal is open, the states that one input
     /// can show next ([`Self::open_previews`]). The parts are as in the scene, with their GPU
-    /// picture keys (`Self::keep_journal_pictures`): the GPU draws their pictures in the
+    /// picture keys (`Self::keep_pictures`): the GPU draws their pictures in the
     /// warm-up, so that a new section, a page button and its page take one frame (the user,
     /// 2026-12-22).
     pub(super) fn warm_journal(
@@ -938,7 +940,7 @@ impl Ui {
         let mut parts = vec![out.take_chrome(), out.part];
         parts.extend(mark);
         crate::focus_look::resolve(&mut parts, self.focus_look);
-        self.keep_journal_pictures(&mut parts);
+        self.keep_pictures(&mut parts, false);
         Some(parts)
     }
 
@@ -1153,6 +1155,13 @@ impl Ui {
         }
         self.modal.pause_warmed = Some(key);
         let (back_prompt, second_prompt, extras) = self.dialog_inputs(play, input);
+        // On the TV layout the pause menu opens with the Siri Remote, so with the focus look,
+        // also before an input of the remote turns it on: the panel picture of the warm-up
+        // then has the key of the menu that opens (`Self::keep_pictures`).
+        let look = self.focus_look.or_else(|| {
+            (layout.kind == crate::layout::LayoutKind::TvRails)
+                .then(crate::focus_look::FocusLook::default)
+        });
         let ctx = SheetCtx {
             layout,
             painter: self.painter.as_ref(),
@@ -1161,15 +1170,16 @@ impl Ui {
             continue_prompt: None,
             back_prompt,
             second_prompt,
-            focus_look: self.focus_look,
+            focus_look: look,
         };
         let sheet = dialog_view::build(&ctx, &self.modal.dialogs, DialogId::Pause, &extras)?;
         let mut parts = vec![Part {
-            id: PartId(PART_FIRST),
+            id: PAUSE_PART,
             bounds: IntRect::new(0, 0, size.0, size.1),
             items: sheet.items,
         }];
-        crate::focus_look::resolve(&mut parts, self.focus_look);
+        crate::focus_look::resolve(&mut parts, look);
+        self.keep_pictures(&mut parts, true);
         Some(parts)
     }
 
