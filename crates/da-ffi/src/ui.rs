@@ -194,6 +194,7 @@ impl Game {
             UiPlatform::TvOs => Platform::TvOs,
         };
         let mut host = UiHost::new(platform, clock, debug);
+        host.ui_mut().set_a11y_updates(false);
         set_pointers(host.ui_mut(), touch_screen, fine_pointer);
         host.ui_mut().set_title_art(Some(da_title_logo::ART));
         let mut inner = self.lock();
@@ -1310,16 +1311,26 @@ mod tests {
                 std::fs::write(root.join("Saves/SAVE0007.WLD"), b"x").expect("a save");
                 // The server tells the change; here the test writes the file itself.
                 game.with_ui(|host, _| host.reload_saves());
-                let names = game.with_ui(|host, _| {
-                    host.ui()
-                        .dialogs()
-                        .saves()
-                        .rows()
-                        .iter()
-                        .map(|row| row.name.clone())
-                        .collect::<Vec<_>>()
-                });
-                assert_eq!(names, Some(vec!["SAVE0007.WLD".to_owned()]));
+                // A thread reads the list; a later frame gives it to the UI.
+                let names = || {
+                    game.with_ui(|host, _| {
+                        host.ui()
+                            .dialogs()
+                            .saves()
+                            .rows()
+                            .iter()
+                            .map(|row| row.name.clone())
+                            .collect::<Vec<_>>()
+                    })
+                };
+                for step in 0..5000_u32 {
+                    if names() != Some(Vec::new()) {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    game.ui_frame(6020.0 + f64::from(step));
+                }
+                assert_eq!(names(), Some(vec!["SAVE0007.WLD".to_owned()]));
             }
             // A machine with no network: the dialog tells why.
             Some(ShareState::Failed(reason)) => assert_ne!(reason, ""),

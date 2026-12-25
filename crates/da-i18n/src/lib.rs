@@ -163,6 +163,19 @@ impl Texts {
     }
 }
 
+/// Loads the texts of each language on a thread, so that the first text of a language does
+/// not load them on the thread that asks (1 ms of a frame on the Apple TV HD). A text that
+/// is asked for during the load waits for it.
+pub fn load_later() {
+    let _ = std::thread::Builder::new()
+        .name("texts".to_owned())
+        .spawn(|| {
+            for language in Language::ALL {
+                let _ = Texts::of(language);
+            }
+        });
+}
+
 fn format(
     bundle: &FluentBundle<FluentResource>,
     id: &str,

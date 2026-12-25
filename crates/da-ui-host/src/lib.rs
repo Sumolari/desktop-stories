@@ -34,6 +34,24 @@ use da_ui_rendering::{AnyRenderer, CpuRenderer, GpuRenderer, Renderer, Text, Tex
 /// back end needs at least ([`da_ui_rendering::select::MIN_TEXTURE_SIDE`]).
 const TILE_COLUMNS: usize = 64;
 
+/// The first scene of the GPU path (`UiHost::hold_first_scene`).
+enum FirstScene {
+    /// No scene came yet.
+    None,
+    /// The scene, while its warm-up runs in steps, the frames that it waited, and whether
+    /// the game picture waits for its upload.
+    Held(std::sync::Arc<da_ui_model::Scene>, u32, bool),
+    /// A scene was drawn.
+    Drawn,
+}
+
+/// The most frames that the first scene waits for its warm-up (`UiHost::hold_first_scene`).
+const HELD_FRAMES: u32 = 12;
+
+/// The time in ms of the warm-up steps in a held frame (`UiHost::hold_first_scene`): those
+/// frames draw nothing. 12 frames of one step each left 10 to 13 steps on the Apple TV HD.
+const HELD_STEPS_MS: f64 = 4.0;
+
 /// The parts of a frame that [`Timing`] measures, in this order.
 pub const TIMING_PARTS: [&str; 5] = ["ui", "fog", "upload", "draw", "present"];
 
@@ -127,6 +145,10 @@ pub struct UiHost {
     /// With [`UiHost::set_measure_gpu`]: the passes of the last draw and their GPU ms.
     last_passes: String,
     saves: Option<save_folder::SaveFolder>,
+    /// The list of the saves that a thread reads (`HostRequest::ListSaves`): the read of
+    /// each save file was 3 ms of the first game frame on the Apple TV HD.
+    listing: Option<std::sync::mpsc::Receiver<Vec<da_ui_model::saves::SaveFile>>>,
+    first: FirstScene,
     /// The time zone of the host for the dates of the saves (minutes east of UTC).
     utc_offset_minutes: i32,
 }
@@ -136,6 +158,7 @@ impl UiHost {
     /// start). `debug` is the debug mode of the build (it goes into each viewport).
     #[must_use]
     pub fn new(platform: Platform, clock: fn() -> f64, debug: bool) -> Self {
+        da_i18n::load_later();
         let text = Rc::new(Text::new());
         let ui = Ui::new(platform, Box::new(Painter::new(Rc::clone(&text))));
         Self {
@@ -160,6 +183,8 @@ impl UiHost {
             measure_passes: false,
             last_passes: String::new(),
             saves: None,
+            listing: None,
+            first: FirstScene::None,
             utc_offset_minutes: 0,
         }
     }
@@ -189,7 +214,26 @@ impl UiHost {
 
     /// Reads the saves folder again (another program changed it).
     pub fn reload_saves(&mut self) {
-        if let Some(folder) = &self.saves {
+        self.list_saves();
+    }
+
+    /// Starts a read of the list of the saves on a thread ([`Self::take_listing`] gives it
+    /// to the UI); with no thread, reads it now.
+    fn list_saves(&mut self) {
+        let Some(folder) = &self.saves else {
+            return;
+        };
+        let (send, receive) = std::sync::mpsc::channel();
+        let reader = folder.clone();
+        let spawned = std::thread::Builder::new()
+            .name("save list".to_owned())
+            .spawn(move || {
+                let _ = send.send(reader.list());
+            });
+        if spawned.is_ok() {
+            self.listing = Some(receive);
+        } else {
+            self.listing = None;
             self.ui.set_saves(folder.list(), self.utc_offset_minutes);
         }
     }
@@ -208,7 +252,7 @@ impl UiHost {
         };
         let failed = match request {
             HostRequest::ListSaves => {
-                self.ui.set_saves(folder.list(), self.utc_offset_minutes);
+                self.list_saves();
                 Ok(())
             }
             HostRequest::WriteSave {
@@ -360,18 +404,17 @@ impl UiHost {
         self.timing.last_warm = 0.0;
         self.timing.last_wait = 0.0;
         self.timing.last_gpu = 0.0;
+        self.take_listing();
         let start = (self.clock)();
         let out = self.ui.frame(play, time);
         self.timing.frames += 1;
         self.timing.add(0, (self.clock)() - start);
         self.cursor = out.cursor;
         self.scale = out.scale;
+        let mut picture = false;
         for request in out.requests {
             match request {
-                HostRequest::UploadGamePicture => {
-                    self.upload_picture(play);
-                    self.timing.pictures += 1;
-                }
+                HostRequest::UploadGamePicture => picture = true,
                 HostRequest::UploadTiles => {
                     let tiles = self.ui.take_new_tiles(play);
                     if let Some(output) = self.output.as_mut() {
@@ -396,6 +439,15 @@ impl UiHost {
             let scale = self.dpr() / self.scale;
             self.a11y.push(A11yUpdate { update, scale });
         }
+        if let Some(shown) = self.hold_first_scene(play, out.scene.as_ref(), picture) {
+            if let Some(scene) = &out.warm {
+                self.warm(scene);
+            }
+            return shown;
+        }
+        if picture {
+            self.upload_game_picture(play);
+        }
         let shown = out
             .scene
             .as_ref()
@@ -407,6 +459,88 @@ impl UiHost {
             self.warm_step();
         }
         shown
+    }
+
+    /// Before the first draw of the GPU path: its first scene goes to the warm-up, and the
+    /// next frames do one step of it each; the scene draws when the steps end, or after
+    /// [`HELD_FRAMES`]. Until then the screen shows what it showed. The first draw made
+    /// all glyph pictures, shadow masks, path meshes and targets in one frame (25 ms on the
+    /// Apple TV HD). A held frame with no scene uploads the game picture in place of a
+    /// step, when it waits (`picture`): the fog masks of a new canvas took 3 ms of the first
+    /// frame. Gives whether the frame has new pixels, or `None` when the frame draws as
+    /// usual (then the caller uploads the picture).
+    fn hold_first_scene(
+        &mut self,
+        play: &Play,
+        scene: Option<&std::sync::Arc<da_ui_model::Scene>>,
+        picture: bool,
+    ) -> Option<bool> {
+        let gpu = self
+            .output
+            .as_mut()
+            .is_some_and(|output| output.renderer().is_gpu());
+        let held = std::mem::replace(&mut self.first, FirstScene::None);
+        let (scene, waited, due) = match (scene, held) {
+            (_, FirstScene::Drawn) => {
+                self.first = FirstScene::Drawn;
+                return None;
+            }
+            _ if !gpu => return None,
+            (Some(scene), held) => {
+                self.warm(scene);
+                let (waited, due) = match held {
+                    FirstScene::Held(_, waited, due) => (waited + 1, due),
+                    _ => (0, false),
+                };
+                (std::sync::Arc::clone(scene), waited, due || picture)
+            }
+            (None, FirstScene::Held(scene, waited, due)) => {
+                // The fog masks of a new canvas and the upload take a frame each.
+                let picture = due || picture;
+                let masks = picture && self.make_held_fog();
+                if picture {
+                    if !masks {
+                        self.upload_game_picture(play);
+                    }
+                } else if !self.warm_step() {
+                    return Some(self.draw_held(play, &scene, false));
+                } else {
+                    // The frame that ends the steps does not draw too: the next one does.
+                    let start = (self.clock)();
+                    while (self.clock)() - start < HELD_STEPS_MS && self.warm_step() {}
+                }
+                (scene, waited + 1, masks)
+            }
+            (None, FirstScene::None) => return None,
+        };
+        if waited >= HELD_FRAMES {
+            return Some(self.draw_held(play, &scene, due));
+        }
+        self.first = FirstScene::Held(scene, waited, due);
+        Some(false)
+    }
+
+    fn draw_held(&mut self, play: &Play, scene: &da_ui_model::Scene, picture: bool) -> bool {
+        if picture {
+            self.upload_game_picture(play);
+        }
+        self.draw(scene, &da_ui_model::Damage::full(scene.width, scene.height))
+    }
+
+    fn upload_game_picture(&mut self, play: &Play) {
+        self.upload_picture(play);
+        self.timing.pictures += 1;
+    }
+
+    /// [`make_fog`] in a held frame: true when it made the fog ring now.
+    fn make_held_fog(&mut self) -> bool {
+        let start = (self.clock)();
+        let made = self
+            .ui
+            .play_canvas()
+            .is_some_and(|canvas| make_fog(&mut self.fog, canvas));
+        self.timing.add(1, (self.clock)() - start);
+        made
     }
 
     /// The timing since the last call; starts a new count.
@@ -523,6 +657,21 @@ impl UiHost {
 
     /// Keeps the requests that the last input made (for example `OpenFile`), so that the
     /// host serves them in the event of the press: a browser shows a file box only then.
+    /// Gives the UI the list of the saves when the thread has read it.
+    fn take_listing(&mut self) {
+        let Some(listing) = &self.listing else {
+            return;
+        };
+        match listing.try_recv() {
+            Ok(files) => {
+                self.listing = None;
+                self.ui.set_saves(files, self.utc_offset_minutes);
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.listing = None,
+        }
+    }
+
     fn take_event_requests(&mut self) {
         for request in self.ui.take_requests() {
             if let Some(request) = self.serve_save(request) {
@@ -580,9 +729,7 @@ impl UiHost {
             return;
         };
         let start = (self.clock)();
-        if self.fog.as_ref().is_none_or(|fog| *fog.canvas() != canvas) {
-            self.fog = FogRenderer::new(canvas);
-        }
+        make_fog(&mut self.fog, canvas);
         let id = self.ui.game_view_texture();
         let on_gpu = self.fog.as_ref().is_some_and(|fog| match ring {
             GameRing::Steps(tiles) => output.renderer().draw_fog_tiles(id, fog.masks(), tiles),
@@ -651,15 +798,16 @@ impl UiHost {
     }
 
     /// Gives a frame with no scene to [`Renderer::warm_step`]; its time counts as render time.
-    fn warm_step(&mut self) {
+    fn warm_step(&mut self) -> bool {
         let Some(output) = self.output.as_mut() else {
-            return;
+            return false;
         };
         let start = (self.clock)();
-        output.renderer().warm_step();
+        let more = output.renderer().warm_step();
         let ms = (self.clock)() - start;
         self.timing.add(3, ms);
         self.timing.last_warm += ms;
+        more
     }
 
     fn draw(&mut self, scene: &da_ui_model::Scene, damage: &da_ui_model::Damage) -> bool {
@@ -671,6 +819,11 @@ impl UiHost {
         }
         let start = (self.clock)();
         self.timing.scenes += 1;
+        if !matches!(self.first, FirstScene::Drawn) {
+            // After the work of the first scene, before the warm-ups of the journal.
+            self.text.start_shaper();
+        }
+        self.first = FirstScene::Drawn;
         let result = output.renderer().render(scene, damage);
         if let AnyRenderer::Gpu(renderer) = output.renderer() {
             self.last_passes = renderer
@@ -711,6 +864,16 @@ impl UiHost {
             }
         }
     }
+}
+
+/// Makes the fog ring of `canvas` in `fog` when it has none of it: its masks took 3 ms on the
+/// Apple TV HD. True when it made it now.
+fn make_fog(fog: &mut Option<FogRenderer>, canvas: da_ui_model::fog::PlayCanvas) -> bool {
+    if fog.as_ref().is_some_and(|fog| *fog.canvas() == canvas) {
+        return false;
+    }
+    *fog = FogRenderer::new(canvas);
+    true
 }
 
 /// A size in device pixels at `scale`.
@@ -761,5 +924,41 @@ fn upload(output: &mut Output, picture: Option<GamePicture>) {
     };
     if let Some(texture) = Texture::new(picture.width, picture.height, picture.rgba) {
         output.renderer().set_texture(picture.texture, texture);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::UiHost;
+    use super::save_folder::SaveFolder;
+    use da_ui_model::ui::Platform;
+    use std::time::{Duration, Instant};
+
+    /// A list of the saves comes from a thread: the call that asks for it gives no list yet,
+    /// and a later call of the frame gives the list to the UI.
+    #[test]
+    fn the_saves_are_listed_on_a_thread() {
+        let root = std::env::temp_dir().join(format!("da-ui-host-list-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let folder =
+            SaveFolder::new(root.join("Saves"), root.join("Thumbnails")).expect("the folders");
+        folder
+            .write("SAVE0001.WLD", &[1, 2, 3], None)
+            .expect("written");
+        let mut host = UiHost::new(Platform::MacOs, || 0.0, false);
+        host.set_save_folder(folder, 0);
+        host.reload_saves();
+        assert!(host.listing.is_some(), "a thread reads the list");
+        assert!(!host.ui().dialogs().saves().listed());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !host.ui().dialogs().saves().listed() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+            host.take_listing();
+        }
+        let saves = host.ui().dialogs().saves();
+        assert!(saves.listed());
+        assert_eq!(saves.rows().len(), 1);
+        assert!(host.listing.is_none());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

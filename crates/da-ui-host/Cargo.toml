@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 da-frontend = { path = "../da-frontend", default-features = false }
+da-i18n = { path = "../da-i18n" }
 da-ui-model = { path = "../da-ui-model" }
 da-ui-rendering = { path = "../da-ui-rendering" }
 accesskit = "0.25"

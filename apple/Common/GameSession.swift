@@ -316,6 +316,11 @@ final class GameSession {
     /// cannot be saved at all times (a speech, a zone change, the end of a world): then the
     /// last kept file stays.
     func keepGame(now: Double, at once: Bool = false) {
+        // The first frames of a world are slow already; the world is new or just read.
+        if lastKeep == -Double.infinity && !once {
+            lastKeep = now
+            return
+        }
         let due = (!drew && now - lastKeep >= Self.keepInterval) || now - lastKeep >= Self.keepLatest
         guard keepsGame, once || due else { return }
         lastKeep = now

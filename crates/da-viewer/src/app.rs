@@ -142,6 +142,7 @@ impl App {
         let video = sdl.video()?;
         let screen = Screen::open(&video, Place::read(&data_folder))?;
         let mut host = UiHost::new(platform(), clock, options.debug);
+        host.ui_mut().set_a11y_updates(false);
         host.ui_mut().set_pointers(false, true);
         host.ui_mut().set_game_files(files::given(game_folder));
         host.ui_mut().set_title_art(Some(da_title_logo::ART));

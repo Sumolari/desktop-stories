@@ -709,6 +709,7 @@ dependencies = [
  "accesskit",
  "da-engine",
  "da-frontend",
+ "da-i18n",
  "da-ui-model",
  "da-ui-rendering",
  "tiny-skia",
