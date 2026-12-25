@@ -66,6 +66,29 @@ pub struct OpenGpu {
     draws: GpuDraws,
 }
 
+/// `given`, or an adapter of a GPU in its place when `given` draws on the CPU. With no power
+/// preference, wgpu gives the first adapter of the first back end: on Linux, llvmpipe (Vulkan
+/// on the CPU, 18 fps) came before the GPU of the GL back end (68 fps) on a 2010 laptop.
+async fn gpu_before_cpu(
+    instance: &wgpu::Instance,
+    compatible_surface: Option<&wgpu::Surface<'_>>,
+    given: wgpu::Adapter,
+) -> wgpu::Adapter {
+    let on_cpu = |adapter: &wgpu::Adapter| adapter.get_info().device_type == wgpu::DeviceType::Cpu;
+    if !on_cpu(&given) {
+        return given;
+    }
+    instance
+        .enumerate_adapters(wgpu::Backends::all())
+        .await
+        .into_iter()
+        .find(|adapter| {
+            !on_cpu(adapter)
+                && compatible_surface.is_none_or(|surface| adapter.is_surface_supported(surface))
+        })
+        .unwrap_or(given)
+}
+
 /// Opens a device of `instance`, for `compatible_surface` when the surface is there already.
 ///
 /// # Errors
@@ -81,6 +104,7 @@ pub async fn open(
         })
         .await
         .map_err(|_| CpuReason::NoAdapter)?;
+    let adapter = gpu_before_cpu(instance, compatible_surface, adapter).await;
     if let Some(what) = missing(&adapter) {
         return Err(CpuReason::Missing(what));
     }
