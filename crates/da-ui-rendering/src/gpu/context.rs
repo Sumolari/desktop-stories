@@ -89,10 +89,12 @@ pub struct GpuContext {
 /// ([`GpuContext::wait_for_present`]: wgpu gives one surface texture at a time).
 struct Submits {
     jobs: Sender<Job>,
-    /// For each job when it is done: whether it presented a texture.
-    done: Receiver<bool>,
+    /// For each job when it is done: whether it presented a texture, and its time in ms.
+    done: Receiver<(bool, f64)>,
     waiting: usize,
     presents: usize,
+    /// The time in ms of the last job that is done.
+    last_ms: f64,
 }
 
 struct Job {
@@ -122,7 +124,12 @@ impl Submits {
             .name("gpu submits".to_owned())
             .spawn(move || {
                 for job in todo {
-                    if made.send(job.run(&queue)).is_err() {
+                    let start = std::time::Instant::now();
+                    let shown = job.run(&queue);
+                    if made
+                        .send((shown, start.elapsed().as_secs_f64() * 1e3))
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -133,18 +140,31 @@ impl Submits {
             done,
             waiting: 0,
             presents: 0,
+            last_ms: 0.0,
         })
+    }
+
+    /// Counts the jobs that the thread did, with no wait.
+    fn take_done(&mut self) {
+        while let Ok(done) = self.done.try_recv() {
+            self.count(done);
+        }
+    }
+
+    fn count(&mut self, (shown, ms): (bool, f64)) {
+        self.waiting -= 1;
+        self.presents -= usize::from(shown);
+        self.last_ms = ms;
     }
 
     /// Waits for the jobs until `left` gives true.
     fn wait_until(&mut self, left: fn(&Self) -> bool) {
         while !left(self) {
-            let Ok(shown) = self.done.recv() else {
+            let Ok(done) = self.done.recv() else {
                 (self.waiting, self.presents) = (0, 0);
                 return;
             };
-            self.waiting -= 1;
-            self.presents -= usize::from(shown);
+            self.count(done);
         }
     }
 }
@@ -282,6 +302,19 @@ impl GpuContext {
                 job.run(&self.queue);
             }
         }
+    }
+
+    /// Whether the thread did all the submits of [`Self::submit_later`], the last one in less
+    /// than `ms` (true with no thread).
+    pub fn submits_fast(&self, ms: f64) -> bool {
+        let Ok(mut submits) = self.submits.lock() else {
+            return true;
+        };
+        let Some(Ok(thread)) = submits.as_mut() else {
+            return true;
+        };
+        thread.take_done();
+        thread.waiting == 0 && thread.last_ms < ms
     }
 
     /// Waits for the submits of [`Self::submit_later`].

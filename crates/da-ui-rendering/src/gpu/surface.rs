@@ -167,14 +167,48 @@ impl SurfaceOutput {
         height: u32,
         clock: fn() -> f64,
     ) -> Presented {
+        let Some(frame) = renderer.frame_texture() else {
+            return Presented {
+                shown: false,
+                wait: 0.0,
+            };
+        };
+        self.show(renderer.context(), (width, height), clock, Some(frame))
+    }
+
+    /// The count of the textures of the surface: the Metal back end gives one more than the
+    /// frames that can wait for the display.
+    #[must_use]
+    pub const fn texture_count(&self) -> u32 {
+        self.config.desired_maximum_frame_latency + 1
+    }
+
+    /// Presents a black frame of `width × height` device pixels: each texture of the surface
+    /// gets its first draw before the frames of a scene. On the Apple TV HD the first draws
+    /// into them took up to 42 ms on the thread of the submits, in the first frames of the
+    /// game. As [`Self::present`] otherwise.
+    pub fn present_black(
+        &mut self,
+        renderer: &GpuRenderer,
+        width: u32,
+        height: u32,
+        clock: fn() -> f64,
+    ) -> Presented {
+        self.show(renderer.context(), (width, height), clock, None)
+    }
+
+    /// Presents `frame` (black with none).
+    fn show(
+        &mut self,
+        ctx: &GpuContext,
+        (width, height): (u32, u32),
+        clock: fn() -> f64,
+        frame: Option<&wgpu::Texture>,
+    ) -> Presented {
         let mut out = Presented {
             shown: false,
             wait: 0.0,
         };
-        let Some(frame) = renderer.frame_texture() else {
-            return out;
-        };
-        let ctx = renderer.context();
         let (width, height) = (width.max(1), height.max(1));
         if (self.config.width, self.config.height) != (width, height) {
             ctx.wait_for_submits();
@@ -203,11 +237,34 @@ impl SurfaceOutput {
         let mut encoder = ctx
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        self.blit.copy(&ctx.device, &mut encoder, frame, &target);
+        match frame {
+            Some(frame) => self.blit.copy(&ctx.device, &mut encoder, frame, &target),
+            None => clear(&mut encoder, &target),
+        }
         ctx.submit_later(None, encoder, Some(texture));
         out.shown = true;
         out
     }
+}
+
+/// A pass that makes `target` black.
+fn clear(encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("present"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
 }
 
 impl Blit {

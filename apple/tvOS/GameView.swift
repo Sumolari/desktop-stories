@@ -18,6 +18,9 @@ final class GameView: UIView {
         super.init(frame: frame)
         metalLayer.contentsGravity = .center
         metalLayer.isOpaque = true
+        // Until the first frame, the layer has no picture, and tvOS shows the screen
+        // behind the app through it.
+        backgroundColor = .black
         cpuLayer.isHidden = true
         layer.addSublayer(cpuLayer)
     }

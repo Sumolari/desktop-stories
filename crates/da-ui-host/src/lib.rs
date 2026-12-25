@@ -45,8 +45,13 @@ enum FirstScene {
     Drawn,
 }
 
-/// The most frames that the first scene waits for its warm-up (`UiHost::hold_first_scene`).
-const HELD_FRAMES: u32 = 12;
+/// The most frames that the first scene waits for its warm-up and for the surface
+/// (`UiHost::hold_first_scene`): 0.6 s at 50 Hz.
+const HELD_FRAMES: u32 = 30;
+
+/// The jobs of the thread of the submits that take less than this many ms are fast
+/// (`UiHost::surface_ready`).
+const FAST_JOB_MS: f64 = 8.0;
 
 /// The time in ms of the warm-up steps in a held frame (`UiHost::hold_first_scene`): those
 /// frames draw nothing. 12 frames of one step each left 10 to 13 steps on the Apple TV HD.
@@ -152,6 +157,9 @@ pub struct UiHost {
     /// A scene that waits one frame for the level of its new blur
     /// ([`GpuRenderer::prepare_backdrop`]).
     prepared: Option<std::sync::Arc<da_ui_model::Scene>>,
+    /// The black frames of the held frames, and how many of the last ones were fast jobs
+    /// (`UiHost::surface_ready`).
+    blacks: (u32, u32),
     /// The time zone of the host for the dates of the saves (minutes east of UTC).
     utc_offset_minutes: i32,
 }
@@ -189,6 +197,7 @@ impl UiHost {
             listing: None,
             first: FirstScene::None,
             prepared: None,
+            blacks: (0, 0),
             utc_offset_minutes: 0,
         }
     }
@@ -521,7 +530,9 @@ impl UiHost {
                         self.upload_game_picture(play);
                     }
                 } else if !self.warm_step() {
-                    return Some(self.draw_held(play, &scene, false));
+                    if self.surface_ready(&scene) {
+                        return Some(self.draw_held(play, &scene, false));
+                    }
                 } else {
                     // The frame that ends the steps does not draw too: the next one does.
                     let start = (self.clock)();
@@ -536,6 +547,40 @@ impl UiHost {
         }
         self.first = FirstScene::Held(scene, waited, due);
         Some(false)
+    }
+
+    /// After the warm-up steps of the first scene: whether the surface is ready for its
+    /// draw. Until then each held frame presents a black frame
+    /// ([`SurfaceOutput::present_black`]) when the thread of the submits is idle; the surface
+    /// is ready when the jobs of the last black frames, one for each texture of the surface,
+    /// were fast ([`FAST_JOB_MS`]). On the Apple TV HD the first jobs of that thread took up
+    /// to 58 ms in the finish, the submit or the present, and the first frames of the game
+    /// then waited up to 260 ms for it. The time of a black frame counts as present time.
+    fn surface_ready(&mut self, scene: &da_ui_model::Scene) -> bool {
+        let Some(Output::Gpu(AnyRenderer::Gpu(renderer), surface)) = self.output.as_mut() else {
+            return true;
+        };
+        if !renderer.submits_fast(f64::INFINITY) {
+            return false;
+        }
+        let (presented, fast) = &mut self.blacks;
+        if *presented > 0 {
+            *fast = if renderer.submits_fast(FAST_JOB_MS) {
+                *fast + 1
+            } else {
+                0
+            };
+        }
+        if *fast >= surface.texture_count() {
+            return true;
+        }
+        *presented += 1;
+        let start = (self.clock)();
+        let (width, height) = scaled((scene.width, scene.height), self.scale);
+        let shown = surface.present_black(renderer, width, height, self.clock);
+        self.timing.add(4, (self.clock)() - start);
+        self.timing.last_wait = shown.wait;
+        false
     }
 
     fn draw_held(&mut self, play: &Play, scene: &da_ui_model::Scene, picture: bool) -> bool {

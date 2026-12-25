@@ -678,6 +678,12 @@ impl GpuRenderer {
         self.frame.as_ref().map(|frame| &frame.texture)
     }
 
+    /// Whether the thread of the submits did the work of the last frames, the last job in
+    /// less than `ms` ([`GpuContext::submits_fast`]).
+    pub fn submits_fast(&self, ms: f64) -> bool {
+        self.ctx.submits_fast(ms)
+    }
+
     /// Waits until the GPU did all the work that it got (a benchmark waits after each frame,
     /// as an app waits for the display).
     pub fn wait_for_gpu(&self) {
