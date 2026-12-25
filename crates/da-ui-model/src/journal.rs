@@ -693,7 +693,21 @@ pub fn wrap_text(
     if let Some(lines) = WRAPS.with_borrow(|wraps| wraps.get(&key).cloned()) {
         return lines;
     }
-    let lines = new_wrap(text, max_width, regular, caps, measure);
+    let (lines, keep) = if measure.real_widths() {
+        (new_wrap(text, max_width, regular, caps, measure), true)
+    } else {
+        // A measure that collects texts (`Ui::prepare_step`): its wrap is kept when each
+        // width was a real one, so that the next builds of People do not wrap again.
+        let shaped = Shaped {
+            measure,
+            all: std::cell::Cell::new(true),
+        };
+        let lines = new_wrap(text, max_width, regular, caps, &shaped);
+        (lines, shaped.all.get())
+    };
+    if !keep {
+        return lines;
+    }
     WRAPS.with_borrow_mut(|wraps| {
         if wraps.len() >= KEPT {
             wraps.clear();
@@ -701,6 +715,44 @@ pub fn wrap_text(
         wraps.insert(key, lines.clone());
     });
     lines
+}
+
+/// A measure that gives the widths of the shapes that `measure` has
+/// ([`TextMeasure::shaped_widths`]), else the widths of `measure`: `all` becomes false
+/// then.
+struct Shaped<'a> {
+    measure: &'a dyn TextMeasure,
+    all: std::cell::Cell<bool>,
+}
+
+impl TextMeasure for Shaped<'_> {
+    fn width(&self, text: &str, style: &TextStyle) -> f32 {
+        self.measure.shaped_width(text, style).unwrap_or_else(|| {
+            self.all.set(false);
+            self.measure.width(text, style)
+        })
+    }
+
+    fn widths(&self, text: &str, ranges: &[Range<usize>], style: &TextStyle) -> Vec<f32> {
+        self.measure
+            .shaped_widths(text, ranges, style)
+            .unwrap_or_else(|| {
+                self.all.set(false);
+                self.measure.widths(text, ranges, style)
+            })
+    }
+
+    fn baseline(&self, style: &TextStyle) -> f32 {
+        self.measure.baseline(style)
+    }
+
+    fn cap_height(&self, style: &TextStyle) -> f32 {
+        self.measure.cap_height(style)
+    }
+
+    fn real_widths(&self) -> bool {
+        self.measure.real_widths()
+    }
 }
 
 /// The parts of a [`TextStyle`] as keys: family, weight, size and letter spacing.
@@ -1289,6 +1341,60 @@ mod tests {
             size_px: 10.0,
             letter_spacing_em: 0.0,
         }
+    }
+
+    /// A measure that collects texts (as `Ui::prepare_step`): the widths of the texts in
+    /// `shaped` are real, the rest 0. Its wraps share the cache of the id 7.
+    struct Collecting {
+        shaped: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl TextMeasure for Collecting {
+        fn width(&self, text: &str, style: &TextStyle) -> f32 {
+            self.shaped_width(text, style).unwrap_or(0.0)
+        }
+
+        fn shaped_width(&self, text: &str, style: &TextStyle) -> Option<f32> {
+            self.shaped
+                .borrow()
+                .iter()
+                .any(|shaped| shaped == text)
+                .then(|| FixedWidth.width(text, style))
+        }
+
+        fn shaped_widths(
+            &self,
+            text: &str,
+            ranges: &[Range<usize>],
+            style: &TextStyle,
+        ) -> Option<Vec<f32>> {
+            self.shaped_width(text, style)?;
+            Some(FixedWidth.widths(text, ranges, style))
+        }
+
+        fn real_widths(&self) -> bool {
+            false
+        }
+
+        fn cache_id(&self) -> Option<u64> {
+            Some(u64::MAX - 7)
+        }
+    }
+
+    /// A measure that collects texts keeps a wrap only when each width was real: a wrap
+    /// with widths of 0 would put all words on one line.
+    #[test]
+    fn a_wrap_with_widths_of_0_is_not_kept() {
+        let text = "aaa bbb ccc";
+        let measure = Collecting {
+            shaped: std::cell::RefCell::new(vec![text.to_owned()]),
+        };
+        let wrap = || wrap_text(text, 50.0, &style(400), &style(400), &measure).len();
+        assert_eq!(wrap(), 1, "no shape of the space: its width is 0");
+        measure.shaped.borrow_mut().push(" ".to_owned());
+        assert_eq!(wrap(), 2, "the wrap with widths of 0 was not kept");
+        measure.shaped.borrow_mut().clear();
+        assert_eq!(wrap(), 2, "the wrap with real widths was kept");
     }
 
     #[test]

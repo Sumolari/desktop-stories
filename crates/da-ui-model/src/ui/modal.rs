@@ -53,7 +53,7 @@ const PREPARE_ROUNDS: usize = 4;
 
 /// The time that the journal does not change before a warm-up (see `Ui::warm_journal`): a
 /// new line comes with a speech bubble, whose first frames are slow already.
-const WARM_AFTER: Duration = Duration::from_millis(500);
+pub(super) const WARM_AFTER: Duration = Duration::from_millis(500);
 
 /// The journal lines that each step of the text warm-up adds (see `Ui::warm_journal`). A
 /// People build of a whole journal shapes all its text: 22 ms on the Apple TV HD; a step of
@@ -202,6 +202,25 @@ impl TextMeasure for Preparer<'_> {
     fn real_widths(&self) -> bool {
         false
     }
+
+    fn shaped_width(&self, text: &str, style: &TextStyle) -> Option<f32> {
+        self.painter.shaped_width(text, style)
+    }
+
+    fn shaped_widths(
+        &self,
+        text: &str,
+        ranges: &[std::ops::Range<usize>],
+        style: &TextStyle,
+    ) -> Option<Vec<f32>> {
+        self.painter.shaped_widths(text, ranges, style)
+    }
+
+    /// The wraps of a build with shaped widths are the wraps of the painter
+    /// (`journal::wrap_text` keeps only those).
+    fn cache_id(&self) -> Option<u64> {
+        self.painter.cache_id()
+    }
 }
 
 impl HudPainter for Preparer<'_> {
@@ -215,8 +234,8 @@ impl HudPainter for Preparer<'_> {
 }
 
 /// A journal state for the warm-up (`Ui::warm_journal`).
-#[derive(Clone, Copy)]
-enum Preview {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Preview {
     /// A section of the closed journal, as it opens (`Ui::follow_screens`): People, or Map
     /// with the Map button.
     Closed(Section),
@@ -344,6 +363,10 @@ pub(super) struct Modal {
     /// The state of the open journal of [`Self::warmed`]: a new state starts the warm-up
     /// again.
     warmed_state: Option<JournalScreen>,
+    /// The last control that the journal got (`Ui::screen_pad_down`): a swipe gives the
+    /// next focus step the same way about 80 ms after (`input::remote::FOCUS_STEP`), so the
+    /// warm-up of the new state takes that tap first.
+    last_tap: Option<Control>,
     /// The preview of [`Self::warmed`] whose texts went to [`TextMeasure::prepare`] (a tap
     /// moves the cursor of the map sheet to a place with new names).
     tap_prepared: Option<(WarmKey, usize)>,
@@ -363,6 +386,8 @@ pub(super) struct Modal {
     /// The scene size and the input of the last warm-up of the pause menu
     /// (`Ui::warm_pause`).
     pause_warmed: Option<((u32, u32), InputKind)>,
+    /// The world and the time of its first frame with no screen (`Ui::warm_scene`).
+    pub(super) warm_from: Option<(Option<i32>, Duration)>,
     /// The journal length, and the time when it became this length.
     journal_since: (usize, Duration),
     /// The item tiles that the map and the journal show (for the tile atlas).
@@ -1082,6 +1107,8 @@ impl Ui {
                 crate::input::prompts::action_prompt(table, SECOND_ACTION, input, family, key_style)
             })
             .flatten();
+        // One HUD: each builds the scene of the game.
+        let hud = play.hud();
         let extras = DialogExtras {
             can_save: play.can_save_world(),
             menu_keys: matches!(input, InputKind::Keyboard | InputKind::Mouse),
@@ -1090,8 +1117,7 @@ impl Ui {
             save_keys: link_caps(table, UiAction::SaveGame, key_style),
             open_keys: link_caps(table, UiAction::OpenGame, key_style),
             has_map: play.has_map(),
-            items: play
-                .hud()
+            items: hud
                 .inventory
                 .iter()
                 .map(|&tile| crate::hud::HudItem {
@@ -1100,7 +1126,7 @@ impl Ui {
                     kind: play.item_kind(tile),
                 })
                 .collect(),
-            selected: play.hud().selected.map(|selected| selected.index),
+            selected: hud.selected.map(|selected| selected.index),
             items_scroll: self.modal.items_scroll,
             seed_spotlight: self.seed_spotlight(),
             files: self.game_files.clone().unwrap_or_default(),
@@ -1153,7 +1179,7 @@ impl Ui {
     /// tap: `Self::journal_out_of`), then each section with the focus on its tab (on the
     /// tabs, the other sections; the move to the tabs takes the tab out of the section
     /// picture).
-    fn open_previews(&self, open: bool) -> Vec<Preview> {
+    pub(super) fn open_previews(&self, open: bool) -> Vec<Preview> {
         let journal = &self.modal.journal;
         let current = journal.section();
         let sections =
@@ -1164,13 +1190,19 @@ impl Ui {
                 .collect();
         }
         let pad = |button| Preview::Tap(Control::Gamepad(button));
-        let taps = [
+        let mut taps = [
             GamepadButton::DPadUp,
             GamepadButton::DPadDown,
             GamepadButton::DPadLeft,
             GamepadButton::DPadRight,
             GamepadButton::South,
         ];
+        if let Some(last) = taps
+            .iter()
+            .position(|&button| self.modal.last_tap == Some(Control::Gamepad(button)))
+        {
+            taps[..=last].rotate_right(1);
+        }
         let sections: Vec<Preview> = if journal.on_tabs() {
             sections.skip(1).map(Preview::Tab).collect()
         } else {
@@ -1193,6 +1225,8 @@ impl Ui {
                     .journal
                     .missing_terrains(map.cells.iter().filter_map(|cell| cell.zone))
             });
+            // The first frame of a world is slow already.
+            return;
         }
         let count = self.modal.terrain_queue.len().min(TERRAINS_PER_FRAME);
         for zone in self.modal.terrain_queue.drain(..count) {
@@ -2249,6 +2283,7 @@ impl Ui {
                 self.answer_top_dialog(play, answer, time)
             }
             Top::Journal => {
+                self.modal.last_tap = Some(control);
                 let remote = self.pad_family(self.tracker.gamepad_id()).remote();
                 let journal = &mut self.modal.journal;
                 let input = if remote.is_some() {

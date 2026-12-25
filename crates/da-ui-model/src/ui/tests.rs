@@ -202,6 +202,21 @@ fn a_new_renderer_gets_a_full_scene_with_no_change() {
     assert!(out.requests.contains(&HostRequest::UploadGamePicture));
 }
 
+/// With no accessibility updates the frames send none, the full tree stays, and the first
+/// update after they come back is the full tree.
+#[test]
+fn a_host_with_no_screen_reader_gets_no_accessibility_updates() {
+    let (mut ui, mut play, _) = desktop();
+    ui.set_a11y_updates(false);
+    assert!(ui.frame(&mut play, ms(1)).a11y.is_none());
+    let full = ui.a11y_full_tree().expect("the tree");
+    ui.set_a11y_updates(true);
+    ui.set_viewport(Viewport::new(1280.0, 800.0, 1.0));
+    let update = ui.frame(&mut play, ms(2)).a11y.expect("an update");
+    assert!(update.tree.is_some(), "a full update");
+    assert_eq!(update.nodes.len(), full.nodes.len());
+}
+
 /// The language follows the system while the player chose it, else the choice of the
 /// player; a change draws all again.
 #[test]
@@ -2001,7 +2016,8 @@ fn shows_text(scene: &crate::Scene, words: &str) -> bool {
 }
 
 /// A frame with no screen gives the pause menu for a warm-up once: its first frames then
-/// make no glyph pictures or shadow masks. A new scene size gives it again.
+/// make no glyph pictures or shadow masks. A new scene size gives it again. No frame gives
+/// it in the first `WARM_AFTER` of the world.
 #[test]
 fn the_pause_menu_warms_up_once_for_each_size() {
     let mut play = play();
@@ -2013,11 +2029,12 @@ fn the_pause_menu_warms_up_once_for_each_size() {
             .filter(|scene| shows_text(scene, resume))
             .count()
     };
-    assert_eq!(pauses(&mut ui, &mut play, 1), 1);
+    assert_eq!(pauses(&mut ui, &mut play, 1), 0, "frames before 496 ms");
+    assert_eq!(pauses(&mut ui, &mut play, 31), 1);
     assert!(ui.screens().is_empty(), "the warm-up opens no screen");
-    assert_eq!(pauses(&mut ui, &mut play, 31), 0);
+    assert_eq!(pauses(&mut ui, &mut play, 61), 0);
     ui.set_viewport(Viewport::new(1280.0, 800.0, 1.0));
-    assert_eq!(pauses(&mut ui, &mut play, 61), 1);
+    assert_eq!(pauses(&mut ui, &mut play, 91), 1);
 }
 
 /// A painter that prepares each text (`TextMeasure::prepare`), whose shapes are ready
@@ -2598,6 +2615,8 @@ mod siri_remote {
             let _ = ui.frame(&mut play, Duration::ZERO);
         }
         assert!(!play.journal().is_empty(), "the journal has lines");
+        // The warm-up of the pause menu comes first.
+        assert!(ui.frame(&mut play, ms(520)).warm.is_some());
         let mut warm = 0;
         for time in (600..4000).step_by(16) {
             measured.borrow_mut().clear();
@@ -2693,6 +2712,47 @@ mod siri_remote {
             .filter(|text| !prepared.iter().any(|whole| whole.contains(text.as_str())))
             .collect();
         assert!(new.is_empty(), "measured, not prepared: {new:?}");
+    }
+
+    /// Over the pause menu, the warm-up scenes of the journal have the paused game under a
+    /// part of the blur of the journal, as the journal that opens: the renderer draws them
+    /// before it opens (`GpuRenderer::next_level`).
+    #[test]
+    #[ignore = "needs the original game files in binary/"]
+    fn the_journal_warm_up_over_the_pause_menu_has_the_game_and_its_blur() {
+        use crate::input::gamepad_ids::RemoteKind;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+        let read = |name: &str| std::fs::read(root.join(name)).unwrap();
+        let game =
+            da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
+        let mut play = Play::new(game, 0);
+        play.start_world().unwrap();
+        let mut ui = ui(Viewport::new(1440.0, 900.0, 1.0));
+        // The terrains of the world map are made in frames with no screen.
+        for _ in 0..1000 {
+            let _ = ui.frame(&mut play, Duration::ZERO);
+        }
+        ui.set_tv_stand_in(Some(RemoteKind::Clickpad));
+        let lone_blur =
+            |part: &crate::Part| matches!(part.items.as_slice(), [DrawItem::Backdrop(_)]);
+        press(&mut ui, &mut play, BACK, 10);
+        press(&mut ui, &mut play, DOWN, 710);
+        press(&mut ui, &mut play, DOWN, 730);
+        let mut under_blur = None;
+        for time in (740..2000).step_by(16) {
+            ui.event(&mut play, remote(&[]), ms(time));
+            if let Some(warm) = ui.frame(&mut play, ms(time)).warm
+                && let Some(blur) = warm.parts.iter().position(lone_blur)
+            {
+                under_blur = Some(warm.parts[..=blur].to_vec());
+            }
+        }
+        let under_blur = under_blur.expect("a warm-up scene with the game under a blur");
+        assert!(under_blur.len() > 1, "the game parts");
+        press(&mut ui, &mut play, PRESS, 2010);
+        assert_eq!(ui.screens(), [ScreenId::Journal]);
+        let opened = Arc::clone(&ui.previous.as_ref().expect("a scene").0);
+        assert_eq!(opened.parts[..under_blur.len()], under_blur[..]);
     }
 
     fn lift_a_journal_tab(mut ui: Ui, mut play: Play, frame_graph: bool) -> (Ui, Play) {
@@ -2861,6 +2921,30 @@ mod siri_remote {
         assert!(
             drawn.iter().all(|&time| time < 800),
             "frames after the rise that drew a scene: {drawn:?}"
+        );
+    }
+
+    /// A swipe gives its next focus step about 80 ms after the last: the warm-up of the new
+    /// state takes the tap of the last direction first, and the others in their order.
+    #[test]
+    fn the_open_journal_warms_up_the_last_direction_first() {
+        use super::modal::Preview;
+        use da_input::{Control, GamepadButton};
+        const LEFT: usize = 14;
+        let (mut ui, mut play) = journal_on_a_lifted_tab(false);
+        let tap = |button| Preview::Tap(Control::Gamepad(button));
+        let first = |ui: &Ui| ui.open_previews(true)[..5].to_vec();
+        assert_eq!(first(&ui)[0], tap(GamepadButton::DPadUp));
+        press(&mut ui, &mut play, LEFT, 400);
+        assert_eq!(
+            first(&ui),
+            [
+                tap(GamepadButton::DPadLeft),
+                tap(GamepadButton::DPadUp),
+                tap(GamepadButton::DPadDown),
+                tap(GamepadButton::DPadRight),
+                tap(GamepadButton::South),
+            ]
         );
     }
 

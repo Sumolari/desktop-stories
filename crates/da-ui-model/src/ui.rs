@@ -405,6 +405,8 @@ pub struct Ui {
     hover_point: Option<PointF>,
     focus: Option<WidgetId>,
     a11y: A11yTree,
+    /// The frames make accessibility updates (`Self::set_a11y_updates`).
+    a11y_updates: bool,
     /// The last scene, and the state, layout and screens that made it.
     previous: Option<(Arc<Scene>, HudState, Layout, modal::ScreensView)>,
     /// HUD parts from the frames before (`hud::build_kept`).
@@ -495,6 +497,7 @@ impl Ui {
             hover_point: None,
             focus: None,
             a11y: A11yTree::new(),
+            a11y_updates: true,
             previous: None,
             hud_cache: hud::HudCache::default(),
             last_root: None,
@@ -1068,6 +1071,18 @@ impl Ui {
         if window.too_small || (drawn && !self.screens().is_empty()) {
             return None;
         }
+        // The first frames of a world are slow on the Apple TV HD for other work: the Metal
+        // threads end the first frame, and the kernel compresses memory. A warm-up step of
+        // 2 ms there took 7 to 20 ms.
+        let seed = play.world_seed();
+        if self.screens().is_empty() && self.modal.warm_from.is_none_or(|(world, _)| world != seed)
+        {
+            self.modal.warm_from = Some((seed, time));
+        }
+        let (_, from) = self.modal.warm_from?;
+        if time.saturating_sub(from) < modal::WARM_AFTER {
+            return None;
+        }
         let (width, height) = device_size(&window.layout.viewport);
         if let Some(parts) = self.warm_pause(play, &window.layout, input, (width, height)) {
             return Some(Scene {
@@ -1076,7 +1091,8 @@ impl Ui {
                 parts,
             });
         }
-        let parts = self.warm_journal(play, &window.layout, input, (width, height), time)?;
+        let mut parts = self.warm_journal(play, &window.layout, input, (width, height), time)?;
+        self.put_under_pause_parts(&mut parts);
         let tiles = std::mem::take(&mut self.modal.warm_tiles);
         if self.take_in(tiles) && !requests.contains(&HostRequest::UploadTiles) {
             requests.push(HostRequest::UploadTiles);
@@ -1086,6 +1102,38 @@ impl Ui {
             height,
             parts,
         })
+    }
+
+    /// Over the pause menu, puts the shown parts under its blur (the paused game) under the
+    /// warm-up `parts` of the journal, with the blur of the journal in a part of its own: the
+    /// journal opens over the same game, and the renderer draws the game with that blur
+    /// before it opens (`GpuRenderer::next_level`).
+    fn put_under_pause_parts(&self, parts: &mut Vec<crate::Part>) {
+        let Some((shown, ..)) = &self.previous else {
+            return;
+        };
+        if !matches!(self.screens(), [ScreenId::Dialog(DialogId::Pause)]) {
+            return;
+        }
+        let under = shown
+            .parts
+            .iter()
+            .position(|part| matches!(part.items.first(), Some(crate::DrawItem::Backdrop(_))))
+            .unwrap_or(0);
+        if under > 0 {
+            parts.splice(0..0, shown.parts[..under].iter().cloned());
+            split_backdrops(parts);
+        }
+    }
+
+    /// With `on` false the frames make no accessibility updates (`FrameOut::a11y`): for a
+    /// host with no screen reader, as the tree of a frame took 0.6 ms on the Apple TV HD.
+    /// The full tree (`Self::a11y_full_tree`) stays; the first update after `on` is full.
+    pub fn set_a11y_updates(&mut self, on: bool) {
+        if on && !self.a11y_updates {
+            self.a11y = A11yTree::new();
+        }
+        self.a11y_updates = on;
     }
 
     /// The full accessibility tree, for the first update of an adapter
@@ -1515,7 +1563,10 @@ impl Ui {
         if self.focus.is_some_and(|id| !contains(&root, id)) {
             self.focus = None;
         }
-        let update = self.a11y.update(&root, self.focus).ok().flatten();
+        let update = self
+            .a11y_updates
+            .then(|| self.a11y.update(&root, self.focus).ok().flatten())
+            .flatten();
         self.last_root = Some(root);
         update
     }
