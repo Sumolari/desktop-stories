@@ -534,17 +534,16 @@ impl GpuDraw for GlyphDraw {
         if fresh {
             self.make_texture(ctx, side);
         }
-        match placed {
-            Placed::Added(keys) if !fresh => {
-                for key in keys {
-                    self.write_glyph(ctx, key);
-                }
+        // A new texture is all zeros: only the new glyphs need a write. The atlas of all
+        // glyphs (4 MiB at the first side) was 3 ms of the first game frame on the Apple TV HD.
+        if let Placed::Added(keys) = placed {
+            for key in keys {
+                self.write_glyph(ctx, key);
             }
-            _ => {
-                let layout = &self.layout;
-                self.images.retain(|key, _| layout.slot(*key).is_some());
-                self.write_all(ctx);
-            }
+        } else {
+            let layout = &self.layout;
+            self.images.retain(|key, _| layout.slot(*key).is_some());
+            self.write_all(ctx);
         }
         let bytes = self.vertex_bytes();
         ctx.write_vertices(&mut self.vertices, "glyph vertices", &bytes);

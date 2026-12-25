@@ -241,6 +241,14 @@ impl Text {
         }
     }
 
+    /// Starts the thread of [`TextMeasure::prepare`] now, not at the first text: it loads
+    /// its own fonts, and on the Apple TV HD (two cores) that slowed the frame of the first
+    /// text to 9 ms.
+    pub fn start_shaper(&self) {
+        let state = &mut *self.state.borrow_mut();
+        state.shaper.get_or_insert_with(shaper::Shaper::start);
+    }
+
     /// The vertical metrics of `style` (from the font tables, at the weight of `style`).
     ///
     /// # Panics
@@ -641,6 +649,21 @@ impl State {
         if let Some(shape) = self.lines.get(key) {
             return Arc::clone(shape);
         }
+        if let Some(width) = key.width_bits.map(f32::from_bits) {
+            // A line that fits in its width has the shape of the line with no width (the
+            // ellipsis is only for a line that does not fit). The lifted control of the
+            // focus look grows over frames, and each width shaped its text again: 2 ms of
+            // the first frame of the pause menu on the Apple TV HD.
+            let free = RunKey {
+                spans: key.spans.clone(),
+                width_bits: None,
+            };
+            let shape = self.line(&free);
+            if shape.width <= width {
+                self.keep_line(key.clone(), Arc::clone(&shape));
+                return shape;
+            }
+        }
         let buffer = self.buffer(key, Wrap::None);
         let shape = Arc::new(buffer.layout_runs().next().map_or_else(
             || LineShape {
@@ -712,5 +735,46 @@ impl State {
             self.glyphs.clear();
         }
         self.glyphs.insert(key, image);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `State::line` gives a line that fits in its width the shape of the line with no
+    /// width: the shape of the buffer with the width (an ellipsis only when the line does not
+    /// fit) has the same glyphs. A narrow width still ends the line in an ellipsis.
+    #[test]
+    fn a_line_that_fits_has_the_shape_of_the_line_with_no_width() {
+        let mut state = State::new();
+        let style = TextStyle {
+            family: FontFamily::JosefinSans,
+            weight: 700,
+            size_px: 30.0,
+            letter_spacing_em: 0.08,
+        };
+        let glyphs = |glyphs: &[cosmic_text::LayoutGlyph]| -> Vec<(u16, u32, u32)> {
+            glyphs
+                .iter()
+                .map(|glyph| (glyph.glyph_id, glyph.x.to_bits(), glyph.w.to_bits()))
+                .collect()
+        };
+        let free = state.line(&RunKey::new([("REANUDAR", &style)], None));
+        for width in [free.width + 0.5, 486.4, 501.0, 510.7] {
+            let key = RunKey::new([("REANUDAR", &style)], Some(width));
+            let buffer = state.buffer(&key, Wrap::None);
+            let run = buffer.layout_runs().next().expect("a line");
+            assert_eq!(run.line_w.to_bits(), free.width.to_bits(), "{width}");
+            assert_eq!(glyphs(run.glyphs), glyphs(&free.glyphs), "{width}");
+            assert_eq!(state.line(&key).glyphs.len(), free.glyphs.len());
+        }
+        let narrow = state.line(&RunKey::new([("REANUDAR", &style)], Some(free.width / 2.0)));
+        assert!(
+            narrow.width <= free.width / 2.0,
+            "{} of {}",
+            narrow.width,
+            free.width
+        );
     }
 }

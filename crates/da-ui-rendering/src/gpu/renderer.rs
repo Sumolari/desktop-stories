@@ -195,6 +195,12 @@ enum Queued {
         bounds: IntRect,
         items: Vec<DrawItem>,
     },
+    /// The picture of `parts`, which end with a part of one blur, for
+    /// `GpuRenderer::next_level`.
+    Level {
+        size: (u32, u32),
+        parts: Vec<Part>,
+    },
 }
 
 /// One band of the picture of a kept layer that draws over several pieces of warm-up work,
@@ -254,6 +260,11 @@ pub struct GpuRenderer {
     /// The kept pictures of the lower parts, from the fewest parts (see
     /// `GpuRenderer::start_from_prefix`).
     levels: Vec<Prefix>,
+    /// A level that the warm-up drew for a scene that comes next: the journal that opens
+    /// from the pause menu, over the same paused game with another blur. A frame that its
+    /// parts fit takes it as its top level (`GpuRenderer::start_from_prefix`): the blur of
+    /// the frame that opened the journal took 1 to 2 ms on the Apple TV HD.
+    next_level: Option<Prefix>,
     cached_layers: LayerCache,
     /// The pieces of warm-up work for [`Renderer::warm_step`], the oldest first.
     warm_queue: std::collections::VecDeque<Queued>,
@@ -488,6 +499,7 @@ impl GpuRenderer {
             viewports: Vec::new(),
             layer_viewports: Vec::new(),
             levels: Vec::new(),
+            next_level: None,
             cached_layers: LayerCache::default(),
             warm_queue: std::collections::VecDeque::new(),
             banded: None,
@@ -635,6 +647,21 @@ impl GpuRenderer {
         drop(mapped);
         buffer.unmap();
         Some(pixels)
+    }
+
+    /// The warm-up draws into the frame texture: before the first frame of `size`, it makes
+    /// the texture (`Renderer::render` keeps it).
+    fn frame_for_warm(&mut self, (width, height): (u32, u32)) {
+        let limit = self.ctx.device.limits().max_texture_dimension_2d;
+        let fits = (1..=limit).contains(&width) && (1..=limit).contains(&height);
+        if fits
+            && self
+                .frame
+                .as_ref()
+                .is_none_or(|frame| (frame.width, frame.height) != (width, height))
+        {
+            self.frame = Some(self.make_frame(width, height));
+        }
     }
 
     fn make_frame(&self, width: u32, height: u32) -> Frame {
@@ -1590,6 +1617,7 @@ impl Renderer for GpuRenderer {
             return;
         }
         let size = (scene.width, scene.height);
+        self.frame_for_warm(size);
         let one_part = |items: Vec<DrawItem>| Scene {
             parts: vec![Part {
                 id: da_ui_model::PartId(0),
@@ -1604,8 +1632,10 @@ impl Renderer for GpuRenderer {
         // Each walk: a part and its items from `index` up to `end`. The walks of the whole
         // parts skip each new layer (`new`) and add a walk of it after them: the items
         // over the new layers warm up first, as in a split of the scene, with no copy of it.
-        let mut walks: Vec<(&Part, usize, usize, bool)> = scene
-            .parts
+        // The parts up to a part of one blur draw as a level (`Self::make_next_level`),
+        // which also fills the caches: the walks start over them.
+        let (from, level) = self.level_to_warm(scene);
+        let mut walks: Vec<(&Part, usize, usize, bool)> = scene.parts[from..]
             .iter()
             .map(|part| (part, 0, part.items.len(), true))
             .collect();
@@ -1683,7 +1713,14 @@ impl Renderer for GpuRenderer {
         let layers = new_layers
             .into_iter()
             .map(|part| Queued::Layer { size, part });
-        self.warm_queue.extend(prepare.chain(targets).chain(layers));
+        let level = level.map(|parts| Queued::Level { size, parts });
+        self.warm_queue.extend(
+            level
+                .into_iter()
+                .chain(prepare)
+                .chain(targets)
+                .chain(layers),
+        );
         let over = self.warm_queue.len().saturating_sub(MAX_WARM_PIECES);
         self.warm_queue.drain(..over);
     }
@@ -1714,6 +1751,10 @@ impl Renderer for GpuRenderer {
                     items,
                 } => {
                     self.make_layer_target(size, bounds, &items);
+                    return true;
+                }
+                Queued::Level { size, parts } => {
+                    self.make_next_level(size, parts);
                     return true;
                 }
             };
@@ -2013,6 +2054,25 @@ impl GpuRenderer {
         for old in self.levels.drain(valid..) {
             self.spares.give(old.view, (old.width, old.height));
         }
+        if let Some(next) = self.next_level.take() {
+            let top = self.levels.last().map_or(0, |prefix| prefix.parts.len());
+            let under = next.parts.len() - 1;
+            if fits(&next) && next.parts.len() > top {
+                if self.levels.len() >= MAX_LEVELS {
+                    let lowest = self.levels.remove(0);
+                    self.spares.give(lowest.view, (lowest.width, lowest.height));
+                }
+                self.levels.push(next);
+            } else if (next.width, next.height) == size
+                && under < scene.parts.len()
+                && scene.parts[..under] == next.parts[..under]
+            {
+                // The parts under its blur still show (the pause menu): it may come next.
+                self.next_level = Some(next);
+            } else {
+                self.spares.give(next.view, (next.width, next.height));
+            }
+        }
         let heavy = |count: usize| {
             scene.parts[..count]
                 .iter()
@@ -2116,6 +2176,101 @@ impl GpuRenderer {
             view,
         });
         steps
+    }
+
+    /// For a scene with a part of one blur over other parts (`Ui` splits the blur of a
+    /// screen into a part of its own): the count of the parts up to that blur, and those
+    /// parts when no level, no next level and no queued level holds them yet.
+    fn level_to_warm(&self, scene: &Scene) -> (usize, Option<Vec<Part>>) {
+        let Some(blur) = scene
+            .parts
+            .iter()
+            .position(|part| matches!(part.items.as_slice(), [DrawItem::Backdrop(_)]))
+            .filter(|&blur| blur > 0)
+        else {
+            return (0, None);
+        };
+        let parts = &scene.parts[..=blur];
+        let size = (scene.width, scene.height);
+        let held = |prefix: &Prefix| (prefix.width, prefix.height) == size && prefix.parts == parts;
+        let queued = self.warm_queue.iter().any(|queued| {
+            matches!(queued, Queued::Level { size: of, parts: queued } if *of == size && queued == parts)
+        });
+        let known =
+            queued || self.next_level.as_ref().is_some_and(held) || self.levels.iter().any(held);
+        (blur + 1, (!known).then(|| parts.to_vec()))
+    }
+
+    /// Draws `parts` into [`Self::next_level`], from the top level that they start with.
+    fn make_next_level(&mut self, size: (u32, u32), parts: Vec<Part>) {
+        let Some(frame) = &self.frame else {
+            return;
+        };
+        if (frame.width, frame.height) != size {
+            return;
+        }
+        let stencil = frame.stencil.clone();
+        let scene = Scene {
+            parts,
+            ..Scene::new(size.0, size.1)
+        };
+        self.begin_frame();
+        self.spares.begin_frame(size);
+        let view = self.spares.take(&self.ctx.device, size);
+        let mut target = Target {
+            view: view.clone(),
+            samples: self.pooled_samples(size.0, size.1),
+            clear: wgpu::Color::BLACK,
+            commands: Vec::new(),
+            depth: 0,
+            place: None,
+        };
+        let below = self.levels.iter().rev().find(|prefix| {
+            (prefix.width, prefix.height) == size
+                && prefix.parts.len() < scene.parts.len()
+                && scene.parts[..prefix.parts.len()] == prefix.parts[..]
+        });
+        let start = if let Some(below) = below {
+            let range = self
+                .layers
+                .push(&self.ctx, &below.view, size.0, size.1, &PLAIN_LAYER);
+            target.commands.push(Command {
+                kind: Kind::Layer,
+                range,
+                scissor: scene.rect(),
+                stencil: 0,
+            });
+            below.parts.len()
+        } else {
+            0
+        };
+        // As a warm-up piece: the shadows of the shown frame stay.
+        self.warming = true;
+        let steps = self.record(&scene, start..scene.parts.len(), target, scene.rect());
+        self.warming = false;
+        self.upload();
+        let mut encoder = self.joined_encoder();
+        self.images.encode_scales(&self.ctx, &mut encoder);
+        let index = self.viewport_index((0, 0), size);
+        self.encode(
+            &mut encoder,
+            &steps,
+            &stencil,
+            scene.rect(),
+            &self.viewports[index].1,
+        );
+        let first = self.ctx.take_uploads();
+        self.ctx.end_uploads(&encoder);
+        self.ctx.submit_later(first, encoder, None);
+        let level = Prefix {
+            parts: scene.parts,
+            width: size.0,
+            height: size.1,
+            view,
+        };
+        if let Some(old) = self.next_level.replace(level) {
+            self.spares.retire([(old.view, (old.width, old.height))]);
+        }
     }
 
     /// Starts the items of a frame.
@@ -2487,6 +2642,75 @@ mod tests {
         assert_eq!(draw(&journal(1, 1)), [2], "the first frame keeps the blur");
         assert_eq!(draw(&journal(1, 2)), [2, 3], "the top part changed");
         assert_eq!(draw(&journal(2, 2)), [2], "a new section keeps the blur");
+    }
+
+    /// The warm-up of the journal over the pause menu draws the paused game and the blur of
+    /// the journal as the next level; the frame that opens the journal takes it, with the
+    /// pixels of a whole draw.
+    #[test]
+    fn the_journal_over_the_pause_menu_takes_its_blur_from_the_warm_up() {
+        let Some(mut kept) = gpu() else {
+            return;
+        };
+        let (width, height) = (32, 24);
+        let rect = IntRect::new(0, 0, width, height);
+        let part = |id, items| Part {
+            id: PartId(id),
+            bounds: rect,
+            items,
+        };
+        let fill = |x, color| DrawItem::FillRect {
+            rect: IntRect::new(x, 4, 8, 8),
+            color,
+        };
+        let blur = |sigma| {
+            DrawItem::Backdrop(da_ui_model::Backdrop {
+                rect,
+                sigma,
+                tint: Rgba {
+                    a: 40,
+                    ..Rgba::rgb(0, 0, 0)
+                },
+            })
+        };
+        let game = part(
+            1,
+            vec![
+                fill(2, Rgba::rgb(200, 30, 40)),
+                fill(14, Rgba::rgb(20, 160, 40)),
+            ],
+        );
+        let scene = |blur_part: Part, top: Part| Scene {
+            parts: vec![game.clone(), blur_part, top],
+            ..Scene::new(width, height)
+        };
+        let pause = scene(
+            part(10, vec![blur(4.0)]),
+            part(2, vec![fill(10, Rgba::rgb(0, 0, 200))]),
+        );
+        let journal = scene(
+            part(11, vec![blur(2.0)]),
+            part(3, vec![fill(20, Rgba::rgb(200, 200, 0))]),
+        );
+        let damage = Damage::full(width, height);
+        kept.render(&pause, &damage).expect("a frame");
+        kept.warm(&journal);
+        while kept.warm_step() {}
+        let next = kept.next_level.as_ref().map(|level| level.parts.clone());
+        assert_eq!(next.as_deref(), Some(&journal.parts[..2]), "the next level");
+        kept.render(&journal, &damage).expect("a frame");
+        assert!(kept.next_level.is_none(), "the frame took it");
+        assert_eq!(kept.levels.last().map(|level| level.parts.len()), Some(2));
+        let mut whole = gpu().expect("a second renderer");
+        whole.render(&journal, &damage).expect("a frame");
+        let (got, want) = (kept.read_pixels().unwrap(), whole.read_pixels().unwrap());
+        let worst = got
+            .iter()
+            .zip(&want)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        assert!(worst <= 1, "a channel differs by {worst}");
     }
 
     #[test]
