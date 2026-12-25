@@ -43,12 +43,6 @@ final class GameHost: NSObject {
         session.attach(layer: view.metalLayer, width: width, height: height)
         viewChanged()
         startFrames()
-        // The first file box of a process takes about half a second to make (measured
-        // 2026-12-17: 504 ms, then 179 ms for each new one): the boxes are made one time,
-        // after the first frames, and shown again at each Save and Open.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-            self?.makeFileBoxes()
-        }
     }
 
     private func drawableSize() -> (UInt32, UInt32) {
@@ -182,6 +176,9 @@ final class GameHost: NSObject {
         }
     }
 
+    /// The file box, made at the first Open and shown again at each one. The first file box of
+    /// a process takes about half a second to make (measured 2026-12-17: 504 ms, then 179 ms
+    /// for each new one); made in play, it stopped the frames for 390 ms (2026-12-25).
     private var openBox: NSOpenPanel?
 
     private func makeFileBoxes() {
