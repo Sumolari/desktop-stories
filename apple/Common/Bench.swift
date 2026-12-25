@@ -479,6 +479,14 @@ final class PerfScript {
         let seconds = (now - begin) / 1000
         if let frameStart {
             intervals.append(now - frameStart)
+            // A dropped frame: more than one and a half display frames since the last one.
+            if now - frameStart > 30, index < steps.count - 1 {
+                let parts = game.uiLastFrame().map { String(format: "%.1f", $0) }
+                print(String(
+                    format: "perf-late: %@ +%.2f s: interval %.1f ms; last ui fog upload draw present warm wait gpu %@",
+                    steps[index].name, seconds - steps[index].start, now - frameStart,
+                    parts.joined(separator: " ")))
+            }
         }
         frameStart = now
         workStart = now
