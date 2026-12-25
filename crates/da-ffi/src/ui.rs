@@ -546,6 +546,11 @@ impl Game {
         .unwrap_or(false)
     }
 
+    /// Whether a scene waits for the next frame ([`UiHost::scene_waits`]).
+    pub fn ui_scene_waits(&self) -> bool {
+        self.with_ui(|host, _| host.scene_waits()).unwrap_or(false)
+    }
+
     /// The size and the scale of the last frame.
     pub fn ui_frame_size(&self) -> UiFrameSize {
         self.with_ui(|host, _| {

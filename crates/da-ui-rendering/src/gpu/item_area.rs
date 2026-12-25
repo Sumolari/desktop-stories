@@ -96,7 +96,8 @@ const fn draws(item: &DrawItem) -> bool {
     )
 }
 
-fn items_area(items: &[DrawItem], text: Option<&Text>) -> Option<IntRect> {
+/// The pixels that `items` can change. `None` when an item has no known bounds.
+pub fn items_area(items: &[DrawItem], text: Option<&Text>) -> Option<IntRect> {
     let mut area = IntRect::new(0, 0, 0, 0);
     let mut index = 0;
     while let Some(item) = items.get(index) {

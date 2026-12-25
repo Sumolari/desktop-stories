@@ -403,7 +403,9 @@ pub fn target_texture(ctx: &GpuContext, width: u32, height: u32) -> wgpu::Textur
     new_target(&ctx.device, width, height)
 }
 
-/// A texture of `TARGET_FORMAT` to draw into and to sample, from `device` (on any thread).
+/// A texture of `TARGET_FORMAT` to draw into, to sample and to copy into (a spare can take
+/// the place of the frame, which gets the copies of the parts that draw alone), from
+/// `device` (on any thread).
 #[must_use]
 pub fn new_target(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
     device
@@ -420,7 +422,8 @@ pub fn new_target(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Textu
             format: TARGET_FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC,
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
             texture_binding_view_dimension: None,
         })

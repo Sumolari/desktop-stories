@@ -301,8 +301,9 @@ final class GameSession {
 
     /// The time between two writes of the kept game, in ms.
     private static let keepInterval = 5000.0
-    /// The world file takes about 3 ms on the Apple TV HD: a frame with no new pixels makes
-    /// it, unless the frames drew for this long.
+    /// The world file takes about 3 ms on the Apple TV HD: a frame with no new pixels and no
+    /// scene that waits for the next frame (`uiSceneWaits`) makes it, unless the frames drew
+    /// for this long.
     private static let keepLatest = 3 * keepInterval
     private let keepsGame: Bool
     private var lastKeep = -Double.infinity
@@ -321,7 +322,8 @@ final class GameSession {
             lastKeep = now
             return
         }
-        let due = (!drew && now - lastKeep >= Self.keepInterval) || now - lastKeep >= Self.keepLatest
+        let idle = !drew && !game.uiSceneWaits()
+        let due = (idle && now - lastKeep >= Self.keepInterval) || now - lastKeep >= Self.keepLatest
         guard keepsGame, once || due else { return }
         lastKeep = now
         guard let bytes = game.worldFileNow(), bytes != keptBytes else { return }

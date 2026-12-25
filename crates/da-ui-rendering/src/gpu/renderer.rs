@@ -25,7 +25,7 @@ use super::context::{GpuContext, GpuDraw, SAMPLE_COUNT, STENCIL_FORMAT, TARGET_F
 use super::fog::FogDraw;
 use super::glyphs::GlyphDraw;
 use super::images::{ImageDraw, premultiplied, target_texture};
-use super::item_area::{band_items, layer_end, layer_items_area, shape_bounds};
+use super::item_area::{band_items, items_area, layer_end, layer_items_area, shape_bounds};
 use super::layers::LayerDraw;
 use super::paint::{ClipOp, PathDraw};
 use super::shadow::ShadowDraw;
@@ -251,9 +251,12 @@ pub struct GpuRenderer {
     /// The encoder of the next frame, when work before the frame (the fog blocks) records
     /// into it: the frame then sends one command buffer to the GPU.
     pending: Option<wgpu::CommandEncoder>,
-    /// The viewports of the last frames, one for each target size: the full scene, and the
-    /// targets of the parts. A part at another place moves the viewport of its size.
-    viewports: Vec<((i32, i32), Viewport)>,
+    /// The viewports of the last frames: the full scene, and the targets of the parts. A
+    /// part at another place moves the viewport of its size, when no pass of this frame
+    /// uses it (the flag): the passes of a frame read the viewport when the GPU runs them,
+    /// so a move would move them all. A band of the scene size took the viewport of the
+    /// scene, and the frame under it drew at the place of the band (2026-12-25).
+    viewports: Vec<((i32, i32), Viewport, bool)>,
     /// The viewports of the targets of small layers, by the area of the target, the last
     /// used last.
     layer_viewports: Vec<(IntRect, Viewport)>,
@@ -274,10 +277,19 @@ pub struct GpuRenderer {
     /// A warm-up piece walks now (`Self::warm_now`): it holds only some of the shadows of
     /// the scene, so it keeps all masks.
     warming: bool,
+    /// The level that the root of the record of a new level (`Self::draw_prefix`) starts
+    /// with: a blur right after it reads that level, with no pass that draws it again
+    /// (`Self::split_at_backdrop`).
+    level_under: Option<wgpu::TextureView>,
     /// Textures of the scene size for new levels, kept layers and bands.
     spares: Spares,
     /// The parts and size of the last scene that drew whole.
-    previous: (Vec<Part>, u32, u32),
+    previous: (Rc<[Part]>, u32, u32),
+    /// The parts and size of the scene that the frame shows (the last scene, whole or not).
+    shown: (Rc<[Part]>, u32, u32),
+    /// A spare texture that takes the place of the texture of the frame in this frame: that
+    /// texture became a level (`GpuRenderer::start_from_prefix`).
+    new_frame: Option<wgpu::TextureView>,
     /// Debug tool ([`GpuRenderer::set_pass_clock`]): the clock of the pass timer.
     pass_clock: Option<fn() -> f64>,
     /// The passes of the last render and their GPU ms, with the pass timer.
@@ -505,7 +517,10 @@ impl GpuRenderer {
             banded: None,
             band_now: None,
             warming: false,
-            previous: (Vec::new(), 0, 0),
+            level_under: None,
+            previous: (Rc::new([]), 0, 0),
+            shown: (Rc::new([]), 0, 0),
+            new_frame: None,
             pass_clock: None,
             pass_times: Vec::new(),
         }
@@ -521,6 +536,75 @@ impl GpuRenderer {
     /// The passes of the last render with the pass timer: what each pass drew and its GPU ms.
     pub fn take_pass_times(&mut self) -> Vec<(String, f64)> {
         std::mem::take(&mut self.pass_times)
+    }
+
+    /// Uploads the new data of the frame and gives the encoder of its passes, after the
+    /// scales of the images, and whether it is the encoder of the uploads. With no commands
+    /// before the writes (fog draws), the passes follow the writes in one command buffer.
+    fn frame_encoder(&mut self) -> (wgpu::CommandEncoder, bool) {
+        self.upload();
+        let joined = self.pending.is_none() && self.pass_clock.is_none();
+        let mut encoder = match self.pending.take() {
+            Some(pending) => pending,
+            None if joined => self.joined_encoder(),
+            None => new_encoder(&self.ctx),
+        };
+        self.images.encode_scales(&self.ctx, &mut encoder);
+        (encoder, joined)
+    }
+
+    /// Submits the uploads and `encoder` of [`Self::frame_encoder`].
+    fn submit_frame(&mut self, encoder: wgpu::CommandEncoder, joined: bool) {
+        let first = self.ctx.take_uploads();
+        if joined {
+            self.ctx.end_uploads(&encoder);
+        }
+        if self.pass_clock.is_some() {
+            self.ctx.submit(first.into_iter().chain([encoder.finish()]));
+        } else {
+            self.ctx.submit_later(first, encoder, None);
+        }
+    }
+
+    /// For a scene that starts a new blur over the parts that the frame shows (the pause
+    /// menu over the paused game): draws the parts up to that blur into a level, from the
+    /// texture of the frame, and gives true. The screen still shows the parts under the blur
+    /// then, and the next render draws all of `scene` over that level. On the Apple TV HD
+    /// the frame that opened the pause menu took up to 6 ms of CPU time and 18 ms of GPU
+    /// time in one frame, and came one vsync late in one of three runs.
+    pub fn prepare_backdrop(&mut self, scene: &Scene) -> bool {
+        let size = (scene.width, scene.height);
+        let same_size = |frame: &Frame| (frame.width, frame.height) == size;
+        if scene.check().is_err() || !self.frame.as_ref().is_some_and(same_size) {
+            return false;
+        }
+        let Some(in_frame) = self.frame_under_new_blur(scene) else {
+            return false;
+        };
+        self.begin_frame();
+        self.spares.begin_frame(size);
+        let fresh = self.spares.take(&self.ctx.device, size);
+        let Some(frame) = self.frame.as_mut() else {
+            return false;
+        };
+        frame.texture = fresh.texture().clone();
+        let view = std::mem::replace(&mut frame.view, fresh);
+        let stencil = frame.stencil.clone();
+        self.push_level(Prefix {
+            parts: scene.parts[..in_frame].to_vec(),
+            width: size.0,
+            height: size.1,
+            view,
+        });
+        self.shown = (Rc::new([]), 0, 0);
+        let steps = self.draw_prefix(scene, after_backdrop(scene));
+        let (encoder, joined) = self.frame_encoder();
+        let mut times = Vec::new();
+        let encoder =
+            self.encode_steps(encoder, &steps, &stencil, (scene.rect(), size), &mut times);
+        self.pass_times = times;
+        self.submit_frame(encoder, joined);
+        true
     }
 
     /// Makes the blocks of the play area of `ring` with the fog shader into the slot of `id`
@@ -725,14 +809,23 @@ impl GpuRenderer {
 
     /// The root target of a frame that draws only `area`, its stencil, `area`, and the size
     /// of the target. The part draws into the top left of a pooled target: the smallest free
-    /// one that it fits in, else a new one of [`part_size`].
+    /// one that it fits in, else a new one of [`part_size`]. With `near`, a pooled target
+    /// of at most twice the pixels of that size: the band over the blur of the pause menu
+    /// took a free target of 1280 × 1280, and on the Apple TV HD its pass took 11.5 ms with
+    /// the pass timer, in a target of 768 × 576 5 ms.
     fn part_target(
         &mut self,
         area: IntRect,
         limit: u32,
+        near: bool,
     ) -> (Target, wgpu::TextureView, IntRect, (u32, u32)) {
         let size = part_size(area, limit);
-        let (width, height) = self.pool.smallest_target(size).unwrap_or(size);
+        let pixels = |(width, height): (u32, u32)| u64::from(width) * u64::from(height);
+        let (width, height) = self
+            .pool
+            .smallest_target(size)
+            .filter(|&found| !near || pixels(found) <= 2 * pixels(size))
+            .unwrap_or(size);
         let target = Target {
             view: self.pooled_target(width, height),
             samples: self.pooled_samples(width, height),
@@ -746,25 +839,34 @@ impl GpuRenderer {
     }
 
     /// The index in `self.viewports` of a viewport for a target of `size` that shows the
-    /// scene from `origin`. The viewport of that size moves there, or a new one comes.
+    /// scene from `origin`: one that is there, else one of that size that no pass of this
+    /// frame uses moves there, else a new one comes.
     fn viewport_index(&mut self, origin: (i32, i32), size: (u32, u32)) -> usize {
-        if let Some(index) = self
+        let fits = |viewport: &Viewport| (viewport.width, viewport.height) == size;
+        let there = self
             .viewports
             .iter()
-            .position(|(_, viewport)| (viewport.width, viewport.height) == size)
-        {
-            let (at, viewport) = &mut self.viewports[index];
+            .position(|(at, viewport, _)| *at == origin && fits(viewport));
+        let free = || {
+            self.viewports
+                .iter()
+                .position(|(_, viewport, used)| !used && fits(viewport))
+        };
+        if let Some(index) = there.or_else(free) {
+            let (at, viewport, used) = &mut self.viewports[index];
             if *at != origin {
                 self.ctx.place_viewport(viewport, origin);
                 *at = origin;
             }
+            *used = true;
             return index;
         }
         if self.viewports.len() >= 4 {
-            self.viewports.remove(0);
+            let unused = self.viewports.iter().position(|(_, _, used)| !used);
+            self.viewports.remove(unused.unwrap_or(0));
         }
         let viewport = self.ctx.viewport_at(origin, size.0, size.1);
-        self.viewports.push((origin, viewport));
+        self.viewports.push((origin, viewport, true));
         self.viewports.len() - 1
     }
 
@@ -776,7 +878,8 @@ impl GpuRenderer {
     /// of the scene draw: those targets take the viewport of the frame.
     fn damaged_area(&self, scene: &Scene, damage: &Damage) -> Option<(IntRect, usize)> {
         let frame = self.frame.as_ref()?;
-        if (frame.width, frame.height) != (scene.width, scene.height) {
+        let size = (scene.width, scene.height);
+        if (frame.width, frame.height) != size || (self.shown.1, self.shown.2) != size {
             return None;
         }
         let area = damage
@@ -789,7 +892,6 @@ impl GpuRenderer {
         if pixels(area) * 10 > pixels(scene.rect()) * 6 {
             return None;
         }
-        let size = (scene.width, scene.height);
         let first = self
             .levels
             .iter()
@@ -800,9 +902,16 @@ impl GpuRenderer {
                     && scene.parts[..prefix.parts.len()] == prefix.parts[..]
             })
             .map_or(0, |prefix| prefix.parts.len());
+        self.parts_fit(scene, first, area).then_some((area, first))
+    }
+
+    /// Whether the parts of `scene` from `first` can draw in a target of `area` only: no
+    /// backdrop, and each layer in a kept picture or in a target that the area holds.
+    fn parts_fit(&self, scene: &Scene, first: usize, area: IntRect) -> bool {
+        let size = (scene.width, scene.height);
         let text = self.text.as_deref();
         // The bounds of each part as `Self::record` takes them: in the area.
-        let fits = scene.parts[first..]
+        scene.parts[first..]
             .iter()
             .filter_map(|part| Some((part, part.bounds.intersection(&area)?)))
             .all(|(part, bounds)| {
@@ -817,8 +926,54 @@ impl GpuRenderer {
                         },
                         _ => true,
                     })
-            });
-        fits.then_some((area, first))
+            })
+    }
+
+    /// In a frame that draws whole from a kept picture of the parts before `first` (a
+    /// level): the end of the parts after it that are kept layer pictures, and the rect that
+    /// the items of the parts after those cover in their bounds, when it is much smaller than
+    /// the scene and they fit in it ([`Self::parts_fit`]). The bounds alone do not do: the
+    /// panel of a dialog has the bounds of its blur, the whole window. The level and the
+    /// pictures then draw into the frame in a pass with one sample, and the later parts in
+    /// a target of the rect. On the Apple TV HD the pass of the frame that opened the pause
+    /// menu took 9.6 ms of GPU time with 4 samples, and the band of its lifted button 2.6 ms.
+    fn top_band(&self, scene: &Scene, first: usize) -> Option<(usize, IntRect)> {
+        if first == 0 {
+            return None;
+        }
+        let size = (scene.width, scene.height);
+        let pictures = first
+            + scene.parts[first..]
+                .iter()
+                .take_while(|part| self.is_kept_picture(part, size))
+                .count();
+        let text = self.text.as_deref();
+        let areas = scene.parts[pictures..]
+            .iter()
+            .map(|part| Some(items_area(&part.items, text)?.intersection(&part.bounds)))
+            .collect::<Option<Vec<_>>>()?;
+        let area = areas
+            .into_iter()
+            .flatten()
+            .reduce(|a, b| a.union(&b))?
+            .intersection(&scene.rect())?;
+        let pixels = |rect: IntRect| u64::from(rect.width) * u64::from(rect.height);
+        (pixels(area) * 10 <= pixels(scene.rect()) * 6 && self.parts_fit(scene, pictures, area))
+            .then_some((pictures, area))
+    }
+
+    /// Whether all items of `part` are one layer with a picture that the cache keeps for
+    /// `size`.
+    fn is_kept_picture(&self, part: &Part, size: (u32, u32)) -> bool {
+        match part.items.first() {
+            Some(DrawItem::PushLayer(layer)) => {
+                layer
+                    .cache
+                    .is_some_and(|key| self.cached_layers.contains(key, size))
+                    && layer_end(&part.items) + 1 == part.items.len()
+            }
+            _ => false,
+        }
     }
 
     /// A render attachment with [`SAMPLE_COUNT`] samples, which a pass clears and does not
@@ -876,7 +1031,7 @@ impl GpuRenderer {
             let mut skipped = 0_usize;
             for (index, item) in part.items.iter().enumerate() {
                 if skip_in_kept_layer(item, &mut skipped)
-                    || self.draw_kept_layer(item, scene, &mut open, &mut skipped)
+                    || self.draw_kept_layer(&part.items[index..], scene, &mut open, &mut skipped)
                 {
                     continue;
                 }
@@ -992,7 +1147,14 @@ impl GpuRenderer {
             return;
         };
         let (width, height) = (scene.width, scene.height);
-        let source = self.pooled_target(width, height);
+        let level = self
+            .level_under
+            .take()
+            .filter(|_| open.is_empty() && first.commands.len() == 1);
+        let source = match &level {
+            Some(level) => level.clone(),
+            None => self.pooled_target(width, height),
+        };
         let view = std::mem::replace(&mut first.view, source.clone());
         let mut next = Target {
             view,
@@ -1002,7 +1164,9 @@ impl GpuRenderer {
             depth: 0,
             place: None,
         };
-        done.push(Step::Draw(first));
+        if level.is_none() {
+            done.push(Step::Draw(first));
+        }
         let shrink = shrink(backdrop.sigma);
         let smaller = std::iter::successors(Some(2), |&step| Some(step * 2))
             .take_while(|&step| step <= shrink)
@@ -1194,18 +1358,20 @@ impl GpuRenderer {
         group
     }
 
-    /// Draws `item` from [`LayerCache`] into the inner open target when it is a layer that
-    /// the cache keeps, and sets `skipped` to skip its items. False when it is not: then its
-    /// items must draw.
+    /// Draws the layer that `items` starts with from [`LayerCache`] into the inner open
+    /// target when the cache keeps it, and sets `skipped` to skip its items. False when it
+    /// does not: then its items must draw. The picture has the scene size, but only the
+    /// area of its items has pixels: the composite draws only there. On the Apple TV HD that
+    /// took 0.6 ms of GPU time from the frame that opened the pause menu.
     fn draw_kept_layer(
         &mut self,
-        item: &DrawItem,
+        items: &[DrawItem],
         scene: &Scene,
         open: &mut [Target],
         skipped: &mut usize,
     ) -> bool {
         let size = (scene.width, scene.height);
-        let DrawItem::PushLayer(layer) = item else {
+        let Some(DrawItem::PushLayer(layer)) = items.first() else {
             return false;
         };
         let Some(view) = layer
@@ -1215,7 +1381,13 @@ impl GpuRenderer {
             return false;
         };
         let range = self.layers.push(&self.ctx, &view, size.0, size.1, layer);
-        let scissor = self.composite_scissor(scene);
+        let whole = self.composite_scissor(scene);
+        let scissor = match layer.transform {
+            None => layer_items_area(items, self.text.as_deref())
+                .map_or(Some(whole), |area| area.intersection(&whole))
+                .unwrap_or(IntRect::new(whole.x, whole.y, 0, 0)),
+            Some(_) => whole,
+        };
         if let Some(below) = open.last_mut() {
             below.commands.push(Command {
                 kind: Kind::Layer,
@@ -1390,6 +1562,26 @@ impl GpuRenderer {
         }
     }
 
+    /// Encodes `steps`, which draw `area` of the scene into a target of `size`, after the
+    /// work in `encoder`. With the pass timer on, it submits each pass on its own and puts
+    /// their times in `times`; the work after the passes then goes into a new encoder.
+    fn encode_steps(
+        &mut self,
+        mut encoder: wgpu::CommandEncoder,
+        steps: &[Step],
+        stencil: &wgpu::TextureView,
+        (area, size): (IntRect, (u32, u32)),
+        times: &mut Vec<(String, f64)>,
+    ) -> wgpu::CommandEncoder {
+        let index = self.viewport_index((area.x, area.y), size);
+        if let Some(clock) = self.pass_clock {
+            times.extend(self.encode_timed(clock, encoder, steps, stencil, area, index));
+            return new_encoder(&self.ctx);
+        }
+        self.encode(&mut encoder, steps, stencil, area, &self.viewports[index].1);
+        encoder
+    }
+
     /// [`Self::encode`] with the pass timer: the uploads, then each step, each sent alone,
     /// with a wait for the GPU after each one.
     fn encode_timed(
@@ -1511,7 +1703,7 @@ impl Renderer for GpuRenderer {
             });
         }
         let area = self.damaged_area(scene, damage);
-        let frame = match self.frame.take() {
+        let mut frame = match self.frame.take() {
             Some(frame) if (frame.width, frame.height) == (scene.width, scene.height) => frame,
             _ => self.make_frame(scene.width, scene.height),
         };
@@ -1521,7 +1713,7 @@ impl Renderer for GpuRenderer {
         let (mut root, stencil, area, target_size) = match area {
             Some((area, from)) => {
                 first = from;
-                self.part_target(area, limit)
+                self.part_target(area, limit, false)
             }
             None => (
                 Target {
@@ -1537,68 +1729,49 @@ impl Renderer for GpuRenderer {
                 (scene.width, scene.height),
             ),
         };
-        let part_view = (area != scene.rect()).then(|| root.view.clone());
-        let (mut targets, root, first) = if part_view.is_none() {
-            self.start_from_prefix(scene, root)
-        } else {
-            if first > 0
-                && let Some(prefix) = self
-                    .levels
-                    .iter()
-                    .find(|prefix| prefix.parts.len() == first)
-            {
-                let range = self.layers.push(
-                    &self.ctx,
-                    &prefix.view,
-                    scene.width,
-                    scene.height,
-                    &PLAIN_LAYER,
-                );
-                root.commands.push(Command {
-                    kind: Kind::Layer,
-                    range,
-                    scissor: scene.rect(),
-                    stencil: 0,
-                });
+        let mut part_view = (area != scene.rect()).then(|| root.view.clone());
+        let (mut targets, mut root, first) = if part_view.is_none() {
+            let started = self.start_from_prefix(scene, root);
+            if let Some(fresh) = self.new_frame.take() {
+                frame.texture = fresh.texture().clone();
+                frame.view = fresh;
             }
+            started
+        } else {
+            self.start_part(scene, &mut root, first);
             (Vec::new(), root, first)
         };
-        targets.extend(self.record(scene, first..scene.parts.len(), root, area));
-        self.upload();
-        // With no commands before the writes (fog draws), the passes follow the writes in
-        // one command buffer.
-        let joined = self.pending.is_none() && self.pass_clock.is_none();
-        let mut encoder = match self.pending.take() {
-            Some(pending) => pending,
-            None if joined => self.joined_encoder(),
-            None => new_encoder(&self.ctx),
+        let band = part_view
+            .is_none()
+            .then(|| self.top_band(scene, first))
+            .flatten();
+        let (stencil, area, target_size, under_band) = match band {
+            Some((pictures, band)) => {
+                let (mut band_root, band_stencil, band, band_size) =
+                    self.part_target(band, limit, true);
+                self.start_part(scene, &mut band_root, first);
+                let whole = std::mem::replace(&mut root, band_root);
+                let mut under = std::mem::take(&mut targets);
+                under.extend(self.record(scene, first..pictures, whole, scene.rect()));
+                part_view = Some(root.view.clone());
+                (band_stencil, band, band_size, under)
+            }
+            None => (stencil, area, target_size, Vec::new()),
         };
-        self.images.encode_scales(&self.ctx, &mut encoder);
-        let index = self.viewport_index((area.x, area.y), target_size);
-        if let Some(clock) = self.pass_clock {
-            self.pass_times = self.encode_timed(clock, encoder, &targets, &stencil, area, index);
-            encoder = new_encoder(&self.ctx);
-        } else {
-            self.encode(
-                &mut encoder,
-                &targets,
-                &stencil,
-                area,
-                &self.viewports[index].1,
-            );
+        targets.extend(self.record(scene, first..scene.parts.len(), root, area));
+        let (mut encoder, joined) = self.frame_encoder();
+        let mut times = Vec::new();
+        if !under_band.is_empty() {
+            let whole = (scene.rect(), (scene.width, scene.height));
+            encoder = self.encode_steps(encoder, &under_band, &frame.stencil, whole, &mut times);
         }
+        encoder = self.encode_steps(encoder, &targets, &stencil, (area, target_size), &mut times);
+        self.pass_times = times;
+        self.keep_shown(scene, part_view.is_some());
         if let Some(view) = part_view {
             copy_part(&mut encoder, &view, &frame.texture, area);
         }
-        let first = self.ctx.take_uploads();
-        if joined {
-            self.ctx.end_uploads(&encoder);
-        }
-        if self.pass_clock.is_some() {
-            self.ctx.submit(first.into_iter().chain([encoder.finish()]));
-        } else {
-            self.ctx.submit_later(first, encoder, None);
-        }
+        self.submit_frame(encoder, joined);
         self.frame = Some(frame);
         Ok(Damage::full(scene.width, scene.height))
     }
@@ -2044,34 +2217,18 @@ impl GpuRenderer {
     /// backdrop: else the damage of a change draws only its area.
     fn start_from_prefix(&mut self, scene: &Scene, mut root: Target) -> (Vec<Step>, Target, usize) {
         let size = (scene.width, scene.height);
+        let in_frame = self.frame_under_new_blur(scene);
         let changed = self.first_change(scene);
-        let fits = |prefix: &Prefix| {
-            (prefix.width, prefix.height) == size
-                && prefix.parts.len() < scene.parts.len()
-                && scene.parts[..prefix.parts.len()] == prefix.parts[..]
-        };
-        let valid = self.levels.iter().take_while(|prefix| fits(prefix)).count();
-        for old in self.levels.drain(valid..) {
-            self.spares.give(old.view, (old.width, old.height));
-        }
-        if let Some(next) = self.next_level.take() {
-            let top = self.levels.last().map_or(0, |prefix| prefix.parts.len());
-            let under = next.parts.len() - 1;
-            if fits(&next) && next.parts.len() > top {
-                if self.levels.len() >= MAX_LEVELS {
-                    let lowest = self.levels.remove(0);
-                    self.spares.give(lowest.view, (lowest.width, lowest.height));
-                }
-                self.levels.push(next);
-            } else if (next.width, next.height) == size
-                && under < scene.parts.len()
-                && scene.parts[..under] == next.parts[..under]
-            {
-                // The parts under its blur still show (the pause menu): it may come next.
-                self.next_level = Some(next);
-            } else {
-                self.spares.give(next.view, (next.width, next.height));
-            }
+        if let Some(in_frame) = in_frame {
+            let fresh = self.spares.take(&self.ctx.device, size);
+            let view = std::mem::replace(&mut root.view, fresh.clone());
+            self.new_frame = Some(fresh);
+            self.push_level(Prefix {
+                parts: scene.parts[..in_frame].to_vec(),
+                width: size.0,
+                height: size.1,
+                view,
+            });
         }
         let heavy = |count: usize| {
             scene.parts[..count]
@@ -2080,14 +2237,7 @@ impl GpuRenderer {
                 .any(|item| matches!(item, DrawItem::PushLayer(_) | DrawItem::Backdrop(_)))
         };
         let below_top = scene.parts.len().saturating_sub(1);
-        let after_backdrop = scene.parts[..below_top]
-            .iter()
-            .rposition(|part| {
-                part.items
-                    .iter()
-                    .any(|item| matches!(item, DrawItem::Backdrop(_)))
-            })
-            .map_or(0, |index| index + 1);
+        let after_backdrop = after_backdrop(scene);
         let mut steps = Vec::new();
         // A level of all the parts is of no use: the next frame can keep only a level
         // under its top part.
@@ -2118,6 +2268,101 @@ impl GpuRenderer {
         (steps, root, prefix.parts.len())
     }
 
+    /// Keeps the levels (and the next level) that the parts of `scene` still match, then
+    /// gives the count of the parts that the frame shows when they are right under a new
+    /// blur (the paused game under the pause menu): the texture of the frame can become
+    /// their level. On the Apple TV HD a draw of those parts took 2.2 ms of GPU time in the
+    /// frame that opened the pause menu, and a copy of the frame 2.5 ms.
+    fn frame_under_new_blur(&mut self, scene: &Scene) -> Option<usize> {
+        let size = (scene.width, scene.height);
+        let in_frame = self.parts_in_frame(scene);
+        let fits = |prefix: &Prefix| {
+            (prefix.width, prefix.height) == size
+                && prefix.parts.len() < scene.parts.len()
+                && scene.parts[..prefix.parts.len()] == prefix.parts[..]
+        };
+        let valid = self.levels.iter().take_while(|prefix| fits(prefix)).count();
+        for old in self.levels.drain(valid..) {
+            self.spares.give(old.view, (old.width, old.height));
+        }
+        if let Some(next) = self.next_level.take() {
+            let top = self.levels.last().map_or(0, |prefix| prefix.parts.len());
+            let under = next.parts.len() - 1;
+            if fits(&next) && next.parts.len() > top {
+                self.push_level(next);
+            } else if (next.width, next.height) == size
+                && under < scene.parts.len()
+                && scene.parts[..under] == next.parts[..under]
+            {
+                // The parts under its blur still show (the pause menu): it may come next.
+                self.next_level = Some(next);
+            } else {
+                self.spares.give(next.view, (next.width, next.height));
+            }
+        }
+        let top = self.levels.last().map_or(0, |prefix| prefix.parts.len());
+        let blur_next = scene
+            .parts
+            .get(in_frame)
+            .is_some_and(|part| matches!(part.items.first(), Some(DrawItem::Backdrop(_))));
+        (in_frame > top && blur_next && after_backdrop(scene) > in_frame).then_some(in_frame)
+    }
+
+    /// Adds `level` on top; with [`MAX_LEVELS`] levels, the lowest one goes.
+    fn push_level(&mut self, level: Prefix) {
+        if self.levels.len() >= MAX_LEVELS {
+            let lowest = self.levels.remove(0);
+            self.spares.give(lowest.view, (lowest.width, lowest.height));
+        }
+        self.levels.push(level);
+    }
+
+    /// The root of a frame of a damaged area starts with the kept picture of the first
+    /// `first` parts, when there is one.
+    fn start_part(&mut self, scene: &Scene, root: &mut Target, first: usize) {
+        if first > 0
+            && let Some(prefix) = self
+                .levels
+                .iter()
+                .find(|prefix| prefix.parts.len() == first)
+        {
+            let range = self.layers.push(
+                &self.ctx,
+                &prefix.view,
+                scene.width,
+                scene.height,
+                &PLAIN_LAYER,
+            );
+            root.commands.push(Command {
+                kind: Kind::Layer,
+                range,
+                scissor: scene.rect(),
+                stencil: 0,
+            });
+        }
+    }
+
+    /// Keeps the parts of `scene` as those that the frame shows: a copy for a frame of
+    /// a part, else those of the scene that drew whole.
+    fn keep_shown(&mut self, scene: &Scene, part: bool) {
+        self.shown = if part {
+            (scene.parts.clone().into(), scene.width, scene.height)
+        } else {
+            self.previous.clone()
+        };
+    }
+
+    /// The count of the first parts of `scene` that the frame shows and nothing else: 0 when
+    /// the frame shows other parts too. A new frame comes with a new size, so the size of
+    /// [`Self::shown`] tells whether the frame still holds them.
+    fn parts_in_frame(&self, scene: &Scene) -> usize {
+        let (parts, width, height) = &self.shown;
+        let fits = (*width, *height) == (scene.width, scene.height)
+            && parts.len() < scene.parts.len()
+            && scene.parts[..parts.len()] == parts[..];
+        if fits { parts.len() } else { 0 }
+    }
+
     /// The index of the first part of `scene` that changed since the last whole scene (the
     /// count of parts when none did). Keeps `scene` as the last whole scene.
     fn first_change(&mut self, scene: &Scene) -> usize {
@@ -2126,13 +2371,13 @@ impl GpuRenderer {
             scene
                 .parts
                 .iter()
-                .zip(previous)
+                .zip(previous.iter())
                 .position(|(part, old)| part != old)
                 .unwrap_or_else(|| previous.len().min(scene.parts.len()))
         } else {
             0
         };
-        self.previous = (scene.parts.clone(), scene.width, scene.height);
+        self.previous = (scene.parts.clone().into(), scene.width, scene.height);
         changed
     }
 
@@ -2160,16 +2405,14 @@ impl GpuRenderer {
                 scissor: scene.rect(),
                 stencil: 0,
             });
+            self.level_under = Some(below.view.clone());
             below.parts.len()
         } else {
             0
         };
         let steps = self.record(scene, start..count, target, scene.rect());
-        if self.levels.len() >= MAX_LEVELS {
-            let lowest = self.levels.remove(0);
-            self.spares.give(lowest.view, (lowest.width, lowest.height));
-        }
-        self.levels.push(Prefix {
+        self.level_under = None;
+        self.push_level(Prefix {
             parts: scene.parts[..count].to_vec(),
             width: scene.width,
             height: scene.height,
@@ -2275,6 +2518,9 @@ impl GpuRenderer {
 
     /// Starts the items of a frame.
     fn begin_frame(&mut self) {
+        for (_, _, used) in &mut self.viewports {
+            *used = false;
+        }
         self.pool.begin_frame();
         self.images.begin_frame();
         self.layers.begin_frame();
@@ -2421,6 +2667,20 @@ fn describe(step: &Step, plain: bool) -> String {
         texture.height(),
         kinds.join(" ")
     )
+}
+
+/// The count of the parts of `scene` up to the last part with a backdrop under its top part
+/// (0 with none).
+fn after_backdrop(scene: &Scene) -> usize {
+    let below_top = scene.parts.len().saturating_sub(1);
+    scene.parts[..below_top]
+        .iter()
+        .rposition(|part| {
+            part.items
+                .iter()
+                .any(|item| matches!(item, DrawItem::Backdrop(_)))
+        })
+        .map_or(0, |index| index + 1)
 }
 
 fn new_encoder(ctx: &GpuContext) -> wgpu::CommandEncoder {
@@ -2704,6 +2964,231 @@ mod tests {
         let mut whole = gpu().expect("a second renderer");
         whole.render(&journal, &damage).expect("a frame");
         let (got, want) = (kept.read_pixels().unwrap(), whole.read_pixels().unwrap());
+        let worst = got
+            .iter()
+            .zip(&want)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        assert!(worst <= 1, "a channel differs by {worst}");
+    }
+
+    /// The pause menu blurs the game that the frame shows, after a frame of a part of it: the
+    /// level under the blur is the texture of the frame, with the pixels of a whole draw.
+    #[test]
+    fn a_blur_over_the_shown_parts_starts_from_a_copy_of_the_frame() {
+        let Some(mut kept) = gpu() else {
+            return;
+        };
+        let (width, height) = (64, 48);
+        let rect = IntRect::new(0, 0, width, height);
+        let part = |id, items| Part {
+            id: PartId(id),
+            bounds: rect,
+            items,
+        };
+        let fill = |x, y, color| DrawItem::FillRect {
+            rect: IntRect::new(x, y, 8, 8),
+            color,
+        };
+        let game = |x| {
+            vec![
+                part(
+                    1,
+                    vec![
+                        fill(2, 2, Rgba::rgb(200, 30, 40)),
+                        fill(40, 30, Rgba::rgb(20, 160, 40)),
+                    ],
+                ),
+                part(2, vec![fill(x, 20, Rgba::rgb(240, 240, 240))]),
+            ]
+        };
+        let scene = |parts| Scene {
+            parts,
+            ..Scene::new(width, height)
+        };
+        kept.render(&scene(game(10)), &Damage::full(width, height))
+            .expect("a frame");
+        let moved = scene(game(12));
+        let mut damage = Damage::default();
+        damage.add(IntRect::new(10, 20, 10, 8));
+        kept.render(&moved, &damage).expect("a frame of a part");
+        let mut pause = game(12);
+        pause.push(part(
+            10,
+            vec![DrawItem::Backdrop(da_ui_model::Backdrop {
+                rect,
+                sigma: 3.0,
+                tint: Rgba {
+                    a: 40,
+                    ..Rgba::rgb(0, 0, 0)
+                },
+            })],
+        ));
+        pause.push(part(3, vec![fill(30, 10, Rgba::rgb(0, 0, 200))]));
+        let pause = scene(pause);
+        kept.render(&pause, &Damage::full(width, height))
+            .expect("a frame");
+        let levels: Vec<usize> = kept.levels.iter().map(|level| level.parts.len()).collect();
+        assert_eq!(
+            levels.first(),
+            Some(&2),
+            "a level of the shown parts: {levels:?}"
+        );
+        let mut whole = gpu().expect("a second renderer");
+        whole
+            .render(&pause, &Damage::full(width, height))
+            .expect("a frame");
+        let (got, want) = (kept.read_pixels().unwrap(), whole.read_pixels().unwrap());
+        let worst = got
+            .iter()
+            .zip(&want)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        assert!(worst <= 1, "a channel differs by {worst}");
+    }
+
+    /// The pause menu over the game that the frame shows: a frame draws only the level of its
+    /// blur, and the next one, of a small damage, draws all of the scene, with the pixels of
+    /// a whole draw.
+    #[test]
+    fn a_prepared_blur_draws_its_scene_whole_in_the_next_frame() {
+        let Some(mut kept) = gpu() else {
+            return;
+        };
+        let (width, height) = (64, 48);
+        let rect = IntRect::new(0, 0, width, height);
+        let part = |id, items| Part {
+            id: PartId(id),
+            bounds: rect,
+            items,
+        };
+        let fill = |x, y, color| DrawItem::FillRect {
+            rect: IntRect::new(x, y, 8, 8),
+            color,
+        };
+        let game = vec![
+            part(1, vec![fill(2, 2, Rgba::rgb(200, 30, 40))]),
+            part(2, vec![fill(40, 30, Rgba::rgb(20, 160, 40))]),
+        ];
+        let scene = |parts| Scene {
+            parts,
+            ..Scene::new(width, height)
+        };
+        kept.render(&scene(game.clone()), &Damage::full(width, height))
+            .expect("a frame");
+        let mut pause = game;
+        pause.push(part(
+            10,
+            vec![DrawItem::Backdrop(da_ui_model::Backdrop {
+                rect,
+                sigma: 3.0,
+                tint: Rgba {
+                    a: 40,
+                    ..Rgba::rgb(0, 0, 0)
+                },
+            })],
+        ));
+        pause.push(part(3, vec![fill(30, 10, Rgba::rgb(0, 0, 200))]));
+        let pause = scene(pause);
+        assert!(kept.prepare_backdrop(&pause), "the blur is new");
+        assert!(
+            !kept.prepare_backdrop(&pause),
+            "the level of the blur is kept"
+        );
+        let mut damage = Damage::default();
+        damage.add(IntRect::new(30, 10, 8, 8));
+        kept.render(&pause, &damage).expect("a frame");
+        let mut whole = gpu().expect("a second renderer");
+        whole
+            .render(&pause, &Damage::full(width, height))
+            .expect("a frame");
+        let (got, want) = (kept.read_pixels().unwrap(), whole.read_pixels().unwrap());
+        let worst = got
+            .iter()
+            .zip(&want)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        assert!(worst <= 1, "a channel differs by {worst}");
+    }
+
+    /// Small items over a blur (the lifted button of the pause menu) draw in a band, and the
+    /// level of the blur in a pass with one sample, with the pixels of a draw in a target of
+    /// the scene size (there a clear fill covers the scene).
+    #[test]
+    fn a_small_part_over_a_blur_draws_in_a_band() {
+        let Some(mut band) = gpu() else {
+            return;
+        };
+        let (width, height) = (64, 48);
+        let rect = IntRect::new(0, 0, width, height);
+        let fill = |x, y, color| DrawItem::FillRect {
+            rect: IntRect::new(x, y, 8, 8),
+            color,
+        };
+        let scene = |cover: bool| Scene {
+            parts: vec![
+                Part {
+                    id: PartId(1),
+                    bounds: rect,
+                    items: vec![
+                        fill(2, 2, Rgba::rgb(200, 30, 40)),
+                        fill(40, 30, Rgba::rgb(20, 160, 40)),
+                    ],
+                },
+                Part {
+                    id: PartId(2),
+                    bounds: rect,
+                    items: vec![DrawItem::Backdrop(da_ui_model::Backdrop {
+                        rect,
+                        sigma: 3.0,
+                        tint: Rgba {
+                            a: 40,
+                            ..Rgba::rgb(0, 0, 0)
+                        },
+                    })],
+                },
+                Part {
+                    id: PartId(3),
+                    bounds: rect,
+                    items: [
+                        cover.then_some(DrawItem::FillRect {
+                            rect,
+                            color: Rgba {
+                                a: 0,
+                                ..Rgba::rgb(0, 0, 0)
+                            },
+                        }),
+                        Some(fill(20, 16, Rgba::rgb(0, 0, 200))),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+                },
+            ],
+            ..Scene::new(width, height)
+        };
+        let small = scene(false);
+        band.render(&small, &Damage::full(width, height))
+            .expect("a frame");
+        assert_eq!(
+            band.top_band(&small, 2),
+            Some((2, IntRect::new(20, 16, 8, 8))),
+            "the menu draws in a band"
+        );
+        let mut whole = gpu().expect("a second renderer");
+        let covering = scene(true);
+        whole
+            .render(&covering, &Damage::full(width, height))
+            .expect("a frame");
+        assert_eq!(
+            whole.top_band(&covering, 2),
+            None,
+            "the menu covers the scene"
+        );
+        let (got, want) = (band.read_pixels().unwrap(), whole.read_pixels().unwrap());
         let worst = got
             .iter()
             .zip(&want)

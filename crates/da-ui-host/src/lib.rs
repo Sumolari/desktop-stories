@@ -149,6 +149,9 @@ pub struct UiHost {
     /// each save file was 3 ms of the first game frame on the Apple TV HD.
     listing: Option<std::sync::mpsc::Receiver<Vec<da_ui_model::saves::SaveFile>>>,
     first: FirstScene,
+    /// A scene that waits one frame for the level of its new blur
+    /// ([`GpuRenderer::prepare_backdrop`]).
+    prepared: Option<std::sync::Arc<da_ui_model::Scene>>,
     /// The time zone of the host for the dates of the saves (minutes east of UTC).
     utc_offset_minutes: i32,
 }
@@ -185,6 +188,7 @@ impl UiHost {
             saves: None,
             listing: None,
             first: FirstScene::None,
+            prepared: None,
             utc_offset_minutes: 0,
         }
     }
@@ -448,14 +452,28 @@ impl UiHost {
         if picture {
             self.upload_game_picture(play);
         }
-        let shown = out
-            .scene
-            .as_ref()
-            .is_some_and(|scene| self.draw(scene, &out.damage));
+        let full;
+        let (scene, damage) = match (&out.scene, self.prepared.take()) {
+            (Some(scene), _) => (Some(std::sync::Arc::clone(scene)), &out.damage),
+            (None, Some(scene)) => {
+                full = da_ui_model::Damage::full(scene.width, scene.height);
+                (Some(scene), &full)
+            }
+            (None, None) => (None, &out.damage),
+        };
+        let drawn = scene.is_some();
+        let shown = scene.is_some_and(|scene| {
+            if self.prepare_backdrop(&scene) {
+                self.prepared = Some(scene);
+                false
+            } else {
+                self.draw(&scene, damage)
+            }
+        });
         // One piece of warm-up work in a frame: the build of a warm-up scene is one.
         if let Some(scene) = &out.warm {
             self.warm(scene);
-        } else if out.scene.is_none() {
+        } else if !drawn {
             self.warm_step();
         }
         shown
@@ -784,6 +802,28 @@ impl UiHost {
         }
     }
 
+    /// Whether a scene waits for the next frame to draw: the last frame had work for it and
+    /// no new pixels (the first scene, a scene with a new blur).
+    #[must_use]
+    pub const fn scene_waits(&self) -> bool {
+        self.prepared.is_some() || matches!(self.first, FirstScene::Held(..))
+    }
+
+    /// [`GpuRenderer::prepare_backdrop`] on the GPU path; its time counts as render time.
+    fn prepare_backdrop(&mut self, scene: &da_ui_model::Scene) -> bool {
+        let Some(Output::Gpu(AnyRenderer::Gpu(renderer), _)) = self.output.as_mut() else {
+            return false;
+        };
+        renderer.set_pass_clock(self.measure_passes.then_some(self.clock));
+        let start = (self.clock)();
+        let prepared = renderer.prepare_backdrop(scene);
+        if prepared {
+            self.last_passes = pass_times(renderer);
+        }
+        self.timing.add(3, (self.clock)() - start);
+        prepared
+    }
+
     /// Draws the scene of a frame. Gives whether the host has new pixels to show.
     /// Gives `scene` to `Renderer::warm`; its time counts as render time.
     fn warm(&mut self, scene: &da_ui_model::Scene) {
@@ -826,12 +866,7 @@ impl UiHost {
         self.first = FirstScene::Drawn;
         let result = output.renderer().render(scene, damage);
         if let AnyRenderer::Gpu(renderer) = output.renderer() {
-            self.last_passes = renderer
-                .take_pass_times()
-                .iter()
-                .map(|(pass, ms)| format!("{pass}: {ms:.1}"))
-                .collect::<Vec<_>>()
-                .join("; ");
+            self.last_passes = pass_times(renderer);
         }
         let render_end = (self.clock)();
         self.timing.add(3, render_end - start);
@@ -868,6 +903,16 @@ impl UiHost {
 
 /// Makes the fog ring of `canvas` in `fog` when it has none of it: its masks took 3 ms on the
 /// Apple TV HD. True when it made it now.
+/// The passes of the last draw of `renderer` and their GPU ms ([`UiHost::last_passes`]).
+fn pass_times(renderer: &mut GpuRenderer) -> String {
+    renderer
+        .take_pass_times()
+        .iter()
+        .map(|(pass, ms)| format!("{pass}: {ms:.1}"))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 fn make_fog(fog: &mut Option<FogRenderer>, canvas: da_ui_model::fog::PlayCanvas) -> bool {
     if fog.as_ref().is_some_and(|fog| *fog.canvas() == canvas) {
         return false;
