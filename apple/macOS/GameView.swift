@@ -70,6 +70,25 @@ final class GameView: NSView {
 
     // MARK: Pointer
 
+    /// The cursor of the UI over the view. A cursor set once with `NSCursor.set()` went
+    /// back to the arrow at the next mouse move, as AppKit sets the cursor of the cursor
+    /// rects of the view under the mouse: the view keeps its cursor in a cursor rect.
+    var cursor: NSCursor = .arrow {
+        didSet {
+            guard cursor != oldValue else { return }
+            window?.invalidateCursorRects(for: self)
+            cursor.set()
+        }
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: cursor)
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        cursor.set()
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let trackingArea {
@@ -114,7 +133,10 @@ final class GameView: NSView {
     override func mouseUp(with event: NSEvent) { pointer(event, .up) }
     override func rightMouseUp(with event: NSEvent) { pointer(event, .up) }
     override func otherMouseUp(with event: NSEvent) { pointer(event, .up) }
-    override func mouseMoved(with event: NSEvent) { pointer(event, .move) }
+    override func mouseMoved(with event: NSEvent) {
+        pointer(event, .move)
+        cursor.set()
+    }
     override func mouseDragged(with event: NSEvent) { pointer(event, .move) }
     override func rightMouseDragged(with event: NSEvent) { pointer(event, .move) }
     override func otherMouseDragged(with event: NSEvent) { pointer(event, .move) }

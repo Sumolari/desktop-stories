@@ -155,6 +155,7 @@ impl AboutScreen {
             painter,
             placement: view.sheet.placement,
             focus: self.focus,
+            hover: view.sheet.hover,
             continue_prompt: view.sheet.continue_prompt.clone(),
             back_prompt: view.sheet.back_prompt.clone(),
             second_prompt: view.sheet.second_prompt.clone(),

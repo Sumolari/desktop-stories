@@ -42,7 +42,6 @@ const PICTURE: f32 = 32.0;
 const FACE: f32 = 26.0;
 const WHO_GAP: f32 = 8.0;
 const PERSON_GAP: f32 = 4.0;
-const LINE_FONT: f32 = 16.0;
 /// The most lines of a quote: a longer quote ends with "…" (People has the whole talk).
 const QUOTE_LINES: usize = 3;
 const SMALL_GAP: f32 = 6.0;
@@ -74,6 +73,8 @@ pub struct BubbleInput<'a> {
     pub spread: Option<RectF>,
     /// The free width of the screen, in CSS px.
     pub room_css: f32,
+    /// The size of the quotes in CSS px: the size of the People text.
+    pub text_size: f32,
 }
 
 /// A person in the bubble: the face, the name and the last line that the person said.
@@ -109,12 +110,12 @@ enum Row {
     Prompt,
 }
 
-fn row_height(row: &Row, k: f32) -> f32 {
+fn row_height(row: &Row, k: f32, text_size: f32) -> f32 {
     let css = match row {
         Row::Head => SAMPLE.max(FONT * LINE_HEIGHT_EM),
         Row::Item { .. } => PICTURE,
         #[expect(clippy::cast_precision_loss, reason = "a few lines")]
-        Row::Person { lines, .. } => FACE + PERSON_GAP + *lines as f32 * LINE_FONT * TEXT_LINE,
+        Row::Person { lines, .. } => FACE + PERSON_GAP + *lines as f32 * text_size * TEXT_LINE,
         Row::Here => SMALL_FONT * LINE_HEIGHT_EM,
         Row::Read(_) => BUTTON_HEIGHT,
         Row::Prompt => 2.0 + PROMPT_HEIGHT,
@@ -262,9 +263,9 @@ pub fn build(ctx: &Ctx<'_>, input: &BubbleInput<'_>) -> BubbleOut {
         });
     }
     let quote_lines = RichLines {
-        line: ctx.style(FontRole::Paper, LINE_FONT),
-        caps: ctx.style(FontRole::PaperBold, LINE_FONT),
-        line_height: LINE_FONT * TEXT_LINE * k,
+        line: ctx.style(FontRole::Paper, input.text_size),
+        caps: ctx.style(FontRole::PaperBold, input.text_size),
+        line_height: input.text_size * TEXT_LINE * k,
     };
     for (index, person) in input.people.iter().enumerate() {
         let quote = short_quote(&person.line, &quote_lines, content, ctx.painter);
@@ -300,8 +301,12 @@ pub fn build(ctx: &Ctx<'_>, input: &BubbleInput<'_>) -> BubbleOut {
     }
     #[expect(clippy::cast_precision_loss, reason = "a few rows")]
     let gaps = rows.len().saturating_sub(1) as f32 * GAP * k;
-    let height =
-        (PAD_TOP + PAD_BOTTOM) * k + gaps + rows.iter().map(|row| row_height(row, k)).sum::<f32>();
+    let height = (PAD_TOP + PAD_BOTTOM) * k
+        + gaps
+        + rows
+            .iter()
+            .map(|row| row_height(row, k, input.text_size))
+            .sum::<f32>();
 
     let (paper_rect, tail) = bubble_place(input, width, height, k);
     let mut items = Vec::new();
@@ -335,7 +340,7 @@ pub fn build(ctx: &Ctx<'_>, input: &BubbleInput<'_>) -> BubbleOut {
     let mut hits = vec![hit(ids::BUBBLE, paper_rect, 5, None)];
     let mut children = Vec::new();
     for row in &rows {
-        let h = row_height(row, k);
+        let h = row_height(row, k, input.text_size);
         let mid = y + h / 2.0;
         match row {
             Row::Head => {

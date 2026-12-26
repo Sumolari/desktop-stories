@@ -40,6 +40,7 @@ fn build(screen: &mut AboutScreen, notices: &str) -> PageOut {
         painter: &FakePainter,
         placement: DialogPlacement::Popup,
         focus: None,
+        hover: None,
         continue_prompt: None,
         back_prompt: None,
         second_prompt: None,

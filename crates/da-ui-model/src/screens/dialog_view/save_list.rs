@@ -273,6 +273,10 @@ fn rows(
             if focused == Some(index) {
                 let radius = draw.px(size::RADIUS_ROW);
                 crate::focus_look::mark(&mut out.items, start, place, radius, ctx.focus_look, px);
+            } else if ctx.hover == Some(id) {
+                let radius = draw.px(size::RADIUS_ROW);
+                out.items
+                    .extend(crate::focus_look::hover(place, radius, px));
             }
             let top = place.y.max(slot.y);
             let bottom = (place.y + place.height).min(slot.y + slot.height);

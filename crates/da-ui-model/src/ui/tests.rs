@@ -3355,3 +3355,44 @@ fn the_frame_graph_needs_debug_mode_and_changes_at_most_each_step() {
     play.set_toggle(da_frontend::Toggle::FrameStats, false);
     assert_eq!(ui.hud_state(&play, ms(400)).frame_graph, None, "toggle off");
 }
+
+/// The hover look of the journal tabs and buttons is in the focus mark, over the pictures
+/// that a GPU keeps of the pages, and the cursor is a hand over them.
+#[test]
+fn the_journal_control_under_the_mouse_gets_the_hover_look_and_a_hand() {
+    let (mut ui, mut play, _) = desktop();
+    ui.event(&mut play, key("KeyJ", true), ms(1));
+    ui.event(&mut play, key("KeyJ", false), ms(2));
+    ui.frame(&mut play, ms(3));
+    assert_eq!(ui.screens(), [ScreenId::Journal]);
+    let hover_borders = |out: &FrameOut| {
+        out.scene
+            .as_ref()
+            .expect("a new scene")
+            .parts
+            .iter()
+            .flat_map(|part| &part.items)
+            .filter(|item| {
+                matches!(item, crate::DrawItem::Stroke { stroke, .. }
+                    if stroke.paint == crate::Paint::Solid(crate::focus_look::HOVER_LINE))
+            })
+            .count()
+    };
+    let tab = crate::screens::journal_view::tab_id(crate::journal::Section::Hints);
+    let at = center(&ui, tab);
+    ui.event(
+        &mut play,
+        pointer(PointerKind::Mouse, PointerPhase::Move, at),
+        ms(10),
+    );
+    let out = ui.frame(&mut play, ms(11));
+    assert_eq!((hover_borders(&out), out.cursor), (1, Cursor::Hand));
+    let away = PointF::new(at.x + 400.0, at.y);
+    ui.event(
+        &mut play,
+        pointer(PointerKind::Mouse, PointerPhase::Move, away),
+        ms(20),
+    );
+    let out = ui.frame(&mut play, ms(21));
+    assert_eq!(hover_borders(&out), 0);
+}

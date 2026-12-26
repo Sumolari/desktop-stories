@@ -102,6 +102,8 @@ struct Metrics {
     pad: f32,
     /// The tilt of the sheet in degrees (`mapSheet(size, rotation)`).
     tilt: f32,
+    /// The size of the key labels: the People text size in the book form (the user,
+    /// 2026-12-26), a bit smaller in the page form so that two columns fit a phone.
     key_size: f32,
 }
 
@@ -112,7 +114,7 @@ impl Metrics {
                 sheet: 470.0,
                 pad: 18.0,
                 tilt: 0.8,
-                key_size: 16.0,
+                key_size: 19.0,
             },
             Form::Page => Self {
                 sheet: 278.0,
@@ -800,6 +802,9 @@ impl SectionBody for MapSheet {
                     bounds,
                     spread,
                     room_css: bounds.width / k,
+                    text_size: crate::journal::PeopleMetrics::new(view.content_form, 0.0)
+                        .line
+                        .size_px,
                 },
             );
             out.over.extend(built.items);

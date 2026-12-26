@@ -307,6 +307,20 @@ pub(super) const PAUSE_PART: PartId = PartId(PART_FIRST);
 const OPTIONS_CONTROLS: std::ops::Range<u64> = 7001..8000;
 const JOURNAL_CONTROLS: std::ops::Range<u64> = 9001..10000;
 
+/// The device rect of the journal control `id` under the mouse, for its hover look: in
+/// the focus mark, over the pictures that a GPU keeps of the pages.
+fn journal_hover(id: WidgetId, hits: &[crate::hit::HitRegion]) -> Option<RectF> {
+    if !JOURNAL_CONTROLS.contains(&id.0) {
+        return None;
+    }
+    hits.iter()
+        .find(|hit| hit.id == id)
+        .and_then(|hit| match hit.shape {
+            crate::hit::HitShape::Rect(rect) => Some(RectF::from(rect)),
+            _ => None,
+        })
+}
+
 /// What the screens show, to find a change from frame to frame.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct ScreensView {
@@ -1167,6 +1181,7 @@ impl Ui {
             painter: self.painter.as_ref(),
             placement: dialog_placement(Some(layout.options_popup)),
             focus: Some(dialog_view::widget_id::CONTINUE),
+            hover: None,
             continue_prompt: None,
             back_prompt,
             second_prompt,
@@ -1469,6 +1484,7 @@ impl Ui {
                 painter: self.painter.as_ref(),
                 placement: dialog_placement(Some(layout.options_popup)),
                 focus: if top { self.focus } else { None },
+                hover: if top { state.hover } else { None },
                 // With the focus look, the lift shows what a press does.
                 continue_prompt: if self.focus_look.is_some() {
                     None
@@ -1481,9 +1497,25 @@ impl Ui {
             };
             let page = match screen {
                 ScreenId::Journal => {
+                    let px = ctx.draw().px(1.0);
                     let mut built = self.journal_out(play, layout, input, family, key_style);
                     self.modal.screen_tiles.extend(&built.tiles);
                     out.parts.push(built.take_chrome());
+                    if top
+                        && let Some(rect) =
+                            state.hover.and_then(|id| journal_hover(id, &built.hits))
+                    {
+                        // The back button is a pill; the tabs and the page buttons have
+                        // small corners.
+                        let radius =
+                            if state.hover == Some(crate::screens::journal_view::ids::CLOSE) {
+                                rect.height / 2.0
+                            } else {
+                                8.0 * px
+                            };
+                        let look = crate::focus_look::hover(rect, radius, px);
+                        built.focus_mark.extend(look);
+                    }
                     focus_mark = built.take_focus_mark();
                     (built.part, built.hits, built.node, built.focus)
                 }

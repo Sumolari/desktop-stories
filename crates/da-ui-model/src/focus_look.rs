@@ -258,6 +258,28 @@ pub fn mark(
     }
 }
 
+/// The hover look of a control under the mouse, when it has no focus mark: a light wash
+/// and a thin gold border on `rect`. Screens and dialogs only; the HUD has its own looks.
+#[must_use]
+pub fn hover(rect: RectF, radius: f32, px: f32) -> [DrawItem; 2] {
+    [
+        DrawItem::Fill {
+            shape: round_rect(rect, radius),
+            paint: Paint::Solid(crate::theme::rgba(255, 236, 190, 0.10)),
+        },
+        DrawItem::Stroke {
+            shape: round_rect(inset(rect, px / 2.0), radius - px / 2.0),
+            stroke: crate::Stroke::new(px, Paint::Solid(HOVER_LINE)),
+        },
+    ]
+}
+
+/// The border of [`hover`].
+pub const HOVER_LINE: crate::Rgba = crate::Rgba {
+    a: 170,
+    ..gold::LIGHT
+};
+
 /// The room around a control of the device size `rect` that its lift can cover, shadow
 /// included, for the clips around lists.
 #[must_use]

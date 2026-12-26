@@ -497,6 +497,7 @@ impl OptionsPage {
             painter: view.sheet.painter,
             placement: view.sheet.placement,
             focus: self.focus,
+            hover: view.sheet.hover,
             continue_prompt: None,
             back_prompt: view.sheet.back_prompt.clone(),
             second_prompt: view.sheet.second_prompt.clone(),
@@ -569,6 +570,7 @@ impl OptionsPage {
         let clip = RectF::new(area.x - room, area.y, area.width + 2.0 * room, area.height);
         let mut body = Body::new(draw_ctx(&draw), area, area.y - self.scroll.offset(), clip);
         body.focus = self.focus;
+        body.hover = view.sheet.hover;
         body.look = view.sheet.focus_look;
         body.focus_base = u32::try_from(order.len()).unwrap_or(0);
         self.fill(&mut body, view, tab, in_sheet);
@@ -677,6 +679,8 @@ impl OptionsPage {
                 crate::focus_look::mark(&mut items, start, rect, 9.0 * k, look, k);
             } else if focused {
                 items.push(focus_ring(draw, rect, 9.0 * k));
+            } else if view.sheet.hover == Some(id) {
+                items.extend(crate::focus_look::hover(rect, 9.0 * k, k));
             }
             hits.push(hit(id, rect, 1002, selected.then_some(1)));
             let mut node = A11yNode::new(id, A11yRole::Tab)

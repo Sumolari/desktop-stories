@@ -348,6 +348,10 @@ fn under_the_dialog(window: IntRect, over_the_hud: bool) -> DrawItem {
 }
 
 /// `picture` of the dialogs in `state`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the inputs of one picture, its context and its draw, in order"
+)]
 fn draw_picture(picture: &Picture, state: &Dialogs) -> Pixmap {
     let Picture {
         viewport,
@@ -374,6 +378,7 @@ fn draw_picture(picture: &Picture, state: &Dialogs) -> Pixmap {
         painter: &painter,
         placement: dialog_placement(Some(layout.options_popup)),
         focus: Some(focus),
+        hover: None,
         continue_prompt: if xbox {
             pad(GamepadButton::South)
         } else {

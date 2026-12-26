@@ -73,6 +73,7 @@ fn draw_with(
         painter: &painter,
         placement: dialog_placement(Some(layout.options_popup)),
         focus: None,
+        hover: None,
         continue_prompt: None,
         back_prompt: None,
         second_prompt: None,

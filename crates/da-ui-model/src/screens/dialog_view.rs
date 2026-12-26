@@ -229,6 +229,7 @@ fn new_game_blocks<'a>(
         painter: ctx.painter,
         placement: ctx.placement,
         focus: None,
+        hover: None,
         continue_prompt: ctx
             .continue_prompt
             .clone()
@@ -640,6 +641,9 @@ fn items_list(ctx: &SheetCtx<'_>, out: &mut SheetOut, extras: &DialogExtras, z: 
             if focused == Some(index) {
                 let radius = draw.px(size::RADIUS_ROW);
                 crate::focus_look::mark(&mut out.items, start, row, radius, ctx.focus_look, px);
+            } else if ctx.hover == Some(id) {
+                let radius = draw.px(size::RADIUS_ROW);
+                out.items.extend(crate::focus_look::hover(row, radius, px));
             }
             let top = row.y.max(slot.y);
             let bottom = (row.y + row.height).min(slot.y + slot.height);

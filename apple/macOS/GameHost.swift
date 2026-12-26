@@ -126,10 +126,10 @@ final class GameHost: NSObject {
             if hide { NSCursor.hide() } else { NSCursor.unhide() }
         }
         switch cursor {
-        case .arrow, .hidden: NSCursor.arrow.set()
-        case .hand: NSCursor.pointingHand.set()
-        case .grab: NSCursor.closedHand.set()
-        case .notAllowed: NSCursor.operationNotAllowed.set()
+        case .arrow, .hidden: view.cursor = .arrow
+        case .hand: view.cursor = .pointingHand
+        case .grab: view.cursor = .closedHand
+        case .notAllowed: view.cursor = .operationNotAllowed
         }
     }
 

@@ -92,6 +92,8 @@ pub struct SheetCtx<'a> {
     pub placement: DialogPlacement,
     /// The widget with the keyboard focus: it gets the focus ring.
     pub focus: Option<WidgetId>,
+    /// The widget under the mouse: it gets the hover look, unless it has the focus.
+    pub hover: Option<WidgetId>,
     /// The prompt of Continue (E, Enter, gamepad A) for the primary button; `None` for the
     /// mouse and touch.
     pub continue_prompt: Option<PromptSymbol>,
@@ -1328,6 +1330,11 @@ impl Builder<'_, '_> {
         if self.ctx.focus == Some(id) && !disabled {
             let (look, px) = (self.ctx.focus_look, self.px(1.0));
             crate::focus_look::mark(&mut self.out.items, start, rect, radius, look, px);
+        } else if self.ctx.hover == Some(id) && !disabled {
+            let px = self.px(1.0);
+            self.out
+                .items
+                .extend(crate::focus_look::hover(rect, radius, px));
         }
         self.children.push(node);
     }
@@ -2051,6 +2058,7 @@ mod tests {
                 painter: &FakePainter,
                 placement: DialogPlacement::Popup,
                 focus: None,
+                hover: None,
                 continue_prompt: None,
                 back_prompt: None,
                 second_prompt: None,
@@ -2078,5 +2086,45 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The control under the mouse gets a gold border; with the focus, only the focus ring.
+    #[test]
+    fn the_button_under_the_mouse_gets_the_hover_border() {
+        const BUTTON: WidgetId = WidgetId(901);
+        let layout = compute_layout(Viewport::new(1440.0, 900.0, 1.0));
+        let borders = |hover: Option<WidgetId>, focus: Option<WidgetId>| {
+            let ctx = SheetCtx {
+                layout: &layout,
+                painter: &FakePainter,
+                placement: DialogPlacement::Popup,
+                focus,
+                hover,
+                continue_prompt: None,
+                back_prompt: None,
+                second_prompt: None,
+                focus_look: None,
+            };
+            let sheet = Sheet::new(WidgetId(900), "Test");
+            let out = build(
+                &ctx,
+                &sheet,
+                &[Block::Buttons(vec![Button::secondary(BUTTON, "Cancel")])],
+            );
+            out.items
+                .iter()
+                .filter(|item| {
+                    matches!(item, DrawItem::Stroke { stroke, .. }
+                        if stroke.paint == Paint::Solid(crate::focus_look::HOVER_LINE))
+                })
+                .count()
+        };
+        assert_eq!(borders(None, None), 0);
+        assert_eq!(borders(Some(BUTTON), None), 1);
+        assert_eq!(
+            borders(Some(BUTTON), Some(BUTTON)),
+            0,
+            "the focus ring only"
+        );
     }
 }

@@ -175,6 +175,7 @@ fn build_connected(
         painter: &FakePainter,
         placement,
         focus: None,
+        hover: None,
         continue_prompt: None,
         back_prompt: None,
         second_prompt: None,

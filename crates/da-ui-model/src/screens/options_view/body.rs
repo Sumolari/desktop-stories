@@ -190,6 +190,8 @@ pub struct Body<'c> {
     pub y: f32,
     pub z: i32,
     pub focus: Option<WidgetId>,
+    /// The control under the mouse: the hover look, unless it has the focus.
+    pub hover: Option<WidgetId>,
     /// The focus look of tvOS in place of the focus ring.
     pub look: Option<crate::focus_look::FocusLook>,
     pub focus_base: u32,
@@ -217,6 +219,7 @@ impl<'c> Body<'c> {
             y: 0.0,
             z: 1002,
             focus: None,
+            hover: None,
             look: None,
             focus_base: 0,
             items: Vec::new(),
@@ -338,6 +341,10 @@ impl<'c> Body<'c> {
             } else {
                 self.items.push(focus_ring(&self.ctx, rect, radius));
             }
+        } else if self.hover == Some(id) {
+            let px = self.px(1.0);
+            self.items
+                .extend(crate::focus_look::hover(rect, radius, px));
         }
         self.nodes.push(node.with_bounds(rect.round_out()));
     }
