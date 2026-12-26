@@ -1434,6 +1434,39 @@ mod screens {
         );
     }
 
+    /// Esc opens Options again after Esc closed it, with frames while the key is down: the up
+    /// of the Esc that opened Options reaches the game, which else took the next Esc for no
+    /// press.
+    #[test]
+    fn esc_opens_options_again_after_esc_closed_it() {
+        let (mut ui, mut play, _) = desktop();
+        let mut now = 10;
+        let press = |ui: &mut Ui, play: &mut Play, now: &mut u64| {
+            ui.event(play, key("Escape", true), ms(*now));
+            for _ in 0..6 {
+                *now += 16;
+                ui.frame(play, ms(*now));
+            }
+            ui.event(play, key("Escape", false), ms(*now));
+            for _ in 0..120 {
+                *now += 16;
+                ui.frame(play, ms(*now));
+            }
+            ui.screens().to_vec()
+        };
+        assert_eq!(
+            press(&mut ui, &mut play, &mut now),
+            [ScreenId::Options],
+            "first open"
+        );
+        assert_eq!(press(&mut ui, &mut play, &mut now), [], "close");
+        assert_eq!(
+            press(&mut ui, &mut play, &mut now),
+            [ScreenId::Options],
+            "open again"
+        );
+    }
+
     /// The page around the canvas takes the color of an open bottom sheet (phones), and
     /// keeps the page color with a popup or no screen.
     #[test]

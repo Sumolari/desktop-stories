@@ -1621,6 +1621,15 @@ impl Ui {
         {
             return true;
         }
+        let unseen_up = !key.down
+            && key
+                .code
+                .is_some_and(|code| !self.modal.keys.contains(&code));
+        if top == Top::Options && unseen_up {
+            // The up of a press that the game got, for example of the Esc that opened Options:
+            // without it, the game took the next press of that key for no press.
+            return false;
+        }
         if top == Top::Options {
             let input = self.modal.options.key(play, &key);
             self.options_input(play, input, time);
