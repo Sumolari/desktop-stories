@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use da_frontend::Play;
+use da_frontend::toggles::Toggle;
 use da_ui_host::UiHost;
 use da_ui_host::save_folder::SaveFolder;
 use da_ui_model::input::InputEvent;
@@ -20,6 +21,7 @@ use crate::audio::Sound;
 use crate::files::{self, Profile};
 use crate::input::Inputs;
 use crate::options::Options;
+use crate::perf::PerfScript;
 use crate::place::Place;
 use crate::screen::{Screen, write_picture};
 use crate::{lock, surface};
@@ -46,6 +48,8 @@ pub struct App {
     /// The window lost its picture: the CPU path must show the whole frame.
     show_all: bool,
     options: Options,
+    /// `--perf`: the script, and whether the frame graph was on before it.
+    perf: Option<(PerfScript, bool)>,
 }
 
 thread_local! {
@@ -171,6 +175,12 @@ impl App {
                 host.use_cpu(&play, &reason);
             }
         }
+        // The frame graph of debug builds is off while the script runs, as in a release build.
+        let perf = options.perf.then(|| {
+            let graph = play.toggles().is_on(Toggle::FrameStats);
+            play.set_toggle(Toggle::FrameStats, false);
+            (PerfScript::new(), graph)
+        });
         let play = Arc::new(Mutex::new(play));
         let sound = Sound::start(sdl, &play);
         let app = Self {
@@ -190,6 +200,7 @@ impl App {
             data_folder,
             show_all: false,
             options,
+            perf,
         };
         app.mute(false);
         Ok(app)
@@ -197,6 +208,12 @@ impl App {
 
     /// One round of the main loop: the input of the gamepads, a frame, and the requests.
     fn step(&mut self, events: &EventPump) -> Step {
+        let start = clock();
+        if let Some((perf, _)) = &mut self.perf {
+            for key in perf.due_keys(start) {
+                self.host.event(&mut lock(&self.play), key, now());
+            }
+        }
         for pad in self.inputs.pads.poll() {
             self.input(pad);
         }
@@ -214,6 +231,9 @@ impl App {
         }
         self.serve_files();
         self.finish_frame();
+        if self.perf_ends(start) {
+            return Step::End;
+        }
         self.screen.note_place();
         if let Some((path, delay)) = &self.options.snapshot
             && now() >= *delay
@@ -228,6 +248,18 @@ impl App {
         } else {
             refresh
         })
+    }
+
+    /// `--perf`: counts the frame that started at `start`. Gives true at the end of the script.
+    fn perf_ends(&mut self, start: f64) -> bool {
+        let Some((perf, graph)) = &mut self.perf else {
+            return false;
+        };
+        if perf.frame(start, clock(), &self.host.take_timing()) {
+            return false;
+        }
+        lock(&self.play).set_toggle(Toggle::FrameStats, *graph);
+        true
     }
 
     /// Runs the game to now and draws it. Gives whether the picture changed.

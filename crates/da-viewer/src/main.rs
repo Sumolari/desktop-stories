@@ -22,6 +22,7 @@ mod input;
 mod keys;
 mod options;
 mod pads;
+mod perf;
 mod place;
 mod screen;
 mod surface;

@@ -11,7 +11,8 @@ game-folder            the folder with the files of the original game
 --notices              show the licenses of the work of other projects in the program
 Debug builds only:
 --muted                keep the sound off; the sound setting of the game does not change
---snapshot FILE MS     write the frame to the PNG file FILE after MS milliseconds, and end";
+--snapshot FILE MS     write the frame to the PNG file FILE after MS milliseconds, and end
+--perf                 play a scripted keyboard, log the frame times of each step, and end";
 
 #[expect(clippy::struct_excessive_bools, reason = "independent switches")]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -22,6 +23,7 @@ pub struct Options {
     pub notices: bool,
     pub muted: bool,
     pub snapshot: Option<(PathBuf, Duration)>,
+    pub perf: bool,
     /// The debug mode of the game: only a debug build has it.
     pub debug: bool,
 }
@@ -45,6 +47,7 @@ impl Options {
                 "--cpu" => options.cpu = true,
                 "--notices" => options.notices = true,
                 "--muted" if debug => options.muted = true,
+                "--perf" if debug => options.perf = true,
                 "--snapshot" if debug => {
                     let path = value()?.into();
                     let delay = value()?
@@ -106,5 +109,7 @@ mod tests {
     fn a_release_build_has_no_debug_arguments() {
         assert!(read(&["--muted"], false).is_err());
         assert!(read(&["--muted"], true).is_ok_and(|options| options.muted));
+        assert!(read(&["--perf"], false).is_err());
+        assert!(read(&["--perf"], true).is_ok_and(|options| options.perf));
     }
 }
