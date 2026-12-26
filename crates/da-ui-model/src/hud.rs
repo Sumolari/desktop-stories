@@ -227,6 +227,8 @@ pub struct HudState {
     /// `Play::muted`.
     pub muted: bool,
     pub paused: bool,
+    /// A save was just written: the banner "Game saved" shows.
+    pub saved: bool,
     /// Push mode of the Siri Remote is on (a held Play/Pause): the selected-item panel says so.
     pub push_mode: bool,
     /// The part of the hold of Play/Pause for push mode (`RemoteInput::push_hold`), in
@@ -280,6 +282,7 @@ impl Default for HudState {
             map_available: false,
             muted: false,
             paused: false,
+            saved: false,
             push_mode: false,
             push_hold: None,
             bubble: None,
@@ -351,6 +354,7 @@ pub mod part_id {
     pub const PAUSED_BLUR: PartId = PartId(116);
     pub const PAUSED_BADGE: PartId = PartId(117);
     pub const FRAME_GRAPH: PartId = PartId(118);
+    pub const SAVED: PartId = PartId(119);
 }
 
 /// The ids of the HUD elements, for hit regions and accessibility nodes. The HUD uses 1000
@@ -381,6 +385,8 @@ pub mod widget_id {
     pub const TITLE_BLOCK: WidgetId = WidgetId(1023);
     pub const HEALTH_RING: WidgetId = WidgetId(1024);
     pub const FRAME_GRAPH: WidgetId = WidgetId(1027);
+    /// The banner "Game saved".
+    pub const SAVED: WidgetId = WidgetId(1028);
     /// Legend item `i` is `LEGEND_ITEM_FIRST + i` (at most 16).
     pub const LEGEND_ITEM_FIRST: WidgetId = WidgetId(1050);
     pub const ITEM_LIST: WidgetId = WidgetId(1026);
@@ -602,6 +608,7 @@ pub fn build_kept(
     touch::build(&mut out, state, &ctx);
     bubble::build(&mut out, state, &ctx);
     paused::build_badge(&mut out, state, &ctx);
+    paused::build_saved(&mut out, state, &ctx);
     inventory::build_drag(&mut out, state, &ctx);
     out
 }

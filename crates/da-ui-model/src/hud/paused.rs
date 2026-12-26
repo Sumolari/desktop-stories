@@ -39,6 +39,46 @@ pub fn build_blur(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     out.push_part(part_id::PAUSED_BLUR, area, vec![blur]);
 }
 
+/// The banner "Game saved" at the top of the play area, for a short time after a save. It
+/// takes no input.
+pub fn build_saved(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
+    let (true, Some(view)) = (state.saved, ctx.region(Region::View)) else {
+        return;
+    };
+    let line = Text::new(
+        ctx,
+        da_i18n::text("hud-saved"),
+        FontRole::UiBold,
+        TEXT_CSS,
+        crate::theme::text::LIGHT,
+    );
+    let width = ctx.text_width(&line) + 2.0 * ctx.px(BADGE_PAD);
+    let height = ctx.px(BADGE_HEIGHT);
+    let banner = RectF::new(
+        view.center().x - width / 2.0,
+        view.y + ctx.px(16.0),
+        width,
+        height,
+    );
+    let mut items = super::draw::boxed(
+        banner,
+        height / 2.0,
+        Paint::Solid(panel::P1),
+        Some((ctx.px(1.0), gold::GOLD)),
+    );
+    items.push(ctx.text(banner.x + ctx.px(BADGE_PAD), banner.center().y, line));
+    out.push_part(
+        part_id::SAVED,
+        super::draw::outset(banner, ctx.px(4.0)),
+        items,
+    );
+    let mut node = A11yNode::new(widget_id::SAVED, A11yRole::Label)
+        .with_name(da_i18n::text("hud-saved"))
+        .with_bounds(banner.round_out());
+    node.live = Some(A11yLive::Polite);
+    out.a11y.push(node);
+}
+
 /// The badge in the middle of the play area. Call it after all the parts over the play
 /// area, so that nothing covers it.
 pub fn build_badge(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {

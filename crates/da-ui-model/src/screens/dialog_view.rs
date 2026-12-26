@@ -101,7 +101,7 @@ const ITEMS_TOP_FADE: f32 = 24.0;
 const FILES_SLOT: u32 = 2;
 
 /// The dialogs, for their node ids.
-pub const DIALOG_ORDER: [DialogId; 15] = [
+pub const DIALOG_ORDER: [DialogId; 16] = [
     DialogId::NewGame,
     DialogId::SaveGame,
     DialogId::OpenGame,
@@ -117,6 +117,7 @@ pub const DIALOG_ORDER: [DialogId; 15] = [
     DialogId::Replay,
     DialogId::GameFiles,
     DialogId::ShareFiles,
+    DialogId::DeleteSave,
 ];
 
 /// The id of the node of `dialog`.
@@ -376,6 +377,7 @@ pub fn build(
         DialogId::ShareFiles => {
             return Some(save_list::share_files(ctx, dialogs, extras, &mut spec));
         }
+        DialogId::DeleteSave => return Some(save_list::delete_question(ctx, dialogs, &mut spec)),
         DialogId::NoJournal => {
             if extras.close_button {
                 spec.close = Some(close);

@@ -1373,6 +1373,140 @@ mod screens {
         assert_eq!(ui.screens(), []);
     }
 
+    /// A save shows the banner "Game saved" for a short time. (The test game has no world,
+    /// so it cannot save: the banner starts as a written save starts it.)
+    #[test]
+    fn a_save_shows_the_game_saved_banner_for_a_short_time() {
+        let (mut ui, mut play, _) = desktop();
+        let shows = |out: &FrameOut| {
+            out.scene.as_ref().is_some_and(|scene| {
+                scene
+                    .parts
+                    .iter()
+                    .any(|part| part.id == crate::hud::part_id::SAVED)
+            })
+        };
+        ui.saved_until = Some(ms(4) + super::SAVED_TIME);
+        let out = ui.frame(&mut play, ms(4));
+        assert!(shows(&out), "the banner after the save");
+        let out = ui.frame(&mut play, ms(4) + super::SAVED_TIME);
+        assert!(!shows(&out), "the banner ends");
+    }
+
+    /// The picker of Save with `count` saves, newest first.
+    fn save_picker(count: usize) -> (Ui, Play) {
+        let (mut ui, mut play) = opened(DialogId::SaveGame);
+        let files = (0..count)
+            .map(|n| crate::saves::SaveFile {
+                name: format!("SAVE{:04}.WLD", n + 1),
+                modified_ms: 1_000 * i64::try_from(n).unwrap_or(0),
+                bytes: Vec::new(),
+                picture: None,
+            })
+            .collect();
+        ui.set_saves(files, 0);
+        ui.frame(&mut play, ms(3));
+        (ui, play)
+    }
+
+    fn selected_row(ui: &Ui) -> usize {
+        ui.modal.dialogs.saves().selected
+    }
+
+    /// A click selects a row, and the row keeps the selection: before, the focus of
+    /// "New save" took it back at the next frame.
+    #[test]
+    fn a_click_selects_a_save_row_and_the_row_stays_selected() {
+        let (mut ui, mut play) = save_picker(3);
+        let row = crate::screens::dialog_view::save_list::row_id(2);
+        let at = center(&ui, row);
+        click(&mut ui, &mut play, at, ms(10));
+        ui.frame(&mut play, ms(11));
+        ui.frame(&mut play, ms(12));
+        assert_eq!(selected_row(&ui), 2);
+        assert_eq!(ui.screens(), [ScreenId::Dialog(DialogId::SaveGame)]);
+        assert!(
+            !ui.is_disabled(dialog::SAVE_DELETE),
+            "Delete works on a save"
+        );
+    }
+
+    /// The walk keys and the arrows go from row to row, as the hero walks.
+    #[test]
+    fn the_walk_keys_and_the_arrows_move_between_save_rows() {
+        let (mut ui, mut play) = save_picker(3);
+        for (step, (code, row)) in [("KeyS", 1), ("ArrowDown", 2), ("KeyW", 1), ("ArrowUp", 0)]
+            .into_iter()
+            .enumerate()
+        {
+            let time = 10 + 3 * u64::try_from(step).unwrap_or(0);
+            tap_key(&mut ui, &mut play, code, ms(time));
+            ui.frame(&mut play, ms(time + 1));
+            assert_eq!(selected_row(&ui), row, "after {code}");
+        }
+    }
+
+    /// The wheel over the list scrolls it.
+    #[test]
+    fn the_wheel_scrolls_the_save_list() {
+        let (mut ui, mut play) = save_picker(12);
+        let list = ui.modal.items_list.expect("the list of the picker");
+        assert!(list.max > 0.0, "more rows than the list shows");
+        let at = list.view.center();
+        ui.event(
+            &mut play,
+            InputEvent::Wheel {
+                x: at.x,
+                y: at.y,
+                dx: 0.0,
+                dy: 3.0,
+                unit: crate::input::WheelUnit::Lines,
+            },
+            ms(10),
+        );
+        assert!(ui.modal.items_scroll.is_some_and(|scroll| scroll > 0.0));
+        let row = crate::screens::dialog_view::save_list::row_id(3);
+        let before = center(&ui, row).y;
+        ui.frame(&mut play, ms(11));
+        ui.frame(&mut play, ms(12));
+        assert!(center(&ui, row).y < before, "the rows move up");
+    }
+
+    /// Delete (the button, or the Delete key) asks in a dialog with the save; Cancel goes
+    /// back to the picker, and its Continue deletes the save.
+    #[test]
+    fn delete_asks_before_it_deletes_the_selected_save() {
+        let (mut ui, mut play) = save_picker(2);
+        tap_key(&mut ui, &mut play, "ArrowDown", ms(10));
+        ui.frame(&mut play, ms(11));
+        tap_key(&mut ui, &mut play, "Delete", ms(12));
+        ui.frame(&mut play, ms(13));
+        assert_eq!(
+            ui.screens(),
+            [
+                ScreenId::Dialog(DialogId::SaveGame),
+                ScreenId::Dialog(DialogId::DeleteSave)
+            ]
+        );
+        tap_key(&mut ui, &mut play, "Escape", ms(14));
+        ui.frame(&mut play, ms(15));
+        assert_eq!(ui.screens(), [ScreenId::Dialog(DialogId::SaveGame)]);
+        let at = center(&ui, dialog::SAVE_DELETE);
+        click(&mut ui, &mut play, at, ms(16));
+        ui.frame(&mut play, ms(17));
+        let at = center(&ui, dialog::CONTINUE);
+        click(&mut ui, &mut play, at, ms(18));
+        let out = ui.frame(&mut play, ms(19));
+        assert!(
+            out.requests.contains(&HostRequest::DeleteSave {
+                name: "SAVE0002.WLD".to_owned()
+            }),
+            "{:?}",
+            out.requests
+        );
+        assert_eq!(ui.screens(), [ScreenId::Dialog(DialogId::SaveGame)]);
+    }
+
     #[test]
     fn help_and_about_show_as_pages_and_close_with_esc_and_gamepad_b() {
         let (mut ui, mut play) = opened(DialogId::About);

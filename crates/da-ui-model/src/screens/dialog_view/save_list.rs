@@ -31,6 +31,8 @@ const LIST_SLOT: u32 = 3;
 /// code at the left, as high as the checklist.
 const SHARE_SLOT: u32 = 4;
 const SHARE_GAP: f32 = 28.0;
+/// The slot key of the save in the question before Delete.
+const DELETE_SLOT: u32 = 5;
 /// The list takes up to this part of the window height.
 const LIST_MOST: f32 = 0.62;
 /// The list is at least this high (CSS px), when it has rows.
@@ -94,11 +96,7 @@ fn picker_blocks<'a>(
     } else {
         Button::primary(widget_id::CONTINUE, da_i18n::text("saves-open")).disabled(!has_save)
     };
-    let delete = if dialogs.delete_armed(saving) {
-        da_i18n::text("saves-delete-confirm")
-    } else {
-        da_i18n::text("saves-delete")
-    };
+    let delete = da_i18n::text("saves-delete");
     let mut buttons = vec![
         main,
         Button::secondary(widget_id::SAVE_DELETE, delete).disabled(selected.is_none()),
@@ -237,39 +235,17 @@ fn rows(
         if visible {
             let start = out.items.len();
             item_box(&mut out.items, &draw, place, selected, false);
-            let thumb = RectF::new(
-                place.x + draw.px(ROW_PAD),
-                place.y + (place.height - draw.px(THUMB)) / 2.0,
-                draw.px(THUMB),
-                draw.px(THUMB),
-            );
             let texture = save_index.and_then(|at| saves.texture(at));
-            match (save, texture) {
-                (Some(_), Some(texture)) => {
-                    if let TextureId::Picture { id, .. } = texture {
-                        out.pictures.push(id);
-                    }
-                    out.items.push(DrawItem::Image(Image {
-                        texture,
-                        source: IntRect::new(0, 0, PICTURE_SIDE, PICTURE_SIDE),
-                        dest: thumb.round_out(),
-                        rotation_deg: 0.0,
-                        opacity: u8::MAX,
-                    }));
-                }
-                (Some(_), None) => placeholder(&mut out.items, &draw, thumb, false),
-                (None, _) => placeholder(&mut out.items, &draw, thumb, true),
-            }
-            let left = thumb.x + thumb.width + draw.px(14.0);
-            let text_w = (place.x + place.width - left - draw.px(10.0)).max(1.0);
-            let (first, second) = row_lines(save, saves.new_name().as_str());
-            let mid = place.y + place.height / 2.0;
-            let mut title = Text::new(&draw, &first, FontRole::UiBold, 17.0, text_color::LIGHT);
-            title.max_width = Some(text_w);
-            out.items.push(draw.text(left, mid - draw.px(11.0), title));
-            let mut note = Text::new(&draw, &second, FontRole::Ui, 14.0, text_color::MUTED);
-            note.max_width = Some(text_w);
-            out.items.push(draw.text(left, mid + draw.px(12.0), note));
+            let new_name = saves.new_name();
+            row_look(
+                &mut out.items,
+                &mut out.pictures,
+                &draw,
+                place,
+                save,
+                texture,
+                &new_name,
+            );
             if focused == Some(index) {
                 let radius = draw.px(size::RADIUS_ROW);
                 crate::focus_look::mark(&mut out.items, start, place, radius, ctx.focus_look, px);
@@ -315,6 +291,97 @@ fn rows(
         let at = dialog.children.len().min(1);
         dialog.children.splice(at..at, children);
     }
+}
+
+/// The question before Delete: the selected save as its row of the picker, and that the
+/// delete cannot be undone.
+pub(super) fn delete_question(
+    ctx: &SheetCtx<'_>,
+    dialogs: &Dialogs,
+    spec: &mut Sheet<'_>,
+) -> SheetOut {
+    spec.width = 520.0;
+    let saves = dialogs.saves();
+    let blocks = [
+        Block::Title {
+            text: da_i18n::text("saves-delete-title"),
+            size: 23.0,
+            color: text_color::LIGHT,
+        },
+        Block::Slot {
+            key: DELETE_SLOT,
+            height: ROW_HEIGHT,
+        },
+        sheet::text(da_i18n::text("saves-delete-body")),
+        Block::Buttons(vec![
+            Button::primary(widget_id::CONTINUE, da_i18n::text("saves-delete-confirm")),
+            Button::secondary(widget_id::CLOSE, text::cancel()).pad(PadKey::Back),
+        ]),
+    ];
+    let mut out = sheet::build(ctx, spec, &blocks);
+    if let Some(place) = out.slot(DELETE_SLOT) {
+        let draw = ctx.draw();
+        let index = saves.selected.checked_sub(usize::from(saves.saving()));
+        let save = index.and_then(|at| saves.rows().get(at));
+        let texture = index.and_then(|at| saves.texture(at));
+        item_box(&mut out.items, &draw, place, false, false);
+        let new_name = saves.new_name();
+        row_look(
+            &mut out.items,
+            &mut out.pictures,
+            &draw,
+            place,
+            save,
+            texture,
+            &new_name,
+        );
+    }
+    out
+}
+
+/// The thumbnail and the two lines of a row of the picker in `place`: a save, or "New
+/// save" (`save` is `None`).
+fn row_look(
+    items: &mut Vec<DrawItem>,
+    pictures: &mut Vec<u32>,
+    draw: &Ctx<'_>,
+    place: RectF,
+    save: Option<&SaveRow>,
+    texture: Option<TextureId>,
+    new_name: &str,
+) {
+    let thumb = RectF::new(
+        place.x + draw.px(ROW_PAD),
+        place.y + (place.height - draw.px(THUMB)) / 2.0,
+        draw.px(THUMB),
+        draw.px(THUMB),
+    );
+    match (save, texture) {
+        (Some(_), Some(texture)) => {
+            if let TextureId::Picture { id, .. } = texture {
+                pictures.push(id);
+            }
+            items.push(DrawItem::Image(Image {
+                texture,
+                source: IntRect::new(0, 0, PICTURE_SIDE, PICTURE_SIDE),
+                dest: thumb.round_out(),
+                rotation_deg: 0.0,
+                opacity: u8::MAX,
+            }));
+        }
+        (Some(_), None) => placeholder(items, draw, thumb, false),
+        (None, _) => placeholder(items, draw, thumb, true),
+    }
+    let left = thumb.x + thumb.width + draw.px(14.0);
+    let text_w = (place.x + place.width - left - draw.px(10.0)).max(1.0);
+    let (first, second) = row_lines(save, new_name);
+    let mid = place.y + place.height / 2.0;
+    let mut title = Text::new(draw, &first, FontRole::UiBold, 17.0, text_color::LIGHT);
+    title.max_width = Some(text_w);
+    items.push(draw.text(left, mid - draw.px(11.0), title));
+    let mut note = Text::new(draw, &second, FontRole::Ui, 14.0, text_color::MUTED);
+    note.max_width = Some(text_w);
+    items.push(draw.text(left, mid + draw.px(12.0), note));
 }
 
 /// The two lines of a row: the date and the label, or "New save" and its file name.

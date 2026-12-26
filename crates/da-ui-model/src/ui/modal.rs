@@ -1299,6 +1299,7 @@ impl Ui {
                         picture,
                     });
                     self.requests.push(HostRequest::ListSaves);
+                    self.saved_until = Some(time + super::SAVED_TIME);
                 }
             }
         }
@@ -1622,14 +1623,80 @@ impl Ui {
     /// The save picker: the row with the focus of the keyboard or the gamepad is the
     /// selected row, which the footer buttons use.
     fn follow_save_focus(&mut self) {
-        let saving = match self.stack.top() {
-            Some(ScreenId::Dialog(DialogId::SaveGame)) => true,
-            Some(ScreenId::Dialog(DialogId::OpenGame)) => false,
-            _ => return,
+        let Some(saving) = self.picker_saving() else {
+            return;
         };
         if let Some(row) = self.focus.and_then(dialog_view::save_list::row_of) {
             self.modal.dialogs.saves_mut().select(row, saving);
         }
+    }
+
+    /// A direction of the gamepad in a dialog: the focus moves (in the save picker, from
+    /// row to row).
+    fn dialog_direction(&mut self, focused: Option<WidgetId>, direction: FocusDirection) {
+        if !self.picker_move(direction) {
+            let backward = matches!(direction, FocusDirection::Up | FocusDirection::Left);
+            self.move_focus(focused, backward);
+            // The list shows the focused row again.
+            self.modal.items_scroll = None;
+        }
+    }
+
+    /// The save picker is on top: Save (`true`) or Open (`false`).
+    fn picker_saving(&self) -> Option<bool> {
+        match self.stack.top() {
+            Some(ScreenId::Dialog(DialogId::SaveGame)) => Some(true),
+            Some(ScreenId::Dialog(DialogId::OpenGame)) => Some(false),
+            _ => None,
+        }
+    }
+
+    /// A direction (arrows, walk keys, gamepad) in the save picker: up and down go from row
+    /// to row, down from the last row to the buttons, up from the buttons to the selected
+    /// row, and left and right from button to button. False when the picker is not on top.
+    fn picker_move(&mut self, direction: FocusDirection) -> bool {
+        use dialog_view::save_list::{row_id, row_of};
+        let Some(saving) = self.picker_saving() else {
+            return false;
+        };
+        let saves = self.modal.dialogs.saves();
+        let count = saves.row_count(saving);
+        let selected_row = (count > 0).then(|| row_id(saves.selected.min(count - 1)));
+        let order = &self.modal.focus_order;
+        let buttons: Vec<WidgetId> = order
+            .iter()
+            .copied()
+            .filter(|&id| row_of(id).is_none())
+            .collect();
+        let focused = self.focus.filter(|id| order.contains(id));
+        let next = match (focused, focused.and_then(row_of)) {
+            (None, _) => selected_row,
+            (Some(_), Some(row)) => match direction {
+                FocusDirection::Up => Some(row_id(row.saturating_sub(1))),
+                FocusDirection::Down if row + 1 < count => Some(row_id(row + 1)),
+                FocusDirection::Down => buttons.first().copied(),
+                FocusDirection::Left | FocusDirection::Right => None,
+            },
+            (Some(id), None) => match direction {
+                FocusDirection::Up => selected_row,
+                FocusDirection::Down => None,
+                FocusDirection::Left | FocusDirection::Right => {
+                    let at = buttons.iter().position(|&button| button == id);
+                    let next = if direction == FocusDirection::Left {
+                        at.and_then(|at| at.checked_sub(1))
+                    } else {
+                        at.map(|at| at + 1)
+                    };
+                    next.and_then(|at| buttons.get(at).copied())
+                }
+            },
+        };
+        if let Some(next) = next {
+            self.focus = Some(next);
+            // The list shows the focused row again.
+            self.modal.items_scroll = None;
+        }
+        true
     }
 
     fn upload_pictures(&mut self, pictures: &[u16]) {
@@ -1775,6 +1842,20 @@ impl Ui {
                                 .key(play, &mut self.stack, dialog, &key, time);
                         return result.used;
                     }
+                }
+                if let Some(direction) = key_direction(play, key)
+                    && self.picker_move(direction)
+                {
+                    return true;
+                }
+                if matches!(key.code, Some(KeyCode::Delete | KeyCode::Backspace))
+                    && self.picker_saving().is_some()
+                {
+                    let delete = dialog_view::widget_id::SAVE_DELETE;
+                    if !self.is_disabled(delete) {
+                        self.press_screen(play, delete, time);
+                    }
+                    return true;
                 }
                 match key.code {
                     Some(KeyCode::Tab) => {
@@ -1973,6 +2054,13 @@ impl Ui {
                     .dialogs
                     .press(play, &mut self.stack, button, time);
                 self.dialog_effect(play, effect, None, time);
+                // A pressed row of the picker takes the focus: the focused row is the
+                // selected row (`Self::follow_save_focus`).
+                if let crate::dialogs::DialogButton::SaveRow(row) = button
+                    && self.picker_saving().is_some()
+                {
+                    self.focus = Some(dialog_view::save_list::row_id(row));
+                }
                 true
             }
             Some(Top::Options | Top::Journal) | None => false,
@@ -2035,7 +2123,7 @@ impl Ui {
                 let input = self.modal.journal.wheel(point, dy, unit);
                 self.journal_input(play, input, time);
             }
-            Some(Top::Dialog(DialogId::Items)) => {
+            Some(Top::Dialog(DialogId::Items | DialogId::SaveGame | DialogId::OpenGame)) => {
                 let delta = match unit {
                     WheelUnit::Lines => dy * crate::ui::WHEEL_LINE,
                     WheelUnit::Pixels => dy / self.modal.items_list.map_or(1.0, |list| list.px),
@@ -2084,7 +2172,8 @@ impl Ui {
                 }
             }
             Some(effect @ (DialogEffect::DeleteSave | DialogEffect::ExportSave)) => {
-                let saving = self.stack.top() == Some(ScreenId::Dialog(DialogId::SaveGame));
+                // Delete comes from its question over the picker.
+                let saving = self.modal.dialogs.saves().saving();
                 if let Some(row) = self.modal.dialogs.saves().selected_save(saving) {
                     let name = row.name.clone();
                     if effect == DialogEffect::DeleteSave {
@@ -2320,10 +2409,7 @@ impl Ui {
                 // controls, answer D3).
                 let focused = self.focus.filter(|id| self.modal.focus_order.contains(id));
                 if let Some(direction) = pad_direction(control) {
-                    let backward = matches!(direction, FocusDirection::Up | FocusDirection::Left);
-                    self.move_focus(focused, backward);
-                    // The list shows the focused row again.
-                    self.modal.items_scroll = None;
+                    self.dialog_direction(focused, direction);
                     return true;
                 }
                 if answer == Some(DialogAnswer::Ok)
@@ -2582,7 +2668,14 @@ impl Ui {
         self.modal.items_drag = self
             .modal
             .items_list
-            .filter(|list| top == Some(Top::Dialog(DialogId::Items)) && list.view.contains(point))
+            .filter(|list| {
+                matches!(
+                    top,
+                    Some(Top::Dialog(
+                        DialogId::Items | DialogId::SaveGame | DialogId::OpenGame
+                    ))
+                ) && list.view.contains(point)
+            })
             .map(|list| {
                 let offset = self.modal.items_scroll.unwrap_or(list.offset);
                 (sample.id, point.y, offset)
@@ -2649,6 +2742,34 @@ impl Ui {
 const SECOND_ACTION: UiAction = UiAction::Attack;
 
 /// The focus direction of a D-pad button or a left stick direction.
+/// The direction of a key in a list: an arrow, or a key of a walk direction (WASD by
+/// default), as the hero walks.
+fn key_direction(play: &Play, key: ScreenKey) -> Option<FocusDirection> {
+    let code = key.code?;
+    let arrow = match code {
+        KeyCode::ArrowUp => Some(FocusDirection::Up),
+        KeyCode::ArrowDown => Some(FocusDirection::Down),
+        KeyCode::ArrowLeft => Some(FocusDirection::Left),
+        KeyCode::ArrowRight => Some(FocusDirection::Right),
+        _ => None,
+    };
+    let chord = Chord {
+        modifiers: key.modifiers,
+        control: Control::Key(code),
+    };
+    arrow.or_else(|| {
+        play.binding_table()
+            .actions(chord)
+            .find_map(|action| match action {
+                UiAction::Walk(Direction8::Up) => Some(FocusDirection::Up),
+                UiAction::Walk(Direction8::Down) => Some(FocusDirection::Down),
+                UiAction::Walk(Direction8::Left) => Some(FocusDirection::Left),
+                UiAction::Walk(Direction8::Right) => Some(FocusDirection::Right),
+                _ => None,
+            })
+    })
+}
+
 const fn pad_direction(control: Control) -> Option<FocusDirection> {
     Some(match control {
         Control::Gamepad(GamepadButton::DPadUp) | Control::Stick(Stick::Left, Direction8::Up) => {

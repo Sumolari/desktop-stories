@@ -129,8 +129,6 @@ pub struct Saves {
     /// The row that the footer buttons use: in Save, 0 is "New save" and `n` is save
     /// `n - 1`; in Open, `n` is save `n`.
     pub(crate) selected: usize,
-    /// Delete was pressed once on this save: the next press deletes it.
-    pub(crate) delete_armed: Option<String>,
     /// The name for the next file that the game saves (a replaced save), else a new name.
     target: Option<String>,
     /// The picker shows Save ("New save" is row 0), else Open.
@@ -190,13 +188,6 @@ impl Saves {
             .min(self.row_count(self.saving).saturating_sub(1));
         if let Some(name) = selected_name {
             self.select_name(&name, self.saving);
-        }
-        if self
-            .delete_armed
-            .as_ref()
-            .is_some_and(|name| !self.rows.iter().any(|row| &row.name == name))
-        {
-            self.delete_armed = None;
         }
     }
 
@@ -349,16 +340,20 @@ impl Saves {
     pub fn open(&mut self, saving: bool) {
         self.saving = saving;
         self.selected = 0;
-        self.delete_armed = None;
     }
 
-    /// Selects row `row` (it disarms Delete). True when it changed.
+    /// The picker shows Save, else Open.
+    #[must_use]
+    pub const fn saving(&self) -> bool {
+        self.saving
+    }
+
+    /// Selects row `row`. True when it changed.
     pub fn select(&mut self, row: usize, saving: bool) -> bool {
         let row = row.min(self.row_count(saving).saturating_sub(1));
         let changed = self.selected != row;
         if changed {
             self.selected = row;
-            self.delete_armed = None;
         }
         changed
     }

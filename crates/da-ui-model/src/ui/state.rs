@@ -55,6 +55,7 @@ pub(super) fn hud_state(play: &Play, ui: &Ui) -> HudState {
         map_available: play.has_map(),
         muted: play.muted(),
         paused: play.paused(),
+        saved: ui.saved_until.is_some(),
         push_mode: ui.remote_push_mode(),
         push_hold: None,
         bubble,

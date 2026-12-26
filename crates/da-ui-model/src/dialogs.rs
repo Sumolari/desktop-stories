@@ -52,6 +52,9 @@ pub enum DialogId {
     /// The address, the QR code and the code of the file server of the app (tvOS): other
     /// devices download, add and delete saves and game files while it shows.
     ShareFiles,
+    /// The question before the picker deletes the selected save, with that save
+    /// ([`DialogEffect::DeleteSave`]).
+    DeleteSave,
 }
 
 impl DialogId {
@@ -74,6 +77,7 @@ impl DialogId {
             Self::Replay => text::replay_title(),
             Self::GameFiles => text::game_files(),
             Self::ShareFiles => da_i18n::text("share-files-title"),
+            Self::DeleteSave => da_i18n::text("saves-delete-title"),
         }
     }
 
@@ -1157,7 +1161,8 @@ impl Dialogs {
             | DialogId::Items
             | DialogId::Quit
             | DialogId::Replay
-            | DialogId::GameFiles => {}
+            | DialogId::GameFiles
+            | DialogId::DeleteSave => {}
         }
         stack.open(core, dialog.screen(), time);
         None
@@ -1306,6 +1311,10 @@ impl Dialogs {
                     return used(Some(DialogEffect::Quit));
                 }
                 DialogId::GameFiles => return used(Some(DialogEffect::ChangeFiles)),
+                DialogId::DeleteSave => {
+                    stack.close(core, dialog.screen(), time);
+                    return used(Some(DialogEffect::DeleteSave));
+                }
                 DialogId::GameMessage => {
                     core.answer_dialog(true, time);
                     stack.close(core, dialog.screen(), time);
@@ -1425,34 +1434,18 @@ impl Dialogs {
                         .effect;
                 }
             }
-            DialogButton::SaveDelete => return self.press_delete(dialog == DialogId::SaveGame),
+            DialogButton::SaveDelete => {
+                let saving = dialog == DialogId::SaveGame;
+                if self.saves.selected_save(saving).is_some() {
+                    return self.open(core, stack, DialogId::DeleteSave, time);
+                }
+            }
             DialogButton::SaveExport => return Some(DialogEffect::ExportSave),
             DialogButton::SaveOtherFile => return Some(DialogEffect::ChooseWorldFile),
             DialogButton::SaveFolder => return Some(DialogEffect::OpenSavesFolder),
             DialogButton::ShareFiles => return self.open(core, stack, DialogId::ShareFiles, time),
         }
         None
-    }
-
-    /// Delete of the picker: the first press arms it (its label asks again), the second
-    /// deletes the selected save.
-    fn press_delete(&mut self, saving: bool) -> Option<DialogEffect> {
-        let name = self.saves.selected_save(saving)?.name.clone();
-        if self.saves.delete_armed.as_ref() == Some(&name) {
-            self.saves.delete_armed = None;
-            Some(DialogEffect::DeleteSave)
-        } else {
-            self.saves.delete_armed = Some(name);
-            None
-        }
-    }
-
-    /// The save picker: Delete was pressed once on the selected save.
-    #[must_use]
-    pub fn delete_armed(&self, saving: bool) -> bool {
-        self.saves
-            .selected_save(saving)
-            .is_some_and(|row| self.saves.delete_armed.as_ref() == Some(&row.name))
     }
 
     /// Answers the question of the core that a menu command can ask during a game: the
@@ -2059,9 +2052,9 @@ mod tests {
         assert_eq!(dialogs.saves_mut().take_target(), "SAVE0001.WLD");
     }
 
-    /// Delete asks again with its label; the second press deletes. Another row disarms it.
+    /// Delete asks in a dialog with the save; its Continue deletes, its Close goes back.
     #[test]
-    fn delete_needs_two_presses_on_the_same_save() {
+    fn delete_asks_in_a_dialog_before_it_deletes() {
         let mut core = FakeCore::default();
         let mut stack = ScreenStack::new();
         let mut dialogs = Dialogs::new();
@@ -2069,17 +2062,26 @@ mod tests {
             .saves_mut()
             .set(vec![save("A.WLD", 20), save("B.WLD", 10)], 0);
         dialogs.open(&mut core, &mut stack, DialogId::OpenGame, T);
+        dialogs.press(&mut core, &mut stack, DialogButton::SaveRow(1), T);
         let delete = |dialogs: &mut Dialogs, core: &mut FakeCore, stack: &mut ScreenStack| {
             dialogs.press(core, stack, DialogButton::SaveDelete, T)
         };
         assert_eq!(delete(&mut dialogs, &mut core, &mut stack), None);
-        assert!(dialogs.delete_armed(false));
-        dialogs.press(&mut core, &mut stack, DialogButton::SaveRow(1), T);
-        assert!(!dialogs.delete_armed(false));
-        assert_eq!(delete(&mut dialogs, &mut core, &mut stack), None);
+        assert_eq!(stack.top(), Some(screen(DialogId::DeleteSave)));
+        dialogs.press(&mut core, &mut stack, DialogButton::Close, T);
+        assert_eq!(stack.top(), Some(screen(DialogId::OpenGame)));
+        delete(&mut dialogs, &mut core, &mut stack);
         assert_eq!(
-            delete(&mut dialogs, &mut core, &mut stack),
+            dialogs.press(&mut core, &mut stack, DialogButton::Continue, T),
             Some(DialogEffect::DeleteSave)
+        );
+        assert_eq!(stack.top(), Some(screen(DialogId::OpenGame)));
+        assert_eq!(
+            dialogs
+                .saves()
+                .selected_save(false)
+                .map(|row| row.name.as_str()),
+            Some("B.WLD")
         );
     }
 

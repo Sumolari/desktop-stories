@@ -115,6 +115,8 @@ pub(crate) const WHEEL_LINE: f32 = 40.0;
 
 /// How long the name of an icon tile shows after a click (`TOOLTIP_MS`).
 const TOOLTIP_TIME: Duration = Duration::from_millis(1500);
+/// How long the banner "Game saved" shows after a save.
+const SAVED_TIME: Duration = Duration::from_millis(2500);
 
 /// The system that the host runs on. It gives the key style of the prompts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -438,6 +440,8 @@ pub struct Ui {
     bubble_step: Option<f32>,
     /// The item whose name shows, and the end of the show.
     tooltip: Option<(usize, Duration)>,
+    /// The banner "Game saved" shows until this time.
+    saved_until: Option<Duration>,
     /// The tiles in the atlas, in order. The atlas only takes tiles in, so that a tile that
     /// shows again needs no upload, and a new tile is a small upload.
     atlas_tiles: Vec<u16>,
@@ -514,6 +518,7 @@ impl Ui {
             inventory_scroll: 0.0,
             bubble_step: None,
             tooltip: None,
+            saved_until: None,
             system_language: da_i18n::Language::English,
             game_files: None,
             atlas_tiles: Vec::new(),
@@ -852,6 +857,17 @@ impl Ui {
         }
     }
 
+    /// The item name, the banner "Game saved" and "Seed copied" end at their time.
+    fn end_timers(&mut self, time: Duration) {
+        if self.tooltip.is_some_and(|(_, end)| time >= end) {
+            self.tooltip = None;
+        }
+        if self.saved_until.is_some_and(|end| time >= end) {
+            self.saved_until = None;
+        }
+        self.end_seed_copied(time);
+    }
+
     /// Runs the game to `time` and makes the frame.
     pub fn frame(&mut self, play: &mut Play, time: Duration) -> FrameOut {
         play.count_frame(time);
@@ -864,10 +880,7 @@ impl Ui {
         self.follow_screens(play, time);
         self.read_one_save(play);
         self.prepare_terrains(play);
-        if self.tooltip.is_some_and(|(_, end)| time >= end) {
-            self.tooltip = None;
-        }
-        self.end_seed_copied(time);
+        self.end_timers(time);
         self.glide(play, time);
         let mut requests = std::mem::take(&mut self.requests);
         if self.upload && self.window.is_some() {
