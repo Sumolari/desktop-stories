@@ -19,19 +19,21 @@ use crate::hud::draw::{Ctx, LINE_HEIGHT_EM, Text, boxed, hit, shadow};
 use crate::hud::tile_source;
 use crate::input::detect::InputKind;
 use crate::input::prompts::PromptSymbol;
+use crate::journal::wrap_text;
 use crate::map::{BubbleInfo, KeySample, Rect, here_text, place_bubble};
 use crate::theme::{FontRole, ink, rgba};
 use crate::{DrawItem, Image, LineCap, Paint, PathCmd, PointF, RectF, Shape, Stroke, TextureId};
 
-/// The CSS sizes of `.map-bubble`.
-const MAX_WIDTH: f32 = 300.0;
+/// The CSS sizes of `.map-bubble`, with larger texts than the JS UI: its texts were too
+/// small to read on the Apple TV and on a laptop (the user, 2026-12-26).
+const MAX_WIDTH: f32 = 340.0;
 const PAD_TOP: f32 = 12.0;
 const PAD_SIDE: f32 = 16.0;
 const PAD_BOTTOM: f32 = 10.0;
 /// The right padding with the close button (`:has(.map-bubble-close)`).
 const PAD_RIGHT_CLOSE: f32 = 40.0;
 const GAP: f32 = 7.0;
-const FONT: f32 = 15.0;
+const FONT: f32 = 17.0;
 const TEXT_LINE: f32 = 1.35;
 const SAMPLE: f32 = 22.0;
 const PICTURE: f32 = 32.0;
@@ -40,9 +42,12 @@ const PICTURE: f32 = 32.0;
 const FACE: f32 = 26.0;
 const WHO_GAP: f32 = 8.0;
 const PERSON_GAP: f32 = 4.0;
-const LINE_FONT: f32 = SMALL_FONT;
+const LINE_FONT: f32 = 16.0;
+/// The most lines of a quote: a longer quote ends with "…" (People has the whole talk).
+const QUOTE_LINES: usize = 3;
 const SMALL_GAP: f32 = 6.0;
-const SMALL_FONT: f32 = 13.0;
+const SMALL_FONT: f32 = 15.0;
+const ITEM_FONT: f32 = 16.0;
 const BUTTON_HEIGHT: f32 = 36.0;
 const PROMPT_HEIGHT: f32 = 22.0;
 /// `BUBBLE_TIP` of screen.js: the room of the chevron.
@@ -126,6 +131,35 @@ enum Tail {
     Right { tip_y: f32 },
     /// No chevron: it cannot reach the cell (journal review 2).
     None,
+}
+
+/// `line` in quotes, in at most [`QUOTE_LINES`] lines of `width`: a longer line ends
+/// with "…" after the last word that fits.
+fn short_quote(
+    line: &str,
+    lines: &RichLines,
+    width: f32,
+    measure: &dyn crate::TextMeasure,
+) -> String {
+    let full = format!("\u{201C}{line}\u{201D}");
+    let wrapped = wrap_text(&full, width, &lines.line, &lines.caps, measure);
+    let Some(last) = wrapped
+        .get(QUOTE_LINES - 1)
+        .filter(|_| wrapped.len() > QUOTE_LINES)
+    else {
+        return full;
+    };
+    let mut kept = &full[..last.end];
+    loop {
+        let words = kept.trim_end_matches(|c: char| c.is_whitespace() || ",;:.".contains(c));
+        let short = format!("{words}\u{2026}\u{201D}");
+        match kept.rfind(char::is_whitespace) {
+            Some(space) if lines.count(&short, width, measure) > QUOTE_LINES => {
+                kept = &kept[..space];
+            }
+            _ => return short,
+        }
+    }
 }
 
 /// The nearest that the tip comes to a corner of the bubble, in CSS px.
@@ -227,14 +261,13 @@ pub fn build(ctx: &Ctx<'_>, input: &BubbleInput<'_>) -> BubbleOut {
             name: input.item_name.unwrap_or_default().to_owned(),
         });
     }
-    let line_style = FontRole::Paper.style(LINE_FONT, ctx.dpr);
     let quote_lines = RichLines {
-        line: line_style,
-        caps: FontRole::PaperBold.style(LINE_FONT, ctx.dpr),
+        line: ctx.style(FontRole::Paper, LINE_FONT),
+        caps: ctx.style(FontRole::PaperBold, LINE_FONT),
         line_height: LINE_FONT * TEXT_LINE * k,
     };
     for (index, person) in input.people.iter().enumerate() {
-        let quote = format!("\u{201C}{}\u{201D}", person.line);
+        let quote = short_quote(&person.line, &quote_lines, content, ctx.painter);
         rows.push(Row::Person {
             index,
             lines: quote_lines.count(&quote, content, ctx.painter),
@@ -323,7 +356,7 @@ pub fn build(ctx: &Ctx<'_>, input: &BubbleInput<'_>) -> BubbleOut {
                     RectF::new(x, mid - PICTURE * k / 2.0, PICTURE * k, PICTURE * k),
                 ));
                 x += (PICTURE + SMALL_GAP) * k;
-                let name_text = Text::new(ctx, name, FontRole::Item, 14.0, ink::INK)
+                let name_text = Text::new(ctx, name, FontRole::Item, ITEM_FONT, ink::INK)
                     .max((left + content - x).max(0.0));
                 items.push(ctx.text(x, mid, name_text));
                 children.push(
@@ -506,4 +539,59 @@ fn tile_image(tile: u16, rect: RectF) -> DrawItem {
         rotation_deg: 0.0,
         opacity: 255,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{FontFamily, TextMeasure, TextStyle};
+
+    /// Each letter is half the font size wide.
+    struct FixedWidth;
+
+    impl TextMeasure for FixedWidth {
+        fn width(&self, text: &str, style: &TextStyle) -> f32 {
+            #[expect(clippy::cast_precision_loss, reason = "short test strings")]
+            let letters = text.chars().count() as f32;
+            letters * style.size_px * 0.5
+        }
+    }
+
+    fn lines() -> RichLines {
+        let line = TextStyle {
+            family: FontFamily::Alegreya,
+            weight: 400,
+            size_px: 10.0,
+            letter_spacing_em: 0.0,
+        };
+        RichLines {
+            line,
+            caps: line,
+            line_height: 13.5,
+        }
+    }
+
+    /// A quote of up to 3 lines stays whole; a longer one ends with "…" in 3 lines, after
+    /// whole words of the line.
+    #[test]
+    fn a_long_quote_ends_with_an_ellipsis_in_three_lines() {
+        let (lines, width) = (lines(), 100.0);
+        assert_eq!(
+            short_quote("Hola, Dr. Jones.", &lines, width, &FixedWidth),
+            "\u{201C}Hola, Dr. Jones.\u{201D}"
+        );
+        let line = "Hace muchos años, cuando era joven, trabajé en unas excavaciones en el \
+                    desierto. Encontramos un templo enterrado bajo la arena.";
+        let short = short_quote(line, &lines, width, &FixedWidth);
+        assert_eq!(lines.count(&short, width, &FixedWidth), QUOTE_LINES);
+        assert!(short.ends_with("\u{2026}\u{201D}"), "{short}");
+        let words = short
+            .trim_start_matches('\u{201C}')
+            .trim_end_matches("\u{2026}\u{201D}");
+        assert!(line.starts_with(words), "{words}");
+        assert!(
+            line[words.len()..].starts_with([' ', ',']),
+            "a whole word: {words}"
+        );
+    }
 }

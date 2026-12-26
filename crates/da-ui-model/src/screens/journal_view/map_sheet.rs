@@ -112,13 +112,13 @@ impl Metrics {
                 sheet: 470.0,
                 pad: 18.0,
                 tilt: 0.8,
-                key_size: 14.0,
+                key_size: 16.0,
             },
             Form::Page => Self {
                 sheet: 278.0,
                 pad: 11.0,
                 tilt: 0.6,
-                key_size: 12.0,
+                key_size: 15.0,
             },
         }
     }
