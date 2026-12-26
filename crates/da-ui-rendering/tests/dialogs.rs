@@ -108,11 +108,13 @@ fn dialogs(dialog: DialogId, can_save: bool) -> Dialogs {
                     goal: Some("Ídolo de oro".to_owned()),
                     puzzles: 12,
                     solved: 7,
+                    played: std::time::Duration::from_mins(65),
                 }),
                 Some(WorldSummary {
                     goal: None,
                     puzzles: 9,
                     solved: 0,
+                    played: std::time::Duration::from_secs(754),
                 }),
                 None,
             ];

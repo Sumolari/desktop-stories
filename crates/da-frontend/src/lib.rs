@@ -366,6 +366,8 @@ pub struct WorldSummary {
     /// The puzzles of the world (its gates and the goal) and how many are solved.
     pub puzzles: usize,
     pub solved: usize,
+    /// The play time of the world (`ScoreRecord::played`): without the pauses.
+    pub played: Duration,
 }
 
 /// Something that only the front end can do, for a command of the original.
@@ -1441,6 +1443,7 @@ impl Play {
             goal,
             puzzles: gates,
             solved,
+            played: state.world.score.played,
         })
     }
 

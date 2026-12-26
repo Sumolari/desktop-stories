@@ -359,13 +359,15 @@ impl Saves {
     }
 }
 
-/// The label of a save: the goal of its world and its solved puzzles.
+/// The label of a save: the goal of its world, its solved puzzles and its play time.
 #[must_use]
 pub fn label(summary: &WorldSummary) -> String {
     let (solved, puzzles) = (summary.solved.to_string(), summary.puzzles.to_string());
+    let played = played_text(summary.played);
     let counts = [
         ("solved", solved.as_str().into()),
         ("puzzles", puzzles.as_str().into()),
+        ("played", played.as_str().into()),
     ];
     match &summary.goal {
         Some(goal) => {
@@ -375,6 +377,28 @@ pub fn label(summary: &WorldSummary) -> String {
         }
         None => da_i18n::text_with("saves-label-no-goal", &counts),
     }
+}
+
+/// A play time in hours and minutes ("1 h 05 min"), or in minutes under an hour.
+#[must_use]
+pub fn played_text(played: std::time::Duration) -> String {
+    let minutes = played.as_secs() / 60;
+    let (hours, minutes) = (minutes / 60, minutes % 60);
+    if hours == 0 {
+        let minutes = minutes.to_string();
+        return da_i18n::text_with(
+            "saves-played-minutes",
+            &[("minutes", minutes.as_str().into())],
+        );
+    }
+    let (hours, minutes) = (hours.to_string(), format!("{minutes:02}"));
+    da_i18n::text_with(
+        "saves-played",
+        &[
+            ("hours", hours.as_str().into()),
+            ("minutes", minutes.as_str().into()),
+        ],
+    )
 }
 
 /// The date and time `ms` (ms since 1970 UTC) in a time zone `offset_minutes` east of UTC,
@@ -450,6 +474,27 @@ mod tests {
         assert_eq!(saves.take_target(), "SAVE0008.WLD");
     }
 
+    /// The play time shows in minutes under an hour, else in hours and minutes.
+    #[test]
+    fn the_play_time_shows_in_hours_and_minutes() {
+        let text = |seconds| played_text(std::time::Duration::from_secs(seconds));
+        assert_eq!(
+            text(59),
+            da_i18n::text_with("saves-played-minutes", &[("minutes", "0".into())])
+        );
+        assert_eq!(
+            text(754),
+            da_i18n::text_with("saves-played-minutes", &[("minutes", "12".into())])
+        );
+        assert_eq!(
+            text(3900),
+            da_i18n::text_with(
+                "saves-played",
+                &[("hours", "1".into()), ("minutes", "05".into())]
+            )
+        );
+    }
+
     #[test]
     fn a_new_list_keeps_the_labels_of_files_that_did_not_change_and_the_selection() {
         let mut saves = Saves::default();
@@ -459,6 +504,7 @@ mod tests {
             goal: None,
             puzzles: 3,
             solved: 1,
+            played: std::time::Duration::from_secs(754),
         };
         saves.read(0, Some(&summary), None);
         saves.read(1, None, None);
@@ -527,6 +573,7 @@ mod tests {
             goal: Some("Pala".to_owned()),
             puzzles: 2,
             solved: 2,
+            played: std::time::Duration::from_mins(65),
         };
         assert_eq!(
             saves.read(0, Some(&summary), Some(picture.clone())),

@@ -292,7 +292,10 @@ impl GameState {
         let mut state = self.clone();
         let mut events = Vec::new();
         state.tick += 1;
-        state.world.score.played += state.timer.tick(state.tick_length);
+        let tick = state.timer.tick(state.tick_length);
+        // The play time leaves out the pause and the time while the window is not active
+        // or a screen of the new UI is open (the user, 2026-12-26). The original reads the
+        // clock, so it counts them.
         if state.controls.inactive || state.controls.paused {
             return Outcome {
                 command: Command::Tick(input),
@@ -300,6 +303,7 @@ impl GameState {
                 state,
             };
         }
+        state.world.score.played += tick;
         // The original shows a text of a check in a modal dialog inside the tick, so a
         // text after "win game" or "lose game" closes before the timer ends the game.
         let ending = if state.message.is_none() {
@@ -1953,6 +1957,35 @@ mod tests {
                 to: Position { x: 0, y: 1 }
             }]
         );
+    }
+
+    /// The play time grows with the ticks of the game, not while the game is paused or
+    /// not active (a screen of the new UI is open).
+    #[test]
+    fn the_play_time_stops_while_the_game_is_paused_or_not_active() {
+        let game = game();
+        let start = ready(&game, 0, 0);
+        let ticks = start.run(
+            &game,
+            [
+                Command::Tick(Buttons::NONE),
+                Command::Pause,
+                Command::Tick(Buttons::NONE),
+                Command::Pause,
+                Command::Active(false),
+                Command::Tick(Buttons::NONE),
+                Command::Active(true),
+                Command::Tick(Buttons::NONE),
+            ],
+        );
+        let played: Vec<_> = ticks
+            .iter()
+            .map(|tick| tick.state.world.score.played)
+            .collect();
+        assert!(played[0] > start.world.score.played, "a tick counts");
+        assert_eq!(played[2], played[0], "no time while paused");
+        assert_eq!(played[5], played[0], "no time while not active");
+        assert!(played[7] > played[0], "the time goes on after");
     }
 
     #[test]
