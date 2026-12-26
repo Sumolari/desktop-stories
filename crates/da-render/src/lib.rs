@@ -97,8 +97,26 @@ pub fn frame_shifted(
     if let Some(map) = &scene.map {
         return map_picture(game, map);
     }
+    if shows_start_up_image(scene) {
+        return Ok(start_up_view(game, scene));
+    }
     let zone = zone_picture(game, scene, sprite_shifts)?;
     view_from_zone(game, scene, &zone, false)
+}
+
+/// Whether the play area of `scene` is the start-up image, with no edge slide: it needs no
+/// picture of the zone (that picture took up to 14 ms of a frame on a 2010 laptop).
+pub(crate) const fn shows_start_up_image(scene: &Scene) -> bool {
+    scene.start_up_image && scene.slide.is_none()
+}
+
+/// The play area of a scene that [`shows_start_up_image`].
+fn start_up_view(game: &GameData, scene: &Scene) -> IndexedImage {
+    let mut view = game.startup_image.clone();
+    if let Some(frame) = scene.zone_change_frame {
+        hide_rings(&mut view, frame);
+    }
+    view
 }
 
 /// The whole current zone of `scene` with its sprites (see [`render_cells`]).
@@ -125,14 +143,13 @@ fn view_from_zone(
     zone: &IndexedImage,
     exact_slide: bool,
 ) -> Result<IndexedImage, MissingTile> {
-    let mut view = if scene.start_up_image {
-        game.startup_image.clone()
-    } else {
-        view_of(zone, scene.view)
-    };
-    if let Some(slide) = &scene.slide {
-        view = slide_view(game, slide, zone, scene.view, exact_slide)?;
+    if shows_start_up_image(scene) {
+        return Ok(start_up_view(game, scene));
     }
+    let mut view = match &scene.slide {
+        Some(slide) => slide_view(game, slide, zone, scene.view, exact_slide)?,
+        None => view_of(zone, scene.view),
+    };
     if let Some(frame) = scene.zone_change_frame {
         hide_rings(&mut view, frame);
     }
@@ -511,6 +528,36 @@ mod tests {
             [254, 255, 256, 287].map(|y| exact(down, (0, 0), 0, y)),
             [old, old, 100, 131]
         );
+    }
+
+    /// The start-up image needs no picture of the zone: a zone with a missing tile still
+    /// shows it, in the frame and in the ring.
+    #[test]
+    fn the_start_up_image_shows_with_no_picture_of_the_zone() {
+        let game = da_engine::test_game::game();
+        let state = da_engine::GameState::new(&game, 0, 0).unwrap();
+        let missing = u16::try_from(game.tiles.len()).unwrap();
+        let scene = Scene {
+            start_up_image: true,
+            slide: None,
+            zone_change_frame: None,
+            cells: vec![[Some(missing), None, None]; 9 * 9],
+            width: 9,
+            height: 9,
+            ..Scene::new(&game, &state)
+        };
+        assert_eq!(frame(&game, &scene).unwrap(), game.startup_image);
+        let ring = play_area_ring_frame(&game, &scene, &[], None, &da_engine::SideZones::default())
+            .unwrap();
+        assert_eq!(ring, RingFrame::around(&game.startup_image));
+
+        let closing = Scene {
+            zone_change_frame: Some(3),
+            ..scene
+        };
+        let mut hidden = game.startup_image.clone();
+        hide_rings(&mut hidden, 3);
+        assert_eq!(frame(&game, &closing).unwrap(), hidden);
     }
 
     #[test]

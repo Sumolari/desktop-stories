@@ -291,7 +291,7 @@ pub fn play_area_ring_frame(
     sides: &SideZones,
 ) -> Result<RingFrame, MissingTile> {
     // The current zone is drawn once, for the view and for the ring.
-    let zone = if scene.map.is_some() {
+    let zone = if scene.map.is_some() || crate::shows_start_up_image(scene) {
         None
     } else {
         Some(crate::zone_picture(game, scene, sprite_shifts)?)

@@ -47,41 +47,40 @@ pub fn zone_color_sum(
             *total += value;
         }
     };
-    // A zone has the same floor tiles in many cells: each one is summed once.
-    let mut tile_sums = std::collections::HashMap::new();
+    // A zone has the same stacks of tiles in many cells: each stack is summed once.
+    let mut stack_sums = std::collections::HashMap::new();
     let mut sum = [0_u64; 3];
     let height = zone.cells.len().checked_div(zone.width).unwrap_or(0);
     let cells = zone.width * height;
     for cell in zone.cells.iter().take(cells) {
-        let mut layers: [&[u8]; LAYERS] = [&[]; LAYERS];
-        let mut count = 0;
-        let mut single = None;
-        for &tile_id in cell.iter().rev().flatten() {
-            let tile = tiles
-                .get(usize::from(tile_id))
-                .ok_or(MissingTile(tile_id))?;
-            layers[count] = &tile.pixels[..];
-            count += 1;
-            single = Some(tile_id);
-        }
-        let cell_sum = match (&layers[..count], single) {
-            ([only], Some(tile_id)) => *tile_sums.entry(tile_id).or_insert_with(|| {
-                let mut tile_sum = [0; 3];
-                only.iter().for_each(|&index| add(&mut tile_sum, index));
-                tile_sum
-            }),
-            (highest_first, _) => {
-                let mut cell_sum = [0; 3];
-                for pixel in 0..TILE_SIZE * TILE_SIZE {
-                    let index = highest_first
-                        .iter()
-                        .map(|layer| layer[pixel])
-                        .find(|&index| index != TRANSPARENT_INDEX)
-                        .unwrap_or(TRANSPARENT_INDEX);
-                    add(&mut cell_sum, index);
-                }
-                cell_sum
+        let cell_sum = if let Some(&known) = stack_sums.get(cell) {
+            known
+        } else {
+            let mut layers: [&[u8]; LAYERS] = [&[]; LAYERS];
+            let mut count = 0;
+            for &tile_id in cell.iter().rev().flatten() {
+                let tile = tiles
+                    .get(usize::from(tile_id))
+                    .ok_or(MissingTile(tile_id))?;
+                layers[count] = &tile.pixels[..];
+                count += 1;
             }
+            let mut cell_sum = [0; 3];
+            match &layers[..count] {
+                [only] => only.iter().for_each(|&index| add(&mut cell_sum, index)),
+                highest_first => {
+                    for pixel in 0..TILE_SIZE * TILE_SIZE {
+                        let index = highest_first
+                            .iter()
+                            .map(|layer| layer[pixel])
+                            .find(|&index| index != TRANSPARENT_INDEX)
+                            .unwrap_or(TRANSPARENT_INDEX);
+                        add(&mut cell_sum, index);
+                    }
+                }
+            }
+            stack_sums.insert(*cell, cell_sum);
+            cell_sum
         };
         for (total, value) in sum.iter_mut().zip(cell_sum) {
             *total += value;
