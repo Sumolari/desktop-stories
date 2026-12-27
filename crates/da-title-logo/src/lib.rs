@@ -1,18 +1,19 @@
-//! The title logo of this game: "Desktop" in cream over "ADVENTURES" in red to cream, with
-//! a black outline and shadow, for the title block of the UI ([`ART`], which the hosts give
-//! to `da_ui_model::ui::Ui::set_title_art`).
+//! The title logo of this game: a small white "DESKTOP" over "STORIES" in fire colors that
+//! grows from left to right, slanted, with a dark red outline and a shadow, for the title
+//! block of the UI ([`ART`], which the hosts give to `da_ui_model::ui::Ui::set_title_art`).
 //!
-//! The letter shapes (`shapes`) come from the SF Fedora fonts of `ShyFonts`, which are
-//! free for non-commercial use only. So this crate is apart from the engine and the UI,
-//! which use only licenses that allow commercial use: a program for another game leaves it
-//! out and gives its own art, or none (the UI then shows the name as text).
+//! The letter shapes (`shapes`) come from Josefin Sans, the font of the UI titles. A program
+//! for another game leaves this crate out and gives its own art, or none (the UI then shows
+//! the name as text).
 
 #[rustfmt::skip]
+#[expect(clippy::approx_constant, reason = "coordinates that look like 2π")]
 mod shapes;
 
 use shapes::Seg;
 
 use da_ui_model::hud::TitleArt;
+use da_ui_model::theme::panel;
 use da_ui_model::{
     DrawItem, GradientStop, LineJoin, Paint, PathCmd, PointF, RectF, Rgba, Shape, Stroke,
 };
@@ -24,20 +25,30 @@ pub const ART: TitleArt = TitleArt {
     notice: NOTICE,
 };
 
-/// The license of this crate (the folder `LICENSE`: the source of the letter shapes and the
-/// `ShyFonts` terms), for the About page.
+/// The license of this crate (the folder `LICENSE`: the source of the letter shapes), for the
+/// About page.
 pub const NOTICE: &str = include_str!("../LICENSE");
 
-/// The colors of "ADVENTURES", from the top of each letter to its bottom.
-const FIRE: [(f32, Rgba); 5] = [
-    (0.0, Rgba::rgb(0xE2, 0x40, 0x1A)),
-    (0.3, Rgba::rgb(0xF2, 0x6A, 0x1F)),
-    (0.62, Rgba::rgb(0xFD, 0xB8, 0x13)),
-    (0.82, Rgba::rgb(0xFF, 0xE9, 0x4A)),
-    (1.0, Rgba::rgb(0xFF, 0xF9, 0xDA)),
+/// The colors of "STORIES" (from the game palette), from the top of each letter to its bottom.
+const FIRE: [(f32, Rgba); 4] = [
+    (0.0, Rgba::rgb(0xFF, 0xFF, 0x00)),
+    (1.0 / 3.0, Rgba::rgb(0xEF, 0xB7, 0x00)),
+    (2.0 / 3.0, Rgba::rgb(0xDF, 0x77, 0x00)),
+    (1.0, Rgba::rgb(0xCF, 0x2F, 0x00)),
 ];
-const CREAM: Rgba = Rgba::rgb(0xF2, 0xE8, 0xD5);
-const BLACK: Rgba = Rgba::rgb(0, 0, 0);
+const WHITE: Rgba = Rgba::rgb(0xFF, 0xFF, 0xFF);
+/// The outline of "STORIES"; "DESKTOP" has the shadow color as outline, so it has no red edge.
+const OUTLINE: Rgba = Rgba::rgb(0x43, 0x00, 0x00);
+
+/// Black at 65 % over the title panel: the shadow is solid, so the overlaps of its shapes do
+/// not show.
+const SHADOW: Rgba = Rgba::rgb(dim(panel::P2.r), dim(panel::P2.g), dim(panel::P2.b));
+
+const fn dim(channel: u8) -> u8 {
+    #[expect(clippy::cast_possible_truncation, reason = "at most 255 * 35 / 100 = 89")]
+    let value = (channel as u16 * 35 / 100) as u8;
+    value
+}
 
 /// The logo in `place` (device px), a rect with the aspect of [`shapes::SIZE`].
 fn items(place: RectF) -> Vec<DrawItem> {
@@ -46,36 +57,33 @@ fn items(place: RectF) -> Vec<DrawItem> {
     let at = |dx: f32, dy: f32| {
         move |x: f32, y: f32| PointF::new(left + (x + dx) * k, top + (y + dy) * k)
     };
-    let word: Vec<&[Seg]> = shapes::ADVENTURES.iter().map(|(segs, _)| *segs).collect();
-
-    let mut items = Vec::new();
-    let (step_x, step_y) = shapes::SHADOW_STEP;
-    for step in (1..=shapes::SHADOW_STEPS).rev() {
-        let n = f32::from(step);
-        items.push(DrawItem::Fill {
-            shape: Shape::Path(path(&word, at(n * step_x, n * step_y))),
-            paint: Paint::Solid(BLACK),
-        });
-    }
-    let word_path = path(&word, at(0.0, 0.0));
-    items.push(DrawItem::Stroke {
-        shape: Shape::Path(word_path.clone()),
+    let stories: Vec<&[Seg]> = shapes::STORIES.iter().map(|(segs, _)| *segs).collect();
+    let letters: Vec<&[Seg]> = stories.iter().copied().chain(shapes::DESKTOP).collect();
+    let outline = |shape: Vec<PathCmd>, color: Rgba| DrawItem::Stroke {
+        shape: Shape::Path(shape),
         stroke: Stroke {
             join: LineJoin::Round,
-            ..Stroke::new(shapes::OUTLINE * k, Paint::Solid(BLACK))
+            ..Stroke::new(shapes::OUTLINE * k, Paint::Solid(color))
         },
-    });
-    items.push(DrawItem::Fill {
-        shape: Shape::Path(word_path),
-        paint: Paint::Solid(BLACK),
-    });
-    for (segs, [x0, y0, x1, y1]) in shapes::ADVENTURES {
-        let middle = f32::midpoint(x0, x1);
+    };
+
+    let (shadow_x, shadow_y) = shapes::SHADOW;
+    let shadow = path(&letters, at(shadow_x, shadow_y));
+    let mut items = vec![
+        outline(shadow.clone(), SHADOW),
+        DrawItem::Fill {
+            shape: Shape::Path(shadow),
+            paint: Paint::Solid(SHADOW),
+        },
+        outline(path(&stories, at(0.0, 0.0)), OUTLINE),
+        outline(path(&shapes::DESKTOP, at(0.0, 0.0)), SHADOW),
+    ];
+    for (segs, [_, y0, _, y1]) in shapes::STORIES {
         items.push(DrawItem::Fill {
             shape: Shape::Path(path(&[segs], at(0.0, 0.0))),
             paint: Paint::Linear {
-                start: at(0.0, 0.0)(middle, y0),
-                end: at(0.0, 0.0)(middle, y1),
+                start: at(0.0, 0.0)(0.0, y0),
+                end: at(0.0, 0.0)(0.0, y1),
                 stops: FIRE
                     .iter()
                     .map(|&(offset, color)| GradientStop { offset, color })
@@ -83,15 +91,9 @@ fn items(place: RectF) -> Vec<DrawItem> {
             },
         });
     }
-    let faces: Vec<&[Seg]> = shapes::DESKTOP.iter().map(|(_, face)| *face).collect();
-    let glyphs: Vec<&[Seg]> = shapes::DESKTOP.iter().map(|(glyph, _)| *glyph).collect();
     items.push(DrawItem::Fill {
-        shape: Shape::Path(path(&faces, at(0.0, 0.0))),
-        paint: Paint::Solid(CREAM),
-    });
-    items.push(DrawItem::Fill {
-        shape: Shape::Path(path(&glyphs, at(0.0, 0.0))),
-        paint: Paint::Solid(BLACK),
+        shape: Shape::Path(path(&shapes::DESKTOP, at(0.0, 0.0))),
+        paint: Paint::Solid(WHITE),
     });
     items
 }

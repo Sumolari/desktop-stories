@@ -1,6 +1,6 @@
 [package]
 name = "da-title-logo"
-description = "The title logo of Desktop Adventures for the UI. Its letter shapes come from the SF Fedora fonts (ShyFonts), free for non-commercial use only: keep it out of other programs"
+description = "The title logo of Desktop Stories for the UI, with letter shapes from Josefin Sans (SIL Open Font License 1.1)"
 version.workspace = true
 edition.workspace = true
 # Not the workspace license: see LICENSE in this folder.
