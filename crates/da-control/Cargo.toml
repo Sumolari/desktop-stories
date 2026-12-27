@@ -1,6 +1,6 @@
 [package]
 name = "da-control"
-description = "Control of a live Desktop Adventures game: the requests of da-cli serve and of the MCP server"
+description = "Control of a live Desktop Stories game: the requests of da-cli serve and of the MCP server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

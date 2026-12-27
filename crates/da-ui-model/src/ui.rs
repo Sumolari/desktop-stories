@@ -1679,7 +1679,7 @@ fn device_size(viewport: &Viewport) -> (u32, u32) {
 fn root_node(out: &HudOut, layout: &Layout) -> A11yNode {
     let (width, height) = device_size(&layout.viewport);
     let mut root = A11yNode::new(WidgetId::ROOT, A11yRole::Window)
-        .with_name("Desktop Adventures")
+        .with_name("Desktop Stories")
         .with_children(out.a11y.iter().cloned());
     root.bounds = Some(crate::IntRect::new(0, 0, width, height));
     root

@@ -1,6 +1,6 @@
 [package]
 name = "da-ui-host"
-description = "The part of a host of the Desktop Adventures UI that is the same on all platforms: renderer, game picture, art, frames and requests"
+description = "The part of a host of the Desktop Stories UI that is the same on all platforms: renderer, game picture, art, frames and requests"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "da-input"
-description = "Input devices for the Desktop Adventures front ends: controls, their labels, bindings to actions, and the mixing of many devices"
+description = "Input devices for the Desktop Stories front ends: controls, their labels, bindings to actions, and the mixing of many devices"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

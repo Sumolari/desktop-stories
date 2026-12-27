@@ -518,7 +518,7 @@ mod tests {
                 dialog.with_child(A11yNode::new(WidgetId(6), A11yRole::Button).with_name("Reset"));
         }
         A11yNode::new(WidgetId::ROOT, A11yRole::Window)
-            .with_name("Desktop Adventures")
+            .with_name("Desktop Stories")
             .with_bounds(IntRect::new(0, 0, 800, 600))
             .with_child(dialog)
     }

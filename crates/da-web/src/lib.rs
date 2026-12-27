@@ -1,4 +1,4 @@
-//! Desktop Adventures in a web browser. The page (`web/`) gives the bytes of the game
+//! Desktop Stories in a web browser. The page (`web/`) gives the bytes of the game
 //! files that the player chose, the key, mouse and gamepad input with its time, and the
 //! `requestAnimationFrame` times; [`WebGame`] runs the ticks that are due, and its Rust UI
 //! (`ui.rs`) draws the canvas. All times are milliseconds of the page clock

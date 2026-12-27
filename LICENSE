@@ -1,4 +1,4 @@
-Desktop Adventures
+Desktop Stories
 Copyright (C) 2026 Lluís Ulzurrun de Asanza i Sàez
 
 This program is free software; you can redistribute it and/or modify it
@@ -14,19 +14,3 @@ for more details.
 You should have received a copy of the GNU General Public License along
 with this program (the file COPYING); if not, see
 <https://www.gnu.org/licenses>.
-
-Additional permission under GNU GPL version 3 section 7
-
-If you modify this Program, or any covered work, by linking or combining
-it with the crate da-title-logo (the title logo of this program, in the
-folder crates/da-title-logo) (or a modified version of that library),
-containing parts covered by the terms of the ShyFonts Freeware Terms of
-Use of the SF Fedora fonts (see crates/da-title-logo/LICENSE), the
-licensors of this Program grant you additional permission to convey the
-resulting work.  Corresponding Source for a non-source form of such a
-combination shall include the source code for the parts of da-title-logo
-used as well as that of the covered work.
-
-This permission applies to all the files of this program except the
-letter shapes in crates/da-title-logo/src/shapes.rs, which are under the
-terms in crates/da-title-logo/LICENSE.

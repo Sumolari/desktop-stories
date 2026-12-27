@@ -1,6 +1,6 @@
 [package]
 name = "da-frontend"
-description = "What the Desktop Adventures front ends share: the meaning of the keys, the start-up page, debug actions and text for the player"
+description = "What the Desktop Stories front ends share: the meaning of the keys, the start-up page, debug actions and text for the player"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

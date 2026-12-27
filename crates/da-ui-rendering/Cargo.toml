@@ -1,6 +1,6 @@
 [package]
 name = "da-ui-rendering"
-description = "Draws the scenes of the Desktop Adventures UI: fonts, text, a wgpu back end and a tiny-skia back end"
+description = "Draws the scenes of the Desktop Stories UI: fonts, text, a wgpu back end and a tiny-skia back end"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

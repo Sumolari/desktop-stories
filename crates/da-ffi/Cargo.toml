@@ -1,6 +1,6 @@
 [package]
 name = "da-ffi"
-description = "Desktop Adventures for native app shells: the game as a library with UniFFI bindings (Swift)"
+description = "Desktop Stories for native app shells: the game as a library with UniFFI bindings (Swift)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -14,9 +14,9 @@ use crate::theme::{FontRole, gold, ink, panel, size, text};
 use crate::{Dash, DrawItem, LineCap, LineJoin, Paint, PathCmd, PointF, RectF, Shape, Stroke};
 
 /// The name in the title block.
-pub const GAME_NAME: &str = "Desktop Adventures";
+pub const GAME_NAME: &str = "Desktop Stories";
 /// The name on two lines, for the size of the logo box.
-const NAME_LINES: [&str; 2] = ["Desktop", "Adventures"];
+const NAME_LINES: [&str; 2] = ["Desktop", "Stories"];
 /// The smallest round button.
 const MIN_BUTTON: f32 = 24.0;
 
@@ -124,7 +124,8 @@ fn geometry(state: &HudState, ctx: &Ctx<'_>, rect: RectF) -> Geometry {
     // The stacked look puts the name over the buttons: the name lines come first.
     let stacked_name = stacked.then(|| {
         let max_css = (height - 2.0 * pad_y - gap - MIN_BUTTON) / (2.0 * LINE_HEIGHT_EM);
-        name_lines(ctx, right - start, css, max_css, false)
+        // A logo keeps the room of two lines, as for the older, longer name.
+        name_lines(ctx, right - start, css, max_css, state.title_art.is_some())
     });
     let name_block = stacked_name.as_ref().map_or(0.0, |(lines, css)| {
         lines.len() as f32 * css * LINE_HEIGHT_EM

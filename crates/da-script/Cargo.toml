@@ -1,6 +1,6 @@
 [package]
 name = "da-script"
-description = "Input scripts of Desktop Adventures runs: a start state and the commands of the player"
+description = "Input scripts of Desktop Stories runs: a start state and the commands of the player"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

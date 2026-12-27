@@ -344,7 +344,7 @@ journal-done-sentence = Done.
 ## About, help and the seed pad
 
 about-close = Close about
-about-summary = Desktop Adventures is a new engine for the 1996 LucasArts game Indiana Jones and His Desktop Adventures. It plays the files of the original game, which you give to it. It includes no file of the original game, and your files stay on your device.
+about-summary = Desktop Stories is a new engine for the 1996 LucasArts game Indiana Jones and His Desktop Adventures. It plays the files of the original game, which you give to it. It includes no file of the original game, and your files stay on your device.
 about-license = License:
 about-license-line = License: { $license }.
 about-note = This program uses the data, fonts and code of these other projects, under their licenses.
@@ -474,7 +474,7 @@ share-files-no-network = this device has no network
 options-link-share-files = Share files…
 apple-tv-share-missing = The game files are not on this Apple TV. On a phone or a computer on the same network, scan the code or open the address, and add the files desktop.daw and deskadv.exe of the original game. Then press Play.
 apple-tv-share-code = Code: { $code }
-web-share-title = Desktop Adventures files
+web-share-title = Desktop Stories files
 web-share-code-prompt = Type the code that the TV shows:
 web-share-code-wrong = The code is not correct.
 web-share-saves = Saved games

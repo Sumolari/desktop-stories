@@ -1,6 +1,6 @@
 [package]
 name = "da-audio"
-description = "Sound for Desktop Adventures front ends: WAV files, MIDI synthesizers (additive, OPL2 FM, SoundFont) and a mixer like WaveMix; no devices"
+description = "Sound for Desktop Stories front ends: WAV files, MIDI synthesizers (additive, OPL2 FM, SoundFont) and a mixer like WaveMix; no devices"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "da-web"
-description = "Desktop Adventures in a web browser: the game as WebAssembly, for a page with a canvas"
+description = "Desktop Stories in a web browser: the game as WebAssembly, for a page with a canvas"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

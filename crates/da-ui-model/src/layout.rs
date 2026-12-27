@@ -92,11 +92,13 @@ pub mod kind_rule {
 }
 
 /// The text widths that set the height of the title block (`hud::title`), in em of the font
-/// size. A test of `da-ui-rendering` (`tests/hud.rs`) measures them with the real fonts.
+/// size. They are the room for the name, kept from an older, longer name so that the layout
+/// and the logo room do not change; a test of `da-ui-rendering` (`tests/hud.rs`) checks with
+/// the real fonts that the name fits.
 pub mod title_rule {
-    /// "DESKTOP ADVENTURES" in the title font (Josefin Sans 700, tracking 0.1 em).
+    /// The room for the name on one line in the title font (Josefin Sans 700, tracking 0.1 em).
     pub const NAME_EM: f64 = 13.85;
-    /// "ADVENTURES", the longer line of the name on two lines, in the title font.
+    /// The room for the longer line of the name on two lines, in the title font.
     pub const LONG_LINE_EM: f64 = 7.95;
     /// The label of the Options button in `language` ("OPTIONS", "OPCIONES"), in the
     /// button font.

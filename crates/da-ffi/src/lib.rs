@@ -1,4 +1,4 @@
-//! Desktop Adventures for a native app shell (the Swift app of iOS, iPadOS, tvOS and
+//! Desktop Stories for a native app shell (the Swift app of iOS, iPadOS, tvOS and
 //! macOS), through `UniFFI`. The shell gives the bytes of the game files, the key, pointer
 //! and gamepad input with its time, and the times of its frames; [`Game`] runs the ticks
 //! that are due and gives the pictures. All times are milliseconds of one clock of the

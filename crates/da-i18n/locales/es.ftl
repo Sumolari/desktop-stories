@@ -353,7 +353,7 @@ journal-done-sentence = Completado.
 ## About, help and the seed pad
 
 about-close = Cerrar Acerca de
-about-summary = Desktop Adventures es un nuevo motor para el juego de LucasArts de 1996 Indiana Jones y sus Aventuras de Despacho. Juega con los archivos del juego original, que tú le das. No incluye ningún archivo del juego original, y tus archivos se quedan en tu dispositivo.
+about-summary = Desktop Stories es un nuevo motor para el juego de LucasArts de 1996 Indiana Jones y sus Aventuras de Despacho. Juega con los archivos del juego original, que tú le das. No incluye ningún archivo del juego original, y tus archivos se quedan en tu dispositivo.
 about-license = Licencia:
 about-license-line = Licencia: { $license }.
 about-note = Este programa usa datos, fuentes y código de estos otros proyectos, bajo sus licencias.
@@ -483,7 +483,7 @@ share-files-no-network = este dispositivo no tiene red
 options-link-share-files = Compartir archivos…
 apple-tv-share-missing = Los archivos del juego no están en este Apple TV. En un teléfono o un ordenador de la misma red, escanea el código o abre la dirección, y añade los archivos desktop.daw y deskadv.exe del juego original. Después pulsa Jugar.
 apple-tv-share-code = Código: { $code }
-web-share-title = Archivos de Desktop Adventures
+web-share-title = Archivos de Desktop Stories
 web-share-code-prompt = Escribe el código que muestra la televisión:
 web-share-code-wrong = El código no es correcto.
 web-share-saves = Partidas guardadas

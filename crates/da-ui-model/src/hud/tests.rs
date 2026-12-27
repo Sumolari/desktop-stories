@@ -704,7 +704,7 @@ fn the_title_shows_the_name_as_text_without_art_and_the_art_in_its_room() {
                 DrawItem::Text(line) => Some(line.spans[0].text.to_lowercase()),
                 _ => None,
             })
-            .filter(|text| text.contains("desktop") || text.contains("adventures"))
+            .filter(|text| text.contains("desktop") || text.contains("stories"))
             .collect();
         assert_eq!(
             name.join(" "),
@@ -735,7 +735,7 @@ fn the_title_shows_the_name_as_text_without_art_and_the_art_in_its_room() {
             !art_items
                 .iter()
                 .any(|item| matches!(item, DrawItem::Text(line)
-                if line.spans[0].text.to_lowercase().contains("adventures"))),
+                if line.spans[0].text.to_lowercase().contains("stories"))),
             "{viewport:?}: no name text with the art"
         );
     }

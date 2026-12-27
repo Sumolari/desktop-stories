@@ -560,20 +560,17 @@ fn title_is_never_cut() {
 /// The smallest height of the logo in the title block, in CSS px.
 const LOGO_MIN_HEIGHT: f64 = 20.0;
 
-/// The text widths that the layout uses for the height of the title block are the widths
-/// of the fonts.
+/// The name fits in the text widths that the layout keeps for it in the title block, and
+/// the Options label widths are the widths of the fonts.
 #[test]
 fn title_widths_of_the_layout_match_the_fonts() {
     let text = Text::new();
     let em =
         |words: &str, role: FontRole| f64::from(text.width(words, &role.style(100.0, 1.0))) / 100.0;
-    let name = em("DESKTOP ADVENTURES", FontRole::Title);
-    let long_line = em("ADVENTURES", FontRole::Title);
-    assert!((name - title_rule::NAME_EM).abs() < 0.01, "name {name} em");
-    assert!(
-        (long_line - title_rule::LONG_LINE_EM).abs() < 0.01,
-        "long line {long_line} em"
-    );
+    let name = em("DESKTOP STORIES", FontRole::Title);
+    let long_line = em("DESKTOP", FontRole::Title);
+    assert!(name <= title_rule::NAME_EM, "name {name} em");
+    assert!(long_line <= title_rule::LONG_LINE_EM, "long line {long_line} em");
     for language in da_i18n::Language::ALL {
         let label = FontRole::Button.case(da_i18n::text_in(language, "hud-options"));
         let options = em(&label, FontRole::Button);

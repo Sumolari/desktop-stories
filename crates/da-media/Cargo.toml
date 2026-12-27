@@ -1,6 +1,6 @@
 [package]
 name = "da-media"
-description = "PNG files and AV1 videos of Desktop Adventures pictures, for native programs"
+description = "PNG files and AV1 videos of Desktop Stories pictures, for native programs"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

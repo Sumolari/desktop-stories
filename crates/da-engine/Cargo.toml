@@ -1,6 +1,6 @@
 [package]
 name = "da-engine"
-description = "Game rules of the Desktop Adventures reimplementation, without input or output"
+description = "Game rules of Desktop Stories, a reimplementation of the Desktop Adventures engine, without input or output"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

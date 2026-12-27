@@ -1,4 +1,4 @@
-//! Desktop Adventures for Windows and Linux: the Rust UI in an SDL3 window.
+//! Desktop Stories for Windows and Linux: the Rust UI in an SDL3 window.
 //!
 //! It also runs on macOS, for tests on the development Mac; the app for macOS is in `apple/`.
 

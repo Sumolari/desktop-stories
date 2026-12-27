@@ -1,4 +1,4 @@
-//! Draws the scenes of the Desktop Adventures UI.
+//! Draws the scenes of the Desktop Stories UI.
 //!
 //! `da-ui-model` makes a [`da_ui_model::Scene`]; this crate draws it. The main back end is
 //! `wgpu`; the fallback back end is `tiny-skia` on the CPU (golden tests, and devices with no

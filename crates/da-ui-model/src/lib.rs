@@ -1,4 +1,4 @@
-//! The logic of the Desktop Adventures UI.
+//! The logic of the Desktop Stories UI.
 //!
 //! This crate keeps the state of the UI and makes a [`Scene`]: a list of draw items that
 //! `da-ui-rendering` draws with the GPU (`wgpu`) or the CPU (`tiny-skia`). This crate has

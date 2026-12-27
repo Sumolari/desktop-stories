@@ -169,12 +169,12 @@ targets:
         # default app for these files. The system has its own types for .exe, .wav and .mid.
         UTImportedTypeDeclarations:
           - UTTypeIdentifier: dev.deskadv.game-file
-            UTTypeDescription: Desktop Adventures game file
+            UTTypeDescription: Desktop Stories game file
             UTTypeConformsTo: [public.data]
             UTTypeTagSpecification:
               public.filename-extension: [daw, da_, ex_, wa_, mi_, hlp, hl_, drv, dr_, vxd, vx_]
         CFBundleDocumentTypes:
-          - CFBundleTypeName: Desktop Adventures game files
+          - CFBundleTypeName: Desktop Stories game files
             CFBundleTypeRole: Viewer
             LSHandlerRank: Alternate
             LSItemContentTypes:

@@ -1,6 +1,6 @@
 [package]
 name = "da-player"
-description = "A computer player that tries to win Desktop Adventures worlds"
+description = "A computer player that tries to win Desktop Stories worlds"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

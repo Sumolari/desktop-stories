@@ -1,6 +1,6 @@
 [package]
 name = "da-render"
-description = "Pictures of Desktop Adventures scenes and data: no files, no windows"
+description = "Pictures of Desktop Stories scenes and data: no files, no windows"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "da-viewer"
-description = "Desktop Adventures for Windows and Linux: the window, input, sound and files of the Rust UI with SDL3"
+description = "Desktop Stories for Windows and Linux: the window, input, sound and files of the Rust UI with SDL3"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

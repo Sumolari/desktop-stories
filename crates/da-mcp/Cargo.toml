@@ -1,6 +1,6 @@
 [package]
 name = "da-mcp"
-description = "MCP server to play and examine a Desktop Adventures game"
+description = "MCP server to play and examine a Desktop Stories game"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

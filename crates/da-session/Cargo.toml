@@ -1,6 +1,6 @@
 [package]
 name = "da-session"
-description = "A live Desktop Adventures game for real-time front ends, without a clock or a window"
+description = "A live Desktop Stories game for real-time front ends, without a clock or a window"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

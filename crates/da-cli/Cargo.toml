@@ -1,6 +1,6 @@
 [package]
 name = "da-cli"
-description = "Command-line program for Desktop Adventures: runs, streams, videos, traces and data checks"
+description = "Command-line program for Desktop Stories: runs, streams, videos, traces and data checks"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

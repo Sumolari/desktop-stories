@@ -1,6 +1,6 @@
 [package]
 name = "da-stream"
-description = "Streams of Desktop Adventures game states, as JSON Lines or protobuf, from one schema"
+description = "Streams of Desktop Stories game states, as JSON Lines or protobuf, from one schema"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "da-ui-model"
-description = "The logic of the Desktop Adventures UI: layout, screens, input and the scene to draw; no drawing code"
+description = "The logic of the Desktop Stories UI: layout, screens, input and the scene to draw; no drawing code"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

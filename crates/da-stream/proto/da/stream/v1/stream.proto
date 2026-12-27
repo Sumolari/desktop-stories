@@ -1,4 +1,4 @@
-// A stream of game states of the Desktop Adventures engine.
+// A stream of game states of the Desktop Stories engine.
 //
 // A stream is a sequence of entries: first one header, then one outcome for each command.
 // The same messages are written as length-delimited protobuf, or as JSON Lines with the
