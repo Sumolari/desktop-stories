@@ -45,6 +45,7 @@ fn a_game_saves_from_the_app_menu_and_opens_in_a_new_game() {
             saves: folder("Saves"),
             thumbnails: folder("Thumbnails"),
             game: folder("GameFiles"),
+            bundled_game: None,
         },
         0,
     )

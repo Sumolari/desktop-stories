@@ -12,11 +12,12 @@ struct GameFiles {
 
     /// The folders with game files, in the order of use: the files that the player gave win.
     static var folders: [URL] {
-        var folders = [storedFolder]
-        if !askForFiles, let bundled = Bundle.main.resourceURL?.appendingPathComponent("GameFiles") {
-            folders.append(bundled)
-        }
-        return folders
+        [storedFolder] + [bundledFolder].compactMap { $0 }
+    }
+
+    /// The game files inside the app, in debug builds.
+    static var bundledFolder: URL? {
+        askForFiles ? nil : Bundle.main.resourceURL?.appendingPathComponent("GameFiles")
     }
 
     /// The copies of the files that the player chose.
@@ -115,7 +116,7 @@ struct GameFiles {
     /// The folders of the save picker, and of Share files on tvOS.
     static var shareFolders: ShareFolders {
         ShareFolders(saves: savesFolder.path, thumbnails: thumbnailsFolder.path,
-                     game: storedFolder.path)
+                     game: storedFolder.path, bundledGame: bundledFolder?.path)
     }
 
     #if os(tvOS)

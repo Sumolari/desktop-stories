@@ -22,11 +22,11 @@ final class PadPoller {
         var seen = Set<ObjectIdentifier>()
         for controller in GCController.controllers() {
             let state: (id: String, buttons: [Float], axes: [Float])
-            if let pad = controller.extendedGamepad {
-                state = (Self.name(controller), Self.buttons(pad), Self.axes(pad))
-            } else if let remote = Self.remote(controller, menu: remoteMenu || !menuSeen) {
+            if let remote = Self.remote(controller, menu: remoteMenu || !menuSeen) {
                 menuSeen = true
                 state = remote
+            } else if let pad = controller.extendedGamepad {
+                state = (Self.name(controller), Self.buttons(pad), Self.axes(pad))
             } else {
                 continue
             }
@@ -53,8 +53,9 @@ final class PadPoller {
     /// surface is the left stick (the UI walks when it is out of the dead zone of the
     /// stick). The ids are the convention of `da_ui_model::input::gamepad_ids`. By default
     /// tvOS joins the Siri Remote and the Control Center remote of a phone into one
-    /// "coalesced" remote; its kind then comes from its inputs: only the clickpad of the 2nd
-    /// generation has a cardinal pad.
+    /// "coalesced" remote, but a remote can also come alone, with a gamepad profile too; the
+    /// kind of a coalesced or other remote comes from its inputs: only the clickpad of the
+    /// 2nd generation has a cardinal pad.
     private static func remote(_ controller: GCController, menu: Bool)
         -> (id: String, buttons: [Float], axes: [Float])? {
         #if os(tvOS)
@@ -62,7 +63,8 @@ final class PadPoller {
         switch controller.productCategory {
         case GCProductCategorySiriRemote1stGen: id = "Siri Remote (1st generation)"
         case GCProductCategorySiriRemote2ndGen: id = "Siri Remote (2nd generation)"
-        case GCProductCategoryCoalescedRemote:
+        case GCProductCategoryCoalescedRemote, GCProductCategoryControlCenterRemote,
+             GCProductCategoryUniversalElectronicsRemote:
             id = controller.physicalInputProfile.dpads[GCInputDirectionalCardinalDpad] == nil
                 ? "Siri Remote (1st generation)" : "Siri Remote (2nd generation)"
         default: return nil

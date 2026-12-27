@@ -60,6 +60,16 @@ pub mod text {
     pub const MUTED: Rgba = rgb(0xBF, 0xAE, 0x90);
 }
 
+/// An action that cannot be undone (Delete of the save picker).
+pub mod danger {
+    use super::{Rgba, rgb};
+    /// The fill of a primary button.
+    pub const FILL: Rgba = rgb(0xB0, 0x3A, 0x2A);
+    /// The border and the label of a secondary button.
+    pub const LINE: Rgba = rgb(0xD9, 0x5F, 0x4A);
+    pub const TEXT: Rgba = rgb(0xF0, 0x8A, 0x74);
+}
+
 /// A done action (the Copy seed button after a copy).
 pub mod done {
     use super::{Rgba, rgb};

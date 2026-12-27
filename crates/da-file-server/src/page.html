@@ -89,7 +89,7 @@ function row(kind, entry) {
   name.className = "name";
   name.textContent = entry.name;
   const small = document.createElement("small");
-  small.textContent = new Date(entry.modified).toLocaleString() + " · " + Math.max(1, Math.round(entry.size / 1024)) + " KB";
+  small.textContent = new Date(entry.modified).toLocaleString() + " · " + Math.max(1, Math.round(entry.size / 1024)) + " KB" + (entry.readOnly ? " · " + text("in-app") : "");
   name.append(small);
   const download = document.createElement("a");
   download.className = "button";
@@ -105,7 +105,8 @@ function row(kind, entry) {
     if (!answer.ok) status(text("failed", entry.name), true);
     refresh();
   };
-  li.append(name, download, remove);
+  li.append(name, download);
+  if (!entry.readOnly) li.append(remove);
   return li;
 }
 

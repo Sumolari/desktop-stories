@@ -1287,6 +1287,7 @@ mod tests {
                 saves: folder("Saves"),
                 thumbnails: folder("Thumbnails"),
                 game: folder("GameFiles"),
+                bundled_game: None,
             },
             60,
         )

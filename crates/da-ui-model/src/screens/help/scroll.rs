@@ -1,10 +1,14 @@
 //! A vertical scroll box (plan section 5): the offset, the sizes of the view and the content,
 //! the steps of keys, wheel and gamepad, and the scroll bar. Help and About use it.
+//!
+//! A press on a scroll bar ([`BarPlace`]) grabs the thumb: on the thumb it keeps the place
+//! of the pointer on it, on the track the thumb jumps to have its middle under the pointer.
+//! A drag then moves the thumb.
 
 use crate::dialogs::PageScroll;
 use crate::input::WheelUnit;
 use crate::theme::rgba;
-use crate::{DrawItem, Fade, Layer, Paint, Radii, RectF, Rgba, Shape};
+use crate::{DrawItem, Fade, Layer, Paint, PointF, Radii, RectF, Rgba, Shape};
 
 /// One line step in CSS px (`SCROLL_STEP` of `pages.js`).
 pub const LINE_STEP: f32 = 48.0;
@@ -12,6 +16,47 @@ pub const LINE_STEP: f32 = 48.0;
 pub const PAGE_PART: f32 = 0.9;
 /// The height of the fade at an edge with more content past it, in CSS px.
 const EDGE_FADE: f32 = 24.0;
+/// The room at each side of a thin scroll bar that a press still takes, in CSS px.
+pub const BAR_GRIP: f32 = 6.0;
+
+/// Where a vertical scroll bar is, in device px: its track and its thumb.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BarPlace {
+    pub track: RectF,
+    pub thumb: RectF,
+}
+
+impl BarPlace {
+    /// A press at `point`, with `grip` device px of room at each side of the track: the
+    /// grab (the distance from the top of the thumb to the pointer), or `None` off the bar.
+    #[must_use]
+    pub fn press(&self, point: PointF, grip: f32) -> Option<f32> {
+        let track = self.track;
+        let inside = point.x >= track.x - grip
+            && point.x < track.x + track.width + grip
+            && point.y >= track.y
+            && point.y < track.y + track.height;
+        if !inside {
+            return None;
+        }
+        let on_thumb = point.y >= self.thumb.y && point.y < self.thumb.y + self.thumb.height;
+        Some(if on_thumb {
+            point.y - self.thumb.y
+        } else {
+            self.thumb.height / 2.0
+        })
+    }
+
+    /// The scroll, from 0 (top) to 1 (bottom), with the pointer at `y` and the grab `grab`.
+    #[must_use]
+    pub fn part(&self, y: f32, grab: f32) -> f32 {
+        let room = self.track.height - self.thumb.height;
+        if room <= 0.0 {
+            return 0.0;
+        }
+        ((y - grab - self.track.y) / room).clamp(0.0, 1.0)
+    }
+}
 
 /// The offset and the sizes of a scroll box, in device px.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -19,6 +64,8 @@ pub struct ScrollBox {
     offset: f32,
     view: f32,
     content: f32,
+    /// The scroll bar of the last build, if it shows.
+    place: Option<BarPlace>,
 }
 
 impl ScrollBox {
@@ -40,6 +87,7 @@ impl ScrollBox {
 
     /// Sets the heights of the view and of the content; the offset stays inside the limits.
     pub fn set_sizes(&mut self, view: f32, content: f32) {
+        self.place = None;
         self.view = view.max(0.0);
         self.content = content.max(0.0);
         self.offset = self.offset.clamp(0.0, self.max());
@@ -120,16 +168,37 @@ impl ScrollBox {
         }
     }
 
+    /// A press at `point` on the scroll bar, with `grip` device px of room at its sides:
+    /// the thumb goes under the pointer, and the grab comes back for [`ScrollBox::bar_drag`].
+    pub fn bar_press(&mut self, point: PointF, grip: f32) -> Option<f32> {
+        let place = self.place?;
+        let grab = place.press(point, grip)?;
+        self.scroll_to(self.max() * place.part(point.y, grab));
+        Some(grab)
+    }
+
+    /// A drag of the thumb that [`ScrollBox::bar_press`] grabbed: the pointer is at `y`.
+    /// True if the offset changed.
+    pub fn bar_drag(&mut self, y: f32, grab: f32) -> bool {
+        self.place
+            .is_some_and(|place| self.scroll_to(self.max() * place.part(y, grab)))
+    }
+
     /// The items of the scroll bar in `track` (nothing when the content fits): a thin track
     /// and its thumb (`.scroll-track` and `.scroll-thumb`).
-    pub fn bar(&self, items: &mut Vec<DrawItem>, track: RectF, colors: (Rgba, Rgba)) {
+    pub fn bar(&mut self, items: &mut Vec<DrawItem>, track: RectF, colors: (Rgba, Rgba)) {
         let max = self.max();
         if max <= 0.0 || self.content <= 0.0 {
+            self.place = None;
             return;
         }
         let radius = track.width / 2.0;
         let length = (track.height * self.view / self.content).max(track.width * 4.0);
         let at = (track.height - length) * self.offset / max;
+        self.place = Some(BarPlace {
+            track,
+            thumb: RectF::new(track.x, track.y + at, track.width, length),
+        });
         for (rect, color) in [
             (track, colors.0),
             (
@@ -163,6 +232,52 @@ pub fn dark_bar_colors() -> (Rgba, Rgba) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A box with a view of 100 px over 400 px of content and its bar in a 4 × 200 px track
+    /// at (10, 0): the thumb is 50 px long.
+    fn scrolled() -> ScrollBox {
+        let mut scroll = ScrollBox::default();
+        scroll.set_sizes(100.0, 400.0);
+        scroll.bar(
+            &mut Vec::new(),
+            RectF::new(10.0, 0.0, 4.0, 200.0),
+            dark_bar_colors(),
+        );
+        scroll
+    }
+
+    /// A press on the thumb keeps the place of the pointer on it, so the content does not
+    /// jump; a drag then moves the content with the thumb.
+    #[test]
+    fn a_press_on_the_thumb_grabs_it_where_it_is() {
+        let mut scroll = scrolled();
+        assert_eq!(scroll.bar_press(PointF::new(12.0, 20.0), 6.0), Some(20.0));
+        assert!(scroll.offset().abs() < 1e-3, "no jump");
+        assert!(scroll.bar_drag(95.0, 20.0));
+        // The thumb top at 75 of 150 px of room: half of the 300 px of scroll.
+        assert!((scroll.offset() - 150.0).abs() < 1e-3);
+        assert!(scroll.bar_drag(500.0, 20.0));
+        assert!(
+            (scroll.offset() - scroll.max()).abs() < 1e-3,
+            "stops at the end"
+        );
+    }
+
+    /// A press on the track puts the middle of the thumb under the pointer; a press beside
+    /// the thin track still takes it, a press farther away does not.
+    #[test]
+    fn a_press_on_the_track_moves_the_thumb_there() {
+        let mut scroll = scrolled();
+        assert_eq!(scroll.bar_press(PointF::new(7.0, 100.0), 6.0), Some(25.0));
+        assert!((scroll.offset() - 150.0).abs() < 1e-3);
+        assert_eq!(scroll.bar_press(PointF::new(30.0, 100.0), 6.0), None);
+        scroll.set_sizes(100.0, 400.0);
+        assert_eq!(
+            scroll.bar_press(PointF::new(12.0, 100.0), 6.0),
+            None,
+            "no bar built"
+        );
+    }
 
     /// The text fades at the top only after a scroll, and at the bottom only while more
     /// text is below.

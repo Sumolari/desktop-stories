@@ -38,7 +38,7 @@ use crate::hud::draw::{
 use crate::hud::{HudPainter, Symbol};
 use crate::input::prompts::PromptSymbol;
 use crate::layout::Layout;
-use crate::theme::{FontRole, gold, ink, panel, rgba, text as text_color, tracking};
+use crate::theme::{FontRole, danger, gold, ink, panel, rgba, text as text_color, tracking};
 use crate::{
     Backdrop, Dash, DrawItem, FontFamily, GradientStop, IntRect, Layer, LineCap, Paint, PathCmd,
     PointF, Radii, RectF, Rgba, Shape, Stroke, TextLine, TextSpan, TextStyle, WidgetId,
@@ -287,6 +287,8 @@ pub struct Button<'a> {
     pub disabled: bool,
     /// The gamepad button of a secondary button, whose prompt it shows (answer D3).
     pub pad: Option<PadKey>,
+    /// The button does something that cannot be undone: red.
+    pub danger: bool,
 }
 
 /// The gamepad button of a secondary button (answer D3).
@@ -308,6 +310,7 @@ impl<'a> Button<'a> {
             grow: true,
             disabled: false,
             pad: None,
+            danger: false,
         }
     }
 
@@ -320,7 +323,14 @@ impl<'a> Button<'a> {
             grow: false,
             disabled: false,
             pad: None,
+            danger: false,
         }
+    }
+
+    #[must_use]
+    pub const fn danger(mut self) -> Self {
+        self.danger = true;
+        self
     }
 
     #[must_use]
@@ -446,6 +456,8 @@ pub struct ListScroll {
     pub max: f32,
     /// Device px for each CSS px of the sheet.
     pub px: f32,
+    /// The scroll bar, when the list scrolls.
+    pub bar: Option<crate::screens::help::BarPlace>,
 }
 
 impl SheetOut {
@@ -1614,7 +1626,17 @@ impl Builder<'_, '_> {
                         weight: 700,
                         ..self.style(FontRole::Button, size)
                     },
-                    ..Text::new(self.draw, button.label, FontRole::Button, size, ON_GOLD)
+                    ..Text::new(
+                        self.draw,
+                        button.label,
+                        FontRole::Button,
+                        size,
+                        if button.danger {
+                            text_color::LIGHT
+                        } else {
+                            ON_GOLD
+                        },
+                    )
                 },
                 16.0,
             ),
@@ -1624,7 +1646,11 @@ impl Builder<'_, '_> {
                     button.label,
                     FontRole::Button,
                     size,
-                    text_color::LIGHT,
+                    if button.danger {
+                        danger::TEXT
+                    } else {
+                        text_color::LIGHT
+                    },
                 ),
                 18.0,
             ),
@@ -1726,7 +1752,11 @@ impl Builder<'_, '_> {
             ButtonKind::Primary => {
                 self.out.items.push(DrawItem::Fill {
                     shape: round_rect(rect, radius),
-                    paint: Paint::Solid(gold::GOLD),
+                    paint: Paint::Solid(if button.danger {
+                        danger::FILL
+                    } else {
+                        gold::GOLD
+                    }),
                 });
                 if self.out.primary.is_none() {
                     self.out.primary = Some(button.id);
@@ -1736,7 +1766,14 @@ impl Builder<'_, '_> {
                 rect,
                 radius,
                 Paint::Solid(Rgba { a: 0, ..panel::P2 }),
-                Some((self.px(1.0), panel::LINE_STRONG)),
+                Some((
+                    self.px(1.0),
+                    if button.danger {
+                        danger::LINE
+                    } else {
+                        panel::LINE_STRONG
+                    },
+                )),
             )),
         }
         let (t, _) = self.button_text(button, size);
@@ -1812,7 +1849,13 @@ impl Builder<'_, '_> {
             let t = Text::new(self.draw, link.label, FontRole::Ui, 15.0, gold::GOLD)
                 .max(self.px(label_max));
             let label_w = self.draw.text_width(&t).min(self.px(label_max)) / self.s();
-            let area = RectF::new(x, top, label_w + gap + keys_w, row + 2.0 * 8.0);
+            // The hover and focus rings get room at the sides; the text does not move.
+            let area = RectF::new(
+                x - LINK_SIDE,
+                top,
+                label_w + gap + keys_w + 2.0 * LINK_SIDE,
+                row + 2.0 * 8.0,
+            );
             if link.disabled {
                 self.out.items.push(DrawItem::PushLayer(Layer {
                     opacity: DISABLED_OPACITY,
@@ -1852,6 +1895,9 @@ impl Builder<'_, '_> {
         }
     }
 }
+
+/// The room at each side of a link, between its text and its hover or focus ring, in CSS px.
+const LINK_SIDE: f32 = 8.0;
 
 /// One piece of a wrapped line.
 struct Span {

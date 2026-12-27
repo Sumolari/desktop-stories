@@ -1075,6 +1075,18 @@ impl OptionsPage {
         self.k_or_one()
     }
 
+    /// A press at `point` (device px) on the scroll bar of the tab: the grab for
+    /// [`OptionsPage::bar_drag`].
+    pub fn bar_press(&mut self, point: PointF) -> Option<f32> {
+        let grip = super::help::BAR_GRIP * self.k_or_one();
+        self.scroll.bar_press(point, grip)
+    }
+
+    /// A drag of the thumb that [`OptionsPage::bar_press`] grabbed; true if it moved.
+    pub fn bar_drag(&mut self, y: f32, grab: f32) -> bool {
+        self.scroll.bar_drag(y, grab)
+    }
+
     /// A wheel turn at `point` (device px): it scrolls the tab when the point is over it.
     pub fn wheel(&mut self, point: PointF, dy: f32, unit: WheelUnit) -> OptionsInput {
         let k = self.k_or_one();

@@ -5,20 +5,19 @@
 //! The footer buttons act on the selected row (see [`crate::dialogs::DialogButton::SaveRow`]).
 
 use super::widget_id;
-use super::{DialogExtras, ITEMS_TOP_FADE, checklist_in};
+use super::{DialogExtras, ITEMS_TOP_FADE, checklist_in, sheet_bar};
 use crate::a11y::{A11yNode, A11yRole};
 use crate::dialogs::{Dialogs, ShareState, text};
 use crate::hud::draw::{Ctx, Text, hit};
-use crate::hud::inventory::{
-    GLOW_ROOM, LIST_BAR_ROOM, ListPlan, item_box, list_clip, scroll_marks,
-};
+use crate::hud::inventory::{GLOW_ROOM, LIST_BAR_ROOM, ListPlan, item_box, list_clip};
 use crate::saves::{PICTURE_SIDE, SaveRow};
 use crate::screens::files;
-use crate::screens::sheet::{
-    self, Block, Button, ListScroll, PadKey, Run, Sheet, SheetCtx, SheetOut,
-};
+use crate::screens::sheet::{self, Block, Button, ListScroll, PadKey, Sheet, SheetCtx, SheetOut};
 use crate::theme::{FontRole, gold, panel, size, text as text_color};
-use crate::{DrawItem, Image, IntRect, Paint, RectF, Shape, TextureId, WidgetId};
+use crate::{
+    Dash, DrawItem, FontFamily, Image, IntRect, Paint, RectF, Shape, Stroke, TextStyle, TextureId,
+    WidgetId,
+};
 
 /// A row of the picker (CSS px): the thumbnail and two lines of text.
 const ROW_HEIGHT: f32 = 84.0;
@@ -31,6 +30,11 @@ const LIST_SLOT: u32 = 3;
 /// code at the left, as high as the checklist.
 const SHARE_SLOT: u32 = 4;
 const SHARE_GAP: f32 = 28.0;
+/// Under the QR code and the checklist of Share files: the gap, the label line and the
+/// fields of the address and the code, in CSS px.
+const SHARE_CODE_GAP: f32 = 18.0;
+const SHARE_LABEL: f32 = 20.0;
+const SHARE_FIELD: f32 = 56.0;
 /// The slot key of the save in the question before Delete.
 const DELETE_SLOT: u32 = 5;
 /// The list takes up to this part of the window height.
@@ -99,7 +103,9 @@ fn picker_blocks<'a>(
     let delete = da_i18n::text("saves-delete");
     let mut buttons = vec![
         main,
-        Button::secondary(widget_id::SAVE_DELETE, delete).disabled(selected.is_none()),
+        Button::secondary(widget_id::SAVE_DELETE, delete)
+            .danger()
+            .disabled(selected.is_none()),
     ];
     if let Some(label) = extras.save_export {
         buttons.push(Button::secondary(widget_id::SAVE_EXPORT, label).disabled(selected.is_none()));
@@ -202,6 +208,7 @@ fn rows(
         offset: scroll / px,
         max: max_scroll / px,
         px,
+        bar: None,
     });
     #[expect(clippy::cast_precision_loss, reason = "at most 201 rows")]
     let places: Vec<RectF> = (0..count)
@@ -276,7 +283,7 @@ fn rows(
         content,
         row: false,
     };
-    scroll_marks(&mut out.items, &draw, &plan, out.panel);
+    sheet_bar(out, &draw, &plan);
     if scroll > 0.0 {
         out.items.push(sheet::edge_fade(
             RectF::new(slot.x, slot.y, width, draw.px(ITEMS_TOP_FADE)),
@@ -314,7 +321,7 @@ pub(super) fn delete_question(
         },
         sheet::text(da_i18n::text("saves-delete-body")),
         Block::Buttons(vec![
-            Button::primary(widget_id::CONTINUE, da_i18n::text("saves-delete-confirm")),
+            Button::primary(widget_id::CONTINUE, da_i18n::text("saves-delete-confirm")).danger(),
             Button::secondary(widget_id::CLOSE, text::cancel()).pad(PadKey::Back),
         ]),
     ];
@@ -445,7 +452,8 @@ pub(super) fn share_files(
     extras: &DialogExtras,
     spec: &mut Sheet<'_>,
 ) -> SheetOut {
-    spec.width = 760.0;
+    // Wide, so that the long texts take few lines: the sheet must fit a TV in 1080p.
+    spec.width = 900.0;
     let title = Block::Title {
         text: da_i18n::text("share-files-title"),
         size: 23.0,
@@ -472,17 +480,12 @@ pub(super) fn share_files(
             failed = da_i18n::text_with("share-files-failed", &[("error", error.as_str().into())]);
             vec![title, Block::Note(&failed), checklist, buttons]
         }
-        ShareState::Running { url, code } => vec![
+        ShareState::Running { .. } => vec![
             title,
             sheet::text(da_i18n::text("share-files-body")),
-            checklist,
-            Block::Text(vec![Run {
-                text: url,
-                strong: true,
-            }]),
-            Block::Score {
-                value: code,
-                note: da_i18n::text("share-files-code"),
+            Block::Slot {
+                key: SHARE_SLOT,
+                height: files::CHECKLIST_HEIGHT + SHARE_CODE_GAP + SHARE_LABEL + SHARE_FIELD,
             },
             sheet::text(da_i18n::text("share-files-note")),
             buttons,
@@ -493,14 +496,111 @@ pub(super) fn share_files(
         let mut list = slot;
         if let ShareState::Running { url, code } = dialogs.share() {
             let draw = ctx.draw();
-            let square = RectF::new(slot.x, slot.y, slot.height, slot.height);
+            let side = draw.px(files::CHECKLIST_HEIGHT);
+            let square = RectF::new(slot.x, slot.y, side, side);
             qr(&mut out.items, &draw, square, &share_link(url, code));
-            let shift = slot.height + draw.px(SHARE_GAP);
-            list = RectF::new(slot.x + shift, slot.y, slot.width - shift, slot.height);
+            let shift = side + draw.px(SHARE_GAP);
+            list = RectF::new(slot.x + shift, slot.y, slot.width - shift, side);
+            let fields = RectF::new(
+                slot.x,
+                slot.y + side + draw.px(SHARE_CODE_GAP),
+                slot.width,
+                draw.px(SHARE_LABEL + SHARE_FIELD),
+            );
+            address_and_code(&mut out, &draw, fields, url, code);
         }
         checklist_in(ctx, &mut out, &extras.files, list);
     }
     out
+}
+
+/// The address of the page and the code of Share files side by side in `rect`, each under
+/// its label: the address in a box, the code in a dashed field with a slot for each digit,
+/// as the world seed.
+fn address_and_code(out: &mut SheetOut, draw: &Ctx<'_>, rect: RectF, url: &str, code: &str) {
+    let gap = draw.px(16.0);
+    let label_h = draw.px(SHARE_LABEL);
+    let field_h = draw.px(SHARE_FIELD);
+    let half = (rect.width - gap) / 2.0;
+    let address_label = da_i18n::text("share-files-address");
+    let code_label = da_i18n::text("share-files-code");
+    let address = RectF::new(rect.x, rect.y + label_h, half, field_h);
+    let code_box = RectF::new(rect.x + half + gap, rect.y + label_h, half, field_h);
+    for (words, x) in [(address_label, address.x), (code_label, code_box.x)] {
+        let label = Text::new(draw, words, FontRole::Ui, 14.0, text_color::MUTED);
+        out.items
+            .push(draw.text(x, rect.y + label_h / 2.0 - draw.px(2.0), label));
+    }
+    out.items.extend(crate::hud::draw::boxed(
+        address,
+        draw.px(12.0),
+        Paint::Solid(panel::P0),
+        Some((draw.px(1.0), panel::LINE)),
+    ));
+    let pad = draw.px(16.0);
+    let mut link = mono(draw, url, 17.0, 500);
+    link.max_width = Some((address.width - 2.0 * pad).max(1.0));
+    out.items
+        .push(draw.text(address.x + pad, address.center().y, link));
+    let stroke = draw.px(1.0);
+    out.items.push(DrawItem::Stroke {
+        shape: crate::hud::draw::round_rect(
+            crate::hud::draw::inset(code_box, stroke / 2.0),
+            draw.px(12.0) - stroke / 2.0,
+        ),
+        stroke: Stroke {
+            dash: Some(Dash {
+                on: draw.px(4.0),
+                off: draw.px(3.0),
+                offset: 0.0,
+            }),
+            ..Stroke::new(stroke, Paint::Solid(panel::LINE_DASHED))
+        },
+    });
+    // Each digit in the middle of its own slot; the slots share the width of the field.
+    #[expect(clippy::cast_precision_loss, reason = "a code of a few digits")]
+    let slot = (code_box.width - 2.0 * pad) / code.chars().count().max(1) as f32;
+    for (index, (at, digit)) in code.char_indices().enumerate() {
+        let digit = mono(draw, &code[at..at + digit.len_utf8()], 30.0, 700);
+        let width = draw.text_width(&digit);
+        #[expect(clippy::cast_precision_loss, reason = "a code of a few digits")]
+        let x = code_box.x + pad + slot * index as f32 + (slot - width) / 2.0;
+        out.items.push(draw.text(x, code_box.center().y, digit));
+    }
+    if let Some(dialog) = out.node.as_mut() {
+        let at = dialog.children.len().min(2);
+        let nodes = [
+            (
+                widget_id::SHARE_ADDRESS,
+                format!("{address_label}: {url}"),
+                address,
+            ),
+            (
+                widget_id::SHARE_CODE,
+                format!("{code_label}: {code}"),
+                code_box,
+            ),
+        ]
+        .map(|(id, name, place)| {
+            A11yNode::new(id, A11yRole::Label)
+                .with_name(&name)
+                .with_bounds(place.round_out())
+        });
+        dialog.children.splice(at..at, nodes);
+    }
+}
+
+/// Gold monospaced text, as the digits of the world seed.
+fn mono<'a>(draw: &Ctx<'_>, words: &'a str, size: f32, weight: u16) -> Text<'a> {
+    let base = Text::new(draw, words, FontRole::Ui, size, gold::LIGHT);
+    Text {
+        style: TextStyle {
+            family: FontFamily::Mono,
+            weight,
+            ..base.style
+        },
+        ..base
+    }
 }
 
 /// The address in the QR code: the page with the code, so that a phone needs no typing.

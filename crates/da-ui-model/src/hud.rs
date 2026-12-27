@@ -44,7 +44,7 @@ pub mod frame_graph;
 mod health;
 pub(crate) mod inventory;
 mod legend;
-mod paused;
+pub(crate) mod paused;
 mod play;
 pub mod roller;
 pub(crate) mod title;
@@ -227,8 +227,9 @@ pub struct HudState {
     /// `Play::muted`.
     pub muted: bool,
     pub paused: bool,
-    /// A save was just written: the banner "Game saved" shows.
-    pub saved: bool,
+    /// A save was just written: the banner "Game saved" shows, in this step of its
+    /// animation.
+    pub saved: Option<paused::SavedLook>,
     /// Push mode of the Siri Remote is on (a held Play/Pause): the selected-item panel says so.
     pub push_mode: bool,
     /// The part of the hold of Play/Pause for push mode (`RemoteInput::push_hold`), in
@@ -282,7 +283,7 @@ impl Default for HudState {
             map_available: false,
             muted: false,
             paused: false,
-            saved: false,
+            saved: None,
             push_mode: false,
             push_hold: None,
             bubble: None,

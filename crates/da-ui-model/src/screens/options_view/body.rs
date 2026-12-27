@@ -341,7 +341,11 @@ impl<'c> Body<'c> {
             } else {
                 self.items.push(focus_ring(&self.ctx, rect, radius));
             }
-        } else if self.hover == Some(id) {
+        } else if self.hover == Some(id)
+            && !matches!(node.role, A11yRole::Slider | A11yRole::Switch)
+        {
+            // A slider and a switch row show no hover look (the user, 2026-12-27): the knob
+            // is the control.
             let px = self.px(1.0);
             self.items
                 .extend(crate::focus_look::hover(rect, radius, px));

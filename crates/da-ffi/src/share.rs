@@ -13,6 +13,8 @@ pub struct ShareFolders {
     pub saves: String,
     pub thumbnails: String,
     pub game: String,
+    /// The game files inside the app (debug builds), read only.
+    pub bundled_game: Option<String>,
 }
 
 impl ShareFolders {
@@ -21,6 +23,7 @@ impl ShareFolders {
             saves: PathBuf::from(&self.saves),
             thumbnails: PathBuf::from(&self.thumbnails),
             game: PathBuf::from(&self.game),
+            bundled_game: self.bundled_game.as_ref().map(PathBuf::from),
             check: Arc::new(da_frontend::check_game_file),
         }
     }
@@ -49,7 +52,7 @@ pub fn qr_code(text: &str) -> Option<QrCode> {
 
 /// The texts of the page of the server, in the language of the UI now.
 pub(crate) fn page_texts() -> PageTexts {
-    const PLAIN: [&str; 11] = [
+    const PLAIN: [&str; 12] = [
         "web-share-title",
         "web-share-code-prompt",
         "web-share-code-wrong",
@@ -61,6 +64,7 @@ pub(crate) fn page_texts() -> PageTexts {
         "web-share-delete",
         "web-share-empty",
         "web-share-closed",
+        "web-share-in-app",
     ];
     const WITH_FILE: [&str; 4] = [
         "web-share-delete-ask",

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::UNIX_EPOCH;
 
-use crate::{MAX_WRONG_CODES, Shared, page};
+use crate::{Folders, MAX_WRONG_CODES, Shared, page};
 
 /// The largest body: a game file of the original is at most a few MB.
 const MAX_BODY: usize = 32 * 1024 * 1024;
@@ -201,11 +201,9 @@ fn route(request: &Request, shared: &Shared) -> Answer {
     let rest = &request.path["/api/".len()..];
     let folders = &shared.folders;
     match (request.method.as_str(), rest.split_once('/')) {
-        ("GET", None) if rest == "files" => Answer::new(
-            200,
-            "application/json; charset=utf-8",
-            files_json(&folders.saves, &folders.game),
-        ),
+        ("GET", None) if rest == "files" => {
+            Answer::new(200, "application/json; charset=utf-8", files_json(folders))
+        }
         (method, Some(("saves", name))) => {
             if !is_save_name(name) {
                 return Answer::text(422, "not a save name");
@@ -234,7 +232,10 @@ fn route(request: &Request, shared: &Shared) -> Answer {
                     None => return Answer::text(422, "the game has no use for it"),
                 }
             }
-            let path = folders.game.join(&name);
+            let path = match method {
+                "GET" => game_file(folders, &name),
+                _ => folders.game.join(&name),
+            };
             let answer = file_action(method, &path, &name, || {
                 write_file(&folders.game, &name, &request.body)
             });
@@ -309,6 +310,7 @@ struct Entry {
     name: String,
     size: u64,
     modified_ms: u128,
+    read_only: bool,
 }
 
 fn entries(folder: &Path, keep: fn(&str) -> bool) -> Vec<Entry> {
@@ -324,6 +326,7 @@ fn entries(folder: &Path, keep: fn(&str) -> bool) -> Vec<Entry> {
                 name,
                 size: meta.len(),
                 modified_ms: modified_ms(&meta),
+                read_only: false,
             })
         })
         .collect();
@@ -338,17 +341,61 @@ fn modified_ms(meta: &fs::Metadata) -> u128 {
         .map_or(0, |age| age.as_millis())
 }
 
-/// `{"saves":[{"name":…,"size":…,"modified":…}],"game":[…]}`.
-fn files_json(saves: &Path, game: &Path) -> String {
+/// The game file `name` (lowercase) to read: the one that the player gave, else the one
+/// inside the app with this name in any case.
+fn game_file(folders: &Folders, name: &str) -> PathBuf {
+    let given = folders.game.join(name);
+    if given.is_file() {
+        return given;
+    }
+    folders
+        .bundled_game
+        .as_deref()
+        .and_then(|bundled| {
+            entries(bundled, is_plain_name)
+                .into_iter()
+                .find(|entry| entry.name.eq_ignore_ascii_case(name))
+                .map(|entry| bundled.join(entry.name))
+        })
+        .unwrap_or(given)
+}
+
+/// The game files that the player gave, then those inside the app that the player did not
+/// give, read only and with lowercase names.
+fn game_entries(folders: &Folders) -> Vec<Entry> {
+    let mut list = entries(&folders.game, is_plain_name);
+    let bundled = folders
+        .bundled_game
+        .as_deref()
+        .map_or_default(|bundled| entries(bundled, is_plain_name));
+    for entry in bundled {
+        let name = entry.name.to_ascii_lowercase();
+        if !list
+            .iter()
+            .any(|given| given.name.eq_ignore_ascii_case(&name))
+        {
+            list.push(Entry {
+                name,
+                read_only: true,
+                ..entry
+            });
+        }
+    }
+    list
+}
+
+/// `{"saves":[{"name":…,"size":…,"modified":…,"readOnly":…}],"game":[…]}`.
+fn files_json(folders: &Folders) -> String {
     let list = |entries: Vec<Entry>| {
         entries
             .iter()
             .map(|entry| {
                 format!(
-                    "{{\"name\":{},\"size\":{},\"modified\":{}}}",
+                    "{{\"name\":{},\"size\":{},\"modified\":{},\"readOnly\":{}}}",
                     json_string(&entry.name),
                     entry.size,
-                    entry.modified_ms
+                    entry.modified_ms,
+                    entry.read_only
                 )
             })
             .collect::<Vec<_>>()
@@ -356,8 +403,8 @@ fn files_json(saves: &Path, game: &Path) -> String {
     };
     format!(
         "{{\"saves\":[{}],\"game\":[{}]}}",
-        list(entries(saves, is_save_name)),
-        list(entries(game, is_plain_name))
+        list(entries(&folders.saves, is_save_name)),
+        list(game_entries(folders))
     )
 }
 

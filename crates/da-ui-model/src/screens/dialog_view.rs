@@ -75,6 +75,9 @@ pub mod widget_id {
     pub const SAVE_OTHER: WidgetId = WidgetId(3182);
     pub const SAVE_FOLDER: WidgetId = WidgetId(3183);
     pub const SHARE_FILES: WidgetId = WidgetId(3184);
+    /// The address and the code of Share files (text, not controls).
+    pub const SHARE_ADDRESS: WidgetId = WidgetId(3185);
+    pub const SHARE_CODE: WidgetId = WidgetId(3186);
     /// The row `n` of the save picker is `SAVE_ROW_FIRST + n` (at most
     /// `saves::MAX_SAVES + 1` rows).
     pub const SAVE_ROW_FIRST: WidgetId = WidgetId(3200);
@@ -582,6 +585,14 @@ fn item_row_id(index: usize) -> WidgetId {
 /// (picture, name in the item font, gold selection), clipped to the slot, with the fade and
 /// the scroll bar of the inventory when the list is taller than the slot. The scroll keeps the
 /// focused row (else the selected row) in view.
+/// The fade and scroll bar of the list of `plan`, and the bar place for a press.
+pub(super) fn sheet_bar(out: &mut SheetOut, draw: &crate::hud::draw::Ctx<'_>, plan: &ListPlan) {
+    let bar = scroll_marks(&mut out.items, draw, plan, out.panel);
+    if let Some(list) = &mut out.list {
+        list.bar = bar;
+    }
+}
+
 fn items_list(ctx: &SheetCtx<'_>, out: &mut SheetOut, extras: &DialogExtras, z: i32) {
     let Some(slot) = out.slot(ITEMS_SLOT) else {
         return;
@@ -613,6 +624,7 @@ fn items_list(ctx: &SheetCtx<'_>, out: &mut SheetOut, extras: &DialogExtras, z: 
         offset: scroll / px,
         max: max_scroll / px,
         px,
+        bar: None,
     });
     #[expect(clippy::cast_precision_loss, reason = "at most 70 rows")]
     let rows: Vec<RectF> = (0..count)
@@ -669,7 +681,7 @@ fn items_list(ctx: &SheetCtx<'_>, out: &mut SheetOut, extras: &DialogExtras, z: 
         content,
         row: false,
     };
-    scroll_marks(&mut out.items, &draw, &plan, out.panel);
+    sheet_bar(out, &draw, &plan);
     if scroll > 0.0 {
         out.items.push(sheet::edge_fade(
             RectF::new(slot.x, slot.y, width, draw.px(ITEMS_TOP_FADE)),

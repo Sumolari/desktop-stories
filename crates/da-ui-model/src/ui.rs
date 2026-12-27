@@ -440,8 +440,8 @@ pub struct Ui {
     bubble_step: Option<f32>,
     /// The item whose name shows, and the end of the show.
     tooltip: Option<(usize, Duration)>,
-    /// The banner "Game saved" shows until this time.
-    saved_until: Option<Duration>,
+    /// The banner "Game saved" shows from this time, for [`SAVED_TIME`].
+    saved_at: Option<Duration>,
     /// The tiles in the atlas, in order. The atlas only takes tiles in, so that a tile that
     /// shows again needs no upload, and a new tile is a small upload.
     atlas_tiles: Vec<u16>,
@@ -518,7 +518,7 @@ impl Ui {
             inventory_scroll: 0.0,
             bubble_step: None,
             tooltip: None,
-            saved_until: None,
+            saved_at: None,
             system_language: da_i18n::Language::English,
             game_files: None,
             atlas_tiles: Vec::new(),
@@ -862,8 +862,11 @@ impl Ui {
         if self.tooltip.is_some_and(|(_, end)| time >= end) {
             self.tooltip = None;
         }
-        if self.saved_until.is_some_and(|end| time >= end) {
-            self.saved_until = None;
+        if self
+            .saved_at
+            .is_some_and(|start| time >= start + SAVED_TIME)
+        {
+            self.saved_at = None;
         }
         self.end_seed_copied(time);
     }
@@ -929,6 +932,7 @@ impl Ui {
                 &mut self.hud_cache,
             );
             self.build_screens(&mut out, play, &window.layout, &state);
+            hud::paused::raise_saved(&mut out.parts);
             // A screen with its own focus (the journal) sets it in its build: its lift
             // starts to rise in this frame, not fully lifted for one frame.
             self.follow_focus_look(&window.layout, state.input, time);
@@ -1301,6 +1305,9 @@ impl Ui {
             .push_hold(time)
             .map(|part| (part * 20.0).round() as u8 * 5);
         state.push_hold = hold;
+        state.saved = self
+            .saved_at
+            .map(|start| hud::paused::saved_look(time.saturating_sub(start), SAVED_TIME));
         state
     }
 

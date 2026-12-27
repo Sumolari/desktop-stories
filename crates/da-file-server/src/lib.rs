@@ -4,7 +4,8 @@
 //! files.
 //!
 //! The server runs on its own thread from [`FileServer::start`] until [`FileServer::stop`]
-//! or a drop. It reads and writes the two folders of [`Folders`] only. A game file goes in
+//! or a drop. It reads and writes the two folders of [`Folders`] only, and reads
+//! [`Folders::bundled_game`]. A game file goes in
 //! only when [`Folders::check`] accepts it; the app reads [`FileServer::take_changes`] to
 //! know that a folder changed.
 //!
@@ -47,6 +48,9 @@ pub struct Folders {
     pub thumbnails: PathBuf,
     /// The game files, with lowercase names.
     pub game: PathBuf,
+    /// The game files inside the app (debug builds), read only: the page lists those that
+    /// `game` does not have, with no delete.
+    pub bundled_game: Option<PathBuf>,
     pub check: Arc<GameFileCheck>,
 }
 

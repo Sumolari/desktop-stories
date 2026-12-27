@@ -50,7 +50,9 @@ use da_formats::help::Help as HelpFile;
 use da_input::KeyCode;
 
 pub use rich::{RichBuilder, RichLink, RichStyle, RichText, picture_texture};
-pub use scroll::{LINE_STEP, PAGE_PART, ScrollBox, dark_bar_colors, paper_bar_colors};
+pub use scroll::{
+    BAR_GRIP, BarPlace, LINE_STEP, PAGE_PART, ScrollBox, dark_bar_colors, paper_bar_colors,
+};
 
 use crate::a11y::{A11yAction, A11yLive, A11yNode, A11yRole, ScrollDirection};
 use crate::dialogs::{DialogButton, HelpNavigation, HelpPart, PageScroll, help_paragraphs};
@@ -818,6 +820,27 @@ impl HelpScreen {
     #[must_use]
     pub fn click(&self, id: WidgetId) -> PageInput {
         self.activate(id)
+    }
+
+    /// A press at `point` (device px) on a scroll bar, the bar of the open note first: the
+    /// bar (0 the page, 1 the note) and the grab for [`HelpScreen::bar_drag`].
+    pub fn bar_press(&mut self, point: PointF) -> Option<(usize, f32)> {
+        let grip = BAR_GRIP * self.k_or_one();
+        if self.note_rect.is_some()
+            && let Some(grab) = self.note_scroll.bar_press(point, grip)
+        {
+            return Some((1, grab));
+        }
+        self.page.bar_press(point, grip).map(|grab| (0, grab))
+    }
+
+    /// A drag of the thumb of the bar `bar` of [`HelpScreen::bar_press`]; true if it moved.
+    pub fn bar_drag(&mut self, bar: usize, y: f32, grab: f32) -> bool {
+        if bar == 1 {
+            self.note_scroll.bar_drag(y, grab)
+        } else {
+            self.page.bar_drag(y, grab)
+        }
     }
 
     /// A wheel turn at `point` (device px): it scrolls the note under the pointer, else the

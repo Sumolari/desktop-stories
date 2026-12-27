@@ -24,6 +24,7 @@ fn server(test: &str) -> (FileServer, PathBuf, MutexGuard<'static, ()>) {
         saves: root.join("Saves"),
         thumbnails: root.join("Thumbnails"),
         game: root.join("GameFiles"),
+        bundled_game: Some(root.join("Bundled")),
         check: Arc::new(|name: &str, bytes: &[u8]| {
             std::path::Path::new(name)
                 .extension()
@@ -193,6 +194,40 @@ fn a_game_file_goes_in_only_when_the_game_can_read_it() {
     assert_eq!(
         ask(&server, "DELETE", "/api/game/desktop.daw", code, b"").0,
         200
+    );
+}
+
+#[test]
+fn the_game_files_inside_the_app_can_be_downloaded_but_not_deleted() {
+    let (server, root, _turn) = server("bundled");
+    let code = server.code().to_owned();
+    let code = Some(code.as_str());
+    std::fs::create_dir_all(root.join("Bundled")).expect("a folder");
+    std::fs::write(root.join("Bundled/DESKTOP.DA_"), b"inside").expect("a file");
+    let (_, list) = ask(&server, "GET", "/api/files", code, b"");
+    assert!(
+        String::from_utf8(list)
+            .expect("json")
+            .contains(r#""name":"desktop.da_","size":6"#)
+    );
+    assert_eq!(
+        ask(&server, "GET", "/api/game/desktop.da_", code, b"").1,
+        b"inside"
+    );
+    assert_eq!(
+        ask(&server, "DELETE", "/api/game/desktop.da_", code, b"").0,
+        404
+    );
+    assert!(root.join("Bundled/DESKTOP.DA_").exists());
+    std::fs::create_dir_all(root.join("GameFiles")).expect("a folder");
+    std::fs::write(root.join("GameFiles/desktop.da_"), b"given").expect("a file");
+    let (_, list) = ask(&server, "GET", "/api/files", code, b"");
+    let list = String::from_utf8(list).expect("json");
+    assert_eq!(list.matches("desktop.da_").count(), 1);
+    assert!(list.contains(r#""readOnly":false"#));
+    assert_eq!(
+        ask(&server, "GET", "/api/game/desktop.da_", code, b"").1,
+        b"given"
     );
 }
 

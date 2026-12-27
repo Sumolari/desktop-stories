@@ -127,7 +127,7 @@ fn dialogs(dialog: DialogId, can_save: bool) -> Dialogs {
             let _ = dialogs.open(&mut core, &mut stack, dialog, time);
             dialogs.set_share(ShareState::Running {
                 url: "http://192.168.1.20:8080".to_owned(),
-                code: "4821".to_owned(),
+                code: "925372".to_owned(),
             });
         }
         _ => {
@@ -580,6 +580,36 @@ fn open_game_on_tv() {
     check_golden(
         "dialog-open-game-tv-1920x1080",
         &draw_picture(&picture, &dialogs(DialogId::OpenGame, true)),
+    );
+}
+
+/// Share files on the TV, in Spanish (its texts are longer): the whole sheet fits in the
+/// safe area of 1080p.
+#[test]
+fn share_files_on_tv() {
+    da_i18n::set_current(da_i18n::Language::Spanish);
+    let tv = Viewport::new(1920.0, 1080.0, 1.0)
+        .with_tv(true)
+        .with_safe_area(Insets {
+            top: 60.0,
+            right: 80.0,
+            bottom: 60.0,
+            left: 80.0,
+        });
+    let picture = Picture {
+        viewport: tv,
+        dialog: DialogId::ShareFiles,
+        can_save: true,
+        count: 0,
+        focus: dialog_view::widget_id::CLOSE,
+        xbox: true,
+        over_the_hud: false,
+        seed_spotlight: false,
+        lifted: true,
+    };
+    check_golden(
+        "dialog-share-files-tv-1920x1080",
+        &draw_picture(&picture, &dialogs(DialogId::ShareFiles, true)),
     );
 }
 

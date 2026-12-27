@@ -449,6 +449,8 @@ pub(super) struct Modal {
     options_drag: Option<(u64, f32, f32)>,
     /// A finger drag on the text of Help, About or the journal.
     page_drag: Option<PageDrag>,
+    /// A press on a scroll bar of the top screen holds its thumb.
+    bar_drag: Option<BarDrag>,
     /// The Music volume before `UiAction::Music` set it to 0.
     music_before: Option<u8>,
     /// The control of the Game tab that gets the focus when Options opens (the keys of
@@ -458,6 +460,15 @@ pub(super) struct Modal {
     fling: (Fling, PointF),
     /// The scroll that goes on after the finger of a drag lifted, at a point of the screen.
     glide: Option<(Glide, PointF)>,
+}
+
+/// A pointer that holds the thumb of a scroll bar: the bar of the top screen (Help has two)
+/// and the distance from the top of the thumb to the pointer, in device px.
+#[derive(Debug, Clone, Copy)]
+struct BarDrag {
+    pointer: u64,
+    bar: usize,
+    grab: f32,
 }
 
 /// A finger on a page that scrolls: past the tap distance, the text under the start of the
@@ -1299,7 +1310,7 @@ impl Ui {
                         picture,
                     });
                     self.requests.push(HostRequest::ListSaves);
-                    self.saved_until = Some(time + super::SAVED_TIME);
+                    self.saved_at = Some(time);
                 }
             }
         }
@@ -1355,6 +1366,7 @@ impl Ui {
             self.modal.items_drag = None;
             self.modal.options_drag = None;
             self.modal.page_drag = None;
+            self.modal.bar_drag = None;
             self.modal.glide = None;
             self.focus = None;
         }
@@ -2142,7 +2154,17 @@ impl Ui {
             && list.view.contains(point)
         {
             let offset = self.modal.items_scroll.unwrap_or(list.offset);
-            self.modal.items_scroll = Some((offset + delta).clamp(0.0, list.max));
+            self.set_items_scroll((offset + delta).clamp(0.0, list.max));
+        }
+    }
+
+    /// The list of a dialog (Items, the save picker) scrolls to `offset` CSS px. The list
+    /// is not in the view of the screens, so a change counts as an input of a page: the
+    /// screens are built again.
+    fn set_items_scroll(&mut self, offset: f32) {
+        if self.modal.items_scroll != Some(offset) {
+            self.modal.items_scroll = Some(offset);
+            self.modal.pages += 1;
         }
     }
 
@@ -2482,6 +2504,9 @@ impl Ui {
                 // A touch stops a glide, as on iOS.
                 self.modal.glide = None;
                 self.modal.fling = (Fling::default(), point);
+                if self.press_bar(top, sample.id, point) {
+                    return;
+                }
                 self.modal.press = under.map(|id| (sample.id, id));
                 // A control outside the panel (the layer of the seed pad) takes the press.
                 self.modal.outside_press = under
@@ -2496,6 +2521,7 @@ impl Ui {
                     self.options_input(play, input, time);
                 }
             }
+            PointerPhase::Move if self.drag_bar(sample.id, point) => {}
             PointerPhase::Move if self.items_drag(sample.id, point, time) => {}
             PointerPhase::Move if self.options_drag(play, sample.id, point, time) => {}
             PointerPhase::Move if self.page_drag(play, sample.id, point, time) => {}
@@ -2510,15 +2536,16 @@ impl Ui {
                 }
                 _ => {}
             },
+            PointerPhase::Up
+                if self
+                    .modal
+                    .bar_drag
+                    .is_some_and(|drag| drag.pointer == sample.id) =>
+            {
+                self.modal.bar_drag = None;
+            }
             PointerPhase::Up => {
-                let dragged = self.modal.items_drag.is_some()
-                    || self.modal.options_drag.is_some()
-                    || self.modal.page_drag.is_some();
-                if dragged {
-                    let (fling, start) = std::mem::take(&mut self.modal.fling);
-                    let k = self.dpr_f32() / self.scale_f32();
-                    self.modal.glide = fling.release(time, k).map(|glide| (glide, start));
-                }
+                self.start_glide(time);
                 self.modal.items_drag = None;
                 self.modal.page_drag = None;
                 if self.modal.outside_press.take() == Some(sample.id)
@@ -2552,14 +2579,7 @@ impl Ui {
                     }
                 }
             }
-            PointerPhase::Cancel => {
-                self.modal.press = None;
-                self.modal.outside_press = None;
-                self.modal.items_drag = None;
-                self.modal.options_drag = None;
-                self.modal.page_drag = None;
-                self.modal.glide = None;
-            }
+            PointerPhase::Cancel => self.cancel_pointer(),
             PointerPhase::Down | PointerPhase::Leave => {}
         }
     }
@@ -2605,6 +2625,83 @@ impl Ui {
         }
     }
 
+    /// The system took the pointer: no press and no drag goes on.
+    fn cancel_pointer(&mut self) {
+        self.modal.press = None;
+        self.modal.outside_press = None;
+        self.modal.items_drag = None;
+        self.modal.options_drag = None;
+        self.modal.page_drag = None;
+        self.modal.bar_drag = None;
+        self.modal.glide = None;
+    }
+
+    /// A drag ends: the scroll goes on with the speed of the last moves.
+    fn start_glide(&mut self, time: Duration) {
+        let dragged = self.modal.items_drag.is_some()
+            || self.modal.options_drag.is_some()
+            || self.modal.page_drag.is_some();
+        if dragged {
+            let (fling, start) = std::mem::take(&mut self.modal.fling);
+            let k = self.dpr_f32() / self.scale_f32();
+            self.modal.glide = fling.release(time, k).map(|glide| (glide, start));
+        }
+    }
+
+    /// A press at `point` on a scroll bar of the top screen: the thumb goes under the
+    /// pointer and follows it until the release. True when the press is on a bar.
+    fn press_bar(&mut self, top: Option<Top>, pointer: u64, point: PointF) -> bool {
+        let grabbed = match top {
+            Some(Top::Dialog(DialogId::Items | DialogId::SaveGame | DialogId::OpenGame)) => {
+                self.modal.items_list.and_then(|list| {
+                    let grip = crate::screens::help::BAR_GRIP * list.px;
+                    list.bar?.press(point, grip).map(|grab| (0, grab))
+                })
+            }
+            Some(Top::Help) => self.modal.help.bar_press(point),
+            Some(Top::About) => self.modal.about.bar_press(point).map(|grab| (0, grab)),
+            Some(Top::Options) => self.modal.options.bar_press(point).map(|grab| (0, grab)),
+            Some(Top::Dialog(_) | Top::Journal) | None => None,
+        };
+        let Some((bar, grab)) = grabbed else {
+            return false;
+        };
+        self.modal.bar_drag = Some(BarDrag { pointer, bar, grab });
+        self.move_bar(bar, point.y, grab);
+        true
+    }
+
+    /// A move of the pointer that holds a thumb. True when it holds one.
+    fn drag_bar(&mut self, pointer: u64, point: PointF) -> bool {
+        let Some(drag) = self.modal.bar_drag.filter(|drag| drag.pointer == pointer) else {
+            return false;
+        };
+        self.move_bar(drag.bar, point.y, drag.grab);
+        true
+    }
+
+    /// The thumb of the bar `bar` of the top screen goes to the pointer at `y`.
+    fn move_bar(&mut self, bar: usize, y: f32, grab: f32) {
+        let moved = match self.top() {
+            Some(Top::Help) => self.modal.help.bar_drag(bar, y, grab),
+            Some(Top::About) => self.modal.about.bar_drag(y, grab),
+            Some(Top::Options) => self.modal.options.bar_drag(y, grab),
+            Some(Top::Dialog(_)) => {
+                if let Some(list) = self.modal.items_list
+                    && let Some(place) = list.bar
+                {
+                    // The list scroll is in CSS px of the sheet.
+                    self.set_items_scroll(list.max * place.part(y, grab));
+                }
+                false
+            }
+            Some(Top::Journal) | None => false,
+        };
+        if moved {
+            self.modal.pages += 1;
+        }
+    }
+
     /// A move of the pointer that drags the Items list (answer D4). Past the tap distance
     /// the list follows the pointer, and the press selects no item. True when it drags.
     fn items_drag(&mut self, pointer: u64, point: PointF, time: Duration) -> bool {
@@ -2624,7 +2721,7 @@ impl Ui {
             return true;
         }
         self.modal.press = None;
-        self.modal.items_scroll = Some((start - moved / list.px).clamp(0.0, list.max));
+        self.set_items_scroll((start - moved / list.px).clamp(0.0, list.max));
         self.modal.fling.0.track(time, point.y);
         true
     }

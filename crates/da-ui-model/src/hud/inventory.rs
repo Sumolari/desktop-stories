@@ -267,7 +267,7 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
         }
     }
     items.push(DrawItem::PopClip);
-    scroll_marks(&mut items, ctx, &plan, rect);
+    let _bar = scroll_marks(&mut items, ctx, &plan, rect);
     out.push_part(part_id::INVENTORY, outset(rect, ctx.px(14.0)), items);
     out.hits.push(hit(widget_id::INVENTORY, view, 0, None));
     if let Some(prompt) = own_line {
@@ -503,9 +503,9 @@ pub(crate) fn scroll_marks(
     ctx: &Ctx<'_>,
     plan: &ListPlan,
     panel: RectF,
-) {
+) -> Option<crate::screens::help::BarPlace> {
     if plan.max_scroll <= 0.0 {
-        return;
+        return None;
     }
     let panel_right = panel.x + panel.width;
     let view = plan.view;
@@ -590,6 +590,7 @@ pub(crate) fn scroll_marks(
         shape: super::draw::round_rect(thumb, ctx.px(2.0)),
         paint: Paint::Solid(faded(text::LIGHT, 0.5)),
     });
+    Some(crate::screens::help::BarPlace { track, thumb })
 }
 
 /// The small health and weapon line of the compact portrait head; gives its left side.

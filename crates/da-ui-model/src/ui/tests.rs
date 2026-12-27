@@ -1233,6 +1233,7 @@ mod screens {
             offset: 0.0,
             max: 100.0,
             px: 1.0,
+            bar: None,
         });
         let wheel = |dy| InputEvent::Wheel {
             x: 500.0,
@@ -1378,19 +1379,41 @@ mod screens {
     #[test]
     fn a_save_shows_the_game_saved_banner_for_a_short_time() {
         let (mut ui, mut play, _) = desktop();
+        ui.open_options(&mut play, ms(1));
+        // Over Options too: the banner is the last part.
         let shows = |out: &FrameOut| {
             out.scene.as_ref().is_some_and(|scene| {
                 scene
                     .parts
-                    .iter()
-                    .any(|part| part.id == crate::hud::part_id::SAVED)
+                    .last()
+                    .is_some_and(|part| part.id == crate::hud::part_id::SAVED)
             })
         };
-        ui.saved_until = Some(ms(4) + super::SAVED_TIME);
+        ui.saved_at = Some(ms(4));
         let out = ui.frame(&mut play, ms(4));
         assert!(shows(&out), "the banner after the save");
         let out = ui.frame(&mut play, ms(4) + super::SAVED_TIME);
         assert!(!shows(&out), "the banner ends");
+    }
+
+    /// The banner slides in with an ease out, stays, then fades out.
+    #[test]
+    fn the_game_saved_banner_slides_in_and_fades_out() {
+        let look = |time| crate::hud::paused::saved_look(ms(time), super::SAVED_TIME);
+        let total = u64::try_from(super::SAVED_TIME.as_millis()).unwrap_or(u64::MAX);
+        assert!(look(0).slide.abs() < 1e-6 && (look(0).opacity - 1.0).abs() < 1e-6);
+        assert!(
+            look(100).slide > 100.0 / 350.0,
+            "ease out: fast at the start"
+        );
+        let middle = look(total / 2);
+        assert!((middle.slide - 1.0).abs() < 1e-6 && (middle.opacity - 1.0).abs() < 1e-6);
+        let near_end = look(total - 100);
+        assert!(
+            near_end.opacity > 0.0 && near_end.opacity < 0.5,
+            "fades out at the end"
+        );
+        assert!((near_end.slide - 1.0).abs() < 1e-6, "no slide out");
     }
 
     /// The picker of Save with `count` saves, newest first.
@@ -1450,6 +1473,12 @@ mod screens {
     #[test]
     fn the_wheel_scrolls_the_save_list() {
         let (mut ui, mut play) = save_picker(12);
+        // The picker reads one save each frame: with all read, only the wheel can change
+        // what the screens show (before, it did not build them again).
+        for step in 0..20 {
+            ui.frame(&mut play, ms(4 + step));
+        }
+        assert_eq!(ui.modal.dialogs.saves().next_missing(), None);
         let list = ui.modal.items_list.expect("the list of the picker");
         assert!(list.max > 0.0, "more rows than the list shows");
         let at = list.view.center();
@@ -1462,14 +1491,57 @@ mod screens {
                 dy: 3.0,
                 unit: crate::input::WheelUnit::Lines,
             },
-            ms(10),
+            ms(30),
         );
         assert!(ui.modal.items_scroll.is_some_and(|scroll| scroll > 0.0));
         let row = crate::screens::dialog_view::save_list::row_id(3);
         let before = center(&ui, row).y;
-        ui.frame(&mut play, ms(11));
-        ui.frame(&mut play, ms(12));
+        ui.frame(&mut play, ms(31));
         assert!(center(&ui, row).y < before, "the rows move up");
+    }
+
+    /// A press on the scroll bar of the save list moves the thumb there, and a drag moves it
+    /// with the pointer.
+    #[test]
+    fn the_scroll_bar_of_the_save_list_takes_presses_and_drags() {
+        let (mut ui, mut play) = save_picker(12);
+        for step in 0..20 {
+            ui.frame(&mut play, ms(4 + step));
+        }
+        let list = ui.modal.items_list.expect("the list of the picker");
+        let bar = list.bar.expect("a bar: more rows than the list shows");
+        let bottom = PointF::new(
+            bar.track.x + bar.track.width / 2.0,
+            bar.track.y + bar.track.height - 1.0,
+        );
+        ui.event(
+            &mut play,
+            pointer(PointerKind::Mouse, PointerPhase::Down, bottom),
+            ms(30),
+        );
+        let scroll = ui.modal.items_scroll.expect("a press on the track scrolls");
+        assert!((scroll - list.max).abs() < 0.5, "the end of the list");
+        let middle = PointF::new(bottom.x, bar.track.y + bar.track.height / 2.0);
+        ui.event(
+            &mut play,
+            pointer(PointerKind::Mouse, PointerPhase::Move, middle),
+            ms(31),
+        );
+        let scroll = ui.modal.items_scroll.expect("a scroll");
+        assert!(
+            scroll > 0.0 && scroll < list.max,
+            "the thumb follows the pointer"
+        );
+        ui.event(
+            &mut play,
+            pointer(PointerKind::Mouse, PointerPhase::Up, middle),
+            ms(32),
+        );
+        assert_eq!(
+            ui.screens(),
+            [ScreenId::Dialog(DialogId::SaveGame)],
+            "nothing else"
+        );
     }
 
     /// Delete (the button, or the Delete key) asks in a dialog with the save; Cancel goes
@@ -3488,6 +3560,73 @@ fn the_frame_graph_needs_debug_mode_and_changes_at_most_each_step() {
     assert_eq!(again, after, "no new snapshot inside the step");
     play.set_toggle(da_frontend::Toggle::FrameStats, false);
     assert_eq!(ui.hud_state(&play, ms(400)).frame_graph, None, "toggle off");
+}
+
+/// The first switch in the accessibility tree.
+fn first_switch(node: &crate::a11y::A11yNode) -> Option<WidgetId> {
+    if node.role == crate::a11y::A11yRole::Switch {
+        return Some(node.id);
+    }
+    node.children.iter().find_map(first_switch)
+}
+
+/// A slider and a switch row of Options show no hover look; a tab of Options does.
+#[test]
+fn a_slider_and_a_switch_get_no_hover_look() {
+    let (mut ui, mut play, _) = desktop();
+    ui.open_options(&mut play, ms(1));
+    ui.frame(&mut play, ms(2));
+    let hover_borders = |out: &FrameOut| {
+        out.scene
+            .as_ref()
+            .expect("a new scene")
+            .parts
+            .iter()
+            .flat_map(|part| &part.items)
+            .filter(|item| {
+                matches!(item, crate::DrawItem::Stroke { stroke, .. }
+                    if stroke.paint == crate::Paint::Solid(crate::focus_look::HOVER_LINE))
+            })
+            .count()
+    };
+    let slider = center(
+        &ui,
+        WidgetId(crate::screens::options_view::ids::VOLUME_FIRST),
+    );
+    ui.event(
+        &mut play,
+        pointer(PointerKind::Mouse, PointerPhase::Move, slider),
+        ms(10),
+    );
+    let out = ui.frame(&mut play, ms(11));
+    assert_eq!(hover_borders(&out), 0, "no hover on the slider");
+    let game_tab = center(
+        &ui,
+        WidgetId(crate::screens::options_view::ids::TAB_FIRST + 1),
+    );
+    click(&mut ui, &mut play, game_tab, ms(12));
+    ui.frame(&mut play, ms(13));
+    let switch = ui
+        .last_root
+        .as_ref()
+        .and_then(first_switch)
+        .expect("a switch row in the Game tab");
+    let at = center(&ui, switch);
+    ui.event(
+        &mut play,
+        pointer(PointerKind::Mouse, PointerPhase::Move, at),
+        ms(14),
+    );
+    let out = ui.frame(&mut play, ms(15));
+    assert_eq!(hover_borders(&out), 0, "no hover on the switch row");
+    let button = center(&ui, WidgetId(crate::screens::options_view::ids::TAB_FIRST));
+    ui.event(
+        &mut play,
+        pointer(PointerKind::Mouse, PointerPhase::Move, button),
+        ms(20),
+    );
+    let out = ui.frame(&mut play, ms(21));
+    assert_eq!(hover_borders(&out), 1, "a hover on a tab");
 }
 
 /// The hover look of the journal tabs and buttons is in the focus mark, over the pictures

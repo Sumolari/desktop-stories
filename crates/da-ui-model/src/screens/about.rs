@@ -22,7 +22,9 @@ mod tests;
 
 use da_input::KeyCode;
 
-use super::help::{PageInput, PageOut, RichBuilder, RichStyle, ScrollBox, dark_bar_colors};
+use super::help::{
+    BAR_GRIP, PageInput, PageOut, RichBuilder, RichStyle, ScrollBox, dark_bar_colors,
+};
 use crate::a11y::{A11yAction, A11yNode, A11yRole, A11yValue, ScrollDirection};
 use crate::dialogs::{DialogButton, PageScroll};
 use crate::hit::FocusDirection;
@@ -462,6 +464,18 @@ impl AboutScreen {
     #[must_use]
     pub fn click(&self, id: WidgetId) -> PageInput {
         Self::activate(id)
+    }
+
+    /// A press at `point` (device px) on the scroll bar of the notices: the grab for
+    /// [`AboutScreen::bar_drag`].
+    pub fn bar_press(&mut self, point: PointF) -> Option<f32> {
+        let k = if self.k > 0.0 { self.k } else { 1.0 };
+        self.scroll.bar_press(point, BAR_GRIP * k)
+    }
+
+    /// A drag of the thumb that [`AboutScreen::bar_press`] grabbed; true if it moved.
+    pub fn bar_drag(&mut self, y: f32, grab: f32) -> bool {
+        self.scroll.bar_drag(y, grab)
     }
 
     /// A wheel turn at `point`: it scrolls the notices when the pointer is over them.
