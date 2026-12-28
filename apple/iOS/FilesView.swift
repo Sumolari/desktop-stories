@@ -1,7 +1,7 @@
 import UIKit
 import UniformTypeIdentifiers
 
-/// The full screen that asks for the files of the original game (design B of the files
+/// The full screen that asks for the files of the original game (design A2 of the files
 /// screen): a drop place that also opens the file box, a checklist of the files that the
 /// player gave, and Play, which starts the game when both needed files are there. The
 /// whole screen takes dropped files and folders (for example from the Files app in Split
@@ -34,9 +34,6 @@ final class FilesView: UIView, UIDropInteractionDelegate {
         drop = DropPlace(kind: state.kind)
         super.init(frame: .zero)
         backgroundColor = Palette.background
-        if Palette.game == nil {
-            layer.addSublayer(lights)
-        }
         addInteraction(UIDropInteraction(delegate: self))
 
         let words = state.header(changes: changes, intro: Texts.text("apple-files-intro-device"))
@@ -144,7 +141,7 @@ final class FilesView: UIView, UIDropInteractionDelegate {
 
     /// The phone layout: one column, the header at the top, Play at the bottom, and equal
     /// spaces between them. The wide layout (iPad, a large window): the desktop layout of
-    /// design B in the middle of the screen, the drop place beside the checklist, and Play
+    /// design A2 in the middle of the screen, the drop place beside the checklist, and Play
     /// at the right.
     private static func isWide(_ size: CGSize) -> Bool { size.width >= 700 && size.height >= 560 }
 
@@ -167,7 +164,6 @@ final class FilesView: UIView, UIDropInteractionDelegate {
         setWide(Self.isWide(bounds.size))
         note.preferredMaxLayoutWidth = listWidth
         super.layoutSubviews()
-        lights.frame = bounds
     }
 
     /// The width of the checklist: the full column, or one half of it in the wide layout.
@@ -175,8 +171,6 @@ final class FilesView: UIView, UIDropInteractionDelegate {
         let column = min(readable.constant, safeAreaLayoutGuide.layoutFrame.width - 48)
         return wide == true ? (column - body.spacing) / 2 : column
     }
-
-    private let lights = GamePictures.Lights()
 
     private func setWide(_ wide: Bool) {
         guard wide != self.wide else { return }
@@ -216,12 +210,12 @@ final class FilesView: UIView, UIDropInteractionDelegate {
 
     private func note(_ note: (game: UiGame, lines: [String])) -> UIView {
         let lines = note.lines.enumerated().map { index, line in
-            gameLabel(line, Fonts.text(16), index == 0 ? Palette.text : Palette.secondary)
+            gameLabel(line, Fonts.text(16), index == 0 && note.lines.count > 1 ? Palette.text : Palette.secondary)
         }
         let column = UIStackView(arrangedSubviews: lines)
         column.axis = .vertical
         let row = UIStackView(
-            arrangedSubviews: [GameIcon(game: note.game, size: lines.count > 1 ? 28 : 20), column])
+            arrangedSubviews: [GameIcon(game: note.game, size: lines.count > 1 ? 28 : 20, color: Palette.secondary), column])
         row.spacing = 10
         row.alignment = .center
         return row
@@ -290,7 +284,7 @@ private final class GameCard: UIView {
         let spaceHeight = space.heightAnchor.constraint(equalToConstant: 12)
         spaceHeight.priority = .init(700)
         let column = UIStackView(arrangedSubviews: [
-            GameIcon(game: game, size: 64), name, contents, space, use,
+            GameIcon(game: game, size: 64, color: Palette.accent(of: game)), name, contents, space, use,
         ])
         column.axis = .vertical
         column.alignment = .center
@@ -327,7 +321,7 @@ private final class DropPlace: UIControl {
         border.lineWidth = 2
         border.lineDashPattern = [8, 6]
         layer.addSublayer(border)
-        let icon = GameIcon(game: Palette.game, size: 40)
+        let icon = GameIcon(game: Palette.game, size: 40, color: Palette.gold)
         let choose = Texts.text(
             kind == .mixed ? "apple-files-mixed-choose" : "apple-files-choose-folder")
         let title = gameLabel(

@@ -151,8 +151,6 @@ pub fn skin_color(game: Option<UiGame>, rgb: u32) -> u32 {
 /// A filled shape of the icon of a game, in a box of 24 × 24 units.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct UiIconShape {
-    /// The color `0xRRGGBB`.
-    pub color: u32,
     pub steps: Vec<UiPathStep>,
 }
 
@@ -186,7 +184,6 @@ pub fn game_icon(game: UiGame) -> Vec<UiIconShape> {
     da_ui_model::game_icon::shapes(game.into())
         .iter()
         .map(|shape| UiIconShape {
-            color: u32::from_be_bytes([0, shape.color[0], shape.color[1], shape.color[2]]),
             steps: shape
                 .commands(|at| at)
                 .into_iter()

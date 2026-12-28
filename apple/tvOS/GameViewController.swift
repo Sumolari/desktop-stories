@@ -246,7 +246,7 @@ final class GameViewController: GCEventViewController {
     }
 }
 
-/// The screen with no game files (design B of the files screen, for the TV): the QR code of
+/// The screen with no game files (design A2 of the files screen, for the TV): the QR code of
 /// the page of the file server, its address and its code at the left; the checklist of the
 /// files that are there and Play at the right.
 final class MissingFilesView: UIView {
@@ -268,9 +268,6 @@ final class MissingFilesView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = Palette.background
-        if Palette.game == nil {
-            layer.addSublayer(lights)
-        }
         let title = UILabel()
         title.attributedText = gameTitle(
             Palette.game?.name ?? Texts.text("apple-files-title"))
@@ -324,13 +321,6 @@ final class MissingFilesView: UIView {
     }
 
     required init?(coder: NSCoder) { nil }
-
-    private let lights = GamePictures.Lights()
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        lights.frame = bounds
-    }
 
     /// Shows the server (or why it does not run), the files that are there, and `problem`.
     func show(share: FileShare, given: UiGameFiles, problem: String?) {

@@ -40,9 +40,9 @@ func gameTitle(_ text: String, color: UIColor = Palette.title) -> NSAttributedSt
 
 /// The icon of a game, or of the two games side by side.
 final class GameIcon: UIView {
-    init(game: UiGame?, size: CGFloat) {
+    init(game: UiGame?, size: CGFloat, color: UIColor) {
         super.init(frame: .zero)
-        layer.addSublayer(GamePictures.icons(for: game, size: size))
+        layer.addSublayer(GamePictures.icons(for: game, size: size, color: color.cgColor))
         NSLayoutConstraint.activate([
             widthAnchor.constraint(equalToConstant: GamePictures.width(for: game, size: size)),
             heightAnchor.constraint(equalToConstant: size),
@@ -151,7 +151,7 @@ final class CheckRow: UIView {
         value.isHidden = needed
         icon.isHidden = mixed == nil
         icon.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        if let mixed { icon.addArrangedSubview(GameIcon(game: mixed, size: Sizes.of(20))) }
+        if let mixed { icon.addArrangedSubview(GameIcon(game: mixed, size: Sizes.of(20), color: Palette.secondary)) }
         nameLabel.font = Fonts.text(17, weight: needed || mixed != nil ? 600 : 400)
         mark.image = UIImage(
             systemName: mixed != nil ? "xmark.circle" : done ? "checkmark.circle" : "circle.dashed")

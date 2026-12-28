@@ -383,20 +383,18 @@ struct FilesState {
         }
     }
 
-    /// The games of the mixed files with their names, or the file that has no use.
+    /// The file that has no use, or the names of the two games while the game is not known.
     var notes: [(game: UiGame, lines: [String])] {
-        guard error == nil else { return [] }
-        switch kind {
-        case .choice: return []
-        case .mixed: return [UiGame.indianaJones, .yodaStories].map { ($0, [$0.name]) }
-        case .list:
-            guard let file = stored.notUsed, let game = gameOfFile(name: file) else { return [] }
-            let from = switch game {
-            case .indianaJones: Texts.text("apple-files-from-indy")
-            case .yodaStories: Texts.text("apple-files-from-yoda")
-            }
-            return [(game, [Texts.text("apple-files-not-used", file), from])]
+        guard error == nil, kind != .choice else { return [] }
+        guard given.game != nil else {
+            return [UiGame.indianaJones, .yodaStories].map { ($0, [$0.name]) }
         }
+        guard let file = stored.notUsed, let game = gameOfFile(name: file) else { return [] }
+        let from = switch game {
+        case .indianaJones: Texts.text("apple-files-from-indy")
+        case .yodaStories: Texts.text("apple-files-from-yoda")
+        }
+        return [(game, [Texts.text("apple-files-not-used", file), from])]
     }
 }
 

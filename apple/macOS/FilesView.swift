@@ -1,7 +1,7 @@
 import AppKit
 
 /// The screen that asks for the files of the original game, in a small window before the
-/// game window (design B of the files screen): a drop place for the game folder or single
+/// game window (design A2 of the files screen): a drop place for the game folder or single
 /// files, with a button for the file box, and a checklist of the files that the player
 /// gave. The whole view takes dropped files and folders (the app keeps only the game
 /// files); the app icon in the Dock takes them too (`AppDelegate`). Play starts the game
@@ -38,9 +38,6 @@ final class FilesView: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = Palette.background.cgColor
-        if Palette.game == nil {
-            layer?.addSublayer(lights)
-        }
         registerForDraggedTypes([.fileURL])
 
         let words = state.header(
@@ -134,13 +131,6 @@ final class FilesView: NSView {
         fatalError("the files view is made in code")
     }
 
-    private let lights = GamePictures.Lights()
-
-    override func layout() {
-        super.layout()
-        lights.frame = bounds
-    }
-
     /// Shows the files that the player gave until now, and an error, if any.
     func show(_ state: FilesState) {
         let given = state.given
@@ -165,14 +155,14 @@ final class FilesView: NSView {
 
     private func note(_ note: (game: UiGame, lines: [String])) -> NSView {
         let lines = note.lines.enumerated().map { index, line in
-            label(line, Fonts.text(15), index == 0 ? Palette.text : Palette.secondary)
+            label(line, Fonts.text(15), index == 0 && note.lines.count > 1 ? Palette.text : Palette.secondary)
         }
         let column = NSStackView(views: lines)
         column.orientation = .vertical
         column.alignment = .leading
         column.spacing = 0
         let row = NSStackView(
-            views: [GameIcon(game: note.game, size: lines.count > 1 ? 28 : 20), column])
+            views: [GameIcon(game: note.game, size: lines.count > 1 ? 28 : 20, color: Palette.secondary), column])
         row.spacing = 8
         return row
     }
@@ -226,10 +216,10 @@ private func label(_ text: String, _ font: NSFont, _ color: NSColor,
 
 /// The icon of a game, or of the two games side by side.
 private final class GameIcon: NSView {
-    init(game: UiGame?, size: CGFloat) {
+    init(game: UiGame?, size: CGFloat, color: NSColor) {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.addSublayer(GamePictures.icons(for: game, size: size))
+        layer?.addSublayer(GamePictures.icons(for: game, size: size, color: color.cgColor))
         NSLayoutConstraint.activate([
             widthAnchor.constraint(equalToConstant: GamePictures.width(for: game, size: size)),
             heightAnchor.constraint(equalToConstant: size),
@@ -265,7 +255,7 @@ private final class GameCard: NSView {
         let space = NSView()
         space.setContentHuggingPriority(.init(1), for: .vertical)
         let column = NSStackView(
-            views: [GameIcon(game: game, size: 64), name, contents, space, use])
+            views: [GameIcon(game: game, size: 64, color: Palette.accent(of: game)), name, contents, space, use])
         column.orientation = .vertical
         column.spacing = 12
         column.setCustomSpacing(0, after: contents)
@@ -302,7 +292,7 @@ private final class DropPlace: NSView {
         border.lineWidth = 2
         border.lineDashPattern = [8, 6]
         layer?.addSublayer(border)
-        let icon = GameIcon(game: Palette.game, size: 40)
+        let icon = GameIcon(game: Palette.game, size: 40, color: Palette.gold)
         let title = label(
             Palette.game?.name ?? (kind == .mixed
                 ? Texts.text("apple-files-mixed-drop") : Texts.text("apple-files-drop-folder")),
@@ -426,7 +416,7 @@ private final class CheckRow: NSView {
         badge.isHidden = !needed
         value.isHidden = needed
         icon.isHidden = mixed == nil
-        icon.setViews(mixed.map { [GameIcon(game: $0, size: 20)] } ?? [], in: .leading)
+        icon.setViews(mixed.map { [GameIcon(game: $0, size: 20, color: Palette.secondary)] } ?? [], in: .leading)
         nameLabel.font = Fonts.text(16, weight: needed || mixed != nil ? 600 : 400)
         mark.image = NSImage(
             systemSymbolName: mixed != nil ? "xmark.circle" : done ? "checkmark.circle" : "circle.dashed",

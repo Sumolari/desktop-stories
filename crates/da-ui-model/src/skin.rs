@@ -13,6 +13,7 @@
 use da_formats::GameKind;
 
 use crate::fog::FogTone;
+use crate::theme::{gold, panel, text};
 use crate::{DrawItem, GradientStop, Paint, Part, Rgba};
 
 /// The look of the UI.
@@ -64,6 +65,20 @@ const DEEP_SPACE: Tones = Tones {
     accent_lift: 0.139,
 };
 
+/// The colors of the files screen A2 (the user, 2026-12-28) for the colors of [`crate::theme`].
+/// The other colors of the neutral skin come from its [`Tones`].
+const GRAPHITE: [(Rgba, Rgba); 9] = [
+    (panel::P0, Rgba::rgb(0x15, 0x16, 0x1A)),
+    (panel::P1, Rgba::rgb(0x1C, 0x1E, 0x24)),
+    (panel::LINE, Rgba::rgb(0x30, 0x33, 0x3C)),
+    (panel::LINE_STRONG, Rgba::rgb(0x5C, 0x62, 0x70)),
+    (panel::LINE_DASHED, Rgba::rgb(0x5C, 0x62, 0x70)),
+    (gold::GOLD, Rgba::rgb(0xDD, 0xE1, 0xEA)),
+    (gold::LIGHT, Rgba::rgb(0xF4, 0xF5, 0xF8)),
+    (text::LIGHT, Rgba::rgb(0xEC, 0xED, 0xF1)),
+    (text::MUTED, Rgba::rgb(0xA6, 0xAB, 0xB8)),
+];
+
 const NEUTRAL: Tones = Tones {
     neutral_hue: 226.0,
     neutral_saturation: [0.5, 0.4, 0.3],
@@ -106,6 +121,15 @@ impl Skin {
         let Some(tones) = self.tones() else {
             return color;
         };
+        let exact = GRAPHITE.iter().find(|(from, _)| {
+            self == Self::Neutral && (from.r, from.g, from.b) == (color.r, color.g, color.b)
+        });
+        if let Some((_, graphite)) = exact {
+            return Rgba {
+                a: color.a,
+                ..*graphite
+            };
+        }
         if KEPT.contains(&[color.r, color.g, color.b]) {
             return color;
         }
@@ -248,7 +272,7 @@ fn from_hsl(hue: f32, saturation: f32, lightness: f32, a: u8) -> Rgba {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::{danger, done, gold, ink, panel, paper, text};
+    use crate::theme::{danger, done, ink, paper};
 
     /// The WCAG contrast ratio of two opaque colors.
     fn contrast(one: Rgba, other: Rgba) -> f32 {
@@ -299,6 +323,16 @@ mod tests {
             assert_eq!(space.color(kept), kept);
         }
         assert_eq!(space.color(gold::BAND).a, gold::BAND.a);
+    }
+
+    #[test]
+    fn the_neutral_skin_has_the_colors_of_the_files_screen() {
+        assert_eq!(Skin::Neutral.color(panel::P0), Rgba::rgb(0x15, 0x16, 0x1A));
+        let faded = Skin::Neutral.color(Rgba {
+            a: 26,
+            ..gold::GOLD
+        });
+        assert_eq!((faded.r, faded.g, faded.b, faded.a), (0xDD, 0xE1, 0xEA, 26));
     }
 
     #[test]

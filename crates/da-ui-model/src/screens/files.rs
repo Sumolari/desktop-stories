@@ -1,4 +1,4 @@
-//! The screen that asks for the files of the original game (design B of the files screen, as
+//! The screen that asks for the files of the original game (design A2 of the files screen, as
 //! `apple/macOS/FilesView.swift` and `web/app/files-screen.js`): a drop place with the buttons
 //! of the file boxes, a checklist of the files that the player gave, and Play. With two complete
 //! games, a card for each game takes the place of the drop place and the checklist.
@@ -14,10 +14,10 @@ use crate::hud::too_small::wrap_words;
 use crate::input::{InputEvent, PointerButton, PointerPhase};
 use crate::layout::{Viewport, compute_layout};
 use crate::skin::Skin;
-use crate::theme::{FontRole, done, faded, gold, ink, panel, rgba, text as text_color};
+use crate::theme::{FontRole, done, gold, ink, panel, rgba, text as text_color};
 use crate::{
-    Dash, DrawItem, FontFamily, GradientStop, IntRect, Layer, LineCap, LineJoin, Paint, Part,
-    PartId, PathCmd, PointF, RectF, Rgba, Scene, Shape, Stroke,
+    Dash, DrawItem, FontFamily, IntRect, Layer, LineCap, LineJoin, Paint, Part, PartId, PathCmd,
+    PointF, RectF, Rgba, Scene, Shape, Stroke,
 };
 
 pub const PART: PartId = PartId(270);
@@ -428,9 +428,6 @@ impl FilesScreen {
         }];
         items.append(&mut draw.items);
         skin.paint_items(&mut items);
-        if skin == Skin::Neutral {
-            items.splice(1..1, game_lights(RectF::from(bounds)));
-        }
         items.append(&mut draw.own);
         Scene {
             parts: vec![Part {
@@ -466,7 +463,14 @@ impl FilesScreen {
             ));
             let middle = x + width / 2.0;
             let mut y = top + CARD_PADDING;
-            draw.game_icon(game, CARD_ICON, middle - CARD_ICON / 2.0, y);
+            draw.game_icon(
+                game,
+                game_color(game),
+                CARD_ICON,
+                middle - CARD_ICON / 2.0,
+                y,
+            );
+            draw.own.extend(draw.items.pop());
             y += CARD_ICON + CARD_GAP;
             let mut name = draw.words(game_name(game), FontRole::Ui, 20.0, game_color(game));
             name.style.weight = 700;
@@ -554,10 +558,10 @@ impl FilesScreen {
         let middle = rect.x + rect.width / 2.0;
         match self.given.game {
             None => {
-                draw.game_icon(GameKind::Indy, icon, middle - 48.0, y);
-                draw.game_icon(GameKind::Yoda, icon, middle + 8.0, y);
+                draw.game_icon(GameKind::Indy, gold::GOLD, icon, middle - 48.0, y);
+                draw.game_icon(GameKind::Yoda, gold::GOLD, icon, middle + 8.0, y);
             }
-            Some(game) => draw.game_icon(game, icon, middle - 20.0, y),
+            Some(game) => draw.game_icon(game, gold::GOLD, icon, middle - 20.0, y),
         }
         y += icon + 8.0;
         for (words, size, color) in parts {
@@ -632,15 +636,16 @@ impl FilesScreen {
         y + height
     }
 
-    /// At the left of the bottom row: the games of mixed files, or the file that has no use.
+    /// At the left of the bottom row: the file that has no use, or the two games while the game is
+    /// not known.
     fn note(&self, draw: &mut Drawing<'_>, middle: f32) {
         const ICON: f32 = 28.0;
         const LINE: f32 = 15.0 * LINE_HEIGHT_EM;
-        if self.given.mixed() {
+        if self.given.game.is_none() {
             let mut x = SIDE;
             for game in [GameKind::Indy, GameKind::Yoda] {
-                draw.game_icon(game, 20.0, x, middle - 10.0);
-                let name = draw.words(game_name(game), FontRole::Ui, 15.0, text_color::LIGHT);
+                draw.game_icon(game, text_color::MUTED, 20.0, x, middle - 10.0);
+                let name = draw.words(game_name(game), FontRole::Ui, 15.0, text_color::MUTED);
                 let width = draw.ctx.text_width(&name) / draw.ctx.s;
                 draw.line(name, x + 28.0, middle - LINE / 2.0);
                 x += 28.0 + width + 18.0;
@@ -654,7 +659,7 @@ impl FilesScreen {
         else {
             return;
         };
-        draw.game_icon(game, ICON, SIDE, middle - ICON / 2.0);
+        draw.game_icon(game, text_color::MUTED, ICON, SIDE, middle - ICON / 2.0);
         let file = da_i18n::text_with("apple-files-not-used", &[("file", file.into())]);
         let from = da_i18n::text(match game {
             GameKind::Indy => "apple-files-from-indy",
@@ -744,31 +749,6 @@ fn choice_words(given: &Given) -> String {
 /// The color of a game: the accent of its skin.
 fn game_color(game: GameKind) -> Rgba {
     Skin::of(game).color(gold::GOLD)
-}
-
-/// A light of each game from its own corner of the screen, while the game is not known.
-fn game_lights(area: RectF) -> Vec<DrawItem> {
-    let light = |game, center| DrawItem::Fill {
-        shape: Shape::Rect(area),
-        paint: Paint::Radial {
-            center,
-            radius: area.width * 0.6,
-            stops: vec![
-                GradientStop {
-                    offset: 0.0,
-                    color: faded(game_color(game), 0.28),
-                },
-                GradientStop {
-                    offset: 1.0,
-                    color: faded(game_color(game), 0.0),
-                },
-            ],
-        },
-    };
-    vec![
-        light(GameKind::Indy, PointF::new(area.x, area.y + area.height)),
-        light(GameKind::Yoda, PointF::new(area.x + area.width, area.y)),
-    ]
 }
 
 impl Drawing<'_> {
@@ -871,7 +851,7 @@ impl Drawing<'_> {
                 let mut value = self.words(name, FontRole::Ui, 13.0, ink::NO_ENTRY);
                 value.style.family = FontFamily::Mono;
                 let start = self.value(value, end, middle);
-                self.game_icon(game, 20.0, start - 30.0, middle - 10.0);
+                self.game_icon(game, text_color::MUTED, 20.0, start - 30.0, middle - 10.0);
                 start - 30.0
             }
             RowState::Count(_) | RowState::InSounds | RowState::Optional => {
@@ -945,15 +925,15 @@ impl Drawing<'_> {
     }
 
     /// The icon of a game, `size` CSS px high and wide.
-    fn game_icon(&mut self, game: GameKind, size: f32, x: f32, y: f32) {
+    fn game_icon(&mut self, game: GameKind, color: Rgba, size: f32, x: f32, y: f32) {
         let unit = size / game_icon::SIZE;
         let place =
             |at: PointF| PointF::new(self.ctx.px(x + at.x * unit), self.ctx.px(y + at.y * unit));
-        self.own
-            .extend(game_icon::shapes(game).iter().map(|shape| DrawItem::Fill {
-                shape: Shape::Path(shape.commands(place)),
-                paint: Paint::Solid(shape.paint_color()),
-            }));
+        let shapes = game_icon::shapes(game).iter();
+        self.items.push(DrawItem::Fill {
+            shape: Shape::Path(shapes.flat_map(|shape| shape.commands(place)).collect()),
+            paint: Paint::Solid(color),
+        });
     }
 
     /// Open lines through points from (`x`, `y`).

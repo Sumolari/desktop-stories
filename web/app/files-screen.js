@@ -1,4 +1,4 @@
-// The screen that asks for the files of the original game (design B of the files screen, as
+// The screen that asks for the files of the original game (design A2 of the files screen, as
 // in the Apple apps): a drop place with buttons that open the file box, a checklist of the
 // files that the player gave, and Play, which starts when both needed files are there. The
 // whole page takes dropped files and folders, with their subfolders; the screen keeps only
@@ -126,10 +126,8 @@ export function createFilesScreen({ root, debug, onPlay, onCancel, language }) {
       style.setProperty(`--${name}`, WebGame.skin_color(game ?? "", color));
     }
     for (const name of GAMES) {
-      style.setProperty(`--${name}`, WebGame.skin_color(name, COLORS.gold));
       $(`icon-${name}`).toggleAttribute("hidden", Boolean(game) && game !== name);
     }
-    root.classList.toggle("two-games", !game);
     root.classList.toggle("mixed", mixed);
     const drop = mixed ? "apple-files-mixed-drop" : "web-files-drop";
     $("drop-title").textContent = game ? gameName(game) : text(words, drop);
@@ -198,11 +196,11 @@ export function createFilesScreen({ root, debug, onPlay, onCancel, language }) {
     $("choice").replaceChildren(...cards);
   }
 
-  /** The games of mixed files, or the file that has no use. */
-  function showNotes(mixed) {
+  /** The file that has no use, or the names of the two games while the game is not known. */
+  function showNotes(game) {
     const other = notUsed && !choice && WebGame.game_of_file(notUsed);
-    const notes = mixed
-      ? GAMES.map((game) => [game, element("span", gameName(game))])
+    const notes = !game && !choice
+      ? GAMES.map((game) => [game, element("span", gameName(game), "muted")])
       : other
         ? [
             [
@@ -236,7 +234,7 @@ export function createFilesScreen({ root, debug, onPlay, onCancel, language }) {
     showGame(game, mixed);
     showHeader(mixed);
     showChoice();
-    showNotes(mixed);
+    showNotes(game);
     const musicInSounds = game === "yoda" && count("sounds") > 0;
     $("checks").replaceChildren(
       ...rows.map((row) => {

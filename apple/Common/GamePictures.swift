@@ -1,28 +1,23 @@
 import QuartzCore
 
-/// The pictures of the files screen for the two games: the icons come from the Rust UI, and the
-/// lights are as in `game_lights` in `da-ui-model/src/screens/files.rs`.
+/// The pictures of the files screen for the two games: the icons come from the Rust UI.
 enum GamePictures {
     private static let games: [UiGame] = [.indianaJones, .yodaStories]
-    private static let gold: UInt32 = 0xD9A441
     /// The icons have a box of 24 units.
     private static let units: CGFloat = 24
     private static let gap: CGFloat = 0.4
 
     /// The color `0xRRGGBB` of the Rust UI in the skin of `game`.
     static func color(_ rgb: UInt32, for game: UiGame?, alpha: CGFloat = 1) -> CGColor {
-        color(rgb: skinColor(game: game, rgb: rgb), alpha: alpha)
-    }
-
-    private static func color(rgb: UInt32, alpha: CGFloat = 1) -> CGColor {
+        let rgb = skinColor(game: game, rgb: rgb)
         let part = { (shift: UInt32) in CGFloat((rgb >> shift) & 0xFF) / 255 }
         return CGColor(
             colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
             components: [part(16), part(8), part(0), alpha])!
     }
 
-    /// The icon of `game`, or the icons of the two games side by side, `size` high.
-    static func icons(for game: UiGame?, size: CGFloat) -> CALayer {
+    /// The icon of `game`, or the icons of the two games side by side, `size` high, in one color.
+    static func icons(for game: UiGame?, size: CGFloat, color: CGColor) -> CALayer {
         let shown = game.map { [$0] } ?? games
         let all = CALayer()
         for (index, game) in shown.enumerated() {
@@ -30,7 +25,7 @@ enum GamePictures {
             for shape in gameIcon(game: game) {
                 let layer = CAShapeLayer()
                 layer.path = path(of: shape, scale: size / units)
-                layer.fillColor = color(rgb: shape.color)
+                layer.fillColor = color
                 icon.addSublayer(layer)
             }
             icon.frame = CGRect(
@@ -61,47 +56,6 @@ enum GamePictures {
             }
         }
         return path
-    }
-
-    /// While the game is not known: a light of each game from its own corner of the screen.
-    final class Lights: CALayer {
-        private let lights = games.map { game in
-            let light = CAGradientLayer()
-            light.type = .radial
-            light.colors = [
-                GamePictures.color(gold, for: game, alpha: 0.28),
-                GamePictures.color(gold, for: game, alpha: 0),
-            ]
-            return light
-        }
-
-        override init() {
-            super.init()
-            lights.forEach(addSublayer)
-            #if os(macOS)
-            isGeometryFlipped = true
-            #endif
-        }
-
-        override init(layer: Any) {
-            super.init(layer: layer)
-        }
-
-        @available(*, unavailable)
-        required init?(coder: NSCoder) {
-            fatalError("made in code")
-        }
-
-        override func layoutSublayers() {
-            super.layoutSublayers()
-            guard bounds.width > 0, bounds.height > 0 else { return }
-            let reach = CGSize(width: 0.6, height: 0.6 * bounds.width / bounds.height)
-            for (light, corner) in zip(lights, [CGPoint(x: 0, y: 1), CGPoint(x: 1, y: 0)]) {
-                light.frame = bounds
-                light.startPoint = corner
-                light.endPoint = CGPoint(x: corner.x + reach.width, y: corner.y + reach.height)
-            }
-        }
     }
 }
 
