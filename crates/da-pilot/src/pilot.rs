@@ -37,6 +37,7 @@ const AFTER_END: Duration = Duration::from_secs(3);
 
 /// Starts the world of the plan with its options.
 pub fn start_world(plan: &Plan, play: &mut Play, time: Duration) {
+    play.set_games_won(plan.games_won);
     play.set_world_size(plan.world_size);
     play.set_difficulty(plan.difficulty);
     play.set_tick_length(plan.tick_length);
@@ -79,6 +80,9 @@ impl Pilot {
     pub fn start(folder: &Path, play: &mut Play, time: Duration) -> io::Result<Self> {
         let plan = Plan::from_text(&std::fs::read_to_string(folder.join(files::PLAN))?)
             .map_err(io::Error::other)?;
+        if play.game().kind != plan.game {
+            return Err(io::Error::other("the plan is for the other game"));
+        }
         start_world(&plan, play, time);
         let player = match plan.style {
             Style::Solve => Player::new(),

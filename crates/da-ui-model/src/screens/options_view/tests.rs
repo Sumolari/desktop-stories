@@ -46,6 +46,7 @@ struct FakeCore {
     debug: bool,
     synthesizer: Synthesizer,
     language: LanguageChoice,
+    invincible: Option<bool>,
 }
 
 impl Default for FakeCore {
@@ -58,7 +59,8 @@ impl Default for FakeCore {
             toggles: Toggles::default(),
             debug: false,
             synthesizer: Synthesizer::Modern,
-            language: LanguageChoice::System,
+            language: LanguageChoice::Automatic,
+            invincible: None,
         }
     }
 }
@@ -146,6 +148,10 @@ impl OptionsCore for FakeCore {
     fn set_language_choice(&mut self, choice: LanguageChoice) {
         self.language = choice;
     }
+
+    fn invincible(&self) -> Option<bool> {
+        self.invincible
+    }
 }
 
 fn layout(width: f64, height: f64) -> Layout {
@@ -189,8 +195,9 @@ fn build_connected(
         key_style: KeyStyle::Names,
         connected,
         sound_font_note: None,
-        system_language: Language::English,
+        automatic_language: Language::English,
         seed: Some(SEED),
+        jedi_items: "Blaster, Mine × 5",
         copy: true,
         copied: false,
         files,
@@ -856,7 +863,7 @@ fn the_game_tab_chooses_the_language() {
     assert_eq!(
         names,
         [
-            (Some("System (English)"), Some(true)),
+            (Some("Automatic (English)"), Some(true)),
             (Some("English"), Some(false)),
             (Some("Español"), Some(false)),
         ]
@@ -864,4 +871,37 @@ fn the_game_tab_chooses_the_language() {
     let spanish = WidgetId(ids::LANGUAGE_FIRST + 2);
     page.click(&mut core, spanish, PointF::new(0.0, 0.0));
     assert_eq!(core.language, LanguageChoice::Fixed(Language::Spanish));
+}
+
+/// The Game tab shows the cheats only in a game that has them.
+#[test]
+fn the_cheats_show_only_in_yoda_stories() {
+    let layout = layout(1440.0, 900.0);
+    let mut core = FakeCore::default();
+    let mut page = OptionsPage::new();
+    page.set_tab(OptionsTab::Game);
+    let _ = build_at(&mut page, &core, &layout);
+    assert!(!page.focus_order().contains(&ids::INVINCIBLE));
+    assert_eq!(
+        page.activate(&mut core, ids::INVINCIBLE),
+        OptionsInput::Unused
+    );
+
+    core.invincible = Some(false);
+    let _ = build_at(&mut page, &core, &layout);
+    let order = page.focus_order();
+    assert!(order.contains(&ids::INVINCIBLE) && order.contains(&ids::JEDI_ITEMS));
+    assert_eq!(
+        page.activate(&mut core, ids::INVINCIBLE),
+        OptionsInput::Cheat(Cheat::Invincible(true))
+    );
+    core.invincible = Some(true);
+    assert_eq!(
+        page.activate(&mut core, ids::INVINCIBLE),
+        OptionsInput::Cheat(Cheat::Invincible(false))
+    );
+    assert_eq!(
+        page.activate(&mut core, ids::JEDI_ITEMS),
+        OptionsInput::Cheat(Cheat::JediItems)
+    );
 }

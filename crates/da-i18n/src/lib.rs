@@ -3,7 +3,8 @@
 //! program. Only the texts of the UI and the apps are here: the texts of the original game
 //! (dialogues, items, help) come from its files, in their own language.
 //!
-//! The player chooses a [`LanguageChoice`]: the language of the system, or a fixed one.
+//! The player chooses a [`LanguageChoice`]: automatic, or a fixed language. Automatic is the
+//! language of the game files, or the one of the system when the UI does not have that language.
 //! The host gives the languages of the system ([`Language::negotiate`]), and the UI sets the
 //! [`current`] language of its thread with [`set_current`]. [`text`] and [`text_with`] give the texts in
 //! that language.
@@ -66,17 +67,17 @@ impl Language {
     }
 }
 
-/// The language that the player chose: the one of the system, or a fixed one.
+/// The language that the player chose: automatic, or a fixed one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum LanguageChoice {
     #[default]
-    System,
+    Automatic,
     Fixed(Language),
 }
 
 impl LanguageChoice {
     pub const ALL: [Self; 3] = [
-        Self::System,
+        Self::Automatic,
         Self::Fixed(Language::English),
         Self::Fixed(Language::Spanish),
     ];
@@ -85,22 +86,22 @@ impl LanguageChoice {
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
-            Self::System => "system",
+            Self::Automatic => "system",
             Self::Fixed(language) => language.code(),
         }
     }
 
-    /// The choice of a saved value; [`Self::System`] for an unknown one.
+    /// The choice of a saved value; [`Self::Automatic`] for an unknown one.
     #[must_use]
     pub fn from_code(code: &str) -> Self {
-        Language::from_code(code).map_or(Self::System, Self::Fixed)
+        Language::from_code(code).map_or(Self::Automatic, Self::Fixed)
     }
 
-    /// The language of the choice, with `system` the language of the system.
+    /// The language of the choice, with `automatic` the language of the automatic choice.
     #[must_use]
-    pub const fn language(self, system: Language) -> Language {
+    pub const fn language(self, automatic: Language) -> Language {
         match self {
-            Self::System => system,
+            Self::Automatic => automatic,
             Self::Fixed(language) => language,
         }
     }

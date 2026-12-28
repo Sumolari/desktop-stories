@@ -232,7 +232,14 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
         value_color = faded(value_color, 0.6);
     }
     let text_x = slot.x + ring_side + ctx.px(z.row_gap);
-    let text_w = (weapon_row.x + weapon_row.width - text_x).max(0.0);
+    let mut text_w = (weapon_row.x + weapon_row.width - text_x).max(0.0);
+    if let Some(charge) = state.weapon_charge.filter(|_| ghost.is_none()) {
+        let width = ctx.px(CHARGE_WIDTH);
+        let right = weapon_row.x + weapon_row.width;
+        let column = RectF::new(right - width, slot.y, width, slot.height);
+        charge_column(&mut items, ctx, column, charge);
+        text_w = (text_w - width - ctx.px(z.row_gap)).max(0.0);
+    }
     let label_end = label_value(
         &mut items,
         ctx,
@@ -291,6 +298,31 @@ fn is_weapon(state: &HudState, drag: &DragState) -> bool {
         .items
         .get(drag.item)
         .is_some_and(|item| item.kind == super::ItemKind::Weapon)
+}
+
+const CHARGE_WIDTH: f32 = 12.0;
+const CHARGE_STEPS: u16 = 8;
+
+/// The charge of the weapon as a column of steps that empties from the top. One step stays
+/// until the charge is 0. The original has a bar of 7 × 30 px beside the weapon.
+fn charge_column(items: &mut Vec<DrawItem>, ctx: &Ctx<'_>, rect: RectF, (left, full): (u16, u16)) {
+    let lit = (u32::from(left) * u32::from(CHARGE_STEPS)).div_ceil(u32::from(full.max(1)));
+    let pitch = rect.height / f32::from(CHARGE_STEPS);
+    let step = pitch * 0.68;
+    for index in 0..CHARGE_STEPS {
+        let bottom = rect.y + rect.height - f32::from(index) * pitch;
+        let color = if u32::from(index) < lit {
+            gold::GOLD
+        } else {
+            panel::LINE_STRONG
+        };
+        items.extend(boxed(
+            RectF::new(rect.x, bottom - step, rect.width, step),
+            ctx.px(1.5),
+            Paint::Solid(color),
+            None,
+        ));
+    }
 }
 
 /// The gap between the parts of the "use to equip" label, in CSS px.

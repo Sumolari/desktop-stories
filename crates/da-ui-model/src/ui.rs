@@ -27,6 +27,7 @@
 //! [`HostRequest::OpenFile`] to [`Ui::open_file`]. The journal, the map and Options are not
 //! ported yet (answer 58): their buttons and their actions do nothing.
 
+mod cheats;
 mod modal;
 mod picture_keys;
 mod pointer;
@@ -102,6 +103,7 @@ use crate::layout::{Layout, Viewport, WindowLayout, window_layout};
 use crate::saves::SavePicture;
 use crate::screens::files::Given;
 use crate::screens::{KeyRoute, ScreenId, ScreenKey, ScreenStack};
+use crate::skin::Skin;
 use crate::{Damage, PointF, Scene, TextureId, WidgetId};
 
 use pointer::Pointers;
@@ -373,6 +375,8 @@ pub struct Ui {
     window: Option<WindowLayout>,
     /// The player chose "Continue with smaller tiles".
     continue_smaller: bool,
+    /// The colors of the game that runs (`Self::follow_skin`).
+    skin: Skin,
     /// The picture of the game name in the title block ([`Self::set_title_art`]).
     title_art: Option<crate::hud::TitleArt>,
     tracker: InputTracker,
@@ -441,7 +445,7 @@ pub struct Ui {
     /// The item whose name shows, and the end of the show.
     tooltip: Option<(usize, Duration)>,
     /// The banner "Game saved" shows from this time, for [`SAVED_TIME`].
-    saved_at: Option<Duration>,
+    banner: Option<(Duration, &'static str)>,
     /// The tiles in the atlas, in order. The atlas only takes tiles in, so that a tile that
     /// shows again needs no upload, and a new tile is a small upload.
     atlas_tiles: Vec<u16>,
@@ -480,6 +484,7 @@ impl Ui {
             viewport: None,
             window: None,
             continue_smaller: false,
+            skin: Skin::default(),
             title_art: None,
             tracker: InputTracker::new(first),
             core_input: CoreInput::default(),
@@ -518,7 +523,7 @@ impl Ui {
             inventory_scroll: 0.0,
             bubble_step: None,
             tooltip: None,
-            saved_at: None,
+            banner: None,
             system_language: da_i18n::Language::English,
             game_files: None,
             atlas_tiles: Vec::new(),
@@ -863,10 +868,10 @@ impl Ui {
             self.tooltip = None;
         }
         if self
-            .saved_at
-            .is_some_and(|start| time >= start + SAVED_TIME)
+            .banner
+            .is_some_and(|(start, _)| time >= start + SAVED_TIME)
         {
-            self.saved_at = None;
+            self.banner = None;
         }
         self.end_seed_copied(time);
     }
@@ -878,6 +883,7 @@ impl Ui {
         for event in self.remote.tick(time) {
             play.control(event);
         }
+        self.follow_skin(play);
         self.next_game_picture(play, time);
         self.follow_language(play);
         self.follow_screens(play, time);
@@ -983,6 +989,7 @@ impl Ui {
     /// The built `parts` with their lifted controls in the lift part; keeps them as built
     /// for [`Self::lift_only`].
     fn resolve_lifts(&mut self, mut parts: Vec<crate::Part>) -> Vec<crate::Part> {
+        self.skin.paint(&mut parts);
         self.lifts = crate::focus_look::lifts(&parts);
         crate::focus_look::resolve(&mut parts, self.focus_look);
         self.shown_look = self.focus_look;
@@ -1305,9 +1312,9 @@ impl Ui {
             .push_hold(time)
             .map(|part| (part * 20.0).round() as u8 * 5);
         state.push_hold = hold;
-        state.saved = self
-            .saved_at
-            .map(|start| hud::paused::saved_look(time.saturating_sub(start), SAVED_TIME));
+        state.saved = self.banner.map(|(start, text)| {
+            hud::paused::saved_look(text, time.saturating_sub(start), SAVED_TIME)
+        });
         state
     }
 
@@ -1350,21 +1357,42 @@ impl Ui {
     }
 
     /// Tells the languages of the system, most preferred first (BCP 47 tags, as `es-ES`):
-    /// the UI uses the first that it has while the player chose the language of the
-    /// system, and English when it has none.
+    /// the UI uses the first that it has, or English, when the language is automatic and
+    /// the UI does not have the language of the game files.
     pub fn set_system_languages<S: AsRef<str>>(&mut self, tags: &[S]) {
         self.system_language = da_i18n::Language::negotiate(tags);
     }
 
-    /// Uses the language that the player chose ([`Play::language_choice`]), or the one of
-    /// the system. After a change, the layout is new (the texts have other widths) and the
+    /// The language of the automatic choice: the one of the game files, or of the system.
+    fn automatic_language(&self, play: &Play) -> da_i18n::Language {
+        play.game_language().unwrap_or(self.system_language)
+    }
+
+    /// Uses the language that the player chose ([`Play::language_choice`]). After a change, the layout is new (the texts have other widths) and the
     /// next frame draws all again.
     fn follow_language(&mut self, play: &Play) {
-        let language = play.language_choice().language(self.system_language);
+        let language = play
+            .language_choice()
+            .language(self.automatic_language(play));
         if language != da_i18n::current() {
             da_i18n::set_current(language);
             self.lay_out();
             self.previous = None;
+        }
+    }
+
+    #[must_use]
+    pub const fn skin(&self) -> Skin {
+        self.skin
+    }
+
+    fn follow_skin(&mut self, play: &Play) {
+        let skin = Skin::of(play.game_kind());
+        if skin != self.skin {
+            self.skin = skin;
+            self.lay_out();
+            self.previous = None;
+            self.upload = true;
         }
     }
 
@@ -1374,7 +1402,7 @@ impl Ui {
         };
         let touch = self.tracker.touch();
         let tv = self.platform == Platform::TvOs || self.tv_stand_in.is_some();
-        let mut viewport = viewport.with_touch(touch).with_tv(tv);
+        let mut viewport = viewport.with_touch(touch).with_tv(tv).with_skin(self.skin);
         if self.tv_stand_in.is_some() {
             // The TV debug switch keeps the tvOS safe area free, as an Apple TV (answer D13).
             let safe = viewport.safe_area;
@@ -1467,7 +1495,7 @@ impl Ui {
                 shift: mods.shift,
             },
         };
-        if self.screen_key(play, screen_key, time) {
+        if self.cheat_key(play, screen_key, key, time) || self.screen_key(play, screen_key, time) {
             return;
         }
         if down {
@@ -1719,7 +1747,7 @@ fn atlas_tiles(state: &HudState) -> Vec<u16> {
         .iter()
         .chain(&state.weapon)
         .map(|item| item.tile)
-        .chain([hud::MAP_TILE])
+        .chain([state.map_tile])
         .chain(
             state
                 .bubble

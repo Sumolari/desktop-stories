@@ -236,7 +236,6 @@ mod tests {
 
 #[cfg(test)]
 mod original_data {
-    use std::path::Path;
     use std::time::Duration;
 
     use da_engine::{OBJECT_LAYER, Position};
@@ -298,7 +297,7 @@ mod original_data {
     #[test]
     #[ignore = "needs the original game files in binary/"]
     fn the_ring_edges_in_the_edge_slide_are_the_edges_after_it() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+        let root = da_test_data::INDY_SPANISH.folder();
         let read = |name: &str| std::fs::read(root.join(name)).expect("original game file");
         let game = GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
         let mut probe = Play::new(game.clone(), 0);
@@ -415,7 +414,7 @@ mod original_data {
     #[test]
     #[ignore = "needs the original game files in binary/"]
     fn the_ring_steps_draw_the_ring_of_a_walk() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+        let root = da_test_data::INDY_SPANISH.folder();
         let read = |name: &str| std::fs::read(root.join(name)).expect("original game file");
         let game = GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
         let mut play = Play::new(game, 0);

@@ -32,6 +32,24 @@ pub mod conditions {
     pub const REQUIRED_ITEM_IS: u16 = 20;
     pub const MISSION_ITEM_IS: u16 = 21;
     pub const HEALTH_BELOW: u16 = 22;
+
+    /// The conditions from this number on are of Yoda Stories only (see [`crate::yoda`]).
+    pub const FIRST_YODA: u16 = 0x100;
+    pub const HEALTH_ABOVE: u16 = FIRST_YODA;
+    pub const ALWAYS: u16 = FIRST_YODA + 1;
+    pub const GIVEN_ITEM_IS: u16 = FIRST_YODA + 2;
+    pub const USE_WRONG_ITEM_ON: u16 = FIRST_YODA + 3;
+    pub const HERO_IS_AT: u16 = FIRST_YODA + 4;
+    pub const SECTOR_COUNTER_IS: u16 = FIRST_YODA + 5;
+    pub const SECTOR_COUNTER_BELOW: u16 = FIRST_YODA + 6;
+    pub const SECTOR_COUNTER_ABOVE: u16 = FIRST_YODA + 7;
+    pub const GAMES_WON_IS: u16 = FIRST_YODA + 8;
+    pub const HOTSPOT_HOLDS_ITEM: u16 = FIRST_YODA + 9;
+    pub const HAS_ANY_REQUIRED_ITEM: u16 = FIRST_YODA + 10;
+    pub const COUNTER_IS_NOT: u16 = FIRST_YODA + 11;
+    pub const RANDOM_IS_NOT: u16 = FIRST_YODA + 12;
+    pub const SECTOR_COUNTER_IS_NOT: u16 = FIRST_YODA + 13;
+    pub const GAMES_WON_ABOVE: u16 = FIRST_YODA + 14;
 }
 
 /// Instruction opcodes by name. [`instruction`] gives the meaning and the evidence.
@@ -70,6 +88,13 @@ pub mod instructions {
     pub const MARK_PUZZLE_SOLVED: u16 = 33;
     pub const CHANGE_ZONE: u16 = 34;
     pub const NO_DROP_SOUND: u16 = 35;
+
+    /// The instructions from this number on are of Yoda Stories only (see [`crate::yoda`]).
+    pub const FIRST_YODA: u16 = 0x100;
+    pub const SET_SECTOR_COUNTER: u16 = FIRST_YODA;
+    pub const ADD_TO_SECTOR_COUNTER: u16 = FIRST_YODA + 1;
+    pub const SET_RANDOM: u16 = FIRST_YODA + 2;
+    pub const ADD_HEALTH: u16 = FIRST_YODA + 3;
 }
 
 /// How sure the meaning is.

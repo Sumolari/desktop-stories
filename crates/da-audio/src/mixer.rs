@@ -55,13 +55,18 @@ struct Channel {
 #[derive(Debug, Clone)]
 struct Playing {
     pcm: Arc<Pcm>,
+    is_music: bool,
     /// The position in the samples of `pcm`.
     position: f64,
 }
 
 impl Playing {
-    fn new(pcm: Arc<Pcm>) -> Self {
-        Self { pcm, position: 0.0 }
+    fn new(pcm: Arc<Pcm>, is_music: bool) -> Self {
+        Self {
+            pcm,
+            is_music,
+            position: 0.0,
+        }
     }
 
     /// Adds the next sample at `rate`, times `gain`; returns false at the end.
@@ -147,6 +152,22 @@ impl Mixer {
     /// Plays a WAV sound on the channel used least recently, after the sounds that wait
     /// there.
     pub fn play_wave(&mut self, pcm: Arc<Pcm>) {
+        self.queue_wave(pcm, false);
+    }
+
+    /// [`Mixer::play_wave`] for a WAV file with music: it has the gain of the music.
+    pub fn play_music_wave(&mut self, pcm: Arc<Pcm>) {
+        self.queue_wave(pcm, true);
+    }
+
+    /// Ends the WAV sounds of all channels.
+    pub fn stop_waves(&mut self) {
+        for channel in &mut self.channels {
+            channel.queue.clear();
+        }
+    }
+
+    fn queue_wave(&mut self, pcm: Arc<Pcm>, is_music: bool) {
         if !self.waves_active {
             return;
         }
@@ -157,7 +178,7 @@ impl Mixer {
             .min_by_key(|channel| channel.last_use)
         {
             channel.last_use = self.plays;
-            channel.queue.push_back(Playing::new(pcm));
+            channel.queue.push_back(Playing::new(pcm, is_music));
         }
     }
 
@@ -233,7 +254,8 @@ impl Mixer {
         for channel in self.channels.iter_mut().filter(|_| self.waves_active) {
             for sample in out.iter_mut() {
                 while let Some(playing) = channel.queue.front_mut() {
-                    if playing.add_to(sample, rate, waves) {
+                    let gain = if playing.is_music { music } else { waves };
+                    if playing.add_to(sample, rate, gain) {
                         break;
                     }
                     channel.queue.pop_front();

@@ -5,6 +5,7 @@ use super::{HudPainter, Symbol};
 use crate::hit::{HitRegion, HitShape};
 use crate::input::prompts::PromptSymbol;
 use crate::layout::{Layout, Part as Region, Rect};
+use crate::skin::Skin;
 use crate::theme::{CAPS_DROP_EM, FontRole, panel};
 use crate::{
     DrawItem, IntRect, LineCap, Paint, PathCmd, PointF, Radii, RectF, Rgba, Shadow, Shape, Stroke,
@@ -45,6 +46,12 @@ pub struct Ctx<'a> {
     /// Device px for each CSS px of the HUD parts (the layout scale included).
     pub s: f32,
     pub painter: &'a dyn HudPainter,
+}
+
+impl Ctx<'_> {
+    pub const fn skin(&self) -> Skin {
+        self.layout.viewport.skin
+    }
 }
 
 impl<'a> Ctx<'a> {

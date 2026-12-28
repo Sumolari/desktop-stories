@@ -83,7 +83,8 @@ final class GameSession {
             }
         } else if let bench {
             bench.start(now: Self.now)
-        } else if self.keepsGame, let bytes = try? Data(contentsOf: Self.keptGameURL) {
+        } else if self.keepsGame, let bytes = try? Data(contentsOf: Self.keptGameURL),
+                  game.isWorldOfThisGame(bytes: bytes) {
             game.openWorld(bytes: bytes, timeMs: Self.now)
             keptBytes = bytes
             print("kept game: opened (\(bytes.count) bytes)")
@@ -113,9 +114,7 @@ final class GameSession {
         filesQueue.async {
             let given = files.given(known: known)
             DispatchQueue.main.async {
-                game.uiSetGameFiles(files: UiGameFiles(
-                    data: given.data, program: given.program, sounds: UInt32(given.sounds),
-                    music: UInt32(given.music), help: given.help))
+                game.uiSetGameFiles(files: given)
             }
         }
     }

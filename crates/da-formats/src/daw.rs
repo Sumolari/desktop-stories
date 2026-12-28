@@ -1,11 +1,14 @@
 //! The `.DAW` game data container.
 //!
 //! Layout: `VERS` + little-endian `u32` version, then sections of
-//! 4-byte tag + little-endian `u32` length + data, until an `ENDF` tag.
+//! 4-byte tag + little-endian `u32` length + data, until an `ENDF` tag. In the file of Yoda
+//! Stories the `ZONE` section has no length (see [`crate::yoda`]).
 
 use std::fmt;
 
 use crate::bytes::read_u32_le;
+use crate::game::GameKind;
+use crate::yoda;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Tag(pub [u8; 4]);
@@ -31,6 +34,7 @@ impl Tag {
     pub const CHARACTER_AUX: Self = Self(*b"CAUX");
     pub const PUZZLES: Self = Self(*b"PUZ2");
     pub const ACTIONS: Self = Self(*b"ACTN");
+    pub const TILE_GENDERS: Self = Self(*b"TGEN");
 }
 
 impl fmt::Display for Tag {
@@ -49,6 +53,7 @@ pub struct Section<'a> {
 
 #[derive(Debug)]
 pub struct Container<'a> {
+    pub game: GameKind,
     pub version: u32,
     pub sections: Vec<Section<'a>>,
 }
@@ -85,6 +90,7 @@ impl<'a> Container<'a> {
         }
         let version = read_u32_le(data, 4).ok_or(Error::MissingVersion)?;
 
+        let mut game = GameKind::Indy;
         let mut sections = Vec::new();
         let mut offset = 8;
         loop {
@@ -92,8 +98,16 @@ impl<'a> Container<'a> {
             if tag == Tag::END {
                 break;
             }
-            let len = read_u32_le(data, offset + 4).ok_or(Error::Truncated { offset })? as usize;
-            let start = offset + 8;
+            let zones = (tag == Tag::ZONES)
+                .then(|| yoda::zone_data_len(&data[offset + 4..]))
+                .flatten();
+            let (start, len) = if let Some(len) = zones {
+                game = GameKind::Yoda;
+                (offset + 4, len)
+            } else {
+                let len = read_u32_le(data, offset + 4).ok_or(Error::Truncated { offset })?;
+                (offset + 8, len as usize)
+            };
             let section_data = data
                 .get(start..start + len)
                 .ok_or(Error::Truncated { offset })?;
@@ -104,7 +118,11 @@ impl<'a> Container<'a> {
             });
             offset = start + len;
         }
-        Ok(Self { version, sections })
+        Ok(Self {
+            game,
+            version,
+            sections,
+        })
     }
 
     /// # Errors

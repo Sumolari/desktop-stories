@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use da_formats::GameKind;
 use da_frontend::Play;
 use da_ui_model::Damage;
 use da_ui_model::input::{InputEvent, PointerPhase};
@@ -58,6 +59,8 @@ pub struct FilesWindow<'a> {
     arrow: Option<Cursor>,
     on_button: bool,
     dropped: Vec<PathBuf>,
+    /// The files of two games, until the player chooses one of them.
+    waiting: Vec<PathBuf>,
     /// The answers of the file boxes.
     sender: mpsc::Sender<Vec<PathBuf>>,
     receiver: mpsc::Receiver<Vec<PathBuf>>,
@@ -98,6 +101,7 @@ impl<'a> FilesWindow<'a> {
             arrow: Cursor::from_system(SystemCursor::Arrow).ok(),
             on_button: false,
             dropped: Vec::new(),
+            waiting: Vec::new(),
             sender,
             receiver,
             box_open: false,
@@ -151,6 +155,10 @@ impl<'a> FilesWindow<'a> {
                     FilesAction::Quit => return Ok(Answer::Leave),
                     FilesAction::ChooseFolder => self.choose_folder(),
                     FilesAction::ChooseFiles => self.choose_files(),
+                    FilesAction::Use(game) => {
+                        let waiting = std::mem::take(&mut self.waiting);
+                        self.add(waiting, Some(game));
+                    }
                     FilesAction::Play => match self.load(profile) {
                         Ok(play) => return Ok(Answer::Play(Box::new(play))),
                         Err(error) => {
@@ -162,7 +170,7 @@ impl<'a> FilesWindow<'a> {
             }
             while let Ok(chosen) = self.receiver.try_recv() {
                 self.box_open = false;
-                self.add(&chosen);
+                self.add(chosen, None);
             }
             self.draw(events)?;
             if let Some((path, _)) = &self.options.snapshot {
@@ -186,14 +194,23 @@ impl<'a> FilesWindow<'a> {
     }
 
     /// Keeps copies of the game files in `paths`, and shows what is there now.
-    fn add(&mut self, paths: &[PathBuf]) {
+    fn add(&mut self, paths: Vec<PathBuf>, chosen: Option<GameKind>) {
         if paths.is_empty() {
             return;
         }
-        self.screen.error = match files::store(paths, self.kept) {
-            Ok(stored) => stored.problem(),
-            Err(error) => Some(files::cannot_read(&error.to_string())),
-        };
+        match files::store(&paths, self.kept, chosen) {
+            Ok(stored) => {
+                self.screen.error = stored.problem();
+                self.waiting = if stored.choice.is_empty() {
+                    Vec::new()
+                } else {
+                    paths
+                };
+                self.screen.choice = stored.choice;
+                self.screen.not_used = stored.not_used;
+            }
+            Err(error) => self.screen.error = Some(files::cannot_read(&error.to_string())),
+        }
         self.screen.given = files::given(self.kept);
         self.changed = true;
     }
@@ -205,7 +222,7 @@ impl<'a> FilesWindow<'a> {
             Event::DropComplete { .. } => {
                 self.drag(false);
                 let dropped = std::mem::take(&mut self.dropped);
-                self.add(&dropped);
+                self.add(dropped, None);
             }
             Event::Window {
                 win_event: WindowEvent::Exposed,
@@ -313,7 +330,8 @@ impl<'a> FilesWindow<'a> {
             .render(&scene, &Damage::full(scene.width, scene.height))
             .map_err(|error| format!("{error:?}"))?;
         if let Some(frame) = self.renderer.frame() {
-            show_picture(&self.window, events, frame, 1.0, None)?;
+            let page = self.screen.skin().color(da_ui_model::theme::PAGE);
+            show_picture(&self.window, events, frame, 1.0, page, None)?;
         }
         Ok(())
     }

@@ -1,38 +1,30 @@
 //! The world map that the locator shows in the play area (`seg3:0xBC0E`).
 //!
-//! The play area gets the color [`BACKGROUND`]. Each world cell with an icon gets the
+//! The play area gets the color [`Rules::map_background`]. Each world cell with an icon gets the
 //! top left [`ICON_SIZE`] × [`ICON_SIZE`] pixels of its icon tile, opaque, at
 //! ([`MARGIN`] + [`ICON_SIZE`] × x, [`MARGIN`] + [`ICON_SIZE`] × y). When the blink is on,
-//! the current cell also gets all of [`MARKER`] at the same place, with color 0
+//! the current cell also gets all of [`Rules::map_marker`] at the same place, with color 0
 //! transparent. The timer draws the map again every [`BLINK_TICKS`] ticks, with the blink
 //! changed.
 
-use da_formats::GameData;
 use da_formats::tile::flags;
 use da_formats::zone_extras::{Hotspot, hotspot_kind};
+use da_formats::{GameData, GameKind};
 
 use crate::controls::Point;
 use crate::generator::{self, Cell};
+use crate::rules::Rules;
 use crate::world::{Position, World};
+use crate::yoda;
 
-/// The item that opens the map: the original compares the first item with this tile.
-pub const LOCATOR: u16 = 443;
-/// The palette index of the play area behind the icons.
-pub const BACKGROUND: u8 = 0x4C;
 /// The pixels from the top left of the play area to the first icon.
 pub const MARGIN: usize = 4;
 /// The width and height of the part of an icon tile that the map shows.
 pub const ICON_SIZE: usize = 28;
-/// The tile on the current cell when the blink is on.
-pub const MARKER: u16 = 639;
+
 /// The ticks of the map between two changes of the blink (`seg4:0x278E`).
 pub const BLINK_TICKS: u8 = 3;
 
-/// The icon tiles by icon number (game `+0x340`, set by `seg3:0x42D7`).
-const ICONS: [u16; 20] = [
-    377, 375, 363, 364, 365, 366, 367, 371, 373, 369, 368, 372, 374, 370, 376, MARKER, 408, 1138,
-    1131, 1139,
-];
 /// The icon of a cell that the hero has not visited.
 const UNVISITED: usize = 17;
 /// The icon of a kind 1 cell with a teleporter, and the icon while a teleporter opened the
@@ -40,16 +32,28 @@ const UNVISITED: usize = 17;
 const TELEPORTER_ICON: usize = 19;
 const TELEPORT_TARGET_ICON: usize = 18;
 
-/// The icon tile of each world cell, row by row; `None` for no icon.
+/// The icon tile of each world cell, row by row; `None` for no icon. In Yoda Stories, a cell
+/// with no icon shows [`Rules::map_cell`].
 #[must_use]
 pub fn icons(game: &GameData, world: &World, teleport: bool) -> Vec<Option<u16>> {
     let Some(map) = &world.map else {
         return vec![None; generator::CELLS];
     };
+    let rules = Rules::of(game.kind);
     map.cells
         .iter()
-        .map(|cell| icon(game, world, cell, teleport).map(|icon| ICONS[icon]))
+        .map(|cell| {
+            icon(game, world, cell, teleport)
+                .map(|icon| rules.map_icons[icon])
+                .or(rules.map_cell)
+        })
         .collect()
+}
+
+/// The first item is the locator: the map key and the teleporters need it.
+#[must_use]
+pub fn has_map(game: &GameData, world: &World) -> bool {
+    world.inventory.first() == Some(&Rules::of(game.kind).locator)
 }
 
 /// The icon number of a cell (`seg3:0x4048`), from the zone kind that the generator
@@ -57,6 +61,9 @@ pub fn icons(game: &GameData, world: &World, teleport: bool) -> Vec<Option<u16>>
 /// game `+0xC3E` is set (by `seg5:0x1170`); the engine does not have that flag.
 pub(crate) fn icon(game: &GameData, world: &World, cell: &Cell, teleport: bool) -> Option<usize> {
     let zone = cell.zone?;
+    if game.kind == GameKind::Yoda && yoda::is_dagobah(zone) {
+        return Some(if cell.visited { 0 } else { UNVISITED });
+    }
     let kind = cell.kind?;
     let solved_or = |solved: usize, not_solved: usize| {
         if cell.solved { solved } else { not_solved }
@@ -85,6 +92,7 @@ pub(crate) fn icon(game: &GameData, world: &World, cell: &Cell, teleport: bool) 
         4 => solved_or(13, 9),
         5 => solved_or(12, 8),
         6 | 7 => solved_or(5, 4),
+        10 if game.kind == GameKind::Yoda && !cell.second_finished => 16,
         10 => finished_or(14, 16),
         15 | 16 if cell.gate.is_none() => 0,
         15 | 16 => {
@@ -160,10 +168,6 @@ mod item_class {
     pub const VALUABLE: u32 = 0x8_0000;
 }
 
-/// Items with the key class that the map calls tools: "Caña de Bambú", "Tablón", "Rama"
-/// and "Remo".
-const KEYS_THAT_ARE_TOOLS: [u16; 4] = [0x213, 0x285, 0x43F, 0x433];
-
 /// A click at `at` on the map (`seg4:0x518E`): the map closes out of the map, for a cell
 /// that is not visited, and for the kinds without a text. Kind 1 closes it too, unless a
 /// teleporter opened the map (`teleport`), the locator is still the first item, and the
@@ -192,7 +196,7 @@ pub(crate) fn visited_cell_click(
     if cell.kind == Some(1) {
         let target = cell
             .zone
-            .filter(|_| teleport && world.inventory.first() == Some(&LOCATOR))
+            .filter(|_| teleport && has_map(game, world))
             .and_then(|zone| Some((zone, teleporter(game, world, zone)?)));
         return target.map_or(MapClick::Close, |(zone, position)| MapClick::Teleport {
             zone,
@@ -263,7 +267,7 @@ fn needed_class(game: &GameData, item: u16) -> Option<u16> {
         Some(text::A_VALUABLE)
     } else if flags & item_class::KEY == 0 {
         None
-    } else if KEYS_THAT_ARE_TOOLS.contains(&item) {
+    } else if Rules::of(game.kind).keys_that_are_tools.contains(&item) {
         Some(text::A_TOOL)
     } else {
         Some(text::A_KEY)
@@ -390,12 +394,13 @@ mod tests {
             goal_item: None,
             gate_puzzles: Vec::new(),
             score_weight: 0,
+            yoda: None,
         };
         for &(index, cell) in cells {
             map.cells[index] = cell;
         }
         state.world.map = Some(map);
-        state.world.inventory = vec![LOCATOR];
+        state.world.inventory = vec![Rules::of(GameKind::Indy).locator];
         state
     }
 
@@ -610,7 +615,7 @@ mod tests {
         assert!(opened.controls.map_open && opened.controls.map_teleport);
         assert_eq!(
             icons(&game, &opened.world, true)[1],
-            Some(ICONS[TELEPORT_TARGET_ICON])
+            Some(Rules::of(GameKind::Indy).map_icons[TELEPORT_TARGET_ICON])
         );
 
         let teleport = opened.apply(&game, click(center(1), center(0)));
@@ -655,14 +660,17 @@ mod tests {
         assert!(opened.controls.map_teleport);
         let closed = opened.apply(&game, click(center(1), center(0))).state;
         assert_eq!(closed.world.zone, 0, "the target is blocked");
-        assert_eq!(icons(&game, &opened.world, true)[1], Some(ICONS[UNVISITED]));
+        assert_eq!(
+            icons(&game, &opened.world, true)[1],
+            Some(Rules::of(GameKind::Indy).map_icons[UNVISITED])
+        );
 
         let mut unblocked = opened;
         assert_eq!(unblocked.world.unblock_teleporters(&game), (1, 1));
         assert_eq!(unblocked.world.unblock_teleporters(&game), (0, 0));
         assert_eq!(
             icons(&game, &unblocked.world, true)[1],
-            Some(ICONS[TELEPORT_TARGET_ICON])
+            Some(Rules::of(GameKind::Indy).map_icons[TELEPORT_TARGET_ICON])
         );
         let teleport = unblocked.apply(&game, click(center(1), center(0)));
         assert_eq!(teleport.events, [Event::ChangedZone { from: 0, to: 1 }]);

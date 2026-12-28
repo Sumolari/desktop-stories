@@ -121,6 +121,23 @@ fn spanish_capitals_have_glyphs_in_each_font() {
     }
 }
 
+/// The Japanese game files: the letters come from the font for them in each family.
+#[test]
+fn japanese_letters_have_glyphs_in_each_font() {
+    let text = Text::new();
+    for family in [
+        FontFamily::JosefinSans,
+        FontFamily::Alegreya,
+        FontFamily::Spectral,
+    ] {
+        for weight in [400, 700] {
+            let shaped =
+                text.shape_line("ようやく話を聞…ヨ", &style(family, weight, 16.0, 0.0), None);
+            assert!(!shaped.glyphs.contains(&0), "{family:?} {weight}");
+        }
+    }
+}
+
 /// A text has its shaped widths (with no shaping) only after a measure shaped it, and they
 /// are the widths that the measure gives; the HUD painter gives the widths of its text
 /// (the text warm-up of the journal measures with them, through the painter).

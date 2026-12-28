@@ -1,24 +1,41 @@
 //! The mention of an item in a game text: the item placeholder of the text
 //! (`da_enhancements::ITEM_PLACEHOLDER`) shows as the picture of the item and its name in
 //! the bold text font on the gold band, as a word in capitals. When the item is not known (a journal of an older save), a
-//! question mark stands for the picture and "Algo" for the name. A name of a person in
+//! question mark stands for the picture and "Something" for the name. A name of a person in
 //! capitals ("JOSÉ") is a mention too, with the face of that person.
+
+use std::ops::Range;
 
 use crate::hud::tile_source;
 use crate::hud_geometry::caps_runs;
 use crate::theme::{CAPS_BAND, FontRole, ink};
 use crate::{
-    DrawItem, Image, Paint, PointF, Radii, RectF, Shape, Stroke, TextLine, TextMeasure, TextSpan,
-    TextStyle, TextureId,
+    DrawItem, Image, Paint, PointF, Radii, RectF, Rgba, Shape, Stroke, TextBand, TextLine,
+    TextMeasure, TextSpan, TextStyle, TextureId,
 };
 
 pub use da_frontend::ITEM_PLACEHOLDER as PLACEHOLDER;
-/// The name of an item that is not known.
-pub const UNKNOWN_NAME: &str = "Algo";
+use da_frontend::WrittenNames;
+
 /// The side of the picture, in ems of the text.
 const PICTURE_EM: f32 = 1.25;
 /// The space between the picture and the name, in ems of the text.
 const GAP_EM: f32 = 0.2;
+
+/// The colors of a game text: its letters, and the band under names and words in capitals.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextInk {
+    pub letters: Rgba,
+    pub band: TextBand,
+}
+
+impl TextInk {
+    /// Dark ink on paper, with a gold band.
+    pub const PAPER: Self = Self {
+        letters: ink::INK,
+        band: CAPS_BAND,
+    };
+}
 
 /// The item of a mention.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,7 +50,7 @@ impl Mention {
     /// The mention of `tile` (with the name that `name_of` gives), or of an unknown item.
     #[must_use]
     pub fn new(tile: Option<u16>, name_of: impl FnOnce(u16) -> String) -> Self {
-        let name = tile.map_or_else(|| UNKNOWN_NAME.to_owned(), name_of);
+        let name = tile.map_or_else(|| da_i18n::text("journal-something").to_owned(), name_of);
         Self {
             tile,
             name: FontRole::Item.case(&name),
@@ -72,7 +89,7 @@ impl Mention {
         items: &mut Vec<DrawItem>,
         left: f32,
         text_y: f32,
-        text: &TextStyle,
+        (text, ink): (&TextStyle, TextInk),
         measure: &dyn TextMeasure,
     ) -> f32 {
         let side = Self::picture_side(text);
@@ -96,7 +113,7 @@ impl Mention {
             };
             items.push(DrawItem::Stroke {
                 shape,
-                stroke: Stroke::new(text.size_px * 0.08, Paint::Solid(ink::TEXT)),
+                stroke: Stroke::new(text.size_px * 0.08, Paint::Solid(ink.letters)),
             });
             let mark = TextStyle {
                 weight: 800,
@@ -107,7 +124,7 @@ impl Mention {
                 origin: PointF::new(mark_x, on_baseline(&mark)),
                 spans: vec![TextSpan {
                     band: None,
-                    ..span("?", mark)
+                    ..span("?", mark, ink)
                 }],
                 max_width: None,
             }));
@@ -115,19 +132,19 @@ impl Mention {
         let name_x = left + Self::picture_width(text);
         items.push(DrawItem::Text(TextLine {
             origin: PointF::new(name_x, on_baseline(&style)),
-            spans: vec![span(&self.name, style)],
+            spans: vec![span(&self.name, style, ink)],
             max_width: None,
         }));
         name_x - left + measure.width(&self.name, &style)
     }
 }
 
-fn span(text: &str, style: TextStyle) -> TextSpan {
+fn span(text: &str, style: TextStyle, ink: TextInk) -> TextSpan {
     TextSpan {
         text: text.to_owned(),
         style,
-        color: ink::INK,
-        band: Some(CAPS_BAND),
+        color: ink.letters,
+        band: Some(ink.band),
     }
 }
 
@@ -139,7 +156,7 @@ const END_MARK: char = '\u{10_FFFD}';
 
 /// `text` with the item mentions marked, for the text functions of the bubble and the
 /// journal: each item placeholder becomes `placeholder` (it stays when `placeholder` is
-/// `None`), and each run of words in capitals ([`caps_runs`]) that is the name of an item or
+/// `None`), each name of `written_names` ("C3PO") becomes the mention of that person, and each run of words in capitals ([`caps_runs`]) that is the name of an item or
 /// a person (`mention_named`) becomes the mention of that item or person, with the words of the text (answer
 /// G2: "CRÁNEO DE CRISTAL" stays, also when the item is "Cráneo Cristal"). A
 /// marked mention is the placeholder, a private use `char` with the tile (none for an
@@ -149,6 +166,7 @@ pub fn mark(
     text: &str,
     placeholder: Option<&Mention>,
     mention_named: &dyn Fn(&str) -> Option<u16>,
+    written_names: &[WrittenNames],
 ) -> String {
     let mut marked = String::new();
     let plain = |marked: &mut String, part: &str| {
@@ -162,18 +180,70 @@ pub fn mark(
             marked.push_str(piece);
         }
     };
-    let mut at = 0;
+    let mut named = written(text, written_names);
     for run in caps_runs(text) {
-        let Some(tile) = mention_named(&text[run.clone()]) else {
-            continue;
+        let free = named
+            .iter()
+            .all(|(other, _)| run.end <= other.start || other.end <= run.start);
+        if let Some(tile) = mention_named(&text[run.clone()]).filter(|_| free) {
+            named.push((run, tile));
+        }
+    }
+    named.sort_unstable_by_key(|(range, _)| range.start);
+    let mut at = 0;
+    for (range, tile) in named {
+        plain(&mut marked, &text[at..range.start]);
+        let mention = Mention {
+            tile: Some(tile),
+            name: text[range.clone()].to_owned(),
         };
-        plain(&mut marked, &text[at..run.start]);
-        let words = &text[run.clone()];
-        push_mention(&mut marked, &Mention::new(Some(tile), |_| words.to_owned()));
-        at = run.end;
+        push_mention(&mut marked, &mention);
+        at = range.end;
     }
     plain(&mut marked, &text[at..]);
     marked
+}
+
+/// The places of `names` in `text` as full words, with the tiles of the people. Where two names
+/// start at one place, the longer one counts. A name in one of its `not_in` phrases does not.
+fn written(text: &str, names: &[WrittenNames]) -> Vec<(Range<usize>, u16)> {
+    let mut found: Vec<(Range<usize>, u16)> = Vec::new();
+    for (start, _) in text.char_indices() {
+        if found.last().is_some_and(|(last, _)| start < last.end)
+            || text[..start].chars().next_back().is_some_and(joins_a_word)
+        {
+            continue;
+        }
+        let longest = names
+            .iter()
+            .flat_map(|person| person.names.iter().map(move |name| (name, person)))
+            .filter(|(name, person)| {
+                text[start..]
+                    .strip_prefix(name.as_str())
+                    .is_some_and(|rest| !rest.starts_with(joins_a_word))
+                    && !is_in_a_phrase(text, start..start + name.len(), &person.not_in)
+            })
+            .max_by_key(|(name, _)| name.len());
+        if let Some((name, person)) = longest {
+            found.push((start..start + name.len(), person.tile));
+        }
+    }
+    found
+}
+
+/// If `range` of `text` is a part of one of `phrases`.
+fn is_in_a_phrase(text: &str, range: Range<usize>, phrases: &[String]) -> bool {
+    phrases.iter().any(|phrase| {
+        text.match_indices(phrase.as_str())
+            .any(|(at, _)| at <= range.start && range.end <= at + phrase.len())
+    })
+}
+
+/// If `letter` next to a Latin name makes it a part of a longer word. Japanese has no spaces
+/// between words, so its letters do not.
+fn joins_a_word(letter: char) -> bool {
+    const FIRST_EAST_ASIAN: char = '\u{2E80}';
+    letter.is_alphanumeric() && letter < FIRST_EAST_ASIAN
 }
 
 fn push_mention(marked: &mut String, mention: &Mention) {
@@ -190,7 +260,7 @@ fn push_mention(marked: &mut String, mention: &Mention) {
 
 /// The marked mentions of `text` (see [`mark`]): their byte ranges and their items.
 #[must_use]
-pub fn marked(text: &str) -> Vec<(std::ops::Range<usize>, Mention)> {
+pub fn marked(text: &str) -> Vec<(Range<usize>, Mention)> {
     let mut found = Vec::new();
     let mut rest = text.char_indices().peekable();
     while let Some((start, letter)) = rest.next() {
@@ -244,17 +314,17 @@ mod tests {
     #[test]
     fn a_marked_text_gives_back_its_mentions_and_its_plain_text() {
         let gas = Mention::new(Some(510), |_| "Lata Gasolina".to_owned());
-        let text = mark("¿Tienes un ¢? ¡Un ¢!", Some(&gas), &no_item);
+        let text = mark("¿Tienes un ¢? ¡Un ¢!", Some(&gas), &no_item, &[]);
         let found = marked(&text);
         assert_eq!(found.len(), 2);
         assert_eq!(found[0].1, gas);
         assert_eq!(plain(&text), "¿Tienes un LATA GASOLINA? ¡Un LATA GASOLINA!");
         let unknown = Mention::new(None, |_| unreachable!());
-        let text = mark("Mi ¢.", Some(&unknown), &no_item);
+        let text = mark("Mi ¢.", Some(&unknown), &no_item, &[]);
         assert_eq!(marked(&text)[0].1, unknown);
-        assert_eq!(plain(&text), "Mi ALGO.");
+        assert_eq!(plain(&text), "Mi SOMETHING.");
         assert_eq!(plain("Hola."), "Hola.");
-        assert_eq!(mark("Mi ¢.", None, &no_item), "Mi ¢.");
+        assert_eq!(mark("Mi ¢.", None, &no_item, &[]), "Mi ¢.");
     }
 
     /// W33: an item name in capitals becomes the mention of that item.
@@ -265,6 +335,7 @@ mod tests {
             "un valioso CRÁNEO DE CRISTAL. Y LUCASIO.",
             None,
             &mention_named,
+            &[],
         );
         let found = marked(&text);
         assert_eq!(found.len(), 1);
@@ -274,5 +345,51 @@ mod tests {
             "the words of the text (G2)"
         );
         assert_eq!(plain(&text), "un valioso CRÁNEO DE CRISTAL. Y LUCASIO.");
+    }
+
+    #[test]
+    fn a_name_with_digits_or_small_letters_is_one_mention_with_its_words() {
+        let people = [WrittenNames {
+            tile: 1353,
+            names: ["3PO", "C3PO", "C-3PO", "Threepio"]
+                .map(str::to_owned)
+                .into(),
+            not_in: Vec::new(),
+        }];
+        let mention_named = |name: &str| (name == "CABEZA" || name == "PO").then_some(502);
+        let found = |text: &str| -> Vec<(u16, String)> {
+            let text = mark(text, None, &mention_named, &people);
+            marked(&text)
+                .into_iter()
+                .map(|(_, mention)| (mention.tile.unwrap(), mention.name))
+                .collect()
+        };
+        let droid = |name: &str| (1353, name.to_owned());
+        assert_eq!(
+            found("la CABEZA de C3PO, te la daré"),
+            [(502, "CABEZA".to_owned()), droid("C3PO")]
+        );
+        assert_eq!(found("¡C-3PO! ¡3PO!"), [droid("C-3PO"), droid("3PO")]);
+        assert_eq!(found("Threepio's BODY"), [droid("Threepio")]);
+        assert_eq!(found("C-3POのパーツを"), [droid("C-3PO")]);
+        assert_eq!(found("XC3POx"), []);
+    }
+
+    #[test]
+    fn a_name_in_a_phrase_of_another_meaning_is_no_mention() {
+        let people = [WrittenNames {
+            tile: 794,
+            names: ["R2", "R2-D2"].map(str::to_owned).into(),
+            not_in: ["R2 unit", "R2用"].map(str::to_owned).into(),
+        }];
+        let found = |text: &str| -> Vec<String> {
+            marked(&mark(text, None, &no_item, &people))
+                .into_iter()
+                .map(|(_, mention)| mention.name)
+                .collect()
+        };
+        assert_eq!(found("Come on, R2..."), ["R2"]);
+        assert_eq!(found("R2-D2, is my R2 unit here?"), ["R2-D2"]);
+        assert_eq!(found("R2用だけど"), [""; 0]);
     }
 }

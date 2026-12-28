@@ -4,6 +4,7 @@ use da_formats::zone::LAYERS;
 
 use crate::controls::{Carried, Heading, Point, view_origin};
 use crate::map_view;
+use crate::rules::Rules;
 use crate::script::Message;
 use crate::state::{EDGE_SLIDE_STEP_PIXELS, GameState};
 use crate::window;
@@ -129,7 +130,7 @@ impl MapScene {
             .map(|map| Sprite {
                 x: map.current.x,
                 y: map.current.y,
-                tile: map_view::MARKER,
+                tile: Rules::of(game.kind).map_marker,
             });
         Some(Self {
             icons: map_view::icons(game, &state.world, state.controls.map_teleport),

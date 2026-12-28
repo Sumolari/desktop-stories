@@ -22,7 +22,7 @@ const NE_OFFSET_FIELD: usize = 0x3C;
 const RESOURCE_TABLE_FIELD: usize = 0x24;
 const NUMBER_FLAG: u16 = 0x8000;
 const RESOURCE_ENTRY_LEN: usize = 12;
-const STRINGS_PER_BLOCK: u16 = 16;
+pub(crate) const STRINGS_PER_BLOCK: u16 = 16;
 
 /// A number, or a name for resources and types that have one.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -50,6 +50,7 @@ pub struct Resource<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     NotNe,
+    NotPe,
     Truncated { what: &'static str, offset: usize },
 }
 
@@ -57,6 +58,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotNe => write!(f, "not a 16-bit Windows program (no NE header)"),
+            Self::NotPe => write!(f, "not a 32-bit Windows program (no PE header)"),
             Self::Truncated { what, offset } => write!(f, "{what}: data ends at {offset}"),
         }
     }
@@ -304,7 +306,7 @@ pub struct Control {
 const DS_SETFONT: u32 = 0x40;
 const ORDINAL_MARK: u8 = 0xFF;
 const PREDEFINED_CLASS_FLAG: u8 = 0x80;
-const PREDEFINED_CLASSES: [&str; 6] = [
+pub(crate) const PREDEFINED_CLASSES: [&str; 6] = [
     "button",
     "edit",
     "static",

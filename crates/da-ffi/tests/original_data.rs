@@ -2,12 +2,10 @@
 //! repository, so these tests are ignored by default. Put the files in `binary/` and run
 //! `cargo test -- --ignored`.
 
-use std::path::PathBuf;
-
 use da_ffi::{Game, ShareFolders, UiMenuCommand, UiPlatform};
 
 fn file(name: &str) -> Vec<u8> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+    let root = da_test_data::INDY_SPANISH.folder();
     std::fs::read(root.join(name)).expect("original game file")
 }
 
@@ -107,9 +105,7 @@ fn the_music_sounds_after_the_app_gives_the_sound_files() {
     let game = game();
     for name in game.sound_files() {
         let packed = format!("{}_", &name[..name.len() - 1]);
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../binary")
-            .join(&packed);
+        let path = da_test_data::INDY_SPANISH.folder().join(&packed);
         if let Ok(bytes) = std::fs::read(path) {
             game.add_sound_file(&name, &bytes).expect("a sound file");
         }

@@ -237,7 +237,14 @@ fn route(request: &Request, shared: &Shared) -> Answer {
                 _ => folders.game.join(&name),
             };
             let answer = file_action(method, &path, &name, || {
-                write_file(&folders.game, &name, &request.body)
+                write_file(&folders.game, &name, &request.body)?;
+                for old in (folders.replaced)(&name) {
+                    match fs::remove_file(folders.game.join(old)) {
+                        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                        _ => {}
+                    }
+                }
+                Ok(())
             });
             if answer.status == 200 && method != "GET" {
                 shared.game_changed.store(true, Ordering::Relaxed);

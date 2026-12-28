@@ -2,7 +2,7 @@
 # comprueba una prueba). Donde el juego original tiene un término, se usa ese término (por
 # ejemplo «Repetir Historia»).
 
-language-system = Sistema ({ $language })
+language-automatic = Automático ({ $language })
 language-name-en = English
 language-name-es = Español
 
@@ -29,6 +29,7 @@ dialog-continue = Continuar
 dialog-story-complete-kicker = Historia completada
 dialog-story-complete-title = ¡Enhorabuena!
 dialog-score-note = Puntuación de esta partida
+dialog-statistics = Partidas ganadas: { $won }. Partidas perdidas: { $lost }. Mejor puntuación: { $high }. Última puntuación: { $last }.
 dialog-new-game = Nueva Partida
 dialog-replay-story = Repetir Historia
 dialog-game-over = Fin de la partida
@@ -86,6 +87,11 @@ options-smooth-movement = Movimiento suave
 options-smooth-movement-note = Mueve al héroe con suavidad de casilla en casilla, entre dos ticks. El original mueve al héroe por casillas enteras, así que el héroe se ve hasta un tick después del estado del juego.
 options-complete-animations = Animaciones completas
 options-complete-animations-note = Muestra un fotograma de andar en cada tick en el que el héroe avanza una casilla: los dos fotogramas de andar se alternan. El original muestra el fotograma de pie en uno de cada dos pasos.
+options-cheats = Trucos
+options-cheats-note = Úsalos aquí, o abre el mapa y escribe la palabra con un teclado.
+options-cheat-goyoda-note = El héroe no puede sufrir daño, pero tampoco se puede curar. Sigue activo hasta que lo desactives o salgas del juego.
+options-cheat-gojedi-note = Añade estos objetos al inventario: { $items }.
+options-cheat-gojedi-use = Añadir objetos
 options-link-save = Guardar…
 options-link-open = Cargar…
 options-link-quit = Salir
@@ -195,6 +201,8 @@ hud-use = Usar
 hud-paused = Pausa
 hud-paused-resume = Pausa: reanudar
 hud-saved = Partida guardada
+hud-cheat-invincible = El héroe no puede sufrir daño
+hud-cheat-items = Objetos añadidos
 hud-play-area = Zona de juego
 hud-play-area-note = Haz clic o toca un lugar para ir allí o para usar el objeto elegido
 hud-options = Opciones
@@ -269,6 +277,7 @@ journal-people = Personas
 journal-hints = Pistas
 journal-map = Mapa
 journal-someone = Alguien
+journal-something = Algo
 journal-talk = Conversación { $number }
 journal-left-page = Página izquierda
 journal-right-page = Página derecha
@@ -353,7 +362,7 @@ journal-done-sentence = Completado.
 ## About, help and the seed pad
 
 about-close = Cerrar Acerca de
-about-summary = Desktop Stories es un nuevo motor para el juego de LucasArts de 1996 Indiana Jones y sus Aventuras de Despacho. Juega con los archivos del juego original, que tú le das. No incluye ningún archivo del juego original, y tus archivos se quedan en tu dispositivo.
+about-summary = Desktop Stories es un nuevo motor para dos juegos de LucasArts: Indiana Jones y sus Aventuras de Despacho (1996) y Star Wars: Yoda Stories (1997). Juega con los archivos del juego original, que tú le das. No incluye ningún archivo de los juegos originales, y tus archivos se quedan en tu dispositivo.
 about-license = Licencia:
 about-license-line = Licencia: { $license }.
 about-note = Este programa usa datos, fuentes y código de estos otros proyectos, bajo sus licencias.
@@ -363,7 +372,7 @@ help-contents = Contenido
 help-previous-topic = Tema anterior
 help-next-topic = Tema siguiente
 help-no-file = No hay archivo de ayuda
-help-no-file-body = La página no recibió el archivo de ayuda del juego (DESKADV.HLP). Dáselo con los otros archivos del juego para leer la ayuda aquí.
+help-no-file-body = La página no recibió el archivo de ayuda del juego (*.HLP). Dáselo con los otros archivos del juego para leer la ayuda aquí.
 help-close-note = Cerrar la nota
 seed-digits = Dígitos de la semilla
 seed-delete = Borrar el último dígito
@@ -409,19 +418,37 @@ apple-files-choose = Elegir…
 apple-files-choose-folder = Elige la carpeta del juego
 apple-files-choose-prompt = Elige los archivos del juego o su carpeta.
 apple-files-drop-folder = Suelta la carpeta del juego
-apple-files-drop-from-files = o suéltala aquí desde Archivos
+apple-files-drop-from-files = o suelta aquí la carpeta desde Archivos
 apple-files-drop-hint = o los archivos, aquí o en el icono de la app
 apple-files-needed = Necesario
 apple-files-optional = Opcional
+apple-files-in-sounds = En los sonidos
+apple-files-game-indy = Aventuras de Despacho
+apple-files-game-yoda = Yoda Stories
 apple-files-added = Añadido
 apple-files-not-added = No añadido
 apple-files-found = Encontrados: { $count }
 apple-files-cannot-read = No se pueden leer los archivos del juego: { $error }
 apple-files-none = Ahí no hay archivos del juego.
 apple-files-refused = Estos archivos están dañados o no son del juego: { $files }
+apple-files-mixed-title = Archivos de dos juegos
+apple-files-mixed-intro = Los datos y el programa deben ser del mismo juego.
+apple-files-mixed-drop = Suelta los archivos de un juego
+apple-files-mixed-choose = Elige los archivos de un juego
+apple-files-not-used = Sin usar: { $file }
+apple-files-from-indy = Es de Aventuras de Despacho.
+apple-files-from-yoda = Es de Yoda Stories.
+apple-files-choice-title = Dos juegos encontrados
+apple-files-choice-intro = Elige uno. La app guarda los archivos de un solo juego a la vez.
+apple-files-choice-needed = Datos, programa
+apple-files-choice-sounds = sonidos: { $count }
+apple-files-choice-music = música: { $count }
+apple-files-choice-help = ayuda
+apple-files-use = Usar este juego
+apple-files-change-folder = Cambiar carpeta…
 
 ## The Apple TV app (apple/tvOS, Swift), as the other `apple-` texts.
-apple-tv-missing-files = Faltan los archivos del juego: desktop.daw (o desktop.da_) y deskadv.exe (o deskadv.ex_), con los sonidos y la ayuda de su carpeta.
+apple-tv-missing-files = Faltan los archivos del juego. Añade desktop.daw y deskadv.exe, o yodesk.dta y yodesk.exe, con los sonidos y la ayuda de su carpeta.
 
 ## The files screen of the web page (web/). The page gets them from the WebAssembly module.
 web-files-title = Añade los archivos del juego
@@ -481,7 +508,7 @@ share-files-starting = Iniciando…
 share-files-failed = No se pueden compartir los archivos: { $error }
 share-files-no-network = este dispositivo no tiene red
 options-link-share-files = Compartir archivos…
-apple-tv-share-missing = Los archivos del juego no están en este Apple TV. En un teléfono o un ordenador de la misma red, escanea el código o abre la dirección, y añade los archivos desktop.daw y deskadv.exe del juego original. Después pulsa Jugar.
+apple-tv-share-missing = Los archivos del juego no están en este Apple TV. En un teléfono o un ordenador de la misma red, escanea el código o abre la dirección, y añade los archivos del juego original: desktop.daw y deskadv.exe, o yodesk.dta y yodesk.exe. Después pulsa Jugar.
 apple-tv-share-code = Código: { $code }
 web-share-title = Archivos de Desktop Stories
 web-share-code-prompt = Escribe el código que muestra la televisión:

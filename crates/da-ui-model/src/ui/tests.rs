@@ -687,7 +687,7 @@ fn point_of_pixel(ui: &Ui, (x, y): (i32, i32)) -> PointF {
 #[ignore = "needs the original game files in binary/"]
 fn the_cursor_grabs_over_the_item_that_marcus_gives() {
     use da_input::{Change, Device, KeyCode};
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+    let root = da_test_data::INDY_SPANISH.folder();
     let read = |name: &str| std::fs::read(root.join(name)).unwrap();
     let game =
         da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
@@ -912,7 +912,7 @@ fn the_tile_atlas_has_the_tiles_of_the_hud_at_their_places() {
         .tile_atlas(&play)
         .expect("the first frame names the tiles");
     assert_eq!(atlas.texture, TextureId::Tiles);
-    assert!(ui.atlas_tiles.contains(&hud::MAP_TILE));
+    assert!(ui.atlas_tiles.contains(&play.map_item().unwrap_or(0)));
     assert_eq!(atlas.width, 64 * 32);
     let tiles = u32::try_from(play.game().tiles.len()).unwrap();
     assert_eq!(
@@ -1128,6 +1128,7 @@ mod screens {
     fn share_files_restarts_only_with_the_needed_files() {
         let (mut ui, mut play) = opened(DialogId::ShareFiles);
         let mut files = crate::screens::files::Given {
+            game: Some(da_formats::GameKind::Indy),
             data: Some("desktop.daw".to_owned()),
             ..Default::default()
         };
@@ -1284,7 +1285,7 @@ mod screens {
     /// world, and the generator would try each seed up to `i32::MAX`.
     #[ignore = "needs the original game files in binary/"]
     fn a_click_on_a_world_size_then_on_start_sets_the_size() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+        let root = da_test_data::INDY_SPANISH.folder();
         let read = |name: &str| std::fs::read(root.join(name)).unwrap();
         let game =
             da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
@@ -1389,7 +1390,7 @@ mod screens {
                     .is_some_and(|part| part.id == crate::hud::part_id::SAVED)
             })
         };
-        ui.saved_at = Some(ms(4));
+        ui.banner = Some((ms(4), "hud-saved"));
         let out = ui.frame(&mut play, ms(4));
         assert!(shows(&out), "the banner after the save");
         let out = ui.frame(&mut play, ms(4) + super::SAVED_TIME);
@@ -1399,7 +1400,7 @@ mod screens {
     /// The banner slides in with an ease out, stays, then fades out.
     #[test]
     fn the_game_saved_banner_slides_in_and_fades_out() {
-        let look = |time| crate::hud::paused::saved_look(ms(time), super::SAVED_TIME);
+        let look = |time| crate::hud::paused::saved_look("hud-saved", ms(time), super::SAVED_TIME);
         let total = u64::try_from(super::SAVED_TIME.as_millis()).unwrap_or(u64::MAX);
         assert!(look(0).slide.abs() < 1e-6 && (look(0).opacity - 1.0).abs() < 1e-6);
         assert!(
@@ -1430,6 +1431,26 @@ mod screens {
         ui.set_saves(files, 0);
         ui.frame(&mut play, ms(3));
         (ui, play)
+    }
+
+    #[test]
+    fn the_saves_of_the_other_game_are_not_in_the_list_and_keep_their_names() {
+        let (mut ui, _) = opened(DialogId::SaveGame);
+        let file = |name: &str, bytes: &[u8]| crate::saves::SaveFile {
+            name: name.to_owned(),
+            modified_ms: 0,
+            bytes: bytes.to_vec(),
+            picture: None,
+        };
+        let files = vec![
+            file("SAVE0001.WLD", b""),
+            file("SAVE0002.WLD", b"YODASAV44"),
+        ];
+        ui.set_saves(files, 0);
+        let saves = ui.modal.dialogs.saves();
+        let names: Vec<&str> = saves.rows().iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(names, ["SAVE0001.WLD"]);
+        assert_eq!(saves.new_name(), "SAVE0003.WLD");
     }
 
     fn selected_row(ui: &Ui) -> usize {
@@ -1911,6 +1932,65 @@ mod screens {
         assert_eq!(play.take_ui_actions(), []);
     }
 
+    /// The journal of a game of `kind` on its map, and a player who types.
+    fn on_the_map(kind: da_formats::GameKind) -> (Ui, Play) {
+        let mut game = test_game::game();
+        game.kind = kind;
+        let mut play = Play::new(game, 0);
+        play.start(0).unwrap();
+        assert!(play.debug_action("give-map", ms(1)));
+        let mut ui = ui(Viewport::new(1440.0, 900.0, 1.0));
+        ui.frame(&mut play, ms(1));
+        tap_key(&mut ui, &mut play, "KeyM", ms(2));
+        ui.frame(&mut play, ms(3));
+        assert_eq!(ui.journal_section(), Section::Map);
+        (ui, play)
+    }
+
+    fn type_word(ui: &mut Ui, play: &mut Play, word: &str) {
+        for letter in word.chars() {
+            for down in [true, false] {
+                let event = InputEvent::Key {
+                    code: format!("Key{}", letter.to_ascii_uppercase()),
+                    key: letter.to_string(),
+                    down,
+                    repeat: false,
+                    mods: Mods::default(),
+                };
+                ui.event(play, event, ms(4));
+            }
+            ui.frame(play, ms(4));
+        }
+    }
+
+    #[test]
+    fn the_cheat_words_of_yoda_stories_work_on_the_map() {
+        let (mut ui, mut play) = on_the_map(da_formats::GameKind::Yoda);
+        assert_eq!(play.invincible(), Some(false));
+        type_word(&mut ui, &mut play, "goyoda");
+        assert_eq!(play.invincible(), Some(true));
+        let items = |play: &Play| play.game_state().unwrap().world.inventory.len();
+        let before = items(&play);
+        type_word(&mut ui, &mut play, "gojedi");
+        let given = da_engine::yoda::weapon::JEDI_ITEMS.len();
+        assert_eq!(items(&play), before + given);
+        assert_eq!(ui.screens(), [ScreenId::Journal]);
+        assert_eq!(ui.journal_section(), Section::Map);
+
+        play.start(0).unwrap();
+        let yoda = play.game_state().unwrap().world.yoda.as_ref().unwrap();
+        assert!(yoda.invincible, "also in the next game");
+    }
+
+    #[test]
+    fn indiana_jones_has_no_cheat_words() {
+        let (mut ui, mut play) = on_the_map(da_formats::GameKind::Indy);
+        let world = play.game_state().unwrap().world.clone();
+        type_word(&mut ui, &mut play, "goyodagojedi");
+        assert_eq!(play.invincible(), None);
+        assert_eq!(play.game_state().unwrap().world, world);
+    }
+
     #[test]
     fn the_map_opens_the_journal_on_its_map_section_only_with_the_map_item() {
         let mut play = play();
@@ -2214,7 +2294,7 @@ fn the_sound_button_mutes_the_core_and_tells_the_host() {
 #[test]
 #[ignore = "needs the original game files in binary/"]
 fn the_terrains_of_the_world_map_are_ready_before_the_journal_opens() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+    let root = da_test_data::INDY_SPANISH.folder();
     let read = |name: &str| std::fs::read(root.join(name)).unwrap();
     let game =
         da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
@@ -2352,7 +2432,7 @@ fn journal_warms_up_once_before_its_first_open(
     journal: &str,
 ) -> Play {
     use crate::screens::journal_view::Section;
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+    let root = da_test_data::INDY_SPANISH.folder();
     let read = |name: &str| std::fs::read(root.join(name)).unwrap();
     let game =
         da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
@@ -2443,7 +2523,7 @@ fn journal_warms_up_once_before_its_first_open(
 #[test]
 #[ignore = "needs the original game files in binary/"]
 fn the_tiles_of_a_warm_up_are_in_the_atlas() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+    let root = da_test_data::INDY_SPANISH.folder();
     let read = |name: &str| std::fs::read(root.join(name)).unwrap();
     let game =
         da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
@@ -2484,7 +2564,7 @@ fn the_tiles_of_a_warm_up_are_in_the_atlas() {
 #[test]
 #[ignore = "needs the original game files in binary/"]
 fn a_held_walk_letter_walks_on_as_a_held_arrow() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+    let root = da_test_data::INDY_SPANISH.folder();
     let read = |name: &str| std::fs::read(root.join(name)).unwrap();
     let game =
         da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
@@ -2527,7 +2607,7 @@ fn a_held_walk_letter_walks_on_as_a_held_arrow() {
 #[test]
 #[ignore = "needs the original game files in binary/"]
 fn a_held_finger_on_the_walk_pad_walks_the_hero() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+    let root = da_test_data::INDY_SPANISH.folder();
     let read = |name: &str| std::fs::read(root.join(name)).unwrap();
     let game =
         da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
@@ -2723,7 +2803,7 @@ mod siri_remote {
 
     /// [`journal_on_a_lifted_tab`] in a world of the original game (`binary/`).
     fn journal_of_a_world_on_a_lifted_tab() -> (Ui, Play) {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+        let root = da_test_data::INDY_SPANISH.folder();
         let read = |name: &str| std::fs::read(root.join(name)).unwrap();
         let game =
             da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
@@ -2831,7 +2911,7 @@ mod siri_remote {
     fn the_closed_journal_warm_up_measures_only_prepared_texts() {
         let prepared = std::rc::Rc::default();
         let measured = std::rc::Rc::default();
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+        let root = da_test_data::INDY_SPANISH.folder();
         let read = |name: &str| std::fs::read(root.join(name)).unwrap();
         let game =
             da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
@@ -2888,7 +2968,7 @@ mod siri_remote {
         const UP: usize = 12;
         let prepared = std::rc::Rc::default();
         let measured = std::rc::Rc::default();
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+        let root = da_test_data::INDY_SPANISH.folder();
         let read = |name: &str| std::fs::read(root.join(name)).unwrap();
         let game =
             da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
@@ -2960,7 +3040,7 @@ mod siri_remote {
     #[ignore = "needs the original game files in binary/"]
     fn the_journal_warm_up_over_the_pause_menu_has_the_game_and_its_blur() {
         use crate::input::gamepad_ids::RemoteKind;
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+        let root = da_test_data::INDY_SPANISH.folder();
         let read = |name: &str| std::fs::read(root.join(name)).unwrap();
         let game =
             da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
@@ -3001,7 +3081,7 @@ mod siri_remote {
     #[ignore = "needs the original game files in binary/"]
     fn the_pause_menu_panel_has_the_picture_key_of_its_warm_up() {
         use crate::input::gamepad_ids::RemoteKind;
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+        let root = da_test_data::INDY_SPANISH.folder();
         let read = |name: &str| std::fs::read(root.join(name)).unwrap();
         let game =
             da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
@@ -3128,7 +3208,7 @@ mod siri_remote {
 
     /// With the map, the item under Items is Map: the journal opens on its Map section.
     fn journal_opens_from_the_pause_menu_with_a_kept_build(with_map: bool) {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+        let root = da_test_data::INDY_SPANISH.folder();
         let read = |name: &str| std::fs::read(root.join(name)).unwrap();
         let game =
             da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();

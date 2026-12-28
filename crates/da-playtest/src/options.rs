@@ -1,10 +1,12 @@
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use da_pilot::{Speed, Style};
+use da_formats::GameKind;
+use da_pilot::{Speed, Style, game_of_name};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
+    pub game: GameKind,
     pub out: PathBuf,
     pub app: Option<PathBuf>,
     pub speed: Speed,
@@ -24,6 +26,7 @@ impl Options {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |time| time.as_secs());
         let mut options = Self {
+            game: GameKind::Indy,
             out: PathBuf::from(format!("target/playtest/{now}")),
             app: None,
             speed: Speed::Fast,
@@ -44,6 +47,11 @@ impl Options {
                     .ok_or_else(|| format!("{name} needs a value"))
             };
             match name {
+                "--game" => {
+                    let game = value()?;
+                    options.game =
+                        game_of_name(game).ok_or_else(|| format!("{name}: no game {game}"))?;
+                }
                 "--out" => options.out = PathBuf::from(value()?),
                 "--app" => options.app = Some(PathBuf::from(value()?)),
                 "--real-time" => options.speed = Speed::Real,
@@ -94,6 +102,8 @@ mod tests {
         assert_eq!(Options::read(&[]).map(|options| options.jobs), Ok(8));
         let roam = Options::read(&["--styles", "roam"]).map(|options| options.styles);
         assert_eq!(roam, Ok(vec![Style::Roam]));
+        let yoda = Options::read(&["--game", "yoda"]).map(|options| options.game);
+        assert_eq!(yoda, Ok(GameKind::Yoda));
     }
 
     #[test]
@@ -104,6 +114,7 @@ mod tests {
             &["--x"],
             &["--hours", "-1"],
             &["--styles", "fast"],
+            &["--game", "chess"],
         ] {
             assert!(Options::read(words).is_err(), "{words:?}");
         }

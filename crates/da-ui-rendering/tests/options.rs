@@ -15,6 +15,7 @@ use da_ui_model::layout::{Viewport, compute_layout};
 use da_ui_model::options::OptionsTab;
 use da_ui_model::screens::options_view::{OptionsPage, OptionsValues, OptionsView};
 use da_ui_model::screens::sheet::SheetCtx;
+use da_ui_model::skin::Skin;
 use da_ui_model::theme::PAGE;
 use da_ui_model::{Damage, DrawItem, IntRect, Paint, Part, PartId, RectF, Rgba, Scene, Shape};
 
@@ -38,7 +39,8 @@ fn values(debug: bool) -> OptionsValues {
         synthesizer: Synthesizer::Modern,
         // With the driver file of Windows 3.11 only.
         synthesizers: Synthesizer::ALL.map(|synthesizer| synthesizer != Synthesizer::Windows95),
-        language: LanguageChoice::System,
+        language: LanguageChoice::Automatic,
+        invincible: None,
     }
 }
 
@@ -56,6 +58,17 @@ fn draw_with(
     viewport: Viewport,
     tab: OptionsTab,
     debug: bool,
+    copied: bool,
+    opener: Option<(RectF, &[DrawItem])>,
+) -> Pixmap {
+    draw_values(viewport, tab, &values(debug), copied, opener)
+}
+
+/// [`draw_with`] with the settings `values`. A game with cheats is Yoda Stories, with its skin.
+fn draw_values(
+    viewport: Viewport,
+    tab: OptionsTab,
+    values: &OptionsValues,
     copied: bool,
     opener: Option<(RectF, &[DrawItem])>,
 ) -> Pixmap {
@@ -79,20 +92,20 @@ fn draw_with(
         second_prompt: None,
         focus_look: None,
     };
-    let values = values(debug);
     let table = BindingTable::default();
     let mut page = OptionsPage::new();
     page.set_tab(tab);
     page.reset();
-    let out = page.build(&OptionsView {
+    let mut out = page.build(&OptionsView {
         sheet: &ctx,
-        values: &values,
+        values,
         table: &table,
         key_style: KeyStyle::Names,
         connected: None,
         sound_font_note: None,
-        system_language: Language::English,
+        automatic_language: Language::English,
         seed: Some(SEED),
+        jedi_items: "The Force, Blaster, Blaster Rifle, Thermal Detonator × 5",
         copy: true,
         copied,
         files: desktop,
@@ -101,6 +114,9 @@ fn draw_with(
         minimize: desktop,
         opener,
     });
+    if values.invincible.is_some() {
+        Skin::Blade.paint(std::slice::from_mut(&mut out.part));
+    }
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -285,4 +301,21 @@ fn options_popover_1440x900() {
             Some((button, &items)),
         ),
     );
+}
+
+/// The Game tab of Yoda Stories, in a window as high as all its rows: the cheats are last.
+#[test]
+fn the_game_tab_of_yoda_stories_has_the_cheats() {
+    let values = OptionsValues {
+        invincible: Some(true),
+        ..values(false)
+    };
+    let pixels = draw_values(
+        Viewport::new(1000.0, 1300.0, 1.0),
+        OptionsTab::Game,
+        &values,
+        false,
+        None,
+    );
+    check_golden("options-game-cheats-1000x1300", &pixels);
 }

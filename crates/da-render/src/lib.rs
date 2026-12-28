@@ -11,7 +11,7 @@ mod window;
 mod zone;
 
 use da_engine::generator::SIDE;
-use da_engine::{Command, MapScene, Point, Scene, SlideScene, map_view};
+use da_engine::{Command, MapScene, Point, Rules, Scene, SlideScene, map_view};
 use da_formats::GameData;
 use da_formats::image::IndexedImage;
 use da_formats::palette::Palette;
@@ -242,7 +242,7 @@ fn map_picture(game: &GameData, map: &MapScene) -> Result<IndexedImage, MissingT
     let mut view = IndexedImage {
         width: VIEW_SIZE,
         height: VIEW_SIZE,
-        pixels: vec![map_view::BACKGROUND; VIEW_SIZE * VIEW_SIZE],
+        pixels: vec![Rules::of(game.kind).map_background; VIEW_SIZE * VIEW_SIZE],
     };
     let tile_pixels = |tile: u16| {
         game.tiles
@@ -313,7 +313,7 @@ fn zone_pixel(origin: i32, view: usize, offset: isize) -> Option<usize> {
 /// scene.
 #[must_use]
 pub fn scene_palette(game: &GameData, scene: &Scene) -> Palette {
-    animated_palette(&game.palette, scene.palette_step)
+    animated_palette(game.kind, &game.palette, scene.palette_step)
 }
 
 /// The two lines of the status bar: the tick and the command that led to the scene, then

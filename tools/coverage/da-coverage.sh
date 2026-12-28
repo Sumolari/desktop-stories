@@ -20,7 +20,7 @@ cd "$root"
 
 run() {
   local extra=() status=0
-  if [ -f binary/desktop.da_ ] && [ -f binary/deskadv.ex_ ]; then
+  if [ -d "binary/Desktop Adventures - ES" ]; then
     extra=(--include-ignored --skip benchmark)
   fi
   cargo llvm-cov clean --workspace

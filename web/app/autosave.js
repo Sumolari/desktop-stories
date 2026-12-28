@@ -14,12 +14,13 @@ let lastSave = -Infinity;
 let lastText = null;
 let ended = false;
 
-/** The kept world file, or null. */
-export function keptWorld() {
+/** The kept world file, or null when there is none of this game. */
+export function keptWorld(game) {
   const text = localStorage.getItem(AUTOSAVE_KEY);
   if (!text) return null;
   try {
-    return Uint8Array.from(atob(text), (char) => char.charCodeAt(0));
+    const bytes = Uint8Array.from(atob(text), (char) => char.charCodeAt(0));
+    return game.is_world_of_this_game(bytes) ? bytes : null;
   } catch {
     localStorage.removeItem(AUTOSAVE_KEY);
     return null;

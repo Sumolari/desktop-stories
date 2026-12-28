@@ -40,6 +40,7 @@ uniffi = "0.33"
 wgpu = "31"
 
 [dev-dependencies]
+da-test-data = { path = "../da-test-data" }
 da-engine = { path = "../da-engine", features = ["test-support"] }
 
 # Not the workspace lints: the UniFFI scaffolding is unsafe code, which the workspace

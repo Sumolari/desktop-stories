@@ -25,9 +25,12 @@ pub(super) fn hud_state(play: &Play, ui: &Ui) -> HudState {
         BubbleState {
             scroll: text.scroll,
             last_scroll: text.last_scroll,
-            text: crate::mention::mark(&text.text, Some(&placeholder), &|name| {
-                play.mention_named(name)
-            }),
+            text: crate::mention::mark(
+                &text.text,
+                Some(&placeholder),
+                &|name| play.mention_named(name),
+                play.written_names(),
+            ),
             anchor_x: text.anchor_x,
             anchor_y: text.anchor_y,
         }
@@ -39,6 +42,7 @@ pub(super) fn hud_state(play: &Play, ui: &Ui) -> HudState {
         health_points: hud.health_points,
         health_roll: None,
         weapon: hud.weapon.map(item),
+        weapon_charge: play.weapon_charge(),
         items: hud.inventory.iter().map(|&tile| item(tile)).collect(),
         selected: hud.selected.map(|selected| selected.index),
         inventory_scroll: ui.inventory_scroll,
@@ -52,6 +56,7 @@ pub(super) fn hud_state(play: &Play, ui: &Ui) -> HudState {
         map_prompt: prompt(UiAction::Map),
         journal_prompt: prompt(UiAction::Journal),
         continue_prompt: prompt(UiAction::Interact),
+        map_tile: play.map_item().unwrap_or(0),
         map_available: play.has_map(),
         muted: play.muted(),
         paused: play.paused(),
@@ -61,6 +66,7 @@ pub(super) fn hud_state(play: &Play, ui: &Ui) -> HudState {
         bubble,
         touch: touch_state(ui, play, hud.weapon.is_some(), hud.found_item.is_some()),
         debug_zone: play.debug_mode().then(|| play.zone()),
+
         title_art: ui.title_art,
         frame_graph: None,
         hover: ui.hover.current(),

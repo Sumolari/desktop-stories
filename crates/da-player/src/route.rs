@@ -5,21 +5,25 @@
 
 use std::borrow::Cow;
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque};
 
+use crate::goals::Key;
 use da_engine::generator::{CELLS, Point, SIDE};
 use da_engine::{
     Heading, OBJECT_LAYER, Place, PlacedCharacter, Position, ROOM_KIND, Trigger, World, WorldMap,
-    ZoneState,
+    ZoneState, yoda,
 };
-use da_formats::GameData;
 use da_formats::action::Action;
+use da_formats::character::{Character, ITEM_FRAME};
 use da_formats::opcode::{conditions as c, instructions as i};
 use da_formats::tile::flags;
 use da_formats::zone_extras::hotspot_kind;
+use da_formats::{GameData, GameKind};
 
 /// The movement value of `CHAR` for a character that does not move.
 const SITS: u16 = 4;
+/// A machine of Yoda Stories, for example a gear wheel: only its frame changes.
+const ANIMATION: u16 = 12;
 /// An object goes only where this layer has a tile, and a character only where its tile
 /// does not stop characters.
 pub const FLOOR_LAYER: usize = 0;
@@ -59,6 +63,8 @@ pub type Blocked = HashSet<(u16, Position, (i8, i8))>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Move {
     Walk(Heading),
+    /// Walks into an object whose script takes the hero away.
+    Bump(Heading),
     /// The script of the cell takes the hero away.
     Stay,
     /// Walks against the object ahead with the push button.
@@ -91,6 +97,8 @@ enum Start {
 /// A cell whose script takes the hero to another cell: a raft, a rope, a trap door.
 struct Passage {
     cell: Position,
+    /// The script runs only when the hero is on this cell.
+    from: Option<Position>,
     start: Start,
     to: u16,
     at: Position,
@@ -104,7 +112,13 @@ pub struct Atlas<'a> {
     pub world: &'a World,
     zones: HashMap<u16, Option<Cow<'a, ZoneState>>>,
     passages: HashMap<u16, Vec<Passage>>,
+    rides: Rides,
 }
+
+/// Where a script of a zone brought the hero before: the zone and the number of the
+/// script, then the zone and the cell. Scripts of more zones can work on one ride, as the
+/// glider of zone 600.
+pub type Rides = HashMap<(u16, usize), (u16, Position)>;
 
 impl<'a> Atlas<'a> {
     pub fn new(game: &'a GameData, world: &'a World) -> Self {
@@ -113,7 +127,12 @@ impl<'a> Atlas<'a> {
             world,
             zones: HashMap::new(),
             passages: HashMap::new(),
+            rides: Rides::new(),
         }
+    }
+
+    pub fn with_rides(self, rides: Rides) -> Self {
+        Self { rides, ..self }
     }
 
     fn load(&mut self, zone: u16) {
@@ -122,6 +141,26 @@ impl<'a> Atlas<'a> {
         }
         let state = self.world.zone_now(self.game, zone);
         self.put(zone, state);
+    }
+
+    /// Loads `zone` as it is after a door from `from`: a sector counter of 0 or more goes
+    /// with the hero of Yoda Stories.
+    fn load_behind(&mut self, from: u16, zone: u16) {
+        if self.zones.contains_key(&zone) {
+            return;
+        }
+        self.load(zone);
+        let counter = self.zone(from).map_or(-1, |state| state.sector_counter);
+        if self.world.yoda.is_some()
+            && counter >= 0
+            && zone != self.world.zone
+            && let Some(state) = self.zone(zone)
+            && state.sector_counter != counter
+        {
+            let mut state = state.clone();
+            state.sector_counter = counter;
+            self.replace(zone, state);
+        }
     }
 
     fn put(&mut self, zone: u16, state: Option<Cow<'a, ZoneState>>) {
@@ -148,6 +187,25 @@ impl<'a> Atlas<'a> {
         self.world.map.as_ref()
     }
 
+    /// The cells of known zones where a bump takes the hero to `at` of `zone`: the zone, the
+    /// bumped cell, and the only cell for the bump.
+    pub fn bumps_to(
+        &self,
+        zone: u16,
+        at: Position,
+    ) -> impl Iterator<Item = (u16, Position, Option<Position>)> {
+        self.passages.iter().flat_map(move |(&from, passages)| {
+            passages
+                .iter()
+                .filter(move |passage| {
+                    from != zone
+                        && passage.start == Start::Bump
+                        && (passage.to, passage.at) == (zone, at)
+                })
+                .map(move |passage| (from, passage.cell, passage.from))
+        })
+    }
+
     /// The conditions of `action` that `trigger` does not decide are true in `zone`, and
     /// the trigger is right. A condition on a random number can come true later, when the
     /// zone makes a new random number after its set-up.
@@ -169,9 +227,12 @@ impl<'a> Atlas<'a> {
                 .zip(map)
                 .map(|(world, index)| &world.cells[index]),
         };
-        let known = state.set_up && !self.rolls_again(zone);
+        let known = state.set_up && !self.rolls_again(zone)
+            || self.world.yoda.is_some() && !self.waits_for_roll(action, trigger, zone);
         action.conditions.iter().all(|condition| {
-            (!known && matches!(condition.opcode, c::RANDOM_ROLLED..=c::RANDOM_BELOW))
+            // The way ends on that cell ([`hero_cell`]).
+            condition.opcode == c::HERO_IS_AT
+                || (!known && matches!(condition.opcode, c::RANDOM_ROLLED..=c::RANDOM_BELOW))
                 || trigger.holds(condition, self.world, place)
         })
     }
@@ -198,6 +259,33 @@ impl<'a> Atlas<'a> {
         )
     }
 
+    /// The scripts of Yoda Stories also use the random number as a second counter. A new
+    /// random number makes `action` run only when a roll of the zone can give it, and a
+    /// script without a trigger does not wait for the hero.
+    fn waits_for_roll(&self, action: &Action, trigger: &Trigger, zone: u16) -> bool {
+        let most = self
+            .actions(zone)
+            .iter()
+            .flat_map(|action| &action.instructions)
+            .filter(|command| command.opcode == i::ROLL_RANDOM)
+            .map(|command| command.arguments[0])
+            .max()
+            .unwrap_or(0);
+        let set_up = self.zone(zone).is_some_and(|state| state.set_up);
+        (!set_up || *trigger != Trigger::default())
+            && (1..=most).any(|random| {
+                action.conditions.iter().all(|condition| {
+                    let wanted = condition.arguments[0];
+                    match condition.opcode {
+                        c::RANDOM_ABOVE => random > wanted,
+                        c::RANDOM_IS => random == wanted,
+                        c::RANDOM_BELOW => random < wanted,
+                        _ => true,
+                    }
+                })
+            })
+    }
+
     fn rolls_again(&self, zone: u16) -> bool {
         let has = |commands: &[da_formats::action::Command], opcode: u16| {
             commands.iter().any(|command| command.opcode == opcode)
@@ -212,97 +300,285 @@ impl<'a> Atlas<'a> {
             return Vec::new();
         };
         let map = cell_of(self.world, zone, None);
-        let enabled = |index: &usize| state.actions_enabled.get(*index) == Some(&true);
+        let links = self.links(zone, state, map);
         self.actions(zone)
             .iter()
             .enumerate()
-            .filter(|(index, _)| enabled(index))
-            .filter_map(|(_, action)| {
-                let (to, at) = moves_hero_to(action, zone)?;
-                let (trigger, cell, start) = if let Some((item, cell)) = self.item_use(action, map)
-                {
-                    let trigger = Trigger {
-                        used_item: Some((cell, item)),
-                        ..Trigger::default()
-                    };
-                    (trigger, cell, Start::Use(item))
-                } else {
-                    let (trigger, cell, bump) = trigger_at(action)?;
-                    let start = if bump { Start::Bump } else { Start::Stand };
-                    (trigger, cell, start)
-                };
+            .filter(|(index, _)| state.actions_enabled.get(*index) == Some(&true))
+            .filter_map(|(index, action)| {
+                let ride = self.rides.get(&(zone, index)).copied();
+                let (mover, (to, at)) = ride
+                    .map(|place| (action, place))
+                    .or_else(|| end_of_chain(&links, action, zone))?;
+                let (trigger, cell, start) = self.start_of(action, map)?;
                 self.can_run(action, &trigger, zone, map)
                     .then_some(Passage {
                         cell,
-                        start,
-                        to,
-                        at,
-                        opens: self.opens_at(action, to, at),
-                    })
-            })
-            .chain(self.chained_passages(zone, map))
-            .collect()
-    }
-
-    /// Passages of two scripts: one with a trigger sets the counter of the zone, and then
-    /// one without a trigger moves the hero when the counter has that value, as the blimp
-    /// of the Barón Von Blimp.
-    fn chained_passages(&self, zone: u16, map: Option<usize>) -> Vec<Passage> {
-        let Some(state) = self.zone(zone) else {
-            return Vec::new();
-        };
-        let enabled = |index: usize| state.actions_enabled.get(index) == Some(&true);
-        let actions = self.actions(zone);
-        let mut passages = Vec::new();
-        for (index, mover) in actions.iter().enumerate() {
-            let counter = mover
-                .conditions
-                .iter()
-                .find(|condition| condition.opcode == c::COUNTER_IS)
-                .map(|condition| condition.arguments[0]);
-            let (Some(counter), Some((to, at))) = (counter, moves_hero_to(mover, zone)) else {
-                continue;
-            };
-            let rest = Action {
-                conditions: mover
-                    .conditions
-                    .iter()
-                    .filter(|condition| condition.opcode != c::COUNTER_IS)
-                    .cloned()
-                    .collect(),
-                instructions: Vec::new(),
-            };
-            if !enabled(index)
-                || trigger_at(mover).is_some()
-                || self.item_use(mover, map).is_some()
-                || !self.can_run(&rest, &Trigger::default(), zone, map)
-            {
-                continue;
-            }
-            for (index, setter) in actions.iter().enumerate() {
-                let sets = setter.instructions.iter().any(|command| {
-                    command.opcode == i::SET_COUNTER && command.arguments[0] == counter
-                });
-                let Some((trigger, cell, bump)) = trigger_at(setter) else {
-                    continue;
-                };
-                if sets
-                    && enabled(index)
-                    && moves_hero_to(setter, zone).is_none()
-                    && self.can_run(setter, &trigger, zone, map)
-                {
-                    let start = if bump { Start::Bump } else { Start::Stand };
-                    passages.push(Passage {
-                        cell,
+                        from: hero_cell(action),
                         start,
                         to,
                         at,
                         opens: self.opens_at(mover, to, at),
-                    });
-                }
+                    })
+            })
+            .collect()
+    }
+
+    /// The scripts of the zone that wait for a value, with the value.
+    fn links(&self, zone: u16, state: &ZoneState, map: Option<usize>) -> Vec<(Mark, &'a Action)> {
+        self.actions(zone)
+            .iter()
+            .zip(&state.actions_enabled)
+            .filter(|(_, enabled)| **enabled)
+            .filter_map(|(action, _)| Some((self.link(action, zone, map)?, action)))
+            .collect()
+    }
+
+    /// `action` starts a chain of scripts that only takes the hero to another zone, as the
+    /// lifts of zone 473.
+    pub fn starts_ride(&self, action: &'a Action, zone: u16) -> bool {
+        const BRINGS: [u16; 9] = [
+            i::ENABLE_HOTSPOT,
+            i::ENABLE_CHARACTER,
+            i::WIN_GAME,
+            i::ADD_ITEM,
+            i::REMOVE_ITEM,
+            i::TAKE_ITEM_AT,
+            i::MARK_PUZZLE_SOLVED,
+            i::SET_SECTOR_COUNTER,
+            i::ADD_TO_SECTOR_COUNTER,
+        ];
+        let Some(state) = self.zone(zone).filter(|_| self.world.yoda.is_some()) else {
+            return false;
+        };
+        let links = self.links(zone, state, cell_of(self.world, zone, None));
+        let chain = chain_from(&links, action);
+        chain.len() > 1
+            && end_of_chain(&links, action, zone).is_some_and(|(_, (to, _))| to != zone)
+            && uses_up_all(&links, &chain)
+            && chain
+                .iter()
+                .flat_map(|action| &action.instructions)
+                .all(|command| !BRINGS.contains(&command.opcode))
+    }
+
+    /// `action` starts a chain of scripts that only talk or make a sound, as the locked
+    /// doors of zone 474.
+    pub fn only_talks(&self, action: &'a Action, zone: u16) -> bool {
+        const TALK: [u16; 8] = [
+            i::SET_COUNTER,
+            i::SET_RANDOM,
+            i::HERO_SAYS,
+            i::CHARACTER_SAYS,
+            i::PLAY_SOUND,
+            i::REDRAW_CELL,
+            i::UPDATE_SCREEN,
+            i::WAIT,
+        ];
+        let Some(state) = self.zone(zone).filter(|_| self.world.yoda.is_some()) else {
+            return false;
+        };
+        let talks = |action: &Action| {
+            action
+                .instructions
+                .iter()
+                .all(|command| TALK.contains(&command.opcode))
+        };
+        if !talks(action) {
+            return false;
+        }
+        let links = self.links(zone, state, cell_of(self.world, zone, None));
+        let chain = chain_from(&links, action);
+        chain.len() > 1 && uses_up_all(&links, &chain) && chain.into_iter().all(talks)
+    }
+
+    /// `action` shuts (or `opens`) a way to another zone: it changes the object on the cell
+    /// that the hero bumps to leave, as the button of a lift in zone 474.
+    pub fn changes_way(&self, action: &Action, zone: u16, opens: bool) -> bool {
+        let Some(state) = self.zone(zone).filter(|_| self.world.yoda.is_some()) else {
+            return false;
+        };
+        action
+            .instructions
+            .iter()
+            .filter(|command| command.opcode == i::PLACE_TILE)
+            .any(|command| {
+                let [x, y, layer, tile, _] = command.arguments;
+                usize::try_from(layer).ok() == Some(OBJECT_LAYER)
+                    && self
+                        .actions(zone)
+                        .iter()
+                        .zip(&state.actions_enabled)
+                        .filter(|(way, enabled)| {
+                            **enabled
+                                && way.conditions.iter().any(|condition| {
+                                    let [bump_x, bump_y, object, ..] = condition.arguments;
+                                    condition.opcode == c::BUMP_INTO
+                                        && (bump_x, bump_y) == (x, y)
+                                        && (object == tile) == opens
+                                        && position(x, y).is_some_and(|at| {
+                                            let now = state.tile(at, OBJECT_LAYER).map(i32::from);
+                                            (now == Some(i32::from(object))) != opens
+                                        })
+                                })
+                        })
+                        .any(|(way, _)| {
+                            moves_hero_to(way, zone).is_some_and(|(to, _)| to != zone)
+                                || self.starts_ride(way, zone)
+                        })
+            })
+    }
+
+    /// The zones where Yoda Stories ends: the goal zone and the zones behind its doors.
+    pub fn last_zones(&self) -> BTreeSet<u16> {
+        const GOAL: u16 = 10;
+        let mut zones = BTreeSet::new();
+        let cells = self
+            .map()
+            .filter(|_| self.world.yoda.is_some())
+            .map_or(&[][..], |map| &map.cells[..]);
+        let mut open: Vec<u16> = (cells.iter())
+            .filter(|cell| cell.kind == Some(GOAL))
+            .filter_map(|cell| cell.zone)
+            .collect();
+        while let Some(zone) = open.pop() {
+            if zones.insert(zone)
+                && let Some(state) = self.zone(zone)
+            {
+                let doors = state
+                    .hotspots
+                    .iter()
+                    .filter(|hotspot| hotspot.kind == hotspot_kind::DOOR_IN);
+                open.extend(doors.filter_map(|door| door.argument));
             }
         }
-        passages
+        zones
+    }
+
+    pub fn count(&self, item: u16) -> usize {
+        let items = &self.world.inventory;
+        items.iter().filter(|&&held| held == item).count()
+    }
+
+    /// An enabled script of `zone` wants `item`.
+    pub fn uses_item(&self, zone: u16, item: u16) -> bool {
+        self.zone(zone).is_some_and(|state| {
+            self.actions(zone)
+                .iter()
+                .zip(&state.actions_enabled)
+                .filter(|(_, enabled)| **enabled)
+                .any(|(action, _)| {
+                    self.item_use(action, None)
+                        .is_some_and(|(it, _)| it == item)
+                })
+        })
+    }
+
+    /// The script `action` of `zone` puts an object back on a cell that the script `last`
+    /// made free, as the second press on the switch of zone 46.
+    pub fn undoes(&self, zone: u16, action: usize, last: usize) -> bool {
+        let actions = self.actions(zone);
+        let Some((action, last)) = actions.get(action).zip(actions.get(last)) else {
+            return false;
+        };
+        let object_layer = i16::try_from(OBJECT_LAYER).unwrap_or(-1);
+        let cells = |action: &Action, opcode: u16| -> Vec<(i16, i16)> {
+            action
+                .instructions
+                .iter()
+                .filter(|command| command.opcode == opcode && command.arguments[2] == object_layer)
+                .map(|command| (command.arguments[0], command.arguments[1]))
+                .collect()
+        };
+        let free = cells(last, i::REMOVE_TILE);
+        cells(action, i::PLACE_TILE)
+            .iter()
+            .any(|cell| free.contains(cell))
+    }
+
+    /// `action` takes the hero to a zone that looks different for each cell where he
+    /// arrives, as the room of zone 368 with its two doors.
+    pub fn chooses_room(&self, action: &Action, zone: u16) -> bool {
+        let Some((to, _)) = moves_hero_to(action, zone).filter(|&(to, _)| to != zone) else {
+            return false;
+        };
+        let arrivals: HashSet<[i16; 2]> = self
+            .actions(to)
+            .iter()
+            .filter(|entry| {
+                let has = |opcode: u16| {
+                    entry
+                        .conditions
+                        .iter()
+                        .any(|condition| condition.opcode == opcode)
+                };
+                has(c::AFTER_ZONE_CHANGE) && has(c::HERO_IS_AT)
+            })
+            .flat_map(|entry| &entry.conditions)
+            .filter(|condition| condition.opcode == c::HERO_IS_AT)
+            .map(|condition| [condition.arguments[0], condition.arguments[1]])
+            .collect();
+        self.world.yoda.is_some() && arrivals.len() > 1
+    }
+
+    /// `action` takes the hero to a room only once, as Boba Fett in zone 377: the hero must
+    /// go before he leaves the zone another way.
+    pub fn opens_once(&self, action: &Action, zone: u16) -> bool {
+        action
+            .instructions
+            .iter()
+            .any(|command| command.opcode == i::DISABLE_ACTION)
+            && self.chooses_room(action, zone)
+    }
+
+    pub fn opens_way(&self, key: Key) -> bool {
+        let Key::Script { zone, action } = key else {
+            return false;
+        };
+        self.actions(zone)
+            .get(action)
+            .is_some_and(|action| self.changes_way(action, zone, true))
+    }
+
+    /// What starts `action`, when it has no trigger and nothing else stops it.
+    fn link(&self, action: &Action, zone: u16, map: Option<usize>) -> Option<Mark> {
+        let (index, mark) =
+            action
+                .conditions
+                .iter()
+                .enumerate()
+                .find_map(|(index, condition)| {
+                    let memory = match condition.opcode {
+                        c::COUNTER_IS => Memory::Counter,
+                        c::RANDOM_IS => Memory::Random,
+                        c::SECTOR_COUNTER_IS => Memory::SectorCounter,
+                        _ => return None,
+                    };
+                    Some((index, (memory, condition.arguments[0])))
+                })?;
+        let mut rest = Action {
+            conditions: action.conditions.clone(),
+            instructions: Vec::new(),
+        };
+        rest.conditions.remove(index);
+        (cell_trigger(action).is_none()
+            && self.item_use(action, map).is_none()
+            && self.can_run(&rest, &Trigger::default(), zone, map))
+        .then_some(mark)
+    }
+
+    /// What the hero does to start `action`.
+    fn start_of(&self, action: &Action, map: Option<usize>) -> Option<(Trigger, Position, Start)> {
+        if let Some((item, cell)) = self.item_use(action, map) {
+            let trigger = Trigger {
+                used_item: Some((cell, item)),
+                ..Trigger::default()
+            };
+            return Some((trigger, cell, Start::Use(item)));
+        }
+        let (trigger, cell, bump) = trigger_at(action)?;
+        let start = if bump { Start::Bump } else { Start::Stand };
+        Some((trigger, cell, start))
     }
 
     /// The item and the cell of a "use item on" condition, when the hero has the item.
@@ -326,6 +602,20 @@ impl<'a> Atlas<'a> {
         Some((item, position(x, y)?))
     }
 
+    /// The weapon of `item`, when a script sees it only in a swing: the scripts of Yoda
+    /// Stories do not see a drop of a weapon.
+    pub fn swung_weapon(&self, item: u16) -> Option<&'a Character> {
+        self.world.yoda.as_ref()?;
+        self.tile_has(item, flags::WEAPON)
+            .then(|| {
+                self.game
+                    .characters
+                    .values()
+                    .find(|character| character.frames[ITEM_FRAME] == Some(item))
+            })
+            .flatten()
+    }
+
     /// No puzzle needs the item: a script that takes any item can have it. A weapon or a
     /// healing item is not spare.
     fn spare(&self, item: u16) -> bool {
@@ -344,7 +634,11 @@ impl<'a> Atlas<'a> {
                         .arguments
                         .contains(&i16::try_from(item).unwrap_or(-1))
             });
-        !needed_by_cell && !needed_by_script && !self.tile_has(item, flags::WEAPON | flags::HEALING)
+        let gives_hints = self.world.yoda.is_some() && item == yoda::HINT_ITEM;
+        !needed_by_cell
+            && !needed_by_script
+            && !gives_hints
+            && !self.tile_has(item, flags::WEAPON | flags::HEALING)
     }
 
     /// The shortest ways from the hero to all cells that he can reach.
@@ -361,6 +655,22 @@ impl<'a> Atlas<'a> {
             back = Some(doors.len() - 1);
         }
         self.search(Search::new(doors), start, back, None, blocked)
+    }
+
+    /// The ways from the hero in his zone only, and one step out of it.
+    pub fn routes_here(&mut self) -> Routes {
+        let start = Spot {
+            zone: self.world.zone,
+            at: self.world.hero.position,
+            map: self.map().map(|map| map.current.index()),
+        };
+        self.search(
+            Search::new(Vec::new()),
+            start,
+            None,
+            Some(start.zone),
+            &HashSet::new(),
+        )
     }
 
     /// The ways from `start` in its zone only, and one step out of it. `start` is a node of
@@ -404,10 +714,16 @@ impl<'a> Atlas<'a> {
         let node = search.routes.nodes[index];
         let Spot { zone, at, map } = node.spot;
         self.load(zone);
+        // The ship takes the hero away: a way ends on it.
+        if node.from.is_some() && self.ship_at(zone, at) {
+            return;
+        }
         let passages: Vec<(Start, Position, u16, Position, bool)> = self.passages[&zone]
             .iter()
+            .filter(|passage| passage.from.is_none_or(|from| from == at))
             .map(|passage| {
                 let Passage {
+                    from: _,
                     cell,
                     start,
                     to,
@@ -435,7 +751,6 @@ impl<'a> Atlas<'a> {
             }
         }
         for heading in HEADINGS {
-            let walk = Some((index, Move::Walk(heading)));
             if blocked.contains(&(zone, at, (heading.dx, heading.dy))) {
                 continue;
             }
@@ -444,7 +759,12 @@ impl<'a> Atlas<'a> {
                     .is_some_and(|state| state.zone.cell(target.x, target.y).is_some())
             }) else {
                 if let Some(spot) = self.over_edge(node.spot, heading) {
-                    search.add(spot, node.back, node.cost + EDGE, walk);
+                    search.add(
+                        spot,
+                        node.back,
+                        node.cost + EDGE,
+                        Some((index, Move::Walk(heading))),
+                    );
                 }
                 continue;
             };
@@ -453,7 +773,8 @@ impl<'a> Atlas<'a> {
                 .find(|(start, cell, ..)| *start == Start::Bump && *cell == ahead)
             {
                 let spot = self.after_script(zone, (to, arrival, opens), map);
-                search.add(spot, node.back, node.cost + ZONE_CHANGE, walk);
+                let bump = Some((index, Move::Bump(heading)));
+                search.add(spot, node.back, node.cost + ZONE_CHANGE, bump);
                 continue;
             }
             self.enter_cell(search, index, node, heading, ahead);
@@ -484,6 +805,11 @@ impl<'a> Atlas<'a> {
             cost += NEAR_AN_ENEMY;
         }
         let found = state.hotspot_at(target).copied();
+        if self.world.yoda.is_some()
+            && found.is_some_and(|hotspot| yoda::hero_stays_out_of(hotspot.kind))
+        {
+            return;
+        }
         let plain = Spot {
             at: target,
             ..node.spot
@@ -502,7 +828,7 @@ impl<'a> Atlas<'a> {
                 );
             }
             Some((hotspot_kind::DOOR_IN, Some(to))) => {
-                self.load(to);
+                self.load_behind(zone, to);
                 let arrival = self.zone(to).and_then(|state| state.arrival(self.game));
                 let Some(cell) = arrival else {
                     search.add(plain, node.back, cost, walk);
@@ -517,12 +843,23 @@ impl<'a> Atlas<'a> {
                 };
                 search.add(spot, back, cost + ZONE_CHANGE, walk);
             }
-            Some((hotspot_kind::DOOR_OUT, _)) if node.back.is_some() => {
-                let Some(&(to, cell, back)) =
-                    node.back.and_then(|back| search.routes.doors.get(back))
+            Some((hotspot_kind::DOOR_OUT, argument))
+                if node.back.is_some() || argument.is_some() =>
+            {
+                // A script took the hero into the room: the exit still has the zone of the
+                // last visit through the door.
+                let last_visit = || {
+                    let to = argument?;
+                    Some((to, self.world.zone_now(self.game, to)?.door, None))
+                };
+                let Some((to, cell, back)) = node
+                    .back
+                    .and_then(|back| search.routes.doors.get(back).copied())
+                    .or_else(last_visit)
                 else {
                     return;
                 };
+                self.load_behind(zone, to);
                 let spot = Spot {
                     zone: to,
                     at: cell,
@@ -535,6 +872,15 @@ impl<'a> Atlas<'a> {
             }
             _ => search.add(plain, node.back, cost, walk),
         }
+    }
+
+    /// An enabled ship hotspot of Yoda Stories is on the cell.
+    fn ship_at(&self, zone: u16, at: Position) -> bool {
+        self.world.yoda.is_some()
+            && self
+                .zone(zone)
+                .and_then(|state| state.hotspot_at(at))
+                .is_some_and(|hotspot| yoda::SHIP_KINDS.contains(&hotspot.kind))
     }
 
     /// Where the hero is after a script of `from` put him on a cell of `to`: a tunnel there
@@ -550,7 +896,7 @@ impl<'a> Atlas<'a> {
         } else {
             cell_of(self.world, to, map)
         };
-        self.load(to);
+        self.load_behind(from, to);
         let tunnel = self
             .zone(to)
             .and_then(|state| {
@@ -684,10 +1030,13 @@ impl<'a> Atlas<'a> {
         })
     }
 
-    /// A character that moves stands on the cell.
+    /// A character that moves stands on the cell, or his shot is there. The shot of a zone
+    /// that the hero left in the meantime stays until he comes back.
     pub fn walks_away(&self, state: &ZoneState, cell: Position) -> bool {
         state.characters.iter().any(|placed| {
-            placed.position == cell
+            let shot = placed.shot;
+            let shoots = shot.ticks > 0 && (shot.dx, shot.dy) != (0, 0) && shot.position == cell;
+            (placed.position == cell || shoots)
                 && placed.enabled
                 && placed.character.is_some()
                 && !sits(self.game, state, placed)
@@ -784,6 +1133,14 @@ impl Routes {
         self.nodes[node].spot
     }
 
+    /// The last move to the node goes from another zone into its zone.
+    pub fn comes_from_other_zone(&self, node: usize) -> bool {
+        let zone = self.nodes[node].spot.zone;
+        self.nodes[node]
+            .from
+            .is_some_and(|(before, _)| self.nodes[before].spot.zone != zone)
+    }
+
     /// The moves from the hero to the node, each with the spot where it starts.
     pub fn way(&self, node: usize) -> Vec<(Spot, Move)> {
         let mut way = Vec::new();
@@ -807,6 +1164,21 @@ pub fn position(x: i16, y: i16) -> Option<Position> {
 /// The trigger that the cell conditions of `action` ask for: the cell, and whether the hero
 /// bumps into it (else he stands on it). `None` for other triggers.
 pub fn trigger_at(action: &Action) -> Option<(Trigger, Position, bool)> {
+    cell_trigger(action).or_else(|| Some((Trigger::default(), hero_cell(action)?, false)))
+}
+
+/// The cell where the hero must be for `action`: a condition of Yoda Stories, next to a
+/// trigger or alone.
+pub fn hero_cell(action: &Action) -> Option<Position> {
+    let condition = action
+        .conditions
+        .iter()
+        .find(|condition| condition.opcode == c::HERO_IS_AT)?;
+    position(condition.arguments[0], condition.arguments[1])
+}
+
+/// [`trigger_at`] without the condition of [`hero_cell`].
+fn cell_trigger(action: &Action) -> Option<(Trigger, Position, bool)> {
     action.conditions.iter().find_map(|condition| {
         let [x, y, ..] = condition.arguments;
         let cell = position(x, y)?;
@@ -835,7 +1207,10 @@ pub fn trigger_at(action: &Action) -> Option<(Trigger, Position, bool)> {
 /// The character never leaves its cell: it does not move, or no cell next to it takes a
 /// character, as a spider between walls on the only way to a door.
 pub fn sits(game: &GameData, state: &ZoneState, placed: &PlacedCharacter) -> bool {
-    movement(game, placed) == Some(SITS)
+    let movement = movement(game, placed);
+    let is_machine = game.kind == GameKind::Yoda && movement == Some(ANIMATION);
+    is_machine
+        || movement == Some(SITS)
         || HEADINGS.into_iter().all(|heading| {
             heading
                 .from(placed.position)
@@ -879,6 +1254,81 @@ pub fn stays_at_bump(action: &Action) -> bool {
             .is_some_and(|((_, to), (_, cell, bump))| bump && next_to(to, cell))
 }
 
+/// Where the scripts of a zone keep what they do next. The scripts of Yoda Stories use
+/// the random number and the counter of the sector as the counter of the zone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Memory {
+    Counter,
+    Random,
+    SectorCounter,
+}
+
+type Mark = (Memory, i16);
+
+/// The values that `action` leaves behind.
+fn marks_after(action: &Action) -> Vec<Mark> {
+    [
+        (i::SET_COUNTER, Memory::Counter),
+        (i::SET_RANDOM, Memory::Random),
+        (i::SET_SECTOR_COUNTER, Memory::SectorCounter),
+    ]
+    .into_iter()
+    .filter_map(|(opcode, memory)| {
+        let set = action
+            .instructions
+            .iter()
+            .rfind(|command| command.opcode == opcode)?;
+        Some((memory, set.arguments[0]))
+    })
+    .collect()
+}
+
+/// The scripts that run after each other when `first` starts. A script sets a value, and
+/// the scripts of `links` that wait for it run then: the blimp of the Barón Von Blimp, the
+/// shuttle of zone 466, the ladder of zone 393.
+fn chain_from<'a>(links: &[(Mark, &'a Action)], first: &'a Action) -> Vec<&'a Action> {
+    let mut seen = HashSet::new();
+    let mut open = VecDeque::from([first]);
+    let mut chain = Vec::new();
+    while let Some(action) = open.pop_front() {
+        chain.push(action);
+        for mark in marks_after(action) {
+            if seen.insert(mark) {
+                let waiting = links.iter().filter(|(wanted, _)| *wanted == mark);
+                open.extend(waiting.map(|(_, action)| *action));
+            }
+        }
+    }
+    chain
+}
+
+/// The last script that moves the hero in the chain that `first` starts, and where the
+/// hero is after it.
+/// Each value that the scripts of `chain` set starts another script. A value that stays can
+/// be the progress of a talk, as at the door of zone 119.
+fn uses_up_all(links: &[(Mark, &Action)], chain: &[&Action]) -> bool {
+    chain
+        .iter()
+        .flat_map(|action| marks_after(action))
+        .all(|mark| mark.1 == 0 || links.iter().any(|(wanted, _)| *wanted == mark))
+}
+
+fn end_of_chain<'a>(
+    links: &[(Mark, &'a Action)],
+    first: &'a Action,
+    zone: u16,
+) -> Option<(&'a Action, (u16, Position))> {
+    let moves: Vec<(&Action, (u16, Position))> = chain_from(links, first)
+        .into_iter()
+        .filter_map(|action| Some((action, moves_hero_to(action, zone)?)))
+        .collect();
+    moves
+        .iter()
+        .find(|(_, place)| place.0 != zone)
+        .or(moves.last())
+        .copied()
+}
+
 /// Where the instructions of `action` in `zone` leave the hero, when they move him.
 pub fn moves_hero_to(action: &Action, zone: u16) -> Option<(u16, Position)> {
     let last = |opcode: u16| {
@@ -891,7 +1341,15 @@ pub fn moves_hero_to(action: &Action, zone: u16) -> Option<(u16, Position)> {
     if let Some([to, x, y, ..]) = last(i::CHANGE_ZONE) {
         return Some((u16::try_from(to).ok()?, position(x, y)?));
     }
-    let [x, y, ..] = last(i::MOVE_HERO)?;
+    let (x, y) = action
+        .instructions
+        .iter()
+        .rev()
+        .find_map(|command| match command.opcode {
+            i::MOVE_HERO => Some((command.arguments[0], command.arguments[1])),
+            i::WALK_HERO => Some((command.arguments[2], command.arguments[3])),
+            _ => None,
+        })?;
     Some((zone, position(x, y)?))
 }
 
@@ -1016,6 +1474,22 @@ pub(crate) mod tests {
         }
     }
 
+    /// The bump sets the counter, one script counts on, and the next one moves the hero.
+    #[test]
+    fn a_chain_of_three_scripts_is_a_way() {
+        let mut game = blimp_game(true);
+        let count_on = Action {
+            conditions: vec![command(c::COUNTER_IS, &[1])],
+            instructions: vec![command(i::SET_COUNTER, &[2])],
+        };
+        let actions = game.actions.get_mut(&0).unwrap();
+        actions[0].conditions = vec![command(c::COUNTER_IS, &[2])];
+        actions.push(count_on);
+        let world = World::new(&game, 0).unwrap();
+        let routes = Atlas::new(&game, &world).routes(&Blocked::new());
+        assert!(routes.node(1, Position { x: 1, y: 1 }).is_some());
+    }
+
     /// Zone 0 is 3 × 3, with a wandering enemy at (1, 1) and walls on all other cells.
     #[test]
     fn a_wandering_enemy_that_walls_close_in_sits() {
@@ -1034,6 +1508,7 @@ pub(crate) mod tests {
                 character: 1,
                 x: 1,
                 y: 1,
+                ..CharacterPlacement::default()
             }],
             ..ZoneExtras::default()
         }];
@@ -1055,5 +1530,139 @@ pub(crate) mod tests {
         assert!(!sits_now(&game));
         game.zones[0].cells[8] = [Some(stops), None, None];
         assert!(sits_now(&game));
+    }
+
+    /// The test game as Yoda Stories, with these scripts in zone 0 and in zone 1.
+    pub(crate) fn yoda_game(first: Vec<Action>, second: Vec<Action>) -> GameData {
+        let mut game = da_engine::test_game::game();
+        game.kind = GameKind::Yoda;
+        game.actions = BTreeMap::from([(0, first), (1, second)]);
+        game
+    }
+
+    /// The hero in zone 0 of a [`yoda_game`].
+    pub(crate) fn yoda_world(game: &GameData) -> World {
+        let world = World::new(game, 0).unwrap();
+        assert!(world.yoda.is_some());
+        world
+    }
+
+    fn script(conditions: Vec<Command>, instructions: Vec<Command>) -> Action {
+        Action {
+            conditions,
+            instructions,
+        }
+    }
+
+    #[test]
+    fn a_script_undoes_the_last_one_when_it_puts_an_object_on_the_free_cell() {
+        let layer = i16::try_from(OBJECT_LAYER).unwrap();
+        let open = bump_then(vec![command(i::REMOVE_TILE, &[1, 2, layer])]);
+        let shut = bump_then(vec![command(i::PLACE_TILE, &[1, 2, layer, 1])]);
+        let other = bump_then(vec![command(i::PLACE_TILE, &[0, 2, layer, 1])]);
+        let game = yoda_game(vec![open, shut, other], Vec::new());
+        let world = yoda_world(&game);
+        let atlas = Atlas::new(&game, &world);
+        assert!(atlas.undoes(0, 1, 0));
+        assert!(!atlas.undoes(0, 0, 1));
+        assert!(!atlas.undoes(0, 2, 0));
+    }
+
+    /// The scripts of the second zone look at `cells` after the hero came in.
+    fn game_with_arrivals(cells: &[i16]) -> GameData {
+        let arrivals = cells
+            .iter()
+            .map(|&x| {
+                script(
+                    vec![
+                        command(c::AFTER_ZONE_CHANGE, &[]),
+                        command(c::HERO_IS_AT, &[x, 1]),
+                    ],
+                    vec![command(i::SET_COUNTER, &[x])],
+                )
+            })
+            .collect();
+        yoda_game(Vec::new(), arrivals)
+    }
+
+    #[test]
+    fn a_way_chooses_a_room_when_the_zone_looks_at_the_cell_of_the_arrival() {
+        let way = bump_then(vec![command(i::CHANGE_ZONE, &[1, 1, 1])]);
+        let last_way = bump_then(vec![
+            command(i::CHANGE_ZONE, &[1, 1, 1]),
+            command(i::DISABLE_ACTION, &[]),
+        ]);
+        let game = game_with_arrivals(&[0, 1]);
+        let world = yoda_world(&game);
+        let atlas = Atlas::new(&game, &world);
+        assert!(atlas.chooses_room(&way, 0));
+        assert!(!atlas.opens_once(&way, 0));
+        assert!(atlas.opens_once(&last_way, 0));
+
+        let one_room = game_with_arrivals(&[1]);
+        let world = yoda_world(&one_room);
+        assert!(!Atlas::new(&one_room, &world).chooses_room(&way, 0));
+    }
+
+    /// As the lifts of zone 473: the bump sets the random number, and a second script waits
+    /// for it.
+    #[test]
+    fn a_chain_of_scripts_is_a_ride_or_only_a_talk() {
+        let chain = |last: Vec<Command>| {
+            yoda_game(
+                vec![
+                    script(
+                        vec![command(c::BUMP_INTO, &[2, 1, 1])],
+                        vec![command(i::SET_RANDOM, &[99])],
+                    ),
+                    script(vec![command(c::RANDOM_IS, &[99])], last),
+                ],
+                Vec::new(),
+            )
+        };
+        let stop = || command(i::SET_RANDOM, &[0]);
+        for (last, rides, talks) in [
+            (
+                vec![stop(), command(i::CHANGE_ZONE, &[1, 1, 1])],
+                true,
+                false,
+            ),
+            (vec![command(i::HERO_SAYS, &[]), stop()], false, true),
+            (vec![command(i::ADD_ITEM, &[3]), stop()], false, false),
+        ] {
+            let game = chain(last);
+            let world = yoda_world(&game);
+            let mut atlas = Atlas::new(&game, &world);
+            atlas.load(0);
+            let first = &atlas.actions(0)[0];
+            assert_eq!(atlas.starts_ride(first, 0), rides);
+            assert_eq!(atlas.only_talks(first, 0), talks);
+        }
+    }
+
+    /// A roll of the zone can give 2, but 98 only comes from another script.
+    #[test]
+    fn a_script_of_yoda_stories_waits_only_for_a_random_number_of_a_roll() {
+        let wait = |number: i16| {
+            script(
+                vec![
+                    command(c::BUMP_INTO, &[2, 1, 1]),
+                    command(c::RANDOM_IS, &[number]),
+                ],
+                vec![command(i::ADD_ITEM, &[3])],
+            )
+        };
+        let roll = bump_then(vec![command(i::ROLL_RANDOM, &[3])]);
+        let game = yoda_game(vec![wait(2), wait(98), roll], Vec::new());
+        let world = yoda_world(&game);
+        let mut atlas = Atlas::new(&game, &world);
+        atlas.load(0);
+        let bump = Trigger {
+            bumped: Some(Position { x: 2, y: 1 }),
+            ..Trigger::default()
+        };
+        let can_run = |action: usize| atlas.can_run(&atlas.actions(0)[action], &bump, 0, None);
+        assert!(can_run(0));
+        assert!(!can_run(1));
     }
 }

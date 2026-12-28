@@ -149,6 +149,10 @@ impl Checks {
 
     fn hero(&mut self, state: &GameState) {
         let world = &state.world;
+        // The title pictures of Yoda Stories are a zone without the hero.
+        if world.yoda.is_some() && world.zone == da_engine::yoda::FIRST_ZONE {
+            return;
+        }
         let zone = world.current_zone();
         let at = world.hero.position;
         if at.x >= zone.width || at.y >= zone.height {

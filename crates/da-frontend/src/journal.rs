@@ -14,13 +14,14 @@
 //! extension block of the world file (`da_formats::save_extension`), and "Abrir Mundo"
 //! reads it back.
 
-use da_engine::{BANANA_TEXT, Event, GameState, OBJECT_LAYER, Outcome, Position, World, WorldMap};
+use da_engine::{Event, GameState, OBJECT_LAYER, Outcome, Position, World, WorldMap};
 use da_formats::GameData;
 use da_formats::action::{Action, Command};
+use da_formats::character::CharacterKind;
 use da_formats::opcode::{conditions as c, instructions as i};
 
 use crate::Play;
-use crate::speakers::{goal_speaker, shown_speaker, speaker_name};
+use crate::speakers::{cell_speaker, goal_speaker, is_invisible, shown_speaker, speaker_name};
 
 /// The first line of [`Play::journal_text`], with the version of the format.
 const HEADER: &str = "DA-JOURNAL 2";
@@ -135,7 +136,7 @@ impl Journal {
     fn add(&mut self, game: &GameData, state: &GameState, message: &da_engine::Message) {
         let world = &state.world;
         let said_by = speaker(game, state, message);
-        let request = is_request(world, message, said_by);
+        let request = is_request(game, world, message, said_by);
         let speaker = shown_speaker(game, said_by);
         let name = speaker_name(game, speaker);
         let talk = match self.entries.last() {
@@ -236,17 +237,26 @@ impl Journal {
 /// object tile that a condition of the action names at that cell (in zone 80 a spider
 /// `CHAR` stands on the cells where the people of the bump conditions speak), the tile
 /// on the object layer of the cell, a character on the cell, a named tile on another layer
-/// of the cell (the statue of zone 284), else unknown. The journal shows some tiles as
-/// another speaker: see [`shown_speaker`].
+/// of the cell (the statue of zone 284), else unknown. An invisible tile is not a speaker:
+/// the tile on the top layer of its cell speaks. The `cell_speakers` table comes before all of
+/// this. The journal shows some tiles as another speaker: see [`shown_speaker`].
 ///
 /// The bananas text is the text of the hero: the original points its bubble at another
-/// cell (see [`BANANA_TEXT`]).
+/// cell (see [`GameData::bananas_text`]).
 fn speaker(game: &GameData, state: &GameState, message: &da_engine::Message) -> Speaker {
     let world = &state.world;
     if let Some(speaker) = goal_speaker(game, world, &message.text) {
         return speaker;
     }
-    if message.anchor == world.hero_anchor() || message.text == BANANA_TEXT {
+    let saying = saying_action(game, state);
+    let table_speaker = saying
+        .and_then(|(action, said_at)| said_cell(&action.instructions[said_at]))
+        .and_then(|cell| cell_speaker(game, world.zone, cell));
+    if let Some(speaker) = table_speaker {
+        return speaker;
+    }
+    let bananas = game.bananas_text.as_deref() == Some(&*message.text);
+    if message.anchor == world.hero_anchor() || bananas {
         return Speaker::Hero;
     }
     let zone = world.current_zone();
@@ -261,13 +271,20 @@ fn speaker(game: &GameData, state: &GameState, message: &da_engine::Message) -> 
         return Speaker::Unknown;
     };
     let zone_state = world.zone_state();
-    let object_tile = zone_state.tile(cell, OBJECT_LAYER);
-    if let Some((action, said_at)) = saying_action(game, state) {
+    let blocked = zone_state
+        .tile(cell, OBJECT_LAYER)
+        .is_some_and(|tile| is_invisible(game, tile));
+    if blocked && let Some(tile) = zone_state.tile(cell, da_formats::zone::LAYERS - 1) {
+        return Speaker::Tile(tile);
+    }
+    let object_tile = zone_state.tile(cell, OBJECT_LAYER).filter(|_| !blocked);
+    if let Some((action, said_at)) = saying {
         let before = &action.instructions[..said_at];
         if let Some(tile) = object_tile.filter(|_| puts_tile_on(before, cell)) {
             return Speaker::Tile(tile);
         }
-        if let Some(tile) = condition_tile(&action.conditions, cell) {
+        let bumped = condition_tile(&action.conditions, cell);
+        if let Some(tile) = bumped.filter(|&tile| !is_invisible(game, tile)) {
             return Speaker::Tile(tile);
         }
     }
@@ -298,6 +315,14 @@ fn saying_action<'a>(game: &'a GameData, state: &GameState) -> Option<(&'a Actio
     let said_at = script.instruction?.checked_sub(1)?;
     let said = action.instructions.get(said_at)?;
     (said.opcode == i::CHARACTER_SAYS).then_some((action, said_at))
+}
+
+/// The cell of a "character says" instruction.
+fn said_cell(said: &Command) -> Option<Position> {
+    Some(Position {
+        x: usize::try_from(said.arguments[0]).ok()?,
+        y: usize::try_from(said.arguments[1]).ok()?,
+    })
 }
 
 /// Whether the last of `instructions` that changes the object layer of `cell` puts a
@@ -351,11 +376,16 @@ fn is_object_layer(layer: i16) -> bool {
 /// solved; the thought of the hero at the lock of a lock cell (see
 /// [`crate::lock_thoughts`]); or a text with the item placeholder (a person or the hero
 /// asks for the item that the cell needs) while the cell is not solved.
-fn is_request(world: &World, message: &da_engine::Message, speaker: Speaker) -> bool {
+fn is_request(
+    game: &GameData,
+    world: &World,
+    message: &da_engine::Message,
+    speaker: Speaker,
+) -> bool {
     let Some(cell) = world.map.as_ref().map(WorldMap::current_cell) else {
         return false;
     };
-    if crate::lock_thoughts::is_lock_request(world, &message.text)
+    if crate::lock_thoughts::is_lock_request(game, world, &message.text)
         || message.text.contains(da_enhancements::ITEM_PLACEHOLDER)
     {
         return !cell.solved;
@@ -471,6 +501,16 @@ impl Play {
             .and_then(|character| character.frames[FACING_DOWN])
     }
 
+    /// The tile of the hero that faces down.
+    #[must_use]
+    pub fn hero_face(&self) -> Option<u16> {
+        self.game
+            .characters
+            .values()
+            .find(|character| character.kind == CharacterKind::Hero)
+            .and_then(|hero| hero.frames[FACING_DOWN])
+    }
+
     /// True when the current game comes from a world file with no valid extension block
     /// of the port, so it opened with an empty journal: a file of the original game, or
     /// a file of the port that the original game saved again. The new UI shows a note
@@ -516,11 +556,19 @@ impl Play {
 #[cfg(test)]
 mod tests {
     use da_engine::generator::{self, CELLS, Cell};
-    use da_engine::test_game::{ROCK, game};
-    use da_engine::{Buttons, Command, Message, PlacedCharacter, ScriptRun, Shot, Trigger};
+    use da_engine::test_game::{self, ROCK};
+    use da_engine::{
+        Buttons, CharacterMind, Command, Message, PlacedCharacter, ScriptRun, Shot, Trigger,
+    };
     use da_formats::action::{Action as Script, Command as ScriptCommand};
 
     use super::*;
+
+    fn game() -> GameData {
+        let mut game = test_game::game();
+        game.language = Some(da_formats::language::TextLanguage::Spanish);
+        game
+    }
 
     const NAMED: u16 = ROCK;
 
@@ -637,6 +685,7 @@ mod tests {
                     ticks: 0,
                 },
                 counter: 0,
+                mind: CharacterMind::default(),
                 retreating: false,
                 rolling: false,
                 roll_frame: 0,
@@ -775,10 +824,77 @@ mod tests {
     #[test]
     fn the_bananas_text_is_the_text_of_the_hero() {
         let mut state = state();
-        say(&mut state, Some(Position { x: 0, y: 0 }), BANANA_TEXT);
+        let game = game();
+        let text = game.bananas_text.as_deref().unwrap();
+        say(&mut state, Some(Position { x: 0, y: 0 }), text);
         let mut journal = Journal::default();
-        journal.record(&game(), &outcome(&state, true));
-        assert_eq!(texts(&journal), [(0, Speaker::Hero, BANANA_TEXT)]);
+        journal.record(&game, &outcome(&state, true));
+        assert_eq!(texts(&journal), [(0, Speaker::Hero, text)]);
+    }
+
+    /// The entry of the first text that a script of `zone` shows at `cell`, with the tiles
+    /// that the zone has at the start.
+    fn entry_at(game: &GameData, zone: u16, cell: Position) -> JournalEntry {
+        let mut state = GameState::new(game, zone, 0).expect("the zone");
+        let (action, said_at) = game.actions[&zone]
+            .iter()
+            .enumerate()
+            .find_map(|(action, script)| {
+                let said_at = script.instructions.iter().position(|command| {
+                    command.opcode == i::CHARACTER_SAYS && said_cell(command) == Some(cell)
+                })?;
+                Some((action, said_at))
+            })
+            .expect("a text at the cell");
+        let mut script = ScriptRun::new(zone, Trigger::default());
+        script.action = action;
+        script.instruction = Some(said_at + 1);
+        state.script = Some(script);
+        let text = &game.actions[&zone][action].instructions[said_at].text;
+        say(&mut state, Some(cell), text);
+        let mut journal = Journal::default();
+        journal.record(game, &outcome(&state, true));
+        journal.entries()[0].clone()
+    }
+
+    #[test]
+    #[ignore = "needs the original game files in binary/"]
+    fn the_person_behind_an_invisible_tile_speaks_in_yoda_stories() {
+        for edition in da_test_data::YODA {
+            let read = |name| edition.read(name);
+            let game = GameData::from_bytes(&read(edition.data), &read(edition.program)).unwrap();
+            let hurt = entry_at(&game, 211, Position { x: 7, y: 2 });
+            assert_eq!((hurt.speaker, hurt.name), (Speaker::Tile(1101), None));
+            let vader = entry_at(&game, 316, Position { x: 12, y: 4 });
+            assert_eq!(vader.speaker, Speaker::Tile(788));
+            assert_eq!(vader.name.as_ref(), Some(&game.tile_names[&788]));
+            let ben = entry_at(&game, 210, Position { x: 7, y: 7 });
+            assert_eq!(ben.speaker, Speaker::Tile(779));
+            assert_eq!(ben.name.as_ref(), Some(&game.tile_names[&779]));
+        }
+    }
+
+    /// The hero walks into the vision of zone 266, and the engine runs its scripts.
+    #[test]
+    #[ignore = "needs the original game files in binary/"]
+    fn darth_vader_speaks_first_in_the_vision_of_yoda_stories() {
+        let edition = da_test_data::YODA_SPANISH;
+        let read = |name| edition.read(name);
+        let game = GameData::from_bytes(&read(edition.data), &read(edition.program)).unwrap();
+        let mut state = GameState::new(&game, 266, 0).unwrap();
+        state.world.hero.position = Position { x: 4, y: 6 };
+        let mut journal = Journal::default();
+        for _ in 0..200 {
+            let next = state.apply(&game, Command::Tick(Buttons::UP));
+            journal.record(&game, &next);
+            if !journal.entries().is_empty() {
+                break;
+            }
+            state = next.state;
+        }
+        let entry = &journal.entries()[0];
+        assert_eq!(entry.speaker, Speaker::Tile(788), "{}", entry.text);
+        assert_eq!(entry.name.as_deref(), Some("Darth Vader"));
     }
 
     #[test]
@@ -794,7 +910,7 @@ mod tests {
     #[test]
     fn the_hero_thinks_the_lock_request_once_then_the_thanks_when_it_opens() {
         const GAS_LOCK: u16 = 2;
-        let texts = da_enhancements::original().lock(GAS_LOCK).unwrap();
+        let texts = da_enhancements::of(&game()).lock(GAS_LOCK).unwrap();
         let mut state = state();
         let mut cells = [Cell::default(); CELLS];
         cells[0] = Cell {
@@ -810,6 +926,7 @@ mod tests {
             goal_item: None,
             gate_puzzles: vec![Some(GAS_LOCK)],
             score_weight: 0,
+            yoda: None,
         });
         state
             .world
@@ -836,7 +953,7 @@ mod tests {
                 events,
                 state: state.clone(),
             };
-            thoughts.thought(&[outcome], journal.entries())
+            thoughts.thought(&game(), &[outcome], journal.entries())
         };
         // The checks of the zone entry are a script.
         let entry_checks = state.script.take();
@@ -875,6 +992,7 @@ mod tests {
             goal_item: None,
             gate_puzzles: Vec::new(),
             score_weight: 0,
+            yoda: None,
         });
         let mut journal = Journal::default();
         say(&mut state, Some(Position { x: 0, y: 0 }), "¿Tienes un ¢?");
@@ -911,6 +1029,7 @@ mod tests {
             goal_item: None,
             gate_puzzles: Vec::new(),
             score_weight: 0,
+            yoda: None,
         });
         say(&mut state, Some(Position { x: 0, y: 0 }), "request offer");
         state.message.as_mut().unwrap().game_dialog = true;

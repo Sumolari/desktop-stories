@@ -53,6 +53,7 @@ mod tests;
 
 use std::time::Duration;
 
+use da_engine::Cheat;
 use da_frontend::{
     BindingTable, Chord, DebugTool, KeyStyle, Language, LanguageChoice, MAX_VOLUME, Play,
     Synthesizer, TOGGLES, Toggle, Toggles, UiAction, Volume,
@@ -102,6 +103,9 @@ pub mod ids {
     pub const SPEED: WidgetId = WidgetId(7008);
     /// The Copy button of the world seed (Game tab).
     pub const COPY_SEED: WidgetId = WidgetId(7009);
+    /// The cheats of Yoda Stories (Game tab).
+    pub const INVINCIBLE: WidgetId = WidgetId(7010);
+    pub const JEDI_ITEMS: WidgetId = WidgetId(7011);
     /// `TAB_FIRST + index` in the order of [`crate::options::tabs`].
     pub const TAB_FIRST: u64 = 7020;
     /// In the order of `Volume::CONTROLS`.
@@ -211,6 +215,8 @@ pub trait OptionsCore: BindingCore {
     fn set_synthesizer(&mut self, synthesizer: Synthesizer);
     fn language_choice(&self) -> LanguageChoice;
     fn set_language_choice(&mut self, choice: LanguageChoice);
+    /// See [`Play::invincible`].
+    fn invincible(&self) -> Option<bool>;
 }
 
 impl OptionsCore for Play {
@@ -269,6 +275,10 @@ impl OptionsCore for Play {
     fn set_language_choice(&mut self, choice: LanguageChoice) {
         Self::set_language_choice(self, choice);
     }
+
+    fn invincible(&self) -> Option<bool> {
+        Self::invincible(self)
+    }
 }
 
 /// The settings that a build shows, read from the core.
@@ -285,6 +295,8 @@ pub struct OptionsValues {
     /// Whether each synthesizer of `Synthesizer::ALL` can play.
     pub synthesizers: [bool; Synthesizer::ALL.len()],
     pub language: LanguageChoice,
+    /// The cheat against damage; `None` in a game without cheats.
+    pub invincible: Option<bool>,
 }
 
 impl OptionsValues {
@@ -302,6 +314,7 @@ impl OptionsValues {
                 Synthesizer::ALL.map(|synthesizer| available.contains(&synthesizer))
             },
             language: core.language_choice(),
+            invincible: core.invincible(),
         }
     }
 }
@@ -321,10 +334,12 @@ pub struct OptionsView<'a> {
     pub connected: Option<PadFamily>,
     /// The state of the SoundFont of the modern synthesizer, for the Sound tab.
     pub sound_font_note: Option<&'a str>,
-    /// The language of the system, for the System choice of the Game tab.
-    pub system_language: Language,
+    /// The language of the Automatic choice of the Game tab.
+    pub automatic_language: Language,
     /// The seed of the world now (`Play::world_seed`), for the Game tab.
     pub seed: Option<i32>,
+    /// The items of the cheat `gojedi` ([`Play::jedi_items`]), for the Game tab.
+    pub jedi_items: &'a str,
     /// The host has a clipboard (not tvOS): the Game tab shows the Copy button of the seed.
     pub copy: bool,
     /// The seed was copied a short time ago: the Copy button says so.
@@ -357,6 +372,8 @@ pub enum OptionsInput {
     Open(DialogId),
     /// Do the debug tool `name` ([`Play::debug_action`]); then close Options if `close`.
     DebugTool { name: String, close: bool },
+    /// Do this cheat ([`Play::cheat`]).
+    Cheat(Cheat),
     /// Put this text on the clipboard of the system (the Copy button of the seed).
     Copy(String),
 }
@@ -1171,6 +1188,14 @@ impl OptionsPage {
                 OptionsInput::Copy(seed_digits(seed))
             });
         }
+        if id == ids::INVINCIBLE {
+            return core.invincible().map_or(OptionsInput::Unused, |on| {
+                OptionsInput::Cheat(Cheat::Invincible(!on))
+            });
+        }
+        if id == ids::JEDI_ITEMS {
+            return OptionsInput::Cheat(Cheat::JediItems);
+        }
         if id == ids::RESET_ALL {
             self.logic.reset_all_bindings(core);
             return OptionsInput::Used;
@@ -1459,6 +1484,28 @@ fn game_tab(body: &mut Body<'_>, view: &OptionsView<'_>) {
             Some(da_i18n::text(note)),
         );
     }
+    if let Some(invincible) = values.invincible {
+        cheats(body, invincible, view.jedi_items);
+    }
+}
+
+/// The cheats of Yoda Stories, with the words that the player can also type on the map.
+fn cheats(body: &mut Body<'_>, invincible: bool, items: &str) {
+    let [(_, goyoda), (_, gojedi)] = Cheat::WORDS;
+    body.group(da_i18n::text("options-cheats"));
+    body.muted(da_i18n::text("options-cheats-note"));
+    let note = da_i18n::text("options-cheat-goyoda-note");
+    body.switch(ids::INVINCIBLE, goyoda, invincible, Some(note));
+    body.explain(note);
+    let note = da_i18n::text_with("options-cheat-gojedi-note", &[("items", items.into())]);
+    body.action_row(
+        gojedi,
+        &ButtonSpec {
+            description: Some(&note),
+            ..ButtonSpec::new(ids::JEDI_ITEMS, da_i18n::text("options-cheat-gojedi-use"))
+        },
+    );
+    body.explain(&note);
 }
 
 fn debug_tab(body: &mut Body<'_>, view: &OptionsView<'_>) {
@@ -1536,12 +1583,12 @@ fn language_name(language: Language) -> &'static str {
     })
 }
 
-/// The Language choices of the Game tab: the language of the system, or a fixed one. A
+/// The Language choices of the Game tab: automatic, or a fixed language. A
 /// choice changes the language of the UI at once.
 fn language_choices(body: &mut Body<'_>, view: &OptionsView<'_>) {
-    let system = da_i18n::text_with(
-        "language-system",
-        &[("language", language_name(view.system_language).into())],
+    let automatic = da_i18n::text_with(
+        "language-automatic",
+        &[("language", language_name(view.automatic_language).into())],
     );
     let choices: Vec<ButtonSpec<'_>> = LanguageChoice::ALL
         .iter()
@@ -1551,7 +1598,7 @@ fn language_choices(body: &mut Body<'_>, view: &OptionsView<'_>) {
             ..ButtonSpec::new(
                 WidgetId(ids::LANGUAGE_FIRST + index as u64),
                 match choice {
-                    LanguageChoice::System => system.as_str(),
+                    LanguageChoice::Automatic => automatic.as_str(),
                     LanguageChoice::Fixed(language) => language_name(language),
                 },
             )

@@ -38,8 +38,8 @@ final class GameViewController: GCEventViewController {
     /// iCloud brought other game files: the screen without game files and Options show them.
     private func cloudChanged(_ changes: CloudFiles.Changes) {
         guard changes.game else { return }
-        if let missingFiles, let missingShare {
-            missingFiles.show(share: missingShare, given: Self.givenFiles, problem: nil)
+        if missingFiles != nil {
+            showMissingFiles(nil)
         }
         session?.gameFilesChanged()
     }
@@ -79,11 +79,17 @@ final class GameViewController: GCEventViewController {
             folders: GameFiles.shareFolders,
             language: String(Locale.preferredLanguages.first?.prefix(2) ?? "en"))
         missingShare = share
+        let given = Self.givenFiles
+        if missingFiles != nil, Palette.game != given.game {
+            missingFiles?.removeFromSuperview()
+            missingFiles = nil
+        }
+        Palette.game = given.game
         let screen = missingFiles ?? MissingFilesView()
         screen.frame = view.bounds
         screen.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         screen.onPlay = { [weak self] in self?.start() }
-        screen.show(share: share, given: Self.givenFiles, problem: problem)
+        screen.show(share: share, given: given, problem: problem)
         view.backgroundColor = .black
         view.addSubview(screen)
         missingFiles = screen
@@ -91,14 +97,14 @@ final class GameViewController: GCEventViewController {
         controllerUserInteractionEnabled = true
         setNeedsFocusUpdate()
         missingTimer?.invalidate()
-        missingTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak screen] _ in
+        missingTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             guard share.takeGameFilesChanged() else { return }
-            screen?.show(share: share, given: Self.givenFiles, problem: nil)
+            self?.showMissingFiles(nil)
         }
     }
 
     /// The game files that the file server put in the folder of the app.
-    private static var givenFiles: GameFiles.Given {
+    private static var givenFiles: UiGameFiles {
         (GameFiles.find() ?? GameFiles(folder: GameFiles.storedFolder)).given
     }
 
@@ -262,8 +268,12 @@ final class MissingFilesView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = Palette.background
+        if Palette.game == nil {
+            layer.addSublayer(lights)
+        }
         let title = UILabel()
-        title.attributedText = gameTitle(Texts.text("apple-files-title"))
+        title.attributedText = gameTitle(
+            Palette.game?.name ?? Texts.text("apple-files-title"))
         intro.numberOfLines = 0
         intro.font = Fonts.text(17)
         intro.textColor = Palette.secondary
@@ -315,8 +325,15 @@ final class MissingFilesView: UIView {
 
     required init?(coder: NSCoder) { nil }
 
+    private let lights = GamePictures.Lights()
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        lights.frame = bounds
+    }
+
     /// Shows the server (or why it does not run), the files that are there, and `problem`.
-    func show(share: FileShare, given: GameFiles.Given, problem: String?) {
+    func show(share: FileShare, given: UiGameFiles, problem: String?) {
         if let link = share.link(), let url = share.url(), let code = share.code() {
             intro.text = Texts.text("apple-tv-share-missing")
             qr.image = Self.picture(of: link)
@@ -331,8 +348,9 @@ final class MissingFilesView: UIView {
         }
         data.show(given.data.map(CheckRow.State.file) ?? .needed)
         program.show(given.program.map(CheckRow.State.file) ?? .needed)
-        sounds.show(given.sounds > 0 ? .count(given.sounds) : .optional)
-        music.show(given.music > 0 ? .count(given.music) : .optional)
+        sounds.show(given.sounds > 0 ? .count(Int(given.sounds)) : .optional)
+        music.show(
+            given.musicInSounds ? .inSounds : given.music > 0 ? .count(Int(given.music)) : .optional)
         help.show(given.help.map(CheckRow.State.file) ?? .optional)
         play.isEnabled = given.ready
         let reasons = [problem, share.error()].compactMap { $0 }

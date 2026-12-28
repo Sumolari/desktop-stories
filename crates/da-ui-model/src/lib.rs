@@ -16,6 +16,7 @@ pub mod a11y;
 pub mod dialogs;
 pub mod focus_look;
 pub mod fog;
+pub mod game_icon;
 pub mod hit;
 pub mod hud;
 pub mod hud_geometry;
@@ -29,6 +30,7 @@ pub mod qr;
 pub mod saves;
 pub mod screens;
 mod shadow_key;
+pub mod skin;
 pub mod theme;
 pub mod ui;
 

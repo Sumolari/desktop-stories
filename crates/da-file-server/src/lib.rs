@@ -52,6 +52,9 @@ pub struct Folders {
     /// `game` does not have, with no delete.
     pub bundled_game: Option<PathBuf>,
     pub check: Arc<GameFileCheck>,
+    /// The names of the game files that go away when the server keeps the file with a name:
+    /// those of another game.
+    pub replaced: fn(&str) -> Vec<String>,
 }
 
 /// What changed since the last [`FileServer::take_changes`].

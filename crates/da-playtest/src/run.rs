@@ -78,7 +78,7 @@ fn play(options: &Options, out: &Path, seed: i32, style: Style) -> Result<Played
         Style::Roam => format!("seed-{seed}-roam"),
     });
     fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
-    let mut plan = Plan::of_seed(seed, options.speed);
+    let mut plan = Plan::of_seed(options.game, seed, options.speed);
     plan.style = style;
     plan.tick_limit = match style {
         Style::Solve => options.tick_limit,

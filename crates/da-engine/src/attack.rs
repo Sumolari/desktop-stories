@@ -18,26 +18,25 @@
 //!   cell with the weapon's item.
 //! - A hit on a cell with an enemy frame adds the weapon damage to the first enabled
 //!   character at that cell. When the sum is not less than the character's health, the
-//!   character dies: the original plays sound [`DEATH_SOUND`] and removes the
+//!   character dies: the original plays the death sound and removes the
 //!   character's shot and frame.
 //! - Steps 0 to 2 draw the weapon frames of the item (`seg3:0x840`): the hero with the
 //!   weapon, the weapon in the cell ahead, and a shot that flies one cell in each step.
 
-use da_formats::GameData;
 use da_formats::character::{Character, ITEM_FRAME};
 use da_formats::tile::flags;
+use da_formats::{GameData, GameKind};
 
 use crate::characters::{Cell, cell, end_shot, object_at, position, set_object, shot_frame};
+use crate::rules::Rules;
 use crate::scene::Sprite;
 use crate::script::Trigger;
 use crate::state::Event;
 use crate::world::{Direction, World};
+use crate::yoda;
 
 /// The steps of a swing.
-const SWING_STEPS: u16 = 4;
-/// The number of the sound that the original plays when a character dies. It is not in
-/// `SNDS`: the original loads `EEP.WAV` for it.
-pub const DEATH_SOUND: u16 = 19;
+pub(crate) const SWING_STEPS: u16 = 4;
 /// Below this difficulty, the weapons of the hero do more damage.
 const EASY_DIFFICULTY: u16 = 50;
 /// The original chooses the reach of a weapon from the tile number of its item.
@@ -88,7 +87,9 @@ impl Reach {
     fn of(weapon: &Character) -> Option<Self> {
         match weapon.frames[ITEM_FRAME] {
             Some(WHIP_ITEM) => Some(Self::Whip),
-            Some(MACHETE_ITEM | AZTEC_SWORD_ITEM) => Some(Self::Sweep),
+            Some(
+                MACHETE_ITEM | AZTEC_SWORD_ITEM | yoda::weapon::SABER | yoda::weapon::SECOND_SABER,
+            ) => Some(Self::Sweep),
             _ => shot_frame(weapon, (-1, 0)).map(|_| Self::Shot),
         }
     }
@@ -150,6 +151,9 @@ pub(crate) fn start(world: &mut World) -> bool {
 /// Does the next step of the swing. Returns the "use item on" check that the step
 /// starts, if any.
 pub(crate) fn step(world: &mut World, game: &GameData, events: &mut Vec<Event>) -> Option<Trigger> {
+    if game.kind == GameKind::Yoda {
+        return yoda::attack_step(world, game, events);
+    }
     let swing = world.swing?;
     world.swing = Some(Swing {
         step: swing.step + 1,
@@ -186,7 +190,7 @@ pub(crate) fn step(world: &mut World, game: &GameData, events: &mut Vec<Event>) 
 
 /// The damage of one hit: the weapon's damage, multiplied by 10 − difficulty / 5 below
 /// [`EASY_DIFFICULTY`], and at least 1.
-fn damage(weapon: &Character, difficulty: u16) -> u16 {
+pub(crate) fn damage(weapon: &Character, difficulty: u16) -> u16 {
     let factor = if difficulty < EASY_DIFFICULTY {
         10 - difficulty / 5
     } else {
@@ -219,7 +223,9 @@ fn hit(world: &mut World, game: &GameData, at: Cell, damage: u16, events: &mut V
     };
     placed.damage = placed.damage.wrapping_add(damage);
     if signed(character.health) <= signed(placed.damage) {
-        events.push(Event::Sound { sound: DEATH_SOUND });
+        events.push(Event::Sound {
+            sound: Rules::of(game.kind).sounds.death,
+        });
         if let Some(weapon) = character
             .reference
             .and_then(|weapon| game.characters.get(&weapon))
@@ -235,7 +241,7 @@ fn hit(world: &mut World, game: &GameData, at: Cell, damage: u16, events: &mut V
 /// What the step of the last tick draws: `None` when no swing is drawn.
 pub(crate) fn sprites(world: &World, game: &GameData) -> Option<SwingSprites> {
     let swing = world.swing?;
-    let drawn = swing.step.checked_sub(1)?;
+    let drawn = yoda::drawn_step(swing)?;
     let facing = swing.facing;
     let weapon = game.characters.get(&world.weapon?)?;
     let (dx, dy) = direction(facing);
@@ -271,9 +277,12 @@ pub(crate) fn sprites(world: &World, game: &GameData) -> Option<SwingSprites> {
     let behind_shot = ahead(i32::from(drawn));
     if let Some(tile) = shot_frame(weapon, (dx, dy))
         && in_zone(shot)
-        && [shot, ahead(1), behind_shot]
-            .iter()
-            .all(|&at| object_at(world, at).is_none())
+        && match game.kind {
+            GameKind::Indy => [shot, ahead(1), behind_shot]
+                .iter()
+                .all(|&at| object_at(world, at).is_none()),
+            GameKind::Yoda => yoda::shot_shows(world, game, weapon, drawn, (dx, dy)),
+        }
     {
         sprites.extend(sprite(shot, tile));
     }
@@ -283,7 +292,7 @@ pub(crate) fn sprites(world: &World, game: &GameData) -> Option<SwingSprites> {
     })
 }
 
-fn direction(facing: Direction) -> Cell {
+pub(crate) fn direction(facing: Direction) -> Cell {
     match facing {
         Direction::Up => (0, -1),
         Direction::Down => (0, 1),
@@ -430,7 +439,7 @@ pub(crate) mod tests {
     fn an_enemy_dies_when_its_damage_reaches_its_health() {
         let (game, mut world) = armed(hero_weapon(WHIP_ITEM, 2, false), Direction::Right, (4, 3));
         let (_, events) = swing(&game, &mut world);
-        assert!(events.contains(&Event::Sound { sound: DEATH_SOUND }));
+        assert!(events.contains(&Event::Sound { sound: 19 }));
         assert_eq!(placed(&world).character, None);
         assert_eq!(world.zone_state().tile(at(4, 3), OBJECT_LAYER), None);
     }

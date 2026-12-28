@@ -9,7 +9,7 @@ use da_frontend::Play;
 use da_frontend::toggles::Toggle;
 use da_ui_host::UiHost;
 use da_ui_host::save_folder::SaveFolder;
-use da_ui_model::input::InputEvent;
+use da_ui_model::input::{InputEvent, Mods};
 use da_ui_model::ui::{Cursor, HostRequest, Platform};
 use sdl3::EventPump;
 use sdl3::dialog::{self, DialogFileFilter};
@@ -50,6 +50,8 @@ pub struct App {
     options: Options,
     /// `--perf`: the script, and whether the frame graph was on before it.
     perf: Option<(PerfScript, bool)>,
+    /// How many keys of `--keys` are done.
+    keys_pressed: u32,
 }
 
 thread_local! {
@@ -122,6 +124,9 @@ fn now() -> Duration {
 fn clock() -> f64 {
     now().as_secs_f64() * 1000.0
 }
+
+const FIRST_KEY: Duration = Duration::from_secs(2);
+const KEY_STEP: Duration = Duration::from_millis(500);
 
 const fn platform() -> Platform {
     if cfg!(target_os = "windows") {
@@ -201,6 +206,7 @@ impl App {
             show_all: false,
             options,
             perf,
+            keys_pressed: 0,
         };
         app.mute(false);
         Ok(app)
@@ -214,6 +220,7 @@ impl App {
                 self.host.event(&mut lock(&self.play), key, now());
             }
         }
+        self.press_next_key();
         for pad in self.inputs.pads.poll() {
             self.input(pad);
         }
@@ -248,6 +255,28 @@ impl App {
         } else {
             refresh
         })
+    }
+
+    /// `--keys`: presses the next key when its time comes.
+    fn press_next_key(&mut self) {
+        let due = FIRST_KEY + KEY_STEP * self.keys_pressed;
+        let Some(code) = self.options.keys.get(self.keys_pressed as usize) else {
+            return;
+        };
+        if now() < due {
+            return;
+        }
+        self.keys_pressed += 1;
+        for down in [true, false] {
+            let event = InputEvent::Key {
+                code: code.clone(),
+                key: String::new(),
+                down,
+                repeat: false,
+                mods: Mods::default(),
+            };
+            self.host.event(&mut lock(&self.play), event, now());
+        }
     }
 
     /// `--perf`: counts the frame that started at `start`. Gives true at the end of the script.

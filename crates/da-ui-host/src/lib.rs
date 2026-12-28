@@ -23,6 +23,7 @@ use accesskit::{ActionRequest, TreeUpdate};
 use da_frontend::Play;
 use da_ui_model::input::InputEvent;
 use da_ui_model::layout::Viewport;
+use da_ui_model::skin::Skin;
 use da_ui_model::ui::{Cursor, GamePicture, GameRing, HostRequest, Platform, Ui};
 use da_ui_model::{IntRect, TextureId};
 use da_ui_rendering::fog::FogRenderer;
@@ -841,9 +842,11 @@ impl UiHost {
                 _ => self.log.push("UI: the tile atlas is too large".to_owned()),
             }
         }
-        match journal_art() {
+        match journal_art(Skin::of(play.game_kind())) {
             Some(art) => output.renderer().set_texture(TextureId::Art, art),
-            None => self.log.push("UI: journal.png cannot be read".to_owned()),
+            None => self
+                .log
+                .push("UI: the journal art cannot be read".to_owned()),
         }
     }
 
@@ -982,11 +985,16 @@ pub fn scaled((width, height): (u32, u32), scale: f64) -> (u32, u32) {
     (side(width), side(height))
 }
 
-/// The art of the UI (`crates/da-ui-rendering/art/journal.png`) as straight RGBA.
-fn journal_art() -> Option<Texture> {
-    let pixmap =
-        tiny_skia::Pixmap::decode_png(include_bytes!("../../da-ui-rendering/art/journal.png"))
-            .ok()?;
+/// The art of the UI (`crates/da-ui-rendering/art`) as straight RGBA: the leather journal,
+/// or a holocron.
+fn journal_art(skin: Skin) -> Option<Texture> {
+    let png: &[u8] = match skin {
+        Skin::Expedition | Skin::Neutral => {
+            include_bytes!("../../da-ui-rendering/art/journal.png")
+        }
+        Skin::Blade => include_bytes!("../../da-ui-rendering/art/holocron.png"),
+    };
+    let pixmap = tiny_skia::Pixmap::decode_png(png).ok()?;
     let rgba = pixmap
         .pixels()
         .iter()

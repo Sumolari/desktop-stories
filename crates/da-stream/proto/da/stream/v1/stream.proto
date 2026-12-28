@@ -50,6 +50,11 @@ message Command {
     // "Pausa": the game pauses, or goes on when it is paused, between two ticks. The value
     // is always true.
     bool pause = 8;
+    // The cheat of Yoda Stories against damage goes on or off, between two ticks.
+    bool invincible = 9;
+    // The cheat of Yoda Stories that gives items, between two ticks. The value is always
+    // true.
+    bool jedi_items = 10;
   }
 }
 
@@ -305,6 +310,26 @@ message World {
   WorldMap map = 15;
   // What the score of a won game counts.
   ScoreRecord score = 16;
+  // Set for a game of Yoda Stories only.
+  YodaState yoda = 17;
+}
+
+// The state that only Yoda Stories has.
+message YodaState {
+  // The games that the player won.
+  uint32 games_won = 1;
+  // The charges left for each weapon item that is not full.
+  map<uint32, uint32> charges = 2;
+  // A moving mean of the difficulty, for the score.
+  uint32 mean_difficulty = 3;
+  // The tile that each character shows, by character number.
+  map<uint32, uint32> frames = 4;
+  // The number of general hints given.
+  uint32 hints = 5;
+  // Items go to the inventory without a sound, at the start of a game.
+  bool silent_items = 6;
+  // The cheat against damage is on.
+  bool invincible = 7;
 }
 
 message ScoreRecord {
@@ -330,6 +355,21 @@ message WorldMap {
   repeated GatePuzzle gate_puzzles = 7;
   // The weight that the score divides the play time by.
   uint32 score_weight = 8;
+  // Set for a world of Yoda Stories only.
+  YodaMap yoda = 9;
+}
+
+// The parts of the world map that only Yoda Stories has.
+message YodaMap {
+  uint32 planet = 1;
+  // The puzzles of the second chain, then the goal.
+  repeated GatePuzzle second_puzzles = 2;
+  // The cells of the world map are those of Dagobah.
+  bool on_dagobah = 3;
+  // The four cells of Dagobah, while the hero is on the planet.
+  repeated MapCell dagobah = 4;
+  // The cells of the planet, while the hero is on Dagobah.
+  repeated MapCell planet_cells = 5;
 }
 
 message GatePuzzle {
@@ -354,6 +394,15 @@ message MapCell {
   bool solved = 8;
   // Set by "mark puzzle solved", and when the hero takes the given item.
   bool finished = 9;
+  // Yoda Stories only: the second items and the second puzzle of the goal cell.
+  optional uint32 second_needed_item = 11;
+  optional uint32 second_given_item = 12;
+  optional uint32 second_gate = 13;
+  // Yoda Stories only: the puzzle chain of a gate cell, 1 or 2.
+  uint32 chain = 14;
+  // Yoda Stories only: set by "mark puzzle solved".
+  bool second_solved = 15;
+  bool second_finished = 16;
 }
 
 message ZoneChanges {
@@ -413,6 +462,8 @@ message ZoneState {
   bool set_up = 8;
   // The cell of the last door in that the hero took out of this zone.
   Position door = 9;
+  // Yoda Stories only: the counter that the zones of one world cell share.
+  int32 sector_counter = 10;
 }
 
 message Zone {
@@ -449,6 +500,17 @@ message PlacedCharacter {
   bool retreating = 7;
   bool rolling = 8;
   uint32 roll_frame = 9;
+  // Set for a character of Yoda Stories that has moved.
+  CharacterMind mind = 10;
+}
+
+// What a character of Yoda Stories remembers between two ticks.
+message CharacterMind {
+  uint32 approach = 1;
+  int32 wait = 2;
+  int32 heading = 3;
+  bool first_draw = 4;
+  int32 index = 5;
 }
 
 message Shot {
@@ -479,6 +541,17 @@ message ScriptRun {
   optional uint32 drop_sound = 15;
   // "move hero" or "walk hero" ran: a bump check then does not step the hero aside.
   bool moved_hero = 16;
+  // Yoda Stories only.
+  NextChange next_change = 17;
+}
+
+// The frame counter when a check at frame 5 of a zone change asks for another zone change.
+enum NextChange {
+  // The counter goes on.
+  NEXT_CHANGE_UNSPECIFIED = 0;
+  // The counter starts again if only the first look asks for the change.
+  NEXT_CHANGE_RESTARTS_AFTER_LOOK = 1;
+  NEXT_CHANGE_RESTARTS = 2;
 }
 
 message Trigger {

@@ -15,6 +15,7 @@ serde = "1"
 serde_json = "1"
 
 [dev-dependencies]
+da-test-data = { path = "../da-test-data" }
 da-script = { path = "../da-script" }
 da-engine = { path = "../da-engine", features = ["test-support"] }
 

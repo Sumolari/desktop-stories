@@ -101,7 +101,7 @@ fn a_frame_of_the_damage_is_the_full_frame() {
 #[test]
 #[ignore = "needs the original game files in binary/"]
 fn a_frame_of_the_damage_is_the_full_frame_in_the_original_game() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+    let root = da_test_data::INDY_SPANISH.folder();
     let read = |name: &str| std::fs::read(root.join(name)).expect("original game file");
     let game = da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_"))
         .expect("the game data");

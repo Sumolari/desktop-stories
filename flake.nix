@@ -54,13 +54,14 @@
           # local network (browsers do not load WebAssembly from file://). Some browsers give
           # gamepads only to secure pages: http://localhost is one, a LAN address is not.
           #
-          # `da-web serve [DAW EXE]` also serves the game files, so that the page loads them
-          # and the player does not choose them: the two files given, or else the files in
-          # binary/ (desktop.daw or desktop.da_, deskadv.exe or deskadv.ex_). It links them
-          # into web/game/, with the sound, music and help files of the folder of the data
-          # file (*.wav, *.wa_, *.mid, *.mi_, *.hlp, *.hl_, and the driver files msadlib.drv and
-          # sb16.vxd, also packed, when they are there), in lowercase. All devices that can
-          # open the page can then download them.
+          # `da-web serve [FOLDER]` also serves the game files, so that the page loads them
+          # and the player does not choose them: the files of the folder given, or else of the
+          # folder "Desktop Adventures - ES" of binary/. It links the game data and the program
+          # into web/game/ (desktop.daw or desktop.da_ with deskadv.exe or deskadv.ex_, or
+          # yodesk.dta with yodesk.exe), with the sound, music and help files of the folder and
+          # of its subfolder of sounds (*.wav, *.wa_, *.mid, *.mi_, *.hlp, *.hl_, and the driver
+          # files msadlib.drv and sb16.vxd, also packed, when they are there), in lowercase. All
+          # devices that can open the page can then download them.
           # The server tells browsers not to keep the files (`Cache-Control: no-store`), so that
           # a reload after a new build always loads the new WebAssembly.
           da-web = pkgs.writeShellScriptBin "da-web" ''
@@ -95,32 +96,24 @@
               ln -s "$PROJECT_ROOT/crates/da-ui-rendering/fonts/$(dirname "$font")/OFL.txt" "$pkg/fonts/$(dirname "$font")-OFL.txt"
             done
             if [ "''${1:-}" = serve ]; then
-              first_file() {
-                for name in "$@"; do
-                  if [ -f "$PROJECT_ROOT/binary/$name" ]; then
-                    echo "$PROJECT_ROOT/binary/$name"
-                    return
-                  fi
-                done
-              }
-              daw="''${2:-$(first_file desktop.daw DESKTOP.DAW desktop.da_ DESKTOP.DA_)}"
-              exe="''${3:-$(first_file deskadv.exe DESKADV.EXE deskadv.ex_ DESKADV.EX_)}"
+              folder="''${2:-$PROJECT_ROOT/binary/Desktop Adventures - ES}"
               game="$PROJECT_ROOT/web/game"
               rm -rf "$game"
-              if [ -f "$daw" ] && [ -f "$exe" ]; then
-                mkdir "$game"
-                ln -s "$(realpath "$daw")" "$game/desktop.daw"
-                ln -s "$(realpath "$exe")" "$game/deskadv.exe"
-                for sound in "$(dirname "$daw")"/*; do
-                  name="$(basename "$sound" | tr "[:upper:]" "[:lower:]")"
-                  case "$name" in
-                    *.wav|*.wa_|*.mid|*.mi_|*.hlp|*.hl_|msadlib.drv|msadlib.dr_|sb16.vxd|sb16.vx_) ln -s "$(realpath "$sound")" "$game/$name" ;;
-                  esac
-                done
-                echo "da-web: the page loads $exe, $daw and the sound and help files of its folder"
-              else
-                echo "da-web: no game files; the page asks for them"
-              fi
+              mkdir "$game"
+              # The files of the folder come after those of the subfolders, so they win.
+              for file in "$folder"/*/* "$folder"/*; do
+                name="$(basename "$file" | tr "[:upper:]" "[:lower:]")"
+                case "$name" in
+                  desktop.da?) name=desktop.daw ;;
+                  deskadv.ex?) name=deskadv.exe ;;
+                  yodesk.dt?) name=yodesk.dta ;;
+                  yodesk.ex?) name=yodesk.exe ;;
+                  *.wav|*.wa_|*.mid|*.mi_|*.hlp|*.hl_|msadlib.dr?|sb16.vx?) ;;
+                  *) continue ;;
+                esac
+                if [ -f "$file" ]; then ln -sf "$(realpath "$file")" "$game/$name"; fi
+              done
+              echo "da-web: the page loads the game files of $folder; without them, it asks for them"
               # With `?debug`, the page uploads its frame numbers to web/metrics/.
               mkdir -p "$PROJECT_ROOT/web/metrics"
               exec ${pkgs.miniserve}/bin/miniserve --interfaces 0.0.0.0 --interfaces :: --port 8000 \

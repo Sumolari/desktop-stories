@@ -1,6 +1,7 @@
 //! The choice of a zone for a world cell (`seg3:0x7F26`), the checks of each zone kind,
 //! and the choice of puzzles (`seg3:0x7B72`).
 
+use da_formats::GameKind;
 use da_formats::tile::flags;
 use da_formats::zone_extras::{Hotspot, hotspot_kind};
 
@@ -16,7 +17,7 @@ const GAMES_BEFORE_FIRST_GOAL: u16 = 10;
 const NOT_FOR_THE_FIRST_GATE: [u16; 3] = [540, 542, 543];
 
 /// Hotspot kinds that the generator uses, in addition to [`hotspot_kind`].
-mod kind {
+pub(super) mod kind {
     /// The place for an item that a zone gives.
     pub const ITEM: u32 = 0;
     /// The place for a character item (IZX3).
@@ -47,10 +48,18 @@ impl Run<'_> {
 
     fn zone_kind(&self, zone: u16) -> Option<u16> {
         let zone = self.data.zones.get(usize::from(zone))?;
-        (zone.unknown == 0).then_some(zone.kind)
+        (zone.unknown == 0 || self.data.kind == GameKind::Yoda).then_some(zone.kind)
     }
 
-    fn hotspots(&self, zone: u16) -> &[Hotspot] {
+    /// Yoda Stories only: the second list of items that a goal zone needs.
+    fn second_needs(&self, zone: u16) -> &[u16] {
+        self.data
+            .zone_extras
+            .get(usize::from(zone))
+            .map_or(&[], |extras| extras.goal_items.as_slice())
+    }
+
+    pub(super) fn hotspots(&self, zone: u16) -> &[Hotspot] {
         self.zones.hotspots.get(&zone).map_or(&[], Vec::as_slice)
     }
 
@@ -94,7 +103,7 @@ impl Run<'_> {
             .collect()
     }
 
-    fn hotspots_of_kind(&self, zone: u16, kind: u32) -> Vec<usize> {
+    pub(super) fn hotspots_of_kind(&self, zone: u16, kind: u32) -> Vec<usize> {
         self.hotspots(zone)
             .iter()
             .enumerate()
@@ -103,7 +112,7 @@ impl Run<'_> {
             .collect()
     }
 
-    fn put_on_hotspot(&mut self, zone: u16, index: usize, item: u16) {
+    pub(super) fn put_on_hotspot(&mut self, zone: u16, index: usize, item: u16) {
         if let Some(hotspot) = self
             .zones
             .hotspots
@@ -149,7 +158,7 @@ impl Run<'_> {
     }
 
     /// `seg3:0x6AC8`: removes the first entry of the item from the used items.
-    fn release_item(&mut self, item: Option<u16>) {
+    pub(super) fn release_item(&mut self, item: Option<u16>) {
         if let Some(position) = self.used_items.iter().position(|&used| Some(used) == item) {
             self.used_items.remove(position);
         }
@@ -161,7 +170,7 @@ impl Run<'_> {
 
     /// `seg3:0x83D6`: no item that the zone (or a zone behind its doors) locks with is
     /// used yet.
-    fn locks_free(&self, zone: u16) -> bool {
+    pub(super) fn locks_free(&self, zone: u16) -> bool {
         if !self.zone_exists(zone) {
             return false;
         }
@@ -176,7 +185,7 @@ impl Run<'_> {
 
     /// `seg3:0x849C`: marks the lock items of the zone, and of the zones behind its
     /// doors, used.
-    fn use_locks(&mut self, zone: u16) {
+    pub(super) fn use_locks(&mut self, zone: u16) {
         let hotspots = self.hotspots(zone).to_vec();
         for hotspot in hotspots {
             match argument(&hotspot) {
@@ -201,14 +210,13 @@ impl Run<'_> {
             }
         }
         for value in source.iter_mut().rev() {
-            if let Some(value) = value.take() {
-                let index = loop {
-                    let index = self.dice.below(count);
-                    if target[index].is_none() {
-                        break index;
-                    }
-                };
-                target[index] = Some(value);
+            let skipped = value.is_none() && self.data.kind == GameKind::Indy;
+            while !skipped && target.contains(&None) {
+                let index = self.dice.below(count);
+                if target[index].is_none() {
+                    target[index] = value.take();
+                    break;
+                }
             }
         }
         *values = target.into_iter().flatten().collect();
@@ -236,12 +244,7 @@ impl Run<'_> {
             .copied()
             .filter(|&number| fits(self, number))
             .filter(|&number| kind == GOAL || !self.used_puzzles.contains(&number))
-            .filter(|&number| {
-                kind != GOAL
-                    || ((self.options.fixed_goal.is_some() || !self.recent_goals.contains(&number))
-                        && (number != FIRST_GOAL
-                            || self.options.games_won >= GAMES_BEFORE_FIRST_GOAL))
-            })
+            .filter(|&number| kind != GOAL || self.can_be_goal(number))
             .collect();
         if candidates.is_empty() {
             return None;
@@ -254,14 +257,37 @@ impl Run<'_> {
         })
     }
 
-    /// `seg3:0x7F26`: a random zone of `kind` that is not used and that passes the check
-    /// of its kind. `item` and `gate` are for the kind checks.
+    fn can_be_goal(&self, puzzle: u16) -> bool {
+        let is_new = self.options.fixed_goal.is_some() || !self.recent_goals.contains(&puzzle);
+        is_new
+            && match self.data.kind {
+                GameKind::Indy => {
+                    puzzle != FIRST_GOAL || self.options.games_won >= GAMES_BEFORE_FIRST_GOAL
+                }
+                GameKind::Yoda => super::yoda::goals(self.options.planet).contains(&puzzle),
+            }
+    }
+
+    /// A random zone that passes the check of its `kind`. `item` and `gate` are for the kind
+    /// checks.
     pub(super) fn choose_zone(
         &mut self,
         ring: usize,
         item: Option<u16>,
         gate: Option<usize>,
         kind: u16,
+    ) -> Option<u16> {
+        self.choose_zone_that(kind, |run, zone| {
+            run.zone_fits(ring, item, gate, kind, zone)
+        })
+    }
+
+    /// `seg3:0x7F26`: a random zone of `kind` that is not used and that `fits`. In Yoda
+    /// Stories it is a zone of the planet of the world.
+    pub(super) fn choose_zone_that(
+        &mut self,
+        kind: u16,
+        mut fits: impl FnMut(&mut Self, u16) -> bool,
     ) -> Option<u16> {
         if !matches!(kind, 1..=7 | 10 | 11 | 15 | 16 | 17) {
             return None;
@@ -270,7 +296,9 @@ impl Run<'_> {
             .filter_map(|zone| u16::try_from(zone).ok())
             .filter(|&zone| {
                 let found = &self.data.zones[usize::from(zone)];
-                found.kind == kind || (kind == 17 && found.kind == 18 && found.unknown == 0)
+                let has_kind =
+                    found.kind == kind || (kind == 17 && self.zone_kind(zone) == Some(18));
+                has_kind && self.is_on_planet(zone)
             })
             .collect();
         if candidates.is_empty() {
@@ -278,10 +306,39 @@ impl Run<'_> {
         }
         self.shuffle(&mut candidates);
         let replay = self.options.fixed_goal.is_some_and(|goal| goal > 0);
-        candidates.into_iter().find(|&zone| {
-            (!self.zone_taken(zone) || (kind == 10 && replay))
-                && self.zone_fits(ring, item, gate, kind, zone)
+        candidates
+            .into_iter()
+            .find(|&zone| (!self.zone_taken(zone) || (kind == 10 && replay)) && fits(self, zone))
+    }
+
+    fn is_on_planet(&self, zone: u16) -> bool {
+        self.data.kind == GameKind::Indy
+            || self
+                .data
+                .zone_extras
+                .get(usize::from(zone))
+                .is_some_and(|extras| extras.planet == self.options.planet)
+    }
+
+    /// Yoda Stories only: a random item of the second list of a goal zone that is not used.
+    pub(super) fn pick_second_needed(&mut self, zone: u16) -> Option<u16> {
+        self.behind_doors(zone, &mut |run, zone| {
+            let candidates: Vec<u16> = run
+                .second_needs(zone)
+                .iter()
+                .copied()
+                .filter(|&item| !run.item_used(item))
+                .collect();
+            (!candidates.is_empty()).then(|| candidates[run.dice.below(candidates.len())])
         })
+    }
+
+    /// Yoda Stories only: the zone has `item` in its second list.
+    pub(super) fn needs_second_item(&mut self, item: Option<u16>, zone: u16) -> bool {
+        self.behind_doors(zone, &mut |run, zone| {
+            item.filter(|item| run.second_needs(zone).contains(item))
+        })
+        .is_some()
     }
 
     fn zone_fits(
@@ -364,13 +421,17 @@ impl Run<'_> {
     }
 
     /// `seg3:0x7A42`: a random item that the zone needs and that is not used.
-    fn pick_needed(&mut self, gate: usize, zone: u16) -> Option<u16> {
+    pub(super) fn pick_needed(&mut self, gate: usize, zone: u16) -> Option<u16> {
         let candidates: Vec<u16> = self
             .needs(zone)
             .iter()
             .copied()
             .filter(|&item| !self.item_used(item))
-            .filter(|item| gate != 0 || !NOT_FOR_THE_FIRST_GATE.contains(item))
+            .filter(|item| {
+                gate != 0
+                    || self.data.kind == GameKind::Yoda
+                    || !NOT_FOR_THE_FIRST_GATE.contains(item)
+            })
             .collect();
         if !candidates.is_empty() {
             return Some(candidates[self.dice.below(candidates.len())]);
@@ -398,7 +459,7 @@ impl Run<'_> {
     }
 
     /// `seg3:0x5580`.
-    fn needs_item(&mut self, item: Option<u16>, zone: u16) -> bool {
+    pub(super) fn needs_item(&mut self, item: Option<u16>, zone: u16) -> bool {
         self.behind_doors(zone, &mut |run, zone| {
             item.filter(|item| run.needs(zone).contains(item))
         })
@@ -406,7 +467,7 @@ impl Run<'_> {
     }
 
     /// `seg3:0x565C`.
-    fn gives_item(&mut self, item: Option<u16>, zone: u16) -> bool {
+    pub(super) fn gives_item(&mut self, item: Option<u16>, zone: u16) -> bool {
         self.behind_doors(zone, &mut |run, zone| {
             item.filter(|item| run.gives(zone).contains(item))
         })
@@ -422,7 +483,7 @@ impl Run<'_> {
     }
 
     /// `seg3:0x5738`: a random character item (IZX3) that is not used.
-    fn pick_character(&mut self, zone: u16) -> Option<u16> {
+    pub(super) fn pick_character(&mut self, zone: u16) -> Option<u16> {
         self.behind_doors(zone, &mut |run, zone| {
             let candidates: Vec<u16> = run
                 .characters(zone)
@@ -437,7 +498,7 @@ impl Run<'_> {
     /// `seg3:0x5A2E` (`ITEM` hotspots for the items that a zone gives) and `seg3:0x5BF6`
     /// (`CHARACTER` hotspots for its character items): puts `item` on a random hotspot of
     /// the kind.
-    fn place_on_random_hotspot(
+    pub(super) fn place_on_random_hotspot(
         &mut self,
         item: Option<u16>,
         zone: u16,
@@ -621,10 +682,14 @@ impl Run<'_> {
             return false;
         };
         if !self.gives(zone).contains(&item) {
-            return self
+            let found = self
                 .doors(zone)
                 .into_iter()
                 .any(|door| self.find_fits(Some(item), door));
+            if found && self.data.kind == GameKind::Yoda {
+                self.use_locks(zone);
+            }
+            return found;
         }
         let tile_flags = self
             .data

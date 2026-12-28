@@ -20,6 +20,7 @@
 use std::path::PathBuf;
 
 use da_file_server::FileServer;
+use da_formats::GameKind;
 use da_ui_host::UiHost;
 use da_ui_host::save_folder::SaveFolder;
 use da_ui_model::dialogs::ShareState;
@@ -28,7 +29,9 @@ use da_ui_model::input::{
 };
 use da_ui_model::layout::{Insets, Viewport};
 use da_ui_model::screens::files::Given;
+use da_ui_model::skin::Skin;
 use da_ui_model::ui::{Cursor, HostRequest, Platform, Ui};
+use da_ui_model::{PathCmd, PointF, Rgba};
 
 use crate::share::{self, ShareFolders};
 use crate::{Game, GameError, duration, failed};
@@ -114,15 +117,186 @@ pub enum UiRequest {
     Minimize,
 }
 
+/// A game that the app can play.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum UiGame {
+    IndianaJones,
+    YodaStories,
+}
+
 /// The files that the game uses: the names of the game data, the program and the help, and the
 /// counts of the sounds and the music.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct UiGameFiles {
+    /// The game of the needed files, also when one of them is not there.
+    pub game: Option<UiGame>,
     pub data: Option<String>,
     pub program: Option<String>,
     pub sounds: u32,
     pub music: u32,
     pub help: Option<String>,
+}
+
+/// The color `0xRRGGBB` of the Rust UI in the skin of `game` (no game: the neutral skin), for
+/// the screens that the app draws before a game runs.
+#[must_use]
+#[uniffi::export]
+pub fn skin_color(game: Option<UiGame>, rgb: u32) -> u32 {
+    let skin = game.map_or(Skin::Neutral, |game| Skin::of(game.into()));
+    let [_, r, g, b] = rgb.to_be_bytes();
+    let color = skin.color(Rgba { r, g, b, a: 255 });
+    u32::from_be_bytes([0, color.r, color.g, color.b])
+}
+
+/// A filled shape of the icon of a game, in a box of 24 × 24 units.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct UiIconShape {
+    /// The color `0xRRGGBB`.
+    pub color: u32,
+    pub steps: Vec<UiPathStep>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct UiPathPoint {
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
+pub enum UiPathStep {
+    Move {
+        to: UiPathPoint,
+    },
+    Line {
+        to: UiPathPoint,
+    },
+    Curve {
+        control1: UiPathPoint,
+        control2: UiPathPoint,
+        to: UiPathPoint,
+    },
+    Close,
+}
+
+/// The shapes of the icon of `game`, from the back to the front.
+#[must_use]
+#[uniffi::export]
+pub fn game_icon(game: UiGame) -> Vec<UiIconShape> {
+    let point = |at: PointF| UiPathPoint { x: at.x, y: at.y };
+    da_ui_model::game_icon::shapes(game.into())
+        .iter()
+        .map(|shape| UiIconShape {
+            color: u32::from_be_bytes([0, shape.color[0], shape.color[1], shape.color[2]]),
+            steps: shape
+                .commands(|at| at)
+                .into_iter()
+                .map(|command| match command {
+                    PathCmd::MoveTo(to) => UiPathStep::Move { to: point(to) },
+                    PathCmd::LineTo(to) => UiPathStep::Line { to: point(to) },
+                    PathCmd::CubicTo {
+                        control1,
+                        control2,
+                        to,
+                    } => UiPathStep::Curve {
+                        control1: point(control1),
+                        control2: point(control2),
+                        to: point(to),
+                    },
+                    PathCmd::QuadTo { .. } => unreachable!("the icons have only cubic curves"),
+                    PathCmd::Close => UiPathStep::Close,
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+impl From<UiGame> for GameKind {
+    fn from(game: UiGame) -> Self {
+        match game {
+            UiGame::IndianaJones => Self::Indy,
+            UiGame::YodaStories => Self::Yoda,
+        }
+    }
+}
+
+/// What the files with `names` are, for a files screen and [`Game::ui_set_game_files`]. The app
+/// gives only names of files that the game can read ([`crate::check_game_file`]).
+#[must_use]
+#[uniffi::export]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "UniFFI gives a list by value"
+)]
+pub fn given_game_files(names: Vec<String>) -> UiGameFiles {
+    Given::of(&names).into()
+}
+
+impl From<Given> for UiGameFiles {
+    fn from(given: Given) -> Self {
+        let count = |files| u32::try_from(files).unwrap_or(u32::MAX);
+        Self {
+            game: given.game.map(UiGame::from),
+            data: given.data,
+            program: given.program,
+            sounds: count(given.sounds),
+            music: count(given.music),
+            help: given.help,
+        }
+    }
+}
+
+impl From<GameKind> for UiGame {
+    fn from(game: GameKind) -> Self {
+        match game {
+            GameKind::Indy => Self::IndianaJones,
+            GameKind::Yoda => Self::YodaStories,
+        }
+    }
+}
+
+/// What the app does with files that the player gave ([`da_frontend::Arranged`]).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct UiArrangedFiles {
+    /// Two complete games, or empty: the player must choose one.
+    pub choice: Vec<UiGameFiles>,
+    /// The places of the files to keep.
+    pub keep: Vec<u32>,
+    /// The names of the kept files that go away.
+    pub remove: Vec<String>,
+    /// A file of an other game, which the app does not keep.
+    pub not_used: Option<String>,
+}
+
+/// Sorts the files that the player gave: see [`da_frontend::arrange`].
+#[must_use]
+#[uniffi::export]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "UniFFI gives a list by value"
+)]
+pub fn arrange_game_files(
+    kept: Vec<String>,
+    new: Vec<String>,
+    chosen: Option<UiGame>,
+) -> UiArrangedFiles {
+    let arranged = da_frontend::arrange(&kept, &new, chosen.map(GameKind::from));
+    UiArrangedFiles {
+        choice: arranged.choice.into_iter().map(UiGameFiles::from).collect(),
+        keep: arranged
+            .keep
+            .into_iter()
+            .filter_map(|index| u32::try_from(index).ok())
+            .collect(),
+        remove: arranged.remove,
+        not_used: arranged.not_used,
+    }
+}
+
+/// The game that has a file `name` as its game data, program or help.
+#[must_use]
+#[uniffi::export]
+pub fn game_of_file(name: &str) -> Option<UiGame> {
+    da_frontend::game_of_file(name).map(UiGame::from)
 }
 
 /// An item of the menu of the app: it does what its button in Options does.
@@ -226,6 +400,7 @@ impl Game {
     pub fn ui_set_game_files(&self, files: UiGameFiles) {
         self.with_ui(|host, _| {
             host.ui_mut().set_game_files(Given {
+                game: files.game.map(GameKind::from),
                 data: files.data,
                 program: files.program,
                 sounds: files.sounds as usize,

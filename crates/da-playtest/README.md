@@ -14,7 +14,9 @@ The tool plays each world two times:
   (a search of the cells and the zones), gives each item to the puzzle that needs it, pushes
   and pulls objects to open ways, fights, and uses healing items. When the hero is hurt and
   has no healing item, he goes back to José in the town for herbs. When he has no weapon, or
-  he is hurt, he keeps away from zones with enemies if he can.
+  he is hurt, he keeps away from zones with enemies if he can. In Yoda Stories he goes back
+  to Dagobah or to a medical droid for that, and looks some steps ahead in copies of the
+  game to open locks of floor plates and switches.
 - **roam**: the player makes random choices. It walks to random places, uses random items
   at random places, attacks, and takes random goals. This play is shorter (a quarter of the
   tick limit). It finds problems that a good play does not find.
@@ -32,10 +34,13 @@ cargo build --profile playtest -p da-playtest
 # Without a window, 40 worlds, some minutes:
 target/playtest/da-playtest run
 
+# The same for Yoda Stories:
+target/playtest/da-playtest run --game yoda
+
 # In the macOS app, as fast as possible, for 8 hours:
 da-apple playtest
 target/playtest/da-playtest run --hours 8 \
-  --app "apple/build/playtest/Build/Products/Debug/Aventuras de Despacho.app/Contents/MacOS/Aventuras de Despacho"
+  --app "apple/build/playtest/Build/Products/Debug/Desktop Stories.app/Contents/MacOS/Desktop Stories"
 
 # The same, at the speed of a player:
 ... --real-time
@@ -44,6 +49,9 @@ target/playtest/da-playtest run --hours 8 \
 `da-playtest` without arguments shows all the options. The report is `report.md` in the
 folder of the run (`target/playtest/<time>`, or `--out`). The tool writes it again after each
 play, so you can read it during a run.
+
+The app plays the game whose files the debug build holds: `DA_GAME` in `apple/project.yml`
+is the name of their folder in `binary/`.
 
 The app is a debug build of the same sources: a release build does not have the play test.
 The Rust code in it is optimized, and it also checks number overflows. The app keeps its

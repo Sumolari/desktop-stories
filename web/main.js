@@ -20,7 +20,7 @@
 // generation remote. `?bench` runs the benchmark (app/bench.js) in place of a game.
 
 import { WebGame, wasmMemoryBytes } from "./app/wasm.js";
-import { addFile, fetchBytes, loadServedFiles, serveWorldFiles, showGivenFiles } from "./app/files.js";
+import { addFile, loadServedFiles, servedNeededFiles, serveWorldFiles } from "./app/files.js";
 import { changedFiles, keepChangedFiles } from "./app/changed-files.js";
 import * as audio from "./app/audio.js";
 import { endKeptWorld, keepWorld, keptWorld } from "./app/autosave.js";
@@ -85,7 +85,7 @@ async function beginWith({ daw, exe, others }) {
 
 /** Options shows the files of the game. The TV stand-in has no files to change, as tvOS. */
 function showFiles(names) {
-  if (!params.has("tv")) showGivenFiles(game, names);
+  if (!params.has("tv")) game.ui_set_game_files(names);
 }
 
 /** "Change files…" of the Game files window: the game waits behind the files screen. Play keeps the new
@@ -157,19 +157,19 @@ const askForFiles = params.has("ask-for-files") && WebGame.debug_allowed();
 const changed = askForFiles ? null : await changedFiles().catch(() => null);
 const served = askForFiles || changed
   ? null
-  : await Promise.all(["game/desktop.daw", "game/deskadv.exe"].map(fetchBytes)).catch(() => null);
+  : await servedNeededFiles();
 let startError = null;
 try {
   if (changed) {
     await beginWith(changed);
     startProgram();
   } else if (served) {
-    await begin(...served);
+    await begin(...served.map((file) => file.bytes));
     // The music is made while it plays, so the game starts at once. The SoundFont of the
     // modern synthesizer comes later (see the frame loop): the last synthesizer plays until
     // then, and the music goes on from the same time with the SoundFont.
     loadServedFiles(game, log).then((names) => {
-      showFiles(["desktop.daw", "deskadv.exe", ...names]);
+      showFiles([...served.map((file) => file.name), ...names]);
       startProgram();
     });
   }
@@ -192,7 +192,7 @@ if (!game) {
  * page kept goes on (app/autosave.js). */
 function startProgram() {
   keepScreenOn(log);
-  const kept = bench ? null : keptWorld();
+  const kept = bench ? null : keptWorld(game);
   try {
     if (bench) bench.start();
     else if (kept) game.open_world(kept, performance.now());
@@ -214,7 +214,7 @@ function platformName() {
 /** Starts the page with the bytes of the two game files. */
 async function begin(daw, exe) {
   game = new WebGame(daw, exe, 0);
-  addFile(game, "deskadv.exe", exe, log);
+  addFile(game, game.program_file_name(), exe, log);
   game.load_profile(localStorage.getItem(PROFILE_KEY) ?? "");
   savedProfileChanges = game.profile_changes();
   document.body.dataset.view = "ui";

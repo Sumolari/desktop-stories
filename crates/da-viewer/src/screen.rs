@@ -2,8 +2,8 @@
 //! window surface of SDL.
 
 use da_ui_host::UiHost;
-use da_ui_model::IntRect;
 use da_ui_model::layout::{Insets, SMALLEST_LANDSCAPE, Viewport};
+use da_ui_model::{IntRect, Rgba};
 use sdl3::EventPump;
 use sdl3::pixels::{Color, PixelFormat};
 use sdl3::rect::Rect;
@@ -14,7 +14,7 @@ use tiny_skia::Pixmap;
 
 use crate::place::Place;
 
-pub const TITLE: &str = "Aventuras de Despacho";
+pub const TITLE: &str = "Desktop Stories";
 /// The first size of the window in points, as in the macOS app.
 const FIRST_SIZE: (f64, f64) = (1100.0, 804.0);
 /// The part of the free screen that the first window takes at most: the rest is for its
@@ -187,16 +187,19 @@ impl Screen {
         };
         let rects: Vec<Rect> = host.dirty().iter().map(rect).collect();
         let changed = (!all).then_some(rects.as_slice());
-        show_picture(&self.window, events, frame, host.scale(), changed)
+        let page = host.ui().page_color();
+        show_picture(&self.window, events, frame, host.scale(), page, changed)
     }
 }
 
-/// Shows `picture` in `window` at `scale`: the rects `changed`, or all of it.
+/// Shows `picture` in `window` at `scale`, on the color `page`: the rects `changed`, or all
+/// of it.
 pub fn show_picture(
     window: &Window,
     events: &EventPump,
     picture: &Pixmap,
     scale: f64,
+    page: Rgba,
     changed: Option<&[Rect]>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (width, height) = (picture.width(), picture.height());
@@ -222,7 +225,6 @@ pub fn show_picture(
         surface.update_window_rects(rects)?;
     } else {
         // The window can have a pixel more than the picture.
-        let page = da_ui_model::theme::PAGE;
         surface.fill_rect(None, Color::RGB(page.r, page.g, page.b))?;
         picture.blit(None, &mut surface, None)?;
         surface.update_window()?;

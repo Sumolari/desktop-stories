@@ -565,6 +565,7 @@ fn the_item_placeholder_of_the_bubble_shows_the_item_picture_and_name() {
         "Tienes un ¢?",
         Some(&crate::mention::Mention::new(Some(510), |_| "Lata".into())),
         &|_| None,
+        &[],
     );
     let known = texts(&state);
     let at = known.iter().position(|text| text == "Tienes un ").unwrap();
@@ -577,13 +578,14 @@ fn the_item_placeholder_of_the_bubble_shows_the_item_picture_and_name() {
         "Tienes un ¢?",
         Some(&crate::mention::Mention::new(None, |_| unreachable!())),
         &|_| None,
+        &[],
     );
     let unknown = texts(&state);
     let at = unknown
         .iter()
         .position(|text| text == "Tienes un ")
         .unwrap();
-    assert_eq!(unknown[at + 1..at + 4], ["?", "ALGO", "?"]);
+    assert_eq!(unknown[at + 1..at + 4], ["?", "SOMETHING", "?"]);
 }
 
 /// A found item makes the Attack button "Take", also with no weapon (the user,
@@ -672,7 +674,7 @@ fn a_selected_weapon_shows_in_the_weapon_box_with_the_way_to_equip_it() {
 }
 
 /// A title art for the tests: one fill of its place.
-fn test_art(place: RectF) -> Vec<DrawItem> {
+fn test_art(place: RectF, _: crate::skin::Skin) -> Vec<DrawItem> {
     vec![DrawItem::Fill {
         shape: Shape::Rect(place),
         paint: Paint::Solid(Rgba::rgb(9, 8, 7)),
@@ -682,7 +684,7 @@ fn test_art(place: RectF) -> Vec<DrawItem> {
 #[test]
 fn the_title_shows_the_name_as_text_without_art_and_the_art_in_its_room() {
     let art = TitleArt {
-        size: (4.0, 1.0),
+        size: |_| (4.0, 1.0),
         draw: test_art,
         notice: "",
     };
@@ -741,14 +743,20 @@ fn the_title_shows_the_name_as_text_without_art_and_the_art_in_its_room() {
     }
 }
 
-/// The kept parts follow each change of the health and its roll, in each layout: the
-/// compact portrait layout shows the health in the inventory head too.
+/// The kept parts follow each change of the weapon charge, of the health and of its roll, in
+/// each layout: the compact portrait layout shows the health in the inventory head too.
 #[test]
-fn kept_parts_follow_the_health_roll_in_each_layout() {
+fn kept_parts_follow_the_health_and_the_charge_in_each_layout() {
     for viewport in viewports() {
         let layout = compute_layout(viewport);
         let mut cache = HudCache::default();
         let mut state = sample_state();
+        let step_of_charge = |step: u8| Some((30 - 5 * u16::from(step), 30));
+        for step in 0..6u8 {
+            state.weapon_charge = step_of_charge(step);
+            let kept = build_kept(&state, &layout, &FakePainter, &mut cache);
+            assert_eq!(kept, build(&state, &layout, &FakePainter), "charge {step}");
+        }
         for step in 0..6u8 {
             state.health_points = 30 + i16::from(step) * 5;
             state.health_roll = Some(roller::HealthRoll {

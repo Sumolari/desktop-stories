@@ -1,13 +1,11 @@
 //! Checks with the original game files. They are not in the repository, so these tests
 //! are ignored by default. Put the files in `binary/` and run `cargo test -- --ignored`.
 
-use std::path::Path;
-
 use da_formats::ne::{self, Id};
 use da_formats::{help, szdd};
 
 fn program() -> Vec<u8> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary/deskadv.ex_");
+    let path = da_test_data::INDY_SPANISH.folder().join("deskadv.ex_");
     let packed = std::fs::read(path).expect("original game file");
     szdd::expand_if_packed(&packed)
         .expect("expanded program")
@@ -134,7 +132,7 @@ fn the_about_dialog() {
 #[test]
 #[ignore = "needs the original game files"]
 fn the_help_file() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary/deskadv.hl_");
+    let path = da_test_data::INDY_SPANISH.folder().join("deskadv.hl_");
     let packed = std::fs::read(path).expect("original help file");
     let help = help::read(&szdd::expand_if_packed(&packed).unwrap()).unwrap();
     assert_eq!(help.title, "Guia de Indy's Desktop Adventures");

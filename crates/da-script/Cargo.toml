@@ -11,6 +11,7 @@ da-engine = { path = "../da-engine" }
 da-formats = { path = "../da-formats" }
 
 [dev-dependencies]
+da-test-data = { path = "../da-test-data" }
 da-engine = { path = "../da-engine", features = ["test-support"] }
 
 [lints]

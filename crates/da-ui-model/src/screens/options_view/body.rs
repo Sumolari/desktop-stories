@@ -810,6 +810,31 @@ impl<'c> Body<'c> {
         self.y += rect.height;
     }
 
+    /// A muted text that explains the row above it.
+    pub fn explain(&mut self, words: &str) {
+        self.pending = Some(2.0);
+        self.muted(words);
+    }
+
+    /// A label on the left and a button on the right.
+    pub fn action_row(&mut self, label: &str, button: &ButtonSpec<'_>) {
+        self.item();
+        let look = Self::sized(CHOICE);
+        let height = self.px(look.height);
+        let width = self.text_width(button.label, look.role, look.font) + self.px(2.0 * 20.0);
+        let rect = RectF::new(self.right() - width, self.abs(self.y), width, height);
+        self.text(
+            self.left,
+            rect.center().y,
+            label,
+            FontRole::Button,
+            15.0,
+            text_color::LIGHT,
+        );
+        self.button(button, rect, CHOICE);
+        self.y += height + self.px(6.0);
+    }
+
     fn name_width(&self, columns: Columns) -> f32 {
         let fixed = columns.keyboard + columns.gamepad + columns.reset + 3.0 * columns.gap;
         (self.width - self.px(fixed)).max(self.px(40.0))

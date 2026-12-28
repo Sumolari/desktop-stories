@@ -567,6 +567,9 @@ const DIB: u8 = 6;
 const NOT_PACKED: u8 = 0;
 const RUN_LENGTH: u8 = 1;
 const TRUE_COLOR_BITS: u16 = 24;
+const PALETTE_BITS: [u16; 3] = [1, 4, 8];
+/// The bytes of a color of the palette: blue, green, red and a zero.
+const PALETTE_ENTRY: usize = 4;
 const RUN_COPIES: u8 = 0x80;
 
 /// The pictures of the internal files `|bm<number>`, by number.
@@ -587,7 +590,8 @@ fn pictures(files: &BTreeMap<String, &[u8]>) -> Result<BTreeMap<u16, Picture>, E
 /// picture; at the picture its kind, its packing, the resolution, the planes, the bits
 /// of a pixel, the width, the height, the colors used and important, the packed size, the
 /// hotspot size, the offset of the packed data from the picture start and the offset of
-/// the hotspots. Only pictures of kind 6 (a DIB) with 24 bits are read.
+/// the hotspots; then the palette when a pixel has 8 bits or less. Only pictures of kind 6
+/// (a DIB) are read.
 fn picture_file(data: &[u8]) -> Result<Picture, Error> {
     if read_u16_le(data, 0) != Some(PICTURE_FILE_MAGIC) {
         return Err(Error::Unsupported(
@@ -603,17 +607,35 @@ fn picture_file(data: &[u8]) -> Result<Picture, Error> {
     let _resolution = (format.compressed_long()?, format.compressed_long()?);
     let _planes = format.compressed_word()?;
     let bits = format.compressed_word()?;
-    if kind != DIB || bits != TRUE_COLOR_BITS {
+    if kind != DIB || !(bits == TRUE_COLOR_BITS || PALETTE_BITS.contains(&bits)) {
         return Err(Error::Unsupported(format!(
             "a picture of kind {kind} with {bits} bits"
         )));
     }
     let width = format.compressed_long()? as usize;
     let height = format.compressed_long()? as usize;
-    let _colors = (format.compressed_long()?, format.compressed_long()?);
+    let colors_used = format.compressed_long()? as usize;
+    let _colors_important = format.compressed_long()?;
     let packed_size = format.compressed_long()? as usize;
     let _hotspot_size = format.compressed_long()?;
     let data_start = start + format.long()? as usize;
+    let _hotspot_start = format.long()?;
+    let palette = if bits == TRUE_COLOR_BITS {
+        Vec::new()
+    } else {
+        let count = match colors_used {
+            0 => 1 << bits,
+            count => count,
+        };
+        let from = format.offset;
+        format.skip(count * PALETTE_ENTRY)?;
+        data[from..format.offset]
+            .as_chunks::<PALETTE_ENTRY>()
+            .0
+            .iter()
+            .map(|&[blue, green, red, _]| [red, green, blue])
+            .collect()
+    };
     let packed = data
         .get(data_start..data_start + packed_size)
         .ok_or(Error::Truncated {
@@ -625,7 +647,7 @@ fn picture_file(data: &[u8]) -> Result<Picture, Error> {
         RUN_LENGTH => unpack_runs(packed),
         _ => return Err(Error::Unsupported(format!("picture packing {packing}"))),
     };
-    let row_len = (width * 3).next_multiple_of(4);
+    let row_len = (width * usize::from(bits)).div_ceil(8).next_multiple_of(4);
     if bytes.len() != row_len * height {
         return Err(Error::Unsupported(format!(
             "a picture of {} bytes for {width} × {height} pixels",
@@ -636,17 +658,26 @@ fn picture_file(data: &[u8]) -> Result<Picture, Error> {
         .chunks_exact(row_len)
         .take(height)
         .rev()
-        .flat_map(|row| {
-            row.as_chunks::<3>().0[..width]
-                .iter()
-                .map(|&[blue, green, red]| [red, green, blue])
-        })
+        .flat_map(|row| (0..width).map(|x| pixel(row, x, bits, &palette)))
         .collect();
     Ok(Picture {
         width,
         height,
         pixels,
     })
+}
+
+/// The color of the pixel `x` of `row`. A number that the palette does not have is black.
+fn pixel(row: &[u8], x: usize, bits: u16, palette: &[[u8; 3]]) -> [u8; 3] {
+    if bits == TRUE_COLOR_BITS {
+        let [blue, green, red] = row.as_chunks::<3>().0[x];
+        return [red, green, blue];
+    }
+    let bits = usize::from(bits);
+    let per_byte = 8 / bits;
+    let shift = (per_byte - 1 - x % per_byte) * bits;
+    let index = usize::from(row[x / per_byte] >> shift) & ((1 << bits) - 1);
+    palette.get(index).copied().unwrap_or_default()
 }
 
 /// Run-length packing: a byte `n` with bit 7 set is followed by `n & 0x7F` bytes to copy,
@@ -700,6 +731,17 @@ mod tests {
     #[test]
     fn a_file_without_the_magic_is_not_help() {
         assert_eq!(read(&[0; 16]), Err(Error::NotHelp));
+    }
+
+    #[test]
+    fn pixels_of_a_palette_picture_start_at_the_high_bits() {
+        let palette = [[1; 3], [2; 3], [3; 3]];
+        let row = [0b0001_0010, 0b1000_0000, 0, 0];
+        assert_eq!(pixel(&row, 0, 4, &palette), [2; 3]);
+        assert_eq!(pixel(&row, 1, 4, &palette), [3; 3]);
+        assert_eq!(pixel(&row, 2, 4, &palette), [0; 3]);
+        assert_eq!(pixel(&row, 3, 1, &palette), [2; 3]);
+        assert_eq!(pixel(&[2, 1, 0, 0], 1, 8, &palette), [2; 3]);
     }
 
     #[test]

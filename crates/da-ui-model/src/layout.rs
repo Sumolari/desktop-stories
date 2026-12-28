@@ -15,6 +15,7 @@
 //! operations are the same as in the JS, so the results are the same.
 
 use crate::IntRect;
+use crate::skin::Skin;
 
 #[cfg(test)]
 mod tests;
@@ -485,6 +486,9 @@ pub struct Viewport {
     pub debug: bool,
     /// The screen is a TV (tvOS): a landscape screen gets the layout [`LayoutKind::TvRails`].
     pub tv: bool,
+    /// The look of the game. The layout does not use it: it goes to all drawing code with
+    /// the layout.
+    pub skin: Skin,
 }
 
 impl Viewport {
@@ -499,6 +503,7 @@ impl Viewport {
             touch: false,
             debug: false,
             tv: false,
+            skin: Skin::default(),
         }
     }
 
@@ -520,6 +525,7 @@ impl Viewport {
             touch,
             debug,
             tv: false,
+            skin: Skin::default(),
         }
     }
 
@@ -531,6 +537,11 @@ impl Viewport {
     #[must_use]
     pub fn with_tv(self, tv: bool) -> Self {
         Self { tv, ..self }
+    }
+
+    #[must_use]
+    pub fn with_skin(self, skin: Skin) -> Self {
+        Self { skin, ..self }
     }
 
     #[must_use]

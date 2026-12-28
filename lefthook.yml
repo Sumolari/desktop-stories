@@ -13,7 +13,7 @@ pre-commit:
       # else one summary line shows.
       run: |
         extra=""
-        if [ -f binary/desktop.da_ ] && [ -f binary/deskadv.ex_ ]; then extra="--include-ignored --skip benchmark"; fi
+        if [ -d "binary/Desktop Adventures - ES" ]; then extra="--include-ignored --skip benchmark"; fi
         log=$(mktemp)
         if cargo test --workspace --quiet -- $extra >"$log" 2>&1; then
           awk '/^test result:/ { passed += $4; ignored += $8 } END { printf "%d tests passed, %d ignored\n", passed, ignored }' "$log"

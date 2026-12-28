@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use da_engine::GameState;
-use da_formats::GameData;
+use da_formats::{GameData, GameKind};
 use da_frontend::Play;
 use da_pilot::{Pilot, Plan, files};
 use da_player::Player;
@@ -20,15 +20,17 @@ fn clock() -> f64 {
     0.0
 }
 
-fn game() -> Result<Play, String> {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
-    let read =
-        |name: &str| fs::read(folder.join(name)).map_err(|error| format!("binary/{name}: {error}"));
-    let data = GameData::from_bytes(&read("desktop.da_")?, &read("deskadv.ex_")?)
+fn game(kind: GameKind) -> Result<Play, String> {
+    let edition = match kind {
+        GameKind::Indy => da_test_data::INDY_SPANISH,
+        GameKind::Yoda => da_test_data::YODA_SPANISH,
+    };
+    let read = |name: &str| edition.try_read(name).map_err(|error| error.to_string());
+    let data = GameData::from_bytes(&read(edition.data)?, &read(edition.program)?)
         .map_err(|error| format!("the game files: {error}"))?;
     let mut play = Play::new(data, 0);
     play.load_profile("");
-    if let Ok(help) = read("deskadv.hl_") {
+    if let Ok(help) = read(edition.help) {
         play.add_help_file(&help)?;
     }
     Ok(play)
@@ -42,10 +44,11 @@ fn ui() -> UiHost {
 }
 
 pub fn play(folder: &Path) -> Result<(), String> {
-    let mut play = game()?;
+    let wrong = |error: std::io::Error| format!("{}: {error}", folder.display());
+    let text = fs::read_to_string(folder.join(files::PLAN)).map_err(wrong)?;
+    let mut play = game(Plan::from_text(&text)?.game)?;
     let mut host = ui();
     let start = Instant::now();
-    let wrong = |error: std::io::Error| format!("{}: {error}", folder.display());
     let mut pilot = Pilot::start(folder, &mut play, Duration::ZERO).map_err(wrong)?;
     while !pilot.done() {
         pilot
@@ -88,7 +91,7 @@ pub fn replay(folder: &Path, zones: &[&str]) -> Result<(), String> {
         fs::read_to_string(folder.join(name)).map_err(|error| format!("{name}: {error}"))
     };
     let plan = Plan::from_text(&read(files::PLAN)?)?;
-    let mut game = game()?;
+    let mut game = game(plan.game)?;
     let found = da_pilot::replay(&plan, &read(files::RECORD)?, &mut ui(), &mut game);
     if let Some(state) = game.game_state() {
         for zone in zones {
@@ -114,6 +117,8 @@ pub fn replay(folder: &Path, zones: &[&str]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use da_pilot::{Ending, PlayResult, Speed};
 
     use super::*;
@@ -121,15 +126,7 @@ mod tests {
     #[test]
     #[ignore = "needs the original game files in binary/"]
     fn the_pilot_wins_a_world_and_its_record_gives_the_same_play() {
-        let folder = std::env::temp_dir().join(format!("da-playtest-play-{}", std::process::id()));
-        fs::create_dir_all(&folder).expect("a folder");
-        let plan = Plan::of_seed(3, Speed::Fast);
-        fs::write(folder.join(files::PLAN), plan.to_text()).expect("a plan");
-        play(&folder).expect("a play");
-        let text = fs::read_to_string(folder.join(files::RESULT)).expect("a result");
-        let result = PlayResult::from_text(&text).expect("a good result");
-        assert_eq!(result.issues, []);
-        assert_eq!(result.ending, Ending::Won, "{result:?}");
+        let folder = won(GameKind::Indy, 3);
         replay(&folder, &[]).expect("the same play");
 
         let record = fs::read_to_string(folder.join(files::RECORD)).expect("a record");
@@ -139,5 +136,28 @@ mod tests {
         fs::write(folder.join(files::RECORD), other).expect("the record");
         assert!(replay(&folder, &[]).is_err(), "a lost key changes the play");
         fs::remove_dir_all(folder).expect("the folder of the test");
+    }
+
+    #[test]
+    #[ignore = "needs the original game files in binary/"]
+    fn the_pilot_wins_a_world_of_yoda_stories() {
+        let folder = won(GameKind::Yoda, 3020);
+        replay(&folder, &[]).expect("the same play");
+        fs::remove_dir_all(folder).expect("the folder of the test");
+    }
+
+    /// The folder of a play that the pilot won.
+    fn won(game: GameKind, seed: i32) -> PathBuf {
+        let name = format!("da-playtest-play-{game:?}-{}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        fs::create_dir_all(&folder).expect("a folder");
+        let plan = Plan::of_seed(game, seed, Speed::Fast);
+        fs::write(folder.join(files::PLAN), plan.to_text()).expect("a plan");
+        play(&folder).expect("a play");
+        let text = fs::read_to_string(folder.join(files::RESULT)).expect("a result");
+        let result = PlayResult::from_text(&text).expect("a good result");
+        assert_eq!(result.issues, []);
+        assert_eq!(result.ending, Ending::Won, "{result:?}");
+        folder
     }
 }

@@ -91,14 +91,20 @@ impl Play {
         (count > 0).then(|| Terrain::of_mean(sum, count))
     }
 
+    /// The item that opens the world map: "Mapa" or "Localizador".
+    #[must_use]
+    pub fn map_item(&self) -> Option<u16> {
+        da_engine::locator(&self.game)
+    }
+
     /// The player has the map: the locator is the first item, as the original tests
     /// before it opens the map (see [`MapOverview::has_map`]). False while the start-up
     /// image shows.
     #[must_use]
     pub fn has_map(&self) -> bool {
-        self.session.as_ref().is_some_and(|session| {
-            session.state().world.inventory.first() == Some(&da_engine::map_view::LOCATOR)
-        })
+        self.session
+            .as_ref()
+            .is_some_and(|session| da_engine::map_view::has_map(&self.game, &session.state().world))
     }
 }
 

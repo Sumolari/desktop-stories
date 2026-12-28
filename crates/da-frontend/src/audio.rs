@@ -23,6 +23,10 @@
 //!   `PlaySound` (`seg4:0x3FFA`).
 //! - "Música Activada" off stops all music (`seg3:0xC140`, `seg4:0x6E34`); on, it starts
 //!   none. "Sonido Activado" changes only the next sounds (`seg3:0xC0B2`).
+//!
+//! Yoda Stories has no MIDI files (0x402500): all sounds of its list are WAV files on the 8
+//! channels, and [`YODA_MUSIC`] need the music option. A new world stops them, and the menu
+//! commands change only the next sounds.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -30,8 +34,10 @@ use std::sync::Arc;
 use da_audio::fm::{Bank, Driver};
 use da_audio::midi::Arrangement;
 use da_audio::{Gains, Mixer, Pcm, Source, Track};
-use da_formats::GameData;
 use da_formats::ne::{self, Id};
+use da_formats::{GameData, GameKind};
+
+use crate::game_files::FileNames;
 
 /// The rate of the samples that [`Audio::mix`] writes.
 pub const AUDIO_RATE: u32 = 22_050;
@@ -48,8 +54,14 @@ const EXTRA_FILES: [(&str, u16); 3] = [
     (THEME_WINDOWS_3, THEME),
     ("eerie.mid", EERIE),
 ];
-/// The name of the program file, which has the `WAVE` resources.
-pub const PROGRAM_FILE: &str = "deskadv.exe";
+/// The sounds of Yoda Stories that need the music option.
+const YODA_MUSIC: [u16; 7] = [55, 58, 59, 60, 61, 62, 63];
+/// The first view of the program (0x4023DD).
+const YODA_OPENING: u16 = 61;
+/// The start of a world (0x427851).
+const YODA_WORLD_START: u16 = 58;
+/// The sound that does not play while a world starts (view `+0x2F0`).
+const YODA_FOUND_ITEM: u16 = 3;
 /// The Ad Lib driver of Windows 3.1, with the instrument bank of [`Synthesizer::Windows3`].
 const ADLIB_DRIVER_FILE: &str = "msadlib.drv";
 /// The Sound Blaster 16 driver of Windows 95, with the instrument bank of
@@ -162,6 +174,7 @@ pub const MAX_VOLUME: u8 = 100;
 )]
 #[derive(Debug, Clone)]
 pub struct Audio {
+    game: GameKind,
     /// The file of each sound number, in lowercase without its folder.
     files: Vec<(String, u16)>,
     waves: HashMap<u16, Arc<Pcm>>,
@@ -189,6 +202,8 @@ pub struct Audio {
     /// Play as the original on Windows 95, not on Windows 3.x.
     pub windows_95: bool,
     theme: Theme,
+    /// The start frames of a new world run.
+    world_starting: bool,
     /// The sound set-up ran, so the MCI aliases of the music are open.
     set_up_done: bool,
     /// The percents of [`Volume::CONTROLS`].
@@ -215,10 +230,15 @@ impl Audio {
             .sounds
             .iter()
             .enumerate()
-            .filter_map(|(number, path)| Some((file_name(path), u16::try_from(number).ok()?)))
+            .map(|(number, path)| (file_name(path), number))
+            .filter(|(name, _)| !name.is_empty())
+            .filter_map(|(name, number)| Some((name, u16::try_from(number).ok()?)))
             .collect();
-        files.extend(EXTRA_FILES.map(|(name, number)| (name.to_owned(), number)));
+        if game.kind == GameKind::Indy {
+            files.extend(EXTRA_FILES.map(|(name, number)| (name.to_owned(), number)));
+        }
         Self {
+            game: game.kind,
             files,
             waves: HashMap::new(),
             music: HashMap::new(),
@@ -238,6 +258,7 @@ impl Audio {
             play_music: true,
             windows_95: false,
             theme: Theme::NoGame,
+            world_starting: false,
             set_up_done: false,
             volumes: [MAX_VOLUME; 3],
             muted: false,
@@ -249,7 +270,10 @@ impl Audio {
     #[must_use]
     pub fn files(&self) -> Vec<String> {
         let mut names: Vec<String> = self.files.iter().map(|(name, _)| name.clone()).collect();
-        names.push(PROGRAM_FILE.to_owned());
+        if self.game == GameKind::Indy {
+            names.push(FileNames::INDY.program.to_owned());
+        }
+        names.sort();
         names.dedup();
         names
     }
@@ -262,7 +286,7 @@ impl Audio {
         let name = name.to_ascii_lowercase();
         let bytes = da_formats::szdd::expand_if_packed(bytes)
             .map_err(|error| format!("{name}: {error}"))?;
-        if name == PROGRAM_FILE {
+        if name == FileNames::INDY.program {
             for resource in ne::resources(&bytes).map_err(|error| format!("{name}: {error}"))? {
                 if let (Id::Name(kind), Id::Number(number)) = (&resource.kind, &resource.id)
                     && kind == "WAVE"
@@ -281,7 +305,7 @@ impl Audio {
             .map(|(_, number)| *number)
             .collect();
         for number in numbers {
-            if is_music(number) {
+            if self.is_midi(number) {
                 let slot = if name == THEME_WINDOWS_3 {
                     MusicSlot::ThemeWindows3
                 } else {
@@ -491,7 +515,9 @@ impl Audio {
 
     /// Plays sound `number`, as the play function of the original does.
     pub fn sound(&mut self, number: u16) {
-        if is_music(number) {
+        if self.game == GameKind::Yoda {
+            self.yoda_sound(number);
+        } else if self.is_midi(number) {
             if !self.play_music || !self.set_up_done {
                 return;
             }
@@ -506,6 +532,23 @@ impl Audio {
         }
     }
 
+    fn yoda_sound(&mut self, number: u16) {
+        let Some(pcm) = self.waves.get(&number).cloned() else {
+            return;
+        };
+        if YODA_MUSIC.contains(&number) {
+            if self.play_music {
+                self.mixer.play_music_wave(pcm);
+            }
+        } else if self.play_sound && !(self.world_starting && number == YODA_FOUND_ITEM) {
+            self.mixer.play_wave(pcm);
+        }
+    }
+
+    fn is_midi(&self, number: u16) -> bool {
+        self.game == GameKind::Indy && (FIRST_MUSIC..=EERIE).contains(&number)
+    }
+
     /// Plays a `WAVE` resource of the program.
     pub fn program_wave(&mut self, resource: u16) {
         if let Some(pcm) = self.program_waves.get(&resource) {
@@ -513,8 +556,16 @@ impl Audio {
         }
     }
 
+    /// A new world replaces the game: Yoda Stories stops its sounds (0x40D110).
+    pub fn world_ends(&mut self) {
+        if self.game == GameKind::Yoda {
+            self.mixer.stop_waves();
+        }
+    }
+
     /// A game starts: its start frames (timer mode 11) run. Frame 0 runs the sound set-up.
     pub fn game_starts(&mut self) {
+        self.world_starting = true;
         self.set_up();
         if self.theme == Theme::NoGame {
             self.theme = Theme::GameStarts;
@@ -535,11 +586,12 @@ impl Audio {
     /// the start of the first game in a run of the program, the theme plays on Windows
     /// 3.x.
     pub fn start_frames_ended(&mut self) {
+        self.world_starting = false;
         if self.theme != Theme::GameStarts {
             return;
         }
         self.theme = Theme::Played;
-        if !self.windows_95 && !self.quick_theme {
+        if self.game == GameKind::Indy && !self.windows_95 && !self.quick_theme {
             self.sound(THEME);
         }
     }
@@ -552,7 +604,9 @@ impl Audio {
             return;
         }
         self.set_up_done = true;
-        if self.windows_95 || self.quick_theme {
+        if self.game == GameKind::Yoda {
+            self.sound(YODA_OPENING);
+        } else if self.windows_95 || self.quick_theme {
             self.sound(THEME);
         }
     }
@@ -560,6 +614,12 @@ impl Audio {
     /// The end of the world start effect (`seg5:0x0ED0`): the music stops
     /// (`seg4:0x6E34`) and sound 14 plays.
     pub fn world_starts(&mut self) {
+        if self.game == GameKind::Yoda {
+            if self.set_up_done {
+                self.sound(YODA_WORLD_START);
+            }
+            return;
+        }
         self.mixer.stop_music();
         self.sound(FIRST_MUSIC);
     }
@@ -692,10 +752,6 @@ fn adlib_bank(driver: &[u8]) -> Result<Bank, String> {
 
 /// A sample level that is not heard.
 const SILENCE: f32 = 0.001;
-
-fn is_music(number: u16) -> bool {
-    (FIRST_MUSIC..=EERIE).contains(&number)
-}
 
 /// `C:\INDY\MASTER\PUSH.WAV` → `push.wav`.
 fn file_name(path: &str) -> String {

@@ -1,0 +1,51 @@
+# The other names of items in the texts. The texts write an item name in capitals. When it is
+# not the tile name of the item, the journal and the bubbles find the item here, and show the
+# name as an item mention.
+
+[[item]]
+name = "CAN OF GASOLINE" # Can of Gas
+tile = 510
+
+[[item]]
+name = "QUETZAL FEATHERS" # Quetzal Feather
+tile = 525
+
+[[item]]
+name = "CLAY POTS" # Clay Pot
+tile = 524
+
+[[item]]
+name = "EAGLE HELMETS" # Eagle Helmet
+tile = 452
+
+[[item]]
+name = "CHAC MOOLS" # Chac Mool
+tile = 527
+
+[[item]]
+name = "GOLD DOUBLOONS" # Pile of Coins
+tile = 70
+
+[[item]]
+name = "GOLD COINS" # Pile of Coins
+tile = 70
+
+[[item]]
+name = "STONE WHEEL" # Cog Stone
+tile = 69
+
+[[item]]
+name = "STONE GEAR" # Cog Stone
+tile = 69
+
+[[item]]
+name = "COG WHEEL" # Gear
+tile = 68
+
+[[item]]
+name = "BLASTING CAPS" # Blasting Cap
+tile = 1088
+
+[[item]]
+name = "LOCKPICK" # Crude Lockpick
+tile = 1126

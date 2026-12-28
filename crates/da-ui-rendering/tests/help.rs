@@ -11,7 +11,7 @@
 mod common;
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use da_formats::help::{Help as HelpFile, Picture, Span, Topic};
@@ -120,7 +120,7 @@ fn fake_help() -> HelpFile {
 
 /// The help file of the game from `binary/`.
 fn original_help() -> HelpFile {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary/deskadv.hl_");
+    let path = da_test_data::INDY_SPANISH.folder().join("deskadv.hl_");
     let bytes = std::fs::read(path).expect("the original help file");
     let bytes = da_formats::szdd::expand_if_packed(&bytes).expect("an SZDD file");
     da_formats::help::read(&bytes).expect("a help file")

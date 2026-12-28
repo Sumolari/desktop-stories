@@ -25,6 +25,7 @@ impl ShareFolders {
             game: PathBuf::from(&self.game),
             bundled_game: self.bundled_game.as_ref().map(PathBuf::from),
             check: Arc::new(da_frontend::check_game_file),
+            replaced: da_frontend::replaced_files,
         }
     }
 }

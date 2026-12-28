@@ -6,7 +6,7 @@
 use da_ui_model::IntRect;
 use da_ui_model::fog::{
     BlockGrid, FogMasks, PlayAreaRing, PlayAreaTiles, RING_PICTURE, RingPlan, RingStyle, RingZone,
-    grayscale_matrix, look, ring_plan, ring_regions, sepia_matrix, to_floats,
+    grayscale_matrix, look, ring_plan, ring_regions, to_floats,
 };
 use da_ui_model::layout::GAME_TILE;
 
@@ -128,7 +128,7 @@ impl FogDraw {
         let (width, height) = self.prepare(ctx, masks)?;
         write(ctx, &self.ring, &picture.rgba);
         self.tiles.forget();
-        let uniforms = uniform_bytes(&masks.grid, ring.style, ring.zone);
+        let uniforms = uniform_bytes(masks, ring.style, ring.zone);
         self.encode_fog(ctx, encoder, &uniforms)?;
         self.drawn = None;
         Some(FogOut {
@@ -156,7 +156,7 @@ impl FogDraw {
         }
         let (width, height) = self.prepare(ctx, masks)?;
         let ring_changed = self.tiles.encode(ctx, encoder, tiles, &self.ring_view)?;
-        let uniforms = uniform_bytes(&masks.grid, tiles.ring.style, tiles.ring.zone);
+        let uniforms = uniform_bytes(masks, tiles.ring.style, tiles.ring.zone);
         if ring_changed || self.drawn.as_ref() != Some(&uniforms) {
             self.encode_fog(ctx, encoder, &uniforms)?;
             self.drawn = Some(uniforms);
@@ -311,8 +311,10 @@ pub(super) fn write(ctx: &GpuContext, texture: &wgpu::Texture, rgba: &[u8]) {
     );
 }
 
-/// The bytes of the uniform `Fog` of the shader for a ring of `style` and `zone` on `grid`.
-fn uniform_bytes(grid: &BlockGrid, style: RingStyle, zone: Option<RingZone>) -> Vec<u8> {
+/// The bytes of the uniform `Fog` of the shader for a ring of `style` and `zone` on the grid
+/// of `masks`.
+fn uniform_bytes(masks: &FogMasks, style: RingStyle, zone: Option<RingZone>) -> Vec<u8> {
+    let grid = &masks.grid;
     let (plan, fog_rect, closed) = match ring_plan(style, zone) {
         RingPlan::Fog(zone) => {
             let regions = ring_regions(&zone, grid.ring_origin(), 1, grid.columns, grid.rows);
@@ -336,10 +338,9 @@ fn uniform_bytes(grid: &BlockGrid, style: RingStyle, zone: Option<RingZone>) -> 
     }
     let row = |r: [f32; 3]| [r[0], r[1], r[2], 0.0];
     let gray = grayscale_matrix(look::GRAYSCALE);
-    let sepia = sepia_matrix(look::SEPIA);
-    let mut floats: Vec<[f32; 4]> = vec![to_floats(look::PARCHMENT)];
+    let mut floats: Vec<[f32; 4]> = vec![to_floats(masks.tone.parchment)];
     floats.extend(gray.map(row));
-    floats.extend(sepia.map(row));
+    floats.extend(masks.tone.tint.map(row));
     floats.push([
         look::CONTRAST,
         look::BRIGHTNESS,

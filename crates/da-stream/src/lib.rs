@@ -354,6 +354,7 @@ mod tests {
             visited: true,
             solved: true,
             finished: true,
+            ..da_engine::generator::Cell::default()
         };
         start.world.map = Some(da_engine::WorldMap {
             seed: -5,
@@ -363,6 +364,7 @@ mod tests {
             goal_item: Some(3),
             gate_puzzles: vec![Some(7), None, Some(4)],
             score_weight: 23,
+            yoda: None,
         });
         let commands = [
             Command::Tick(Buttons::UP.with(Buttons::ATTACK)),

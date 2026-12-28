@@ -28,14 +28,31 @@ func gameLabel(_ text: String, _ font: UIFont, _ color: UIColor,
 
 /// The title of a screen: capitals in gold, with a tracking of 0.1 em. The line is 1.3 em
 /// high, with the room above the capitals, so the accents of capitals (Ñ, Á) show whole.
-func gameTitle(_ text: String) -> NSAttributedString {
+func gameTitle(_ text: String, color: UIColor = Palette.title) -> NSAttributedString {
     let font = Fonts.title(26)
     let lines = NSMutableParagraphStyle()
     lines.minimumLineHeight = font.pointSize * 1.3
     return NSAttributedString(
         string: text.uppercased(),
-        attributes: [.font: font, .foregroundColor: Palette.title, .kern: font.pointSize * 0.1,
+        attributes: [.font: font, .foregroundColor: color, .kern: font.pointSize * 0.1,
                      .paragraphStyle: lines])
+}
+
+/// The icon of a game, or of the two games side by side.
+final class GameIcon: UIView {
+    init(game: UiGame?, size: CGFloat) {
+        super.init(frame: .zero)
+        layer.addSublayer(GamePictures.icons(for: game, size: size))
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: GamePictures.width(for: game, size: size)),
+            heightAnchor.constraint(equalToConstant: size),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("made in code")
+    }
 }
 
 /// One row of the checklist: a mark, the name, and the state at the right (a file name,
@@ -46,8 +63,19 @@ final class CheckRow: UIView {
         case count(Int)
         case needed
         case optional
+        /// The music of Yoda Stories.
+        case inSounds
+        /// A file of this game, but the other needed file is from the other game.
+        case mixed(String, UiGame)
+
+        /// The state of a needed file.
+        static func needed(_ name: String?, in given: UiGameFiles) -> State {
+            guard let name else { return .needed }
+            return given.mixedGame(of: name).map { .mixed(name, $0) } ?? .file(name)
+        }
     }
 
+    private let icon = UIStackView()
     private let mark = UIImageView()
     private let nameLabel = UILabel()
     private let value = UILabel()
@@ -67,7 +95,7 @@ final class CheckRow: UIView {
         badge.clipsToBounds = true
         let space = UIView()
         space.setContentHuggingPriority(.init(1), for: .horizontal)
-        let row = UIStackView(arrangedSubviews: [mark, nameLabel, space, value, badge])
+        let row = UIStackView(arrangedSubviews: [mark, nameLabel, space, icon, value, badge])
         row.spacing = Sizes.of(12)
         row.alignment = .center
         row.translatesAutoresizingMaskIntoConstraints = false
@@ -90,7 +118,13 @@ final class CheckRow: UIView {
     func show(_ state: State) {
         var done = false
         var needed = false
+        var mixed: UiGame?
         switch state {
+        case .mixed(let name, let game):
+            mixed = game
+            value.text = name
+            value.font = Fonts.mono(14)
+            value.textColor = Palette.error
         case .file(let name):
             done = true
             value.text = name
@@ -99,6 +133,11 @@ final class CheckRow: UIView {
         case .count(let count):
             done = true
             value.text = Texts.text("apple-files-found", String(count))
+            value.font = Fonts.text(16)
+            value.textColor = Palette.secondary
+        case .inSounds:
+            done = true
+            value.text = Texts.text("apple-files-in-sounds")
             value.font = Fonts.text(16)
             value.textColor = Palette.secondary
         case .needed:
@@ -110,11 +149,15 @@ final class CheckRow: UIView {
         }
         badge.isHidden = !needed
         value.isHidden = needed
-        nameLabel.font = Fonts.text(17, weight: needed ? 600 : 400)
-        mark.image = UIImage(systemName: done ? "checkmark.circle" : "circle.dashed")
-        mark.tintColor = done ? Palette.done : needed ? Palette.title : Palette.dashed
+        icon.isHidden = mixed == nil
+        icon.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        if let mixed { icon.addArrangedSubview(GameIcon(game: mixed, size: Sizes.of(20))) }
+        nameLabel.font = Fonts.text(17, weight: needed || mixed != nil ? 600 : 400)
+        mark.image = UIImage(
+            systemName: mixed != nil ? "xmark.circle" : done ? "checkmark.circle" : "circle.dashed")
+        mark.tintColor = mixed != nil ? Palette.error : done ? Palette.done : needed ? Palette.title : Palette.dashed
         isAccessibilityElement = true
-        accessibilityLabel = [nameLabel.text, needed ? Texts.text("apple-files-needed").lowercased() : value.text].compactMap { $0 }.joined(separator: ", ")
+        accessibilityLabel = [nameLabel.text, needed ? Texts.text("apple-files-needed").lowercased() : value.text, mixed?.name].compactMap { $0 }.joined(separator: ", ")
     }
 }
 
@@ -136,7 +179,8 @@ final class Divider: UIView {
 /// button is gold with dark text, the other one has only a border; at 45 % opacity while
 /// disabled.
 final class GameButton: UIButton {
-    init(title: String, primary: Bool) {
+    /// `game`: the colors of this game, else those of the screen.
+    init(title: String, primary: Bool, game: UiGame? = nil) {
         super.init(frame: .zero)
         setAttributedTitle(NSAttributedString(
             string: title.uppercased(),
@@ -146,7 +190,7 @@ final class GameButton: UIButton {
             ]),
             for: .normal)
         if primary {
-            backgroundColor = Palette.gold
+            backgroundColor = Palette.accent(of: game ?? Palette.game)
         } else {
             layer.borderWidth = 1
             layer.borderColor = Palette.lineStrong.cgColor
@@ -208,21 +252,29 @@ enum Fonts {
 
 /// The colours of the Rust UI (`da-ui-model/src/theme.rs`).
 enum Palette {
-    static let background = rgb(0x17, 0x13, 0x0F)
-    static let well = rgb(0x1A, 0x15, 0x11)
-    static let line = rgb(0x3A, 0x2F, 0x22)
-    static let lineStrong = rgb(0x4A, 0x3B, 0x2A)
-    static let dashed = rgb(0x6B, 0x5A, 0x3E)
-    static let title = rgb(0xF0, 0xC4, 0x6A)
-    static let gold = rgb(0xD9, 0xA4, 0x41)
-    static let text = rgb(0xF2, 0xE8, 0xD5)
-    static let secondary = rgb(0xBF, 0xAE, 0x90)
-    static let done = rgb(0x7F, 0xAE, 0x6A)
-    static let doneText = rgb(0xB9, 0xE0, 0xA5)
-    static let error = rgb(0xE8, 0x82, 0x6A)
-    static let dropTarget = UIColor(red: 0xD9 / 255, green: 0xA4 / 255, blue: 0x41 / 255, alpha: 0.1)
+    /// The game of the files that the player gave: its skin colors the screen.
+    static var game: UiGame?
 
-    private static func rgb(_ r: Int, _ g: Int, _ b: Int) -> UIColor {
-        UIColor(red: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(b) / 255, alpha: 1)
+    /// The main color of a game.
+    static func accent(of game: UiGame?) -> UIColor {
+        UIColor(cgColor: GamePictures.color(0xD9A441, for: game))
+    }
+
+    static var background: UIColor { color(0x17130F) }
+    static var well: UIColor { color(0x1A1511) }
+    static var line: UIColor { color(0x3A2F22) }
+    static var lineStrong: UIColor { color(0x4A3B2A) }
+    static var dashed: UIColor { color(0x6B5A3E) }
+    static var title: UIColor { color(0xF0C46A) }
+    static var gold: UIColor { color(0xD9A441) }
+    static var text: UIColor { color(0xF2E8D5) }
+    static var secondary: UIColor { color(0xBFAE90) }
+    static var done: UIColor { color(0x7FAE6A) }
+    static var doneText: UIColor { color(0xB9E0A5) }
+    static var error: UIColor { color(0xE8826A) }
+    static var dropTarget: UIColor { color(0xD9A441, alpha: 0.1) }
+
+    private static func color(_ rgb: UInt32, alpha: CGFloat = 1) -> UIColor {
+        UIColor(cgColor: GamePictures.color(rgb, for: game, alpha: alpha))
     }
 }

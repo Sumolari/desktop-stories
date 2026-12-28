@@ -12,6 +12,8 @@ game-folder            the folder with the files of the original game
 Debug builds only:
 --muted                keep the sound off; the sound setting of the game does not change
 --snapshot FILE MS     write the frame to the PNG file FILE after MS milliseconds, and end
+--keys CODES           press these keys, for example Tab,Enter: one each half second,
+                       after the first 2 seconds
 --perf                 play a scripted keyboard, log the frame times of each step, and end";
 
 #[expect(clippy::struct_excessive_bools, reason = "independent switches")]
@@ -23,6 +25,7 @@ pub struct Options {
     pub notices: bool,
     pub muted: bool,
     pub snapshot: Option<(PathBuf, Duration)>,
+    pub keys: Vec<String>,
     pub perf: bool,
     /// The debug mode of the game: only a debug build has it.
     pub debug: bool,
@@ -48,6 +51,9 @@ impl Options {
                 "--notices" => options.notices = true,
                 "--muted" if debug => options.muted = true,
                 "--perf" if debug => options.perf = true,
+                "--keys" if debug => {
+                    options.keys = value()?.split(',').map(str::to_owned).collect();
+                }
                 "--snapshot" if debug => {
                     let path = value()?.into();
                     let delay = value()?
@@ -111,5 +117,10 @@ mod tests {
         assert!(read(&["--muted"], true).is_ok_and(|options| options.muted));
         assert!(read(&["--perf"], false).is_err());
         assert!(read(&["--perf"], true).is_ok_and(|options| options.perf));
+        assert!(read(&["--keys", "Tab"], false).is_err());
+        assert!(
+            read(&["--keys", "Tab,Enter"], true)
+                .is_ok_and(|options| options.keys == ["Tab", "Enter"])
+        );
     }
 }

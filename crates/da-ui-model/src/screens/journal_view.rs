@@ -137,9 +137,6 @@ pub const CHROME_PART: PartId = PartId(289);
 /// [`SectionOut::focus_mark`]).
 pub const FOCUS_PART: PartId = PartId(291);
 
-/// The tile of the hero picture (`HERO_TILE` of `journal.js`).
-pub const HERO_TILE: u16 = 93;
-
 /// The widget ids of the journal screen.
 pub mod ids {
     use crate::WidgetId;
@@ -210,13 +207,13 @@ pub enum JournalInput {
     Teleport { cell: usize },
 }
 
-/// The tile of the face of `speaker` (`face` of `journal.js`): the hero tile for the hero,
-/// the object tile for a tile speaker, and no tile ("?") for the others. `Ui` gives a
-/// character its tile that faces down (`Play::character_face`).
+/// The tile of the face of `speaker` (`face` of `journal.js`): `hero` for the hero
+/// (`Play::hero_face`), the object tile for a tile speaker, and no tile ("?") for the
+/// others. `Ui` gives a character its tile that faces down (`Play::character_face`).
 #[must_use]
-pub const fn speaker_tile(speaker: Speaker) -> Option<u16> {
+pub const fn speaker_tile(speaker: Speaker, hero: Option<u16>) -> Option<u16> {
     match speaker {
-        Speaker::Hero => Some(HERO_TILE),
+        Speaker::Hero => hero,
         Speaker::Tile(tile) => Some(tile),
         Speaker::Character(_) | Speaker::Unknown => None,
     }
@@ -336,6 +333,8 @@ pub struct JournalView<'a> {
     /// `Play::mention_named`: the tile of a name (an item or the face of a person), for the
     /// mentions.
     pub mention_named: &'a dyn Fn(&str) -> Option<u16>,
+    /// `Play::written_names`: the names that the texts do not write in capitals.
+    pub written_names: &'a [da_frontend::WrittenNames],
     /// The face tile of a speaker: [`speaker_tile`], with `Play::character_face` for a
     /// character.
     pub face: &'a dyn Fn(Speaker) -> Option<u16>,
@@ -1254,7 +1253,12 @@ fn marked_lines(view: &JournalView<'_>) -> Vec<JournalEntry> {
         .map(|line| {
             let placeholder = crate::mention::Mention::new(line.item, name_of);
             JournalEntry {
-                text: crate::mention::mark(&line.text, Some(&placeholder), view.mention_named),
+                text: crate::mention::mark(
+                    &line.text,
+                    Some(&placeholder),
+                    view.mention_named,
+                    view.written_names,
+                ),
                 ..line.clone()
             }
         })

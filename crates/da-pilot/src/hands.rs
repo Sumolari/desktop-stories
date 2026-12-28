@@ -1,6 +1,6 @@
 //! The keyboard and the mouse of the pilot: they make the events that a player makes.
 
-use da_engine::{Buttons, cell_center_in_view};
+use da_engine::{Buttons, Position, cell_center_in_view};
 use da_frontend::Play;
 use da_player::Intent;
 use da_ui_model::IntRect;
@@ -55,7 +55,10 @@ impl Hands {
             Intent::CloseText => tap(self.held, Buttons::ACTION),
             Intent::TakeFoundItem => tap(self.held, Buttons::ATTACK),
             Intent::CloseMap => tap(self.held, Buttons::MAP),
-            Intent::UseOnHero { .. } | Intent::UseAt { .. } | Intent::Stop(_) => Buttons::NONE,
+            Intent::UseOnHero { .. }
+            | Intent::UseAt { .. }
+            | Intent::Face { .. }
+            | Intent::Stop(_) => Buttons::NONE,
         };
         self.hold(hold, &mut events);
         match intent {
@@ -63,13 +66,9 @@ impl Hands {
                 press("KeyF", "f", &mut events);
             }
             Intent::UseAt { item, at } => {
-                if let (Some(view), Some(state)) = (view, play.game_state())
+                if let Some((x, y)) = point_of(play, view, at)
                     && select(play, item, &mut events)
                 {
-                    let world = &state.world;
-                    let width = world.current_zone().width;
-                    let pixel = cell_center_in_view(width, world.hero.position, at);
-                    let (x, y) = surface_point(view, pixel.x, pixel.y);
                     for phase in [
                         PointerPhase::Move,
                         PointerPhase::Down,
@@ -78,6 +77,11 @@ impl Hands {
                     ] {
                         events.push(mouse(phase, x, y));
                     }
+                }
+            }
+            Intent::Face { at } => {
+                if let Some((x, y)) = point_of(play, view, at) {
+                    events.push(mouse(PointerPhase::Move, x, y));
                 }
             }
             _ => {}
@@ -151,6 +155,14 @@ fn select(play: &Play, item: u16, events: &mut Vec<InputEvent>) -> bool {
         press("KeyX", "x", events);
     }
     true
+}
+
+/// The middle of a cell of the zone on the surface.
+fn point_of(play: &Play, view: Option<IntRect>, at: Position) -> Option<(f32, f32)> {
+    let world = &play.game_state()?.world;
+    let width = world.current_zone().width;
+    let pixel = cell_center_in_view(width, world.hero.position, at);
+    Some(surface_point(view?, pixel.x, pixel.y))
 }
 
 /// The middle of a pixel of the play area on the surface.

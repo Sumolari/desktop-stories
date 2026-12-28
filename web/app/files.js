@@ -10,7 +10,7 @@ export async function fetchBytes(path) {
 }
 
 /** Whether `fileName` is `name` (lowercase), packed (as `push.wa_`) or not (as `push.wav`). */
-function isFile(fileName, name) {
+export function isFile(fileName, name) {
   const lower = fileName.toLowerCase();
   return lower === name || lower === `${name.slice(0, -1)}_`;
 }
@@ -18,7 +18,7 @@ function isFile(fileName, name) {
 /**
  * Gives the game a sound or music file of `game.sound_files()`, a driver file of
  * `WebGame.driver_file_names()`, or the help file of
- * `WebGame.help_file_name()`. The game ignores other files. `log` gets the errors. Gives
+ * `game.help_file_name()`. The game ignores other files. `log` gets the errors. Gives
  * whether there was no error.
  */
 export function addFile(game, fileName, bytes, log) {
@@ -27,7 +27,7 @@ export function addFile(game, fileName, bytes, log) {
   try {
     if (sound) game.add_sound_file(sound, bytes);
     else if (driver) game.add_driver_file(driver, bytes);
-    else if (isFile(fileName, WebGame.help_file_name())) game.add_help_file(bytes);
+    else if (isFile(fileName, game.help_file_name())) game.add_help_file(bytes);
   } catch (error) {
     log(`${fileName}: ${error.message ?? error}`);
     return false;
@@ -35,17 +35,19 @@ export function addFile(game, fileName, bytes, log) {
   return true;
 }
 
-/** Shows the files with the names `names` in Options as the files of the game. */
-export function showGivenFiles(game, names) {
-  const file = (name) => names.find((given) => isFile(given, name))?.toLowerCase();
-  const count = (kind) => names.filter((given) => isFile(given.slice(given.lastIndexOf(".")), kind)).length;
-  game.ui_set_game_files(
-    file("desktop.daw"),
-    file("deskadv.exe"),
-    count(".wav"),
-    count(".mid"),
-    file(WebGame.help_file_name()),
-  );
+/**
+ * The game data and the program that `da-web serve` links into game/, each as
+ * `{ name, bytes }`; null without them.
+ */
+export async function servedNeededFiles() {
+  const [data, program, ...more] = WebGame.needed_file_names();
+  for (const names of [[data, program], more]) {
+    const files = await Promise.all(
+      names.map(async (name) => ({ name, bytes: await fetchBytes(`game/${name}`) })),
+    ).catch(() => null);
+    if (files) return files;
+  }
+  return null;
 }
 
 /**
@@ -57,8 +59,8 @@ export async function loadServedFiles(game, log) {
   const names = [
     ...WebGame.driver_file_names(),
     ...game.sound_files(),
-    WebGame.help_file_name(),
-  ].filter((name) => name !== "deskadv.exe");
+    game.help_file_name(),
+  ].filter((name) => name !== game.program_file_name());
   // All requests at once; the files go to the game in the order of `names`.
   const files = await Promise.all(
     names.map((name) =>

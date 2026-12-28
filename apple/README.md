@@ -54,10 +54,12 @@ without the variables of the development shell (`CC`, `SDKROOT`, `DEVELOPER_DIR`
 
 The app does not include the files of the original game.
 
-- Debug builds copy the files of `binary/` into the app (folder `GameFiles`).
+- Debug builds copy the files of the folder `DA_GAME` of `binary/` (see `project.yml`) into the
+  app (folder `GameFiles`).
 - If the app does not find the files, it asks the player for them. It keeps a copy in
-  its Application Support folder. Choose `desktop.daw` (or `desktop.da_`),
-  `deskadv.exe` (or `deskadv.ex_`), and the sound and help files.
+  its Application Support folder. Choose `desktop.daw` and
+  `deskadv.exe` (Indiana Jones), or `yodesk.dta` and `yodesk.exe` (Yoda Stories), and the
+  sound and help files. The packed files (`desktop.da_`, `deskadv.ex_`) work too.
 - The player can change the files: Settings, Game files, Change files. The new files replace
   all the files of the copy. The copy wins over the files of a debug build.
 - tvOS has no file picker. On tvOS, use a debug build. "Guardar Mundo" writes into the
@@ -76,7 +78,7 @@ after the first frame (`DA_SNAPSHOT_DELAY` changes the delay in ms):
 
 ```sh
 DA_SNAPSHOT=/tmp/frame.png NSUnbufferedIO=YES \
-  "apple/build/DerivedData/Build/Products/Debug/Aventuras de Despacho.app/Contents/MacOS/Aventuras de Despacho"
+  "apple/build/DerivedData/Build/Products/Debug/Desktop Stories.app/Contents/MacOS/Desktop Stories"
 ```
 
 In the iOS simulator, give the variables with the prefix `SIMCTL_CHILD_`:
@@ -177,7 +179,7 @@ A debug build keeps the sound off for the whole run with the argument `--muted` 
 `DA_MUTED=1`. The sound setting of the game does not change:
 
 ```sh
-open "apple/build/DerivedData/Build/Products/Debug/Aventuras de Despacho.app" --args --muted
+open "apple/build/DerivedData/Build/Products/Debug/Desktop Stories.app" --args --muted
 ```
 
 ## Volume

@@ -36,15 +36,18 @@
 mod debug;
 mod history;
 mod plan;
+mod yoda;
 mod zones;
 
 use std::collections::BTreeMap;
 
-use da_formats::GameData;
 use da_formats::zone_extras::Hotspot;
+use da_formats::{GameData, GameKind};
 
 use crate::random::{CRand, Random};
+use crate::rules::Rules;
 use crate::world::ZoneChanges;
+use crate::yoda::{Chain, FIRST_ZONE, YodaMap};
 pub use debug::debug_world;
 pub use plan::{CELLS, Point, SIDE};
 use plan::{
@@ -59,31 +62,26 @@ const TUNNEL_RING: usize = 5;
 const RECENT_GOALS: usize = 10;
 /// The map, the first find of each world ("Mapa").
 const MAP: u16 = 443;
-/// The tile that the end of the generator puts on every kind 11 hotspot ("Hierbabuena").
-const KIND_11_TILE: u16 = 696;
+
 const OBJECT_LAYER: usize = 1;
 /// Hotspot kinds whose argument the end of the generator draws on the object layer.
 const DRAWN_KINDS: [u32; 7] = [0, 1, 2, 5, 6, 7, 8];
 const KIND_11: u32 = 11;
 
 /// The tile that `seg5:0x7AE` puts on an empty object layer at `hotspot`, if any. A kind
-/// 11 hotspot also gets that tile as its argument.
-pub(crate) fn hotspot_item(hotspot: &mut Hotspot) -> Option<u16> {
+/// 11 hotspot gets [`Rules::special_item`] as its argument.
+pub(crate) fn hotspot_item(hotspot: &mut Hotspot, special_item: u16) -> Option<u16> {
     if hotspot.enabled != 1 {
         return None;
     }
     if hotspot.kind == KIND_11 {
-        hotspot.argument = Some(KIND_11_TILE);
-        return Some(KIND_11_TILE);
+        hotspot.argument = Some(special_item);
+        return Some(special_item);
     }
     hotspot
         .argument
         .filter(|&item| DRAWN_KINDS.contains(&hotspot.kind) && i16::try_from(item).is_ok())
 }
-
-/// The hero cell after a new world: the generator sets the hero position (game `+0x10A2`,
-/// `+0x10A4`, in pixels) to 352, 160.
-pub const HERO_START: Point = Point { x: 11, y: 5 };
 
 /// The `rand()` calls of the generator.
 pub(crate) struct Dice {
@@ -122,7 +120,8 @@ impl Dice {
     }
 }
 
-/// The history in `DESKADV.INI`, section `GameData`, as lists of numbers.
+/// The history in `DESKADV.INI`, section `GameData`, as lists of numbers. Yoda Stories has
+/// one in its registry for each planet, with goals only.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct History {
     /// The zones of the last world (keys `Hawaii0`, `Hawaii1`, …), without its kind 1 zones.
@@ -142,6 +141,8 @@ pub struct Options {
     /// does not read the history.
     pub fixed_goal: Option<u16>,
     pub history: History,
+    /// Yoda Stories only: the planet of the world, one of [`crate::yoda::PLANETS`].
+    pub planet: u16,
 }
 
 /// The zone data that the generator changes. The changes stay from one attempt to the next
@@ -224,6 +225,18 @@ pub struct Cell {
     /// `+0x10`: set by instruction 33, and when the hero takes a found item that is the
     /// given item.
     pub finished: bool,
+    /// Yoda Stories only: the second item that the goal cell needs, and the second item that
+    /// the cell gives.
+    pub second_needed_item: Option<u16>,
+    pub second_given_item: Option<u16>,
+    /// Yoda Stories only: the number of the goal in the second puzzle chain.
+    pub second_gate: Option<usize>,
+    /// Yoda Stories only: the puzzle chain of a gate cell.
+    pub chain: Option<Chain>,
+    /// Yoda Stories only: set by instruction 33 together with the flags above (`+0x4D0`,
+    /// `+0x4DC`). The map icon of the goal cell needs the second one.
+    pub second_solved: bool,
+    pub second_finished: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -241,19 +254,27 @@ pub struct GeneratedWorld {
     /// Game `+0x48`: 2 × (the lines and the tunnels of the ring placement) + the length of
     /// [`GeneratedWorld::gate_puzzles`]. The score of a won game uses it.
     pub score_weight: u16,
+    /// [`Options::games_won`]: the scripts of Yoda Stories test it.
+    pub games_won: u16,
     /// The history to write back.
     pub history: History,
     /// The two `rand() % 255 + 1` values of the history writer (zones, then goals).
     pub history_keys: [u16; 2],
     /// The C library generator after the world, as the game continues with it.
     pub random: CRand,
+    /// `None` in Indiana Jones.
+    pub yoda: Option<YodaMap>,
 }
 
 impl GeneratedWorld {
-    /// The zone of the center cell, where the game starts.
+    /// The zone where the game starts: the zone of the center cell, but in Yoda Stories the
+    /// zone with the title pictures.
     #[must_use]
     pub fn start_zone(&self) -> Option<u16> {
-        self.cells[self.center.index()].zone
+        match self.yoda {
+            Some(_) => Some(FIRST_ZONE),
+            None => self.cells[self.center.index()].zone,
+        }
     }
 }
 
@@ -278,6 +299,9 @@ pub fn attempt(
     options: &Options,
     seed: i32,
 ) -> Option<GeneratedWorld> {
+    if data.kind == GameKind::Yoda {
+        return yoda::attempt(data, zones, options, seed);
+    }
     let mut dice = Dice::new(CRand::from_world_seed(seed));
     let max_tunnels = dice.below(3);
     let max_lines = dice.below(4);
@@ -358,6 +382,8 @@ pub fn attempt(
             recent_goals: run.recent_goals,
         },
         history_keys: [zone_key, goal_key],
+        games_won: options.games_won,
+        yoda: None,
         random: match run.dice.random {
             Random::CLibrary(random) => random,
             _ => unreachable!("the generator always uses the C library generator"),
@@ -377,11 +403,12 @@ fn read_recent_goals(goals: &[u16]) -> Vec<u16> {
 
 /// The four ranges of the plan for a world size: kind 2 cells (before the additions),
 /// kind 3 cells, kind 4 cells, border cells.
-fn size_ranges(world_size: u16) -> [(usize, usize); 4] {
-    match world_size {
-        1 => [(5, 8), (4, 6), (1, 1), (1, 1)],
-        3 => [(7, 12), (7, 14), (8, 17), (5, 12)],
-        _ => [(6, 12), (6, 12), (6, 11), (4, 11)],
+fn size_ranges(game: GameKind, world_size: u16) -> [(usize, usize); 4] {
+    match (game, world_size) {
+        (_, 1) => [(5, 8), (4, 6), (1, 1), (1, 1)],
+        (GameKind::Indy, 3) => [(7, 12), (7, 14), (8, 17), (5, 12)],
+        (GameKind::Indy, _) | (GameKind::Yoda, 3) => [(6, 12), (6, 12), (6, 11), (4, 11)],
+        (GameKind::Yoda, _) => [(5, 9), (5, 9), (4, 8), (3, 8)],
     }
 }
 
@@ -402,6 +429,10 @@ struct Last {
     needed: Option<u16>,
     hotspot_item: Option<u16>,
     gate: Option<usize>,
+    /// Yoda Stories only, for the goal zone.
+    second_given: Option<u16>,
+    second_needed: Option<u16>,
+    second_gate: Option<usize>,
 }
 
 /// The state of one call of the generator: the lists of the game object that it uses.
@@ -424,6 +455,9 @@ struct Run<'a> {
     recent_goals: Vec<u16>,
     /// `+0x132`.
     gate_puzzles: Vec<Option<u16>>,
+    /// Yoda Stories only: the second chain. While its zones are chosen, the two chains
+    /// change places.
+    second_puzzles: Vec<Option<u16>>,
     last: Last,
     cells: [Cell; CELLS],
 }
@@ -447,6 +481,7 @@ impl<'a> Run<'a> {
             used_items: Vec::new(),
             recent_goals: Vec::new(),
             gate_puzzles: Vec::new(),
+            second_puzzles: Vec::new(),
             last: Last::default(),
             cells: [Cell::default(); CELLS],
         }
@@ -460,7 +495,7 @@ impl<'a> Run<'a> {
         max_tunnels: usize,
         max_lines: usize,
     ) -> RingCounters {
-        let ranges = size_ranges(self.options.world_size);
+        let ranges = size_ranges(self.data.kind, self.options.world_size);
         for y in MIDDLE {
             for x in MIDDLE {
                 plan.set(Point { x, y }, NORMAL);
@@ -651,24 +686,9 @@ impl<'a> Run<'a> {
             },
         );
         self.finds.insert(0, Find { ring: 1, item: MAP });
-        for find in self.finds.clone() {
-            let Some(point) = self.find_cell(plan, find.ring) else {
-                return false;
-            };
-            let Some(zone) = self.choose_zone(find.ring, Some(find.item), None, 17) else {
-                return false;
-            };
-            let index = point.index();
-            let cell = &mut self.cells[index];
-            cell.kind = Some(17);
-            cell.given_item = self.last.given;
-            cell.has_zone_pointer = true;
-            cell.zone = Some(zone);
-            plan.set(point, PUZZLE);
-            self.used_zones.push(zone);
+        if !self.place_finds(plan) {
+            return false;
         }
-        self.finds.clear();
-        self.used_entries.clear();
 
         let mut arrivals = 0;
         let mut kept = None;
@@ -699,6 +719,29 @@ impl<'a> Run<'a> {
         true
     }
 
+    /// A zone of kind 17 for each item of [`Run::finds`].
+    fn place_finds(&mut self, plan: &mut Plan) -> bool {
+        for find in self.finds.clone() {
+            let Some(point) = self.find_cell(plan, find.ring) else {
+                return false;
+            };
+            let Some(zone) = self.choose_zone(find.ring, Some(find.item), None, 17) else {
+                return false;
+            };
+            let index = point.index();
+            let cell = &mut self.cells[index];
+            cell.kind = Some(17);
+            cell.given_item = self.last.given;
+            cell.has_zone_pointer = true;
+            cell.zone = Some(zone);
+            plan.set(point, PUZZLE);
+            self.used_zones.push(zone);
+        }
+        self.finds.clear();
+        self.used_entries.clear();
+        true
+    }
+
     /// `seg3:0x9BB2`: a random cell for a find of ring level `ring`.
     fn find_cell(&mut self, plan: &Plan, ring: usize) -> Option<Point> {
         let mut alone = Vec::new();
@@ -725,12 +768,15 @@ impl<'a> Run<'a> {
     /// `seg5:0x7AE`: puts the item of each enabled item hotspot on the object layer, when
     /// that cell is empty.
     fn draw_items(&mut self, zone: u16) {
+        let special_item = Rules::of(self.data.kind).special_item;
         let Some(hotspots) = self.zones.hotspots.get_mut(&zone) else {
             return;
         };
         let drawn: Vec<(u16, u16, u16)> = hotspots
             .iter_mut()
-            .filter_map(|hotspot| Some((hotspot.x, hotspot.y, hotspot_item(hotspot)?)))
+            .filter_map(|hotspot| {
+                Some((hotspot.x, hotspot.y, hotspot_item(hotspot, special_item)?))
+            })
             .collect();
         for (x, y, tile) in drawn {
             if self.object_layer_empty(zone, x, y) {

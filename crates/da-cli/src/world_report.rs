@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use da_engine::generator::{GeneratedWorld, Point, SIDE};
+use da_engine::generator::{GeneratedWorld, History, Point, SIDE};
 use da_formats::GameData;
 
 pub fn world_report(game: &GameData, world: &GeneratedWorld) -> String {
@@ -41,6 +41,10 @@ pub fn world_report(game: &GameData, world: &GeneratedWorld) -> String {
         puzzle_name(Some(world.goal)),
         item_name(world.goal_item)
     ));
+    let cells = world.yoda.as_ref().map_or(&world.cells[..], |yoda| {
+        line(format!("PLANET {}", yoda.planet));
+        yoda.planet_cells.as_slice()
+    });
     line("\nPLAN (marks; . is free)".into());
     for y in 0..SIDE {
         let marks: Vec<String> = (0..SIDE)
@@ -54,8 +58,8 @@ pub fn world_report(game: &GameData, world: &GeneratedWorld) -> String {
     line("\nZONE KINDS (the kind that each cell asked for; . is no zone)".into());
     for y in 0..SIDE {
         let kinds: Vec<String> = (0..SIDE)
-            .map(|x| match world.cells[Point { x, y }.index()].kind {
-                Some(kind) if world.cells[Point { x, y }.index()].zone.is_some() => {
+            .map(|x| match cells[Point { x, y }.index()].kind {
+                Some(kind) if cells[Point { x, y }.index()].zone.is_some() => {
                     format!("{kind:2}")
                 }
                 _ => " .".to_owned(),
@@ -64,7 +68,7 @@ pub fn world_report(game: &GameData, world: &GeneratedWorld) -> String {
         line(format!("  {}", kinds.join(" ")));
     }
     line("\nCELLS WITH A ZONE".into());
-    for (index, cell) in world.cells.iter().enumerate() {
+    for (index, cell) in cells.iter().enumerate() {
         let Some(zone) = cell.zone else {
             continue;
         };
@@ -111,7 +115,7 @@ fn history_report(world: &GeneratedWorld) -> String {
         "\nHISTORY TO WRITE  zones {:?}  recent goals {:?}  keys {:?}\n\nDESKADV.INI [GameData]\n",
         world.history.used_zones, world.history.recent_goals, world.history_keys
     );
-    for (key, value) in world.history.profile_keys(world.seed, world.history_keys) {
+    for (key, value) in History::entries(world) {
         writeln!(report, "{key}={value}").expect("writing to a String");
     }
     report

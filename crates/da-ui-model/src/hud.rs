@@ -29,7 +29,7 @@
 //!   `Play::item_picture`.
 //! - The journal sprite comes from [`TextureId::Art`] at [`ART_JOURNAL`]
 //!   (`crates/da-ui-rendering/art/journal.png`, 32 × 32). The map button shows the tile
-//!   [`MAP_TILE`] ("Mapa") from the tiles.
+//!   [`HudState::map_tile`] ("Mapa") from the tiles.
 //!
 //! # Symbols
 //!
@@ -42,6 +42,7 @@ mod corner;
 pub(crate) mod draw;
 pub mod frame_graph;
 mod health;
+mod hologram;
 pub(crate) mod inventory;
 mod legend;
 pub(crate) mod paused;
@@ -64,9 +65,6 @@ use crate::{DrawItem, IntRect, Part, PartId, PointF, RectF, TextMeasure, WidgetI
 
 pub use da_frontend::ItemKind;
 pub use title::TitleArt;
-
-/// The tile of the map item "Mapa" (`map_view::LOCATOR` in `crates/da-engine`).
-pub const MAP_TILE: u16 = 443;
 
 /// The tiles in each row of the [`TextureId::Tiles`] atlas.
 ///
@@ -206,6 +204,9 @@ pub struct HudState {
     /// The roll of the health percent after a change ([`roller`]), else `None`.
     pub health_roll: Option<roller::HealthRoll>,
     pub weapon: Option<HudItem>,
+    /// The charge of the weapon (what is left, and a full charge), for the weapons of
+    /// *Yoda Stories* that use it up.
+    pub weapon_charge: Option<(u16, u16)>,
     pub items: Vec<HudItem>,
     /// The index of the selected item in `items`.
     pub selected: Option<usize>,
@@ -222,6 +223,8 @@ pub struct HudState {
     pub journal_prompt: Option<PromptSymbol>,
     /// The prompt of "Continue" in the bubble.
     pub continue_prompt: Option<PromptSymbol>,
+    /// The tile of the item that opens the world map, on the map button.
+    pub map_tile: u16,
     /// The player has the map item: the map button is not dimmed.
     pub map_available: bool,
     /// `Play::muted`.
@@ -239,6 +242,7 @@ pub struct HudState {
     pub touch: TouchState,
     /// Debug mode: the badge shows this zone number.
     pub debug_zone: Option<u16>,
+
     /// The picture of the game name in the title block; `None` shows the name as text.
     pub title_art: Option<TitleArt>,
     /// Debug mode with [`da_frontend::Toggle::FrameStats`]: the frame graph shows in place of
@@ -271,6 +275,7 @@ impl Default for HudState {
             health_points: 0,
             health_roll: None,
             weapon: None,
+            weapon_charge: None,
             items: Vec::new(),
             selected: None,
             inventory_scroll: 0.0,
@@ -280,6 +285,7 @@ impl Default for HudState {
             map_prompt: None,
             journal_prompt: None,
             continue_prompt: None,
+            map_tile: 0,
             map_available: false,
             muted: false,
             paused: false,
@@ -289,6 +295,7 @@ impl Default for HudState {
             bubble: None,
             touch: TouchState::default(),
             debug_zone: None,
+
             title_art: None,
             frame_graph: None,
             hover: None,
@@ -356,6 +363,8 @@ pub mod part_id {
     pub const PAUSED_BADGE: PartId = PartId(117);
     pub const FRAME_GRAPH: PartId = PartId(118);
     pub const SAVED: PartId = PartId(119);
+    /// The blur behind the speech of the hologram: a part of its own, so that the GPU keeps it.
+    pub const BUBBLE_BLUR: PartId = PartId(120);
 }
 
 /// The ids of the HUD elements, for hit regions and accessibility nodes. The HUD uses 1000
@@ -481,7 +490,12 @@ type InventoryKey = (
     (Vec<HudItem>, Option<usize>, Option<HudItem>, ItemPrompts),
     (InputKind, f32, Option<DragState>, bool),
     (Option<WidgetId>, Option<WidgetId>, Option<usize>),
-    (Option<roller::HealthRoll>, (i16, i16), Option<String>),
+    (
+        Option<roller::HealthRoll>,
+        (i16, i16),
+        Option<(u16, u16)>,
+        Option<String>,
+    ),
 );
 
 /// A part of the HUD with the state, the layout and the language that it comes from.
@@ -568,6 +582,7 @@ pub fn build_kept(
         (
             state.health_roll,
             (state.health_level, state.health_points),
+            state.weapon_charge,
             state
                 .frame_graph
                 .as_ref()
@@ -584,6 +599,7 @@ pub fn build_kept(
         &mut out,
         |piece| health::build(piece, state, &ctx),
     );
+    inventory_key.3.2 = None;
     if layout.kind != crate::layout::LayoutKind::CompactPortrait {
         inventory_key.3.0 = None;
         inventory_key.3.1 = (0, 0);

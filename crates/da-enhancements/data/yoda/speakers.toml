@@ -1,0 +1,78 @@
+# The speakers of the journal and its bubbles in Yoda Stories. Most names are in the game data;
+# the other names are in names.toml of each language.
+hero_name = "Luke"
+hero_tiles = []
+
+# A tile that speaks as another tile, with the name and the face of that tile: the same person
+# from the back or from the side speaks as the person from the front.
+speaks_as = [
+    { tile = 789, as = 788 },   # Darth Vader, the top of his tile
+    { tile = 1604, as = 1213 }, # Fibbs
+    { tile = 1606, as = 1605 }, # Ewok
+    { tile = 1615, as = 1605 }, # Ewok
+    { tile = 1723, as = 800 },  # Boba Fett
+    { tile = 1730, as = 1169 }, # Stormtrooper
+    { tile = 1767, as = 1353 }, # C-3PO
+    { tile = 1771, as = 1770 }, # Forest Trooper
+    { tile = 1839, as = 1837 }, # Imperial Officer
+    { tile = 1840, as = 1837 }, # Imperial Officer
+    { tile = 1886, as = 1070 }, # Ree Yees
+    { tile = 1916, as = 788 },  # Darth Vader
+    { tile = 1993, as = 780 },  # Yoda
+]
+# The droids whose name is only their type: "a DROID upstairs" in a text is not this droid.
+not_mentioned = [1785, 1786]
+
+# The invisible tile that stops the hero. The person that the hero sees there is on the top layer.
+invisible_tiles = [355]
+
+# A cell where the game data does not tell who speaks: Ben shows on the cell of Luke in the cave.
+cell_speakers = [
+    { zone = 210, x = 7, y = 7, as = 779 },
+]
+
+# Darth Vader in the vision of Luke.
+character_speaks_as = [
+    { character = "DarthVader", as = 788 },
+]
+goal_desk = []
+
+# A person that the texts name with digits or in small letters, with each way to write the name
+# in all the languages. A name that is always alone in capital letters needs no entry. `not_in`
+# has the phrases where a name has another meaning ("my R2 unit" is a type of droid, "Han
+# arruinado" is a Spanish verb).
+written_names = [
+    { tile = 780, names = ["Yoda", "Yodas", "YODA", "ヨーダ"] },
+    { tile = 788, names = [
+        "Darth Vader", "Dark Vador", "Vader", "Vaders", "Vador", "ダース・ベイダー",
+        "ダースベイダー", "ベイダー",
+    ] },
+    { tile = 791, names = [
+        "Obi-Wan Kenobi", "Obi Wan", "Obi-Wan", "Ben", "オビワン・ケノビ", "オビワン", "ベン",
+    ] },
+    { tile = 794, names = ["R2-D2", "D2-R2", "R2", "R-2", "D2", "Artoo"], not_in = [
+        "R2 unit", "unidad R2", "Mi R2", "R2 Einheit", "unité R2", "unités R2", "unidade R2",
+        "unidades R2", "R2の", "R2を", "R2用",
+    ] },
+    { tile = 797, names = ["2-1B", "T-101", "J-45"] },
+    { tile = 800, names = [
+        "Boba Fett", "Boba Fetts", "Fett", "ボバ・フェット", "ボバフェット",
+    ] },
+    { tile = 809, names = [
+        "Han Solo", "HAN SOLO", "Yan Solo", "YAN SOLO", "Han", "HAN", "Solo", "SOLO",
+        "ハン・ソロ", "ハン", "ソロ",
+    ], not_in = ["Han arruinado", "Han asegurado", "ハンマー", "ハンドル"] },
+    { tile = 1212, names = [
+        "General Marutz", "general Marutz", "Général Marutz", "GENERAL MARUTZ", "Marutz",
+        "MARUTZ", "マルッツ将軍", "マルッツ",
+    ] },
+    { tile = 1353, names = [
+        "C3PO", "C-3PO", "Cｰ3PO", "C-3P0", "3PO", "3POs", "3-PO", "Z-6PO", "Z6PO", "Threepio",
+    ] },
+    { tile = 1607, names = [
+        "Princess Leia", "Princesa Leia", "princesa Leia", "Prinzessin Leia", "Prinzessin Leias",
+        "Prinzessin LEIA", "Princesse Leia", "Princesa Léia", "princesa Léia", "Leia", "Leias",
+        "LEIA", "Léia", "LÉIA", "レイア姫", "レイア",
+    ] },
+    { tile = 2114, names = ["Chewbacca", "Chewie", "チューバッカ", "チューイー", "チューイ"] },
+]

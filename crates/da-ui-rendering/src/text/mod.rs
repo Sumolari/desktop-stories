@@ -1,7 +1,7 @@
 //! The fonts of the UI, and text shaping, measuring and drawing with `cosmic-text`
 //! (section 4 of `docs/ui-rework/rust-ui-plan.md`).
 //!
-//! [`Text`] keeps one `FontSystem` with the three fonts of the binary, a cache of shaped
+//! [`Text`] keeps one `FontSystem` with the fonts of the binary, a cache of shaped
 //! lines and paragraphs, and one glyph image cache for the two back ends. The CPU back end
 //! calls [`Text::draw_line`]; the GPU back end calls [`Text::layout_line`] and
 //! [`Text::glyph_image`] and puts the same glyph images in its atlas.
@@ -34,6 +34,8 @@ const JOSEFIN_SANS: &[u8] = include_bytes!("../../fonts/josefin-sans/JosefinSans
 const ALEGREYA: &[u8] = include_bytes!("../../fonts/alegreya/Alegreya-wght.ttf");
 const SPECTRAL: &[u8] = include_bytes!("../../fonts/spectral/Spectral-Medium.ttf");
 const MONO: &[u8] = include_bytes!("../../fonts/jetbrains-mono/JetBrainsMono-wght.ttf");
+/// The letters that no other font has: the texts of the Japanese game files.
+const JAPANESE: &[u8] = include_bytes!("../../fonts/mplus-1p/MPLUS1p-Medium.ttf");
 
 /// The height of the line box of a [`TextLine`], in em of its largest span.
 pub const LINE_HEIGHT_EM: f32 = 1.3;
@@ -104,7 +106,7 @@ pub struct LineLayout {
     pub span_ranges: Vec<Option<(f32, f32)>>,
 }
 
-/// The three fonts of the UI with the shaping and glyph caches.
+/// The fonts of the UI with the shaping and glyph caches.
 ///
 /// `cosmic-text` needs mutable access to shape text, but [`TextMeasure`] gives only shared
 /// access, so the state is in a [`RefCell`].
@@ -199,7 +201,7 @@ impl Default for Text {
 }
 
 impl Text {
-    /// Loads the four fonts from the binary. No system font is loaded.
+    /// Loads the five fonts from the binary. No system font is loaded.
     ///
     /// # Panics
     ///
@@ -561,7 +563,7 @@ fn line_key(line: &TextLine) -> RunKey {
 }
 
 impl State {
-    /// Loads the four fonts from the binary, always in the same order: the font ids of the
+    /// Loads the five fonts from the binary, always in the same order: the font ids of the
     /// glyphs of each `State` are then the same (the shaper has one of its own).
     fn new() -> Self {
         let mut db = Database::new();
@@ -575,6 +577,7 @@ impl State {
         let alegreya = family_of(ALEGREYA);
         let spectral = family_of(SPECTRAL);
         let mono = family_of(MONO);
+        family_of(JAPANESE);
         Self {
             fonts: FontSystem::new_with_locale_and_db("es-ES".to_owned(), db),
             scaler: SwashCache::new(),

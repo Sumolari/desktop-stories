@@ -7,12 +7,14 @@
 //! shortest way ([`route`]), and goes there. It does not know the end of a script before it
 //! runs, so it looks at the world again after each goal.
 
+mod ahead;
 mod fight;
 mod goals;
+mod moment;
 mod push;
 mod route;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -22,12 +24,13 @@ use da_engine::{
 };
 use da_formats::GameData;
 use da_formats::character::ITEM_FRAME;
+use da_formats::opcode::conditions as c;
 use da_formats::tile::flags;
 use da_formats::zone_extras::hotspot_kind;
 
 pub use goals::{Deed, Goal, Key};
 use goals::{Tries, goals};
-use route::{Atlas, Blocked, HEADINGS, Move, Routes, Spot};
+use route::{Atlas, Blocked, HEADINGS, Move, Rides, Routes, Spot};
 
 /// What the player does until the next tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +45,10 @@ pub enum Intent {
     },
     UseAt {
         item: u16,
+        at: Position,
+    },
+    /// Turns the hero to a cell with the mouse, without a step.
+    Face {
         at: Position,
     },
     /// The play is over.
@@ -68,10 +75,14 @@ struct Plan {
     /// The shortest rest of the way, and the ticks since then, with the fights.
     nearest: usize,
     stall: u32,
+    /// The ticks that the hero waited for the right moment.
+    waited: u32,
     /// The ticks since the deed started.
     deed: u32,
     /// The hero goes to a person who heals.
     heal: bool,
+    /// The swings at enemies who stood on the way.
+    swings: u32,
     /// The pattern counts of a push, for the record when all its moves are done.
     filled: Option<(u16, push::Filled)>,
     /// The damage of the hunted character, and the ticks of the hunt since it changed.
@@ -87,8 +98,10 @@ impl Plan {
             still: 0,
             nearest: usize::MAX,
             stall: 0,
+            waited: 0,
             deed: 0,
             heal: false,
+            swings: 0,
             filled: None,
             hunt: None,
         }
@@ -123,24 +136,48 @@ pub struct Player {
     /// The walks that did not work, until the next progress.
     blocked: Blocked,
     idle: u32,
+    /// The flights since the last other deed.
+    flights: u32,
     /// How often the player tried all failed goals again since the last change of the items
     /// or of the world map.
     forgiven: u32,
-    health_tried: bool,
+    /// The zone of the last plan against an enemy in the way, and its number of enemies.
+    guarded: Option<(u16, usize)>,
+    /// The last script that a deed started: its zone and number.
+    started: Option<(u16, usize)>,
+    /// The last script of each zone that a deed started.
+    last_scripts: HashMap<u16, usize>,
+    rides: Rides,
+    /// The deeds of [`ahead::find`] that are left, and the states that it looked at.
+    thoughts: VecDeque<ahead::Step>,
+    /// How often the hero went for the first of them.
+    thought_tries: u32,
+    thought_of: HashSet<u64>,
+    /// How often a list started with this deed.
+    thought_first: HashMap<Key, u32>,
+    health_tried: Option<i16>,
     /// The health when the hero last asked a person who heals, and how often he asked at
     /// that health; `None` when the hero is well.
     heal_tried: Option<(i16, u32)>,
+    /// How often a person healed the hero since the last progress.
+    healed: i16,
     roam: Option<Roam>,
     /// Ticks to stand still after a text or a change of the zone counter.
     settle: u32,
     /// The zone and its counter in the last tick.
     counter: (u16, i16),
+    /// The zone and the sector counter in the last tick.
+    sector: (u16, i16),
+    /// The values of the sector counter that permitted the tries again.
+    sectors: HashSet<(u16, i16)>,
     /// An intent of the roam for the next tick.
     pending: Option<Intent>,
     /// The buttons for the next ticks, from the look ahead near an enemy.
     moves: VecDeque<Buttons>,
     /// The ticks that the hero can still use for a fight before he walks on.
     fight: u32,
+    /// The ticks that the hero goes on without a look at the enemies.
+    brave: u32,
     calm: u32,
     /// Searches for pushes that found nothing: the zone and what it depends on.
     no_push: HashSet<(u16, u64)>,
@@ -155,6 +192,10 @@ pub struct Player {
     filled: HashMap<u16, push::Filled>,
     /// A fight took the hero from the way of a push in this zone.
     pushing: Option<u16>,
+    /// How many pushes the player planned in each zone since the last progress.
+    pushes_in: HashMap<u16, u32>,
+    /// The zone of the last push, and the goals before it.
+    before_push: Option<(u16, HashSet<Key>)>,
     /// How often the player started for a goal from the same cell since the last progress.
     starts: HashMap<(Key, u16, Position), u32>,
     trace: Vec<String>,
@@ -163,9 +204,16 @@ pub struct Player {
 /// With no goal left, the player waits this long for a character to go away or a random
 /// script to run.
 const IDLE_TICKS: u32 = 60;
+const IDLE_FLIGHTS: u32 = 12;
 const MOST_FORGIVEN: u32 = 2;
 /// The hero does not move: the way is blocked.
 const STILL_TICKS: u32 = 6;
+/// After this many ticks before an enemy who does not go away, the hero swings, this many
+/// times for one plan.
+const BLOCKED_TICKS: u32 = 2;
+const MOST_SWINGS: u32 = 12;
+/// The hero waits not more ticks than this for the right moment of a deed.
+const LONGEST_WAIT: u32 = 600;
 /// A deed takes not more ticks than this to show an effect.
 const DEED_TICKS: u32 = 4;
 /// A fight can take this many ticks. Then the hero walks on, and gets one tick back in
@@ -181,8 +229,15 @@ const SETTLE_TICKS: u32 = 3;
 /// The hero goes to a person who heals below this health. José in the town gives herbs below
 /// 202.
 const HEAL_AT: i16 = 200;
+/// Each time that a person healed the hero without other progress, he goes there this much
+/// later, but not later than [`LAST_HEAL`].
+const HEAL_LATER: i16 = 30;
+const LAST_HEAL: i16 = 70;
 /// A walk to a person who heals that gave nothing is tried again after this much damage.
 const HEAL_AGAIN: i16 = 40;
+
+/// The price of a script that undoes the last script of its zone.
+const UNDONE: u32 = 300;
 /// A person who heals can roll a random value first, as José gives herbs one time in
 /// three: the hero asks this often before he waits for more damage.
 const HEAL_TRIES: u32 = 10;
@@ -204,21 +259,36 @@ impl Player {
             world_mark: 0,
             blocked: Blocked::new(),
             idle: 0,
+            flights: 0,
             forgiven: 0,
-            health_tried: false,
+            guarded: None,
+            started: None,
+            last_scripts: HashMap::new(),
+            rides: Rides::new(),
+            thoughts: VecDeque::new(),
+            thought_tries: 0,
+            thought_of: HashSet::new(),
+            thought_first: HashMap::new(),
+            health_tried: None,
             heal_tried: None,
+            healed: 0,
             roam: None,
             settle: 0,
             counter: (0, 0),
+            sector: (0, -1),
+            sectors: HashSet::new(),
             pending: None,
             moves: VecDeque::new(),
             fight: MOST_FIGHT,
+            brave: 0,
             calm: 0,
             no_push: HashSet::new(),
             pushed: HashSet::new(),
             no_deep_push: HashSet::new(),
             filled: HashMap::new(),
             pushing: None,
+            pushes_in: HashMap::new(),
+            before_push: None,
             starts: HashMap::new(),
             trace: Vec::new(),
         }
@@ -276,7 +346,11 @@ impl Player {
         if state.script.is_some() || state.wait > 0 || state.world.swing.is_some() {
             return Intent::Hold(Buttons::NONE);
         }
-        self.look(state);
+        self.look(game, state);
+        // With no other goal, the hero flies to and fro between the planet and Dagobah.
+        if self.flights >= IDLE_FLIGHTS {
+            return Intent::Stop(Ending::Stuck);
+        }
         if let Some(intent) = self.care(game, state) {
             return intent;
         }
@@ -290,7 +364,9 @@ impl Player {
             self.calm = 0;
             self.fight = (self.fight + 1).min(MOST_FIGHT);
         }
+        self.brave = self.brave.saturating_sub(1);
         if self.fight > 0
+            && (self.brave == 0 || state.world.health.value() < LOW_HEALTH)
             && self.plan.as_ref().is_some_and(|plan| plan.deed == 0)
             && fight::enemy_is_near(game, state)
         {
@@ -310,7 +386,7 @@ impl Player {
             }
         }
         for _ in 0..2 {
-            if let Some(intent) = self.follow(state) {
+            if let Some(intent) = self.follow(game, state) {
                 self.idle = 0;
                 return intent;
             }
@@ -343,7 +419,26 @@ impl Player {
         state: &GameState,
     ) {
         let mark = mark_for(&self.marks, self.world_mark, key);
-        self.tries.count(key, mark);
+        if !matches!(key, Key::Fly { .. }) {
+            self.flights = 0;
+            self.tries.count(key, mark);
+        }
+        if self.thoughts.front().is_some_and(|step| step.key == key) {
+            self.thoughts.pop_front();
+            self.thought_tries = 0;
+        }
+        let deed = self.plan.as_ref().map(|plan| plan.goal.deed);
+        if state.world.yoda.is_some()
+            && let Key::Script { zone, action } = key
+        {
+            self.last_scripts.insert(zone, action);
+        }
+        self.started = match (key, deed) {
+            (Key::Script { zone, action }, Some(Deed::Bump(_) | Deed::Use { .. })) => {
+                Some((zone, action))
+            }
+            _ => None,
+        };
         if matches!(key, Key::Push { .. }) {
             self.pushed.insert(key);
         }
@@ -374,7 +469,7 @@ impl Player {
         };
         if zone != state.world.zone
             || plan.way.len() > fight::hunt_from(game, state, character)
-            || fight::distance_to(state, character).is_none_or(|far| far > fight::HUNT)
+            || fight::distance_to(game, state, character).is_none_or(|far| far > fight::HUNT)
         {
             return None;
         }
@@ -421,28 +516,49 @@ impl Player {
     }
 
     /// Finds changes of the world since the last tick.
-    fn look(&mut self, state: &GameState) {
+    fn look(&mut self, game: &GameData, state: &GameState) {
         let world = &state.world;
+        self.tries.strict = world.yoda.is_some();
         let mut hasher = DefaultHasher::new();
-        world.inventory.hash(&mut hasher);
+        // Enemies of Yoda Stories drop these items again and again: one more is no progress.
+        let (supplies, items): (Vec<u16>, Vec<u16>) = world.inventory.iter().partition(|&&item| {
+            world.yoda.is_some()
+                && (has_flags(game, item, flags::WEAPON) || has_flags(game, item, flags::HEALING))
+        });
+        items.hash(&mut hasher);
+        let weapons: BTreeSet<u16> = supplies
+            .into_iter()
+            .filter(|&item| has_flags(game, item, flags::WEAPON))
+            .collect();
+        weapons.hash(&mut hasher);
         if let Some(map) = &world.map {
             for cell in &map.cells {
                 (cell.solved, cell.finished).hash(&mut hasher);
             }
         }
         let world_mark = hasher.finish();
+        // The zones of one building share the sector counter: persons in the other rooms
+        // look at it too.
+        let sector = (world.zone, world.zone_state().sector_counter);
+        if sector.0 == self.sector.0 && sector.1 != self.sector.1 && self.sectors.insert(sector) {
+            self.tries.forgive();
+        }
+        self.sector = sector;
         let zone_mark = mark(world.zone_state());
         let before = self.marks.insert(world.zone, zone_mark);
         if world_mark != self.world_mark || before != Some(zone_mark) {
             if world_mark != self.world_mark {
                 self.forgiven = 0;
+                self.healed = 0;
                 self.pushed.clear();
+                self.pushes_in.clear();
+                self.tries.chosen.clear();
             }
             self.world_mark = world_mark;
             self.progress += 1;
             self.blocked.clear();
             self.starts.clear();
-            self.health_tried = false;
+            self.health_tried = None;
             if self
                 .plan
                 .as_ref()
@@ -464,19 +580,19 @@ impl Player {
     /// Heals the hero and takes the best weapon.
     fn care(&mut self, game: &GameData, state: &GameState) -> Option<Intent> {
         let world = &state.world;
-        let has = |item: u16, flag: u32| {
-            game.tiles
-                .get(usize::from(item))
-                .is_some_and(|tile| tile.has(flag))
-        };
-        if world.health.value() < LOW_HEALTH
-            && !self.health_tried
+        let has = |item: u16, flag: u32| has_flags(game, item, flag);
+        let health = world.health.value();
+        if self.health_tried.is_some_and(|before| health > before) {
+            self.health_tried = None;
+        }
+        if health < LOW_HEALTH
+            && self.health_tried.is_none()
             && let Some(&item) = world
                 .inventory
                 .iter()
                 .find(|&&item| has(item, flags::HEALING))
         {
-            self.health_tried = true;
+            self.health_tried = Some(health);
             return Some(Intent::UseOnHero { item });
         }
         let in_hand = world.weapon.and_then(|number| game.characters.get(&number));
@@ -484,7 +600,7 @@ impl Player {
             |item: u16| in_hand.is_some_and(|weapon| weapon.frames[ITEM_FRAME] == Some(item));
         let wanted = self.plan.as_ref().and_then(|plan| match plan.goal.deed {
             Deed::Kill { with, .. } => with,
-            Deed::Whip(_) => Some(WHIP_ITEM),
+            Deed::Swing { item, .. } => Some(item),
             _ => None,
         });
         if let Some(item) = wanted {
@@ -502,7 +618,8 @@ impl Player {
     }
 
     /// The next step of the plan. `None` when there is no plan, or it is at its end.
-    fn follow(&mut self, state: &GameState) -> Option<Intent> {
+    #[expect(clippy::too_many_lines, reason = "one check after the other, in order")]
+    fn follow(&mut self, game: &GameData, state: &GameState) -> Option<Intent> {
         let here = (state.world.zone, state.world.hero.position);
         let plan = self.plan.as_mut()?;
         let left = plan.way.len();
@@ -530,13 +647,31 @@ impl Player {
                 && let Some(ahead) = heading.from(spot.at)
                 && next.is_some_and(|next| (next.zone, next.at) == (spot.zone, ahead))
                 && state.world.zone_state().tile(ahead, OBJECT_LAYER).is_some()
+                && !Atlas::new(game, &state.world).walks_away(state.world.zone_state(), ahead)
             {
                 self.plan = None;
                 return None;
             }
             plan.still += 1;
+            if plan.still > BLOCKED_TICKS
+                && plan.swings < MOST_SWINGS
+                && state.world.yoda.is_some()
+                && state.world.weapon.is_some()
+                && let Move::Walk(heading) = step
+                && let Some(ahead) = heading.from(state.world.hero.position)
+                && state.world.zone_state().characters.iter().any(|placed| {
+                    placed.position == ahead
+                        && fight::is_enemy(game, placed)
+                        && goals::can_die(game, placed)
+                })
+            {
+                plan.swings += 1;
+                plan.still = 0;
+                self.moves = fight::swing().into();
+                return Some(Intent::Hold(Buttons::NONE));
+            }
             if plan.still > STILL_TICKS {
-                if let Move::Walk(heading) = step {
+                if let Move::Walk(heading) | Move::Bump(heading) = step {
                     self.blocked
                         .insert((spot.zone, spot.at, (heading.dx, heading.dy)));
                 }
@@ -555,16 +690,38 @@ impl Player {
             });
         }
         // The whip hits in the heading of the hero: a press against the cell ahead turns him.
-        if let Deed::Whip(heading) = plan.goal.deed
+        // When that starts a text, the mouse turns him back after it, so then the mouse
+        // turns him.
+        if let Deed::Swing { heading, .. } = plan.goal.deed
             && plan.deed == 0
             && state.world.hero.heading != heading
         {
             plan.still += 1;
             if plan.still > STILL_TICKS {
+                let mark = mark_for(&self.marks, self.world_mark, plan.goal.key);
+                self.tries.count(plan.goal.key, mark);
                 self.plan = None;
                 return None;
             }
-            return Some(Intent::Hold(buttons(heading)));
+            let ahead = heading.from(state.world.hero.position);
+            return Some(match ahead {
+                // A cursor that is there already does not turn him: then a press does.
+                Some(at) if state.controls.cursor.is_some() && plan.still <= STILL_TICKS / 2 => {
+                    Intent::Face { at }
+                }
+                _ => Intent::Hold(buttons(heading)),
+            });
+        }
+        if plan.deed == 0
+            && plan.waited < LONGEST_WAIT
+            && let Deed::Bump(heading) = plan.goal.deed
+            && let Key::Script { zone, action } = plan.goal.key
+            && zone == state.world.zone
+            && moment::is_wrong(game, state, action, buttons(heading))
+        {
+            plan.waited += 1;
+            plan.stall = 0;
+            return Some(Intent::Hold(Buttons::NONE));
         }
         if plan.deed == 0 {
             let (key, heal, filled) = (plan.goal.key, plan.heal, plan.filled.take());
@@ -580,15 +737,22 @@ impl Player {
             self.plan = None;
             return None;
         }
+        // A second bump on the button of a lift shuts it again.
+        let is_button = self.tries.ways.contains(&plan.goal.key);
         Some(match plan.goal.deed {
+            Deed::Bump(_) if is_button && first && state.controls.walking => {
+                plan.deed = 0;
+                Intent::Hold(Buttons::NONE)
+            }
+            Deed::Bump(_) if is_button && !first => Intent::Hold(Buttons::NONE),
             Deed::Bump(heading) => Intent::Hold(buttons(heading)),
-            Deed::Use { .. } | Deed::Whip(_) if state.controls.walking => {
+            Deed::Use { .. } | Deed::Swing { .. } if state.controls.walking => {
                 plan.deed = 0;
                 Intent::Hold(Buttons::NONE)
             }
             Deed::Use { item, at } if first => Intent::UseAt { item, at },
-            Deed::Whip(_) if first => Intent::Hold(Buttons::ATTACK),
-            Deed::Stand | Deed::Use { .. } | Deed::Whip(_) | Deed::Kill { .. } => {
+            Deed::Swing { .. } if first => Intent::Hold(Buttons::ATTACK),
+            Deed::Stand | Deed::Use { .. } | Deed::Swing { .. } | Deed::Kill { .. } => {
                 Intent::Hold(Buttons::NONE)
             }
         })
@@ -611,7 +775,11 @@ impl Player {
     fn hurt(&mut self, game: &GameData, state: &GameState) {
         let health = state.world.health.value();
         // A try that healed can work again.
-        if health >= HEAL_AT || self.heal_tried.is_some_and(|(before, _)| health > before) {
+        if self.heal_tried.is_some_and(|(before, _)| health > before) {
+            self.healed += 1;
+            self.heal_tried = None;
+        }
+        if health >= HEAL_AT {
             self.heal_tried = None;
         }
         if self.needs_heal(game, state) && !self.plan.as_ref().is_some_and(|plan| plan.heal) {
@@ -630,7 +798,14 @@ impl Player {
                 .get(usize::from(item))
                 .is_some_and(|tile| tile.has(flags::HEALING))
         });
-        health < HEAL_AT
+        // The droids of Yoda Stories always heal: a hero who goes back to them too early
+        // never gets through the enemies.
+        let heal_at = if world.yoda.is_some() {
+            (HEAL_AT - HEAL_LATER * self.healed).max(LAST_HEAL)
+        } else {
+            HEAL_AT
+        };
+        health < heal_at
             && !has_healing
             && self
                 .heal_tried
@@ -697,7 +872,16 @@ impl Player {
             }
             8 => {
                 let whip = heading(roam);
-                random_node(roam, &here).map(|node| goal(node, Deed::Whip(whip)))
+                let item = WHIP_ITEM;
+                random_node(roam, &here).map(|node| {
+                    goal(
+                        node,
+                        Deed::Swing {
+                            item,
+                            heading: whip,
+                        },
+                    )
+                })
             }
             9 if !world.inventory.is_empty() => {
                 let item = world.inventory[roam.next(world.inventory.len())];
@@ -714,11 +898,118 @@ impl Player {
         true
     }
 
+    /// The goals to kill the enemies of the zones where the hero tried a goal in vain.
+    fn guards(&self, atlas: &Atlas, routes: &Routes, all: &[Goal]) -> Vec<Goal> {
+        let zones: BTreeSet<u16> = all
+            .iter()
+            .filter(|goal| !goal.again && !matches!(goal.key, Key::Kill { .. }))
+            .filter(|goal| !self.tries.allow(goal.key, self.mark_for(goal.key)))
+            .map(|goal| goal.key.zone())
+            .collect();
+        zones
+            .into_iter()
+            .flat_map(|zone| goals::guards(atlas, routes, zone))
+            .collect()
+    }
+
+    /// After the death of an enemy, the hero tries the goals of its zone again.
+    fn forget_guarded(&mut self, game: &GameData, atlas: &Atlas) {
+        let Some((zone, before)) = self.guarded else {
+            return;
+        };
+        let now = atlas
+            .zone(zone)
+            .map_or(0, |state| goals::living_enemies(game, state).count());
+        if now < before {
+            self.tries.forget(zone);
+            self.guarded = None;
+        }
+    }
+
+    /// The next deed of the list from the search in copies of the game. It looks once at
+    /// each state of a zone.
+    fn next_thought(
+        &mut self,
+        game: &GameData,
+        state: &GameState,
+        routes: &Routes,
+        all: &[Goal],
+    ) -> Option<Goal> {
+        const MOST_TRIES: u32 = 5;
+        let world = &state.world;
+        if self.thoughts.is_empty() && self.thought_of.insert(ahead::hash(state)) {
+            self.thoughts = ahead::find(game, state).unwrap_or_default().into();
+            self.thought_tries = 0;
+            if let Some(first) = self.thoughts.front() {
+                const MOST: u32 = 4;
+                let count = self.thought_first.entry(first.key).or_default();
+                *count += 1;
+                if *count > MOST {
+                    self.thoughts.clear();
+                }
+            }
+            if !self.thoughts.is_empty() {
+                self.trace.push(format!("thought: {:?}", self.thoughts));
+            }
+        }
+        // An enemy can take the hero away before the deed, so the step stays in the list
+        // until its deed starts.
+        let step = *self.thoughts.front()?;
+        self.thought_tries += 1;
+        if self.thought_tries > MOST_TRIES {
+            self.thoughts.clear();
+            return None;
+        }
+        let goal = all
+            .iter()
+            .find(|goal| goal.key == step.key)
+            .and_then(|goal| {
+                let (node, _) = routes.node(world.zone, step.from)?;
+                Some(Goal {
+                    node,
+                    deed: step.deed,
+                    ..*goal
+                })
+            });
+        if goal.is_none() {
+            self.thoughts.clear();
+        }
+        goal
+    }
+
+    /// Remembers where the last script took the hero, when that is another zone. The
+    /// flights of the ship are goals and not ways.
+    fn note_ride(&mut self, game: &GameData, state: &GameState) {
+        let world = &state.world;
+        if !world.hero.visible {
+            return;
+        }
+        let has_ship = |zone: u16| {
+            game.hotspots
+                .get(&zone)
+                .into_iter()
+                .flatten()
+                .any(|hotspot| da_engine::yoda::SHIP_KINDS.contains(&hotspot.kind))
+        };
+        let ride = |&(zone, _): &(u16, usize)| {
+            zone != world.zone && !(world.yoda.is_some() && has_ship(zone) && has_ship(world.zone))
+        };
+        if let Some(script) = self.started.take().filter(ride) {
+            self.rides.insert(script, (world.zone, world.hero.position));
+        }
+    }
+
     /// Makes a plan for the best goal.
     fn choose(&mut self, game: &GameData, state: &GameState) -> bool {
-        let mut atlas = Atlas::new(game, &state.world);
+        self.note_ride(game, state);
+        let mut atlas = Atlas::new(game, &state.world).with_rides(self.rides.clone());
+        self.forget_guarded(game, &atlas);
         let routes = atlas.routes(&self.blocked);
         let all = goals(&atlas, &routes);
+        self.tries.ways = (all.iter())
+            .filter(|goal| matches!(goal.deed, Deed::Bump(_)) && atlas.opens_way(goal.key))
+            .map(|goal| goal.key)
+            .collect();
         if self.needs_heal(game, state) && self.heal(&atlas, &routes, &all, state) {
             return true;
         }
@@ -731,30 +1022,107 @@ impl Player {
                 .zone(goal.key.zone())
                 .is_some_and(|zone| fight::has_enemies(game, zone))
         };
-        let best = all
-            .iter()
-            .copied()
-            .filter(|goal| self.tries.allow(goal.key, self.mark_for(goal.key)))
-            .min_by_key(|goal| (danger(goal), goal.cost + self.tries.price(goal.key)));
-        let go_on = self.pushing.take() == Some(state.world.zone);
+        let is_undone = |goal: &&Goal| match goal.key {
+            Key::Script { zone, action } => self
+                .last_scripts
+                .get(&zone)
+                .is_some_and(|&last| last != action && atlas.undoes(zone, action, last)),
+            _ => false,
+        };
+        let undone: HashSet<Key> = all.iter().filter(is_undone).map(|goal| goal.key).collect();
+        let best = loop {
+            let best = all
+                .iter()
+                .copied()
+                .filter(|goal| self.tries.allow(goal.key, self.mark_for(goal.key)))
+                .filter(|goal| !self.tries.is_tired_of(goal))
+                .min_by_key(|goal| {
+                    let price = if undone.contains(&goal.key) {
+                        UNDONE
+                    } else {
+                        0
+                    };
+                    (danger(goal), goal.cost + self.tries.price(goal.key) + price)
+                });
+            let harm = best.filter(|goal| {
+                goal.key.zone() == state.world.zone
+                    && ahead::closes_way(game, state, goal, routes.spot(goal.node).at)
+            });
+            let Some(goal) = harm else {
+                break best;
+            };
+            self.tries.count(goal.key, self.mark_for(goal.key));
+        };
+        let opened = self.opened_by_push(state.world.zone, &all);
+        let best = opened.or(best);
+        let go_on = (self.pushing.take() == Some(state.world.zone) || self.tries.is_time_to_push())
+            && opened.is_none();
         if (go_on || best.is_none_or(|goal| goal.again)) && self.push(&mut atlas, &routes, &all) {
+            self.note(state);
+            return true;
+        }
+        let best = best.filter(|goal| !goal.again).or_else(|| {
+            let guard = self
+                .guards(&atlas, &routes, &all)
+                .into_iter()
+                .filter(|_| !weak && state.world.weapon.is_some())
+                .filter(|goal| self.tries.allow(goal.key, self.mark_for(goal.key)))
+                .min_by_key(|goal| goal.cost);
+            self.guarded = guard.map(|goal| {
+                let zone = goal.key.zone();
+                let count = atlas
+                    .zone(zone)
+                    .map_or(0, |state| goals::living_enemies(game, state).count());
+                (zone, count)
+            });
+            guard.or(best)
+        });
+        if let Some(goal) = self.next_thought(game, state, &routes, &all) {
+            self.plan = Some(Plan::to(goal, &routes));
             self.note(state);
             return true;
         }
         let Some(goal) = best else {
             return false;
         };
+        self.tries.choose(goal.key);
+        // The flight can start on the way to the ship, so before the deed.
+        if matches!(goal.key, Key::Fly { .. }) {
+            self.tries.count(goal.key, self.mark_for(goal.key));
+            self.flights += 1;
+        }
         self.plan = Some(Plan::to(goal, &routes));
         self.note(state);
         true
     }
 
+    /// A goal in `zone` that was not there before the pushes of now: the next push could
+    /// close it again.
+    fn opened_by_push(&self, zone: u16, all: &[Goal]) -> Option<Goal> {
+        let (pushed_in, known) = self.before_push.as_ref()?;
+        let nothing_tried = |key| self.tries.price(key) == 0;
+        all.iter()
+            .copied()
+            .filter(|goal| zone == *pushed_in && goal.key.zone() == zone)
+            .filter(|goal| matches!(goal.key, Key::Script { .. }) && !known.contains(&goal.key))
+            .filter(|goal| nothing_tried(goal.key))
+            .filter(|goal| self.tries.allow(goal.key, self.mark_for(goal.key)))
+            .min_by_key(|goal| goal.cost)
+    }
+
     /// Makes a plan that pushes objects.
     fn push(&mut self, atlas: &mut Atlas, routes: &Routes, all: &[Goal]) -> bool {
+        /// A zone where so many pushes did not help keeps its objects.
+        const MOST_IN_ZONE: u32 = 150;
         let known: HashSet<Key> = all.iter().map(|goal| goal.key).collect();
         let mut zones: Vec<(u32, u16)> = routes
             .zones()
             .filter(|&zone| push::has_objects(atlas, zone))
+            .filter(|zone| {
+                self.pushes_in
+                    .get(zone)
+                    .is_none_or(|&count| count < MOST_IN_ZONE)
+            })
             .filter_map(|zone| Some((routes.nearest(zone)?.1.cost, zone)))
             .collect();
         zones.sort_unstable();
@@ -764,7 +1132,7 @@ impl Player {
         for (most, zone) in searches {
             let search = if most == push::DEEP {
                 let zone_mark = atlas.zone(zone).map_or(0, mark);
-                (zone, zone_mark ^ self.world_mark)
+                (zone, zone_mark ^ useful_items(atlas, zone))
             } else {
                 (zone, depends_on(atlas, routes, zone))
             };
@@ -801,18 +1169,23 @@ impl Player {
                 still: 0,
                 nearest: usize::MAX,
                 stall: 0,
+                waited: 0,
                 deed: 0,
                 heal: false,
+                swings: 0,
                 filled: Some((zone, shove.filled)),
                 hunt: None,
             });
+            *self.pushes_in.entry(zone).or_default() += 1;
+            self.before_push = Some((zone, known));
             return true;
         }
         false
     }
 
     /// The world map: for each cell its zone, `+` when the hero was there, and `!` when he
-    /// cannot go there now.
+    /// cannot go there now. Then the items of each cell, with `*` when it is solved and `=`
+    /// when it is finished.
     #[must_use]
     pub fn draw_map(game: &GameData, state: &GameState) -> String {
         let mut atlas = Atlas::new(game, &state.world);
@@ -832,9 +1205,35 @@ impl Player {
                 },
             ),
         };
+        let items = |cell: &da_engine::generator::Cell| {
+            let zone = cell.zone?;
+            let needs = [cell.needed_item, cell.second_needed_item];
+            let gives = [cell.given_item, cell.second_given_item];
+            if needs.iter().chain(&gives).all(Option::is_none) {
+                return None;
+            }
+            let list = |items: [Option<u16>; 2]| {
+                items
+                    .into_iter()
+                    .flatten()
+                    .fold(String::new(), |text, item| {
+                        let name = game.tile_names.get(&item).map_or("", String::as_str);
+                        format!("{text} {item} {name}")
+                    })
+            };
+            Some(format!(
+                "zone {zone} kind {}{}{}: needs{}, gives{}\n",
+                cell.kind.unwrap_or(0),
+                if cell.solved { "*" } else { "" },
+                if cell.finished { "=" } else { "" },
+                list(needs),
+                list(gives),
+            ))
+        };
         map.cells
             .chunks(da_engine::generator::SIDE)
             .map(|row| row.iter().map(cell).collect::<String>() + "\n")
+            .chain(map.cells.iter().filter_map(items))
             .collect()
     }
 
@@ -874,6 +1273,21 @@ impl Player {
                     .map(|tile| tile.flags)
             );
         }
+        let objects: Vec<_> = push::objects(&atlas, &now)
+            .into_iter()
+            .map(|at| (at.x, at.y, now.tile(at, da_engine::OBJECT_LAYER)))
+            .collect();
+        let _ = writeln!(text, "objects to push: {objects:?}");
+        // The scripts keep notes in floor tiles.
+        let first = game.zones.get(usize::from(zone));
+        let floor: Vec<_> = (0..now.zone.height)
+            .flat_map(|y| (0..now.zone.width).map(move |x| (x, y)))
+            .filter_map(|(x, y)| {
+                let is = now.zone.cell(x, y)?[0];
+                (first?.cell(x, y)?[0] != is).then_some((x, y, is))
+            })
+            .collect();
+        let _ = writeln!(text, "changed floor: {floor:?}");
         for (index, placed) in now.characters.iter().enumerate() {
             let _ = writeln!(
                 text,
@@ -891,8 +1305,8 @@ impl Player {
             .collect();
         let _ = writeln!(
             text,
-            "counter {}, random {}, scripts off {off:?}",
-            now.counter, now.random
+            "counter {}, random {}, sector counter {}, scripts off {off:?}",
+            now.counter, now.random, now.sector_counter
         );
         text
     }
@@ -906,6 +1320,9 @@ impl Player {
         let all = goals(&atlas, &routes);
         let known: HashSet<Key> = all.iter().map(|goal| goal.key).collect();
         let mut text = String::new();
+        if zone == state.world.zone {
+            let _ = writeln!(text, "ahead: {:?}", ahead::find(game, state));
+        }
         for goal in all.iter().filter(|goal| goal.key.zone() == zone) {
             let _ = writeln!(
                 text,
@@ -922,7 +1339,21 @@ impl Player {
             &push::Filled::new(),
             |_| true,
         ) {
-            Some(shove) => write!(text, "pushes: {:?} in {} steps", shove.key, shove.way.len()),
+            Some(shove) => {
+                let moves = shove
+                    .way
+                    .iter()
+                    .filter(|(_, step)| matches!(step, Move::Push(_) | Move::Pull(_)));
+                write!(
+                    text,
+                    "pushes: {:?} in {} steps: {:?}",
+                    shove.key,
+                    shove.way.len(),
+                    moves
+                        .map(|(spot, step)| (spot.at, step))
+                        .collect::<Vec<_>>(),
+                )
+            }
             None => write!(text, "pushes: nothing new"),
         };
         text
@@ -982,12 +1413,18 @@ impl Player {
 
     fn note(&mut self, state: &GameState) {
         const MOST_STARTS: u32 = 4;
+        /// After so many starts from one cell the hero goes on past the enemies.
+        const CAREFUL_STARTS: u32 = 2;
+        const BRAVE_TICKS: u32 = 40;
         let Some(plan) = &self.plan else {
             return;
         };
         let start = (plan.goal.key, state.world.zone, state.world.hero.position);
         let starts = self.starts.entry(start).or_default();
         *starts += 1;
+        if *starts > CAREFUL_STARTS {
+            self.brave = BRAVE_TICKS;
+        }
         if *starts > MOST_STARTS {
             let mark = mark_for(&self.marks, self.world_mark, plan.goal.key);
             self.tries.count(plan.goal.key, mark);
@@ -1035,11 +1472,10 @@ fn is_weak(game: &GameData, state: &GameState) -> bool {
     const HURT: i16 = 130;
     let world = &state.world;
     let has = |flag: u32| {
-        world.inventory.iter().any(|&item| {
-            game.tiles
-                .get(usize::from(item))
-                .is_some_and(|tile| tile.has(flag))
-        })
+        world
+            .inventory
+            .iter()
+            .any(|&item| has_flags(game, item, flag))
     };
     world.weapon.is_none() || (world.health.value() < HURT && !has(flags::HEALING))
 }
@@ -1052,15 +1488,21 @@ fn atlas_size(state: &GameState) -> (usize, usize) {
 
 fn step_buttons(step: Move) -> Buttons {
     match step {
-        Move::Walk(heading) => buttons(heading),
+        Move::Walk(heading) | Move::Bump(heading) => buttons(heading),
         Move::Push(heading) | Move::Pull(heading) => buttons(heading).with(Buttons::PUSH),
         Move::Stay | Move::Use { .. } => Buttons::NONE,
     }
 }
 
+fn has_flags(game: &GameData, item: u16, flag: u32) -> bool {
+    game.tiles
+        .get(usize::from(item))
+        .is_some_and(|tile| tile.has(flag))
+}
+
 fn mark(zone: &ZoneState) -> u64 {
     let mut hasher = DefaultHasher::new();
-    (&zone.actions_enabled, zone.counter).hash(&mut hasher);
+    (&zone.actions_enabled, zone.counter, zone.sector_counter).hash(&mut hasher);
     for placed in &zone.characters {
         (placed.character, placed.damage).hash(&mut hasher);
     }
@@ -1136,11 +1578,41 @@ fn mark_for(marks: &HashMap<u16, u64>, world_mark: u64, key: Key) -> u64 {
     marks.get(&key.zone()).copied().unwrap_or(0) ^ world_mark
 }
 
+/// The items of the hero that the scripts and the cell of the zone ask for, as a hash.
+fn useful_items(atlas: &Atlas, zone: u16) -> u64 {
+    let needed = atlas
+        .map()
+        .and_then(|map| map.cells.iter().find(|cell| cell.zone == Some(zone)))
+        .map(|cell| [cell.needed_item, cell.second_needed_item]);
+    let asks_for = |item: u16| {
+        needed.is_some_and(|needed| needed.contains(&Some(item)))
+            || atlas
+                .actions(zone)
+                .iter()
+                .flat_map(|action| &action.conditions)
+                .any(|condition| match condition.opcode {
+                    c::USE_ITEM_ON => condition.arguments[4] == i16::try_from(item).unwrap_or(-1),
+                    c::HAS_ITEM => condition.arguments[0] == i16::try_from(item).unwrap_or(-1),
+                    _ => false,
+                })
+    };
+    let items: BTreeSet<u16> = atlas
+        .world
+        .inventory
+        .iter()
+        .copied()
+        .filter(|&item| asks_for(item))
+        .collect();
+    let mut hasher = DefaultHasher::new();
+    items.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// What a search for pushes depends on: the zone, the items and the cells in reach.
 fn depends_on(atlas: &Atlas, routes: &Routes, zone: u16) -> u64 {
     let mut hasher = DefaultHasher::new();
     atlas.zone(zone).map(mark).hash(&mut hasher);
-    atlas.world.inventory.hash(&mut hasher);
+    useful_items(atlas, zone).hash(&mut hasher);
     let mut cells: Vec<Position> = routes
         .nodes()
         .iter()

@@ -248,7 +248,8 @@ fn draw(shot: &Shot) -> Pixmap {
         item_name: &item_name,
         teleports: &[],
         mention_named: &|_| None,
-        face: &speaker_tile,
+        written_names: &[],
+        face: &|speaker| speaker_tile(speaker, Some(93)),
         focus_look: None,
     };
     let mut screen = JournalScreen::new();

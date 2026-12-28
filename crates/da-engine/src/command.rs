@@ -6,6 +6,51 @@ use crate::input::Buttons;
 /// The name of a key without a button in the text form of [`Command::OtherKey`].
 pub const OTHER_KEY: &str = "other";
 
+/// A cheat of the original Yoda Stories (0x40ED40). Each one has a word that the player types
+/// while the map shows. They do nothing in Indiana Jones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cheat {
+    /// Damage and healing do not change the health of the hero. The original cannot turn it
+    /// off again.
+    Invincible(bool),
+    /// The items [`crate::yoda::weapon::JEDI_ITEMS`] go to the inventory.
+    JediItems,
+}
+
+impl Cheat {
+    /// The cheats as the original turns them on, with their words.
+    pub const WORDS: [(Self, &'static str); 2] = [
+        (Self::Invincible(true), "goyoda"),
+        (Self::JediItems, "gojedi"),
+    ];
+}
+
+/// The form in the input script: `goyoda`, `goyoda-off` or `gojedi`.
+impl fmt::Display for Cheat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Invincible(true) => "goyoda",
+            Self::Invincible(false) => "goyoda-off",
+            Self::JediItems => "gojedi",
+        })
+    }
+}
+
+impl std::str::FromStr for Cheat {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        [
+            Self::Invincible(true),
+            Self::Invincible(false),
+            Self::JediItems,
+        ]
+        .into_iter()
+        .find(|cheat| cheat.to_string() == text)
+        .ok_or_else(|| format!("unknown cheat {text:?}"))
+    }
+}
+
 /// One input of the player. The game state changes only through commands, so a start
 /// state and a list of commands always give the same run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +77,8 @@ pub enum Command {
     /// "Pausa" (P): the game pauses, or goes on when it is paused, between two ticks
     /// (see [`crate::controls::Controls::paused`]).
     Pause,
+    /// A cheat of Yoda Stories, between two ticks.
+    Cheat(Cheat),
 }
 
 impl From<Buttons> for Command {
@@ -61,7 +108,7 @@ impl MouseAction {
 /// The form of the input script: the buttons (`up+left`, `-`), `drop 696`, `press up`,
 /// `release up`, `press other`, `release other` (a key without a button), or
 /// `mouse move 140 96` (the action and a pixel of the play area), `activate`,
-/// `deactivate` or `pause`.
+/// `deactivate`, `pause`, or `cheat goyoda`.
 impl fmt::Display for Command {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -77,6 +124,7 @@ impl fmt::Display for Command {
             Self::Active(true) => write!(f, "activate"),
             Self::Active(false) => write!(f, "deactivate"),
             Self::Pause => write!(f, "pause"),
+            Self::Cheat(cheat) => write!(f, "cheat {cheat}"),
         }
     }
 }

@@ -365,7 +365,7 @@ fn walls_and_black_bars_cover_the_ring_after_the_zone_border() {
 // The tests below use the original game files.
 
 fn game_files() -> Option<PathBuf> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+    let root = da_test_data::INDY_SPANISH.folder();
     if root.join("desktop.da_").exists() && root.join("deskadv.ex_").exists() {
         Some(root)
     } else {
@@ -734,7 +734,7 @@ fn the_gpu_draws_the_ring_steps_as_the_cpu_picture() {
 fn the_gpu_draws_the_ring_steps_of_a_walk() {
     use da_input::{Change, Device, KeyCode};
 
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+    let root = da_test_data::INDY_SPANISH.folder();
     let read = |name: &str| std::fs::read(root.join(name)).expect("original game file");
     let game = da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_"))
         .expect("the game data");

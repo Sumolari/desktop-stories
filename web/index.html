@@ -19,41 +19,62 @@
                src: url("pkg/fonts/JosefinSans-wght.ttf") format("truetype"); }
   @font-face { font-family: "JetBrains Mono"; font-weight: 100 800;
                src: url("pkg/fonts/JetBrainsMono-wght.ttf") format("truetype"); }
-  html { background: #17130f; }
-  body[data-view="files"] { margin: 0; color: #f2e8d5; font: 400 17px/1.3 "Josefin Sans", sans-serif; }
+  /* The colors of the skin (app/files-screen.js); the first one is for the time before it. */
+  :root { --page: #131315; }
+  html { background: var(--page); }
+  body[data-view="files"] { margin: 0; color: var(--text); font: 400 17px/1.3 "Josefin Sans", sans-serif; }
   .files { box-sizing: border-box; min-height: 100vh; min-height: 100dvh; display: flex;
            justify-content: center;
            padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right))
                     max(16px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left)); }
   .files-column { width: 100%; max-width: 560px; display: flex; flex-direction: column; }
-  .files h1 { margin: 0 0 8px; color: #f0c46a; font-size: 26px; font-weight: 700;
+  .files h1 { margin: 0 0 8px; color: var(--title); font-size: 26px; font-weight: 700;
               letter-spacing: .1em; text-transform: uppercase; }
   .files p { margin: 0; }
-  .files .muted { color: #bfae90; }
+  .files .muted { color: var(--muted); }
   /* The phone layout: the header at the top, Play at the bottom, equal spaces between. */
   .files-space { flex: 1 0 20px; }
   .files-body { display: contents; }
   .drop { box-sizing: border-box; min-height: 190px; display: flex; flex-direction: column;
           align-items: center; justify-content: center; gap: 8px; padding: 16px 12px;
-          border: 2px dashed #6b5a3e; border-radius: 16px; background: #1a1511; text-align: center; }
-  .drop.dropping { border-color: #d9a441; background: rgb(217 164 65 / 10%); }
-  .drop svg { width: 48px; height: 40px; color: #d9a441; }
+          border: 2px dashed var(--dashed); border-radius: 16px; background: var(--well); text-align: center; }
+  .drop.dropping { border-color: var(--gold); background: color-mix(in srgb, var(--gold) 10%, transparent); }
+  .game-icons { display: flex; gap: 16px; }
+  .drop svg { width: 40px; height: 40px; }
+  /* No game yet: a light of each game from its own corner. */
+  .files.two-games { background:
+    radial-gradient(60vmax at 0 100%, color-mix(in srgb, var(--indy) 28%, transparent), transparent),
+    radial-gradient(60vmax at 100% 0, color-mix(in srgb, var(--yoda) 28%, transparent), transparent); }
+  /* Two complete games: a card for each. */
+  .choice { display: flex; flex-direction: column; gap: 20px; }
+  .choice > div { flex: 1; box-sizing: border-box; padding: 18px; border: 1px solid var(--line); border-radius: 16px;
+                  background: var(--well); display: flex; flex-direction: column; align-items: center; gap: 12px;
+                  text-align: center; }
+  .choice svg { width: 64px; height: 64px; }
+  .choice h2 { margin: 0; color: var(--game); font-size: 20px; font-weight: 700; }
+  .choice p { font-size: 15px; }
+  .files .choice button.primary { width: auto; margin-top: auto; background: var(--game); }
+  .files.mixed h1 { color: #e8826a; }
+  .files-notes { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 0 auto 12px 0; font-size: 15px; }
+  .files-notes > div { display: flex; align-items: center; gap: 10px; }
+  .files-notes svg { flex: none; width: 24px; height: 24px; }
   .drop strong { font-size: 18px; font-weight: 700; }
   .drop .muted { font-size: 16px; }
   .drop-buttons { display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
                   gap: 8px 16px; margin-top: 8px; }
   .checks { margin: 0; padding: 0; list-style: none; }
   .checks li { display: flex; align-items: center; gap: 12px; padding: 12px 4px;
-               border-bottom: 1px solid #3a2f22; }
+               border-bottom: 1px solid var(--line); }
   .checks li:last-child { border-bottom: 0; }
   .checks svg { flex: none; width: 20px; height: 20px; }
   .checks .name { flex: 1; }
-  .checks .needed .name { font-weight: 600; }
-  .checks .value { color: #bfae90; font-size: 16px; overflow: hidden; text-overflow: ellipsis;
+  .checks .needed .name, .checks .mixed .name { font-weight: 600; }
+  .checks .value { color: var(--muted); font-size: 16px; overflow: hidden; text-overflow: ellipsis;
                    white-space: nowrap; }
   .checks .file { color: #b9e0a5; font: 14px "JetBrains Mono", monospace; }
-  .badge { flex: none; padding: 6px 7px 5px; border-radius: 4px; background: #f0c46a;
-           color: #17130f; font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+  .checks .mixed .file { color: #e8826a; }
+  .badge { flex: none; padding: 6px 7px 5px; border-radius: 4px; background: var(--title);
+           color: var(--page); font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
            text-align: center; text-box: trim-both cap alphabetic; }
   .files .note { margin-top: 12px; font-size: 15px; }
   .files .synthesizer { margin-top: 12px; font-size: 15px; }
@@ -63,15 +84,15 @@
   .files button { box-sizing: border-box; height: 48px; padding: 0 20px; border-radius: 12px;
                   font: 600 16px "Josefin Sans", sans-serif; letter-spacing: .06em;
                   text-transform: uppercase; text-box: trim-both cap alphabetic; cursor: pointer; }
-  .files button.primary { width: 100%; border: 0; background: #d9a441; color: #17130f; font-weight: 700; }
-  .files button.secondary { border: 1px solid #4a3b2a; background: none; color: #f2e8d5; }
-  .files button.link { height: auto; padding: 4px; border: 0; background: none; color: #bfae90;
+  .files button.primary { width: 100%; border: 0; background: var(--gold); color: var(--page); font-weight: 700; }
+  .files button.secondary { border: 1px solid var(--line-strong); background: none; color: var(--text); }
+  .files button.link { height: auto; padding: 4px; border: 0; background: none; color: var(--muted);
                        font-size: 15px; font-weight: 400; letter-spacing: 0; text-transform: none;
                        text-decoration: underline; text-underline-offset: 3px; }
   .files button:disabled { opacity: .45; cursor: default; }
-  .files button:focus-visible { outline: 2px solid #f0c46a; outline-offset: 2px; }
-  .files select { margin-left: 4px; padding: 2px 6px; border: 1px solid #4a3b2a; border-radius: 6px;
-                  background: #1a1511; color: #f2e8d5; font: inherit; }
+  .files button:focus-visible { outline: 2px solid var(--title); outline-offset: 2px; }
+  .files select { margin-left: 4px; padding: 2px 6px; border: 1px solid var(--line-strong); border-radius: 6px;
+                  background: var(--well); color: var(--text); font: inherit; }
   /* The wide layout (as the iPad): the drop place beside the checklist, Play at the right,
      all in the middle of the screen. */
   @media (min-width: 700px) and (min-height: 560px) {
@@ -82,12 +103,14 @@
     .files-body > .files-space { display: none; }
     .drop { min-height: 0; }
     .files button.primary { width: 200px; }
+    .choice { flex-direction: row; }
+    .choice > div { flex-basis: 0; }
   }
   /* The Rust UI (app/ui-host.js): one canvas over all the window. */
   /* No text selection, callout or tap flash on the game: a long press of a finger on the
      walk pad must not select the text of the accessibility mirror. */
-  html:has(> body[data-view="ui"]) { background: #17130f; }
-  body[data-view="ui"] { margin: 0; overflow: hidden; background: #17130f;
+  html:has(> body[data-view="ui"]) { background: var(--page); }
+  body[data-view="ui"] { margin: 0; overflow: hidden; background: var(--page);
                          user-select: none; -webkit-user-select: none;
                          -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
   #ui { position: fixed; inset: 0; overflow: hidden; }
@@ -125,14 +148,11 @@
     <div class="files-space"></div>
     <div class="files-body">
       <section class="drop" id="drop" aria-label="Game files" data-label="web-files-drop-label">
-        <svg viewBox="0 0 48 40" fill="none" stroke="currentColor" stroke-width="2"
-             stroke-linejoin="round" aria-hidden="true">
-          <path d="M3 8a3 3 0 0 1 3-3h11l4 5h17a3 3 0 0 1 3 3v6"/>
-          <path d="M3 8v24a3 3 0 0 0 3 3h22"/>
-          <circle cx="38" cy="29" r="8"/>
-          <path d="M38 25v8M34 29h8" stroke-linecap="round"/>
-        </svg>
-        <strong data-text="web-files-drop">Drop the game folder here</strong>
+        <div class="game-icons" aria-hidden="true">
+          <svg id="icon-indy" viewBox="0 0 24 24"><path fill="#F0EFEB" d="M5.48 21.31C5.14 22.13 4.2 22.52 3.39 22.18C2.57 21.84 2.18 20.9 2.52 20.09L4.47 15.4C4.88 15.46 5.32 15.4 5.72 15.18C6.53 14.81 7.4 14.49 8.43 14.21Z"/><path fill="#C98A4B" d="M19.13 12.54C21.86 13.96 23.05 15.58 23.05 18C23.05 21.53 19.74 23.6 15.63 23.35C12.06 23.12 9.45 21.02 9.45 18.3C9.45 15.73 11.69 14.18 14.32 14.46C16.64 14.71 18.19 16.53 17.72 18.54C17.59 19.1 17.03 19.45 16.46 19.32C15.9 19.19 15.55 18.63 15.68 18.06C15.84 17.37 15.24 16.67 14.09 16.54C12.6 16.39 11.55 17.12 11.55 18.3C11.55 19.77 13.19 21.09 15.76 21.25C18.8 21.44 20.95 20.1 20.95 18C20.95 15.92 19.13 14.52 14.65 12.96C16.46 12.67 17.86 12.54 19.13 12.54Z"/><path fill="#D9A441" d="M6.88 7.81C6.6 4.85 6.89 2.37 8.15 1.66C9.12 1.16 10.01 2.06 11.19 1.85C12.37 1.64 12.99 0.56 14.16 0.76C15.51 1.01 16.25 3.4 16.81 6.06Z"/><path fill="#F0EFEB" d="M6.94 8.61L17.02 6.84L17.41 8.55L7.17 10.36Z"/><path fill="#D9A441" d="M4.25 13.64C4.54 12.04 5.83 11.08 7.33 10.82L17.41 9.04C18.91 8.78 20.45 9.24 21.27 10.64C21.51 11.08 21.09 11.48 20.59 11.41C18.12 11.19 15.5 11.57 12.74 12.06C9.99 12.54 7.4 13.08 5.15 14.13C4.7 14.37 4.18 14.14 4.25 13.64Z"/></svg>
+          <svg id="icon-yoda" viewBox="0 0 24 24"><path fill="#7CD655" d="M20.78 3.22C21.21 3.65 21.21 4.35 20.78 4.78L8.78 16.78C8.35 17.21 7.65 17.21 7.22 16.78C6.79 16.35 6.79 15.65 7.22 15.22L19.22 3.22C19.65 2.79 20.35 2.79 20.78 3.22Z"/><path fill="#E5604D" d="M14.48 12.92L16.78 15.22C17.21 15.65 17.21 16.35 16.78 16.78C16.35 17.21 15.65 17.21 15.22 16.78L12.92 14.48C12.49 14.05 12.49 13.35 12.92 12.92C13.35 12.49 14.05 12.49 14.48 12.92ZM4.78 3.22L11.08 9.52C11.51 9.95 11.51 10.65 11.08 11.08C10.65 11.51 9.95 11.51 9.52 11.08L3.22 4.78C2.79 4.35 2.79 3.65 3.22 3.22C3.65 2.79 4.35 2.79 4.78 3.22Z"/><path fill="#F0EFEB" d="M6.92 17.08C7.43 17.59 7.43 18.41 6.92 18.92L4.42 21.42C3.91 21.93 3.09 21.93 2.58 21.42C2.07 20.91 2.07 20.09 2.58 19.58L5.08 17.08C5.59 16.57 6.41 16.57 6.92 17.08ZM18.92 17.08L21.42 19.58C21.93 20.09 21.93 20.91 21.42 21.42C20.91 21.93 20.09 21.93 19.58 21.42L17.08 18.92C16.57 18.41 16.57 17.59 17.08 17.08C17.59 16.57 18.41 16.57 18.92 17.08Z"/></svg>
+        </div>
+        <strong id="drop-title">Drop the game folder here</strong>
         <span class="muted" id="drop-hint" data-text="web-files-drop-hint">or its files, anywhere on this
           page</span>
         <div class="drop-buttons">
@@ -153,10 +173,13 @@
           </select></label>
       </div>
     </div>
+    <div class="choice" id="choice" hidden></div>
     <div class="files-space"></div>
+    <div class="files-notes" id="files-notes" hidden></div>
     <p class="error" id="files-error" role="alert" hidden></p>
     <div class="files-actions">
       <button type="button" class="secondary" id="cancel-files" data-text="web-files-cancel" hidden>Cancel</button>
+      <button type="button" class="secondary" id="change-folder" data-text="apple-files-change-folder" hidden>Change folder…</button>
       <button type="button" class="primary" id="play" disabled data-text="web-files-play">Play</button>
     </div>
   </div>

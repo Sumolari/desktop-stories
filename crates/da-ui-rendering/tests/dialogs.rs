@@ -97,7 +97,7 @@ fn dialogs(dialog: DialogId, can_save: bool) -> Dialogs {
             core.view.dialog = vec![
                 "¿Quieres empezar una nueva aventura?".to_owned(),
                 "Se perderá la partida actual.".to_owned(),
-                "Sí: Enter, S o Y   No: N".to_owned(),
+                da_frontend::QUESTION_KEYS.to_owned(),
             ];
             dialogs.follow_game(&mut core, &mut stack, time);
         }
@@ -181,6 +181,7 @@ fn saves() -> Vec<SaveFile> {
 /// The files of Game files: all but the help.
 fn files() -> Given {
     Given {
+        game: Some(da_formats::GameKind::Indy),
         data: Some("desktop.daw".to_owned()),
         program: Some("deskadv.exe".to_owned()),
         sounds: 15,
@@ -406,6 +407,7 @@ fn draw_picture(picture: &Picture, state: &Dialogs) -> Pixmap {
         selected: (dialog == DialogId::Items).then_some(2),
         items_scroll: None,
         seed_spotlight,
+        statistics: None,
         files: files(),
         save_export: None,
         save_folder: !viewport.tv,

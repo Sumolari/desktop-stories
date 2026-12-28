@@ -37,7 +37,7 @@ fn line(sequence: u32, talk: u32, zone: u16, speaker: Speaker, text: &str) -> Jo
         zone,
         map_cell: Some(usize::from(zone)),
         speaker,
-        name: None,
+        name: (speaker == Speaker::Hero).then(|| "Indy".to_owned()),
         text: text.to_owned(),
         request: false,
         item: None,
@@ -106,7 +106,8 @@ impl Fixture {
             item_name: &|_| String::new(),
             teleports: &[],
             mention_named: &|_| None,
-            face: &speaker_tile,
+            written_names: &[],
+            face: &|speaker| speaker_tile(speaker, Some(93)),
             focus_look: self.focus_look,
         };
         screen.build(&view)
@@ -650,7 +651,7 @@ fn people_entries_are_readable_and_faces_are_tiles() {
     let fixture = Fixture::new(1440.0, 900.0, many_talks(2));
     let mut screen = JournalScreen::new();
     let out = fixture.build(&mut screen);
-    assert_eq!(out.tiles, vec![HERO_TILE]);
+    assert_eq!(out.tiles, vec![93]);
     let left = find(&out.node, page_id(0)).expect("the left page");
     assert_eq!(left.role, A11yRole::Group);
     assert_eq!(left.name.as_deref(), Some("Left page"));

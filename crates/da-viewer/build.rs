@@ -48,9 +48,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     winresource::WindowsResource::new()
         .set_icon(icon.to_str().ok_or("the build folder is not UTF-8")?)
         .set_manifest(MANIFEST)
-        .set("ProductName", "Aventuras de Despacho")
-        .set("FileDescription", "Aventuras de Despacho")
-        .set("OriginalFilename", "Aventuras de Despacho.exe")
+        .set("ProductName", "Desktop Stories")
+        .set("FileDescription", "Desktop Stories")
+        .set("OriginalFilename", "Desktop Stories.exe")
         .set("LegalCopyright", "GPL-3.0-or-later")
         .compile()?;
     Ok(())

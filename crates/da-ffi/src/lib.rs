@@ -16,7 +16,7 @@ use std::time::Duration;
 use da_engine::window::{CLIENT, PLAY_AREA};
 use da_formats::GameData;
 use da_frontend::{
-    AUDIO_RATE, Action, Autoplay, BENCHMARK_SEEDS, DRIVER_FILES, HELP_FILE, MAX_VOLUME, Play,
+    AUDIO_RATE, Action, Autoplay, BENCHMARK_SEEDS, DRIVER_FILES, FileNames, MAX_VOLUME, Play,
     Request, Synthesizer, TOGGLES, Toggle, Volume,
 };
 use da_input::{Change, Device, GamepadPoller, PointerAction, PointerEvent, Transition, w3c_key};
@@ -356,6 +356,16 @@ pub fn check_game_file(name: &str, bytes: &[u8]) -> Option<bool> {
     da_frontend::check_game_file(name, bytes)
 }
 
+/// The names of the files of each game that the game needs, unpacked: the game data, then the
+/// program.
+#[must_use]
+#[uniffi::export]
+pub fn needed_game_files() -> Vec<Vec<String>> {
+    FileNames::ALL
+        .map(|names| vec![names.data.to_owned(), names.program.to_owned()])
+        .to_vec()
+}
+
 #[uniffi::export]
 impl Game {
     /// Reads the game from the bytes of `desktop.daw` (or `.da_`) and `deskadv.exe` (or
@@ -510,11 +520,11 @@ impl Game {
         Ok(())
     }
 
-    /// The name of the help file of "Cómo Jugar" (F1), unpacked. Give the file, also in
-    /// its packed form (`deskadv.hl_`), to [`Game::add_help_file`].
+    /// The name of the help file of the game, unpacked. Give the file, also in its packed form
+    /// (`deskadv.hl_`), to [`Game::add_help_file`].
     #[must_use]
     pub fn help_file_name(&self) -> String {
-        HELP_FILE.to_owned()
+        self.lock().play.file_names().help.to_owned()
     }
 
     /// # Errors
@@ -639,6 +649,12 @@ impl Game {
     /// shows again.
     pub fn set_minimized(&self, minimized: bool) {
         self.lock().play.set_minimized(minimized);
+    }
+
+    /// Whether `bytes` is a world file of this game, and not of an other one.
+    #[must_use]
+    pub fn is_world_of_this_game(&self, bytes: &[u8]) -> bool {
+        self.lock().play.is_world_of_this_game(bytes)
     }
 
     /// "Abrir Mundo" with the bytes of the file that the player chose.

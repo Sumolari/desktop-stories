@@ -1,7 +1,6 @@
 //! Checks with the original game files. They are not in the repository, so these tests
 //! are ignored by default. Put the files in `binary/` and run `cargo test -- --ignored`.
 
-use std::path::Path;
 use std::time::Duration;
 
 use da_engine::Position;
@@ -11,7 +10,7 @@ use da_frontend::{Play, Speaker, speaker_name};
 use da_input::{Change, Device, KeyCode, PointerAction, PointerEvent};
 
 fn load() -> GameData {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+    let root = da_test_data::INDY_SPANISH.folder();
     let read = |name: &str| std::fs::read(root.join(name)).expect("original game file");
     GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).expect("game data")
 }
@@ -549,7 +548,7 @@ fn the_state_information_tells_the_zone_the_hero_cell_and_the_goal() {
 #[test]
 #[ignore = "needs the original game files in binary/"]
 fn the_sound_files_load_and_the_theme_plays_after_the_start_of_the_first_world() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+    let root = da_test_data::INDY_SPANISH.folder();
     let mut play = Play::new(load(), 0);
     for name in play.sound_files() {
         let packed = if name == "deskadv.exe" {
@@ -849,7 +848,7 @@ fn puzzle_111_has_the_desk_texts_of_marcusgo() {
 #[test]
 #[ignore = "needs the original game files in binary/"]
 fn the_check_takes_the_original_files_and_refuses_damaged_ones() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+    let root = da_test_data::INDY_SPANISH.folder();
     let mut checked = 0;
     for entry in std::fs::read_dir(root).expect("the folder").flatten() {
         let name = entry.file_name().into_string().expect("a name");
@@ -869,4 +868,59 @@ fn the_check_takes_the_original_files_and_refuses_damaged_ones() {
         checked, 24,
         "the data, the program, the help, 15 sounds and 6 tunes"
     );
+}
+
+/// The speakers of Yoda Stories have a name in each language, and a person from the back speaks
+/// as the person from the front.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn the_speakers_of_yoda_stories_have_a_name() {
+    const TILES: [u16; 40] = [
+        1054, 1059, 1060, 1065, 1066, 1068, 1070, 1169, 1211, 1213, 1214, 1218, 1601, 1604, 1605,
+        1606, 1615, 1723, 1730, 1767, 1768, 1770, 1771, 1785, 1786, 1803, 1819, 1837, 1839, 1840,
+        1841, 1886, 1916, 1981, 1982, 1993, 780, 792, 793, 796,
+    ];
+    for edition in da_test_data::YODA {
+        let game =
+            GameData::from_bytes(&edition.read(edition.data), &edition.read(edition.program))
+                .expect("game data");
+        for tile in TILES {
+            let name = speaker_name(&game, Speaker::Tile(tile)).unwrap_or_default();
+            assert!(!name.is_empty(), "{edition:?}: tile {tile}");
+        }
+        for (side, front) in [(1604, 1213), (1767, 1353), (1916, 788), (1993, 780)] {
+            assert_eq!(
+                speaker_name(&game, Speaker::Tile(side)),
+                speaker_name(&game, Speaker::Tile(front))
+            );
+        }
+        let play = Play::new(game, 0);
+        for word in ["DROID", "ANDROIDE", "DROIDE", "DROÏDE", "ANDRÓIDE"] {
+            assert_eq!(play.mention_named(word), None, "{edition:?}: {word}");
+        }
+    }
+}
+
+/// The names that the user approved for the Spanish edition.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn the_droids_of_the_spanish_yoda_stories_have_their_corrected_names() {
+    let edition = da_test_data::YODA_SPANISH;
+    let game = GameData::from_bytes(&edition.read(edition.data), &edition.read(edition.program))
+        .expect("game data");
+    for (tile, name) in [
+        (792, "Droide Sonda de las nieves"),
+        (793, "Droide Sonda del desierto"),
+        (796, "Droide mina"),
+        (1280, "Droide IP-8"),
+        (1281, "Androide camarero"),
+        (1768, "Droide herramienta"),
+        (1785, "Androide"),
+        (1786, "Droide"),
+    ] {
+        assert_eq!(
+            speaker_name(&game, Speaker::Tile(tile)).as_deref(),
+            Some(name)
+        );
+    }
 }

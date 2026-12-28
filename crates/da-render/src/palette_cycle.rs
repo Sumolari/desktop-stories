@@ -11,31 +11,78 @@
 //! The engine has no clock of its own for this: the step is the game tick. The original
 //! runs it in the timer modes 1, 2, 3, 4, 8 and 9 only, so it pauses in some states (for
 //! example an attack or a text) where the engine tick goes on.
+//!
+//! `YODESK.EXE` (0x40F010) has other ranges, and its counter runs the slow ranges in the odd
+//! ticks, the first one included. It sends colors 10 to 14 and 160 to 245 to the screen: color
+//! 15, the last one of a range, turns in the table but keeps its look on the screen.
 
 use std::ops::RangeInclusive;
 
+use da_formats::GameKind;
 use da_formats::palette::Palette;
 
-/// The ranges that move one place up in each tick.
-const FAST: [RangeInclusive<usize>; 3] = [160..=167, 224..=228, 229..=237];
-/// The range that moves one place down in every second tick.
-const SLOW: RangeInclusive<usize> = 238..=243;
-/// The two colors that change places in every second tick.
-const SWAP: RangeInclusive<usize> = 244..=245;
+/// The ranges that turn. Two colors in a range change places.
+struct Cycle {
+    /// One place up in each tick.
+    fast: &'static [RangeInclusive<usize>],
+    /// One place up in every second tick.
+    slow: &'static [RangeInclusive<usize>],
+    /// One place down in every second tick.
+    slow_down: &'static [RangeInclusive<usize>],
+    /// The slow ranges move in the first tick, not in the second one.
+    slow_first: bool,
+    /// The color of the table that the program does not send to the screen.
+    kept_on_screen: Option<usize>,
+}
 
-/// `palette` after `step` ticks of the animation.
+#[expect(
+    clippy::single_range_in_vec_init,
+    reason = "a list of ranges, here with one"
+)]
+const INDY: Cycle = Cycle {
+    fast: &[160..=167, 224..=228, 229..=237],
+    slow: &[244..=245],
+    slow_down: &[238..=243],
+    slow_first: false,
+    kept_on_screen: None,
+};
+const YODA: Cycle = Cycle {
+    fast: &[
+        10..=15,
+        202..=203,
+        204..=205,
+        206..=207,
+        224..=228,
+        238..=243,
+    ],
+    slow: &[198..=199, 200..=201, 215..=223, 229..=237, 244..=245],
+    slow_down: &[],
+    slow_first: true,
+    kept_on_screen: Some(15),
+};
+
+/// `palette` of `game` after `step` ticks of the animation.
 #[must_use]
-pub fn animated_palette(palette: &Palette, step: u64) -> Palette {
+pub fn animated_palette(game: GameKind, palette: &Palette, step: u64) -> Palette {
+    let cycle = match game {
+        GameKind::Indy => INDY,
+        GameKind::Yoda => YODA,
+    };
     let mut colors = palette.0;
-    let slow_steps = step / 2;
-    for range in FAST {
-        let colors = &mut colors[range];
-        colors.rotate_right(places(step, colors.len()));
+    let slow_steps = u64::midpoint(step, u64::from(cycle.slow_first));
+    for (ranges, steps) in [(cycle.fast, step), (cycle.slow, slow_steps)] {
+        for range in ranges {
+            let colors = &mut colors[range.clone()];
+            colors.rotate_right(places(steps, colors.len()));
+        }
     }
-    let slow = &mut colors[SLOW];
-    slow.rotate_left(places(slow_steps, slow.len()));
-    let swap = &mut colors[SWAP];
-    swap.rotate_right(places(slow_steps, swap.len()));
+    for range in cycle.slow_down {
+        let colors = &mut colors[range.clone()];
+        colors.rotate_left(places(slow_steps, colors.len()));
+    }
+    if let Some(index) = cycle.kept_on_screen {
+        colors[index] = palette.0[index];
+    }
     Palette(colors)
 }
 
@@ -62,6 +109,24 @@ mod tests {
 
     fn red(palette: &Palette, index: usize) -> usize {
         usize::from(palette.0[index].r)
+    }
+
+    fn animated_palette(palette: &Palette, step: u64) -> Palette {
+        super::animated_palette(GameKind::Indy, palette, step)
+    }
+
+    #[test]
+    fn the_ranges_of_yoda_stories_turn_from_the_first_tick() {
+        let start = indexes();
+        let one = super::animated_palette(GameKind::Yoda, &start, 1);
+        assert_eq!((red(&one, 10), red(&one, 11)), (15, 10));
+        assert_eq!(red(&one, 15), 15, "the screen keeps this color");
+        assert_eq!(red(&one, 160), 160);
+        assert_eq!((red(&one, 202), red(&one, 238)), (203, 243));
+        assert_eq!((red(&one, 198), red(&one, 229)), (199, 237));
+        let two = super::animated_palette(GameKind::Yoda, &start, 2);
+        assert_eq!((red(&two, 202), red(&two, 238)), (202, 242));
+        assert_eq!((red(&two, 198), red(&two, 229)), (199, 237));
     }
 
     #[test]

@@ -2,7 +2,7 @@
 # The texts of the original game (dialogues, items, help) are not here: they come from the
 # game files.
 
-language-system = System ({ $language })
+language-automatic = Automatic ({ $language })
 language-name-en = English
 language-name-es = Español
 
@@ -29,6 +29,7 @@ dialog-continue = Continue
 dialog-story-complete-kicker = Story complete
 dialog-story-complete-title = You did it!
 dialog-score-note = Score of this game
+dialog-statistics = Games won: { $won }. Games lost: { $lost }. High score: { $high }. Last score: { $last }.
 dialog-new-game = New game
 dialog-replay-story = Replay story
 dialog-game-over = Game over
@@ -86,6 +87,11 @@ options-smooth-movement = Smooth movement
 options-smooth-movement-note = Move the hero smoothly from cell to cell, between two ticks, with an ease-in-out curve. The original moves the hero by whole cells, so the hero shows up to one tick later than the game state.
 options-complete-animations = Complete animations
 options-complete-animations-note = Show a walking frame in each tick in which the hero moves one cell: the two walking frames take turns. The original shows the standing frame in every second step of a walk.
+options-cheats = Cheats
+options-cheats-note = Use them here, or open the map and type the word on a keyboard.
+options-cheat-goyoda-note = The hero cannot be hurt, but he also cannot be healed. It stays on until you turn it off or quit.
+options-cheat-gojedi-note = Adds these items to the inventory: { $items }.
+options-cheat-gojedi-use = Add items
 options-link-save = Save…
 options-link-open = Open…
 options-link-quit = Quit
@@ -195,6 +201,8 @@ hud-use = Use
 hud-paused = Paused
 hud-paused-resume = Paused: resume
 hud-saved = Game saved
+hud-cheat-invincible = The hero cannot be hurt
+hud-cheat-items = Items added
 hud-play-area = Play area
 hud-play-area-note = Click or tap a place to walk there or to use the selected item
 hud-options = Options
@@ -269,6 +277,7 @@ journal-people = People
 journal-hints = Hints
 journal-map = Map
 journal-someone = Someone
+journal-something = Something
 journal-talk = Talk { $number }
 journal-left-page = Left page
 journal-right-page = Right page
@@ -344,7 +353,7 @@ journal-done-sentence = Done.
 ## About, help and the seed pad
 
 about-close = Close about
-about-summary = Desktop Stories is a new engine for the 1996 LucasArts game Indiana Jones and His Desktop Adventures. It plays the files of the original game, which you give to it. It includes no file of the original game, and your files stay on your device.
+about-summary = Desktop Stories is a new engine for two LucasArts games: Indiana Jones and His Desktop Adventures (1996) and Star Wars: Yoda Stories (1997). It plays the files of the original game, which you give to it. It includes no file of the original games, and your files stay on your device.
 about-license = License:
 about-license-line = License: { $license }.
 about-note = This program uses the data, fonts and code of these other projects, under their licenses.
@@ -354,7 +363,7 @@ help-contents = Contents
 help-previous-topic = Previous topic
 help-next-topic = Next topic
 help-no-file = No help file
-help-no-file-body = The page did not get the help file of the game (DESKADV.HLP). Give it with the other game files to read the help here.
+help-no-file-body = The page did not get the help file of the game (*.HLP). Give it with the other game files to read the help here.
 help-close-note = Close the note
 seed-digits = Digits of the seed
 seed-delete = Delete the last digit
@@ -400,19 +409,37 @@ apple-files-choose = Choose…
 apple-files-choose-folder = Choose the game folder
 apple-files-choose-prompt = Choose the game files, or the folder of the game.
 apple-files-drop-folder = Drop the game folder
-apple-files-drop-from-files = or drop it here from Files
+apple-files-drop-from-files = or drop the folder here from Files
 apple-files-drop-hint = or files, here or on the app icon
 apple-files-needed = Needed
 apple-files-optional = Optional
+apple-files-in-sounds = In the sounds
+apple-files-game-indy = Desktop Adventures
+apple-files-game-yoda = Yoda Stories
 apple-files-added = Added
 apple-files-not-added = Not added
 apple-files-found = { $count } found
 apple-files-cannot-read = The game files cannot be read: { $error }
 apple-files-none = There are no game files there.
 apple-files-refused = These files are damaged or are not from the game: { $files }
+apple-files-mixed-title = Files of two games
+apple-files-mixed-intro = The game data and the program must be from the same game.
+apple-files-mixed-drop = Drop the files of one game
+apple-files-mixed-choose = Choose the files of one game
+apple-files-not-used = Not used: { $file }
+apple-files-from-indy = It is from Desktop Adventures.
+apple-files-from-yoda = It is from Yoda Stories.
+apple-files-choice-title = Two games found
+apple-files-choice-intro = Choose one. The app keeps the files of one game at a time.
+apple-files-choice-needed = Data, program
+apple-files-choice-sounds = sounds: { $count }
+apple-files-choice-music = music: { $count }
+apple-files-choice-help = help
+apple-files-use = Use this game
+apple-files-change-folder = Change folder…
 
 ## The Apple TV app (apple/tvOS, Swift), as the other `apple-` texts.
-apple-tv-missing-files = The game files are missing: desktop.daw (or desktop.da_) and deskadv.exe (or deskadv.ex_), with the sounds and the help of their folder.
+apple-tv-missing-files = The game files are missing. Add desktop.daw and deskadv.exe, or yodesk.dta and yodesk.exe, with the sounds and the help of their folder.
 
 ## The files screen of the web page (web/). The page gets them from the WebAssembly module.
 web-files-title = Add the game files
@@ -472,7 +499,7 @@ share-files-starting = Starting…
 share-files-failed = The files cannot be shared: { $error }
 share-files-no-network = this device has no network
 options-link-share-files = Share files…
-apple-tv-share-missing = The game files are not on this Apple TV. On a phone or a computer on the same network, scan the code or open the address, and add the files desktop.daw and deskadv.exe of the original game. Then press Play.
+apple-tv-share-missing = The game files are not on this Apple TV. On a phone or a computer on the same network, scan the code or open the address, and add the files of the original game: desktop.daw and deskadv.exe, or yodesk.dta and yodesk.exe. Then press Play.
 apple-tv-share-code = Code: { $code }
 web-share-title = Desktop Stories files
 web-share-code-prompt = Type the code that the TV shows:

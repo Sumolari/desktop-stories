@@ -1,0 +1,14 @@
+# Words of the game texts that are a wrong translation. The front end shows the text of an action
+# of a zone with `to` in place of `from`. The droid of these texts is an explosive mine and not a
+# miner, and the droid of zone 268 has the name of its tile in names.toml.
+[[correction]]
+zone = 73
+action = 2
+from = "Androide Minero"
+to = "Droide mina"
+
+[[correction]]
+zone = 268
+action = 21
+from = "androide herramienta"
+to = "droide herramienta"

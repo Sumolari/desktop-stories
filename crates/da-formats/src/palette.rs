@@ -58,13 +58,16 @@ impl Palette {
     /// Returns an error when no block, or more than one block, has the shape of a palette.
     pub fn find_in_executable(exe: &[u8]) -> Result<(usize, Self), Error> {
         let quick = QuickCheck::new(exe);
-        let candidates: Vec<(usize, &[u8; PALETTE_LEN])> = exe
+        let mut candidates: Vec<(usize, &[u8; PALETTE_LEN])> = exe
             .windows(PALETTE_LEN)
             .enumerate()
             .filter(|(offset, _)| quick.can_be_palette(*offset))
             .filter_map(|(offset, block)| Some((offset, block.first_chunk::<PALETTE_LEN>()?)))
             .filter(|(_, block)| looks_like_palette(block))
             .collect();
+        if candidates.len() > 1 {
+            candidates.retain(|(_, block)| is_from_black_to_white(block));
+        }
         match candidates.as_slice() {
             [] => Err(Error::NotFound),
             [(offset, block)] => Ok((*offset, Self::from_bgrx(block))),
@@ -116,6 +119,12 @@ impl QuickCheck {
     }
 }
 
+/// The first and the last color of a Windows palette. A 32-bit program has other data with
+/// the shape of a palette, but not with these two colors.
+fn is_from_black_to_white(block: &[u8; PALETTE_LEN]) -> bool {
+    block.starts_with(&[0; ENTRY_LEN]) && block.ends_with(&[0xFF, 0xFF, 0xFF, 0])
+}
+
 fn looks_like_palette(block: &[u8; PALETTE_LEN]) -> bool {
     let (entries, _) = block.as_chunks::<ENTRY_LEN>();
     if entries.iter().any(|entry| entry[3] != 0) {
@@ -159,6 +168,18 @@ mod tests {
         let (offset, palette) = Palette::find_in_executable(&exe).unwrap();
         assert_eq!(offset, 100);
         assert_eq!(palette.color(0), Rgb { r: 2, g: 1, b: 0 });
+    }
+
+    #[test]
+    fn of_two_blocks_the_palette_is_from_black_to_white() {
+        let mut palette = palette_bytes();
+        palette[..ENTRY_LEN].fill(0);
+        palette[PALETTE_LEN - ENTRY_LEN..].copy_from_slice(&[0xFF, 0xFF, 0xFF, 0]);
+        let mut exe = palette_bytes();
+        exe.extend([0xAA; 100]);
+        exe.extend(palette);
+        let (offset, _) = Palette::find_in_executable(&exe).unwrap();
+        assert_eq!(offset, PALETTE_LEN + 100);
     }
 
     #[test]

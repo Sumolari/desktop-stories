@@ -1,15 +1,10 @@
 import Foundation
 import UniformTypeIdentifiers
 
-/// The files of the original game. The app does not include them: debug builds copy the
-/// files of `binary/` into the app (folder `GameFiles`), and else the player chooses them
-/// once, and the app keeps a copy in its own folder.
+/// The files of an original game. The app does not include them: debug builds copy the
+/// files of a folder of `binary/` into the app (folder `GameFiles`), and else the player
+/// chooses them once, and the app keeps a copy in its own folder.
 struct GameFiles {
-    /// The game data, `desktop.daw` or its packed form `desktop.da_`.
-    static let dataNames = ["desktop.daw", "desktop.da_"]
-    /// The program, `deskadv.exe` or its packed form `deskadv.ex_`.
-    static let programNames = ["deskadv.exe", "deskadv.ex_"]
-
     /// The folders with game files, in the order of use: the files that the player gave win.
     static var folders: [URL] {
         [storedFolder] + [bundledFolder].compactMap { $0 }
@@ -195,7 +190,7 @@ struct GameFiles {
     static let contentTypes: [UTType] = extensions.compactMap { UTType(filenameExtension: $0) }
 
     /// The extensions of the files that the game can use, unpacked and packed.
-    static let extensions = ["daw", "exe", "wav", "mid", "hlp", "drv", "vxd"]
+    static let extensions = ["daw", "dta", "exe", "wav", "mid", "hlp", "drv", "vxd"]
         .flatMap { [$0, String($0.dropLast()) + "_"] }
 
     /// Whether the game can use a file with the extension of `url` (in any case).
@@ -205,6 +200,9 @@ struct GameFiles {
 
     /// The files of one folder by their lowercase names.
     let files: [String: URL]
+    /// The game data and the program, of the game that has both, else the one that is there.
+    let data: URL?
+    let program: URL?
 
     /// The files of the first folder that has the game data and the program.
     static func find() -> GameFiles? {
@@ -220,55 +218,36 @@ struct GameFiles {
     init(folder: URL) {
         let urls = (try? FileManager.default.contentsOfDirectory(
             at: folder, includingPropertiesForKeys: nil)) ?? []
-        files = Dictionary(
+        let files = Dictionary(
             urls.map { ($0.lastPathComponent.lowercased(), $0) },
             uniquingKeysWith: { first, _ in first })
+        self.files = files
+        let needed = neededGameFiles().map { names in names.map { Self.file(named: $0, in: files) } }
+        let game = needed.first { !$0.contains(nil) } ?? needed.first { $0.contains { $0 != nil } }
+        data = game?[0]
+        program = game?[1]
     }
-
-    var data: URL? { Self.dataNames.lazy.compactMap { files[$0] }.first }
-    var program: URL? { Self.programNames.lazy.compactMap { files[$0] }.first }
 
     /// The file with the unpacked name `name`, or its packed form: the last letter of the
     /// extension is `_` (for example `push.wa_` for `push.wav`).
     func file(named name: String) -> URL? {
-        if let url = files[name] {
-            return url
-        }
-        return files[String(name.dropLast()) + "_"]
+        Self.file(named: name, in: files)
     }
 
-    /// What the files screen and Options show of the files: the names of the game data, the
-    /// program and the help, if there, and the counts of the sound and music files.
-    struct Given {
-        let data: String?
-        let program: String?
-        let sounds: Int
-        let music: Int
-        let help: String?
-
-        /// The game can start: both needed files are there.
-        var ready: Bool { data != nil && program != nil }
+    private static func file(named name: String, in files: [String: URL]) -> URL? {
+        files[name] ?? files[String(name.dropLast()) + "_"]
     }
 
-    /// The files that the game can read.
-    var given: Given { given(known: []) }
+    /// The files that the game can read, for the files screen and Options.
+    var given: UiGameFiles { given(known: []) }
 
     /// [`given`], with the files of `known` (lowercase names) taken as good without a check:
     /// the files that the game read already.
-    func given(known: Set<String>) -> Given {
+    func given(known: Set<String>) -> UiGameFiles {
         let names = files.filter {
             known.contains($0.key) || Self.check($0.key, at: $0.value) == true
         }.keys
-        func name(_ url: URL?) -> String? {
-            url.map { $0.lastPathComponent.lowercased() }.flatMap { names.contains($0) ? $0 : nil }
-        }
-        func count(_ extensions: [String]) -> Int {
-            names.filter { extensions.contains(URL(fileURLWithPath: $0).pathExtension) }.count
-        }
-        return Given(
-            data: name(data), program: name(program),
-            sounds: count(["wav", "wa_"]), music: count(["mid", "mi_"]),
-            help: name(file(named: "deskadv.hlp")))
+        return givenGameFiles(names: names.sorted())
     }
 
     /// Whether the game can read the file; nil when it has no use for a file with this name.
@@ -281,17 +260,18 @@ struct GameFiles {
         var copied = 0
         /// The names of the files that the game cannot read.
         var refused: Set<String> = []
-
-        static func += (all: inout Stored, more: Stored) {
-            all.copied += more.copied
-            all.refused.formUnion(more.refused)
-        }
+        /// Two complete games: the app kept none of the files of `waiting` until the player
+        /// chooses a game.
+        var choice: [UiGameFiles] = []
+        var waiting: [URL] = []
+        /// A file of an other game, which the app did not keep.
+        var notUsed: String?
 
         /// What the player must know, if anything.
         var problem: String? {
             let shown = 3
             if refused.isEmpty {
-                return copied == 0 ? Texts.text("apple-files-none") : nil
+                return copied == 0 && choice.isEmpty && notUsed == nil ? Texts.text("apple-files-none") : nil
             }
             let names = refused.sorted().prefix(shown).joined(separator: ", ")
             return Texts.text("apple-files-refused", refused.count > shown ? names + "…" : names)
@@ -300,47 +280,142 @@ struct GameFiles {
 
     /// Copies the game files that the player gave (dropped or chosen files, and the game
     /// files in dropped or chosen folders, with their subfolders) into `folder`. Other
-    /// files, and those that the game cannot read, stay out.
+    /// files, and those that the game cannot read, stay out; `arrangeGameFiles` decides which
+    /// of the others stay. `chosen`: the answer of the player to `Stored.choice`.
     @discardableResult
-    static func store(_ urls: [URL], in folder: URL = storedFolder) -> Stored {
+    static func store(
+        _ urls: [URL], in folder: URL = storedFolder, chosen: UiGame? = nil
+    ) -> Stored {
         let manager = FileManager.default
         try? manager.createDirectory(at: folder, withIntermediateDirectories: true)
         var stored = Stored()
-        for url in urls {
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer {
-                if scoped { url.stopAccessingSecurityScopedResource() }
+        let scoped = urls.filter { $0.startAccessingSecurityScopedResource() }
+        defer { scoped.forEach { $0.stopAccessingSecurityScopedResource() } }
+        let valid = urls.enumerated().flatMap { index, url in
+            gameFiles(at: url).map { (path: "\(index)/\($0.path)", url: $0.url) }
+        }.filter { file in
+            let name = file.url.lastPathComponent.lowercased()
+            let valid = check(name, at: file.url)
+            if valid == false {
+                stored.refused.insert(name)
             }
-            for file in gameFiles(at: url) {
-                let name = file.lastPathComponent.lowercased()
-                guard let valid = check(name, at: file) else { continue }
-                guard valid else {
-                    stored.refused.insert(name)
-                    continue
+            return valid == true
+        }
+        let arranged = arrangeGameFiles(
+            kept: Array(GameFiles(folder: folder).files.keys), new: valid.map(\.path), chosen: chosen)
+        for old in arranged.remove {
+            try? manager.removeItem(at: folder.appendingPathComponent(old))
+        }
+        for index in arranged.keep {
+            let file = valid[Int(index)].url
+            let target = folder.appendingPathComponent(file.lastPathComponent.lowercased())
+            do {
+                if manager.fileExists(atPath: target.path) {
+                    try manager.removeItem(at: target)
                 }
-                let target = folder.appendingPathComponent(name)
-                do {
-                    if manager.fileExists(atPath: target.path) {
-                        try manager.removeItem(at: target)
-                    }
-                    try manager.copyItem(at: file, to: target)
-                    stored.copied += 1
-                } catch {
-                    print("game files: \(file.lastPathComponent) not copied (\(error))")
-                }
+                try manager.copyItem(at: file, to: target)
+                stored.copied += 1
+            } catch {
+                print("game files: \(file.lastPathComponent) not copied (\(error))")
             }
         }
+        stored.choice = arranged.choice
+        stored.waiting = arranged.choice.isEmpty ? [] : urls
+        stored.notUsed = arranged.notUsed
         return stored
     }
 
     /// The game files at `url`: the file itself, or the files in the folder and its
-    /// subfolders.
-    private static func gameFiles(at url: URL) -> [URL] {
+    /// subfolders, each with its path from `url`.
+    private static func gameFiles(at url: URL) -> [(path: String, url: URL)] {
         let isFolder = (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
-        guard isFolder else { return isGameFile(url) ? [url] : [] }
-        let found = FileManager.default.enumerator(
+        guard isFolder else {
+            return isGameFile(url) ? [(url.lastPathComponent, url)] : []
+        }
+        guard let found = FileManager.default.enumerator(
             at: url, includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsHiddenFiles, .skipsPackageDescendants])
-        return (found?.allObjects as? [URL] ?? []).filter(isGameFile)
+            options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return [] }
+        var files: [(path: String, url: URL)] = []
+        while let file = found.nextObject() as? URL {
+            if isGameFile(file) {
+                files.append((file.pathComponents.suffix(found.level).joined(separator: "/"), file))
+            }
+        }
+        return files
     }
+
+    /// Copies the game files at `url` to `folder`, with their subfolders, for files that are
+    /// there only for a short time.
+    static func keepForNow(_ url: URL, in folder: URL) {
+        let manager = FileManager.default
+        for file in gameFiles(at: url) {
+            let target = folder.appendingPathComponent(file.path)
+            try? manager.createDirectory(
+                at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? manager.copyItem(at: file.url, to: target)
+        }
+    }
+}
+
+/// What the files screen shows.
+struct FilesState {
+    /// Files of two games change the texts and the buttons of the screen.
+    enum Kind { case list, mixed, choice }
+
+    var given: UiGameFiles
+    var stored = GameFiles.Stored()
+    var error: String?
+
+    var kind: Kind { !stored.choice.isEmpty ? .choice : given.mixed ? .mixed : .list }
+    /// The game that gives the colors.
+    var game: UiGame? { kind == .choice ? nil : given.game }
+    /// The title and the text under it.
+    func header(changes: Bool, intro: String) -> (title: String, text: String) {
+        switch kind {
+        case .choice:
+            (Texts.text("apple-files-choice-title"), Texts.text("apple-files-choice-intro"))
+        case .mixed:
+            (Texts.text("apple-files-mixed-title"), Texts.text("apple-files-mixed-intro"))
+        case .list where changes:
+            (Texts.text("apple-files-change-title"), Texts.text("apple-files-change-intro"))
+        case .list:
+            (Texts.text("apple-files-title"), intro)
+        }
+    }
+
+    /// The games of the mixed files with their names, or the file that has no use.
+    var notes: [(game: UiGame, lines: [String])] {
+        guard error == nil else { return [] }
+        switch kind {
+        case .choice: return []
+        case .mixed: return [UiGame.indianaJones, .yodaStories].map { ($0, [$0.name]) }
+        case .list:
+            guard let file = stored.notUsed, let game = gameOfFile(name: file) else { return [] }
+            let from = switch game {
+            case .indianaJones: Texts.text("apple-files-from-indy")
+            case .yodaStories: Texts.text("apple-files-from-yoda")
+            }
+            return [(game, [Texts.text("apple-files-not-used", file), from])]
+        }
+    }
+}
+
+extension UiGameFiles {
+    /// The game can start: both needed files are there.
+    var ready: Bool { game != nil && data != nil && program != nil }
+
+    /// The game data is from one game and the program from the other.
+    var mixed: Bool { game == nil && data != nil && program != nil }
+
+    /// What a complete game has, for its card.
+    var contents: String {
+        var words = [Texts.text("apple-files-choice-needed")]
+        if sounds > 0 { words.append(Texts.text("apple-files-choice-sounds", String(sounds))) }
+        if music > 0 { words.append(Texts.text("apple-files-choice-music", String(music))) }
+        if help != nil { words.append(Texts.text("apple-files-choice-help")) }
+        return words.joined(separator: ", ")
+    }
+
+    /// The game of the needed file `name` when the files are mixed.
+    func mixedGame(of name: String) -> UiGame? { mixed ? gameOfFile(name: name) : nil }
 }

@@ -1,6 +1,7 @@
-# The speakers of the journal and its bubbles (answer A50). The game data has a name for
-# some tiles only, and some of those names are of a place or a thing. The user chose these
-# names; they are Spanish, as the texts of the game.
+# The speakers of the journal and its bubbles (answer A50). Their names are in names.toml of
+# each language.
+
+hero_name = "Indy"
 
 # The tiles that show the hero while the hero is hidden (the hero thinks, or a tile stands
 # in for the hero): their texts are of the hero.
@@ -25,23 +26,6 @@ speaks_as = [
 character_speaks_as = [
     { character = "BanditoHard", as = 493 },
     { character = "NaziSSit", as = 1102 },
-]
-
-# The names of tiles that have no name in the data, or a name that is not of the speaker.
-# These names come before the names of the data.
-tile_names = [
-    { tile = 180, name = "Xorzxees" },
-    { tile = 462, name = "Marcus Brody" },
-    { tile = 493, name = "Bandido" },
-    { tile = 537, name = "Bandido a caballo" },
-    { tile = 585, name = "José" },
-    { tile = 688, name = "Soldado" },
-    { tile = 900, name = "Forajido" },
-    { tile = 1005, name = "Estatua" },
-    { tile = 1062, name = "Esqueleto" },
-    { tile = 1101, name = "Viajero espacial" },
-    { tile = 1102, name = "Oficial" },
-    { tile = 1120, name = "Amigo de padre" },
 ]
 
 # The speakers of the desk texts of Marcus (the "extra" text, then the "offer" text of the

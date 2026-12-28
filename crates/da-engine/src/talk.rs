@@ -15,11 +15,12 @@
 //!   the character says the "request" text of the cell's puzzle, a space and the "offer"
 //!   text of the next puzzle of the chain; when it is solved, the "thanks" text.
 
-use da_formats::GameData;
 use da_formats::puzzle::Puzzle;
+use da_formats::{GameData, GameKind};
 
 use crate::controls::{CELL, Point};
 use crate::generator::Cell;
+use crate::rules::Rules;
 use crate::script::Message;
 use crate::world::{GameEnd, OBJECT_LAYER, Position, World, cell_number};
 
@@ -28,8 +29,11 @@ const MARCUS_DESK: u16 = 794;
 /// "Marcus Brody", on the object layer at [`MARCUS_SEAT`] while Marcus is in his office.
 const MARCUS_BRODY: u16 = 791;
 const MARCUS_SEAT: Position = Position { x: 4, y: 1 };
-/// The kind of the start cell of the world map.
-const START_CELL_KIND: u16 = 11;
+/// The giver of the goal in Yoda Stories, and the character that takes that place for one
+/// goal (0x408990).
+const YODA: u16 = 780;
+const YODA_IS_AWAY: u16 = 2034;
+const GOAL_WITHOUT_YODA: u16 = 189;
 /// Strings of the program after a won game: Marcus in his office says the first, else the
 /// hero says the second.
 const WELL_DONE: u16 = 0xE00B;
@@ -49,14 +53,17 @@ pub(crate) fn talk(world: &World, game: &GameData, cell: Position) -> Option<Mes
             .flatten()
             .and_then(|number| game.puzzles.get(&number))
     };
-    if tile == MARCUS_DESK {
-        if current.kind != Some(START_CELL_KIND) {
+    let puzzles = map.puzzles(&current);
+    if gives_goal(game, map.goal, tile) {
+        if current.kind != Some(Rules::of(game.kind).goal_giver_kind) {
             return None;
         }
-        let goal = puzzle(map.gate_puzzles.last())?;
-        let marcus_in_office =
-            world.zone_state().tile(MARCUS_SEAT, OBJECT_LAYER) == Some(MARCUS_BRODY);
-        let anchor = if marcus_in_office {
+        let goal = puzzle(puzzles.last())?;
+        let marcus_in_office = game.kind == GameKind::Indy
+            && world.zone_state().tile(MARCUS_SEAT, OBJECT_LAYER) == Some(MARCUS_BRODY);
+        let anchor = if tile == YODA && game.kind == GameKind::Yoda {
+            world.cell_anchor(cell_number(cell.x), cell_number(cell.y))
+        } else if marcus_in_office {
             let below = world.cell_anchor(cell_number(cell.x), cell_number(cell.y));
             Point {
                 x: below.x,
@@ -67,7 +74,7 @@ pub(crate) fn talk(world: &World, game: &GameData, cell: Position) -> Option<Mes
         };
         if current.solved {
             let text = if world.ended == Some(GameEnd::Won) {
-                let string = if marcus_in_office {
+                let string = if marcus_in_office || game.kind == GameKind::Yoda {
                     WELL_DONE
                 } else {
                     MARCUS_CAN_GO_HOME
@@ -79,30 +86,44 @@ pub(crate) fn talk(world: &World, game: &GameData, cell: Position) -> Option<Mes
             return Some(game_dialog(anchor, text, None));
         }
         let text = goal.extra.clone();
-        let item = puzzle(map.gate_puzzles.first()).map(|first| first.item);
+        let item = puzzle(puzzles.first()).map(|first| first.item);
         return Some(game_dialog(anchor, text, item.map(|item| (item, cell))));
     }
     let gate_index = current.gate?;
     if current.hotspot_item != Some(tile) {
         return None;
     }
-    let this = puzzle(map.gate_puzzles.get(gate_index))?;
+    let this = puzzle(puzzles.get(gate_index))?;
     let text = if current.solved {
         this.thanks.clone()
     } else {
-        let offer = puzzle(map.gate_puzzles.get(gate_index + 1)).map_or("", |next| &next.offer);
+        let offer = puzzle(puzzles.get(gate_index + 1)).map_or("", |next| &next.offer);
         format!("{}{SEPARATOR}{offer}", this.request)
     };
     let anchor = world.cell_anchor(cell_number(cell.x), cell_number(cell.y));
     Some(game_dialog(anchor, text, None))
 }
 
-/// The character tiles that [`talk`] lets speak in the world cell `cell`: Marcus Brody in
-/// the start cell, and the character item of a gate cell.
-pub(crate) fn speakers(cell: &Cell) -> Vec<u16> {
-    let marcus = (cell.kind == Some(START_CELL_KIND)).then_some(MARCUS_BRODY);
+/// A bump into `tile` starts the talk about the goal. `goal` is the goal puzzle.
+#[must_use]
+pub fn gives_goal(game: &GameData, goal: u16, tile: u16) -> bool {
+    match game.kind {
+        GameKind::Indy => tile == MARCUS_DESK,
+        GameKind::Yoda => tile == YODA || (tile == YODA_IS_AWAY && goal == GOAL_WITHOUT_YODA),
+    }
+}
+
+/// The character tiles that [`talk`] lets speak in the world cell `cell`: the giver of the
+/// goal in the start cell, and the character item of a gate cell.
+pub(crate) fn speakers(game: &GameData, cell: &Cell) -> Vec<u16> {
+    let rules = Rules::of(game.kind);
+    let starts_here = match game.kind {
+        GameKind::Indy => cell.kind == Some(rules.goal_giver_kind),
+        GameKind::Yoda => cell.hotspot_item == Some(rules.goal_giver_face),
+    };
+    let giver = starts_here.then_some(rules.goal_giver_face);
     let gate_character = cell.gate.and(cell.hotspot_item);
-    marcus.into_iter().chain(gate_character).collect()
+    giver.into_iter().chain(gate_character).collect()
 }
 
 fn game_dialog(anchor: Point, text: String, gives: Option<(u16, Position)>) -> Message {
@@ -155,6 +176,7 @@ mod tests {
             extra: format!("{name} extra"),
             fifth_text: String::new(),
             item,
+            second_item: None,
         }
     }
 
@@ -198,13 +220,14 @@ mod tests {
             goal_item: None,
             gate_puzzles: vec![Some(FIRST_PUZZLE), Some(GOAL_PUZZLE)],
             score_weight: 0,
+            yoda: None,
         });
         (game, state, target)
     }
 
     fn start_cell(solved: bool) -> Cell {
         Cell {
-            kind: Some(START_CELL_KIND),
+            kind: Some(Rules::of(GameKind::Indy).goal_giver_kind),
             solved,
             ..Cell::default()
         }

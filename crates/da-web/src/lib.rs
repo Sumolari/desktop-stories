@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use da_formats::GameData;
 use da_frontend::{
-    AUDIO_RATE, Autoplay, BENCHMARK_SEEDS, DRIVER_FILES, HELP_FILE, Play, Request, Synthesizer,
+    AUDIO_RATE, Autoplay, BENCHMARK_SEEDS, DRIVER_FILES, FileNames, Play, Request, Synthesizer,
 };
 use da_input::{Device, GamepadPoller};
 use wasm_bindgen::prelude::*;
@@ -185,6 +185,12 @@ impl WebGame {
         self.play.world_file_now()
     }
 
+    /// Whether `bytes` is a world file of this game, and not of an other one.
+    #[must_use]
+    pub fn is_world_of_this_game(&self, bytes: &[u8]) -> bool {
+        self.play.is_world_of_this_game(bytes)
+    }
+
     /// "Abrir Mundo" with the bytes of the file that the player chose.
     pub fn open_world(&mut self, bytes: &[u8], time_ms: f64) {
         self.play.open_world(bytes, duration(time_ms));
@@ -219,6 +225,22 @@ impl WebGame {
     #[must_use]
     pub fn check_game_file(name: &str, bytes: &[u8]) -> Option<bool> {
         da_frontend::check_game_file(name, bytes)
+    }
+
+    /// The names of the game data and the program of each game, unpacked, one pair after the
+    /// other.
+    #[must_use]
+    pub fn needed_file_names() -> Vec<String> {
+        FileNames::ALL
+            .iter()
+            .flat_map(|names| [names.data.to_owned(), names.program.to_owned()])
+            .collect()
+    }
+
+    /// The name of the program file of this game, unpacked.
+    #[must_use]
+    pub fn program_file_name(&self) -> String {
+        self.play.file_names().program.to_owned()
     }
 
     /// The names of the sound and music files that the game can use, in lowercase and
@@ -332,11 +354,11 @@ impl WebGame {
         Ok(())
     }
 
-    /// The name of the help file of "Cómo Jugar" (F1), unpacked. Give the file, also in
-    /// its packed form (`deskadv.hl_`), to [`WebGame::add_help_file`].
+    /// The name of the help file of the game, unpacked. Give the file, also in its packed form
+    /// (`deskadv.hl_`), to [`WebGame::add_help_file`].
     #[must_use]
-    pub fn help_file_name() -> String {
-        HELP_FILE.to_owned()
+    pub fn help_file_name(&self) -> String {
+        self.play.file_names().help.to_owned()
     }
 
     /// Takes the help file of "Cómo Jugar" (F1).
@@ -421,7 +443,7 @@ mod tests {
         let game = WebGame::with_play(Play::new(data, 0));
         assert!(game.sound_files().contains(&"push.wav".to_owned()));
         assert_eq!(WebGame::driver_file_names(), ["msadlib.drv", "sb16.vxd"]);
-        assert_eq!(WebGame::help_file_name(), "deskadv.hlp");
+        assert_eq!(game.help_file_name(), "deskadv.hlp");
         assert_eq!(WebGame::world_file_name(), "SAVEGAME.WLD");
         assert_eq!(
             WebGame::sound_font_file_name(),

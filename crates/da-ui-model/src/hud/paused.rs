@@ -36,19 +36,22 @@ const SAVED_FADE: Duration = Duration::from_millis(400);
 /// A step of the animation of the banner "Game saved".
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SavedLook {
+    /// The text id.
+    pub text: &'static str,
     /// From 0 (above the play area) to 1 (in its place), eased.
     pub slide: f32,
     /// From 1 to 0 at the end.
     pub opacity: f32,
 }
 
-/// The look of the banner "Game saved" `elapsed` after the save, when it shows for `total`.
+/// The look of the banner `elapsed` after its start, when it shows for `total`.
 #[must_use]
-pub fn saved_look(elapsed: Duration, total: Duration) -> SavedLook {
+pub fn saved_look(text: &'static str, elapsed: Duration, total: Duration) -> SavedLook {
     let part =
         |time: Duration, of: Duration| (time.as_secs_f32() / of.as_secs_f32()).clamp(0.0, 1.0);
     let left = total.saturating_sub(elapsed);
     SavedLook {
+        text,
         slide: 1.0 - (1.0 - part(elapsed, SAVED_SLIDE)).powi(3),
         opacity: part(left, SAVED_FADE),
     }
@@ -72,7 +75,8 @@ pub fn build_blur(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     out.push_part(part_id::PAUSED_BLUR, area, vec![blur]);
 }
 
-/// The banner "Game saved" at the top of the play area, for a short time after a save. It
+/// The banner "Game saved" at the top of the play area, for a short time after a save; also
+/// for a cheat, with its own text. It
 /// takes no input.
 pub fn build_saved(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     let (Some(look), Some(view)) = (state.saved, ctx.region(Region::View)) else {
@@ -80,7 +84,7 @@ pub fn build_saved(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     };
     let line = Text::new(
         ctx,
-        da_i18n::text("hud-saved"),
+        da_i18n::text(look.text),
         FontRole::UiBold,
         TEXT_CSS,
         crate::theme::text::LIGHT,
@@ -147,7 +151,7 @@ pub fn build_saved(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     items.push(DrawItem::PopClip);
     out.push_part(part_id::SAVED, area.round_out(), items);
     let mut node = A11yNode::new(widget_id::SAVED, A11yRole::Label)
-        .with_name(da_i18n::text("hud-saved"))
+        .with_name(da_i18n::text(look.text))
         .with_bounds(banner.round_out());
     node.live = Some(A11yLive::Polite);
     out.a11y.push(node);

@@ -53,13 +53,15 @@
 //! - The original reads past the end of a short file, and its door trees have no limit.
 //!   The engine refuses such files.
 
+mod yoda;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
-use da_formats::GameData;
 use da_formats::tile::TILE_SIZE;
 use da_formats::zone_extras::{Hotspot, hotspot_kind};
+use da_formats::{GameData, GameKind};
 
 use crate::controls::{Heading, Pose};
 use crate::generator::{self, CELLS, Point};
@@ -70,6 +72,7 @@ use crate::world::{
     Health, Hero, PlacedCharacter, Position, Shot, World, WorldMap, WorldParts, ZoneChanges,
     ZoneState,
 };
+use crate::yoda::CharacterMind;
 
 /// The first 9 bytes of a world file. "Abrir Mundo" shows string [`NOT_A_WORLD`] for a
 /// file without them.
@@ -107,6 +110,15 @@ impl fmt::Display for WorldFileError {
 
 impl std::error::Error for WorldFileError {}
 
+/// Whether `file` starts as a world file of `game`.
+#[must_use]
+pub fn is_of(game: GameKind, file: &[u8]) -> bool {
+    file.starts_with(match game {
+        GameKind::Indy => HEADER,
+        GameKind::Yoda => yoda::HEADER,
+    })
+}
+
 /// Whether "Guardar Mundo" writes a file now. The original does nothing in the timer
 /// modes 1, 6, 7 and 11, after the end of the game (`+0x50`), and when the hero is
 /// dead. A text or the map is modal in the original, so no menu command comes then.
@@ -126,6 +138,9 @@ pub fn can_save(state: &GameState) -> bool {
 /// world is not in `game`.
 #[must_use]
 pub fn save(state: &GameState, game: &GameData) -> Option<Vec<u8>> {
+    if game.kind == GameKind::Yoda {
+        return yoda::save(state, game);
+    }
     let parts = state.world.to_parts();
     let map = parts.map.as_ref()?;
     let mut out = Writer::default();
@@ -179,18 +194,25 @@ pub fn save(state: &GameState, game: &GameData) -> Option<Vec<u8>> {
 /// # Errors
 /// See [`WorldFileError`].
 pub fn load(bytes: &[u8], game: &GameData, random: Random) -> Result<GameState, WorldFileError> {
-    if bytes.get(..HEADER.len()) != Some(HEADER.as_slice()) {
+    let header = match game.kind {
+        GameKind::Indy => HEADER,
+        GameKind::Yoda => yoda::HEADER,
+    };
+    if bytes.get(..header.len()) != Some(header.as_slice()) {
         return Err(WorldFileError::NotAWorld);
     }
     let mut reader = Loader {
         input: Reader {
             bytes,
-            at: HEADER.len(),
+            at: header.len(),
         },
         game,
         zones: BTreeMap::new(),
     };
-    let world = reader.world()?;
+    let world = match game.kind {
+        GameKind::Indy => reader.world()?,
+        GameKind::Yoda => reader.yoda_world()?,
+    };
     let mut state = GameState::from_world(world, random);
     // `seg3:0xD67D`.
     state.replay = true;
@@ -464,9 +486,11 @@ impl Loader<'_> {
                 goal_item,
                 gate_puzzles,
                 score_weight,
+                yoda: None,
             }),
             overlays: Vec::new(),
             score,
+            yoda: None,
         };
         World::from_parts(parts).ok_or(WorldFileError::Unknown("zone"))
     }
@@ -492,6 +516,7 @@ impl Loader<'_> {
             visited,
             solved,
             finished,
+            ..generator::Cell::default()
         })
     }
 
@@ -585,7 +610,8 @@ impl Loader<'_> {
 
     /// `seg5:0x7AE` on the zone of a cell that is not visited.
     fn draw_items(&mut self, zone: u16) -> Result<(), WorldFileError> {
-        self.zone(zone)?.draw_hotspot_items();
+        let game = self.game;
+        self.zone(zone)?.draw_hotspot_items(game);
         Ok(())
     }
 }
@@ -625,6 +651,7 @@ fn read_placement(input: &mut Reader<'_>) -> Result<PlacedCharacter, WorldFileEr
         retreating,
         rolling,
         roll_frame,
+        mind: CharacterMind::default(),
     })
 }
 

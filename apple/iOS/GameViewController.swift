@@ -128,23 +128,31 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
 
     /// The files of the original game are not in the app: the player gives them once (a
     /// drop on the files screen, or the file box), and the app keeps a copy.
-    private func showFiles(error: String? = nil) {
-        if filesView == nil {
-            let files = FilesView(changes: session != nil, folder: givenFolder)
-            files.onDropped = { [weak self] stored in self?.gave(stored) }
+    private func showFiles(error: String? = nil, stored: GameFiles.Stored = .init()) {
+        let state = FilesState(
+            given: GameFiles(folder: givenFolder).given, stored: stored, error: error)
+        if filesView == nil || Palette.game != state.game || filesView?.kind != state.kind {
+            Palette.game = state.game
+            let old = filesView
+            let files = FilesView(changes: session != nil, state: state)
+            files.onFiles = { [weak self] urls, game in self?.gave(urls, chosen: game) }
             files.onChoose = { [weak self] in self?.chooseFiles() }
-            files.onPlay = { [weak self] in self?.start() }
+            files.onPlay = old?.onPlay ?? { [weak self] in self?.start() }
+            files.onCancel = old?.onCancel ?? {}
             files.frame = view.bounds
             files.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            old?.removeFromSuperview()
             view.addSubview(files)
             filesView = files
         }
-        filesView?.show(GameFiles(folder: givenFolder).given, error: error)
+        filesView?.show(state)
     }
 
-    /// The checklist shows the files that the app keeps now. Play starts the game.
-    private func gave(_ stored: GameFiles.Stored) {
-        showFiles(error: stored.problem)
+    /// The app keeps the game files in `urls`, and the checklist shows them. Play starts the
+    /// game.
+    private func gave(_ urls: [URL], chosen: UiGame? = nil) {
+        let stored = GameFiles.store(urls, in: givenFolder, chosen: chosen)
+        showFiles(error: stored.problem, stored: stored)
     }
 
     /// The file box, for files and folders. The files stay in place (a folder cannot be
@@ -153,8 +161,7 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
     private func chooseFiles() {
         pick(types: GameFiles.contentTypes + [.folder], many: true, asCopy: false, done: {
             [weak self] urls in
-            guard let self else { return }
-            self.gave(GameFiles.store(urls, in: self.givenFolder))
+            self?.gave(urls)
         }, cancel: {})
     }
 

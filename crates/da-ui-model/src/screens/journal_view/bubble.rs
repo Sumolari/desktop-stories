@@ -14,7 +14,7 @@ use super::people::{RichLines, face, rich_text};
 use crate::a11y::{A11yLive, A11yNode, A11yRole};
 use crate::hit::HitRegion;
 use crate::hud::Symbol;
-use crate::hud::bubble::{bounds_of, paper_fill_cover, torn_paper, torn_with_tail};
+use crate::hud::bubble::{bounds_of, paper_fill_cover, paper_outline, paper_with_tail};
 use crate::hud::draw::{Ctx, LINE_HEIGHT_EM, Text, boxed, hit, shadow};
 use crate::hud::tile_source;
 use crate::input::detect::InputKind;
@@ -312,13 +312,13 @@ pub fn build(ctx: &Ctx<'_>, input: &BubbleInput<'_>) -> BubbleOut {
     let mut items = Vec::new();
     // The paper and the chevron are one shape: one outline, one paper fill.
     let points = match tail {
-        Tail::Vertical { tip_x, below } => torn_with_tail(paper_rect, tip_x, below, k),
+        Tail::Vertical { tip_x, below } => paper_with_tail(ctx.skin(), paper_rect, tip_x, below, k),
         // The chevron of a bubble above, on the paper with x and y swapped: its right side.
-        Tail::Right { tip_y } => torn_with_tail(swapped(paper_rect), tip_y, false, k)
+        Tail::Right { tip_y } => paper_with_tail(ctx.skin(), swapped(paper_rect), tip_y, false, k)
             .into_iter()
             .map(|point| PointF::new(point.y, point.x))
             .collect(),
-        Tail::None => torn_paper(paper_rect),
+        Tail::None => paper_outline(ctx.skin(), paper_rect),
     };
     let cover = bounds_of(&points);
     let paper = Shape::Polygon(points);

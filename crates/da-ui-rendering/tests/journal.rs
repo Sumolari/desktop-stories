@@ -11,7 +11,7 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -139,7 +139,7 @@ fn fake_lines() -> Vec<JournalEntry> {
             zone: u16::try_from(cell).unwrap(),
             map_cell: Some(cell),
             speaker,
-            name: None,
+            name: (speaker == Speaker::Hero).then(|| "Indy".to_owned()),
             text: text.to_owned(),
             request: false,
             item: None,
@@ -257,7 +257,8 @@ fn build(shot: &Shot<'_>) -> (JournalOut, Rc<Text>) {
         item_name: &|_| String::new(),
         teleports: &[],
         mention_named: &|_| None,
-        face: &speaker_tile,
+        written_names: &[],
+        face: &|speaker| speaker_tile(speaker, Some(93)),
         focus_look: None,
     };
     let mut screen = JournalScreen::new();
@@ -505,7 +506,7 @@ fn journal_people_390x844() {
 #[test]
 #[ignore = "needs the original game files in binary/"]
 fn journal_original_1440x900() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+    let root = da_test_data::INDY_SPANISH.folder();
     let read = |name: &str| std::fs::read(root.join(name)).expect("an original game file");
     let game = da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_"))
         .expect("the game data");

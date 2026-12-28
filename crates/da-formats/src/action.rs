@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::bytes::read_u16_le;
-use crate::text::decode_windows_1252;
+use crate::text::CodePage;
 
 const NONE: u16 = 0xFFFF;
 const MARKER: &[u8; 4] = b"IACT";
@@ -60,7 +60,7 @@ impl std::error::Error for Error {}
 /// # Errors
 /// Returns an error when an action has no marker or the data ends before the end marker.
 pub fn parse_actions(data: &[u8]) -> Result<BTreeMap<u16, Vec<Action>>, Error> {
-    let mut reader = Reader { data, offset: 0 };
+    let mut reader = Reader::new(data, CodePage::Windows1252);
     let mut zones = BTreeMap::new();
     loop {
         let zone = reader.u16()?;
@@ -69,27 +69,55 @@ pub fn parse_actions(data: &[u8]) -> Result<BTreeMap<u16, Vec<Action>>, Error> {
         }
         let count = usize::from(reader.u16()?);
         let actions = (0..count)
-            .map(|action| {
-                if reader.bytes(MARKER.len())? != MARKER {
-                    return Err(Error::MissingMarker { zone, action });
-                }
-                reader.bytes(4)?;
-                Ok(Action {
-                    conditions: reader.commands()?,
-                    instructions: reader.commands()?,
-                })
-            })
+            .map(|action| reader.action(zone, action))
             .collect::<Result<_, _>>()?;
         zones.insert(zone, actions);
     }
 }
 
+/// Reads `count` actions of `zone` from the start of `data`. Gives also their length.
+///
+/// # Errors
+/// Returns an error when an action has no marker or the data ends too early.
+pub(crate) fn parse_list(
+    data: &[u8],
+    zone: u16,
+    count: usize,
+    page: CodePage,
+) -> Result<(Vec<Action>, usize), Error> {
+    let mut reader = Reader::new(data, page);
+    let actions = (0..count)
+        .map(|action| reader.action(zone, action))
+        .collect::<Result<_, _>>()?;
+    Ok((actions, reader.offset))
+}
+
 struct Reader<'a> {
     data: &'a [u8],
     offset: usize,
+    page: CodePage,
 }
 
 impl<'a> Reader<'a> {
+    fn new(data: &'a [u8], page: CodePage) -> Self {
+        Self {
+            data,
+            offset: 0,
+            page,
+        }
+    }
+
+    fn action(&mut self, zone: u16, action: usize) -> Result<Action, Error> {
+        if self.bytes(MARKER.len())? != MARKER {
+            return Err(Error::MissingMarker { zone, action });
+        }
+        self.bytes(4)?;
+        Ok(Action {
+            conditions: self.commands()?,
+            instructions: self.commands()?,
+        })
+    }
+
     fn truncated(&self) -> Error {
         Error::Truncated {
             offset: self.offset,
@@ -121,7 +149,7 @@ impl<'a> Reader<'a> {
                     *argument = self.u16()?.cast_signed();
                 }
                 let text_len = usize::from(self.u16()?);
-                let text = decode_windows_1252(self.bytes(text_len)?);
+                let text = self.page.decode(self.bytes(text_len)?);
                 Ok(Command {
                     opcode,
                     arguments,

@@ -7,11 +7,12 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+da-formats = { path = "../da-formats" }
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 
 [dev-dependencies]
-da-formats = { path = "../da-formats" }
+da-test-data = { path = "../da-test-data" }
 
 [lints]
 workspace = true

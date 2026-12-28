@@ -1,20 +1,23 @@
 //! The screen that asks for the files of the original game (design B of the files screen, as
 //! `apple/macOS/FilesView.swift` and `web/app/files-screen.js`): a drop place with the buttons
-//! of the file boxes, a checklist of the files that the player gave, and Play.
+//! of the file boxes, a checklist of the files that the player gave, and Play. With two complete
+//! games, a card for each game takes the place of the drop place and the checklist.
 //!
 //! The screen has no game yet, so it is not a screen of [`crate::ui::Ui`]: a host shows it in
 //! a small window of its own. Call [`FilesScreen::build`] for the scene (its height is the
 //! height of the content), and [`FilesScreen::event`] for each input.
 
+use crate::game_icon;
 use crate::hud::HudPainter;
 use crate::hud::draw::{Ctx, LINE_HEIGHT_EM, Text, boxed, focus_ring, round_rect};
 use crate::hud::too_small::wrap_words;
 use crate::input::{InputEvent, PointerButton, PointerPhase};
 use crate::layout::{Viewport, compute_layout};
-use crate::theme::{FontRole, done, gold, ink, panel, rgba, text as text_color};
+use crate::skin::Skin;
+use crate::theme::{FontRole, done, faded, gold, ink, panel, rgba, text as text_color};
 use crate::{
-    Dash, DrawItem, FontFamily, IntRect, Layer, LineCap, LineJoin, Paint, Part, PartId, PathCmd,
-    PointF, RectF, Rgba, Scene, Shape, Stroke,
+    Dash, DrawItem, FontFamily, GradientStop, IntRect, Layer, LineCap, LineJoin, Paint, Part,
+    PartId, PathCmd, PointF, RectF, Rgba, Scene, Shape, Stroke,
 };
 
 pub const PART: PartId = PartId(270);
@@ -29,42 +32,38 @@ const ROW: f32 = 39.0;
 const BUTTON: f32 = 48.0;
 const BUTTON_TEXT: f32 = 16.0;
 const DISABLED_OPACITY: u8 = 115;
+const CARD_PADDING: f32 = 18.0;
+const CARD_GAP: f32 = 12.0;
+const CARD_ICON: f32 = 64.0;
 
-/// The files that the player gave until now: the names of the game data, the program and the
-/// help, and the counts of the sounds and the music.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Given {
-    pub data: Option<String>,
-    pub program: Option<String>,
-    pub sounds: usize,
-    pub music: usize,
-    pub help: Option<String>,
-}
-
-impl Given {
-    /// The game can start: both needed files are there.
-    #[must_use]
-    pub const fn ready(&self) -> bool {
-        self.data.is_some() && self.program.is_some()
-    }
-}
+use da_formats::GameKind;
+pub use da_frontend::GivenFiles as Given;
+use da_frontend::game_of_file;
 
 /// A button of the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FilesAction {
     ChooseFolder,
     ChooseFiles,
+    /// The player chose one of two complete games ([`FilesScreen::choice`]).
+    Use(GameKind),
     /// Quit, or Cancel when the player changes the files ([`FilesScreen::change`]).
     Quit,
     Play,
 }
 
 impl FilesAction {
-    const ALL: [Self; 4] = [
+    const WITH_LIST: [Self; 4] = [
         Self::ChooseFolder,
         Self::ChooseFiles,
         Self::Quit,
         Self::Play,
+    ];
+    const WITH_CHOICE: [Self; 4] = [
+        Self::Use(GameKind::Indy),
+        Self::Use(GameKind::Yoda),
+        Self::ChooseFolder,
+        Self::Quit,
     ];
 }
 
@@ -72,14 +71,33 @@ impl FilesAction {
 #[derive(Clone, Copy)]
 enum RowState<'a> {
     File(&'a str),
+    /// A file of this game, but the other needed file is from the other game.
+    Mixed(&'a str, GameKind),
     Count(usize),
+    /// The music of *Yoda Stories* is in its sound files.
+    InSounds,
     Needed,
     Optional,
 }
 
 impl<'a> RowState<'a> {
+    const fn music(given: &Given) -> Self {
+        match given.game {
+            Some(GameKind::Yoda) if given.sounds > 0 => Self::InSounds,
+            _ => Self::count(given.music),
+        }
+    }
+
     fn file(name: Option<&'a String>, missing: Self) -> Self {
         name.map_or(missing, |name| Self::File(name))
+    }
+
+    fn needed(given: &Given, name: Option<&'a String>) -> Self {
+        let game = name.and_then(|name| game_of_file(name));
+        match (name, game) {
+            (Some(name), Some(game)) if given.mixed() => Self::Mixed(name, game),
+            _ => Self::file(name, Self::Needed),
+        }
     }
 
     const fn count(files: usize) -> Self {
@@ -91,11 +109,12 @@ impl<'a> RowState<'a> {
 
     fn words(self) -> String {
         match self {
-            Self::File(name) => name.to_owned(),
+            Self::File(name) | Self::Mixed(name, _) => name.to_owned(),
             Self::Count(files) => da_i18n::text_with(
                 "apple-files-found",
                 &[("count", files.to_string().as_str().into())],
             ),
+            Self::InSounds => da_i18n::text("apple-files-in-sounds").to_owned(),
             Self::Needed => da_i18n::text("apple-files-needed").to_owned(),
             Self::Optional => da_i18n::text("apple-files-optional").to_owned(),
         }
@@ -118,49 +137,61 @@ pub(crate) fn checklist(
     given: &Given,
     area: RectF,
 ) -> (Vec<DrawItem>, Vec<ChecklistRow>) {
-    let states = [
-        (
-            "apple-files-data",
-            RowState::file(given.data.as_ref(), RowState::Needed),
-        ),
-        (
-            "apple-files-program",
-            RowState::file(given.program.as_ref(), RowState::Needed),
-        ),
-        ("apple-files-sounds", RowState::count(given.sounds)),
-        ("apple-files-music", RowState::count(given.music)),
-        (
-            "apple-files-help",
-            RowState::file(given.help.as_ref(), RowState::Optional),
-        ),
-    ];
     let mut draw = Drawing {
         ctx,
         items: Vec::new(),
+        own: Vec::new(),
     };
-    let mut rows = Vec::with_capacity(states.len());
-    let mut y = area.y;
-    for (index, (name, state)) in states.into_iter().enumerate() {
-        if index > 0 {
-            draw.divider(area.x, y, area.width);
-            y += 1.0;
-        }
-        let name = da_i18n::text(name);
-        let rect = RectF::new(area.x, y, area.width, ROW);
-        draw.row(name, state, rect);
-        rows.push(ChecklistRow {
-            name: format!("{name}: {}", state.words()),
-            bounds: draw.device(rect),
-        });
-        y += ROW;
-    }
+    let rows = draw.checklist(given, area);
     (draw.items, rows)
+}
+
+impl Drawing<'_> {
+    fn checklist(&mut self, given: &Given, area: RectF) -> Vec<ChecklistRow> {
+        let states = [
+            (
+                "apple-files-data",
+                RowState::needed(given, given.data.as_ref()),
+            ),
+            (
+                "apple-files-program",
+                RowState::needed(given, given.program.as_ref()),
+            ),
+            ("apple-files-sounds", RowState::count(given.sounds)),
+            ("apple-files-music", RowState::music(given)),
+            (
+                "apple-files-help",
+                RowState::file(given.help.as_ref(), RowState::Optional),
+            ),
+        ];
+        let mut rows = Vec::with_capacity(states.len());
+        let mut y = area.y;
+        for (index, (name, state)) in states.into_iter().enumerate() {
+            if index > 0 {
+                self.divider(area.x, y, area.width);
+                y += 1.0;
+            }
+            let name = da_i18n::text(name);
+            let rect = RectF::new(area.x, y, area.width, ROW);
+            self.row(name, state, rect);
+            rows.push(ChecklistRow {
+                name: format!("{name}: {}", state.words()),
+                bounds: self.device(rect),
+            });
+            y += ROW;
+        }
+        rows
+    }
 }
 
 #[derive(Debug, Default)]
 pub struct FilesScreen {
     pub given: Given,
     pub error: Option<String>,
+    /// Two complete games, or empty: the player must choose one.
+    pub choice: Vec<Given>,
+    /// A file of an other game, which the app does not keep.
+    pub not_used: Option<String>,
     /// The game runs with other files, and the player gives a new set: Cancel goes back.
     pub change: bool,
     /// The player holds files over the window.
@@ -182,6 +213,15 @@ impl FilesScreen {
         Self::default()
     }
 
+    /// The skin of the game of the given files, or the neutral one.
+    #[must_use]
+    pub fn skin(&self) -> Skin {
+        match self.given.game {
+            Some(game) if self.choice.is_empty() => Skin::of(game),
+            _ => Skin::Neutral,
+        }
+    }
+
     /// The button at a point in device px of the last scene, if it can be pressed.
     #[must_use]
     pub fn button_at(&self, x: f32, y: f32) -> Option<FilesAction> {
@@ -196,9 +236,19 @@ impl FilesScreen {
         action != FilesAction::Play || self.given.ready()
     }
 
+    const fn actions(&self) -> [FilesAction; 4] {
+        if self.choice.is_empty() {
+            FilesAction::WITH_LIST
+        } else {
+            FilesAction::WITH_CHOICE
+        }
+    }
+
     /// The next step of the player: Enter does it when no button has the focus.
-    const fn next_step(&self) -> FilesAction {
-        if self.given.ready() {
+    fn next_step(&self) -> FilesAction {
+        if let Some(game) = self.choice.first().and_then(|given| given.game) {
+            FilesAction::Use(game)
+        } else if self.given.ready() {
             FilesAction::Play
         } else {
             FilesAction::ChooseFolder
@@ -289,11 +339,13 @@ impl FilesScreen {
     fn confirm(&self) -> FilesAction {
         self.focus
             .filter(|&action| self.enabled(action))
+            .filter(|focus| self.actions().contains(focus))
             .unwrap_or_else(|| self.next_step())
     }
 
     fn move_focus(&mut self, forward: bool) {
-        let mut order: Vec<_> = FilesAction::ALL
+        let mut order: Vec<_> = self
+            .actions()
             .into_iter()
             .filter(|&action| self.enabled(action))
             .collect();
@@ -319,23 +371,32 @@ impl FilesScreen {
     )]
     pub fn build(&mut self, dpr: f64, painter: &dyn HudPainter) -> Scene {
         // The context needs a layout, but this screen uses none of its regions.
-        let layout = compute_layout(Viewport::new(f64::from(WIDTH), f64::from(WIDTH), dpr));
+        let skin = self.skin();
+        let viewport = Viewport::new(f64::from(WIDTH), f64::from(WIDTH), dpr).with_skin(skin);
+        let layout = compute_layout(viewport);
         let mut ctx = Ctx::new(&layout, painter);
         ctx.s = dpr as f32;
         self.buttons.clear();
         let mut draw = Drawing {
             ctx: &ctx,
             items: Vec::new(),
+            own: Vec::new(),
         };
         let inner = WIDTH - 2.0 * SIDE;
 
-        let (title, intro) = if self.change {
+        let mixed = self.choice.is_empty() && self.given.mixed();
+        let (title, intro) = if !self.choice.is_empty() {
+            ("apple-files-choice-title", "apple-files-choice-intro")
+        } else if mixed {
+            ("apple-files-mixed-title", "apple-files-mixed-intro")
+        } else if self.change {
             ("apple-files-change-title", "apple-files-change-intro")
         } else {
             ("apple-files-title", "apple-files-intro-computer")
         };
+        let title_color = if mixed { ink::NO_ENTRY } else { gold::LIGHT };
         let mut y = TOP;
-        let title = draw.words(da_i18n::text(title), FontRole::Title, 22.0, gold::LIGHT);
+        let title = draw.words(da_i18n::text(title), FontRole::Title, 22.0, title_color);
         draw.line(title, SIDE, y);
         y += 22.0 * LINE_HEIGHT_EM + 6.0;
         y = draw.paragraph(
@@ -348,10 +409,14 @@ impl FilesScreen {
 
         let column = (inner - COLUMN_GAP) / 2.0;
         let body = y;
-        let list_end = self.list(&mut draw, SIDE + column + COLUMN_GAP, body, column);
-        let place = RectF::new(SIDE, body, column, list_end - body);
-        self.drop_place(&mut draw, place);
-        y = list_end + GAP;
+        let body_end = if self.choice.is_empty() {
+            let end = self.list(&mut draw, SIDE + column + COLUMN_GAP, body, column);
+            self.drop_place(&mut draw, RectF::new(SIDE, body, column, end - body));
+            end
+        } else {
+            self.cards(&mut draw, body, column)
+        };
+        y = body_end + GAP;
 
         let row_end = self.bottom_row(&mut draw, y, inner);
         let height = (draw.ctx.px(row_end + TOP)).ceil() as u32;
@@ -362,6 +427,11 @@ impl FilesScreen {
             color: panel::P0,
         }];
         items.append(&mut draw.items);
+        skin.paint_items(&mut items);
+        if skin == Skin::Neutral {
+            items.splice(1..1, game_lights(RectF::from(bounds)));
+        }
+        items.append(&mut draw.own);
         Scene {
             parts: vec![Part {
                 id: PART,
@@ -372,10 +442,57 @@ impl FilesScreen {
         }
     }
 
+    /// The cards of the two games to choose from. Gives their end.
+    fn cards(&mut self, draw: &mut Drawing<'_>, top: f32, width: f32) -> f32 {
+        let choice = self.choice.clone();
+        let words: Vec<String> = choice.iter().map(choice_words).collect();
+        let inner = width - 2.0 * CARD_PADDING;
+        let words_h = words
+            .iter()
+            .map(|words| draw.paragraph_height(words, 15.0, inner))
+            .fold(0.0, f32::max);
+        let name_h = 20.0 * LINE_HEIGHT_EM;
+        let height = 2.0 * CARD_PADDING + CARD_ICON + name_h + words_h + BUTTON + 3.0 * CARD_GAP;
+        let mut x = SIDE;
+        for (given, words) in choice.iter().zip(&words) {
+            let Some(game) = given.game else { continue };
+            let card = draw.device(RectF::new(x, top, width, height));
+            let border = Some((draw.ctx.px(1.0), panel::LINE));
+            draw.items.extend(boxed(
+                card,
+                draw.ctx.px(16.0),
+                Paint::Solid(panel::P1),
+                border,
+            ));
+            let middle = x + width / 2.0;
+            let mut y = top + CARD_PADDING;
+            draw.game_icon(game, CARD_ICON, middle - CARD_ICON / 2.0, y);
+            y += CARD_ICON + CARD_GAP;
+            let mut name = draw.words(game_name(game), FontRole::Ui, 20.0, game_color(game));
+            name.style.weight = 700;
+            let name_w = draw.ctx.text_width(&name) / draw.ctx.s;
+            draw.own_line(name, middle - name_w / 2.0, y);
+            y += name_h + CARD_GAP;
+            let area = RectF::new(x + CARD_PADDING, y, inner, 0.0);
+            draw.paragraph(words, 15.0, text_color::MUTED, area, true);
+            let label = da_i18n::text("apple-files-use");
+            let button_w = draw.button_width(label, true).min(inner);
+            let button = RectF::new(
+                middle - button_w / 2.0,
+                top + height - CARD_PADDING - BUTTON,
+                button_w,
+                BUTTON,
+            );
+            draw.game_button(label, game, button);
+            self.add_button(draw, FilesAction::Use(game), button, 12.0);
+            x += width + COLUMN_GAP;
+        }
+        top + height
+    }
+
     /// The checklist. Gives its end.
     fn list(&self, draw: &mut Drawing<'_>, x: f32, top: f32, width: f32) -> f32 {
-        let (mut rows, _) = checklist(draw.ctx, &self.given, RectF::new(x, top, width, 0.0));
-        draw.items.append(&mut rows);
+        draw.checklist(&self.given, RectF::new(x, top, width, 0.0));
         draw.paragraph(
             da_i18n::text("apple-files-optional-note"),
             14.0,
@@ -413,8 +530,13 @@ impl FilesScreen {
         });
 
         let inner = RectF::new(rect.x + 14.0, 0.0, rect.width - 28.0, 0.0);
+        let headline = match self.given.game {
+            None if self.given.mixed() => da_i18n::text("apple-files-mixed-drop"),
+            None => da_i18n::text("web-files-drop"),
+            Some(game) => game_name(game),
+        };
         let parts = [
-            (da_i18n::text("web-files-drop"), 17.0, text_color::LIGHT),
+            (headline, 17.0, text_color::LIGHT),
             (
                 da_i18n::text("web-files-drop-hint-window"),
                 15.0,
@@ -430,7 +552,13 @@ impl FilesScreen {
         let height = icon + 8.0 + words + 4.0 + BUTTON + 10.0 + link;
         let mut y = rect.y + ((rect.height - height) / 2.0).max(8.0);
         let middle = rect.x + rect.width / 2.0;
-        draw.folder(middle - 24.0, y);
+        match self.given.game {
+            None => {
+                draw.game_icon(GameKind::Indy, icon, middle - 48.0, y);
+                draw.game_icon(GameKind::Yoda, icon, middle + 8.0, y);
+            }
+            Some(game) => draw.game_icon(game, icon, middle - 20.0, y),
+        }
         y += icon + 8.0;
         for (words, size, color) in parts {
             y = draw.paragraph(words, size, color, RectF { y, ..inner }, true) + 8.0;
@@ -463,9 +591,15 @@ impl FilesScreen {
         self.add_button(draw, FilesAction::ChooseFiles, area, 4.0);
     }
 
-    /// The error, Quit and Play. Gives the end of the row.
+    /// The error or a note about the games, Quit and Play. Gives the end of the row.
     fn bottom_row(&mut self, draw: &mut Drawing<'_>, y: f32, width: f32) -> f32 {
-        let play = da_i18n::text("apple-files-play");
+        let choosing = !self.choice.is_empty();
+        let (next, play) = if choosing {
+            (FilesAction::ChooseFolder, "apple-files-change-folder")
+        } else {
+            (FilesAction::Play, "apple-files-play")
+        };
+        let play = da_i18n::text(play);
         let quit = da_i18n::text(if self.change {
             "apple-files-cancel"
         } else {
@@ -483,6 +617,8 @@ impl FilesScreen {
             let top = y + (height - text_h) / 2.0;
             let area = RectF::new(SIDE, top, room, 0.0);
             draw.paragraph(error, 14.0, ink::NO_ENTRY, area, false);
+        } else if !choosing {
+            self.note(draw, y + height / 2.0);
         }
         let top = y + (height - BUTTON) / 2.0;
         let play_x = SIDE + width - play_w;
@@ -492,13 +628,45 @@ impl FilesScreen {
             quit,
             RectF::new(play_x - 10.0 - quit_w, top, quit_w, BUTTON),
         );
-        self.button(
-            draw,
-            FilesAction::Play,
-            play,
-            RectF::new(play_x, top, play_w, BUTTON),
-        );
+        self.button(draw, next, play, RectF::new(play_x, top, play_w, BUTTON));
         y + height
+    }
+
+    /// At the left of the bottom row: the games of mixed files, or the file that has no use.
+    fn note(&self, draw: &mut Drawing<'_>, middle: f32) {
+        const ICON: f32 = 28.0;
+        const LINE: f32 = 15.0 * LINE_HEIGHT_EM;
+        if self.given.mixed() {
+            let mut x = SIDE;
+            for game in [GameKind::Indy, GameKind::Yoda] {
+                draw.game_icon(game, 20.0, x, middle - 10.0);
+                let name = draw.words(game_name(game), FontRole::Ui, 15.0, text_color::LIGHT);
+                let width = draw.ctx.text_width(&name) / draw.ctx.s;
+                draw.line(name, x + 28.0, middle - LINE / 2.0);
+                x += 28.0 + width + 18.0;
+            }
+            return;
+        }
+        let Some((file, game)) = self
+            .not_used
+            .as_deref()
+            .and_then(|file| Some((file, game_of_file(file)?)))
+        else {
+            return;
+        };
+        draw.game_icon(game, ICON, SIDE, middle - ICON / 2.0);
+        let file = da_i18n::text_with("apple-files-not-used", &[("file", file.into())]);
+        let from = da_i18n::text(match game {
+            GameKind::Indy => "apple-files-from-indy",
+            GameKind::Yoda => "apple-files-from-yoda",
+        });
+        for (words, color, y) in [
+            (file.as_str(), text_color::LIGHT, middle - LINE),
+            (from, text_color::MUTED, middle),
+        ] {
+            let words = draw.words(words, FontRole::Ui, 15.0, color);
+            draw.line(words, SIDE + ICON + 10.0, y);
+        }
     }
 
     fn button(&mut self, draw: &mut Drawing<'_>, action: FilesAction, label: &str, rect: RectF) {
@@ -512,7 +680,8 @@ impl FilesScreen {
                 fade: None,
             }));
         }
-        draw.button(label, action != FilesAction::Quit, rect);
+        let primary = action != FilesAction::Quit && self.choice.is_empty();
+        draw.button(label, primary, rect);
         if disabled {
             draw.items.push(DrawItem::PopLayer);
         }
@@ -543,6 +712,63 @@ impl FilesScreen {
 struct Drawing<'a> {
     ctx: &'a Ctx<'a>,
     items: Vec<DrawItem>,
+    /// The items of the games, which keep their own colors in each skin.
+    own: Vec<DrawItem>,
+}
+
+fn game_name(game: GameKind) -> &'static str {
+    da_i18n::text(match game {
+        GameKind::Indy => "apple-files-game-indy",
+        GameKind::Yoda => "apple-files-game-yoda",
+    })
+}
+
+/// What a complete game has, for its card: "Data, program, sounds: 15, music: 6, help".
+fn choice_words(given: &Given) -> String {
+    let mut words = vec![da_i18n::text("apple-files-choice-needed").to_owned()];
+    for (key, count) in [
+        ("apple-files-choice-sounds", given.sounds),
+        ("apple-files-choice-music", given.music),
+    ] {
+        if count > 0 {
+            let count = count.to_string();
+            words.push(da_i18n::text_with(key, &[("count", count.as_str().into())]));
+        }
+    }
+    if given.help.is_some() {
+        words.push(da_i18n::text("apple-files-choice-help").to_owned());
+    }
+    words.join(", ")
+}
+
+/// The color of a game: the accent of its skin.
+fn game_color(game: GameKind) -> Rgba {
+    Skin::of(game).color(gold::GOLD)
+}
+
+/// A light of each game from its own corner of the screen, while the game is not known.
+fn game_lights(area: RectF) -> Vec<DrawItem> {
+    let light = |game, center| DrawItem::Fill {
+        shape: Shape::Rect(area),
+        paint: Paint::Radial {
+            center,
+            radius: area.width * 0.6,
+            stops: vec![
+                GradientStop {
+                    offset: 0.0,
+                    color: faded(game_color(game), 0.28),
+                },
+                GradientStop {
+                    offset: 1.0,
+                    color: faded(game_color(game), 0.0),
+                },
+            ],
+        },
+    };
+    vec![
+        light(GameKind::Indy, PointF::new(area.x, area.y + area.height)),
+        light(GameKind::Yoda, PointF::new(area.x + area.width, area.y)),
+    ]
 }
 
 impl Drawing<'_> {
@@ -560,6 +786,12 @@ impl Drawing<'_> {
         let middle = self.ctx.px(y) + text.style.size_px * LINE_HEIGHT_EM / 2.0;
         let item = self.ctx.text(self.ctx.px(x), middle, text);
         self.items.push(item);
+    }
+
+    /// [`Self::line`] in the color of a game.
+    fn own_line(&mut self, text: Text<'_>, x: f32, y: f32) {
+        self.line(text, x, y);
+        self.own.extend(self.items.pop());
     }
 
     fn lines(&self, words: &str, size: f32, width: f32) -> Vec<String> {
@@ -610,8 +842,14 @@ impl Drawing<'_> {
     /// A row of the checklist: a mark, the name, and the state at the right.
     fn row(&mut self, name: &str, state: RowState<'_>, rect: RectF) {
         let needed = matches!(state, RowState::Needed);
-        let found = matches!(state, RowState::File(_) | RowState::Count(_));
-        let mark = if found {
+        let found = matches!(
+            state,
+            RowState::File(_) | RowState::Count(_) | RowState::InSounds
+        );
+        let mixed = matches!(state, RowState::Mixed(..));
+        let mark = if mixed {
+            ink::NO_ENTRY
+        } else if found {
             done::LINE
         } else if needed {
             gold::LIGHT
@@ -619,7 +857,7 @@ impl Drawing<'_> {
             panel::LINE_DASHED
         };
         let middle = rect.y + rect.height / 2.0;
-        self.mark(found, mark, rect.x + 4.0, middle - 9.0);
+        self.mark(found, mixed, mark, rect.x + 4.0, middle - 9.0);
         let end = rect.x + rect.width - 4.0;
         let words = state.words();
         let start = match state {
@@ -629,7 +867,14 @@ impl Drawing<'_> {
                 value.style.family = FontFamily::Mono;
                 self.value(value, end, middle)
             }
-            RowState::Count(_) | RowState::Optional => {
+            RowState::Mixed(name, game) => {
+                let mut value = self.words(name, FontRole::Ui, 13.0, ink::NO_ENTRY);
+                value.style.family = FontFamily::Mono;
+                let start = self.value(value, end, middle);
+                self.game_icon(game, 20.0, start - 30.0, middle - 10.0);
+                start - 30.0
+            }
+            RowState::Count(_) | RowState::InSounds | RowState::Optional => {
                 let value = self.words(&words, FontRole::Ui, 15.0, text_color::MUTED);
                 self.value(value, end, middle)
             }
@@ -638,7 +883,7 @@ impl Drawing<'_> {
         let mut text = self
             .words(name, FontRole::Ui, 16.0, text_color::LIGHT)
             .max(self.ctx.px(start - 10.0 - x));
-        if needed {
+        if needed || mixed {
             text.style.weight = 600;
         }
         self.line(text, x, middle - 16.0 * LINE_HEIGHT_EM / 2.0);
@@ -668,8 +913,8 @@ impl Drawing<'_> {
         end - width
     }
 
-    /// A circle of 18 px with a check mark, or of dashes.
-    fn mark(&mut self, found: bool, color: Rgba, x: f32, y: f32) {
+    /// A circle of 18 px with a check mark or a cross, or of dashes.
+    fn mark(&mut self, found: bool, cross: bool, color: Rgba, x: f32, y: f32) {
         let stroke = Stroke {
             cap: LineCap::Round,
             join: LineJoin::Round,
@@ -680,7 +925,7 @@ impl Drawing<'_> {
             shape: Shape::Ellipse(circle),
             stroke: Stroke {
                 // The circle has a length of 16 π: 12 dashes of 4.19.
-                dash: (!found).then(|| Dash {
+                dash: (!found && !cross).then(|| Dash {
                     on: self.ctx.px(1.6),
                     off: self.ctx.px(2.59),
                     offset: 0.0,
@@ -691,37 +936,24 @@ impl Drawing<'_> {
         if found {
             let shape = self.path(x, y, &[&[(5.5, 9.3), (8.0, 11.8), (12.5, 6.5)]]);
             self.items.push(DrawItem::Stroke { shape, stroke });
+        } else if cross {
+            let lines: [&[(f32, f32)]; 2] =
+                [&[(6.3, 6.3), (11.7, 11.7)], &[(11.7, 6.3), (6.3, 11.7)]];
+            let shape = self.path(x, y, &lines);
+            self.items.push(DrawItem::Stroke { shape, stroke });
         }
     }
 
-    /// A folder with a plus, 48 × 40 px.
-    fn folder(&mut self, x: f32, y: f32) {
-        let shape = self.path(
-            x,
-            y,
-            &[
-                &[
-                    (4.0, 35.0),
-                    (4.0, 6.0),
-                    (17.0, 6.0),
-                    (21.5, 11.0),
-                    (44.0, 11.0),
-                    (44.0, 35.0),
-                    (4.0, 35.0),
-                    (4.0, 33.0),
-                ],
-                &[(24.0, 17.0), (24.0, 29.0)],
-                &[(18.0, 23.0), (30.0, 23.0)],
-            ],
-        );
-        self.items.push(DrawItem::Stroke {
-            shape,
-            stroke: Stroke {
-                cap: LineCap::Round,
-                join: LineJoin::Round,
-                ..Stroke::new(self.ctx.px(2.2), Paint::Solid(gold::GOLD))
-            },
-        });
+    /// The icon of a game, `size` CSS px high and wide.
+    fn game_icon(&mut self, game: GameKind, size: f32, x: f32, y: f32) {
+        let unit = size / game_icon::SIZE;
+        let place =
+            |at: PointF| PointF::new(self.ctx.px(x + at.x * unit), self.ctx.px(y + at.y * unit));
+        self.own
+            .extend(game_icon::shapes(game).iter().map(|shape| DrawItem::Fill {
+                shape: Shape::Path(shape.commands(place)),
+                paint: Paint::Solid(shape.paint_color()),
+            }));
     }
 
     /// Open lines through points from (`x`, `y`).
@@ -760,6 +992,15 @@ impl Drawing<'_> {
         self.ctx.text_width(&self.button_text(label, primary)) / self.ctx.s + 44.0
     }
 
+    /// The main button in the colors of a game.
+    fn game_button(&mut self, label: &str, game: GameKind, rect: RectF) {
+        let start = self.items.len();
+        self.button(label, true, rect);
+        let mut items = self.items.split_off(start);
+        Skin::of(game).paint_items(&mut items);
+        self.own.append(&mut items);
+    }
+
     fn button(&mut self, label: &str, primary: bool, rect: RectF) {
         let device = self.device(rect);
         let (fill, border) = if primary {
@@ -784,6 +1025,7 @@ mod tests {
 
     fn ready() -> Given {
         Given {
+            game: Some(da_formats::GameKind::Indy),
             data: Some("desktop.daw".to_owned()),
             program: Some("deskadv.exe".to_owned()),
             ..Given::default()
@@ -849,11 +1091,60 @@ mod tests {
     }
 
     #[test]
+    fn the_given_files_choose_the_skin() {
+        let mut screen = FilesScreen::new();
+        assert_eq!(screen.skin(), Skin::Neutral);
+        let page = |screen: &mut FilesScreen| {
+            let scene = screen.build(1.0, &FakePainter);
+            let DrawItem::FillRect { color, .. } = scene.parts[0].items[0] else {
+                panic!("the page comes first");
+            };
+            color
+        };
+        let neutral = page(&mut screen);
+        screen.given = ready();
+        assert_eq!(page(&mut screen), panel::P0);
+        screen.given.game = Some(GameKind::Yoda);
+        assert_eq!(page(&mut screen), Skin::Blade.color(panel::P0));
+        assert_ne!(neutral, panel::P0);
+    }
+
+    #[test]
     fn a_long_error_makes_the_screen_higher() {
         let mut screen = FilesScreen::new();
         let height = screen.build(1.0, &FakePainter).height;
         screen.error = Some("the file cannot be read ".repeat(12));
         assert!(screen.build(1.0, &FakePainter).height > height);
+    }
+
+    #[test]
+    fn two_complete_games_show_a_button_for_each_game() {
+        let mut screen = FilesScreen::new();
+        screen.given = ready();
+        screen.choice = [GameKind::Indy, GameKind::Yoda]
+            .map(|game| Given {
+                game: Some(game),
+                sounds: 15,
+                ..ready()
+            })
+            .to_vec();
+        assert_eq!(screen.skin(), Skin::Neutral);
+        let scene = screen.build(1.0, &FakePainter);
+        scene.check().expect("a correct scene");
+        let yoda = FilesAction::Use(GameKind::Yoda);
+        assert_eq!(click(&mut screen, yoda), Some(yoda));
+        let enter = key("Enter", false);
+        let indy = FilesAction::Use(GameKind::Indy);
+        assert_eq!(screen.event(&enter), Some(indy));
+        screen.event(&key("Tab", false));
+        screen.event(&key("Tab", false));
+        assert_eq!(screen.event(&enter), Some(yoda));
+        assert!(
+            !screen
+                .buttons
+                .iter()
+                .any(|(known, _)| *known == FilesAction::Play)
+        );
     }
 
     #[test]

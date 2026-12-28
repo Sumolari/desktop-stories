@@ -79,7 +79,7 @@ fn options(tab: OptionsTab) -> (Ui, Play) {
 }
 
 fn original(name: &str) -> Vec<u8> {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+    let root = da_test_data::INDY_SPANISH.folder();
     std::fs::read(root.join(name)).expect("original game file")
 }
 

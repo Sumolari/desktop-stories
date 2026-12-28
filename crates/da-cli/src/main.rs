@@ -11,11 +11,12 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand};
 use da_control::{Controller, trace};
 use da_engine::{Command, GameState, Scene, generator};
-use da_formats::GameData;
 use da_formats::daw::Container;
 use da_formats::image::IndexedImage;
 use da_formats::palette::Palette;
+use da_formats::profile::Profile;
 use da_formats::szdd;
+use da_formats::{GameData, GameKind};
 use da_media::VideoWriter;
 use da_render as render;
 use da_render::RgbImage;
@@ -113,9 +114,9 @@ struct Cli {
 /// or unpacked.
 #[derive(Args)]
 struct GameFiles {
-    /// The data file, `desktop.daw` or `desktop.da_`.
+    /// The data file, `desktop.daw`, `desktop.da_` or `yodesk.dta`.
     daw: PathBuf,
-    /// The program, `deskadv.exe` or `deskadv.ex_`.
+    /// The program, `deskadv.exe`, `deskadv.ex_` or `yodesk.exe`.
     exe: PathBuf,
 }
 
@@ -192,7 +193,7 @@ enum Commands {
     /// Writes the menus, dialogs and strings of the program to standard output, with
     /// their command and string numbers.
     Resources {
-        /// The program, `deskadv.exe` or `deskadv.ex_`.
+        /// The program, `deskadv.exe`, `deskadv.ex_` or `yodesk.exe`.
         exe: PathBuf,
     },
     /// Generates a world as the original game does, and writes its plan, cells and gate
@@ -214,6 +215,9 @@ enum Commands {
         /// history is empty.
         #[arg(long)]
         history: Option<PathBuf>,
+        /// Yoda Stories: the planet, 1 to 3.
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u16).range(1..=3))]
+        planet: u16,
     },
     /// Writes PNG files and reports to check the decoded data.
     #[command(long_about = DATA_HELP)]
@@ -262,7 +266,8 @@ fn main() -> ExitCode {
             size,
             games_won,
             history,
-        } => world(&game, seed, size, games_won, history.as_deref()),
+            planet,
+        } => world(&game, seed, size, games_won, history.as_deref(), planet),
         Commands::Data { game, output_dir } => export_data(&game, &output_dir),
     };
     match result {
@@ -497,16 +502,24 @@ fn world(
     world_size: u16,
     games_won: u16,
     history: Option<&Path>,
+    planet: u16,
 ) -> Result<()> {
     let game = load_game(files)?;
     let history = match history {
-        Some(path) => generator::History::from_profile(&String::from_utf8_lossy(&read(path)?)),
+        Some(path) => {
+            let profile = Profile::parse(&String::from_utf8_lossy(&read(path)?));
+            match game.kind {
+                GameKind::Indy => generator::History::read(&profile),
+                GameKind::Yoda => generator::History::read_planet(&profile, planet),
+            }
+        }
         None => generator::History::default(),
     };
     let options = generator::Options {
         world_size,
         games_won,
         history,
+        planet,
         ..generator::Options::default()
     };
     let mut zones = generator::ZoneMemory::new(&game);

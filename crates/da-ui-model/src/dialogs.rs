@@ -234,15 +234,9 @@ const fn key_digit(code: KeyCode) -> Option<char> {
     })
 }
 
-/// The last line of a dialog of the core gives its keys, for example "Aceptar: Enter" or
-/// "Sí: Enter, S o Y   No: N". The UI shows its own prompts.
-const KEY_LINE_WORDS: [&str; 2] = ["Aceptar", "Sí"];
-
+/// The last line of a dialog of the core gives its keys. The UI shows its own prompts.
 fn is_key_line(line: &str) -> bool {
-    KEY_LINE_WORDS.iter().any(|word| {
-        line.strip_prefix(word)
-            .is_some_and(|rest| rest.starts_with(": "))
-    })
+    [da_frontend::INFORMATION_KEYS, da_frontend::QUESTION_KEYS].contains(&line)
 }
 
 /// The lines of a dialog of the core without its line of keys.
@@ -1541,11 +1535,11 @@ mod tests {
     #[test]
     fn a_dialog_of_the_core_loses_its_line_of_keys_only() {
         assert_eq!(
-            message_lines(&lines(&["No es un mundo.", "Aceptar: Enter"])),
+            message_lines(&lines(&["No es un mundo.", da_frontend::INFORMATION_KEYS])),
             ["No es un mundo."]
         );
         assert_eq!(
-            message_lines(&lines(&["¿Seguro?", "Sí: Enter, S o Y   No: N"])),
+            message_lines(&lines(&["¿Seguro?", da_frontend::QUESTION_KEYS])),
             ["¿Seguro?"]
         );
         assert_eq!(
@@ -1560,7 +1554,7 @@ mod tests {
         let question = lines(&[
             "Con este comando perderás el mundo en curso.",
             "¿Quieres que lo construya?",
-            "Sí: Enter, S o Y   No: N",
+            da_frontend::QUESTION_KEYS,
         ]);
         assert_eq!(
             message_paragraphs(&question),
@@ -1570,7 +1564,7 @@ mod tests {
             "Uso de la Ayuda",
             "F1 abre la ayuda.",
             "Esc cierra la ayuda.",
-            "Aceptar: Enter",
+            da_frontend::INFORMATION_KEYS,
         ]);
         assert_eq!(
             message_paragraphs(&list),
@@ -1838,14 +1832,14 @@ mod tests {
 
         fn new_world_command(&mut self, _time: Duration) {
             if self.asks {
-                self.view.dialog = lines(&["¿Seguro?", "Sí: Enter, S o Y   No: N"]);
+                self.view.dialog = lines(&["¿Seguro?", da_frontend::QUESTION_KEYS]);
             }
             self.calls.push(Call::NewWorld);
         }
 
         fn new_world_from_seed_command(&mut self, seed: i32, _time: Duration) {
             if self.asks {
-                self.view.dialog = lines(&["¿Seguro?", "Sí: Enter, S o Y   No: N"]);
+                self.view.dialog = lines(&["¿Seguro?", da_frontend::QUESTION_KEYS]);
             }
             self.calls.push(Call::SeededWorld(seed));
         }
@@ -2112,7 +2106,7 @@ mod tests {
         );
         assert_eq!(stack.top(), None);
 
-        core.view.dialog = lines(&["No es un mundo.", "Aceptar: Enter"]);
+        core.view.dialog = lines(&["No es un mundo.", da_frontend::INFORMATION_KEYS]);
         dialogs.world_opened(&mut core, &mut stack, T);
         assert_eq!(
             stack.top(),
@@ -2126,7 +2120,7 @@ mod tests {
         let mut core = FakeCore::default();
         let mut stack = ScreenStack::new();
         let mut dialogs = Dialogs::new();
-        core.view.dialog = lines(&["¿Seguro?", "Sí: Enter, S o Y   No: N"]);
+        core.view.dialog = lines(&["¿Seguro?", da_frontend::QUESTION_KEYS]);
         dialogs.follow_game(&mut core, &mut stack, T);
         assert_eq!(stack.top(), Some(screen(DialogId::GameMessage)));
         assert_eq!(dialogs.message_paragraphs(), ["¿Seguro?"]);

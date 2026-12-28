@@ -64,6 +64,10 @@ pub fn game() -> GameData {
     };
     assert_eq!(hero.frames.len(), FRAME_COUNT);
     GameData {
+        kind: da_formats::GameKind::Indy,
+        language: None,
+        name_forms: std::collections::BTreeMap::new(),
+        bananas_text: Some("So many bananas!".to_owned()),
         palette: Palette([Rgb { r: 0, g: 0, b: 0 }; 256]),
         startup_image: IndexedImage {
             width: da_formats::image::STARTUP_IMAGE_SIZE,

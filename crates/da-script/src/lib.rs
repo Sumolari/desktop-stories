@@ -49,6 +49,8 @@
 //! activate       the window becomes active again, and the game goes on
 //! pause          "Pausa" before the next tick: the game pauses, or goes on when it is
 //!                paused
+//! cheat goyoda   a cheat of Yoda Stories before the next tick: `goyoda`, `goyoda-off` or
+//!                `gojedi`
 //! ```
 //!
 //! A hold line presses the buttons that are new since the last line, and releases the
@@ -59,7 +61,7 @@ use std::fmt;
 use std::time::Duration;
 
 use da_engine::{
-    Buttons, Command, GameState, MouseAction, MouseEvent, OTHER_KEY, Point, RandomKind, Rng,
+    Buttons, Cheat, Command, GameState, MouseAction, MouseEvent, OTHER_KEY, Point, RandomKind, Rng,
     generator,
 };
 use da_formats::GameData;
@@ -84,6 +86,8 @@ pub enum Segment {
     Active(bool),
     /// "Pausa" before the next tick.
     Pause,
+    /// A cheat of Yoda Stories before the next tick.
+    Cheat(Cheat),
     /// A mouse message before the next tick.
     Mouse(MouseEvent),
 }
@@ -220,6 +224,9 @@ impl InputScript {
                 ["activate"] => script.segments.push(Segment::Active(true)),
                 ["deactivate"] => script.segments.push(Segment::Active(false)),
                 ["pause"] => script.segments.push(Segment::Pause),
+                ["cheat", word] => script
+                    .segments
+                    .push(Segment::Cheat(word.parse().map_err(error)?)),
                 ["press", buttons] => script.segments.push(Segment::Press {
                     buttons: buttons.parse().map_err(error)?,
                 }),
@@ -299,6 +306,7 @@ impl InputScript {
             Segment::OtherKey { down } => std::iter::repeat_n(Command::OtherKey { down }, 1),
             Segment::Active(active) => std::iter::repeat_n(Command::Active(active), 1),
             Segment::Pause => std::iter::repeat_n(Command::Pause, 1),
+            Segment::Cheat(cheat) => std::iter::repeat_n(Command::Cheat(cheat), 1),
             Segment::Mouse(event) => std::iter::repeat_n(Command::Mouse(event), 1),
         })
     }
@@ -408,6 +416,7 @@ impl fmt::Display for InputScript {
                 Segment::Mouse(event) => writeln!(f, "{}", Command::Mouse(*event))?,
                 Segment::Active(active) => writeln!(f, "{}", Command::Active(*active))?,
                 Segment::Pause => writeln!(f, "{}", Command::Pause)?,
+                Segment::Cheat(cheat) => writeln!(f, "{}", Command::Cheat(*cheat))?,
             }
         }
         Ok(())
@@ -441,6 +450,25 @@ mod tests {
             ]
             .map(Command::Tick)
         );
+    }
+
+    #[test]
+    fn reads_and_writes_the_cheats() {
+        let text = "seed 1\nzone 0\ncheat goyoda\n1 -\ncheat goyoda-off\ncheat gojedi\n";
+        let script = InputScript::parse(text).unwrap();
+        let commands: Vec<Command> = script.commands().collect();
+        assert_eq!(
+            commands,
+            [
+                Command::Cheat(Cheat::Invincible(true)),
+                Command::Tick(Buttons::NONE),
+                Command::Cheat(Cheat::Invincible(false)),
+                Command::Cheat(Cheat::JediItems),
+            ]
+        );
+        let again = InputScript::parse(&script.to_string()).unwrap();
+        assert!(again.commands().eq(commands));
+        assert!(InputScript::parse("seed 1\nzone 0\ncheat other\n").is_err());
     }
 
     #[test]

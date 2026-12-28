@@ -1,0 +1,27 @@
+# The names of tiles that have no name in the data, or a name that is not of the speaker.
+# These names come before the names of the data. They are in the language of the game texts.
+tile_names = [
+    { tile = 1054, name = "Advorzse" },
+    { tile = 1059, name = "Tuskene" },
+    { tile = 1060, name = "Boushh" },
+    { tile = 1065, name = "Brainee" },
+    { tile = 1066, name = "Brainee" },
+    { tile = 1068, name = "Greedo" },
+    { tile = 1070, name = "Ree Yees" },
+    { tile = 1169, name = "Soldat" },
+    { tile = 1211, name = "Captain Bahl" },
+    { tile = 1213, name = "Fibbs" },
+    { tile = 1214, name = "Doktor Nambu" },
+    { tile = 1218, name = "R2L7" },
+    { tile = 1601, name = "Sgt. Bilko" },
+    { tile = 1605, name = "Ewok" },
+    { tile = 1770, name = "Wald-Trooper" },
+    { tile = 1785, name = "Droid" },
+    { tile = 1786, name = "Droid" },
+    { tile = 1803, name = "Grrk" },
+    { tile = 1819, name = "Limburger" },
+    { tile = 1837, name = "Imperialer Offizier" },
+    { tile = 1841, name = "Imperialer Offizier" },
+    { tile = 1981, name = "Imperialer Offizier" },
+    { tile = 1982, name = "Imperialer Offizier" },
+]

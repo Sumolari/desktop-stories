@@ -10,6 +10,7 @@ use super::draw::{
 use super::{HudOut, HudState, part_id, widget_id};
 use crate::a11y::{A11yNode, A11yRole};
 use crate::layout::{Part as Region, TitleLook};
+use crate::skin::Skin;
 use crate::theme::{FontRole, gold, ink, panel, size, text};
 use crate::{Dash, DrawItem, LineCap, LineJoin, Paint, PathCmd, PointF, RectF, Shape, Stroke};
 
@@ -24,17 +25,18 @@ const MIN_BUTTON: f32 = 24.0;
 /// that keeps its aspect and fills the room of the name.
 #[derive(Clone, Copy, Debug)]
 pub struct TitleArt {
-    /// The width and height of the art in its own units.
-    pub size: (f32, f32),
-    /// The draw items of the art in a place (device px) with the aspect of `size`.
-    pub draw: fn(RectF) -> Vec<DrawItem>,
+    /// The width and height of the art in its own units, for a skin.
+    pub size: fn(Skin) -> (f32, f32),
+    /// The draw items of the art in a place (device px) with the aspect of `size`, for a
+    /// skin.
+    pub draw: fn(RectF, Skin) -> Vec<DrawItem>,
     /// The license notice of the art, which About shows first (empty: no notice).
     pub notice: &'static str,
 }
 
 impl PartialEq for TitleArt {
     fn eq(&self, other: &Self) -> bool {
-        self.size == other.size
+        std::ptr::fn_addr_eq(self.size, other.size)
             && std::ptr::fn_addr_eq(self.draw, other.draw)
             && self.notice == other.notice
     }
@@ -43,8 +45,8 @@ impl PartialEq for TitleArt {
 impl TitleArt {
     /// The place of the art in `room` (device px): as large as fits, at the left side and
     /// in the middle from top to bottom.
-    fn fit(&self, room: RectF) -> RectF {
-        let (width, height) = self.size;
+    fn fit(&self, room: RectF, skin: Skin) -> RectF {
+        let (width, height) = (self.size)(skin);
         let k = (room.width / width).min(room.height / height);
         RectF::new(
             room.x,
@@ -171,7 +173,7 @@ fn geometry(state: &HudState, ctx: &Ctx<'_>, rect: RectF) -> Geometry {
         bar_mid - name_h / 2.0
     };
     let room = RectF::new(start, name_top, name_max, name_h);
-    let logo = state.title_art.map(|art| art.fit(room));
+    let logo = state.title_art.map(|art| art.fit(room, ctx.skin()));
     let line_h = ctx.px(name_css * LINE_HEIGHT_EM);
     let text_w = lines
         .iter()
@@ -219,7 +221,7 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     let g = geometry(state, ctx, rect);
     let mut items = dark_panel(ctx, g.rect);
     match (state.title_art, g.logo) {
-        (Some(art), Some(place)) => items.extend((art.draw)(place)),
+        (Some(art), Some(place)) => items.extend((art.draw)(place, ctx.skin())),
         _ => {
             for (words, mid) in &g.name_lines {
                 let name =

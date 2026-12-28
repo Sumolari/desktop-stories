@@ -16,9 +16,7 @@ fn freedoom() -> da_audio::fm::Bank {
 type Render<'a> = (&'a str, Box<dyn Fn() -> da_audio::Pcm + 'a>);
 
 fn read(name: &str) -> Vec<u8> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../binary")
-        .join(name);
+    let path = da_test_data::INDY_SPANISH.folder().join(name);
     let packed = std::fs::read(path).expect("original sound file");
     da_formats::szdd::expand_if_packed(&packed)
         .expect("expanded file")

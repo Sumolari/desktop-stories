@@ -1,0 +1,10 @@
+[package]
+name = "da-test-data"
+description = "Finds the original game files of each game and language in binary/, for the tests and the play test"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

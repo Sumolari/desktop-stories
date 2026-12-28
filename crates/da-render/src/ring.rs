@@ -609,7 +609,7 @@ pub fn ring_tiles(
 
 /// The steps of the world map in the view, as `map_picture` of the crate root draws it.
 fn map_steps(game: &GameData, map: &da_engine::MapScene) -> Result<Vec<RingStep>, MissingTile> {
-    use da_engine::map_view::{BACKGROUND, ICON_SIZE, MARGIN};
+    use da_engine::map_view::{ICON_SIZE, MARGIN};
     let view = [BAND, BAND, BAND + VIEW, BAND + VIEW];
     let exists = |tile: u16| {
         game.tiles
@@ -621,7 +621,7 @@ fn map_steps(game: &GameData, map: &da_engine::MapScene) -> Result<Vec<RingStep>
     let icon = i32::try_from(ICON_SIZE).unwrap_or(0);
     let mut steps = vec![RingStep::Fill {
         rect: view,
-        index: BACKGROUND,
+        index: da_engine::Rules::of(game.kind).map_background,
     }];
     let side = da_engine::generator::SIDE;
     for (index, tile) in map.icons.iter().enumerate() {

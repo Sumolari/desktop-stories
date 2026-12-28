@@ -12,6 +12,7 @@ use std::process::ExitCode;
 
 const HELP: &str = "\
 da-playtest run [OPTIONS]     play many worlds, and write a report
+  --game G            indy (default) or yoda
   --out FOLDER        the folder of the results (default: target/playtest/<time>)
   --app FILE          play in this app (the program file in the .app), not without a window
   --real-time         play at the speed of a player (default: as fast as possible)

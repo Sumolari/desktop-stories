@@ -1,0 +1,16 @@
+# The names of tiles that have no name in the data, or a name that is not of the speaker.
+# These names come before the names of the data. They are in the language of the game texts.
+tile_names = [
+    { tile = 180, name = "Xorzxees" },
+    { tile = 462, name = "Marcus Brody" },
+    { tile = 493, name = "Bandido" },
+    { tile = 537, name = "Bandido a caballo" },
+    { tile = 585, name = "José" },
+    { tile = 688, name = "Soldado" },
+    { tile = 900, name = "Forajido" },
+    { tile = 1005, name = "Estatua" },
+    { tile = 1062, name = "Esqueleto" },
+    { tile = 1101, name = "Viajero espacial" },
+    { tile = 1102, name = "Oficial" },
+    { tile = 1120, name = "Amigo de padre" },
+]

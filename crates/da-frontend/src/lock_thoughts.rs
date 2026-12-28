@@ -5,6 +5,7 @@
 //! text. The journal records both, so each shows one time for each cell.
 
 use da_engine::{Event, GameState, Message, Outcome, Position, World};
+use da_formats::GameData;
 
 use crate::JournalEntry;
 
@@ -14,17 +15,17 @@ const LOCK_CELL: u16 = 15;
 const NEED_HOTSPOT: u32 = 12;
 
 /// The lock texts of the world cell of the hero, if that cell is a lock gate.
-fn lock_texts(world: &World) -> Option<(usize, &'static da_enhancements::LockTexts)> {
+fn lock_texts(
+    game: &GameData,
+    world: &World,
+) -> Option<(usize, &'static da_enhancements::LockTexts)> {
     let map = world.map.as_ref()?;
     let cell = map.current_cell();
     if cell.kind != Some(LOCK_CELL) {
         return None;
     }
     let puzzle = map.gate_puzzles.get(cell.gate?).copied().flatten()?;
-    Some((
-        map.current.index(),
-        da_enhancements::original().lock(puzzle)?,
-    ))
+    Some((map.current.index(), da_enhancements::of(game).lock(puzzle)?))
 }
 
 /// What the thoughts of the hero at a lock remember between frames.
@@ -39,12 +40,13 @@ impl LockThoughts {
     /// The text that the hero must think now, after `outcomes`, if any.
     pub(crate) fn thought(
         &mut self,
+        game: &GameData,
         outcomes: &[Outcome],
         journal: &[JournalEntry],
     ) -> Option<String> {
         let state = &outcomes.last()?.state;
         let world = &state.world;
-        let Some((index, texts)) = lock_texts(world) else {
+        let Some((index, texts)) = lock_texts(game, world) else {
             self.bumped = None;
             return None;
         };
@@ -76,8 +78,8 @@ impl LockThoughts {
 }
 
 /// The text of the request of the lock of the world cell of the hero, for the journal.
-pub(crate) fn is_lock_request(world: &World, text: &str) -> bool {
-    lock_texts(world).is_some_and(|(_, texts)| texts.request == text)
+pub(crate) fn is_lock_request(game: &GameData, world: &World, text: &str) -> bool {
+    lock_texts(game, world).is_some_and(|(_, texts)| texts.request == text)
 }
 
 /// Shows `text` as a thought of the hero.

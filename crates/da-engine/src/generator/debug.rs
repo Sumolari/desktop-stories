@@ -3,7 +3,7 @@
 //! goal cell is the only gate, so Marcus gives the item that it needs, and its puzzle is
 //! the only one before the goal.
 
-use da_formats::GameData;
+use da_formats::{GameData, GameKind};
 
 use super::{Cell, GeneratedWorld, Options, Point, SIDE, ZoneMemory, generate};
 use crate::world::OBJECT_LAYER;
@@ -13,7 +13,8 @@ const TRIES: usize = 200;
 
 /// The debug world from the first generated world, from seed `first` on, whose goal zone
 /// the hero can walk into from the right edge of the start zone. Returns `None` when no
-/// try gives one. The generator changes `zones` at each try, as for a new world.
+/// try gives one, and in Yoda Stories. The generator changes `zones` at each try, as for a
+/// new world.
 #[must_use]
 pub fn debug_world(
     data: &GameData,
@@ -21,6 +22,9 @@ pub fn debug_world(
     options: &Options,
     first: i32,
 ) -> Option<GeneratedWorld> {
+    if data.kind == GameKind::Yoda {
+        return None;
+    }
     let mut seed = first;
     for _ in 0..TRIES {
         let world = generate(data, zones, options, seed..)?;

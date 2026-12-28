@@ -1,25 +1,26 @@
-//! The speech bubble: torn parchment over the play area, the chevron tip on the anchor pixel,
-//! up to 7 lines that scroll with a fade, words in capitals on a gold band, one "Continue"
+//! The speech bubble: torn parchment over the play area with the chevron tip on the anchor pixel,
+//! or a hologram ([`super::hologram`]), up to 7 lines that scroll with a fade, words in capitals on a gold band, one "Continue"
 //! prompt. Port of `parts/bubble.js` and its CSS.
 
 use super::draw::{Ctx, LINE_HEIGHT_EM, Text, hit, outset, shadow};
-use super::{BubbleState, HudOut, HudState, Symbol, part_id, widget_id};
+use super::{BubbleState, HudOut, HudState, Symbol, hologram, part_id, widget_id};
 use crate::a11y::{A11yLive, A11yNode, A11yRole};
 use crate::hud_geometry::{
-    BubbleRequest, Point, game_to_stage, place_bubble, scroll_from_lines, split_caps,
+    BubbleRequest, PLAY_AREA_PIXELS, Point, game_to_stage, place_bubble, scroll_from_lines,
+    split_caps,
 };
 use crate::input::detect::InputKind;
 use crate::input::symbols::MouseSymbol;
 use crate::layout::Rect;
-use crate::mention::{self, Mention};
-use crate::theme::{CAPS_BAND, FontRole, ink, paper, rgba};
+use crate::mention::{self, Mention, TextInk};
+use crate::skin::Skin;
+use crate::theme::{FontRole, ink, paper, rgba};
 use crate::{
     DrawItem, Fade, GradientStop, Layer, Paint, PointF, RectF, Rgba, Shape, TextLine, TextSpan,
     TextStyle,
 };
 
 const MAX_LINES: usize = 7;
-const LINE_HEIGHT: f32 = 1.4;
 const CHEVRON: f64 = 22.0;
 const TIP_INSET: f64 = 22.0;
 const TIP_FROM_LEFT: f64 = 52.0;
@@ -55,6 +56,9 @@ pub(crate) const TORN: [(f32, f32); 18] = [
     (0.02, 0.20),
 ];
 
+/// The cut corners of the data card, in parts of its short side.
+const CARD_CUT: f32 = 0.08;
+
 /// The chevron (28 × 30 px), in parts of its box.
 const CHEVRON_SHAPE: [(f32, f32); 7] = [
     (0.0, 0.0),
@@ -65,6 +69,51 @@ const CHEVRON_SHAPE: [(f32, f32); 7] = [
     (0.21, 0.64),
     (0.07, 0.30),
 ];
+
+/// The look of the bubble in a skin.
+struct Look {
+    /// The CSS px of the text in a small and in a large play area.
+    font: [f32; 2],
+    /// The CSS weight of the text; `None`: the weight of [`FontRole::Paper`].
+    weight: Option<u16>,
+    line_height: f32,
+    ink: TextInk,
+    prompt: Rgba,
+    /// The tip stays this far from the anchor, in game px: the anchor is the middle of the
+    /// speaker, and the light of the hologram must not cover the face.
+    speaker: f64,
+    /// The card is dark, so the symbols need light lines.
+    dark: bool,
+    /// The track and the thumb.
+    scroll_bar: (Rgba, Rgba),
+}
+
+impl Look {
+    fn of(skin: Skin) -> Self {
+        if skin == Skin::Blade {
+            return Self {
+                font: [18.0, 20.0],
+                weight: Some(500),
+                line_height: 1.2,
+                ink: hologram::text_ink(),
+                prompt: hologram::PROMPT,
+                speaker: 16.0,
+                dark: true,
+                scroll_bar: hologram::scroll_bar_colors(),
+            };
+        }
+        Self {
+            font: [15.0, 17.0],
+            weight: None,
+            line_height: 1.4,
+            ink: TextInk::PAPER,
+            prompt: ink::BUBBLE,
+            speaker: 0.0,
+            dark: false,
+            scroll_bar: (rgba(74, 53, 32, 0.18), rgba(74, 53, 32, 0.6)),
+        }
+    }
+}
 
 /// One line of the bubble: its parts, and the gap above it (a new paragraph).
 struct Line {
@@ -130,6 +179,7 @@ fn wrap(
     text: &str,
     width: f32,
     (regular, bold): (TextStyle, TextStyle),
+    ink: TextInk,
 ) -> Vec<Line> {
     let mut lines = Vec::new();
     let piece_width = |piece: &Piece| match piece {
@@ -145,7 +195,7 @@ fn wrap(
         for word in words_of(paragraph) {
             let w: f32 = word.iter().map(piece_width).sum();
             if !current.is_empty() && used + space + w > width {
-                lines.push(make_line(&current, first, regular, bold));
+                lines.push(make_line(&current, first, (regular, bold), ink));
                 first = false;
                 current.clear();
                 used = 0.0;
@@ -158,7 +208,7 @@ fn wrap(
             used += w;
         }
         if !current.is_empty() {
-            lines.push(make_line(&current, first, regular, bold));
+            lines.push(make_line(&current, first, (regular, bold), ink));
         }
     }
     lines
@@ -170,7 +220,7 @@ fn draw_line(
     ctx: &Ctx<'_>,
     line: &Line,
     origin: PointF,
-    regular: TextStyle,
+    (regular, ink): (TextStyle, TextInk),
 ) {
     let mut x = origin.x;
     let mut spans: Vec<TextSpan> = Vec::new();
@@ -194,14 +244,19 @@ fn draw_line(
             LinePart::Text(span) => spans.push(span.clone()),
             LinePart::Mention(mention) => {
                 flush(items, &mut spans, &mut x);
-                x += mention.draw(items, x, origin.y, &regular, ctx.painter);
+                x += mention.draw(items, x, origin.y, (&regular, ink), ctx.painter);
             }
         }
     }
     flush(items, &mut spans, &mut x);
 }
 
-fn make_line(pieces: &[Piece], paragraph_start: bool, regular: TextStyle, bold: TextStyle) -> Line {
+fn make_line(
+    pieces: &[Piece],
+    paragraph_start: bool,
+    (regular, bold): (TextStyle, TextStyle),
+    ink: TextInk,
+) -> Line {
     let mut parts: Vec<LinePart> = Vec::new();
     for piece in pieces {
         let (text, caps) = match piece {
@@ -217,8 +272,8 @@ fn make_line(pieces: &[Piece], paragraph_start: bool, regular: TextStyle, bold: 
             _ => parts.push(LinePart::Text(TextSpan {
                 text: text.clone(),
                 style: if caps { bold } else { regular },
-                color: ink::INK,
-                band: caps.then_some(CAPS_BAND),
+                color: ink.letters,
+                band: caps.then_some(ink.band),
             })),
         }
     }
@@ -248,18 +303,19 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     let at = ctx.dpr as f32;
     let z = ctx.layout.scale;
     let width_css = MAX_WIDTH.min((play.w - 2.0 * EDGE) / z);
-    let font = if view.w >= LARGE_FONT_FROM_VIEW {
-        17.0
-    } else {
-        15.0
+    let look = Look::of(ctx.skin());
+    let font = look.font[usize::from(view.w >= LARGE_FONT_FROM_VIEW)];
+    let paper_style = FontRole::Paper.style(font, ctx.dpr * z);
+    let regular = TextStyle {
+        weight: look.weight.unwrap_or(paper_style.weight),
+        ..paper_style
     };
-    let regular = FontRole::Paper.style(font, ctx.dpr * z);
     let bold = FontRole::PaperBold.style(font, ctx.dpr * z);
     let width = width_css as f32 * k;
     let text_width = width - (2.0 * PAD_SIDE + 8.0) * k;
-    let lines = wrap(ctx, &bubble.text, text_width, (regular, bold));
+    let lines = wrap(ctx, &bubble.text, text_width, (regular, bold), look.ink);
     out.bubble_lines = lines.len();
-    let line_h = font * LINE_HEIGHT * k;
+    let line_h = font * look.line_height * k;
     let gap = PARAGRAPH_GAP * k;
     let tops: Vec<f32> = lines
         .iter()
@@ -291,18 +347,28 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
         anchor: anchor(bubble, view),
         size: (width_css * z, f64::from(height / at)),
         bounds: Rect::new(play.x + EDGE, play.y.max(0.0), play.w - 2.0 * EDGE, play.h),
-        chevron: CHEVRON * z,
+        chevron: CHEVRON * z + look.speaker * view.w / f64::from(PLAY_AREA_PIXELS),
         tip_inset: TIP_INSET * z,
         tip_from_left: TIP_FROM_LEFT * z,
     });
     let paper_rect = RectF::new(place.left as f32 * at, place.top as f32 * at, width, height);
-    let mut items = Vec::new();
-    // The paper and the chevron are one shape: one outline, one paper fill (answer A15b).
-    let points = torn_with_tail(paper_rect, place.tip_x as f32 * at, place.below, k);
-    let cover = bounds_of(&points);
-    let paper = Shape::Polygon(points);
-    torn_edge(&mut items, &paper, 0xB0_B1_00, k);
-    paper_fill_cover(&mut items, &paper, paper_rect, cover, k);
+    let tip_x = place.tip_x as f32 * at;
+    let mut items = if ctx.skin() == Skin::Blade {
+        let reach = (CHEVRON * z) as f32 * at;
+        let tip_y = if place.below {
+            paper_rect.y - reach
+        } else {
+            paper_rect.y + height + reach
+        };
+        hologram::card(
+            out,
+            ctx,
+            paper_rect,
+            PointF::new(paper_rect.x + tip_x, tip_y),
+        )
+    } else {
+        paper_card(ctx.skin(), paper_rect, tip_x, place.below, k)
+    };
     // The text, clipped to 7 lines.
     let text_box = RectF::new(
         paper_rect.x + PAD_SIDE * k,
@@ -343,7 +409,7 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
             ctx,
             line,
             PointF::new(text_box.x, text_y),
-            regular,
+            (regular, look.ink),
         );
     }
     if fades {
@@ -351,15 +417,21 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     }
     items.push(DrawItem::PopClip);
     if max_scroll > 0.0 {
-        scroll_bar(&mut items, paper_rect, scroll, max_scroll, box_h, k);
+        scroll_bar(
+            &mut items,
+            paper_rect,
+            (scroll, max_scroll, box_h),
+            look.scroll_bar,
+            k,
+        );
     }
     let prompt_mid = text_box.y + box_h + (PROMPT_GAP + PROMPT_HEIGHT / 2.0) * k;
     prompt(
         &mut items,
         state,
         ctx,
-        paper_rect.x + width - PAD_SIDE * k,
-        prompt_mid,
+        (paper_rect.x + width - PAD_SIDE * k, prompt_mid),
+        &look,
     );
     let bounds = outset(paper_rect, 40.0 * k);
     out.push_part(part_id::BUBBLE, bounds, items);
@@ -386,6 +458,17 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     out.a11y.push(node);
 }
 
+/// The torn paper with its chevron, as one shape: one outline, one paper fill (answer A15b).
+fn paper_card(skin: Skin, rect: RectF, tip_x: f32, below: bool, k: f32) -> Vec<DrawItem> {
+    let points = paper_with_tail(skin, rect, tip_x, below, k);
+    let cover = bounds_of(&points);
+    let paper = Shape::Polygon(points);
+    let mut items = Vec::new();
+    torn_edge(&mut items, &paper, 0xB0_B1_00, k);
+    paper_fill_cover(&mut items, &paper, rect, cover, k);
+    items
+}
+
 /// The anchor pixel of the core on the screen, in CSS px.
 fn anchor(bubble: &BubbleState, view: Rect) -> Point {
     game_to_stage(f64::from(bubble.anchor_x), f64::from(bubble.anchor_y), view)
@@ -406,8 +489,23 @@ pub(crate) fn chevron_shape(paper_rect: RectF, tip_x: f32, below: bool, k: f32) 
     Shape::Polygon(points.collect())
 }
 
-/// The torn paper of `.parchment` on `rect`, as one polygon.
-pub(crate) fn torn_paper(rect: RectF) -> Vec<PointF> {
+/// The outline of the paper on `rect`, as one polygon: the torn paper of `.parchment`, or a
+/// data card with cut corners.
+pub(crate) fn paper_outline(skin: Skin, rect: RectF) -> Vec<PointF> {
+    if skin == Skin::Blade {
+        let cut = rect.width.min(rect.height) * CARD_CUT;
+        let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
+        return vec![
+            PointF::new(rect.x + cut, rect.y),
+            PointF::new(right - cut, rect.y),
+            PointF::new(right, rect.y + cut),
+            PointF::new(right, bottom - cut),
+            PointF::new(right - cut, bottom),
+            PointF::new(rect.x + cut, bottom),
+            PointF::new(rect.x, bottom - cut),
+            PointF::new(rect.x, rect.y + cut),
+        ];
+    }
     TORN.iter()
         .map(|&(x, y)| PointF::new(rect.x + x * rect.width, rect.y + y * rect.height))
         .collect()
@@ -467,11 +565,17 @@ pub(crate) fn torn_edge(items: &mut Vec<DrawItem>, paper: &Shape, cache: u64, k:
     }
 }
 
-/// The outline of the torn paper with the chevron in it, as one polygon: the sides of the
+/// The outline of the paper with the chevron in it, as one polygon: the sides of the
 /// chevron go from the place where they cross the torn edge to the tip. Without a crossing
 /// (it cannot occur for the bubble sizes), the outline is the torn paper only.
-pub(crate) fn torn_with_tail(paper_rect: RectF, tip_x: f32, below: bool, k: f32) -> Vec<PointF> {
-    let torn = torn_paper(paper_rect);
+pub(crate) fn paper_with_tail(
+    skin: Skin,
+    paper_rect: RectF,
+    tip_x: f32,
+    below: bool,
+    k: f32,
+) -> Vec<PointF> {
+    let torn = paper_outline(skin, paper_rect);
     let Shape::Polygon(tail) = chevron_shape(paper_rect, tip_x, below, k) else {
         return torn;
     };
@@ -644,9 +748,8 @@ pub(crate) fn paper_fill_cover(
 fn scroll_bar(
     items: &mut Vec<DrawItem>,
     rect: RectF,
-    scroll: f32,
-    max_scroll: f32,
-    view: f32,
+    (scroll, max_scroll, view): (f32, f32, f32),
+    (track_color, thumb_color): (Rgba, Rgba),
     k: f32,
 ) {
     let track = RectF::new(
@@ -660,24 +763,30 @@ fn scroll_bar(
     let at = (track.height - length) * scroll / max_scroll;
     items.push(DrawItem::Fill {
         shape: super::draw::round_rect(track, 2.0 * k),
-        paint: Paint::Solid(rgba(74, 53, 32, 0.18)),
+        paint: Paint::Solid(track_color),
     });
     items.push(DrawItem::Fill {
         shape: super::draw::round_rect(
             RectF::new(track.x, track.y + at, track.width, length),
             2.0 * k,
         ),
-        paint: Paint::Solid(rgba(74, 53, 32, 0.6)),
+        paint: Paint::Solid(thumb_color),
     });
 }
 
 /// "Continue" with the symbol of the current input, at the right side.
-fn prompt(items: &mut Vec<DrawItem>, state: &HudState, ctx: &Ctx<'_>, right: f32, mid: f32) {
+fn prompt(
+    items: &mut Vec<DrawItem>,
+    state: &HudState,
+    ctx: &Ctx<'_>,
+    (right, mid): (f32, f32),
+    look: &Look,
+) {
     let symbols = match state.input {
         InputKind::Mouse => vec![Symbol::Mouse(MouseSymbol::Left)],
         InputKind::Touch => vec![Symbol::Tap {
             height: 18.0,
-            dark: false,
+            dark: look.dark,
         }],
         InputKind::Keyboard | InputKind::Gamepad => state
             .continue_prompt
@@ -689,7 +798,7 @@ fn prompt(items: &mut Vec<DrawItem>, state: &HudState, ctx: &Ctx<'_>, right: f32
         da_i18n::text("hud-continue"),
         FontRole::Label,
         13.0,
-        ink::BUBBLE,
+        look.prompt,
     );
     line.style.letter_spacing_em = 0.08;
     let text_w = ctx.text_width(&line);

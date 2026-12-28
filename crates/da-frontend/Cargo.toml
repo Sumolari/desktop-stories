@@ -22,6 +22,7 @@ da-render = { path = "../da-render" }
 da-session = { path = "../da-session" }
 
 [dev-dependencies]
+da-test-data = { path = "../da-test-data" }
 da-engine = { path = "../da-engine", features = ["test-support"] }
 
 [lints]

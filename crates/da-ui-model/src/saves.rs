@@ -121,6 +121,8 @@ pub struct Saves {
     /// Shared: the UI compares the screens of each frame with a copy of the last ones, and
     /// a row holds the bytes of its file.
     rows: Arc<Vec<SaveRow>>,
+    /// The names of the saves of the other game, which the list does not show.
+    other_names: Vec<String>,
     /// The host gave the list at least once.
     listed: bool,
     next_version: u64,
@@ -145,6 +147,11 @@ impl Saves {
     #[must_use]
     pub const fn listed(&self) -> bool {
         self.listed
+    }
+
+    /// The names of the saves of the other game: a new save must not take one of them.
+    pub fn set_other_names(&mut self, names: Vec<String>) {
+        self.other_names = names;
     }
 
     /// Takes the list of the host, newest first, and keeps the labels and the pictures of
@@ -283,7 +290,9 @@ impl Saves {
         let next = self
             .rows
             .iter()
-            .filter_map(|row| number(&row.name))
+            .map(|row| &row.name)
+            .chain(&self.other_names)
+            .filter_map(|name| number(name))
             .max()
             .map_or(1, |max| max + 1);
         format!("{PREFIX}{next:04}{EXTENSION}")

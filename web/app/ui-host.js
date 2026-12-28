@@ -180,29 +180,26 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
   // The page color around the canvas: Safari paints its toolbar and the strip under it with
   // it, so an open bottom sheet seems to go to the bottom of the screen.
   let pageColor = "";
-  // `theme::PAGE`, and the page color under the blur layer of a dialog (`sheet::BACKDROP`).
-  const PAGE_COLOR = "#17130f";
-  const SHEET_TOP_COLOR = "#110e0b";
   const themeColor = document.querySelector("meta[name=theme-color]");
   const topEdge = document.createElement("div");
   topEdge.style.cssText =
-    "position:fixed;left:0;right:0;top:0;height:12px;pointer-events:none;z-index:1;" +
-    `background:${SHEET_TOP_COLOR}`;
+    "position:fixed;left:0;right:0;top:0;height:12px;pointer-events:none;z-index:1";
   topEdge.hidden = true;
   document.body.append(topEdge);
-  function setPageColor(color) {
+  /** `covered`: the page color under the blur layer of a dialog, with a sheet open. */
+  function setPageColor(color, covered) {
     // The top bar: with a sheet open, the dark blur layer is there. Safari takes the bar
     // color from a fixed element at the top edge (at least about 12 px high), else from the
     // page. The strip covers the top of the canvas, which is plain page color only when the
     // phone is upright; in landscape Safari has no top bar.
-    const sheet = color !== PAGE_COLOR;
-    const hidden = !sheet || innerWidth > innerHeight;
+    const hidden = !covered || innerWidth > innerHeight;
     if (topEdge.hidden !== hidden) topEdge.hidden = hidden;
     if (color === pageColor) return;
     pageColor = color;
     document.documentElement.style.backgroundColor = color;
     document.body.style.backgroundColor = color;
-    themeColor?.setAttribute("content", sheet ? SHEET_TOP_COLOR : color);
+    topEdge.style.background = covered ?? "";
+    themeColor?.setAttribute("content", covered ?? color);
   }
 
   /** One frame of the UI at `time` (the page clock). */
@@ -212,7 +209,7 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
       if (context) copyDirtyRects();
     }
     container.style.cursor = game.ui_cursor();
-    setPageColor(game.ui_page_color());
+    setPageColor(game.ui_page_color(), game.ui_covered_page_color());
     // The language of the UI, for the screen readers of the accessibility mirror.
     const language = game.ui_language();
     if (document.documentElement.lang !== language) document.documentElement.lang = language;

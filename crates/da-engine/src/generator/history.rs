@@ -44,10 +44,39 @@ impl History {
         }
     }
 
+    /// The history that the next world of Yoda Stories on `planet` reads (0x425970).
+    #[must_use]
+    pub fn read_planet(profile: &Profile, planet: u16) -> Self {
+        Self {
+            used_zones: Vec::new(),
+            recent_goals: read_list(profile, planet_key(planet)),
+        }
+    }
+
+    /// The keys and values of section `GameData` for the history of `world`.
+    #[must_use]
+    pub fn entries(world: &GeneratedWorld) -> Vec<(String, String)> {
+        let GeneratedWorld {
+            history,
+            seed,
+            history_keys,
+            ..
+        } = world;
+        match &world.yoda {
+            None => history.profile_keys(*seed, *history_keys),
+            Some(yoda) => write_list(
+                planet_key(yoda.planet),
+                &history.recent_goals,
+                *seed,
+                history_keys[1],
+            ),
+        }
+    }
+
     /// Writes the history of `world` to `profile`. A key that the world does not write
     /// keeps its value.
     pub fn write(profile: &mut Profile, world: &GeneratedWorld) {
-        for (key, value) in world.history.profile_keys(world.seed, world.history_keys) {
+        for (key, value) in Self::entries(world) {
             profile.set(SECTION, &key, &value);
         }
     }
@@ -59,6 +88,15 @@ impl History {
         let mut entries = write_list(ZONE_KEY, &self.used_zones, seed, keys[0]);
         entries.extend(write_list(GOAL_KEY, &self.recent_goals, seed, keys[1]));
         entries
+    }
+}
+
+/// The names of the planets in the registry of Yoda Stories (0x426520).
+const fn planet_key(planet: u16) -> &'static str {
+    match planet {
+        1 => "Nevada",
+        2 => "Alaska",
+        _ => "Oregon",
     }
 }
 

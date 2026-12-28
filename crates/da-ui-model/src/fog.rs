@@ -127,6 +127,22 @@ pub struct PlayCanvas {
     pub block: i32,
     /// Device pixels for each point.
     pub dpr: f64,
+    pub tone: FogTone,
+}
+
+/// The colors of the fog: the ground, and the matrix that tints the gray zone content over it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FogTone {
+    pub parchment: Rgba,
+    pub tint: ColorMatrix,
+}
+
+impl FogTone {
+    /// Old paper with sepia ink.
+    pub const PAPER: Self = Self {
+        parchment: look::PARCHMENT,
+        tint: sepia_matrix(look::SEPIA),
+    };
 }
 
 impl PlayCanvas {
@@ -143,6 +159,7 @@ impl PlayCanvas {
             },
             block,
             dpr,
+            tone: FogTone::PAPER,
         }
     }
 
@@ -153,14 +170,18 @@ impl PlayCanvas {
         let (play, view, tile) = (layout.rects.play?, layout.rects.view?, layout.tile?);
         let dpr = layout.viewport.dpr;
         let geometry = canvas_geometry(play, view, dpr);
-        Some(Self::new(
+        let canvas = Self::new(
             geometry.device.width.cast_signed(),
             geometry.device.height.cast_signed(),
             geometry.view_in_canvas.0,
             geometry.view_in_canvas.1,
             tile.device_px_per_game_px.cast_signed(),
             dpr,
-        ))
+        );
+        Some(Self {
+            tone: layout.viewport.skin.fog_tone(),
+            ..canvas
+        })
     }
 
     /// One game tile in device px.
@@ -350,11 +371,12 @@ pub fn block_grid(canvas: &PlayCanvas) -> BlockGrid {
 /// The fade uses the distance of the outer side of each block to the canvas border, so the
 /// blocks on the border are always out. The view is 0 in both masks. The masks depend only on
 /// the arguments, so they do not flicker.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FogMasks {
     pub grid: BlockGrid,
     pub fog: Vec<u8>,
     pub color: Vec<u8>,
+    pub tone: FogTone,
 }
 
 /// One axis of a block, for the fade.
@@ -457,7 +479,12 @@ pub fn fog_masks(canvas: &PlayCanvas, seed: i32) -> FogMasks {
             }
         }
     }
-    FogMasks { grid, fog, color }
+    FogMasks {
+        grid,
+        fog,
+        color,
+        tone: canvas.tone,
+    }
 }
 
 /// A rectangle with a size of at least 0.
@@ -910,7 +937,7 @@ pub type ColorMatrix = [[f32; 3]; 3];
 
 /// The matrix of CSS `sepia(amount)` (Filter Effects Module Level 1).
 #[must_use]
-pub fn sepia_matrix(amount: f32) -> ColorMatrix {
+pub const fn sepia_matrix(amount: f32) -> ColorMatrix {
     let k = 1.0 - amount.clamp(0.0, 1.0);
     [
         [0.393 + 0.607 * k, 0.769 - 0.769 * k, 0.189 - 0.189 * k],
@@ -952,10 +979,11 @@ pub fn apply_matrix(matrix: &ColorMatrix, rgb: [f32; 3]) -> [f32; 3] {
 /// color, in sRGB values from 0 to 1. Each function clamps its result, as each filter
 /// primitive does.
 #[must_use]
-pub fn fog_filter(rgb: [f32; 3]) -> [f32; 3] {
+pub fn fog_filter(rgb: [f32; 3], tint: &ColorMatrix) -> [f32; 3] {
     let gray = apply_matrix(&grayscale_matrix(look::GRAYSCALE), rgb);
-    let sepia = apply_matrix(&sepia_matrix(look::SEPIA), gray);
-    let contrast = sepia.map(|c| (look::CONTRAST * c + 0.5 - 0.5 * look::CONTRAST).clamp(0.0, 1.0));
+    let tinted = apply_matrix(tint, gray);
+    let contrast =
+        tinted.map(|c| (look::CONTRAST * c + 0.5 - 0.5 * look::CONTRAST).clamp(0.0, 1.0));
     contrast.map(|c| (look::BRIGHTNESS * c).clamp(0.0, 1.0))
 }
 
@@ -1243,7 +1271,9 @@ mod tests {
     #[test]
     fn fog_masks_have_nothing_in_the_view_nothing_at_the_outer_border_and_full_fog_next_to_the_view()
      {
-        let FogMasks { grid, fog, color } = sample_masks(64);
+        let FogMasks {
+            grid, fog, color, ..
+        } = sample_masks(64);
         let at = |mask: &[u8], column: i32, row: i32| {
             mask[usize::try_from(row * grid.columns + column).unwrap()]
         };
@@ -1547,7 +1577,7 @@ mod tests {
         for (a, b) in same.iter().zip(color) {
             assert!((a - b).abs() < 1e-6);
         }
-        let gray = fog_filter([0.0, 1.0, 0.0]);
+        let gray = fog_filter([0.0, 1.0, 0.0], &FogTone::PAPER.tint);
         assert!(
             gray[0] > gray[1] && gray[1] > gray[2],
             "a warm brown: {gray:?}"

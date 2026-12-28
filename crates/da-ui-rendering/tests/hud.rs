@@ -21,6 +21,7 @@ use da_ui_model::input::detect::InputKind;
 use da_ui_model::input::gamepad_ids::PadFamily;
 use da_ui_model::input::prompts::{action_prompt, legend_items};
 use da_ui_model::layout::{Insets, LayoutKind, Viewport, compute_layout, title_rule};
+use da_ui_model::skin::Skin;
 use da_ui_model::theme::FontRole;
 use da_ui_model::{Damage, DrawItem, IntRect, Scene, TextMeasure, TextureId};
 use da_ui_rendering::fog::FogRenderer;
@@ -163,6 +164,7 @@ fn state_for(input: InputKind, family: PadFamily) -> HudState {
         game_frame: 0,
         health_level: 1,
         health_points: 35,
+        map_tile: 443,
         weapon: Some(item(510, "Whip", ItemKind::Weapon)),
         items: names
             .iter()
@@ -224,7 +226,8 @@ fn draw_layout(layout: &da_ui_model::layout::Layout, state: &HudState) -> Pixmap
         game_walls: (!walls.is_empty()).then_some(da_ui_model::fog::GameWalls { walls }),
         ..state.clone()
     };
-    let out = hud::build(&state, layout, &painter);
+    let mut out = hud::build(&state, layout, &painter);
+    viewport.skin.paint(&mut out.parts);
     let mut renderer = CpuRenderer::new();
     renderer.set_device_pixel_ratio(dpr);
     renderer.set_text(Rc::clone(&text));
@@ -570,7 +573,10 @@ fn title_widths_of_the_layout_match_the_fonts() {
     let name = em("DESKTOP STORIES", FontRole::Title);
     let long_line = em("DESKTOP", FontRole::Title);
     assert!(name <= title_rule::NAME_EM, "name {name} em");
-    assert!(long_line <= title_rule::LONG_LINE_EM, "long line {long_line} em");
+    assert!(
+        long_line <= title_rule::LONG_LINE_EM,
+        "long line {long_line} em"
+    );
     for language in da_i18n::Language::ALL {
         let label = FontRole::Button.case(da_i18n::text_in(language, "hud-options"));
         let options = em(&label, FontRole::Button);
@@ -629,11 +635,79 @@ fn hud_bubble_with_an_item_mention_1440x900() {
     );
     let mut state = state(InputKind::Keyboard);
     state.bubble.as_mut().expect("a bubble").text =
-        mention::mark(&text, Some(&placeholder), &|_| None);
+        mention::mark(&text, Some(&placeholder), &|_| None, &[]);
     check_golden(
         "hud-bubble-mention-1440x900",
         &draw_state(Viewport::new(1440.0, 900.0, 1.0), &state),
     );
+}
+
+/// *Yoda Stories*: the logo on two lines and the speech as a hologram, above and below the
+/// speaker, with a person and the light round the journal button, and with an item and more
+/// lines than fit.
+#[test]
+fn hud_yoda_speech() {
+    use da_ui_model::mention::{self, Mention};
+    let speech = |input, text: &str, anchor_y, last_scroll| HudState {
+        bubble: Some(BubbleState {
+            text: text.to_owned(),
+            anchor_x: 150,
+            anchor_y,
+            scroll: 0,
+            last_scroll,
+        }),
+        ..state(input)
+    };
+    let item = Mention::new(Some(510), |_| "Sensor Pack".to_owned());
+    let long = mention::mark(
+        &format!(
+            "The droid took my {}, and WITHOUT it the gate stays closed. {}",
+            mention::PLACEHOLDER,
+            "Look for the droid in the canyon to the north of this town. ".repeat(4)
+        ),
+        Some(&item),
+        &|_| None,
+        &[],
+    );
+    let people = [da_frontend::WrittenNames {
+        tile: 510,
+        names: vec!["K7BO".to_owned()],
+        not_in: Vec::new(),
+    }];
+    let person = mention::mark(
+        "I will keep the HEAD of K7BO for you.",
+        None,
+        &|_| None,
+        &people,
+    );
+    let size = |width, height, dpr| Viewport::new(width, height, dpr).with_skin(Skin::Blade);
+    for (name, viewport, state) in [
+        (
+            "hud-yoda-speech-person-1440x900",
+            size(1440.0, 900.0, 1.0),
+            HudState {
+                hover: Some(hud::widget_id::JOURNAL_BUTTON),
+                ..speech(InputKind::Mouse, &person, 150, 0)
+            },
+        ),
+        (
+            "hud-yoda-speech-1440x900",
+            size(1440.0, 900.0, 1.0),
+            speech(InputKind::Keyboard, "I can't let you in!", 150, 0),
+        ),
+        (
+            "hud-yoda-speech-below-692x384",
+            size(692.0, 384.0, 2.0),
+            speech(InputKind::Gamepad, "I can't let you in!", 20, 0),
+        ),
+        (
+            "hud-yoda-speech-long-390x844",
+            size(390.0, 844.0, 3.0).with_touch(true),
+            speech(InputKind::Touch, &long, 260, 4),
+        ),
+    ] {
+        check_golden(name, &draw_state(viewport, &state));
+    }
 }
 
 /// A phone in landscape with a gamepad (`layout::phone_pad_layout`): an iPhone 16 Pro Max with

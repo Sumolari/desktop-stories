@@ -35,6 +35,8 @@
 use std::cell::Cell;
 use std::time::Duration;
 
+use da_engine::Cheat;
+use da_engine::world_file::is_of;
 use da_frontend::{
     BindingTable, Chord, JournalEntry, MAX_VOLUME, Play, Request, Speaker, Synthesizer, UiAction,
     Volume,
@@ -43,6 +45,7 @@ use da_input::{
     Change, Control, ControlKind, Device, Direction8, GamepadButton, GamepadStyle, KeyCode, Stick,
 };
 
+use super::cheats::{TypedCheat, cheat_banner};
 use super::{GamePicture, HostRequest, SoundFontNote, Ui};
 use crate::dialogs::ShareState;
 use crate::saves::{SaveFile, SavePicture};
@@ -422,6 +425,7 @@ pub(super) struct Modal {
     pages: u64,
     /// The keys whose down a screen used: their repeats and their up do not go to the game.
     keys: Vec<KeyCode>,
+    cheats: TypedCheat,
     /// The gamepad controls whose press a screen used: their release does not go to the core.
     pads: Vec<(Device, Control)>,
     /// A pointer pressed this control of the top screen.
@@ -497,8 +501,29 @@ impl Ui {
             dialog_placement(Some(layout.options_popup)) == crate::dialogs::DialogPlacement::Sheet
         });
         match self.stack.top() {
-            Some(screen) if sheet && screen != ScreenId::Journal => crate::theme::panel::P2,
-            _ => crate::theme::PAGE,
+            Some(screen) if sheet && screen != ScreenId::Journal => {
+                self.skin.color(crate::theme::panel::P2)
+            }
+            _ => self.skin.color(crate::theme::PAGE),
+        }
+    }
+
+    /// The color of the page under the blur layer of a dialog, for a browser bar over an
+    /// open bottom sheet.
+    #[must_use]
+    pub fn covered_page_color(&self) -> crate::Rgba {
+        let page = self.skin.color(crate::theme::PAGE);
+        let layer = self.skin.color(crate::screens::sheet::BACKDROP);
+        let mix = |under: u8, over: u8| {
+            let alpha = u32::from(layer.a);
+            let sum = u32::from(under) * (255 - alpha) + u32::from(over) * alpha;
+            u8::try_from(sum / 255).unwrap_or(u8::MAX)
+        };
+        crate::Rgba {
+            r: mix(page.r, layer.r),
+            g: mix(page.g, layer.g),
+            b: mix(page.b, layer.b),
+            a: 255,
         }
     }
 
@@ -672,8 +697,15 @@ impl Ui {
     }
 
     /// The saved games of the host, after [`HostRequest::ListSaves`] (or at any time):
-    /// `utc_offset_minutes` is the time zone of the host, for the dates.
+    /// `utc_offset_minutes` is the time zone of the host, for the dates. The list has no
+    /// saves of the other game: this game cannot open them.
     pub fn set_saves(&mut self, files: Vec<SaveFile>, utc_offset_minutes: i32) {
+        let other = self.skin.other_game();
+        let (other_saves, files): (Vec<_>, Vec<_>) = files
+            .into_iter()
+            .partition(|file| other.is_some_and(|game| is_of(game, &file.bytes)));
+        let other_names = other_saves.into_iter().map(|file| file.name).collect();
+        self.modal.dialogs.saves_mut().set_other_names(other_names);
         self.modal
             .dialogs
             .saves_mut()
@@ -823,7 +855,7 @@ impl Ui {
         let mention_named = |name: &str| play.mention_named(name);
         let face = |speaker| match speaker {
             Speaker::Character(character) => play.character_face(character),
-            _ => speaker_tile(speaker),
+            _ => speaker_tile(speaker, play.hero_face()),
         };
         let preparer = prepare.map(|notes| Preparer {
             painter: self.painter.as_ref(),
@@ -846,6 +878,7 @@ impl Ui {
             item_name: &item_name,
             teleports: &teleports,
             mention_named: &mention_named,
+            written_names: play.written_names(),
             face: &face,
             focus_look: self.focus_look,
         });
@@ -964,6 +997,7 @@ impl Ui {
         let mark = out.take_focus_mark();
         let mut parts = vec![out.take_chrome(), out.part];
         parts.extend(mark);
+        self.skin.paint(&mut parts);
         crate::focus_look::resolve(&mut parts, self.focus_look);
         self.keep_pictures(&mut parts, false);
         Some(parts)
@@ -1156,6 +1190,7 @@ impl Ui {
             selected: hud.selected.map(|selected| selected.index),
             items_scroll: self.modal.items_scroll,
             seed_spotlight: self.seed_spotlight(),
+            statistics: play.statistics(),
             files: self.game_files.clone().unwrap_or_default(),
             save_export: self.platform.save_export(),
             save_folder: self.platform.has_save_folder(),
@@ -1204,6 +1239,7 @@ impl Ui {
             bounds: IntRect::new(0, 0, size.0, size.1),
             items: sheet.items,
         }];
+        self.skin.paint(&mut parts);
         crate::focus_look::resolve(&mut parts, look);
         self.keep_pictures(&mut parts, true);
         Some(parts)
@@ -1310,7 +1346,7 @@ impl Ui {
                         picture,
                     });
                     self.requests.push(HostRequest::ListSaves);
-                    self.saved_at = Some(time);
+                    self.banner = Some((time, "hud-saved"));
                 }
             }
         }
@@ -1548,8 +1584,9 @@ impl Ui {
                         key_style,
                         connected,
                         sound_font_note: sound_font_note.as_deref(),
-                        system_language: self.system_language,
+                        automatic_language: self.automatic_language(play),
                         seed: play.world_seed(),
+                        jedi_items: &play.jedi_items(),
                         copy: self.platform != super::Platform::TvOs,
                         // On tvOS, Share files shows the game files.
                         files: self.game_files.is_some() && !self.platform.has_file_server(),
@@ -1777,6 +1814,34 @@ impl Ui {
         used
     }
 
+    /// A letter of a cheat word while the map shows, as in the original. From its second
+    /// letter on, the word gets the key, and not the map: A and D select places there.
+    pub(super) fn cheat_key(
+        &mut self,
+        play: &mut Play,
+        key: ScreenKey,
+        text: &str,
+        time: Duration,
+    ) -> bool {
+        let on_map = self.stack.top() == Some(ScreenId::Journal)
+            && self.modal.journal.section() == Section::Map
+            && play.has_map()
+            && play.invincible().is_some();
+        if !on_map || !key.down || key.repeat || key.modifiers.ctrl {
+            return false;
+        }
+        let (used, cheat) = self.modal.cheats.key(text);
+        if let Some(cheat) = cheat {
+            play.cheat(cheat, time);
+            self.banner = Some((time, cheat_banner(cheat)));
+            self.modal.pages += 1;
+        }
+        if used {
+            self.remember_key(key);
+        }
+        used
+    }
+
     fn remember_key(&mut self, key: ScreenKey) {
         let Some(code) = key.code else {
             return;
@@ -1933,6 +1998,13 @@ impl Ui {
                 play.debug_action(&name, time);
                 if close {
                     self.stack.close(play, ScreenId::Options, time);
+                }
+            }
+            OptionsInput::Cheat(cheat) => {
+                play.cheat(cheat, time);
+                // The switch of the other cheat shows its state.
+                if cheat == Cheat::JediItems {
+                    self.banner = Some((time, cheat_banner(cheat)));
                 }
             }
             OptionsInput::Copy(text) => {

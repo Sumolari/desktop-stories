@@ -25,7 +25,7 @@ if [ "$profile" = release ]; then
 fi
 cargo build "${arguments[@]}"
 
-name="Aventuras de Despacho"
+name="Desktop Stories"
 package="$root/target/windows/package/$profile"
 rm -rf "$package"
 mkdir -p "$package/$name"

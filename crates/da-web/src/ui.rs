@@ -23,13 +23,16 @@ use std::fmt::Write as _;
 
 use accesskit::TreeUpdate;
 use accesskit::{Action, ActionData, ActionRequest, Live, Node, NodeId, Role, Toggled, TreeId};
+use da_formats::GameKind;
 use da_ui_host::UiHost;
+use da_ui_model::Rgba;
 use da_ui_model::input::gamepad_ids::RemoteKind;
 use da_ui_model::input::{
     InputEvent, Mods, PointerButton, PointerButtons, PointerKind, PointerPhase, WheelUnit,
 };
 use da_ui_model::layout::{Insets, Viewport};
 use da_ui_model::screens::files::Given;
+use da_ui_model::skin::Skin;
 use da_ui_model::ui::{Cursor, Platform, SoundFontNote};
 use wasm_bindgen::Clamped;
 use wasm_bindgen::prelude::*;
@@ -96,23 +99,14 @@ impl WebGame {
         }
     }
 
-    /// The files that the game uses, for Options (`Ui::set_game_files`).
-    pub fn ui_set_game_files(
-        &mut self,
-        data: Option<String>,
-        program: Option<String>,
-        sounds: usize,
-        music: usize,
-        help: Option<String>,
-    ) {
+    /// The names of the files that the game uses, for Options (`Ui::set_game_files`).
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "wasm-bindgen takes a list by value"
+    )]
+    pub fn ui_set_game_files(&mut self, names: Vec<String>) {
         if let Some(web) = self.ui.as_mut() {
-            web.ui_mut().set_game_files(Given {
-                data,
-                program,
-                sounds,
-                music,
-                help,
-            });
+            web.ui_mut().set_game_files(Given::of(&names));
         }
     }
 
@@ -426,7 +420,66 @@ impl WebGame {
             .ui
             .as_ref()
             .map_or(da_ui_model::theme::PAGE, |web| web.ui().page_color());
-        format!("#{:02x}{:02x}{:02x}", color.r, color.g, color.b)
+        css_color(color)
+    }
+
+    /// The CSS color of the page under the blur layer of a dialog, while a bottom sheet is
+    /// open: the page color is then the color of the sheet.
+    #[must_use]
+    pub fn ui_covered_page_color(&self) -> Option<String> {
+        let ui = self.ui.as_ref()?.ui();
+        let sheet = ui.page_color() != ui.skin().color(da_ui_model::theme::PAGE);
+        sheet.then(|| css_color(ui.covered_page_color()))
+    }
+
+    /// The game of the files with `names`: `indy`, `yoda`, or nothing while it is not known.
+    #[must_use]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "wasm-bindgen takes a list by value"
+    )]
+    pub fn game_of_files(names: Vec<String>) -> Option<String> {
+        Given::of(&names).game.map(name_of_game)
+    }
+
+    /// Sorts the files that the player gave: see [`da_frontend::arrange`]. `chosen` is a name
+    /// of [`Self::game_of_files`].
+    #[must_use]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "wasm-bindgen takes these by value"
+    )]
+    pub fn arrange_files(
+        kept: Vec<String>,
+        new: Vec<String>,
+        chosen: Option<String>,
+    ) -> ArrangedFiles {
+        let chosen = chosen.and_then(|chosen| {
+            let mut games = GAMES.iter();
+            games
+                .find(|(name, _)| *name == chosen)
+                .map(|&(_, kind)| kind)
+        });
+        ArrangedFiles(da_frontend::arrange(&kept, &new, chosen))
+    }
+
+    /// The game that has a file `name` as its game data, program or help.
+    #[must_use]
+    pub fn game_of_file(name: &str) -> Option<String> {
+        da_frontend::game_of_file(name).map(name_of_game)
+    }
+
+    /// The color `#rrggbb` of the Rust UI in the skin of `game` (a name of
+    /// [`Self::game_of_files`]; another name: the neutral skin).
+    #[must_use]
+    pub fn skin_color(game: &str, color: &str) -> String {
+        let skin = GAMES
+            .iter()
+            .find(|(name, _)| *name == game)
+            .map_or(Skin::Neutral, |&(_, kind)| Skin::of(kind));
+        let rgb = u32::from_str_radix(color.trim_start_matches('#'), 16).unwrap_or(0);
+        let [_, r, g, b] = rgb.to_be_bytes();
+        css_color(skin.color(Rgba { r, g, b, a: 255 }))
     }
 
     /// The CSS `cursor` value for the canvas.
@@ -613,6 +666,67 @@ impl WebGame {
     pub(crate) fn take_ui_log(&mut self) -> Vec<String> {
         self.ui.as_mut().map_or_else(Vec::new, UiHost::take_log)
     }
+}
+
+/// The names of the games for the page.
+const GAMES: [(&str, GameKind); 2] = [("indy", GameKind::Indy), ("yoda", GameKind::Yoda)];
+
+fn name_of_game(game: GameKind) -> String {
+    let found = GAMES.iter().find(|(_, kind)| *kind == game);
+    found.map_or_else(String::new, |(name, _)| (*name).to_owned())
+}
+
+/// What the page does with files that the player gave ([`da_frontend::Arranged`]).
+#[wasm_bindgen]
+pub struct ArrangedFiles(da_frontend::Arranged);
+
+#[wasm_bindgen]
+impl ArrangedFiles {
+    /// Two complete games: the player must choose one.
+    #[must_use]
+    pub fn must_choose(&self) -> bool {
+        !self.0.choice.is_empty()
+    }
+
+    /// The counts of the sounds, the music and the help files of each game to choose, in the
+    /// order "indy", "yoda".
+    #[must_use]
+    pub fn choice_counts(&self) -> Vec<u32> {
+        let count = |files| u32::try_from(files).unwrap_or(u32::MAX);
+        let counts = |given: &Given| {
+            [
+                count(given.sounds),
+                count(given.music),
+                u32::from(given.help.is_some()),
+            ]
+        };
+        self.0.choice.iter().flat_map(counts).collect()
+    }
+
+    /// The places of the files to keep.
+    #[must_use]
+    pub fn keep(&self) -> Vec<u32> {
+        let places = self.0.keep.iter();
+        places
+            .filter_map(|&index| u32::try_from(index).ok())
+            .collect()
+    }
+
+    /// The names of the kept files that go away.
+    #[must_use]
+    pub fn remove(&self) -> Vec<String> {
+        self.0.remove.clone()
+    }
+
+    /// A file of an other game, which the page does not keep.
+    #[must_use]
+    pub fn not_used(&self) -> Option<String> {
+        self.0.not_used.clone()
+    }
+}
+
+fn css_color(color: Rgba) -> String {
+    format!("#{:02x}{:02x}{:02x}", color.r, color.g, color.b)
 }
 
 fn to_usize(value: u32) -> usize {
@@ -1074,6 +1188,17 @@ mod tests {
             game.ui_page_color(),
             format!("#{:02x}{:02x}{:02x}", page.r, page.g, page.b)
         );
+    }
+
+    #[test]
+    fn the_files_give_the_game_and_its_colors() {
+        let game = |name: &str| WebGame::game_of_files(vec![name.to_owned()]);
+        assert_eq!(game("yodesk.exe").as_deref(), Some("yoda"));
+        assert_eq!(game("desktop.da_").as_deref(), Some("indy"));
+        assert_eq!(game("push.wav"), None);
+        assert_eq!(WebGame::skin_color("indy", "#d9a441"), "#d9a441");
+        assert_ne!(WebGame::skin_color("yoda", "#d9a441"), "#d9a441");
+        assert_ne!(WebGame::skin_color("", "#d9a441"), "#d9a441");
     }
 
     /// Without the UI the game itself opens the file.

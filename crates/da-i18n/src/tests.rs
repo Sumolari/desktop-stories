@@ -38,9 +38,9 @@ fn a_choice_keeps_its_saved_value() {
     for choice in LanguageChoice::ALL {
         assert_eq!(LanguageChoice::from_code(choice.code()), choice);
     }
-    assert_eq!(LanguageChoice::from_code("de"), LanguageChoice::System);
+    assert_eq!(LanguageChoice::from_code("de"), LanguageChoice::Automatic);
     assert_eq!(
-        LanguageChoice::System.language(Language::Spanish),
+        LanguageChoice::Automatic.language(Language::Spanish),
         Language::Spanish
     );
     assert_eq!(
@@ -56,13 +56,13 @@ fn texts_come_in_the_language_with_their_values() {
     set_current(Language::Spanish);
     assert_eq!(current(), Language::Spanish);
     assert_eq!(
-        text_with("language-system", &[("language", "Español".into())]),
-        "Sistema (Español)"
+        text_with("language-automatic", &[("language", "Español".into())]),
+        "Automático (Español)"
     );
     set_current(Language::English);
     assert_eq!(
-        text_with("language-system", &[("language", "English".into())]),
-        "System (English)"
+        text_with("language-automatic", &[("language", "English".into())]),
+        "Automatic (English)"
     );
 }
 

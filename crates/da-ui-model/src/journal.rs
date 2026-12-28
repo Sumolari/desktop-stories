@@ -58,15 +58,10 @@ pub struct SpeakerLabel {
     pub name: String,
 }
 
-/// The words for the speaker of `line`. The hero is "Indy". The core has the name of some
-/// tiles only; the others are "Someone".
+/// The words for the speaker of `line`. The core has the name of the hero and of some tiles
+/// only; the others are "Someone".
 #[must_use]
 pub fn speaker_label(line: &JournalEntry) -> SpeakerLabel {
-    if line.speaker == Speaker::Hero {
-        return SpeakerLabel {
-            name: "Indy".to_owned(),
-        };
-    }
     SpeakerLabel {
         name: line
             .name
@@ -956,7 +951,11 @@ mod tests {
             zone: 1,
             map_cell: Some(44),
             speaker,
-            name: (speaker == Speaker::Tile(447)).then(|| "Bonifacio".to_owned()),
+            name: match speaker {
+                Speaker::Hero => Some("Indy".to_owned()),
+                Speaker::Tile(447) => Some("Bonifacio".to_owned()),
+                _ => None,
+            },
             text: text.to_owned(),
             request: false,
             item: None,
@@ -980,7 +979,7 @@ mod tests {
     }
 
     #[test]
-    fn speakers_the_hero_is_indy_named_tiles_keep_their_name_the_others_are_someone() {
+    fn speakers_with_a_name_keep_it_and_the_others_are_someone() {
         let label = |speaker| speaker_label(&line(0, 0, speaker, ""));
         assert_eq!(
             label(Speaker::Hero),

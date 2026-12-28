@@ -95,6 +95,7 @@ mod tests {
             goal_item: None,
             gate_puzzles: Vec::new(),
             score_weight: 0,
+            yoda: None,
         };
         for &(cell, zone) in zones {
             map.cells[cell.index()].zone = Some(zone);

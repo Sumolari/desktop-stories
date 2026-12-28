@@ -19,7 +19,7 @@ mod result;
 
 pub use checks::Issue;
 pub use pilot::{Pilot, start_world};
-pub use plan::{Plan, Speed, Style};
+pub use plan::{Plan, Speed, Style, game_of_name};
 pub use replay::{Replay, replay};
 pub use result::{Ending, PlayResult};
 

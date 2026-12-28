@@ -19,7 +19,7 @@ use crate::bytes::{read_u16_le, read_u32_le};
 const MARKER: &[u8; 4] = b"IZON";
 const HEADER_LEN: usize = 16;
 pub const LAYERS: usize = 3;
-const CELL_LEN: usize = LAYERS * 2;
+pub(crate) const CELL_LEN: usize = LAYERS * 2;
 const NO_TILE: u16 = 0xFFFF;
 
 /// One cell of a zone: a tile number for each layer, from the bottom (floor) to the top.
@@ -124,17 +124,7 @@ fn parse_zone(data: &[u8], offset: usize, index: usize) -> Result<(Zone, usize),
     let cell_data = data
         .get(offset + HEADER_LEN..offset + expected)
         .ok_or(truncated)?;
-    let cells = cell_data
-        .as_chunks::<CELL_LEN>()
-        .0
-        .iter()
-        .map(|cell| {
-            std::array::from_fn(|layer| {
-                let tile = u16::from_le_bytes([cell[layer * 2], cell[layer * 2 + 1]]);
-                (tile != NO_TILE).then_some(tile)
-            })
-        })
-        .collect();
+    let cells = parse_cells(cell_data);
 
     let zone = Zone {
         width,
@@ -144,6 +134,19 @@ fn parse_zone(data: &[u8], offset: usize, index: usize) -> Result<(Zone, usize),
         cells,
     };
     Ok((zone, declared))
+}
+
+pub(crate) fn parse_cells(data: &[u8]) -> Vec<Cell> {
+    data.as_chunks::<CELL_LEN>()
+        .0
+        .iter()
+        .map(|cell| {
+            std::array::from_fn(|layer| {
+                let tile = u16::from_le_bytes([cell[layer * 2], cell[layer * 2 + 1]]);
+                (tile != NO_TILE).then_some(tile)
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

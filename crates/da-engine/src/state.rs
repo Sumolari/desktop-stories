@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use da_formats::GameData;
+use da_formats::{GameData, GameKind};
 
 use crate::attack;
 use crate::characters;
@@ -15,14 +15,16 @@ use crate::inventory::{self, ScrollPart};
 use crate::items;
 use crate::map_view::{self, MapClick};
 use crate::random::{Random, RandomKind};
+use crate::rules::Rules;
 use crate::script::{
-    EntryCheck, Message, Pause, ScriptRun, Trigger, ZONE_CHANGE_TICKS_BEFORE_CHECKS,
+    EntryCheck, Message, NextChange, Pause, ScriptRun, Trigger, ZONE_CHANGE_TICKS_BEFORE_CHECKS,
     ZONE_CHANGE_TICKS_BETWEEN_CHECKS,
 };
 use crate::talk;
 use crate::timer::Timer;
 use crate::window;
 use crate::world::{CharacterBump, GameEnd, OBJECT_LAYER, Position, Step, World, WorldMap};
+use crate::yoda;
 
 /// The interval of the game timer when the player has not set one. The original gets
 /// each tick from a Windows timer (see [`crate::timer`]). The player sets its interval
@@ -36,10 +38,9 @@ pub const MIN_TICK_LENGTH: Duration = Duration::from_millis(96);
 pub const MIN_PROFILE_TICK_LENGTH: Duration = Duration::from_millis(95);
 /// The longest timer interval (slowest game) that the original allows.
 pub const MAX_TICK_LENGTH: Duration = Duration::from_millis(185);
-/// The sound that the original plays when the hero pushes an object (`PUSH.WAV`).
-const PUSH_SOUND: u16 = 1;
-/// `INDYHURT.WAV`.
-pub(crate) const HURT_SOUND: u16 = 4;
+/// The score of Indiana Jones counts the difficulty at each sound of this number
+/// (`seg3:0xE554`).
+const SCORED_SOUND: u16 = 0;
 /// The zone kinds of the won screen (zone `YouWin`) and the lost screen (zone `TryAgain`).
 const WON_ZONE_KIND: u16 = 13;
 const LOST_ZONE_KIND: u16 = 14;
@@ -184,7 +185,7 @@ pub enum Event {
         state: Box<GameState>,
     },
     /// The game ended. For a won game, the original then counts it (see
-    /// [`GameEnd::games_won_after`]) and writes the count to `DESKADV.INI`.
+    /// [`Rules::games_won_after`]) and writes the count to `DESKADV.INI`.
     GameEnded {
         end: GameEnd,
     },
@@ -235,7 +236,7 @@ impl GameState {
     }
 
     /// The state at tick 0 of a generated world: the hero in the center zone at
-    /// [`generator::HERO_START`], the zones with the changes of `zones`, and the random
+    /// [`Rules::hero_start`], the zones with the changes of `zones`, and the random
     /// generator as the world generator left it, as in the original. Returns `None` if
     /// the center cell has no zone.
     #[must_use]
@@ -245,9 +246,13 @@ impl GameState {
         zones: &generator::ZoneMemory,
     ) -> Option<Self> {
         let mut start = World::with_changes(game, world.start_zone()?, zones.changes(game))?;
-        let generator::Point { x, y } = generator::HERO_START;
+        let generator::Point { x, y } = Rules::of(game.kind).hero_start;
         start.hero.position = Position { x, y };
         start.map = Some(WorldMap::new(world));
+        if let Some(yoda) = &mut start.yoda {
+            yoda.silent_items = true;
+            yoda.games_won = world.games_won;
+        }
         Some(Self::from_world(start, Random::from(world.random)))
     }
 
@@ -273,7 +278,10 @@ impl GameState {
             replay: false,
             edge_slide: None,
         };
-        state.script = Some(state.door_check());
+        state.script = Some(ScriptRun {
+            next_change: NextChange::Restarts,
+            ..state.door_check()
+        });
         state
     }
 
@@ -293,6 +301,7 @@ impl GameState {
         let mut events = Vec::new();
         state.tick += 1;
         let tick = state.timer.tick(state.tick_length);
+        state.start_yoda_tick(game, &mut events);
         // The play time leaves out the pause and the time while the window is not active
         // or a screen of the new UI is open (the user, 2026-12-26). The original reads the
         // clock, so it counts them.
@@ -321,7 +330,7 @@ impl GameState {
         {
             state.palette_step += 1;
         }
-        state.follow_buttons(input);
+        state.follow_buttons(game, input, &mut events);
         let text_was_open = state.message.is_some();
         if let Some(end) = ending {
             state.end_game(game, end, &mut events);
@@ -356,6 +365,10 @@ impl GameState {
     }
 
     fn run_tick(&mut self, game: &GameData, events: &mut Vec<Event>) {
+        self.world.swing = self
+            .world
+            .swing
+            .filter(|&swing| !yoda::swing_is_over(swing));
         let pressed = std::mem::take(&mut self.controls.pressed);
         // The original shows a text in a dialog inside the tick that started it. The rest of
         // the check runs when the dialog closes, and in that tick nothing else acts.
@@ -415,6 +428,9 @@ impl GameState {
             self.run_scripts(game, events);
         }
         if self.script.is_none() && !attacked && !walked {
+            if let Some(yoda) = &mut self.world.yoda {
+                yoda.silent_items = false;
+            }
             self.script = Some(ScriptRun::new(
                 self.world.zone,
                 Trigger {
@@ -434,10 +450,11 @@ impl GameState {
             Command::Tick(buttons) => return self.step(game, buttons),
             Command::DropItemOnHero { item } => state.drop_item_on_hero(game, item),
             Command::Press(buttons) => {
+                let mut events = Vec::new();
                 for key in buttons.each() {
-                    state.key_down(key, false);
+                    state.key_down(game, key, false, &mut events);
                 }
-                Vec::new()
+                events
             }
             Command::Release(buttons) => {
                 for key in buttons.each() {
@@ -473,6 +490,7 @@ impl GameState {
                 }
                 Vec::new()
             }
+            Command::Cheat(cheat) => crate::yoda::use_cheat(&mut state.world, game, cheat),
         };
         state.count_item_sounds(&events);
         Outcome {
@@ -508,9 +526,17 @@ impl GameState {
     pub fn drop_item_on_hero(&mut self, game: &GameData, item: u16) -> Vec<Event> {
         let mut events = Vec::new();
         if self.normal_play() && self.world.inventory.contains(&item) {
-            self.message = items::drop_on_hero(&mut self.world, game, item, &mut events);
+            self.drop_on_hero(game, item, &mut events);
         }
         events
+    }
+
+    fn drop_on_hero(&mut self, game: &GameData, item: u16, events: &mut Vec<Event>) {
+        if game.kind == GameKind::Yoda && yoda::takes_any_cell(item) {
+            self.drop_on_any_cell(game, item, Some(self.world.hero.position), events);
+        } else {
+            self.message = items::drop_on_hero(&mut self.world, game, item, events);
+        }
     }
 
     /// Not during a text, a found item, a script check, a wait, an attack, the map, or on
@@ -521,17 +547,20 @@ impl GameState {
             && self.found_item.is_none()
             && self.script.is_none()
             && self.wait == 0
-            && self.world.swing.is_none()
+            && self.world.swing.is_none_or(yoda::swing_is_over)
             && self.controls.end_screen.is_none()
             && self.controls.carried.is_none()
     }
 
     fn count_item_sounds(&mut self, events: &[Event]) {
+        if self.world.yoda.is_some() {
+            return;
+        }
         let difficulty = self.world.difficulty();
         for event in events {
             if *event
                 == (Event::Sound {
-                    sound: items::ITEM_SOUND,
+                    sound: SCORED_SOUND,
                 })
             {
                 self.world.score.add_item_sound(difficulty);
@@ -570,13 +599,49 @@ impl GameState {
                 events.push(Event::ChangedZone { from, to: zone });
             }
         }
+        events.push(Event::Sound {
+            sound: Rules::of(game.kind).end_sound(end),
+        });
         if end == GameEnd::Won {
             let weight = self.world.map.as_ref().map_or(0, |map| map.score_weight);
-            screen.score = Some(self.world.score.score(weight));
+            if let Some(yoda) = &mut self.world.yoda {
+                yoda.games_won = yoda.games_won.wrapping_add(1);
+                self.run_won_screen_checks(game, events);
+                screen.score = Some(yoda::score(&self.world, &mut self.random));
+            } else {
+                screen.score = Some(self.world.score.score(weight));
+            }
         }
-        events.push(Event::Sound { sound: end.sound() });
         self.controls.map_ticks = 0;
         self.controls.end_screen = Some(screen);
+    }
+
+    /// The checks of the zone change to the won screen of Yoda Stories, which are all in the
+    /// tick that ends the game (0x406AF3). A script of that zone flies an X-wing over it.
+    fn run_won_screen_checks(&mut self, game: &GameData, events: &mut Vec<Event>) {
+        for mut check in [
+            self.entry_check(),
+            self.look_check(EntryCheck::FirstLook),
+            self.look_check(EntryCheck::SecondLook),
+        ] {
+            while let Pause::Wait(time) =
+                check.resume(game, &mut self.world, &mut self.random, events)
+            {
+                self.show_during(time, events);
+            }
+        }
+    }
+
+    /// The state as it is now stays on the screen for `time`.
+    fn show_during(&mut self, time: Duration, events: &mut Vec<Event>) {
+        let time = self.timer.wait(time);
+        self.world.score.played += time;
+        let mut shown = self.clone();
+        shown.zone_change_frame = None;
+        events.push(Event::Wait {
+            time,
+            state: Box::new(shown),
+        });
     }
 
     /// A press of the left button on the end screen (`seg4:0x50BE`). On the won screen,
@@ -605,28 +670,28 @@ impl GameState {
 
     /// The key messages for the buttons of a tick: the released buttons, then the pressed
     /// ones; else the repeat of the last key pressed, if it is still held.
-    fn follow_buttons(&mut self, input: Buttons) {
+    fn follow_buttons(&mut self, game: &GameData, input: Buttons, events: &mut Vec<Event>) {
         let released = self.previous_input.without(input);
         let pressed = input.without(self.previous_input);
         for key in released.each() {
             self.key_up(key);
         }
         for key in pressed.each() {
-            self.key_down(key, false);
+            self.key_down(game, key, false, events);
         }
         if pressed.is_empty()
             && let Some(key) = self.controls.repeat.filter(|&key| input.contains(key))
         {
             self.controls.repeat_held += self.tick_length;
             if self.controls.repeat_held >= self.controls.repeat_delay {
-                self.key_down(key, true);
+                self.key_down(game, key, true, events);
             }
         }
     }
 
     /// `WM_KEYDOWN` of one button (`seg4:0x877C`). While a text is open, only the dialog
     /// gets it (see [`Self::text_is_modal`]).
-    fn key_down(&mut self, key: Buttons, repeat: bool) {
+    fn key_down(&mut self, game: &GameData, key: Buttons, repeat: bool, events: &mut Vec<Event>) {
         self.previous_input = self.previous_input.with(key);
         if self.text_is_modal() {
             if !repeat && [Buttons::ACTION, Buttons::CANCEL].contains(&key) {
@@ -652,33 +717,40 @@ impl GameState {
         } else if key == Buttons::ATTACK && self.normal_play() && !self.controls.walking {
             attack::start(&mut self.world);
         } else if key == Buttons::MAP {
-            self.map_key();
+            self.map_key(game, repeat, events);
         }
     }
 
     /// The M key (`seg4:0x8A54`), also when the system repeats it: closes the map, or
-    /// opens it in the standing mode when the first item is the locator.
-    fn map_key(&mut self) {
+    /// opens it in the standing mode when the first item is the locator. Yoda Stories waits
+    /// for the release of the key (0x40EC38).
+    fn map_key(&mut self, game: &GameData, repeat: bool, events: &mut Vec<Event>) {
+        if repeat && game.kind == GameKind::Yoda {
+            return;
+        }
+        let sounds = Rules::of(game.kind).sounds;
         if self.controls.map_open && self.message.is_none() {
             self.controls.map_open = false;
             self.controls.map_teleport = false;
+            events.extend(sounds.map_closes.map(|sound| Event::Sound { sound }));
         } else if self.normal_play()
             && !self.controls.walking
-            && self.world.inventory.first() == Some(&map_view::LOCATOR)
+            && map_view::has_map(game, &self.world)
         {
             self.controls.map_open = true;
+            events.extend(sounds.map_opens.map(|sound| Event::Sound { sound }));
         }
     }
 
     /// A step onto a teleporter with the locator as the first item (`seg4:0x8154`) plays
     /// `SCHWING.WAV` and opens the map for a teleport. The walk ends. The original then
     /// waits in a loop of 2000 calls while a sound plays; the engine does not wait.
-    fn open_teleport_map(&mut self, events: &mut Vec<Event>) {
-        if self.world.inventory.first() != Some(&map_view::LOCATOR) {
+    fn open_teleport_map(&mut self, game: &GameData, events: &mut Vec<Event>) {
+        if !map_view::has_map(game, &self.world) {
             return;
         }
         events.push(Event::Sound {
-            sound: items::ITEM_SOUND,
+            sound: Rules::of(game.kind).sounds.teleporter,
         });
         let controls = &mut self.controls;
         controls.map_open = true;
@@ -711,12 +783,14 @@ impl GameState {
         let Some(message) = self.message.take() else {
             return false;
         };
+        self.hide_hint();
         if message.game_dialog {
             self.controls.mouse_walk = false;
             self.controls.keyboard = false;
             self.controls.key = None;
         }
-        if let Some(found) = message.gives.filter(|_| ok) {
+        // In Yoda Stories, all the ways to close the text are the same (0x408990).
+        if let Some(found) = message.gives.filter(|_| ok || game.kind == GameKind::Yoda) {
             if let Some(map) = &mut self.world.map {
                 let cell = map.current_cell_mut();
                 cell.solved = true;
@@ -759,7 +833,11 @@ impl GameState {
         let teleport = std::mem::take(&mut self.controls.map_teleport);
         self.controls.mouse_walk = false;
         match map_view::click(game, &self.world, at, teleport) {
-            MapClick::Close => self.controls.map_open = false,
+            MapClick::Close => {
+                self.controls.map_open = false;
+                let sound = Rules::of(game.kind).sounds.map_closes;
+                events.extend(sound.map(|sound| Event::Sound { sound }));
+            }
             MapClick::Teleport {
                 zone,
                 position,
@@ -768,6 +846,11 @@ impl GameState {
                 self.controls.map_open = false;
                 let from = self.world.zone;
                 if self.world.enter(game, zone, Some(position)) {
+                    if game.kind == GameKind::Yoda {
+                        events.push(Event::Sound {
+                            sound: Rules::of(game.kind).sounds.item_used,
+                        });
+                    }
                     events.push(Event::ChangedZone { from, to: zone });
                     if let Some(map) = &mut self.world.map {
                         map.current = cell;
@@ -879,11 +962,16 @@ impl GameState {
                 }
                 let pressed = std::mem::take(&mut self.controls.inventory_press);
                 if standing && pressed && window::INVENTORY.contains(in_window) {
-                    self.inventory_click(game, in_window);
+                    let mut events = Vec::new();
+                    self.inventory_click(game, in_window, &mut events);
+                    return events;
                 }
             }
             MouseAction::RightDown => {
-                if self.normal_play() && !self.controls.walking {
+                if game.kind == GameKind::Yoda && self.controls.map_open {
+                    self.controls.map_open = false;
+                    self.controls.map_teleport = false;
+                } else if self.normal_play() && !self.controls.walking {
                     attack::start(&mut self.world);
                 }
             }
@@ -945,7 +1033,7 @@ impl GameState {
     /// A button up on the inventory after a press there, in the standing mode
     /// (`seg4:0x5A2F`): the locator opens the world map, and another item goes to the
     /// cursor.
-    fn inventory_click(&mut self, game: &GameData, at: Point) {
+    fn inventory_click(&mut self, game: &GameData, at: Point, events: &mut Vec<Event>) {
         let Some((index, &item)) = inventory::index_at(at, self.controls.inventory_scroll)
             .and_then(|index| Some((index, self.world.inventory.get(index)?)))
         else {
@@ -956,11 +1044,14 @@ impl GameState {
             controls.map_teleport = false;
             controls.map_open = true;
             controls.mouse_walk = false;
+            let sound = Rules::of(game.kind).sounds.map_opens;
+            events.extend(sound.map(|sound| Event::Sound { sound }));
         } else {
             self.controls.carried = Some(Carried {
                 item,
                 index: u16::try_from(index).unwrap_or(u16::MAX),
             });
+            events.extend(yoda::carry_sound(game, item, &mut self.random));
         }
     }
 
@@ -977,6 +1068,17 @@ impl GameState {
         in_window: Point,
     ) -> Vec<Event> {
         let mut events = Vec::new();
+        let on_panel = window::WEAPON_BOX.contains(in_window) || window::HEALTH.contains(in_window);
+        let origin = controls::view_origin(self.zone_width(), self.world.hero.position);
+        let cell = |pixel: i32| usize::try_from(pixel / controls::CELL).ok();
+        let target = cell(at.x + origin.x)
+            .zip(cell(at.y + origin.y))
+            .map(|(x, y)| Position { x, y });
+        if game.kind == GameKind::Yoda && yoda::takes_any_cell(item) {
+            let target = target.filter(|_| !on_panel && controls::in_play_area(at));
+            self.drop_on_any_cell(game, item, target, &mut events);
+            return events;
+        }
         if window::WEAPON_BOX.contains(in_window) {
             items::drop_on_weapon_box(&mut self.world, game, item, &mut events);
             return events;
@@ -986,14 +1088,15 @@ impl GameState {
         {
             return events;
         }
-        let origin = controls::view_origin(self.zone_width(), self.world.hero.position);
-        let cell = |pixel: i32| usize::try_from(pixel / controls::CELL).ok();
-        let target = cell(at.x + origin.x)
-            .zip(cell(at.y + origin.y))
-            .map(|(x, y)| Position { x, y });
+        let no_go = Event::Sound {
+            sound: Rules::of(game.kind).sounds.no_go,
+        };
         match items::DropPlace::of(self.world.hero.position, target) {
-            items::DropPlace::Hero => {
-                self.message = items::drop_on_hero(&mut self.world, game, item, &mut events);
+            items::DropPlace::Hero => self.drop_on_hero(game, item, &mut events),
+            items::DropPlace::Near(_)
+                if game.kind == GameKind::Yoda && item == yoda::weapon::FORCE =>
+            {
+                events.push(no_go);
             }
             items::DropPlace::Near(target) => {
                 let drop = items::drop_near(&mut self.world, game, item, target, &mut events);
@@ -1014,9 +1117,7 @@ impl GameState {
                     self.run_scripts(game, &mut events);
                 }
             }
-            items::DropPlace::Far => events.push(Event::Sound {
-                sound: items::NO_GO_SOUND,
-            }),
+            items::DropPlace::Far => events.push(no_go),
         }
         events
     }
@@ -1237,17 +1338,19 @@ impl GameState {
                     from: pull.from,
                     to: pull.to,
                 });
-                events.push(Event::Sound { sound: PUSH_SOUND });
+                events.push(push_sound(game));
                 None
             }
             Step::Teleporter => {
                 let to = self.world.hero.position;
                 events.push(Event::Moved { to });
-                self.open_teleport_map(events);
+                self.open_teleport_map(game, events);
                 None
             }
             Step::FoundItem { item, at } => {
-                events.push(Event::Moved { to: at });
+                if at == self.world.hero.position {
+                    events.push(Event::Moved { to: at });
+                }
                 self.show_found_item(item, at, events);
                 None
             }
@@ -1294,7 +1397,7 @@ impl GameState {
             Step::NoGo => {
                 events.push(Event::Blocked { heading });
                 events.push(Event::Sound {
-                    sound: items::NO_GO_SOUND,
+                    sound: Rules::of(game.kind).sounds.no_go,
                 });
                 None
             }
@@ -1456,9 +1559,27 @@ impl GameState {
     /// `+0x90`) and timer mode 6. The hero keeps its cell, and the frames and the entry
     /// checks follow. Returns false (and nothing changes) if the hero cannot enter `zone`.
     pub fn change_zone(&mut self, game: &GameData, zone: u16, events: &mut Vec<Event>) -> bool {
+        self.change_zone_at(true, game, zone, events)
+    }
+
+    fn change_zone_at(
+        &mut self,
+        frame_0: bool,
+        game: &GameData,
+        zone: u16,
+        events: &mut Vec<Event>,
+    ) -> bool {
         let from = self.world.zone;
         let at = self.world.hero.position;
-        if !self.world.enter(game, zone, Some(self.world.hero.position)) {
+        if game.kind == GameKind::Yoda {
+            self.world.draw_items_before_set_up(game, zone);
+        }
+        let entered = if frame_0 {
+            self.world.enter_with_counter(game, zone, at)
+        } else {
+            self.world.enter(game, zone, Some(at))
+        };
+        if !entered {
             return false;
         }
         self.leaving = Some((from, at));
@@ -1467,8 +1588,68 @@ impl GameState {
             to: self.world.zone,
         });
         self.world.find_current_cell();
-        self.script = Some(self.door_check());
+        self.script = Some(ScriptRun {
+            next_change: NextChange::RestartsAfterLook,
+            ..self.door_check()
+        });
+        if !frame_0 {
+            self.wait -= 1;
+        }
         true
+    }
+
+    /// The first look or the zone change that follows a check of Yoda Stories, if there is
+    /// one. A zone change sets its own timer mode again after its checks (0x402AF0,
+    /// 0x40A530). So the item that a check shows is lost, and also the zone change that the
+    /// check of an edge asks for. The first look runs also when the arrival asks for another
+    /// zone.
+    fn next_check_of_yoda(
+        &mut self,
+        game: &GameData,
+        script: &ScriptRun,
+        events: &mut Vec<Event>,
+    ) -> bool {
+        match (script.entry, script.next_zone) {
+            (Some(EntryCheck::Arrival), next_zone) => {
+                self.script = Some(ScriptRun {
+                    next_zone,
+                    next_change: match script.next_change {
+                        NextChange::RestartsAfterLook if next_zone.is_some() => NextChange::GoesOn,
+                        next_change => next_change,
+                    },
+                    ..self.look_check(EntryCheck::FirstLook)
+                });
+            }
+            (Some(EntryCheck::Edge), _) | (_, None) => return false,
+            (entry, Some(zone)) => {
+                if entry == Some(EntryCheck::FirstLook) {
+                    self.place_characters(game);
+                    if self.on_current_cell() {
+                        self.mark_visited();
+                    }
+                }
+                self.change_zone_after(game, script, zone, events);
+            }
+        }
+        true
+    }
+
+    /// The zone change that a check of Yoda Stories asks for. Only a check at frame 5 of
+    /// another "change zone" (0x4073CE) or of the start of a game (0x403220) sets the frame
+    /// counter back to 0. After the other checks of a zone change, the counter goes on, and
+    /// the change starts at frame 1. So it takes one tick less, and frame 0 does not copy the
+    /// counter of the zone.
+    fn change_zone_after(
+        &mut self,
+        game: &GameData,
+        script: &ScriptRun,
+        zone: u16,
+        events: &mut Vec<Event>,
+    ) {
+        let from_frame_0 = script.entry.is_none()
+            || (script.entry == Some(EntryCheck::FirstLook)
+                && script.next_change != NextChange::GoesOn);
+        self.change_zone_at(from_frame_0, game, zone, events);
     }
 
     /// The entry check of a zone change with frames (a door, a tunnel, "change zone" or
@@ -1517,6 +1698,14 @@ impl GameState {
 
     /// After the checks of a zone entry, the original marks the current world cell as
     /// visited (`seg4:0x04EF` after a door, `seg4:0x4C0B` after an edge).
+    /// The current zone is the one of the current world cell, not a room or the start zone.
+    fn on_current_cell(&self) -> bool {
+        self.world
+            .map
+            .as_ref()
+            .is_some_and(|map| map.current_cell().zone == Some(self.world.zone))
+    }
+
     fn mark_visited(&mut self) {
         if let Some(map) = &mut self.world.map {
             map.current_cell_mut().visited = true;
@@ -1554,15 +1743,8 @@ impl GameState {
             match pause {
                 Pause::Done => self.finish(game, &script, events),
                 Pause::Wait(time) => {
-                    let time = self.timer.wait(time);
-                    self.world.score.played += time;
                     self.script = Some(script);
-                    let mut shown = self.clone();
-                    shown.zone_change_frame = None;
-                    events.push(Event::Wait {
-                        time,
-                        state: Box::new(shown),
-                    });
+                    self.show_during(time, events);
                 }
                 Pause::Say(message) => {
                     self.message = Some(message);
@@ -1583,17 +1765,22 @@ impl GameState {
         if script.trigger.bumped.is_some() && script.prevents_push {
             self.controls.walking = false;
         }
-        if let Some((item, at)) = script.found_item {
+        let yoda = game.kind == GameKind::Yoda;
+        if let Some((item, at)) = script
+            .found_item
+            .filter(|_| !yoda || script.entry.is_none())
+        {
             self.show_found_item(item, at, events);
         }
-        if let Some(zone) = script.next_zone {
+        if yoda && self.next_check_of_yoda(game, script, events) {
+        } else if let Some(zone) = script.next_zone.filter(|_| !yoda) {
             self.change_zone(game, zone, events);
         } else if self.pass_tunnel(game, script, events) {
         } else if script.entry == Some(EntryCheck::Arrival) {
             self.script = Some(self.look_check(EntryCheck::FirstLook));
         } else if script.entry == Some(EntryCheck::FirstLook) {
             if !self.replay {
-                self.world.zone_state_mut().place_characters(game);
+                self.place_characters(game);
             }
             self.mark_visited();
             self.wait = ZONE_CHANGE_TICKS_BETWEEN_CHECKS;
@@ -1601,7 +1788,7 @@ impl GameState {
         } else if script.entry == Some(EntryCheck::Edge) {
             // Only at the first visit (`seg4:0x488F`), unlike after a door.
             if script.trigger.set_up {
-                self.world.zone_state_mut().place_characters(game);
+                self.place_characters(game);
             }
             self.mark_visited();
             self.slide(events);
@@ -1613,9 +1800,14 @@ impl GameState {
         {
             match bump {
                 CharacterBump::Enemy { damage } => {
-                    events.push(Event::Sound { sound: HURT_SOUND });
+                    if damage.is_some() || game.kind == GameKind::Indy {
+                        events.push(Event::Sound {
+                            sound: Rules::of(game.kind).sounds.hurt,
+                        });
+                    }
                     if let Some(damage) = damage {
-                        self.world.hurt(damage);
+                        self.world
+                            .change_health(-i16::try_from(damage).unwrap_or(i16::MAX), events);
                     }
                 }
                 CharacterBump::Other => self.talk(game, script.trigger.bumped, events),
@@ -1627,7 +1819,7 @@ impl GameState {
                 from: push.from,
                 to: push.to,
             });
-            events.push(Event::Sound { sound: PUSH_SOUND });
+            events.push(push_sound(game));
             items::hotspot_pass(&mut self.world, game, events);
             if push.hero_follows {
                 self.world.hero.position = push.from;
@@ -1686,6 +1878,11 @@ impl GameState {
         true
     }
 
+    fn place_characters(&mut self, game: &GameData) {
+        self.world.zone_state_mut().place_characters(game);
+        yoda::characters::reset_frames(&mut self.world, game);
+    }
+
     /// The talk of the character at `cell` (see [`talk`]).
     fn talk(&mut self, game: &GameData, cell: Option<Position>, events: &mut Vec<Event>) {
         if let Some(message) = cell.and_then(|cell| talk::talk(&self.world, game, cell)) {
@@ -1702,6 +1899,9 @@ impl GameState {
     /// for 4 ticks before its first blink.
     fn show_found_item(&mut self, item: u16, at: Position, events: &mut Vec<Event>) {
         events.push(Event::ItemShown { item, at });
+        if self.world.yoda.is_some() {
+            self.world.swing = None;
+        }
         self.found_item = Some((item, at));
         self.controls.found_item_shown = true;
         self.controls.map_ticks = 0;
@@ -1717,6 +1917,12 @@ impl GameState {
             controls.map_blink = !controls.map_blink;
             controls.found_item_shown = controls.map_blink;
         }
+    }
+}
+
+fn push_sound(game: &GameData) -> Event {
+    Event::Sound {
+        sound: Rules::of(game.kind).sounds.push,
     }
 }
 
@@ -1736,10 +1942,12 @@ pub(crate) fn ready(game: &GameData, zone: u16, seed: u64) -> GameState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Cheat;
     use crate::test_game::game;
     use da_formats::zone_extras::hotspot_kind;
     use std::collections::BTreeMap;
 
+    const INDY: crate::Sounds = Rules::of(GameKind::Indy).sounds;
     /// As the original door in QEMU (`parity/door2.gdb`): the step tick draws the old zone
     /// with the hero on the door cell, frames 0 to 4 cover it, frame 5 changes the zone.
     #[test]
@@ -1804,6 +2012,7 @@ mod tests {
             goal_item: None,
             gate_puzzles: Vec::new(),
             score_weight: 0,
+            yoda: None,
         };
         map.cells[0].zone = on_map.then_some(1);
         start.world.map = Some(map);
@@ -2162,7 +2371,7 @@ mod tests {
                     from: rock,
                     to: pulled
                 },
-                Event::Sound { sound: PUSH_SOUND },
+                Event::Sound { sound: INDY.push },
             ]
         );
         let zone = ticks[1].state.world.zone_state();
@@ -2475,8 +2684,12 @@ mod tests {
         game.characters.insert(1, character(enemy_tile));
         game.characters.insert(2, character(enemy_tile + 1));
         game.zones[0].cells[5][OBJECT_LAYER] = None;
-        let placed =
-            |character, x| da_formats::zone_extras::CharacterPlacement { character, x, y: 1 };
+        let placed = |character, x| da_formats::zone_extras::CharacterPlacement {
+            character,
+            x,
+            y: 1,
+            ..Default::default()
+        };
         game.zone_extras = vec![da_formats::zone_extras::ZoneExtras {
             characters: vec![placed(1, 0), placed(2, 2)],
             ..Default::default()
@@ -2489,10 +2702,10 @@ mod tests {
         let game = enemy_left_and_friend_right(20);
         let state = ready(&game, 0, 0);
         let tick = state.step(&game, Buttons::LEFT);
-        assert!(tick.events.contains(&Event::Sound { sound: HURT_SOUND }));
+        assert!(tick.events.contains(&Event::Sound { sound: INDY.hurt }));
         assert_eq!(tick.state.world.health.points, 11);
         let tick = tick.state.step(&game, Buttons::RIGHT);
-        assert!(!tick.events.contains(&Event::Sound { sound: HURT_SOUND }));
+        assert!(!tick.events.contains(&Event::Sound { sound: INDY.hurt }));
         assert_eq!(tick.state.world.health.points, 11);
     }
 
@@ -2502,7 +2715,7 @@ mod tests {
         let mut state = ready(&game, 0, 0);
         state.world.zone_state_mut().characters[0].character = None;
         let tick = state.step(&game, Buttons::LEFT);
-        assert!(tick.events.contains(&Event::Sound { sound: HURT_SOUND }));
+        assert!(tick.events.contains(&Event::Sound { sound: INDY.hurt }));
         assert_eq!(tick.state.world.health, crate::world::Health::FULL);
     }
 
@@ -2619,11 +2832,11 @@ mod tests {
         let mut state = ready(&game, 0, 0);
         state.count_item_sounds(&[
             Event::Sound {
-                sound: items::ITEM_SOUND,
+                sound: INDY.item_used,
             },
-            Event::Sound { sound: HURT_SOUND },
+            Event::Sound { sound: INDY.hurt },
             Event::Sound {
-                sound: items::ITEM_SOUND,
+                sound: INDY.item_used,
             },
         ]);
         let score = state.world.score;
@@ -2631,5 +2844,34 @@ mod tests {
             (score.difficulty_count, score.difficulty_sum),
             (2, 2 * crate::world::DEFAULT_DIFFICULTY)
         );
+    }
+
+    #[test]
+    fn the_cheats_of_yoda_stories_stop_damage_and_give_items() {
+        let game = game();
+        let mut start = ready(&game, 0, 0);
+        let indy = start.apply(&game, Command::Cheat(Cheat::JediItems));
+        assert_eq!(indy.state.world, start.world, "not in Indiana Jones");
+
+        start.world.yoda = Some(yoda::YodaState::default());
+        let on = Command::Cheat(Cheat::Invincible(true));
+        let mut world = start.apply(&game, on).state.world;
+        let health = world.health;
+        world.hurt(500);
+        assert_eq!(world.health, health);
+        assert_eq!(world.ending, None);
+
+        let off = Command::Cheat(Cheat::Invincible(false));
+        let mut world = start.apply(&game, on).state.apply(&game, off).state.world;
+        world.hurt(50);
+        assert_ne!(world.health, health);
+        world.yoda.as_mut().unwrap().invincible = true;
+        let hurt = world.health;
+        world.heal(50);
+        assert_eq!(world.health, hurt, "no healing, as the original");
+
+        let given = start.apply(&game, Command::Cheat(Cheat::JediItems));
+        let added = given.state.world.inventory.len() - start.world.inventory.len();
+        assert_eq!(added, yoda::weapon::JEDI_ITEMS.len());
     }
 }

@@ -7,43 +7,45 @@ import UniformTypeIdentifiers
 /// whole screen takes dropped files and folders (for example from the Files app in Split
 /// View); the app keeps only the game files.
 final class FilesView: UIView, UIDropInteractionDelegate {
-    /// The player dropped files or folders: the app kept the game files in them, and
-    /// gives the count of the kept files.
-    var onDropped: (GameFiles.Stored) -> Void = { _ in }
+    /// The player dropped these files or folders, or chose one of the two games in them.
+    var onFiles: ([URL], UiGame?) -> Void = { _, _ in }
     /// The player tapped the drop place.
     var onChoose: () -> Void = {}
     /// The player tapped Play.
     var onPlay: () -> Void = {}
     /// The player tapped Cancel.
     var onCancel: () -> Void = {}
-    /// Where the dropped files go.
-    private let folder: URL
-
-    private let drop = DropPlace()
+    let kind: FilesState.Kind
+    private let notes = UIStackView()
+    private let drop: DropPlace
     private let data = CheckRow(name: Texts.text("apple-files-data"))
     private let program = CheckRow(name: Texts.text("apple-files-program"))
     private let sounds = CheckRow(name: Texts.text("apple-files-sounds"))
     private let music = CheckRow(name: Texts.text("apple-files-music"))
     private let help = CheckRow(name: Texts.text("apple-files-help"))
+    private let note = gameLabel(
+        Texts.text("apple-files-optional-note"), Fonts.text(15), Palette.secondary)
     private let message = UILabel()
     private let play = GameButton(title: Texts.text("apple-files-play"), primary: true)
 
     /// `changes`: a game runs with other files, and the player gives a new set (with Cancel).
-    init(changes: Bool, folder: URL) {
-        self.folder = folder
+    init(changes: Bool, state: FilesState) {
+        kind = state.kind
+        drop = DropPlace(kind: state.kind)
         super.init(frame: .zero)
         backgroundColor = Palette.background
+        if Palette.game == nil {
+            layer.addSublayer(lights)
+        }
         addInteraction(UIDropInteraction(delegate: self))
 
+        let words = state.header(changes: changes, intro: Texts.text("apple-files-intro-device"))
         let title = UILabel()
         title.attributedText = gameTitle(
-            Texts.text(changes ? "apple-files-change-title" : "apple-files-title"))
+            words.title, color: kind == .mixed ? Palette.error : Palette.title)
         title.numberOfLines = 0
-        let text = gameLabel(
-            Texts.text(changes ? "apple-files-change-intro" : "apple-files-intro-device"),
-            Fonts.text(17), Palette.secondary)
+        let text = gameLabel(words.text, Fonts.text(17), Palette.secondary)
         drop.addAction(UIAction { [weak self] _ in self?.onChoose() }, for: .primaryActionTriggered)
-        let note = gameLabel(Texts.text("apple-files-optional-note"), Fonts.text(15), Palette.secondary)
         message.font = Fonts.text(15)
         message.textColor = Palette.error
         message.numberOfLines = 0
@@ -56,9 +58,16 @@ final class FilesView: UIView, UIDropInteractionDelegate {
         let list = UIStackView(arrangedSubviews: rows + [note])
         list.axis = .vertical
         list.setCustomSpacing(12, after: help)
-        body.addArrangedSubview(drop)
+        let cards = state.stored.choice.map { given in
+            GameCard(given: given) { [weak self] in self?.onFiles(state.stored.waiting, given.game) }
+        }
+        let (first, second): (UIView, UIView) = kind == .choice ? (cards[0], cards[1]) : (drop, list)
+        body.addArrangedSubview(first)
         body.addArrangedSubview(middle)
-        body.addArrangedSubview(list)
+        body.addArrangedSubview(second)
+        notes.axis = .vertical
+        notes.spacing = 8
+        notes.alignment = .leading
         body.spacing = 0
         body.alignment = .fill
         actions.addArrangedSubview(actionsSpace)
@@ -71,12 +80,18 @@ final class FilesView: UIView, UIDropInteractionDelegate {
             actions.addArrangedSubview(cancel)
             actions.setCustomSpacing(10, after: cancel)
         }
-        actions.addArrangedSubview(play)
+        let change = GameButton(title: Texts.text("apple-files-change-folder"), primary: false)
+        change.addAction(
+            UIAction { [weak self] _ in self?.onChoose() }, for: .primaryActionTriggered)
+        change.widthAnchor.constraint(
+            greaterThanOrEqualToConstant: change.intrinsicContentSize.width + 44).isActive = true
+        actions.addArrangedSubview(kind == .choice ? change : play)
         let column = UIStackView(arrangedSubviews: [
-            above, header, spaces[0], body, spaces[1], message, actions, below,
+            above, header, spaces[0], body, spaces[1], notes, message, actions, below,
         ])
         column.axis = .vertical
         column.setCustomSpacing(12, after: message)
+        column.setCustomSpacing(12, after: notes)
         column.translatesAutoresizingMaskIntoConstraints = false
         let scroll = UIScrollView()
         scroll.alwaysBounceVertical = false
@@ -109,14 +124,15 @@ final class FilesView: UIView, UIDropInteractionDelegate {
         for space in spaces + [middle] {
             space.heightAnchor.constraint(greaterThanOrEqualToConstant: 20).isActive = true
         }
-        phoneLayout = [
+        phoneLayout = (kind == .choice ? [] : [
             drop.heightAnchor.constraint(equalToConstant: 190),
+        ]) + [
             spaces[1].heightAnchor.constraint(equalTo: spaces[0].heightAnchor),
             middle.heightAnchor.constraint(equalTo: spaces[0].heightAnchor),
         ]
         wideLayout = [
-            drop.heightAnchor.constraint(equalTo: list.heightAnchor),
-            drop.widthAnchor.constraint(equalTo: list.widthAnchor),
+            first.heightAnchor.constraint(equalTo: second.heightAnchor),
+            first.widthAnchor.constraint(equalTo: second.widthAnchor),
             spaces[0].heightAnchor.constraint(equalToConstant: 24),
             spaces[1].heightAnchor.constraint(equalToConstant: 24),
             play.widthAnchor.constraint(equalToConstant: 200),
@@ -149,8 +165,18 @@ final class FilesView: UIView, UIDropInteractionDelegate {
 
     override func layoutSubviews() {
         setWide(Self.isWide(bounds.size))
+        note.preferredMaxLayoutWidth = listWidth
         super.layoutSubviews()
+        lights.frame = bounds
     }
+
+    /// The width of the checklist: the full column, or one half of it in the wide layout.
+    private var listWidth: CGFloat {
+        let column = min(readable.constant, safeAreaLayoutGuide.layoutFrame.width - 48)
+        return wide == true ? (column - body.spacing) / 2 : column
+    }
+
+    private let lights = GamePictures.Lights()
 
     private func setWide(_ wide: Bool) {
         guard wide != self.wide else { return }
@@ -172,15 +198,33 @@ final class FilesView: UIView, UIDropInteractionDelegate {
     }
 
     /// Shows the files that the player gave until now, and an error, if any.
-    func show(_ given: GameFiles.Given, error: String? = nil) {
-        data.show(given.data.map(CheckRow.State.file) ?? .needed)
-        program.show(given.program.map(CheckRow.State.file) ?? .needed)
-        sounds.show(given.sounds > 0 ? .count(given.sounds) : .optional)
-        music.show(given.music > 0 ? .count(given.music) : .optional)
+    func show(_ state: FilesState) {
+        let given = state.given
+        data.show(.needed(given.data, in: given))
+        program.show(.needed(given.program, in: given))
+        sounds.show(given.sounds > 0 ? .count(Int(given.sounds)) : .optional)
+        music.show(
+            given.musicInSounds ? .inSounds : given.music > 0 ? .count(Int(given.music)) : .optional)
         help.show(given.help.map(CheckRow.State.file) ?? .optional)
-        message.text = error
-        message.isHidden = error == nil
+        message.text = state.error
+        message.isHidden = state.error == nil
+        notes.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        state.notes.map(note).forEach(notes.addArrangedSubview)
+        notes.isHidden = state.notes.isEmpty
         play.isEnabled = given.ready
+    }
+
+    private func note(_ note: (game: UiGame, lines: [String])) -> UIView {
+        let lines = note.lines.enumerated().map { index, line in
+            gameLabel(line, Fonts.text(16), index == 0 ? Palette.text : Palette.secondary)
+        }
+        let column = UIStackView(arrangedSubviews: lines)
+        column.axis = .vertical
+        let row = UIStackView(
+            arrangedSubviews: [GameIcon(game: note.game, size: lines.count > 1 ? 28 : 20), column])
+        row.spacing = 10
+        row.alignment = .center
+        return row
     }
 
     // MARK: Drop
@@ -204,28 +248,69 @@ final class FilesView: UIView, UIDropInteractionDelegate {
     }
 
     /// Each dropped item comes as its file in place (a folder too), or else as a copy in a
-    /// temporary folder. The URL is valid only in the callback, so the app keeps the game
-    /// files there, and tells `onDropped` one time, after all items.
+    /// temporary folder. The URL is valid only in the callback, so the app copies the game
+    /// files to a folder of its own, and gives this folder to `onFiles`, after all items.
     func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
         let group = DispatchGroup()
-        let lock = NSLock()
-        var stored = GameFiles.Stored()
-        for item in session.items {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Dropped")
+        try? FileManager.default.removeItem(at: folder)
+        for (index, item) in session.items.enumerated() {
             let provider = item.itemProvider
             let isFolder = provider.hasItemConformingToTypeIdentifier(UTType.folder.identifier)
             guard let type = isFolder
                 ? UTType.folder.identifier : provider.registeredTypeIdentifiers.first
             else { continue }
             group.enter()
-            provider.loadInPlaceFileRepresentation(forTypeIdentifier: type) { [folder] url, _, _ in
+            provider.loadInPlaceFileRepresentation(forTypeIdentifier: type) { url, _, _ in
                 defer { group.leave() }
                 guard let url else { return }
-                lock.lock()
-                stored += GameFiles.store([url], in: folder)
-                lock.unlock()
+                GameFiles.keepForNow(url, in: folder.appendingPathComponent(String(index)))
             }
         }
-        group.notify(queue: .main) { [weak self] in self?.onDropped(stored) }
+        group.notify(queue: .main) { [weak self] in self?.onFiles([folder], nil) }
+    }
+}
+
+/// One of two complete games to choose from: its icon, its name, its files and a button.
+private final class GameCard: UIView {
+    init(given: UiGameFiles, onUse: @escaping () -> Void) {
+        super.init(frame: .zero)
+        let game = given.game
+        layer.cornerRadius = 16
+        layer.borderWidth = 1
+        layer.borderColor = Palette.line.cgColor
+        backgroundColor = Palette.well
+        let use = GameButton(title: Texts.text("apple-files-use"), primary: true, game: game)
+        use.accessibilityLabel = [Texts.text("apple-files-use"), game?.name ?? ""].joined(separator: ": ")
+        use.addAction(UIAction { _ in onUse() }, for: .primaryActionTriggered)
+        let name = gameLabel(game?.name ?? "", Fonts.heading(20), Palette.accent(of: game), .center)
+        let contents = gameLabel(given.contents, Fonts.text(16), Palette.secondary, .center)
+        contents.setContentHuggingPriority(.required, for: .vertical)
+        let space = UIView()
+        let spaceHeight = space.heightAnchor.constraint(equalToConstant: 12)
+        spaceHeight.priority = .init(700)
+        let column = UIStackView(arrangedSubviews: [
+            GameIcon(game: game, size: 64), name, contents, space, use,
+        ])
+        column.axis = .vertical
+        column.alignment = .center
+        column.spacing = 12
+        column.setCustomSpacing(0, after: contents)
+        column.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(column)
+        NSLayoutConstraint.activate([
+            spaceHeight,
+            use.widthAnchor.constraint(equalToConstant: use.intrinsicContentSize.width + 44),
+            column.topAnchor.constraint(equalTo: topAnchor, constant: 18),
+            column.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -18),
+            column.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
+            column.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("made in code")
     }
 }
 
@@ -235,19 +320,19 @@ private final class DropPlace: UIControl {
     /// Files are dragged over the screen.
     var dropping = false { didSet { update() } }
 
-    init() {
+    init(kind: FilesState.Kind) {
         super.init(frame: .zero)
         layer.cornerRadius = 16
         border.fillColor = nil
         border.lineWidth = 2
         border.lineDashPattern = [8, 6]
         layer.addSublayer(border)
-        let icon = UIImageView(image: UIImage(
-            systemName: "folder.badge.plus",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 40, weight: .light)))
-        icon.tintColor = Palette.gold
-        icon.contentMode = .center
-        let title = gameLabel(Texts.text("apple-files-choose-folder"), Fonts.heading(18), Palette.text, .center)
+        let icon = GameIcon(game: Palette.game, size: 40)
+        let choose = Texts.text(
+            kind == .mixed ? "apple-files-mixed-choose" : "apple-files-choose-folder")
+        let title = gameLabel(
+            Palette.game?.name ?? choose,
+            Fonts.heading(18), Palette.text, .center)
         let hint = gameLabel(Texts.text("apple-files-drop-from-files"), Fonts.text(16), Palette.secondary, .center)
         let column = UIStackView(arrangedSubviews: [icon, title, hint])
         column.axis = .vertical
@@ -263,7 +348,7 @@ private final class DropPlace: UIControl {
         ])
         isAccessibilityElement = true
         accessibilityTraits = .button
-        accessibilityLabel = Texts.text("apple-files-choose-folder")
+        accessibilityLabel = choose
         update()
     }
 

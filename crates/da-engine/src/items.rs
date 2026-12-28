@@ -8,9 +8,9 @@
 //!   it is a different weapon. When no character has the item, no weapon is equipped.
 //! - [`flags::HEALING`]: when the hero has full health, sound 8 (`NOGO.WAV`). Else the
 //!   original removes the item, heals the hero by the amount of the item, and plays
-//!   sound 0. Bananas dropped on the hero at cell (3, 4) of zone 113 first show "Ugh.
-//!   Too much fruit!" with a sound of the program. The original heals after the player
-//!   closes that text; the engine heals at once.
+//!   sound 0. Bananas dropped on the hero at cell (3, 4) of zone 113 first show
+//!   [`GameData::bananas_text`] with a sound of the program. The original heals after the
+//!   player closes that text; the engine heals at once.
 //! - [`flags::HARMFUL`]: the original removes the item, damages the hero by 35 (scaled by
 //!   the difficulty, as all damage), and plays sound 4 (`INDYHURT.WAV`).
 //! - Else sound 8.
@@ -18,33 +18,23 @@
 //! The side panel has two more places to drop an item on: a box that equips a weapon
 //! and a box that heals or damages the hero. The engine does not have them.
 
-use da_formats::GameData;
 use da_formats::character::ITEM_FRAME;
 use da_formats::tile::flags;
 use da_formats::zone_extras::Hotspot;
+use da_formats::{GameData, GameKind};
 
 use crate::controls::Point;
+use crate::rules::Rules;
 use crate::script::Message;
-use crate::state::{Event, HURT_SOUND};
+use crate::state::Event;
 use crate::world::{Health, OBJECT_LAYER, Position, World, cell_center, cell_number};
+use crate::yoda::{self, weapon};
 
-/// `SCHWING.WAV`.
-/// The score counts the difficulty at each one (`seg3:0xE554`).
-pub(crate) const ITEM_SOUND: u16 = 0;
-/// `NOGO.WAV`.
-pub(crate) const NO_GO_SOUND: u16 = 8;
-/// `SHPOONK.WAV`, when an item goes into the inventory.
-const PICK_UP_SOUND: u16 = 3;
-/// The damage of a harmful item, before the difficulty scales it.
-const HARMFUL_DAMAGE: u16 = 35;
-/// The healing items of the original, by tile number: Hierbabuena, Botiquín, Plátanos.
-/// Other items with [`flags::HEALING`] heal by 0.
-const HEALING_AMOUNTS: [(u16, u16); 3] = [(696, 50), (1085, 75), (1133, 25)];
 const BANANAS: u16 = 1133;
 const BANANA_ZONE: u16 = 113;
 const BANANA_CELL: Position = Position { x: 3, y: 4 };
-pub const BANANA_TEXT: &str = "Ugh. Too much fruit!";
-/// The `WAVE` resource of `DESKADV.EXE` that the original plays with [`BANANA_TEXT`].
+/// The `WAVE` resource of `DESKADV.EXE` that the original plays with
+/// [`GameData::bananas_text`].
 pub const BANANA_WAVE: u16 = 102;
 
 /// The anchor of the bananas text: the original forgets the view origin there
@@ -61,47 +51,54 @@ pub(crate) fn drop_on_hero(
     events: &mut Vec<Event>,
 ) -> Option<Message> {
     let tile = game.tiles.get(usize::from(item))?;
+    let rules = Rules::of(game.kind);
+    let sound = |sound: u16| Event::Sound { sound };
     if tile.has(flags::WEAPON) {
+        if game.kind == GameKind::Yoda {
+            yoda::equip(world, game, item, events);
+            return None;
+        }
         let weapon = weapon_of(game, item);
         if weapon.is_some() && weapon != world.weapon {
-            events.push(Event::Sound { sound: ITEM_SOUND });
+            events.push(sound(rules.sounds.item_used));
         }
         world.weapon = weapon;
         return None;
     }
     if tile.has(flags::HEALING) {
         if world.health == Health::FULL {
-            events.push(Event::Sound { sound: NO_GO_SOUND });
+            events.push(sound(rules.sounds.no_go));
             return None;
         }
-        let message =
-            (item == BANANAS && world.zone == BANANA_ZONE && world.hero.position == BANANA_CELL)
-                .then(|| {
-                    events.push(Event::ProgramWave {
-                        resource: BANANA_WAVE,
-                    });
-                    events.push(Event::Said {
-                        text: BANANA_TEXT.into(),
-                    });
-                    Message {
-                        anchor: bananas_anchor(world.hero.position),
-                        text: BANANA_TEXT.into(),
-                        game_dialog: true,
-                        gives: None,
-                    }
-                });
-        world.heal(healing_amount(item));
+        let bananas = game.kind == GameKind::Indy
+            && item == BANANAS
+            && world.zone == BANANA_ZONE
+            && world.hero.position == BANANA_CELL;
+        let text = game.bananas_text.as_deref().filter(|_| bananas);
+        let message = text.map(|text| {
+            events.push(Event::ProgramWave {
+                resource: BANANA_WAVE,
+            });
+            events.push(Event::Said { text: text.into() });
+            Message {
+                anchor: bananas_anchor(world.hero.position),
+                text: text.into(),
+                game_dialog: true,
+                gives: None,
+            }
+        });
+        world.change_health(rules.healing_amount(item), events);
         remove(world, item, events);
-        events.push(Event::Sound { sound: ITEM_SOUND });
+        events.push(sound(rules.sounds.item_used));
         return message;
     }
     if tile.has(flags::HARMFUL) {
-        world.hurt(HARMFUL_DAMAGE);
+        world.change_health(-rules.harmful_on_hero, events);
         remove(world, item, events);
-        events.push(Event::Sound { sound: HURT_SOUND });
+        events.push(sound(rules.sounds.hurt));
         return None;
     }
-    events.push(Event::Sound { sound: NO_GO_SOUND });
+    events.push(sound(rules.sounds.no_go));
     None
 }
 
@@ -115,19 +112,31 @@ pub(crate) fn drop_on_weapon_box(
     item: u16,
     events: &mut Vec<Event>,
 ) {
+    let sounds = Rules::of(game.kind).sounds;
+    let no_go = Event::Sound {
+        sound: sounds.no_go,
+    };
     if !game
         .tiles
         .get(usize::from(item))
         .is_some_and(|tile| tile.has(flags::WEAPON))
     {
-        events.push(Event::Sound { sound: NO_GO_SOUND });
+        events.push(no_go);
+        return;
+    }
+    if game.kind == GameKind::Yoda {
+        if !yoda::equip(world, game, item, events) {
+            events.push(no_go);
+        }
         return;
     }
     let weapon = weapon_of(game, item);
     if weapon.is_none() {
-        events.push(Event::Sound { sound: NO_GO_SOUND });
+        events.push(no_go);
     } else if weapon != world.weapon {
-        events.push(Event::Sound { sound: ITEM_SOUND });
+        events.push(Event::Sound {
+            sound: sounds.item_used,
+        });
     }
     world.weapon = weapon;
 }
@@ -144,19 +153,21 @@ pub(crate) fn drop_on_health(
     let Some(tile) = game.tiles.get(usize::from(item)) else {
         return false;
     };
+    let rules = Rules::of(game.kind);
+    let sound = |sound: u16| Event::Sound { sound };
     if tile.has(flags::HEALING) {
         if world.health == Health::FULL {
-            events.push(Event::Sound { sound: NO_GO_SOUND });
+            events.push(sound(rules.sounds.no_go));
             return true;
         }
-        world.heal(healing_amount(item));
-        events.push(Event::Sound { sound: ITEM_SOUND });
+        world.change_health(rules.healing_amount(item), events);
+        events.push(sound(rules.sounds.item_used));
         remove(world, item, events);
         return true;
     }
     if tile.has(flags::HARMFUL) {
-        world.hurt(HARMFUL_DAMAGE);
-        events.push(Event::Sound { sound: HURT_SOUND });
+        world.change_health(-rules.harmful_on_meter, events);
+        events.push(sound(rules.sounds.hurt));
         remove(world, item, events);
         return true;
     }
@@ -224,8 +235,9 @@ pub(crate) fn drop_near(
     target: Position,
     events: &mut Vec<Event>,
 ) -> NearDrop {
+    let sounds = Rules::of(game.kind).sounds;
     let mut drop = NearDrop {
-        sound: NO_GO_SOUND,
+        sound: sounds.no_go,
         message: None,
         found: None,
     };
@@ -236,7 +248,7 @@ pub(crate) fn drop_near(
     let gate_puzzle = cell
         .gate
         .filter(|_| !cell.solved)
-        .map(|gate| map.gate_puzzles.get(gate).copied().flatten());
+        .map(|gate| map.puzzles(&cell).get(gate).copied().flatten());
     if cell.needed_item != Some(item) {
         return drop;
     }
@@ -274,7 +286,7 @@ pub(crate) fn drop_near(
             };
             match puzzle.kind {
                 0 if cell.hotspot_item == object && first_enabled.is_some() => {
-                    drop.sound = ITEM_SOUND;
+                    drop.sound = sounds.item_used;
                     if let Some(given) = cell.given_item {
                         lose_item = true;
                         solved = true;
@@ -289,7 +301,7 @@ pub(crate) fn drop_near(
                     }
                 }
                 1 if has_switch => {
-                    drop.sound = ITEM_SOUND;
+                    drop.sound = sounds.item_used;
                     lose_item = !is_key;
                     solved = true;
                     if let Some(given) = cell.given_item.filter(|_| gives_here) {
@@ -302,7 +314,7 @@ pub(crate) fn drop_near(
         }
         None => {
             if first_enabled.is_some_and(|hotspot| hotspot.kind == NEEDED_ITEM_KIND) {
-                drop.sound = ITEM_SOUND;
+                drop.sound = sounds.item_used;
                 lose_item = !is_key;
                 solved = true;
             }
@@ -320,18 +332,11 @@ pub(crate) fn drop_near(
 }
 
 /// The character whose item frame is `item`: the weapon that the item equips.
-fn weapon_of(game: &GameData, item: u16) -> Option<u16> {
+pub(crate) fn weapon_of(game: &GameData, item: u16) -> Option<u16> {
     game.characters
         .iter()
         .find(|(_, character)| character.frames[ITEM_FRAME] == Some(item))
         .map(|(number, _)| *number)
-}
-
-fn healing_amount(item: u16) -> u16 {
-    HEALING_AMOUNTS
-        .iter()
-        .find(|(tile, _)| *tile == item)
-        .map_or(0, |(_, amount)| *amount)
 }
 
 /// The item has exactly the flags of the locator: a click on it in the inventory opens
@@ -340,6 +345,12 @@ pub(crate) fn is_locator(game: &GameData, item: u16) -> bool {
     game.tiles
         .get(usize::from(item))
         .is_some_and(|tile| tile.flags == LOCATOR_FLAGS)
+}
+
+/// The item that opens the world map.
+#[must_use]
+pub fn locator(game: &GameData) -> Option<u16> {
+    (0..u16::try_from(game.tiles.len()).ok()?).find(|&item| is_locator(game, item))
 }
 
 /// The hotspot kind whose item comes from the current world cell.
@@ -364,9 +375,11 @@ pub(crate) fn add(world: &mut World, game: &GameData, item: u16, events: &mut Ve
     if item_flags & flags::MAP != 0 && world.inventory.contains(&item) {
         return;
     }
-    events.push(Event::Sound {
-        sound: PICK_UP_SOUND,
-    });
+    if !world.yoda.as_ref().is_some_and(|yoda| yoda.silent_items) {
+        events.push(Event::Sound {
+            sound: Rules::of(game.kind).sounds.pick_up,
+        });
+    }
     let index = if item_flags == LOCATOR_FLAGS {
         0
     } else {
@@ -470,11 +483,15 @@ pub(crate) fn hotspot_pass(world: &mut World, game: &GameData, events: &mut Vec<
     }
 }
 
-/// Removes the first `item` of the inventory, as `seg4:0xB1EA` does.
-fn remove(world: &mut World, item: u16, events: &mut Vec<Event>) {
+/// Removes the first `item` of the inventory, as `seg4:0xB1EA` does. Without its first light
+/// saber, the hero of Yoda Stories has no weapon in the hand (0x412740).
+pub(crate) fn remove(world: &mut World, item: u16, events: &mut Vec<Event>) {
     if let Some(index) = world.inventory.iter().position(|&held| held == item) {
         world.inventory.remove(index);
         events.push(Event::ItemRemoved { item });
+        if world.yoda.is_some() && item == weapon::SABER {
+            world.weapon = None;
+        }
     }
 }
 
@@ -491,6 +508,7 @@ mod tests {
     use crate::state::{GameState, ready};
     use crate::test_game;
 
+    const INDY: crate::Sounds = Rules::of(GameKind::Indy).sounds;
     const MINT: u16 = 696;
     const TEQUILA: u16 = 1038;
     const ROCK_ITEM: u16 = 1100;
@@ -538,14 +556,14 @@ mod tests {
     fn a_healing_item_heals_only_a_hurt_hero() {
         let (game, mut state) = game_and_state();
         let events = state.drop_item_on_hero(&game, MINT);
-        assert_eq!(sounds(&events), [NO_GO_SOUND]);
+        assert_eq!(sounds(&events), [INDY.no_go]);
         assert_eq!(state.world.inventory.len(), 6, "the item stays");
 
         state.world.hurt(200);
         let hurt = state.world.health.value();
         let events = state.drop_item_on_hero(&game, MINT);
         assert_eq!(state.world.health.value(), hurt + 50);
-        assert_eq!(sounds(&events), [ITEM_SOUND]);
+        assert_eq!(sounds(&events), [INDY.item_used]);
         assert!(events.contains(&Event::ItemRemoved { item: MINT }));
         assert_eq!(
             state.world.inventory.iter().filter(|&&i| i == MINT).count(),
@@ -557,23 +575,26 @@ mod tests {
     fn a_harmful_item_damages_the_hero_as_other_damage_does() {
         let (game, mut state) = game_and_state();
         let mut expected = state.world.clone();
-        expected.hurt(HARMFUL_DAMAGE);
+        expected.hurt(35);
         let events = state.drop_item_on_hero(&game, TEQUILA);
         assert_eq!(state.world.health, expected.health);
-        assert_eq!(sounds(&events), [HURT_SOUND]);
+        assert_eq!(sounds(&events), [INDY.hurt]);
         assert!(!state.world.inventory.contains(&TEQUILA));
     }
 
     #[test]
     fn a_weapon_item_equips_its_weapon_and_others_do_nothing() {
         let (game, mut state) = game_and_state();
-        assert_eq!(sounds(&state.drop_item_on_hero(&game, WHIP)), [ITEM_SOUND]);
+        assert_eq!(
+            sounds(&state.drop_item_on_hero(&game, WHIP)),
+            [INDY.item_used]
+        );
         assert_eq!(state.world.weapon, Some(1));
         assert_eq!(sounds(&state.drop_item_on_hero(&game, WHIP)), []);
         assert_eq!(state.world.inventory.len(), 6, "a weapon stays");
         assert_eq!(
             sounds(&state.drop_item_on_hero(&game, ROCK_ITEM)),
-            [NO_GO_SOUND]
+            [INDY.no_go]
         );
     }
 
@@ -594,6 +615,7 @@ mod tests {
         let (game, mut state) = game_and_state();
         state.world.hurt(100);
         assert!(state.world.enter(&game, BANANA_ZONE, Some(BANANA_CELL)));
+        let text = game.bananas_text.clone().unwrap();
         let events = state.drop_item_on_hero(&game, BANANAS);
         assert_eq!(
             events[..2],
@@ -602,11 +624,11 @@ mod tests {
                     resource: BANANA_WAVE
                 },
                 Event::Said {
-                    text: BANANA_TEXT.into()
+                    text: text.as_str().into()
                 }
             ]
         );
-        assert_eq!(state.message.as_ref().unwrap().text, BANANA_TEXT);
+        assert_eq!(state.message.as_ref().unwrap().text, text.as_str());
         assert!(!state.world.inventory.contains(&BANANAS));
         let waiting = state.step(&game, Buttons::NONE).state;
         assert!(waiting.message.is_some(), "the text waits for the button");
@@ -664,7 +686,7 @@ mod tests {
             events,
             [
                 Event::Sound {
-                    sound: PICK_UP_SOUND
+                    sound: INDY.pick_up
                 },
                 Event::ItemAdded {
                     item: test_game::ITEM
@@ -763,12 +785,12 @@ mod tests {
         world.score = before.world.score;
         assert_eq!(world, before.world, "the carry mode stops the game");
         let events = run(&game, &mut state, &[click(400, 272)]);
-        assert_eq!(sounds(&events), [ITEM_SOUND]);
+        assert_eq!(sounds(&events), [INDY.item_used]);
         assert_eq!(state.world.weapon, Some(1));
         assert_eq!(state.controls.carried, None);
         run(&game, &mut state, &[row(4)]);
         let events = run(&game, &mut state, &[click(400, 272)]);
-        assert_eq!(sounds(&events), [NO_GO_SOUND], "the rock is no weapon");
+        assert_eq!(sounds(&events), [INDY.no_go], "the rock is no weapon");
         assert_eq!(state.world.weapon, Some(1));
     }
 
@@ -776,13 +798,13 @@ mod tests {
     fn the_health_meter_takes_healing_and_harmful_items_and_gives_others_to_the_zone() {
         let (game, mut state) = game_and_state();
         let events = run(&game, &mut state, &[row(3), click(459, 272)]);
-        assert_eq!(sounds(&events), [HURT_SOUND]);
+        assert_eq!(sounds(&events), [INDY.hurt]);
         assert!(!state.world.inventory.contains(&TEQUILA));
         let events = run(&game, &mut state, &[row(0), click(459, 272)]);
         assert!(events.contains(&Event::ItemRemoved { item: MINT }));
         // The rock, now in row 2, goes to zone cell (13, 8), which is far from the hero.
         let events = run(&game, &mut state, &[row(2), click(459, 272)]);
-        assert_eq!(sounds(&events), [NO_GO_SOUND]);
+        assert_eq!(sounds(&events), [INDY.no_go]);
         assert!(state.world.inventory.contains(&ROCK_ITEM));
     }
 
@@ -794,9 +816,9 @@ mod tests {
         let hero = crate::window::from_play_area(crate::controls::Point { x: 48, y: 48 });
         let events = run(&game, &mut state, &[row(0), click(hero.x, hero.y)]);
         assert_eq!(state.world.health.value(), hurt + 50);
-        assert_eq!(sounds(&events), [ITEM_SOUND]);
+        assert_eq!(sounds(&events), [INDY.item_used]);
         let events = run(&game, &mut state, &[row(0), click(200, 200)]);
-        assert_eq!(sounds(&events), [NO_GO_SOUND]);
+        assert_eq!(sounds(&events), [INDY.no_go]);
         assert!(state.world.inventory.contains(&MINT));
     }
 
@@ -873,6 +895,7 @@ mod tests {
                 extra: String::new(),
                 fifth_text: String::new(),
                 item: ROCK_ITEM,
+                second_item: None,
             },
         );
         let mut cells = [crate::generator::Cell::default(); crate::generator::CELLS];
@@ -891,6 +914,7 @@ mod tests {
             goal_item: None,
             gate_puzzles: vec![Some(GATE_PUZZLE)],
             score_weight: 0,
+            yoda: None,
         });
         let zone = state.world.zone_state_mut();
         zone.set_tile(TARGET, OBJECT_LAYER, Some(CHARACTER_TILE));
@@ -936,7 +960,7 @@ mod tests {
             item: GIVEN,
             at: TARGET
         }));
-        assert_eq!(sounds(&events), [ITEM_SOUND]);
+        assert_eq!(sounds(&events), [INDY.item_used]);
         assert_eq!(state.found_item, Some((GIVEN, TARGET)));
     }
 
@@ -944,13 +968,13 @@ mod tests {
     fn another_item_or_another_place_next_to_the_hero_says_no() {
         let (game, mut state) = gate(0, 1);
         let events = run(&game, &mut state, &[row(5), cell_click(TARGET)]);
-        assert_eq!(sounds(&events), [NO_GO_SOUND], "the whip is not needed");
+        assert_eq!(sounds(&events), [INDY.no_go], "the whip is not needed");
         let events = run(
             &game,
             &mut state,
             &[row(4), cell_click(Position { x: 1, y: 2 })],
         );
-        assert_eq!(sounds(&events), [NO_GO_SOUND], "no character there");
+        assert_eq!(sounds(&events), [INDY.no_go], "no character there");
         assert!(state.world.inventory.contains(&ROCK_ITEM));
         assert!(!current_cell(&state).solved);
     }
@@ -959,7 +983,7 @@ mod tests {
     fn a_kind_1_gate_takes_the_item_on_its_kind_12_hotspot() {
         let (game, mut state) = gate(1, NEEDED_ITEM_KIND);
         let events = run(&game, &mut state, &[row(4), cell_click(TARGET)]);
-        assert_eq!(sounds(&events), [ITEM_SOUND]);
+        assert_eq!(sounds(&events), [INDY.item_used]);
         assert!(!state.world.inventory.contains(&ROCK_ITEM));
         let cell = current_cell(&state);
         assert!(
@@ -997,7 +1021,7 @@ mod tests {
         let events = run(&game, &mut state, &[row(4), cell_click(TARGET)]);
         assert_eq!(sounds(&events), [5]);
         let events = run(&game, &mut state, &[row(5), cell_click(TARGET)]);
-        assert_eq!(sounds(&events), [NO_GO_SOUND], "the check needs the rock");
+        assert_eq!(sounds(&events), [INDY.no_go], "the check needs the rock");
         if let Some(actions) = game.actions.get_mut(&0) {
             actions[0].instructions = vec![command(NO_DROP_SOUND, [0; 5])];
         }
@@ -1020,6 +1044,6 @@ mod tests {
         state.drop_item_on_hero(&game, WHIP);
         let events = run(&game, &mut state, &[row(6), click(400, 272)]);
         assert_eq!(state.world.weapon, None, "seg4:0x5CDE");
-        assert_eq!(sounds(&events), [NO_GO_SOUND]);
+        assert_eq!(sounds(&events), [INDY.no_go]);
     }
 }

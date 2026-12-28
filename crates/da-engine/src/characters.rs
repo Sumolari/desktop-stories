@@ -27,14 +27,16 @@
 //! `GetTickCount()`; [`tick`] takes that choice as `side`. The walk of the hero uses the
 //! same check after a bump.
 
-use da_formats::GameData;
 use da_formats::character::Character;
 use da_formats::tile::flags;
+use da_formats::{GameData, GameKind};
 
 use crate::controls::Heading;
 use crate::random::Random;
-use crate::state::{Event, HURT_SOUND};
+use crate::rules::Rules;
+use crate::state::Event;
 use crate::world::{FLOOR_LAYER, OBJECT_LAYER, PlacedCharacter, Position, Shot, World};
+use crate::yoda;
 
 /// A shot is drawn while it has flown fewer ticks than this.
 const SHOT_TICKS: u16 = 4;
@@ -73,6 +75,10 @@ pub(crate) fn tick(
     side: i32,
     events: &mut Vec<Event>,
 ) {
+    if game.kind == GameKind::Yoda {
+        yoda::characters::tick(world, game, random, side, events);
+        return;
+    }
     world.character_ticks = world.character_ticks.wrapping_add(1);
     let odd = world.character_ticks % 2 == 1;
     let hero = cell(world.hero.position);
@@ -181,7 +187,7 @@ impl Run<'_> {
                 placed.shot.dy = 0;
                 self.weapon_sound();
                 self.world.hurt(self.character.damage);
-                self.events.push(Event::Sound { sound: HURT_SOUND });
+                self.events.push(hurt_sound(self.game));
             } else if let Some(position) = position(target) {
                 placed.shot.position = position;
                 moved = true;
@@ -327,7 +333,7 @@ impl Run<'_> {
         }
         *step = (0, 0);
         if self.weapon.is_none() {
-            self.events.push(Event::Sound { sound: HURT_SOUND });
+            self.events.push(hurt_sound(self.game));
             self.world.hurt(self.character.damage);
         }
         true
@@ -372,7 +378,7 @@ impl Run<'_> {
         let (hero_x, hero_y) = self.hero;
         let hits = ((x, y) == self.hero && hero_y == 0) || (x == hero_x && y == hero_y - 1);
         if hits && self.weapon.is_none() {
-            self.events.push(Event::Sound { sound: HURT_SOUND });
+            self.events.push(hurt_sound(self.game));
             self.world.hurt(self.character.damage);
         }
         let below = (x, y + 1);
@@ -504,14 +510,19 @@ pub(crate) fn check_move(world: &World, from: Cell, (dx, dy): Cell, side: i32) -
 
 /// A disabled character's shot ends, as the original does in each tick.
 pub(crate) fn end_shot(world: &mut World, placed: &mut PlacedCharacter, weapon: &Character) {
+    hide_shot(world, placed, weapon);
+    reset_shot(placed);
+}
+
+/// Takes the picture of a shot off the zone. The shot itself goes on.
+pub(crate) fn hide_shot(world: &mut World, placed: &PlacedCharacter, weapon: &Character) {
     let at = cell(placed.shot.position);
     if object_at(world, at) == shot_frame(weapon, (placed.shot.dx, placed.shot.dy)) {
         set_object(world, at, None);
     }
-    reset_shot(placed);
 }
 
-fn reset_shot(placed: &mut PlacedCharacter) {
+pub(crate) fn reset_shot(placed: &mut PlacedCharacter) {
     placed.shot = Shot {
         position: placed.position,
         ..Shot::NONE
@@ -533,7 +544,7 @@ pub(crate) fn shot_frame(weapon: &Character, step: Cell) -> Option<u16> {
 
 /// The frame column of a direction, from all 8 columns as for the hero: the character tick
 /// (`seg4:0x1E9F`) uses the frame routine of the hero (`seg3:0x754`).
-fn column((dx, dy): Cell) -> usize {
+pub(crate) fn column((dx, dy): Cell) -> usize {
     let sign = |value: i32| i8::try_from(value.signum()).unwrap_or(0);
     Heading::new(sign(dx), sign(dy)).frame_column()
 }
@@ -557,7 +568,7 @@ pub(crate) fn position((x, y): Cell) -> Option<Position> {
 }
 
 /// The tile on `layer` of `at`. Like the original, a cell outside the zone has none.
-fn tile_at(world: &World, at: Cell, layer: usize) -> Option<u16> {
+pub(crate) fn tile_at(world: &World, at: Cell, layer: usize) -> Option<u16> {
     world.zone_state().tile(position(at)?, layer)
 }
 
@@ -568,6 +579,12 @@ pub(crate) fn object_at(world: &World, at: Cell) -> Option<u16> {
 pub(crate) fn set_object(world: &mut World, at: Cell, tile: Option<u16>) {
     if let Some(at) = position(at) {
         world.zone_state_mut().set_tile(at, OBJECT_LAYER, tile);
+    }
+}
+
+fn hurt_sound(game: &GameData) -> Event {
+    Event::Sound {
+        sound: Rules::of(game.kind).sounds.hurt,
     }
 }
 
@@ -649,6 +666,7 @@ pub(crate) mod tests {
                 character: ENEMY,
                 x: at.0,
                 y: at.1,
+                ..CharacterPlacement::default()
             }],
             ..Default::default()
         }];
@@ -694,7 +712,7 @@ pub(crate) mod tests {
         let (game, mut world) = world_with(enemy(movement::CHASE, false), (2, 3), at(3, 3));
         let events = run(&game, &mut world, vec![1], 1);
         assert_eq!(placed(&world).position, at(2, 3));
-        assert!(events.contains(&Event::Sound { sound: HURT_SOUND }));
+        assert!(events.contains(&hurt_sound(&game)));
         assert_eq!(
             world.health,
             Health {
@@ -756,7 +774,7 @@ pub(crate) mod tests {
                 Event::Sound {
                     sound: WEAPON_SOUND
                 },
-                Event::Sound { sound: HURT_SOUND }
+                hurt_sound(&game)
             ]
         );
         assert_eq!(world.zone_state().tile(at(3, 2), OBJECT_LAYER), None);

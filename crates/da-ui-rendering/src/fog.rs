@@ -280,11 +280,16 @@ impl FogRenderer {
         regions: &RingRegions,
         border_lines: bool,
     ) {
-        let FogMasks { grid, fog, color } = &self.masks;
+        let FogMasks {
+            grid,
+            fog,
+            color,
+            tone,
+        } = &self.masks;
         let filled = fill_corners(picture.rgba);
         // The fog color of a pixel of the picture, made only for the fog blocks.
         let sepia = |[r, g, b, a]: [f32; 4]| {
-            let [r, g, b] = fog_filter([r, g, b]);
+            let [r, g, b] = fog_filter([r, g, b], &tone.tint);
             [r, g, b, a * look::SEPIA_ALPHA]
         };
         let ring_at = grid.ring_origin();
@@ -295,7 +300,7 @@ impl FogRenderer {
             }
         }
         let line = to_floats(look::BORDER_LINE);
-        let parchment = to_floats(look::PARCHMENT);
+        let parchment = to_floats(tone.parchment);
         let sample = |layer: &[[f32; 4]], column: i32, row: i32| {
             let (x, y) = (column - ring_at.0, row - ring_at.1);
             let inside = (0..RING_PICTURE).contains(&x) && (0..RING_PICTURE).contains(&y);

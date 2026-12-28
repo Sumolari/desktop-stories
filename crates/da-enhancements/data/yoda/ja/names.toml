@@ -1,0 +1,27 @@
+# The names of tiles that have no name in the data, or a name that is not of the speaker.
+# These names come before the names of the data. They are in the language of the game texts.
+tile_names = [
+    { tile = 1054, name = "アドボルツェ" },
+    { tile = 1059, name = "サンド・ピープル" },
+    { tile = 1060, name = "ブーシ" },
+    { tile = 1065, name = "ブレイニー" },
+    { tile = 1066, name = "ブレイニー" },
+    { tile = 1068, name = "グリード" },
+    { tile = 1070, name = "リー＝イーズ" },
+    { tile = 1169, name = "ストームトゥルーパー" },
+    { tile = 1211, name = "キャプテン・バール" },
+    { tile = 1213, name = "フィブス" },
+    { tile = 1214, name = "ナンブ博士" },
+    { tile = 1218, name = "R2L7" },
+    { tile = 1601, name = "ビルコ軍曹" },
+    { tile = 1605, name = "イウォーク" },
+    { tile = 1770, name = "森林装備トゥルーパー" },
+    { tile = 1785, name = "ドロイド" },
+    { tile = 1786, name = "ドロイド" },
+    { tile = 1803, name = "グルーク" },
+    { tile = 1819, name = "リンバーグチーズ" },
+    { tile = 1837, name = "帝国軍将校" },
+    { tile = 1841, name = "帝国軍将校" },
+    { tile = 1981, name = "帝国軍将校" },
+    { tile = 1982, name = "帝国軍将校" },
+]

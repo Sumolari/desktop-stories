@@ -1,13 +1,11 @@
 //! Checks with the original game files. They are not in the repository, so these tests
 //! are ignored by default. Put the files in `binary/` and run `cargo test -- --ignored`.
 
-use std::path::Path;
-
 use da_control::Controller;
 use da_formats::GameData;
 
 fn load() -> GameData {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+    let root = da_test_data::INDY_SPANISH.folder();
     let read = |name: &str| std::fs::read(root.join(name)).expect("original game file");
     GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).expect("game data")
 }

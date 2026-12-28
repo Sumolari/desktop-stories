@@ -600,7 +600,6 @@ impl Play {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
     use std::time::Duration;
 
     use da_formats::GameData;
@@ -612,7 +611,7 @@ mod tests {
     #[test]
     #[ignore = "needs the original game files in binary/"]
     fn the_player_plays_a_real_game() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+        let root = da_test_data::INDY_SPANISH.folder();
         let read = |name: &str| std::fs::read(root.join(name)).expect("original game file");
         let game = GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
         for seed in BENCHMARK_SEEDS {

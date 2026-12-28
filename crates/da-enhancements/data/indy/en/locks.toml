@@ -1,0 +1,249 @@
+# The texts of the lock puzzles (gate zones of kind 15). The original has no text for
+# them. The hero thinks the request when he first bumps into the lock without the item, and
+# the thanks text when the lock opens; the journal shows both in Hints. One item opens
+# different locks in different zones, so the texts name only the item.
+
+[[lock]]
+puzzle = 2 # GasKL, item Can of Gas (510)
+request = "I can't get through here. I could use a CAN OF GASOLINE."
+thanks = "Perfect! With the CAN OF GASOLINE, the way is open."
+
+[[lock]]
+puzzle = 4 # CogStoneKL, item Cog Stone (69)
+request = "This won't open without a COG STONE."
+thanks = "The COG STONE was just what I needed."
+
+[[lock]]
+puzzle = 6 # BucketKL, item Bucket (357)
+request = "I need a BUCKET to go on this way."
+thanks = "The BUCKET did the trick. I can go on."
+
+[[lock]]
+puzzle = 8 # LumberKL, item Lumber (359)
+request = "I can't get through here. I could use some LUMBER."
+thanks = "Perfect! With the LUMBER, the way is open."
+
+[[lock]]
+puzzle = 11 # DynamiteKL, item Dynamite (72)
+request = "This won't open without some DYNAMITE."
+thanks = "The DYNAMITE was just what I needed."
+
+[[lock]]
+puzzle = 23 # GearKL, item Gear (68)
+request = "I need a GEAR to go on this way."
+thanks = "The GEAR did the trick. I can go on."
+
+[[lock]]
+puzzle = 25 # ShovelKL, item Shovel (442)
+request = "I can't get through here. I could use a SHOVEL."
+thanks = "Perfect! With the SHOVEL, the way is open."
+
+[[lock]]
+puzzle = 28 # ObsidKeyKL, item Obsidian Key (512)
+request = "This won't open without an OBSIDIAN KEY."
+thanks = "The OBSIDIAN KEY was just what I needed."
+
+[[lock]]
+puzzle = 30 # IronKeyKL, item Iron Key (445)
+request = "I need an IRON KEY to go on this way."
+thanks = "The IRON KEY did the trick. I can go on."
+
+[[lock]]
+puzzle = 31 # JadeKeyKL, item Jade Key (644)
+request = "I can't get through here. I could use a JADE KEY."
+thanks = "Perfect! With the JADE KEY, the way is open."
+
+[[lock]]
+puzzle = 32 # GoldKeyKL, item Gold Key (883)
+request = "This won't open without a GOLD KEY."
+thanks = "The GOLD KEY was just what I needed."
+
+[[lock]]
+puzzle = 33 # StoneKeyKL, item Stone Key (897)
+request = "I need a STONE KEY to go on this way."
+thanks = "The STONE KEY did the trick. I can go on."
+
+[[lock]]
+puzzle = 34 # BambooPoleKL, item Bamboo Pole (531)
+request = "I can't get through here. I could use a BAMBOO POLE."
+thanks = "Perfect! With the BAMBOO POLE, the way is open."
+
+[[lock]]
+puzzle = 35 # HammerKL, item Hammer (693)
+request = "This won't open without a HAMMER."
+thanks = "The HAMMER was just what I needed."
+
+[[lock]]
+puzzle = 36 # RopeKL, item Rope (748)
+request = "I need a ROPE to go on this way."
+thanks = "The ROPE did the trick. I can go on."
+
+[[lock]]
+puzzle = 37 # PaddleKL, item Paddle (1075)
+request = "I can't get through here. I could use a PADDLE."
+thanks = "Perfect! With the PADDLE, the way is open."
+
+[[lock]]
+puzzle = 38 # MWrenchKL, item Monkey Wrench (886)
+request = "This won't open without a MONKEY WRENCH."
+thanks = "The MONKEY WRENCH was just what I needed."
+
+[[lock]]
+puzzle = 39 # ScrewdriverKL, item Screwdriver (887)
+request = "I need a SCREWDRIVER to go on this way."
+thanks = "The SCREWDRIVER did the trick. I can go on."
+
+[[lock]]
+puzzle = 40 # HatchetKL, item Hatchet (888)
+request = "I can't get through here. I could use a HATCHET."
+thanks = "Perfect! With the HATCHET, the way is open."
+
+[[lock]]
+puzzle = 41 # CrowbarKL, item Crowbar (889)
+request = "This won't open without a CROWBAR."
+thanks = "The CROWBAR was just what I needed."
+
+[[lock]]
+puzzle = 42 # PlankKL, item Plank (645)
+request = "I need a PLANK to go on this way."
+thanks = "The PLANK did the trick. I can go on."
+
+[[lock]]
+puzzle = 44 # ObsidianEyeKL, item Obsidian Eye (695)
+request = "I can't get through here. I could use an OBSIDIAN EYE."
+thanks = "Perfect! With the OBSIDIAN EYE, the way is open."
+
+[[lock]]
+puzzle = 45 # LadderKL, item Ladder (702)
+request = "This won't open without a LADDER."
+thanks = "The LADDER was just what I needed."
+
+[[lock]]
+puzzle = 46 # CalendarPieceKL, item Calendar Piece (708)
+request = "I need a CALENDAR PIECE to go on this way."
+thanks = "The CALENDAR PIECE did the trick. I can go on."
+
+[[lock]]
+puzzle = 69 # KegOfPowderKL, item Keg of Powder (1083)
+request = "I can't get through here. I could use a KEG OF POWDER."
+thanks = "Perfect! With the KEG OF POWDER, the way is open."
+
+[[lock]]
+puzzle = 71 # ClawHammerKL, item Claw Hammer (884)
+request = "This won't open without a CLAW HAMMER."
+thanks = "The CLAW HAMMER was just what I needed."
+
+[[lock]]
+puzzle = 72 # BoneKeyKL, item Bone Key (1008)
+request = "I need a BONE KEY to go on this way."
+thanks = "The BONE KEY did the trick. I can go on."
+
+[[lock]]
+puzzle = 74 # OldKeyKL, item Old Key (1009)
+request = "I can't get through here. I could use an OLD KEY."
+thanks = "Perfect! With the OLD KEY, the way is open."
+
+[[lock]]
+puzzle = 76 # SkeletonKeyKL, item Skeleton Key (1010)
+request = "This won't open without a SKELETON KEY."
+thanks = "The SKELETON KEY was just what I needed."
+
+[[lock]]
+puzzle = 78 # CopperKeyKL, item Copper Key (1011)
+request = "I need a COPPER KEY to go on this way."
+thanks = "The COPPER KEY did the trick. I can go on."
+
+[[lock]]
+puzzle = 80 # SteelKeyKL, item Steel Key (1012)
+request = "I can't get through here. I could use a STEEL KEY."
+thanks = "Perfect! With the STEEL KEY, the way is open."
+
+[[lock]]
+puzzle = 82 # SparkPlugKL, item Spark Plug (1014)
+request = "This won't open without a SPARK PLUG."
+thanks = "The SPARK PLUG was just what I needed."
+
+[[lock]]
+puzzle = 92 # NitroKL, item Bottle of Nitro (1086)
+request = "I need a BOTTLE OF NITRO to go on this way."
+thanks = "The BOTTLE OF NITRO did the trick. I can go on."
+
+[[lock]]
+puzzle = 112 # PickaxeKL, item Pickaxe (532)
+request = "I can't get through here. I could use a PICKAXE."
+thanks = "Perfect! With the PICKAXE, the way is open."
+
+[[lock]]
+puzzle = 114 # OrnateKeyKL, item Ornate Key (1039)
+request = "This won't open without an ORNATE KEY."
+thanks = "The ORNATE KEY was just what I needed."
+
+[[lock]]
+puzzle = 115 # SpanishKeyKL, item Spanish Key (1040)
+request = "I need a SPANISH KEY to go on this way."
+thanks = "The SPANISH KEY did the trick. I can go on."
+
+[[lock]]
+puzzle = 117 # BronzeKeyKL, item Bronze Key (1041)
+request = "I can't get through here. I could use a BRONZE KEY."
+thanks = "Perfect! With the BRONZE KEY, the way is open."
+
+[[lock]]
+puzzle = 118 # MetalKeyKL, item Metal Key (1042)
+request = "This won't open without a METAL KEY."
+thanks = "The METAL KEY was just what I needed."
+
+[[lock]]
+puzzle = 119 # AlloyKeyKL, item Alloy Key (1043)
+request = "I need an ALLOY KEY to go on this way."
+thanks = "The ALLOY KEY did the trick. I can go on."
+
+[[lock]]
+puzzle = 120 # PewterKeyKL, item Pewter Key (1044)
+request = "I can't get through here. I could use a PEWTER KEY."
+thanks = "Perfect! With the PEWTER KEY, the way is open."
+
+[[lock]]
+puzzle = 121 # SilverKeyKL, item Silver Key (1045)
+request = "This won't open without a SILVER KEY."
+thanks = "The SILVER KEY was just what I needed."
+
+[[lock]]
+puzzle = 122 # PickaxeKL, item Pickaxe (532)
+request = "I need a PICKAXE to go on this way."
+thanks = "The PICKAXE did the trick. I can go on."
+
+[[lock]]
+puzzle = 124 # RockKL, item Rock (1056)
+request = "I can't get through here. I could use a ROCK."
+thanks = "Perfect! With the ROCK, the way is open."
+
+[[lock]]
+puzzle = 141 # BlastingCapKL, item Blasting Cap (1088)
+request = "This won't open without a BLASTING CAP."
+thanks = "The BLASTING CAP was just what I needed."
+
+[[lock]]
+puzzle = 147 # MetalFileKL, item Metal File (1122)
+request = "I need a METAL FILE to go on this way."
+thanks = "The METAL FILE did the trick. I can go on."
+
+[[lock]]
+puzzle = 149 # BoltCutterKL, item Bolt Cutter (1123)
+request = "I can't get through here. I could use a BOLT CUTTER."
+thanks = "Perfect! With the BOLT CUTTER, the way is open."
+
+[[lock]]
+puzzle = 151 # RockDrillKL, item Rock Drill (1124)
+request = "This won't open without a ROCK DRILL."
+thanks = "The ROCK DRILL was just what I needed."
+
+[[lock]]
+puzzle = 153 # ChiselKL, item Chisel (1125)
+request = "I need a CHISEL to go on this way."
+thanks = "The CHISEL did the trick. I can go on."
+
+[[lock]]
+puzzle = 155 # LockpickKL, item Crude Lockpick (1126)
+request = "I can't get through here. I could use a LOCKPICK."
+thanks = "Perfect! With the LOCKPICK, the way is open."

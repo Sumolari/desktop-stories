@@ -52,6 +52,27 @@ pub mod hotspot_kind {
     pub const GIVES_ITEM: [u32; 6] = [0, 2, 5, 6, 8, 11];
 }
 
+/// The item that a character leaves in its cell when it dies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftItem {
+    Item(u16),
+    /// The item of the first hotspot of kind 0 of the zone that has one.
+    OfZone,
+}
+
+impl CharacterPlacement {
+    #[must_use]
+    pub fn left_item(&self) -> Option<LeftItem> {
+        if self.drops_item == 0 {
+            return None;
+        }
+        match u16::try_from(self.item_plus_one).ok()? {
+            0 => Some(LeftItem::OfZone),
+            number => Some(LeftItem::Item(number - 1)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Hotspot {
     /// Raw kind. See [`hotspot_kind`] for the values that are known.
@@ -64,28 +85,43 @@ pub struct Hotspot {
     pub argument: Option<u16>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub const WAY_POINT_COUNT: usize = 4;
+pub(crate) const HOTSPOT_LEN: usize = 12;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CharacterPlacement {
     /// Number of an entry in the `CHAR` section.
     pub character: u16,
     pub x: u16,
     pub y: u16,
+    /// Yoda Stories only: 1 + the item that the character leaves when it dies, 0 for the item
+    /// of the zone, and -1 for none.
+    pub item_plus_one: i16,
+    /// Yoda Stories only: 1 when the character leaves an item.
+    pub drops_item: u32,
+    /// Yoda Stories only: the cells of the round of a character that walks one.
+    pub way_points: [Option<(u16, u16)>; WAY_POINT_COUNT],
 }
 
 /// The auxiliary data of one zone. The fields have the names of their sections,
 /// because their purpose in the game is not confirmed yet.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ZoneExtras {
+    /// Yoda Stories only: the planet of the zone.
+    pub planet: u16,
     /// 0 or 1 in the original data.
     pub zaux_flag: u16,
     pub characters: Vec<CharacterPlacement>,
     /// Item tiles.
     pub zaux_items: Vec<u16>,
+    /// Yoda Stories only: item tiles for the goal.
+    pub goal_items: Vec<u16>,
     /// Item tiles.
     pub zax2_items: Vec<u16>,
     /// Tiles of non-enemy characters.
     pub zax3_npcs: Vec<u16>,
-    /// 1 for every zone in the original data.
+    /// 1 for every zone in the original data, except one zone of Yoda Stories for the
+    /// Netherlands. The engine does not use it.
     pub zax4_value: u16,
 }
 
@@ -145,17 +181,7 @@ pub fn parse_hotspots(data: &[u8]) -> Result<BTreeMap<u16, Vec<Hotspot>>, Error>
             return Ok(zones);
         }
         let count = reader.u16()?;
-        let hotspots = (0..count)
-            .map(|_| {
-                Ok(Hotspot {
-                    kind: reader.u32()?,
-                    x: reader.u16()?,
-                    y: reader.u16()?,
-                    enabled: reader.u16()?,
-                    argument: Some(reader.u16()?).filter(|&value| value != NONE),
-                })
-            })
-            .collect::<Result<_, Error>>()?;
+        let hotspots = reader.hotspots(usize::from(count))?;
         zones.insert(zone, hotspots);
     }
 }
@@ -195,6 +221,7 @@ pub fn parse_zone_extras(
                         character: reader.u16()?,
                         x: reader.u16()?,
                         y: reader.u16()?,
+                        ..CharacterPlacement::default()
                     })
                 })
                 .collect::<Result<_, Error>>()?;
@@ -260,14 +287,14 @@ fn records<'a>(
     Ok(contents)
 }
 
-struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     section: &'static str,
     data: &'a [u8],
-    offset: usize,
+    pub(crate) offset: usize,
 }
 
 impl<'a> Reader<'a> {
-    fn new(section: &'static str, data: &'a [u8]) -> Self {
+    pub(crate) fn new(section: &'static str, data: &'a [u8]) -> Self {
         Self {
             section,
             data,
@@ -282,19 +309,42 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn u16(&mut self) -> Result<u16, Error> {
+    pub(crate) fn bytes(&mut self, len: usize) -> Result<&'a [u8], Error> {
+        let bytes = self
+            .data
+            .get(self.offset..self.offset + len)
+            .ok_or_else(|| self.truncated())?;
+        self.offset += len;
+        Ok(bytes)
+    }
+
+    pub(crate) fn u16(&mut self) -> Result<u16, Error> {
         let value = read_u16_le(self.data, self.offset).ok_or_else(|| self.truncated())?;
         self.offset += 2;
         Ok(value)
     }
 
-    fn u32(&mut self) -> Result<u32, Error> {
+    pub(crate) fn u32(&mut self) -> Result<u32, Error> {
         let value = read_u32_le(self.data, self.offset).ok_or_else(|| self.truncated())?;
         self.offset += 4;
         Ok(value)
     }
 
-    fn tile_list(&mut self) -> Result<Vec<u16>, Error> {
+    pub(crate) fn hotspots(&mut self, count: usize) -> Result<Vec<Hotspot>, Error> {
+        (0..count)
+            .map(|_| {
+                Ok(Hotspot {
+                    kind: self.u32()?,
+                    x: self.u16()?,
+                    y: self.u16()?,
+                    enabled: self.u16()?,
+                    argument: Some(self.u16()?).filter(|&value| value != NONE),
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn tile_list(&mut self) -> Result<Vec<u16>, Error> {
         let count = self.u16()?;
         (0..count).map(|_| self.u16()).collect()
     }
@@ -397,12 +447,14 @@ mod tests {
                 characters: vec![CharacterPlacement {
                     character: 17,
                     x: 7,
-                    y: 11
+                    y: 11,
+                    ..CharacterPlacement::default()
                 }],
                 zaux_items: vec![645, 1075],
                 zax2_items: vec![67],
                 zax3_npcs: vec![],
                 zax4_value: 1,
+                ..ZoneExtras::default()
             }]
         );
     }

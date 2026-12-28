@@ -57,7 +57,7 @@ pub use scroll::{
 use crate::a11y::{A11yAction, A11yLive, A11yNode, A11yRole, ScrollDirection};
 use crate::dialogs::{DialogButton, HelpNavigation, HelpPart, PageScroll, help_paragraphs};
 use crate::hit::{FocusDirection, HitRegion};
-use crate::hud::bubble::{paper_fill, torn_edge, torn_paper};
+use crate::hud::bubble::{paper_fill, paper_outline, torn_edge};
 use crate::hud::draw::{boxed, hit, inset, round_rect};
 use crate::input::WheelUnit;
 use crate::screens::ScreenKey;
@@ -563,7 +563,7 @@ impl HelpScreen {
         self.note_rect = Some(rect);
         self.note_scroll.set_sizes(height, content);
         // The torn paper and the edge and shadow of the speech bubble (answer A33).
-        let shape = Shape::Polygon(torn_paper(rect));
+        let shape = Shape::Polygon(paper_outline(view.sheet.layout.viewport.skin, rect));
         torn_edge(items, &shape, 0x4E_07E0, k);
         paper_fill(items, &shape, rect, k);
         hits.push(hit(ids::NOTE, rect, z + 3, None));

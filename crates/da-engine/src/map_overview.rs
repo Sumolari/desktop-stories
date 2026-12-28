@@ -134,14 +134,14 @@ pub fn overview(game: &GameData, state: &GameState, reveal: bool) -> Option<MapO
                 locator_tile,
                 text: text(game, world, index, &cell),
                 needed_item: needed_item(&cell),
-                people: talk::speakers(&cell),
+                people: talk::speakers(game, &cell),
             }
         })
         .collect();
     Some(MapOverview {
         cells,
         hero: map.current,
-        has_map: world.inventory.first() == Some(&map_view::LOCATOR),
+        has_map: map_view::has_map(game, world),
     })
 }
 
@@ -169,7 +169,10 @@ fn needed_item(cell: &Cell) -> Option<u16> {
 
 #[cfg(test)]
 mod tests {
+    use da_formats::GameKind;
+
     use super::*;
+    use crate::Rules;
     use crate::state::ready;
     use crate::test_game::game;
     use crate::world::WorldMap;
@@ -207,6 +210,7 @@ mod tests {
             goal_item: None,
             gate_puzzles: Vec::new(),
             score_weight: 0,
+            yoda: None,
         };
         for &(index, cell) in cells {
             map.cells[index] = cell;
@@ -326,9 +330,9 @@ mod tests {
     fn the_map_is_there_only_with_the_locator_first() {
         let game = game();
         let mut state = state_with(&game, &[]);
-        state.world.inventory = vec![1, map_view::LOCATOR];
+        state.world.inventory = vec![1, Rules::of(GameKind::Indy).locator];
         assert!(!overview(&game, &state, false).unwrap().has_map);
-        state.world.inventory = vec![map_view::LOCATOR, 1];
+        state.world.inventory = vec![Rules::of(GameKind::Indy).locator, 1];
         assert!(overview(&game, &state, false).unwrap().has_map);
     }
 

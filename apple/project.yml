@@ -22,7 +22,7 @@ settings:
     CODE_SIGN_STYLE: Automatic
     ENABLE_USER_SCRIPT_SANDBOXING: NO
     GENERATE_INFOPLIST_FILE: YES
-    INFOPLIST_KEY_CFBundleDisplayName: "Aventuras de Despacho"
+    INFOPLIST_KEY_CFBundleDisplayName: "Desktop Stories"
     INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.adventure-games
     # XcodeGen turns this on for iOS and tvOS only.
     DEAD_CODE_STRIPPING: YES
@@ -34,6 +34,8 @@ settings:
     # command-line value. On macOS it needs a Developer ID or App Store profile too:
     # macOS stops an app with iCloud entitlements and no provisioning profile.
     DA_ICLOUD: NO
+    # The folder of `binary/` with the game files of the debug builds.
+    DA_GAME: Desktop Adventures - ES
     DA_CLOUD_CONTAINER_YES: iCloud.dev.deskadv.app
     DA_CLOUD_CONTAINER_NO: ""
     DA_CLOUD_CONTAINER: $(DA_CLOUD_CONTAINER_$(DA_ICLOUD))
@@ -60,20 +62,23 @@ targetTemplates:
       - framework: build/DaFFI.xcframework
         embed: false
     preBuildScripts:
-      # Debug builds take the game files of `binary/`, for development only. Without them
-      # (and in release builds) the app asks the player for the files.
+      # Debug builds take the game files of the folder `DA_GAME` of `binary/`, for
+      # development only. Without them (and in release builds) the app asks the player for
+      # the files.
       - name: Copy the game files of binary/ (debug builds)
         basedOnDependencyAnalysis: false
         script: |
-          if [ "$CONFIGURATION" != Debug ] || [ ! -d "$SRCROOT/../binary" ]; then
+          folder="$SRCROOT/../binary/$DA_GAME"
+          if [ "$CONFIGURATION" != Debug ] || [ ! -d "$folder" ]; then
             exit 0
           fi
           out="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/GameFiles"
+          rm -rf "$out"
           mkdir -p "$out"
-          for file in "$SRCROOT"/../binary/*; do
+          for file in "$folder"/*/* "$folder"/*; do
             name="$(basename "$file" | tr "[:upper:]" "[:lower:]")"
             case "$name" in
-              desktop.da?|deskadv.ex?|*.wa?|*.mi?|deskadv.hl?) cp "$file" "$out/$name" ;;
+              desktop.da?|deskadv.ex?|deskadv.hl?|yodesk.dt?|yodesk.ex?|yodesk.hl?|*.wa?|*.mi?) cp "$file" "$out/$name" ;;
             esac
           done
 
@@ -172,7 +177,7 @@ targets:
             UTTypeDescription: Desktop Stories game file
             UTTypeConformsTo: [public.data]
             UTTypeTagSpecification:
-              public.filename-extension: [daw, da_, ex_, wa_, mi_, hlp, hl_, drv, dr_, vxd, vx_]
+              public.filename-extension: [daw, da_, dta, dt_, ex_, wa_, mi_, hlp, hl_, drv, dr_, vxd, vx_]
         CFBundleDocumentTypes:
           - CFBundleTypeName: Desktop Stories game files
             CFBundleTypeRole: Viewer
@@ -186,7 +191,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.deskadv.app
-        PRODUCT_NAME: "Aventuras de Despacho"
+        PRODUCT_NAME: "Desktop Stories"
         # The icon set of macOS/Assets.xcassets.
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_APP_SANDBOX: YES

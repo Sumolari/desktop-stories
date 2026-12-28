@@ -11,7 +11,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use da_engine::{Heading, OBJECT_LAYER, Position, Trigger, ZoneState};
 use da_formats::action::{Action, Command};
-use da_formats::opcode::conditions as c;
+use da_formats::opcode::{conditions as c, instructions as i};
 use da_formats::zone_extras::hotspot_kind;
 
 use crate::goals::{Key, trigger_cells, zone_goals};
@@ -38,6 +38,88 @@ pub struct Shove {
 /// that have their tile.
 pub type Filled = BTreeMap<usize, usize>;
 
+/// Cells of a zone: one bit for each, in rows.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Bits([u32; Self::ROWS]);
+
+impl Bits {
+    /// More than the rows and the columns of the largest zone (18).
+    const ROWS: usize = 24;
+    const NONE: Self = Self([0; Self::ROWS]);
+
+    fn of(width: usize, cells: impl IntoIterator<Item = usize>) -> Self {
+        let mut bits = Self::NONE;
+        for cell in cells {
+            bits.0[cell / width] |= 1 << (cell % width);
+        }
+        bits
+    }
+
+    fn all(width: usize, cells: &[bool]) -> Self {
+        let set = cells.iter().enumerate().filter(|(_, is)| **is);
+        Self::of(width, set.map(|(cell, _)| cell))
+    }
+
+    const fn has(&self, width: usize, cell: usize) -> bool {
+        self.0[cell / width] & (1 << (cell % width)) != 0
+    }
+
+    fn first(&self, width: usize) -> Option<usize> {
+        let row = self.0.iter().position(|&bits| bits != 0)?;
+        Some(row * width + self.0[row].trailing_zeros() as usize)
+    }
+
+    fn is_empty(&self) -> bool {
+        *self == Self::NONE
+    }
+
+    fn and(&self, other: &Self) -> Self {
+        Self(std::array::from_fn(|row| self.0[row] & other.0[row]))
+    }
+
+    fn or(&self, other: &Self) -> Self {
+        Self(std::array::from_fn(|row| self.0[row] | other.0[row]))
+    }
+
+    fn without(&self, other: &Self) -> Self {
+        Self(std::array::from_fn(|row| self.0[row] & !other.0[row]))
+    }
+
+    /// These cells and the eight cells around each. The bits past the last column are no
+    /// cells: all users look only at cells of the zone.
+    fn wider(&self) -> Self {
+        let wide = |row: usize| self.0[row] | self.0[row] << 1 | self.0[row] >> 1;
+        Self(std::array::from_fn(|row| {
+            let above = if row > 0 { wide(row - 1) } else { 0 };
+            let below = if row + 1 < Self::ROWS {
+                wide(row + 1)
+            } else {
+                0
+            };
+            above | wide(row) | below
+        }))
+    }
+
+    /// The cells that these reach over cells of `through`. The way goes on only from cells
+    /// of `open`.
+    fn spread(&self, through: &Self, open: &Self) -> Self {
+        let mut all = *self;
+        loop {
+            let before = all;
+            for row in (0..Self::ROWS).chain((0..Self::ROWS).rev()) {
+                let on = |row: usize| all.0[row] & open.0[row];
+                let above = if row > 0 { on(row - 1) } else { 0 };
+                let below = if row + 1 < Self::ROWS { on(row + 1) } else { 0 };
+                let from = above | on(row) | below;
+                all.0[row] |= (from | from << 1 | from >> 1) & through.0[row];
+            }
+            if all == before {
+                return all;
+            }
+        }
+    }
+}
+
 /// The cells of a zone without the objects that the hero can push.
 struct Grid {
     width: usize,
@@ -53,6 +135,8 @@ struct Grid {
     plain: Vec<bool>,
     /// A script looks at the object on the cell.
     watched: Vec<usize>,
+    free_bits: Bits,
+    open_bits: Bits,
 }
 
 /// The cells that the hero can reach, each with the cell before it.
@@ -80,18 +164,24 @@ impl Grid {
             .actions(zone)
             .iter()
             .flat_map(|action| &action.conditions)
-            .filter(|condition| condition.opcode == c::TILE_AT_IS)
             .filter_map(|condition| {
-                let [_, x, y, layer, _] = condition.arguments;
-                let layer = usize::try_from(layer).ok()?;
+                let (x, y) = match (condition.opcode, condition.arguments) {
+                    (c::TILE_AT_IS, [_, x, y, layer, _])
+                        if usize::try_from(layer).ok() == Some(OBJECT_LAYER) =>
+                    {
+                        (x, y)
+                    }
+                    _ => bumped_object(atlas, condition).map(|(x, y, _)| (x, y))?,
+                };
                 let cell = crate::route::position(x, y)?;
-                (layer == OBJECT_LAYER && cell.x < width && cell.y < height)
-                    .then_some(cell.y * width + cell.x)
+                (cell.x < width && cell.y < height).then_some(cell.y * width + cell.x)
             })
             .collect();
         watched.sort_unstable();
         watched.dedup();
-        Self {
+        let mut grid = Self {
+            free_bits: Bits::NONE,
+            open_bits: Bits::NONE,
             width,
             height,
             free: cells()
@@ -128,7 +218,10 @@ impl Grid {
                 })
                 .collect(),
             watched,
-        }
+        };
+        grid.free_bits = Bits::all(width, &grid.free);
+        grid.open_bits = Bits::all(width, &grid.open);
+        grid
     }
 
     /// The cells where a script starts.
@@ -145,6 +238,13 @@ impl Grid {
         self.watched
             .iter()
             .map(|&cell| taken[cell] != taken_first[cell])
+            .collect()
+    }
+
+    /// For each cell, whether `base` has a way to it.
+    fn reached_by(&self, base: &Routes, zone: u16) -> Vec<bool> {
+        (0..self.free.len())
+            .map(|cell| base.node(zone, self.at(cell)).is_some())
             .collect()
     }
 
@@ -186,6 +286,16 @@ impl Grid {
         Flood { before, start }
     }
 
+    fn objects(&self, objects: &[u16]) -> Bits {
+        Bits::of(self.width, objects.iter().map(|&cell| usize::from(cell)))
+    }
+
+    /// The cells of [`Grid::flood`].
+    fn reach(&self, taken: &Bits, start: usize) -> Bits {
+        let start = Bits::of(self.width, [start]);
+        start.spread(&self.free_bits.without(taken), &self.open_bits.or(&start))
+    }
+
     /// The closed cells that are worth a push: items, doors, locks and the ways out over
     /// the edge.
     fn targets(
@@ -224,33 +334,23 @@ impl Grid {
                 .any(reached)
     }
 
-    /// The least number of objects between the hero and a target.
-    fn objects_in_way(&self, targets: &BTreeSet<usize>, layout: &Layout) -> usize {
-        let taken = self.taken(&layout.objects);
-        let mut count = vec![usize::MAX; self.free.len()];
-        count[layout.hero] = 0;
-        let mut queue = VecDeque::from([layout.hero]);
-        while let Some(cell) = queue.pop_front() {
-            if self.near(cell, |near| targets.contains(&near)) {
-                return count[cell];
+    /// The least number of objects between the hero and a cell of `ends`.
+    fn objects_in_way(&self, ends: &Bits, layout: &Layout) -> usize {
+        let objects = self.free_bits.and(&self.objects(&layout.objects));
+        let ground = self.free_bits.without(&objects);
+        let start = Bits::of(self.width, [layout.hero]);
+        let open = self.open_bits.or(&start);
+        let mut all = start;
+        for count in 0..=layout.objects.len() {
+            all = all.spread(&ground, &open);
+            if !all.and(ends).is_empty() {
+                return count;
             }
-            if !self.open[cell] && cell != layout.hero {
-                continue;
+            let next = all.or(&all.and(&open).wider().and(&objects));
+            if next == all {
+                break;
             }
-            for heading in HEADINGS {
-                let Some(next) = self.next(cell, heading).filter(|&next| self.free[next]) else {
-                    continue;
-                };
-                let through = count[cell] + usize::from(taken[next]);
-                if through < count[next] {
-                    count[next] = through;
-                    if taken[next] {
-                        queue.push_back(next);
-                    } else {
-                        queue.push_front(next);
-                    }
-                }
-            }
+            all = next;
         }
         self.free.len()
     }
@@ -288,7 +388,7 @@ impl Grid {
         objects: &[u16],
         movable: &[bool],
         taken: &[bool],
-        flood: &Flood,
+        reach: &Bits,
         from: usize,
     ) -> Vec<Layout> {
         let empty = |cell: usize| self.floor[cell] && self.free[cell] && !taken[cell];
@@ -306,7 +406,7 @@ impl Grid {
                     continue;
                 };
                 let mut add = |stand: usize, to: usize, hero: usize, step: Move| {
-                    if flood.before[stand].is_none() {
+                    if !reach.has(self.width, stand) {
                         return;
                     }
                     let mut after = objects.to_vec();
@@ -345,7 +445,7 @@ pub fn has_objects(atlas: &Atlas, zone: u16) -> bool {
         .is_some_and(|state| !objects(atlas, state).is_empty())
 }
 
-fn objects(atlas: &Atlas, state: &ZoneState) -> Vec<Position> {
+pub fn objects(atlas: &Atlas, state: &ZoneState) -> Vec<Position> {
     let zone = &state.zone;
     (0..zone.height)
         .flat_map(|y| (0..zone.width).map(move |x| Position { x, y }))
@@ -401,21 +501,34 @@ pub fn find(
         let near = (most >= DEEP).then_some(Mode {
             near: Some(NEAR_TARGET),
             only_filled: false,
+            only_wanted: false,
+            only_one: None,
             most: NEAR_MOST,
         });
-        let modes = [
-            Mode {
-                near: None,
-                only_filled: true,
-                most,
-            },
-            Mode {
-                near: None,
-                only_filled: false,
-                most,
-            },
-        ];
-        for mode in modes.into_iter().chain(near) {
+        // A long way for one rock, as at the frozen lake of zone 329.
+        let wanted = atlas.world.yoda.is_some().then_some(Mode {
+            near: None,
+            only_filled: true,
+            only_wanted: true,
+            only_one: None,
+            most,
+        });
+        // A long way for one of many rocks, as to the crack in the wall of zone 130.
+        let one = (0..ONE_OF).map(|rank| Mode {
+            near: None,
+            only_filled: false,
+            only_wanted: false,
+            only_one: Some(rank),
+            most,
+        });
+        let modes = [true, false].map(|only_filled| Mode {
+            near: None,
+            only_filled,
+            only_wanted: false,
+            only_one: None,
+            most,
+        });
+        for mode in wanted.into_iter().chain(modes).chain(one).chain(near) {
             result = from_entry(atlas, &search, &allow, mode);
             atlas.replace(zone, original.clone());
             if result.is_some() {
@@ -441,12 +554,27 @@ const PER_OBJECT: usize = 4;
 const NEAR_TARGET: usize = 3;
 const NEAR_MOST: usize = 200_000;
 
+/// How many objects the search tries alone for the cell of a bump, the nearest first.
+const ONE_OF: usize = 4;
+
 /// The tiles that a script wants on cells of the object layer ("tile at is"), for each
 /// enabled script that looks at a tile of an object that the hero can push, on two cells
 /// or more. For one cell, the goal of the script shows when the tile is there; a part of
 /// such a pattern is no progress, as a rock back on a teleporter.
 struct Patterns {
     wanted: Vec<(usize, Vec<(usize, u16)>)>,
+    /// The cells where a script waits for a bump on an object that is not there. They only
+    /// show the way to the search: the script itself is the goal.
+    bumped: Vec<(usize, u16)>,
+}
+
+/// The cell and the tile of a bump on an object that the hero of Yoda Stories can push: a
+/// rock in the right place, as on the soft snow of zone 158.
+fn bumped_object(atlas: &Atlas, condition: &Command) -> Option<(i16, i16, u16)> {
+    let [x, y, tile, ..] = condition.arguments;
+    let tile = u16::try_from(tile).ok()?;
+    (atlas.world.yoda.is_some() && condition.opcode == c::BUMP_INTO && atlas.pushable(tile))
+        .then_some((x, y, tile))
 }
 
 impl Patterns {
@@ -462,6 +590,12 @@ impl Patterns {
         // the floor and the roof (zone 26 puts a tile that stops its rock scripts).
         let fixed = |condition: &&Command| {
             (c::RANDOM_ROLLED..=c::RANDOM_BELOW).contains(&condition.opcode)
+                || [
+                    c::SECTOR_COUNTER_IS,
+                    c::SECTOR_COUNTER_BELOW,
+                    c::SECTOR_COUNTER_ABOVE,
+                ]
+                .contains(&condition.opcode)
                 || (condition.opcode == c::TILE_AT_IS
                     && usize::try_from(condition.arguments[3]).ok() != Some(OBJECT_LAYER))
         };
@@ -471,6 +605,20 @@ impl Patterns {
                 instructions: Vec::new(),
             };
             atlas.can_run(&fixed, &Trigger::default(), zone, map)
+        };
+        // One object on one cell is a pattern when its script keeps the result in a counter,
+        // as at the generator of zone 125.
+        let is_yoda = atlas.world.yoda.is_some();
+        let counts = |action: &Action| {
+            is_yoda
+                && action.instructions.iter().any(|instruction| {
+                    [
+                        i::SET_COUNTER,
+                        i::SET_SECTOR_COUNTER,
+                        i::ADD_TO_SECTOR_COUNTER,
+                    ]
+                    .contains(&instruction.opcode)
+                })
         };
         let wanted = atlas
             .actions(zone)
@@ -492,13 +640,94 @@ impl Patterns {
                         fits.then_some((grid.index(at), u16::try_from(tile).ok()?))
                     })
                     .collect::<Vec<_>>();
-                (index, pattern)
+                (index, pattern, counts(action))
             })
-            .filter(|(_, pattern)| {
-                pattern.len() > 1 && pattern.iter().any(|&(_, tile)| pushed(tile))
+            .filter(|(_, pattern, counts)| {
+                (pattern.len() > 1 || *counts) && pattern.iter().any(|&(_, tile)| pushed(tile))
+            })
+            .map(|(index, pattern, _)| (index, pattern))
+            .collect();
+        let bumped = atlas
+            .actions(zone)
+            .iter()
+            .zip(&state.actions_enabled)
+            .filter(|(action, enabled)| **enabled && fixed_fits(action))
+            .flat_map(|(action, _)| &action.conditions)
+            .filter_map(|condition| {
+                let (x, y, tile) = bumped_object(atlas, condition)?;
+                let at = crate::route::position(x, y)?;
+                let fits = at.x < grid.width
+                    && at.y < grid.height
+                    && state.tile(at, OBJECT_LAYER) != Some(tile);
+                fits.then_some((grid.index(at), tile))
             })
             .collect();
-        Self { wanted }
+        Self { wanted, bumped }
+    }
+
+    /// Only an object that a pattern wants stays movable.
+    /// Takes the objects out of `movable` that `mode` does not want. `None`: the object that
+    /// it wants is not there.
+    fn narrow(
+        &self,
+        movable: &mut [bool],
+        grid: &Grid,
+        objects: &[u16],
+        tiles: &[Option<u16>],
+        mode: Mode,
+    ) -> Option<()> {
+        if mode.only_wanted {
+            self.keep_wanted(movable, tiles);
+        }
+        if let Some(rank) = mode.only_one {
+            let only = self.for_bump(grid, objects, tiles, rank)?;
+            for (object, moves) in movable.iter_mut().enumerate() {
+                *moves &= object == only;
+            }
+        }
+        Some(())
+    }
+
+    fn keep_wanted(&self, movable: &mut [bool], tiles: &[Option<u16>]) {
+        let is_wanted = |object: Option<u16>| {
+            self.wanted
+                .iter()
+                .flat_map(|(_, pattern)| pattern)
+                .any(|&(_, tile)| Some(tile) == object)
+        };
+        for (moves, &tile) in movable.iter_mut().zip(tiles) {
+            *moves &= is_wanted(tile);
+        }
+    }
+
+    /// The object with this rank by its distance to a cell where a script waits for a bump
+    /// on it.
+    fn for_bump(
+        &self,
+        grid: &Grid,
+        objects: &[u16],
+        tiles: &[Option<u16>],
+        rank: usize,
+    ) -> Option<usize> {
+        let mut distances: Vec<(usize, usize)> = objects
+            .iter()
+            .zip(tiles)
+            .enumerate()
+            .filter_map(|(index, (&object, &tile))| {
+                let at = grid.at(usize::from(object));
+                self.bumped
+                    .iter()
+                    .filter(|&&(_, wanted)| Some(wanted) == tile)
+                    .map(|&(cell, _)| {
+                        let to = grid.at(cell);
+                        at.x.abs_diff(to.x) + at.y.abs_diff(to.y)
+                    })
+                    .min()
+                    .map(|distance| (distance, index))
+            })
+            .collect();
+        distances.sort_unstable();
+        distances.get(rank).map(|&(_, index)| index)
     }
 
     /// A pattern step must fill more than the player ever did: other pushes can take the
@@ -553,7 +782,9 @@ impl Patterns {
     fn distance(&self, grid: &Grid, objects: &[u16], tiles: &[Option<u16>]) -> Option<usize> {
         self.wanted
             .iter()
-            .filter_map(|(_, pattern)| {
+            .map(|(_, pattern)| pattern.as_slice())
+            .chain(self.bumped.chunks(1))
+            .filter_map(|pattern| {
                 pattern.iter().try_fold(0, |sum, &(cell, tile)| {
                     let to = grid.at(cell);
                     let nearest = objects
@@ -627,6 +858,11 @@ struct Mode {
     /// The search takes only a layout that fills more of a pattern: other new goals can
     /// take the objects from their places again and again.
     only_filled: bool,
+    /// The search moves only the objects that a pattern wants.
+    only_wanted: bool,
+    /// The search moves only one object: the one with this rank by its distance to a cell
+    /// where a script waits for a bump on it.
+    only_one: Option<usize>,
     /// The most layouts that the search looks at.
     most: usize,
 }
@@ -635,11 +871,7 @@ fn from_entry(
     atlas: &mut Atlas,
     search: &Search,
     allow: &impl Fn(Key) -> bool,
-    Mode {
-        near,
-        only_filled,
-        most,
-    }: Mode,
+    mode: Mode,
 ) -> Option<Shove> {
     let &Search {
         base,
@@ -651,9 +883,7 @@ fn from_entry(
     atlas.replace(zone, original.clone());
     let grid = Grid::new(atlas, zone, original);
     let (first, tiles) = first_objects(atlas, &grid, original);
-    let in_base: Vec<bool> = (0..grid.free.len())
-        .map(|cell| base.node(zone, grid.at(cell)).is_some())
-        .collect();
+    let in_base = grid.reached_by(base, zone);
     let taken_first = grid.taken(&first);
     let triggers = grid.triggers(atlas, zone, map);
     let mut layouts = vec![Layout {
@@ -663,39 +893,43 @@ fn from_entry(
         push: None,
         pushes: 0,
     }];
-    let mut targets = grid.targets(original, &triggers, &taken_first, &in_base);
+    let targets = grid.targets(original, &triggers, &taken_first, &in_base);
     let patterns = Patterns::new(atlas, (zone, map), &grid, original, &tiles);
-    if only_filled && patterns.wanted.is_empty() {
+    if mode.only_filled && patterns.wanted.is_empty() {
         return None;
     }
     let done = |places: &Places| patterns.count(&grid, original, &taken_first, places);
-    let movable = movable(&grid, &first, &targets, &patterns, near);
+    let mut movable = movable(&grid, &first, &targets, &patterns, mode.near);
+    patterns.narrow(&mut movable, &grid, &first, &tiles, mode)?;
     let first_places = places_of(&first, &tiles);
     let done_first = Patterns::to_beat(done(&first_places), search.best);
-    if only_filled && patterns.all_full(&done_first) {
+    if mode.only_filled && patterns.all_full(&done_first) {
         return None;
     }
+    let mut targets = Bits::of(grid.width, targets);
+    let base_bits = Bits::all(grid.width, &in_base);
     let mut open = BinaryHeap::from([Reverse((0, 0))]);
     let mut seen: HashSet<(Places, usize)> = HashSet::new();
+    let mut planned: HashSet<(Places, usize)> = HashSet::new();
     // What a layout opened and changed, when the goals were looked up.
-    let mut looked_up: HashSet<(Vec<bool>, Vec<bool>)> = HashSet::new();
+    let mut looked_up: HashSet<(Bits, Vec<bool>)> = HashSet::new();
     while let Some(Reverse((_, index))) = open.pop() {
         let layout = &layouts[index];
         let taken = grid.taken(&layout.objects);
-        let flood = grid.flood(&taken, layout.hero);
-        let region = flood.before.iter().position(Option::is_some)?;
+        let objects = grid.objects(&layout.objects);
+        let reach = grid.reach(&objects, layout.hero);
+        let region = reach.first(grid.width)?;
         let places = places_of(&layout.objects, &tiles);
         if !seen.insert((places.clone(), region)) {
             continue;
         }
-        let opened: Vec<bool> = flood
-            .before
-            .iter()
-            .zip(&in_base)
-            .map(|(reached, &before)| reached.is_some() && !before)
-            .collect();
+        let end = Spot {
+            at: grid.at(layout.hero),
+            ..entry.spot
+        };
+        let opened = reach.without(&base_bits);
         let changed = grid.changed(&taken, &taken_first);
-        let something = opened.contains(&true) || changed.contains(&true);
+        let something = !opened.is_empty() || changed.contains(&true);
         let now = done(&places);
         let filled = now
             .iter()
@@ -704,34 +938,34 @@ fn from_entry(
             zone,
             places: hash(&places, region),
         };
-        let new = index > 0
-            && (filled
-                || (!only_filled
-                    && something
-                    && looked_up.insert((opened, changed))
-                    && search.is_new(atlas, &grid, (&first, &places), layout.hero, allow)));
+        let opens_new = || {
+            something
+                && looked_up.insert((opened, changed))
+                && search.is_new(atlas, &grid, (&first, &places), layout.hero, allow)
+        };
+        let new = index > 0 && (filled || !mode.only_filled && opens_new());
         if new && allow(key) {
-            let filled = if filled { now } else { Filled::new() };
             return Some(Shove {
                 way: way_of(&grid, &layouts, index, entry.spot),
-                end: Spot {
-                    at: grid.at(layouts[index].hero),
-                    ..entry.spot
-                },
+                end,
                 key,
-                filled,
+                filled: if filled { now } else { Filled::new() },
             });
         }
-        targets.retain(|&cell| !grid.opened(cell, &taken, |near| flood.before[near].is_some()));
+        targets = targets.without(&reach.wider().without(&objects));
         if targets.is_empty() && grid.watched.is_empty() {
             return None;
         }
-        if layouts.len() > most {
+        if layouts.len() > mode.most {
             continue;
         }
         let pushes = layouts[index].pushes + 1;
-        for next in grid.next_layouts(&layouts[index].objects, &movable, &taken, &flood, index) {
-            let in_way = PER_OBJECT * grid.objects_in_way(&targets, &next);
+        let ends = targets.wider();
+        for next in grid.next_layouts(&layouts[index].objects, &movable, &taken, &reach, index) {
+            if !planned.insert((places_of(&next.objects, &tiles), next.hero)) {
+                continue;
+            }
+            let in_way = PER_OBJECT * grid.objects_in_way(&ends, &next);
             let to_fill = patterns.distance(&grid, &next.objects, &tiles);
             let cost = pushes + to_fill.map_or(in_way, |steps| in_way.min(2 * steps));
             layouts.push(Layout { pushes, ..next });
@@ -778,6 +1012,7 @@ fn movable(
                 .wanted
                 .iter()
                 .flat_map(|(_, pattern)| pattern)
+                .chain(&patterns.bumped)
                 .map(|&(cell, _)| grid.at(cell)),
         )
         .collect();
@@ -831,7 +1066,6 @@ mod tests {
     use da_engine::test_game::{FLOOR, ITEM, ROCK, WALL};
     use da_formats::GameData;
     use da_formats::action::Action;
-    use da_formats::opcode::instructions as i;
     use da_formats::zone::Zone;
     use da_formats::zone_extras::Hotspot;
 

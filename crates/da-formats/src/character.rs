@@ -2,7 +2,8 @@
 //!
 //! `CHAR`: records of `u16` number, `ICHA`, `u32` length (counted after the length field),
 //! then: 16-byte name, `u16` kind, `u16` movement, 24 × `u16` frame tiles (`0xFFFF` for none).
-//! After the last record: `0xFFFF`.
+//! After the last record: `0xFFFF`. In Yoda Stories the movement is before a `u16` tile
+//! (`0xFFFF` for none) and a `u32`.
 //!
 //! `CHWP`: records of `u16` character, `u16` reference (`0xFFFF` for none), `u16` health; then `0xFFFF`.
 //! `CAUX`: records of `u16` character, `u16` damage; then `0xFFFF`.
@@ -14,7 +15,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::bytes::{read_u16_le, read_u32_le};
-use crate::text::decode_fixed;
+use crate::game::GameKind;
+use crate::text::CodePage;
 
 const NONE: u16 = 0xFFFF;
 const MARKER: &[u8; 4] = b"ICHA";
@@ -24,6 +26,7 @@ pub const FRAME_COUNT: usize = 24;
 /// whose item frame is the item that the player selects.
 pub const ITEM_FRAME: usize = 7;
 const RECORD_CONTENT_LEN: usize = NAME_LEN + 2 + 2 + FRAME_COUNT * 2;
+const YODA_EXTRA_LEN: usize = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CharacterKind {
@@ -94,7 +97,7 @@ impl fmt::Display for Error {
             }
             Self::WrongLength { character, length } => write!(
                 f,
-                "CHAR: character {character} has length {length}, expected {RECORD_CONTENT_LEN}"
+                "CHAR: character {character} has the wrong length {length}"
             ),
             Self::MissingEntry { section, character } => {
                 write!(f, "{section}: no entry for character {character}")
@@ -116,6 +119,8 @@ pub fn parse_characters(
     char_data: &[u8],
     chwp_data: &[u8],
     caux_data: &[u8],
+    game: GameKind,
+    page: CodePage,
 ) -> Result<BTreeMap<u16, Character>, Error> {
     let chwp = numbered_values::<2>("CHWP", chwp_data)?;
     let caux = numbered_values::<1>("CAUX", caux_data)?;
@@ -130,15 +135,20 @@ pub fn parse_characters(
             return Err(Error::MissingMarker { character: number });
         }
         let length = reader.u32()? as usize;
-        if length != RECORD_CONTENT_LEN {
+        let extra_len = match game {
+            GameKind::Indy => 0,
+            GameKind::Yoda => YODA_EXTRA_LEN,
+        };
+        if length != RECORD_CONTENT_LEN + extra_len {
             return Err(Error::WrongLength {
                 character: number,
                 length,
             });
         }
-        let name = decode_fixed(reader.bytes(NAME_LEN)?);
+        let name = page.decode_fixed(reader.bytes(NAME_LEN)?);
         let kind = CharacterKind::from(reader.u16()?);
         let movement = reader.u16()?;
+        reader.bytes(extra_len)?;
         let mut frames = [None; FRAME_COUNT];
         for frame in &mut frames {
             *frame = Some(reader.u16()?).filter(|&tile| tile != NONE);
@@ -177,7 +187,7 @@ pub fn parse_sounds(data: &[u8]) -> Result<Vec<String>, Error> {
     (0..count.unsigned_abs())
         .map(|_| {
             let length = usize::from(reader.u16()?);
-            Ok(decode_fixed(reader.bytes(length)?))
+            Ok(CodePage::Windows1252.decode_fixed(reader.bytes(length)?))
         })
         .collect()
 }
@@ -255,6 +265,10 @@ impl<'a> Reader<'a> {
 mod tests {
     use super::*;
 
+    fn parse(char: &[u8], chwp: &[u8], caux: &[u8]) -> Result<BTreeMap<u16, Character>, Error> {
+        parse_characters(char, chwp, caux, GameKind::Indy, CodePage::Windows1252)
+    }
+
     fn u16s(values: &[u16]) -> Vec<u8> {
         values
             .iter()
@@ -283,7 +297,7 @@ mod tests {
         char_data.extend(u16s(&[NONE]));
         let chwp = u16s(&[0, NONE, 0, 1, 2, 4, NONE]);
         let caux = u16s(&[0, 1, 1, 4, NONE]);
-        let characters = parse_characters(&char_data, &chwp, &caux).unwrap();
+        let characters = parse(&char_data, &chwp, &caux).unwrap();
         let hero = &characters[&0];
         assert_eq!(hero.name, "HERO");
         assert_eq!(hero.kind, CharacterKind::Hero);
@@ -302,7 +316,7 @@ mod tests {
     fn reports_missing_stats() {
         let mut char_data = char_record(0, b"HERO", 1, 0);
         char_data.extend(u16s(&[NONE]));
-        let error = parse_characters(&char_data, &u16s(&[NONE]), &u16s(&[NONE])).unwrap_err();
+        let error = parse(&char_data, &u16s(&[NONE]), &u16s(&[NONE])).unwrap_err();
         assert_eq!(
             error,
             Error::MissingEntry {
@@ -317,13 +331,13 @@ mod tests {
         let mut char_data = char_record(0, b"HERO", 1, 0);
         char_data[6] = 0;
         assert_eq!(
-            parse_characters(&char_data, &[], &[]).unwrap_err(),
+            parse(&char_data, &[], &[]).unwrap_err(),
             Error::Truncated {
                 section: "CHWP",
                 offset: 0
             }
         );
-        let error = parse_characters(&char_data, &u16s(&[NONE]), &u16s(&[NONE])).unwrap_err();
+        let error = parse(&char_data, &u16s(&[NONE]), &u16s(&[NONE])).unwrap_err();
         assert_eq!(
             error,
             Error::WrongLength {

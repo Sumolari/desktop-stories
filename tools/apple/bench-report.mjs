@@ -14,7 +14,7 @@ if (!folder) {
   process.exit(2);
 }
 /** The process of the app in the recordings: the name of its executable or its title. */
-const APP = /^(DeskAdv|Aventuras de Despacho)\b/;
+const APP = /^(DeskAdv|Aventuras de Despacho|Desktop Stories)\b/;
 
 /** The rows of one table of a recording: one array of cells for each row. A cell is
  * `{ text, fmt }`; xctrace gives a repeated value as a `ref` to the `id` of its first use. */

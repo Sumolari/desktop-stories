@@ -3,18 +3,21 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::sync::Arc;
 
-use da_formats::GameData;
 use da_formats::character::{CharacterKind, ITEM_FRAME};
 use da_formats::tile::flags;
 use da_formats::zone::Zone;
 use da_formats::zone_extras::{Hotspot, hotspot_kind};
+use da_formats::{GameData, GameKind};
 
 use crate::attack::{self, Swing};
 use crate::characters;
 use crate::controls::{CELL, Heading, Point, Pose, view_origin};
 use crate::generator;
+use crate::rules::Rules;
 use crate::scene::Sprite;
 use crate::score::ScoreRecord;
+use crate::state::Event;
+use crate::yoda::{self, CharacterMind, YodaMap, YodaState};
 
 mod side_zones;
 pub use side_zones::SideZones;
@@ -49,10 +52,6 @@ pub(crate) fn cell_number(cell: usize) -> i32 {
 const HOTSPOT_KIND_HERO_CAN_ENTER: u32 = 12;
 /// The zone kind of a room: a step out of it is not possible (`seg3:0x17AA`).
 pub const ROOM_KIND: u16 = 8;
-/// The zone kinds of the two ends of a tunnel (`Tunnel1A`, `Tunnel1B`, ...). The callers of
-/// the tunnel loop test them (`seg4:0x26B8`, `seg4:0x4722`, `seg4:0x74D9`); the walk step
-/// onto a tunnel cell does not.
-const TUNNEL_KINDS: [u16; 2] = [6, 7];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Direction {
@@ -259,41 +258,10 @@ impl Health {
     }
 }
 
-/// The original keeps the count of won games up to this number.
-pub const MOST_GAMES_WON: u16 = 11;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GameEnd {
     Won,
     Lost,
-}
-
-impl GameEnd {
-    /// `VICTORY.MID` and `DEFEAT.MID`.
-    #[must_use]
-    pub const fn sound(self) -> u16 {
-        match self {
-            Self::Won => 17,
-            Self::Lost => 16,
-        }
-    }
-
-    /// The count of won games (`DESKADV.INI`, `OPTIONS`, `Count`) after this end: a won game
-    /// adds 1, up to [`MOST_GAMES_WON`] (`seg4:0x2115`). The original compares signed words.
-    #[must_use]
-    pub fn games_won_after(self, games_won: u16) -> u16 {
-        match self {
-            Self::Won => {
-                let count = games_won.wrapping_add(1);
-                if count.cast_signed() > MOST_GAMES_WON.cast_signed() {
-                    MOST_GAMES_WON
-                } else {
-                    count
-                }
-            }
-            Self::Lost => games_won,
-        }
-    }
 }
 
 /// A character placed in a zone (`ZAUX`), with the state that the original keeps for it.
@@ -319,6 +287,8 @@ pub struct PlacedCharacter {
     pub rolling: bool,
     /// Movement 5: the frame of the rolling rock, 0 to 3.
     pub roll_frame: u16,
+    /// Yoda Stories only.
+    pub mind: CharacterMind,
 }
 
 /// A shot flies one cell in each tick, in the direction (`dx`, `dy`).
@@ -366,20 +336,27 @@ pub struct WorldMap {
     pub gate_puzzles: Vec<Option<u16>>,
     /// See [`generator::GeneratedWorld::score_weight`].
     pub score_weight: u16,
+    /// `None` in Indiana Jones.
+    pub yoda: Option<YodaMap>,
 }
 
 impl WorldMap {
-    /// The map at the start of a game in `world`: the current cell is the center.
+    /// The map at the start of a game in `world`: the current cell is the center, or the
+    /// start cell of Dagobah.
     #[must_use]
     pub fn new(world: &generator::GeneratedWorld) -> Self {
         Self {
             seed: world.seed,
             cells: world.cells,
-            current: world.center,
+            current: match world.yoda {
+                Some(_) => yoda::DAGOBAH_START,
+                None => world.center,
+            },
             goal: world.goal,
             goal_item: world.goal_item,
             gate_puzzles: world.gate_puzzles.clone(),
             score_weight: world.score_weight,
+            yoda: world.yoda.clone(),
         }
     }
 
@@ -405,6 +382,9 @@ pub struct ZoneState {
     pub characters: Vec<PlacedCharacter>,
     /// Set and tested by scripts.
     pub counter: i16,
+    /// Yoda Stories only: a counter that the zones of one world cell share. A door takes it
+    /// to the other zone.
+    pub sector_counter: i16,
     /// The last value of the `roll random` instruction.
     pub random: i16,
     /// True after the first visit has started.
@@ -458,10 +438,12 @@ impl ZoneState {
                             retreating: false,
                             rolling: false,
                             roll_frame: 0,
+                            mind: CharacterMind::default(),
                         })
                         .collect()
                 }),
             counter: 0,
+            sector_counter: -1,
             random: -1,
             set_up: false,
             door: Position { x: 0, y: 0 },
@@ -492,10 +474,11 @@ impl ZoneState {
 
     /// `seg5:0x7AE`: puts the item of each enabled item hotspot on the object layer, when
     /// that cell is empty (see [`generator::hotspot_item`]).
-    pub(crate) fn draw_hotspot_items(&mut self) {
+    pub(crate) fn draw_hotspot_items(&mut self, game: &GameData) {
+        let special_item = Rules::of(game.kind).special_item;
         let mut hotspots = std::mem::take(&mut self.hotspots);
         for hotspot in &mut hotspots {
-            if let Some(tile) = generator::hotspot_item(hotspot) {
+            if let Some(tile) = generator::hotspot_item(hotspot, special_item) {
                 let at = Position {
                     x: usize::from(hotspot.x),
                     y: usize::from(hotspot.y),
@@ -625,6 +608,8 @@ pub struct World {
     pub overlays: Vec<(Position, u16)>,
     /// What the score of a won game counts.
     pub score: ScoreRecord,
+    /// `None` in Indiana Jones.
+    pub yoda: Option<YodaState>,
 }
 
 /// A [`World`] as plain data, to save it and load it again.
@@ -646,6 +631,8 @@ pub struct WorldParts {
     pub overlays: Vec<(Position, u16)>,
     /// What the score of a won game counts.
     pub score: ScoreRecord,
+    /// `None` in Indiana Jones.
+    pub yoda: Option<YodaState>,
 }
 
 impl World {
@@ -667,6 +654,7 @@ impl World {
             map,
             overlays,
             score,
+            yoda,
         } = self.clone();
         WorldParts {
             zone,
@@ -687,6 +675,7 @@ impl World {
             map,
             overlays,
             score,
+            yoda,
         }
     }
 
@@ -710,6 +699,7 @@ impl World {
             map,
             overlays,
             score,
+            yoda,
         } = parts;
         if !zones.contains_key(&zone) {
             return None;
@@ -733,6 +723,7 @@ impl World {
             map,
             overlays,
             score,
+            yoda,
         };
         world.set_difficulty(difficulty);
         Some(world)
@@ -771,6 +762,7 @@ impl World {
             map: None,
             overlays: Vec::new(),
             score: ScoreRecord::default(),
+            yoda: (game.kind == GameKind::Yoda).then(YodaState::default),
         })
     }
 
@@ -814,13 +806,10 @@ impl World {
         self.cell_anchor(cell_number(x), cell_number(y))
     }
 
-    /// Makes `zone` the current zone and puts the hero at `position`, or at the arrival cell
-    /// of the zone. Returns false (and the hero stays) if the zone does not exist or has
-    /// no free cell.
     /// A door in (`seg4:0x2F65`) and a tunnel entrance (`seg4:0x2CE8`) call `seg5:0x7AE`
     /// on the target zone when it is not set up. The end of the generator does it only for
     /// the zones of the world cells, so this is the first time for a zone behind a door.
-    fn draw_items_before_set_up(&mut self, game: &GameData, zone: u16) {
+    pub(crate) fn draw_items_before_set_up(&mut self, game: &GameData, zone: u16) {
         let state = match self.zones.entry(zone) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => match ZoneState::new(game, zone, &self.zone_changes) {
@@ -829,10 +818,29 @@ impl World {
             },
         };
         if !state.set_up {
-            Arc::make_mut(state).draw_hotspot_items();
+            Arc::make_mut(state).draw_hotspot_items(game);
         }
     }
 
+    /// As [`Self::enter`]. A sector counter of 0 or more goes to the new zone, as after a
+    /// door and "change zone" of Yoda Stories (0x406970).
+    pub(crate) fn enter_with_counter(
+        &mut self,
+        game: &GameData,
+        zone: u16,
+        position: Position,
+    ) -> bool {
+        let counter = self.zone_state().sector_counter;
+        let entered = self.enter(game, zone, Some(position));
+        if entered && counter >= 0 {
+            self.zone_state_mut().sector_counter = counter;
+        }
+        entered
+    }
+
+    /// Makes `zone` the current zone and puts the hero at `position`, or at the arrival cell
+    /// of the zone. Returns false (and the hero stays) if the zone does not exist or has
+    /// no free cell.
     pub fn enter(&mut self, game: &GameData, zone: u16, position: Option<Position>) -> bool {
         let state = match self.zones.entry(zone) {
             Entry::Occupied(entry) => entry.into_mut(),
@@ -877,6 +885,12 @@ impl World {
             return Step::Blocked;
         }
         let found = state.hotspot_at(target).copied();
+        if self.yoda.is_some()
+            && let Some(hotspot) = found
+            && yoda::hero_stays_out_of(hotspot.kind)
+        {
+            return self.reach_for_item(game, hotspot.kind, heading, target);
+        }
         let tunnel = found.filter(|hotspot| {
             hotspot.kind == hotspot_kind::TUNNEL_ENTRANCE
                 || hotspot.kind == hotspot_kind::TUNNEL_EXIT
@@ -914,7 +928,7 @@ impl World {
             Some((hotspot_kind::DOOR_OUT, Some(back))) => {
                 let door = self.zone_now(game, back).map(|state| state.door);
                 if let Some(door) = door
-                    && self.enter(game, back, Some(door))
+                    && self.enter_with_counter(game, back, door)
                 {
                     return Step::ChangedZone;
                 }
@@ -951,6 +965,7 @@ impl World {
         if let Some(cell) = found {
             map.current = cell;
         }
+        yoda::solve_on_arrival(map);
     }
 
     /// A step out of the zone (`seg4:0x77BA` to `seg4:0x7DC2`). The target has exactly one
@@ -1042,8 +1057,14 @@ impl World {
     /// disabled one, is where the hero comes out. The original goes on with the next
     /// hotspots from the same hero cell, so the last passage wins.
     pub(crate) fn pass_tunnel(&mut self, game: &GameData) -> bool {
-        if !TUNNEL_KINDS.contains(&self.current_zone().kind) {
+        if !Rules::of(game.kind)
+            .passage_zone_kinds
+            .contains(&self.current_zone().kind)
+        {
             return false;
+        }
+        if self.yoda.is_some() && self.fly(game) {
+            return true;
         }
         let hero = self.hero.position;
         let tunnels: Vec<Hotspot> = self
@@ -1117,7 +1138,7 @@ impl World {
             x: usize::from(hotspot.x),
             y: usize::from(hotspot.y),
         };
-        if !self.enter(game, destination, Some(cell)) {
+        if !self.enter_with_counter(game, destination, cell) {
             return false;
         }
         self.zone_state_mut().hotspots[index].argument = Some(from);
@@ -1292,14 +1313,32 @@ impl World {
     /// difficulty does not change it, and the best health is [`Health::FULL`].
     pub fn heal(&mut self, amount: u16) {
         let amount = i16::try_from(amount).unwrap_or(i16::MAX);
-        self.health.change(amount, self.difficulty);
+        self.change_health(amount, &mut Vec::new());
     }
 
     /// Damages the hero by `amount`, scaled by the difficulty. At the most damage, the
     /// next tick ends the game as lost, if it is not already won.
     pub fn hurt(&mut self, amount: u16) {
         let amount = i16::try_from(amount).unwrap_or(i16::MAX);
-        self.health.change(-amount, self.difficulty);
+        self.change_health(-amount, &mut Vec::new());
+    }
+
+    /// Heals the hero by a positive `amount`, and damages the hero by a negative one.
+    pub(crate) fn change_health(&mut self, amount: i16, events: &mut Vec<Event>) {
+        if let Some(yoda) = &self.yoda {
+            if yoda.invincible {
+                return;
+            }
+            self.health = yoda::changed_health(self.health, amount, self.difficulty);
+            if self.health.is_dead() && yoda::use_extra_life(self, events) {
+                return;
+            }
+        } else {
+            self.health.change(amount, self.difficulty);
+            if amount >= 0 {
+                return;
+            }
+        }
         if self.health.is_dead() && self.ended != Some(GameEnd::Won) {
             self.ending = Some(GameEnd::Lost);
         }
@@ -1324,7 +1363,10 @@ impl World {
             .find(|placed| placed.position == cell)
             .and_then(|placed| placed.character)
             .and_then(|number| game.characters.get(&number))
-            .map(|character| character.damage);
+            .and_then(|character| match game.kind {
+                GameKind::Indy => Some(character.damage),
+                GameKind::Yoda => yoda::damage_of(character).map(i16::cast_unsigned),
+            });
         Some(CharacterBump::Enemy { damage })
     }
 
@@ -1505,6 +1547,7 @@ pub(crate) mod tests {
             goal_item: None,
             gate_puzzles: Vec::new(),
             score_weight: 0,
+            yoda: None,
         };
         for cell in cells {
             map.cells[cell.index()].zone = Some(zone);
@@ -1866,7 +1909,12 @@ pub(crate) mod tests {
         da_formats::zone_extras::ZoneExtras {
             characters: cells
                 .iter()
-                .map(|&(x, y)| da_formats::zone_extras::CharacterPlacement { character: 0, x, y })
+                .map(|&(x, y)| da_formats::zone_extras::CharacterPlacement {
+                    character: 0,
+                    x,
+                    y,
+                    ..Default::default()
+                })
                 .collect(),
             ..Default::default()
         }
@@ -1933,16 +1981,5 @@ pub(crate) mod tests {
         assert_eq!(world.difficulty(), MIN_DIFFICULTY);
         world.set_difficulty(500);
         assert_eq!(world.difficulty(), MAX_DIFFICULTY);
-    }
-
-    #[test]
-    fn a_won_game_counts_up_to_11_with_a_signed_compare() {
-        assert_eq!(GameEnd::Won.games_won_after(0), 1);
-        assert_eq!(GameEnd::Won.games_won_after(10), 11);
-        assert_eq!(GameEnd::Won.games_won_after(11), 11);
-        assert_eq!(GameEnd::Won.games_won_after(40), 11);
-        assert_eq!(GameEnd::Won.games_won_after(0x8000), 0x8001);
-        assert_eq!(GameEnd::Won.games_won_after(0xFFFF), 0);
-        assert_eq!(GameEnd::Lost.games_won_after(3), 3);
     }
 }

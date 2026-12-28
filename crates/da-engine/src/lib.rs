@@ -18,6 +18,7 @@ pub mod map_overview;
 pub mod map_view;
 pub mod random;
 mod rng;
+mod rules;
 mod scene;
 mod score;
 mod script;
@@ -29,30 +30,34 @@ pub mod timer;
 pub mod window;
 mod world;
 pub mod world_file;
+pub mod yoda;
 
-pub use attack::{DEATH_SOUND, Swing, WHIP_ITEM, hit_cells};
-pub use command::{Command, OTHER_KEY};
+pub use attack::{Swing, WHIP_ITEM, hit_cells};
+pub use command::{Cheat, Command, OTHER_KEY};
 pub use controls::{
     Carried, Controls, EndScreen, Heading, MouseAction, MouseEvent, Point, Pose,
     cell_center_in_view, cell_in_view, view_origin,
 };
 pub use input::Buttons;
-pub use items::{BANANA_TEXT, BANANA_WAVE, takes_item_at};
+pub use items::{BANANA_WAVE, locator, takes_item_at};
 pub use random::{CRand, RAND_MAX, Random, RandomGenerator, RandomKind, Sequence};
 pub use rng::Rng;
+pub use rules::{Rules, Sounds};
 pub use scene::{MapScene, Scene, SlideScene, Sprite};
 pub use score::ScoreRecord;
 pub use script::{
-    EntryCheck, Message, Place, ScriptRun, Trigger, WAIT_UNIT, ZONE_CHANGE_TICKS_BEFORE_CHECKS,
-    ZONE_CHANGE_TICKS_BETWEEN_CHECKS,
+    EntryCheck, Message, NextChange, Place, ScriptRun, Trigger, WAIT_UNIT,
+    ZONE_CHANGE_TICKS_BEFORE_CHECKS, ZONE_CHANGE_TICKS_BETWEEN_CHECKS,
 };
 pub use state::{
     DEFAULT_TICK_LENGTH, EDGE_SLIDE_STEP_PIXELS, EDGE_SLIDE_STEPS, EdgeSlide, Event, GameState,
     GameStateParts, MAX_TICK_LENGTH, MIN_PROFILE_TICK_LENGTH, MIN_TICK_LENGTH, Outcome,
 };
+pub use talk::gives_goal;
 pub use world::SideZones;
 pub use world::{
     CharacterBump, DEFAULT_DIFFICULTY, Direction, GameEnd, Health, Hero, MAX_DIFFICULTY,
-    MIN_DIFFICULTY, MOST_GAMES_WON, Neighbors, OBJECT_LAYER, PlacedCharacter, Position, Push,
-    ROOM_KIND, Shot, Step, World, WorldMap, WorldParts, ZoneChanges, ZoneState, hero_frame,
+    MIN_DIFFICULTY, Neighbors, OBJECT_LAYER, PlacedCharacter, Position, Push, ROOM_KIND, Shot,
+    Step, World, WorldMap, WorldParts, ZoneChanges, ZoneState, hero_frame,
 };
+pub use yoda::CharacterMind;

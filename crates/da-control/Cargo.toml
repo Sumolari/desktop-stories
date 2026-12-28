@@ -16,6 +16,7 @@ da-session = { path = "../da-session" }
 da-stream = { path = "../da-stream" }
 
 [dev-dependencies]
+da-test-data = { path = "../da-test-data" }
 da-engine = { path = "../da-engine", features = ["test-support"] }
 
 [lints]

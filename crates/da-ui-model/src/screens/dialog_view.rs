@@ -27,6 +27,7 @@ use crate::input::symbols::{KeyCap, gamepad_glyph};
 use crate::screens::files::{self, Given};
 use crate::theme::{ink, size, text as text_color};
 use crate::{DrawItem, RectF, Shape, WidgetId};
+use da_frontend::Statistics;
 use da_input::{Control, GamepadButton};
 
 /// The ids of the dialog controls and nodes. The dialogs use 3000 to 3199. The ids are the
@@ -200,6 +201,9 @@ pub struct DialogExtras {
     /// New game: the seed field is in the spotlight (it has the focus of the keyboard, or
     /// its pad shows).
     pub seed_spotlight: bool,
+    /// The numbers of the "Statistics" dialog of *Yoda Stories*, in New game and at the end
+    /// of a game.
+    pub statistics: Option<Statistics>,
     /// Game files: the files that the game uses.
     pub files: Given,
     /// The save picker: the label of the button that gives a save to the player
@@ -298,6 +302,18 @@ fn widen_for_buttons(ctx: &SheetCtx<'_>, spec: &mut Sheet<'_>, blocks: &[Block<'
     }
 }
 
+fn statistics_words(statistics: Statistics) -> String {
+    da_i18n::text_with(
+        "dialog-statistics",
+        &[
+            ("won", u32::from(statistics.games_won).into()),
+            ("lost", u32::from(statistics.games_lost).into()),
+            ("high", u32::from(statistics.high_score).into()),
+            ("last", u32::from(statistics.last_score).into()),
+        ],
+    )
+}
+
 /// The sheet of `dialog`, or `None` for Help and About.
 #[must_use]
 #[expect(
@@ -322,6 +338,11 @@ pub fn build(
     };
     let cancel = Button::secondary(widget_id::CLOSE, text::cancel()).pad(PadKey::Back);
     let score = dialogs.score().map(|score| score.to_string());
+    let statistics = extras.statistics.map(statistics_words);
+    let new_game_body = match &statistics {
+        Some(words) => format!("{} {words}", text::new_game_body()),
+        None => text::new_game_body().to_owned(),
+    };
     let message = dialogs.message_paragraphs();
     let blocks = match dialog {
         DialogId::NewGame => new_game_blocks(
@@ -329,7 +350,7 @@ pub fn build(
             &mut spec,
             [
                 title(text::new_game_title()),
-                sheet::text(text::new_game_body()),
+                sheet::text(&new_game_body),
                 Block::Choices {
                     legend: text::world_size(),
                     choices: WORLD_SIZES
@@ -412,6 +433,7 @@ pub fn build(
                     note: text::score_note(),
                 });
             }
+            blocks.extend(statistics.as_deref().map(sheet::text));
             blocks.push(Block::Buttons(vec![
                 Button::primary(widget_id::CONTINUE, text::new_game()),
                 Button::secondary(widget_id::REPLAY_STORY, text::replay_story())
@@ -420,20 +442,24 @@ pub fn build(
             ]));
             blocks
         }
-        DialogId::GameOver => vec![
-            Block::Title {
-                text: text::game_over_title(),
-                size: 22.0,
-                color: ink::NO_ENTRY,
-            },
-            sheet::text(text::game_over_body()),
-            Block::Buttons(vec![
+        DialogId::GameOver => {
+            let mut blocks = vec![
+                Block::Title {
+                    text: text::game_over_title(),
+                    size: 22.0,
+                    color: ink::NO_ENTRY,
+                },
+                sheet::text(text::game_over_body()),
+            ];
+            blocks.extend(statistics.as_deref().map(sheet::text));
+            blocks.push(Block::Buttons(vec![
                 Button::primary(widget_id::CONTINUE, text::replay_story()),
                 Button::secondary(widget_id::NEW_GAME, text::new_game())
                     .grow()
                     .pad(PadKey::Second),
-            ]),
-        ],
+            ]));
+            blocks
+        }
         DialogId::GameMessage => {
             spec.width = 460.0;
             if extras.close_button {

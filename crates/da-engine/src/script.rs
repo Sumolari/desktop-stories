@@ -41,9 +41,10 @@ use crate::state::Event;
 use crate::world::{
     Direction, FLOOR_LAYER, GameEnd, OBJECT_LAYER, Position, World, WorldMap, ZoneState,
 };
+use crate::yoda;
 
 /// The damage that "lose game" does to the hero before it ends the game.
-const LOSE_GAME_DAMAGE: u16 = 300;
+const LOSE_GAME_DAMAGE: i16 = 300;
 
 /// One unit of the `wait` and `walk hero` delays. The original measures it with a clock,
 /// not in ticks, so it does not change with the game speed.
@@ -84,6 +85,19 @@ pub enum EntryCheck {
     /// After a walk over the edge of the zone into the next world cell (`seg4:0x47B8`):
     /// "zone set up" and "zone entered", with no "after zone change" checks.
     Edge,
+}
+
+/// The frame counter of Yoda Stories when a check at frame 5 of a zone change asks for
+/// another zone change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NextChange {
+    /// The counter goes on, and the next change starts at frame 1.
+    GoesOn,
+    /// After "change zone" (0x4073CE): the next change starts at frame 0 if only the first
+    /// look asks for it, and at frame 1 if the arrival asks for it.
+    RestartsAfterLook,
+    /// At the start of a game (0x403220): the next change starts at frame 0.
+    Restarts,
 }
 
 /// The event that started a check, for the conditions that test events.
@@ -133,6 +147,9 @@ impl Trigger {
             }
             // Item -1 is the item that the current world cell needs; a negative item, also
             // when the cell needs none, accepts any item (`seg3:0x2B95`).
+            c::USE_ITEM_ON if world.yoda.is_some() => {
+                yoda::scripts::uses_item_on(command, self.used_item, place)
+            }
             c::USE_ITEM_ON => self.used_item.is_some_and(|(target, item)| {
                 let wanted = if a4 == -1 {
                     word(cell.and_then(|cell| cell.needed_item))
@@ -164,7 +181,10 @@ impl Trigger {
                 .is_some_and(|item| world.inventory.contains(&item)),
             c::HAS_ITEM => has_item(a0),
             c::PUZZLE_SOLVED => cell.is_some_and(|cell| cell.finished),
-            c::REQUIRED_ITEM_IS => cell.is_some_and(|cell| word(cell.needed_item) == a0),
+            c::REQUIRED_ITEM_IS => cell.is_some_and(|cell| {
+                word(cell.needed_item) == a0
+                    || (world.yoda.is_some() && word(cell.second_needed_item) == a0)
+            }),
             c::MISSION_ITEM_IS => world
                 .map
                 .as_ref()
@@ -185,6 +205,7 @@ impl Trigger {
                 .zip(layer(a3))
                 .is_some_and(|(cell, layer)| state.tile(cell, layer) == item_tile(a0)),
             ALWAYS_TRUE_CONDITION => true,
+            c::FIRST_YODA.. => yoda::scripts::holds(command, self.used_item, world, place),
             opcode if opcode > LAST_KNOWN_CONDITION => true,
             // The engine has no click on the play area as a script trigger, so "clicked on"
             // is false. No script of the game uses it.
@@ -229,7 +250,7 @@ pub struct ScriptRun {
     pub disable_action: bool,
     /// Set by "move hero" in the first look: the action ends now.
     pub end_action: bool,
-    /// Set by "take item at": no action after this one runs.
+    /// Set by "take item at" in Indiana Jones: no action after this one runs.
     pub last_action: bool,
     /// Set by "take item at": the item and the cell where it blinks.
     pub found_item: Option<(u16, Position)>,
@@ -237,6 +258,8 @@ pub struct ScriptRun {
     pub walking: Option<Position>,
     /// Set by "change zone": the zone to go to when the check is done.
     pub next_zone: Option<u16>,
+    /// For the checks at frame 5: where a zone change that they ask for starts.
+    pub next_change: NextChange,
     /// The push to do when the check is done, if no instruction prevents it.
     pub push: Option<Direction>,
     /// An instruction changed a tile, showed text or ended the check. The original does
@@ -277,6 +300,7 @@ impl ScriptRun {
             found_item: None,
             walking: None,
             next_zone: None,
+            next_change: NextChange::GoesOn,
             push: None,
             prevents_push: false,
             played_sound: false,
@@ -295,7 +319,11 @@ impl ScriptRun {
     ) -> Pause {
         let actions = game.actions.get(&self.zone).map_or(&[][..], Vec::as_slice);
         loop {
-            if world.zone != self.zone {
+            // The interpreter of Yoda Stories starts no action after the end of the game
+            // (0x4238D0).
+            let game_ends =
+                self.instruction.is_none() && world.yoda.is_some() && world.ending.is_some();
+            if world.zone != self.zone || game_ends {
                 return Pause::Done;
             }
             let Some(action) = actions.get(self.action) else {
@@ -360,6 +388,10 @@ impl ScriptRun {
         self.trigger.holds(command, world, place)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm for each command of the scripts"
+    )]
     fn execute(
         &mut self,
         command: &Command,
@@ -395,18 +427,23 @@ impl ScriptRun {
                     hotspot.enabled = enabled;
                 }
             }
+            // Yoda Stories shows no text after the end of the game (0x424240).
+            i::HERO_SAYS | i::CHARACTER_SAYS if world.yoda.is_some() && world.ending.is_some() => {}
             i::HERO_SAYS | i::CHARACTER_SAYS => {
                 let anchor = if command.opcode == i::CHARACTER_SAYS {
                     world.cell_anchor(a0.into(), a1.into())
                 } else {
                     world.hero_anchor()
                 };
-                events.push(Event::Said {
-                    text: command.text.clone(),
-                });
+                let text = if world.yoda.is_some() {
+                    yoda::with_names(game, current_cell(world), &command.text)
+                } else {
+                    command.text.clone()
+                };
+                events.push(Event::Said { text: text.clone() });
                 return Some(Pause::Say(Message {
                     anchor,
-                    text: command.text.clone(),
+                    text,
                     game_dialog: false,
                     gives: None,
                 }));
@@ -452,7 +489,7 @@ impl ScriptRun {
                 self.moved_hero = true;
                 return self.walk_hero(command, world);
             }
-            i::WIN_GAME | i::LOSE_GAME => end_game(command, world),
+            i::WIN_GAME | i::LOSE_GAME => end_game(command, world, events),
             i::ADD_ITEM => add_item(a0, game, world, events),
             i::TAKE_ITEM_AT => self.take_item_at(command, world),
             i::REMOVE_ITEM => remove_item(a0, world, events),
@@ -466,6 +503,13 @@ impl ScriptRun {
                 }
             }
             i::NO_DROP_SOUND => self.played_sound = true,
+            i::SET_SECTOR_COUNTER => world.zone_state_mut().sector_counter = a0,
+            i::ADD_TO_SECTOR_COUNTER => {
+                let state = world.zone_state_mut();
+                state.sector_counter = state.sector_counter.wrapping_add(a0);
+            }
+            i::SET_RANDOM => world.zone_state_mut().random = a0,
+            i::ADD_HEALTH => world.change_health(a0, events),
             opcode => events.push(Event::NotImplemented { opcode }),
         }
         None
@@ -474,27 +518,36 @@ impl ScriptRun {
 
 impl ScriptRun {
     /// A negative item is the item that the current world cell gives; when the cell gives
-    /// none, the instruction does nothing and the check goes on (`seg3:0x38B5`).
+    /// none, the instruction does nothing and the check goes on (`seg3:0x38B5`). In Yoda
+    /// Stories the check always goes on (0x4238D0), and the last item of the check counts.
     fn take_item_at(&mut self, command: &Command, world: &World) {
         let [item, x, y, ..] = command.arguments;
         if let (Some(item), Some(cell)) = (
             item_or_cell(item, world, |cell| cell.given_item),
             position(x, y),
         ) {
-            self.last_action = true;
+            self.last_action = world.yoda.is_none();
             self.found_item = Some((item, cell));
         }
     }
 
     /// One step of "walk hero": x and y each go one cell toward the end, and the axes that
     /// change move the hero. Repeats the instruction after a wait until the end is
-    /// reached.
+    /// reached. In Yoda Stories a start of -1 is the cell of the hero (0x424240, case
+    /// 0x13).
     fn walk_hero(&mut self, command: &Command, world: &mut World) -> Option<Pause> {
         let [x, y, to_x, to_y, delay] = command.arguments;
-        let (Some(start), Some(end)) = (position(x, y), position(to_x, to_y)) else {
+        let hero = world.hero.position;
+        let start = |argument: i16, hero: usize| match argument {
+            -1 if world.yoda.is_some() => Some(hero),
+            _ => usize::try_from(argument).ok(),
+        };
+        let (Some(x), Some(y), Some(end)) =
+            (start(x, hero.x), start(y, hero.y), position(to_x, to_y))
+        else {
             return None;
         };
-        let now = self.walking.unwrap_or(start);
+        let now = self.walking.unwrap_or(Position { x, y });
         if now == end {
             self.walking = None;
             return None;
@@ -521,9 +574,9 @@ impl ScriptRun {
 }
 
 /// The game ends at the start of the next tick. "Lose game" first damages the hero.
-fn end_game(command: &Command, world: &mut World) {
+fn end_game(command: &Command, world: &mut World, events: &mut Vec<Event>) {
     if command.opcode == i::LOSE_GAME {
-        world.hurt(LOSE_GAME_DAMAGE);
+        world.change_health(-LOSE_GAME_DAMAGE, events);
         world.ending = Some(GameEnd::Lost);
     } else {
         world.ending = Some(GameEnd::Won);
@@ -590,6 +643,11 @@ fn mark_solved(world: &mut World) {
         let cell = map.current_cell_mut();
         cell.solved = true;
         cell.finished = true;
+        if map.yoda.is_some() {
+            let cell = map.current_cell_mut();
+            cell.second_solved = true;
+            cell.second_finished = true;
+        }
     }
 }
 
@@ -598,10 +656,7 @@ fn remove_item(item: i16, world: &mut World, events: &mut Vec<Event>) {
     let Some(item) = item_or_cell(item, world, |cell| cell.needed_item) else {
         return;
     };
-    if let Some(index) = world.inventory.iter().position(|&held| held == item) {
-        world.inventory.remove(index);
-        events.push(Event::ItemRemoved { item });
-    }
+    crate::items::remove(world, item, events);
 }
 
 fn add_item(item: i16, game: &GameData, world: &mut World, events: &mut Vec<Event>) {
@@ -616,7 +671,7 @@ fn current_cell(world: &World) -> Option<&generator::Cell> {
 }
 
 /// A cell field as the original stores it: -1 for no item.
-fn word(item: Option<u16>) -> i16 {
+pub(crate) fn word(item: Option<u16>) -> i16 {
     item.map_or(-1, |item| i16::try_from(item).unwrap_or(i16::MAX))
 }
 
@@ -634,19 +689,19 @@ fn item_or_cell(
     }
 }
 
-fn position(x: i16, y: i16) -> Option<Position> {
+pub(crate) fn position(x: i16, y: i16) -> Option<Position> {
     Some(Position {
         x: usize::try_from(x).ok()?,
         y: usize::try_from(y).ok()?,
     })
 }
 
-fn layer(value: i16) -> Option<usize> {
+pub(crate) fn layer(value: i16) -> Option<usize> {
     usize::try_from(value).ok()
 }
 
 /// Scripts use -1 for "no tile".
-fn item_tile(value: i16) -> Option<u16> {
+pub(crate) fn item_tile(value: i16) -> Option<u16> {
     u16::try_from(value).ok()
 }
 
@@ -989,8 +1044,8 @@ mod tests {
     }
 
     #[test]
-    fn take_item_at_ends_the_check() {
-        let game = game_with(vec![
+    fn take_item_at_ends_the_check_only_in_indiana_jones() {
+        let mut game = game_with(vec![
             action(
                 vec![command(c::ZONE_SET_UP, &[])],
                 vec![
@@ -1008,6 +1063,14 @@ mod tests {
             state.world.zone_state().counter,
             1,
             "the second action did not run"
+        );
+        assert!(state.found_item.is_some());
+        game.kind = da_formats::GameKind::Yoda;
+        let state = start(&game).step(&game, Buttons::NONE).state;
+        assert_eq!(state.world.zone_state().counter, 2);
+        assert_eq!(
+            state.found_item, None,
+            "the zone change of Yoda Stories goes on, and the item is lost"
         );
     }
 
@@ -1172,6 +1235,22 @@ mod tests {
         assert_eq!(cells[0], Position { x: 1, y: 1 }, "both axes moved");
         assert_eq!(cells.last(), Some(&Position { x: 2, y: 1 }));
         assert_eq!(tick.state.world.hero.position, Position { x: 2, y: 1 });
+    }
+
+    #[test]
+    fn a_walk_from_minus_one_starts_at_the_hero_only_in_yoda_stories() {
+        let mut game = game_with(vec![action(
+            vec![command(c::ZONE_SET_UP, &[])],
+            vec![command(i::WALK_HERO, &[-1, -1, 2, 1, 1])],
+        )]);
+        let end_of_walk = |game: &GameData| {
+            let mut state = start(game);
+            state.world.hero.position = Position { x: 1, y: 2 };
+            state.step(game, Buttons::NONE).state.world.hero.position
+        };
+        assert_eq!(end_of_walk(&game), Position { x: 1, y: 2 });
+        game.kind = da_formats::GameKind::Yoda;
+        assert_eq!(end_of_walk(&game), Position { x: 2, y: 1 });
     }
 
     #[test]
@@ -1392,6 +1471,7 @@ mod tests {
             goal_item: Some(GIVEN),
             gate_puzzles: Vec::new(),
             score_weight: 0,
+            yoda: None,
         });
         state
     }

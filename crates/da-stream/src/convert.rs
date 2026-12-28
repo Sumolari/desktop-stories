@@ -6,12 +6,13 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
+use da_engine::yoda::{Chain, CharacterMind, YodaMap, YodaState};
 use da_engine::{
-    Buttons, CRand, Carried, Command, Controls, Direction, EdgeSlide, EndScreen, EntryCheck, Event,
-    GameEnd, GameState, GameStateParts, Heading, Health, Hero, Message, MouseAction, MouseEvent,
-    Outcome, PlacedCharacter, Point, Pose, Position, Random, Rng, ScoreRecord, ScriptRun, Sequence,
-    Shot, Swing, Trigger, World, WorldMap, WorldParts, ZoneChanges, ZoneState, generator,
-    timer::Timer,
+    Buttons, CRand, Carried, Cheat, Command, Controls, Direction, EdgeSlide, EndScreen, EntryCheck,
+    Event, GameEnd, GameState, GameStateParts, Heading, Health, Hero, Message, MouseAction,
+    MouseEvent, NextChange, Outcome, PlacedCharacter, Point, Pose, Position, Random, Rng,
+    ScoreRecord, ScriptRun, Sequence, Shot, Swing, Trigger, World, WorldMap, WorldParts,
+    ZoneChanges, ZoneState, generator, timer::Timer,
 };
 use da_formats::zone::{LAYERS, Zone};
 use da_formats::zone_extras::Hotspot;
@@ -89,6 +90,8 @@ pub fn command_to_schema(command: Command) -> s::Command {
             Command::OtherKey { down } => Kind::OtherKey(down),
             Command::Active(active) => Kind::Active(active),
             Command::Pause => Kind::Pause(true),
+            Command::Cheat(Cheat::Invincible(on)) => Kind::Invincible(on),
+            Command::Cheat(Cheat::JediItems) => Kind::JediItems(true),
             Command::Mouse(event) => Kind::Mouse(s::MouseEvent {
                 action: mouse_action_to_schema(event.action).into(),
                 at: Some(point_to_schema(event.at)),
@@ -111,6 +114,8 @@ pub fn command_from_schema(command: s::Command) -> Result<Command> {
         Kind::OtherKey(down) => Command::OtherKey { down },
         Kind::Active(active) => Command::Active(active),
         Kind::Pause(_) => Command::Pause,
+        Kind::Invincible(on) => Command::Cheat(Cheat::Invincible(on)),
+        Kind::JediItems(_) => Command::Cheat(Cheat::JediItems),
         Kind::Mouse(event) => Command::Mouse(MouseEvent {
             action: mouse_action_from_schema(event.action, "command.mouse.action")?,
             at: point_from_schema(required(event.at, "command.mouse.at")?),
@@ -632,6 +637,7 @@ fn world_to_schema(world: &World) -> s::World {
         map,
         overlays,
         score,
+        yoda,
     } = world.to_parts();
     s::World {
         zone: u32::from(zone),
@@ -673,7 +679,45 @@ fn world_to_schema(world: &World) -> s::World {
             difficulty_count: u32::from(score.difficulty_count),
             difficulty_sum: u32::from(score.difficulty_sum),
         }),
+        yoda: yoda.map(|yoda| s::YodaState {
+            games_won: u32::from(yoda.games_won),
+            charges: numbers_to_schema(&yoda.charges),
+            mean_difficulty: u32::from(yoda.mean_difficulty),
+            frames: numbers_to_schema(&yoda.frames),
+            hints: u32::from(yoda.hints),
+            silent_items: yoda.silent_items,
+            invincible: yoda.invincible,
+        }),
     }
+}
+
+fn numbers_to_schema<M: FromIterator<(u32, u32)>>(numbers: &BTreeMap<u16, u16>) -> M {
+    numbers
+        .iter()
+        .map(|(&key, &value)| (u32::from(key), u32::from(value)))
+        .collect()
+}
+
+fn numbers_from_schema(
+    numbers: impl IntoIterator<Item = (u32, u32)>,
+    field: &'static str,
+) -> Result<BTreeMap<u16, u16>> {
+    numbers
+        .into_iter()
+        .map(|(key, value)| Ok((number(key, field)?, number(value, field)?)))
+        .collect()
+}
+
+fn yoda_from_schema(yoda: s::YodaState) -> Result<YodaState> {
+    Ok(YodaState {
+        games_won: number(yoda.games_won, "world.yoda.games_won")?,
+        charges: numbers_from_schema(yoda.charges, "world.yoda.charges")?,
+        mean_difficulty: number(yoda.mean_difficulty, "world.yoda.mean_difficulty")?,
+        frames: numbers_from_schema(yoda.frames, "world.yoda.frames")?,
+        hints: number(yoda.hints, "world.yoda.hints")?,
+        silent_items: yoda.silent_items,
+        invincible: yoda.invincible,
+    })
 }
 
 fn world_from_schema(world: s::World) -> Result<World> {
@@ -746,6 +790,7 @@ fn world_from_schema(world: s::World) -> Result<World> {
                 difficulty_sum: number(score.difficulty_sum, "world.score.difficulty_sum")?,
             }
         },
+        yoda: world.yoda.map(yoda_from_schema).transpose()?,
     };
     World::from_parts(parts).ok_or(DecodeError {
         field: "world.zones",
@@ -753,61 +798,127 @@ fn world_from_schema(world: s::World) -> Result<World> {
     })
 }
 
+fn cell_to_schema(cell: &generator::Cell) -> s::MapCell {
+    s::MapCell {
+        zone: cell.zone.map(u32::from),
+        has_zone_pointer: cell.has_zone_pointer,
+        kind: cell.kind.map(u32::from),
+        gate: cell.gate.map(wide),
+        needed_item: cell.needed_item.map(u32::from),
+        given_item: cell.given_item.map(u32::from),
+        hotspot_item: cell.hotspot_item.map(u32::from),
+        visited: cell.visited,
+        solved: cell.solved,
+        finished: cell.finished,
+        second_needed_item: cell.second_needed_item.map(u32::from),
+        second_given_item: cell.second_given_item.map(u32::from),
+        second_gate: cell.second_gate.map(wide),
+        chain: match cell.chain {
+            None => 0,
+            Some(Chain::First) => 1,
+            Some(Chain::Second) => 2,
+        },
+        second_solved: cell.second_solved,
+        second_finished: cell.second_finished,
+    }
+}
+
+fn cell_from_schema(cell: &s::MapCell) -> Result<generator::Cell> {
+    let field = "world.map.cells";
+    let item = |item: Option<u32>| item.map(|item| number(item, field)).transpose();
+    let gate = |gate: Option<u32>| gate.map(|gate| number(gate, field)).transpose();
+    Ok(generator::Cell {
+        zone: item(cell.zone)?,
+        has_zone_pointer: cell.has_zone_pointer,
+        kind: item(cell.kind)?,
+        gate: gate(cell.gate)?,
+        needed_item: item(cell.needed_item)?,
+        given_item: item(cell.given_item)?,
+        hotspot_item: item(cell.hotspot_item)?,
+        visited: cell.visited,
+        solved: cell.solved,
+        finished: cell.finished,
+        second_needed_item: item(cell.second_needed_item)?,
+        second_given_item: item(cell.second_given_item)?,
+        second_gate: gate(cell.second_gate)?,
+        chain: match cell.chain {
+            0 => None,
+            1 => Some(Chain::First),
+            2 => Some(Chain::Second),
+            _ => return Err(out_of_range("world.map.cells.chain")),
+        },
+        second_solved: cell.second_solved,
+        second_finished: cell.second_finished,
+    })
+}
+
+fn cells_from_schema(cells: &[s::MapCell]) -> Result<Vec<generator::Cell>> {
+    cells.iter().map(cell_from_schema).collect()
+}
+
+fn puzzles_to_schema(puzzles: &[Option<u16>]) -> Vec<s::GatePuzzle> {
+    puzzles
+        .iter()
+        .map(|puzzle| s::GatePuzzle {
+            puzzle: puzzle.map(u32::from),
+        })
+        .collect()
+}
+
+fn puzzles_from_schema(puzzles: &[s::GatePuzzle]) -> Result<Vec<Option<u16>>> {
+    puzzles
+        .iter()
+        .map(|gate| {
+            gate.puzzle
+                .map(|puzzle| number(puzzle, "world.map.gate_puzzles"))
+                .transpose()
+        })
+        .collect()
+}
+
+fn yoda_map_from_schema(yoda: &s::YodaMap) -> Result<YodaMap> {
+    let planet_cells = cells_from_schema(&yoda.planet_cells)?;
+    if planet_cells.len() != generator::CELLS {
+        return Err(DecodeError {
+            field: "world.map.yoda.planet_cells",
+            problem: "not one entry for each cell of the planet",
+        });
+    }
+    Ok(YodaMap {
+        planet: number(yoda.planet, "world.map.yoda.planet")?,
+        second_puzzles: puzzles_from_schema(&yoda.second_puzzles)?,
+        on_dagobah: yoda.on_dagobah,
+        dagobah: cells_from_schema(&yoda.dagobah)?
+            .try_into()
+            .map_err(|_| DecodeError {
+                field: "world.map.yoda.dagobah",
+                problem: "not one entry for each cell of Dagobah",
+            })?,
+        planet_cells,
+    })
+}
+
 fn map_to_schema(map: &WorldMap) -> s::WorldMap {
     s::WorldMap {
         seed: map.seed,
-        cells: map
-            .cells
-            .iter()
-            .map(|cell| s::MapCell {
-                zone: cell.zone.map(u32::from),
-                has_zone_pointer: cell.has_zone_pointer,
-                kind: cell.kind.map(u32::from),
-                gate: cell.gate.map(wide),
-                needed_item: cell.needed_item.map(u32::from),
-                given_item: cell.given_item.map(u32::from),
-                hotspot_item: cell.hotspot_item.map(u32::from),
-                visited: cell.visited,
-                solved: cell.solved,
-                finished: cell.finished,
-            })
-            .collect(),
+        cells: map.cells.iter().map(cell_to_schema).collect(),
         current_x: wide(map.current.x),
         current_y: wide(map.current.y),
         goal: u32::from(map.goal),
         goal_item: map.goal_item.map(u32::from),
-        gate_puzzles: map
-            .gate_puzzles
-            .iter()
-            .map(|puzzle| s::GatePuzzle {
-                puzzle: puzzle.map(u32::from),
-            })
-            .collect(),
+        gate_puzzles: puzzles_to_schema(&map.gate_puzzles),
         score_weight: u32::from(map.score_weight),
+        yoda: map.yoda.as_ref().map(|yoda| s::YodaMap {
+            planet: u32::from(yoda.planet),
+            second_puzzles: puzzles_to_schema(&yoda.second_puzzles),
+            on_dagobah: yoda.on_dagobah,
+            dagobah: yoda.dagobah.iter().map(cell_to_schema).collect(),
+            planet_cells: yoda.planet_cells.iter().map(cell_to_schema).collect(),
+        }),
     }
 }
 
 fn map_from_schema(map: &s::WorldMap) -> Result<WorldMap> {
-    let field = "world.map.cells";
-    let cells: Vec<generator::Cell> = map
-        .cells
-        .iter()
-        .map(|cell| {
-            let item = |item: Option<u32>| item.map(|item| number(item, field)).transpose();
-            Ok(generator::Cell {
-                zone: item(cell.zone)?,
-                has_zone_pointer: cell.has_zone_pointer,
-                kind: item(cell.kind)?,
-                gate: cell.gate.map(|gate| number(gate, field)).transpose()?,
-                needed_item: item(cell.needed_item)?,
-                given_item: item(cell.given_item)?,
-                hotspot_item: item(cell.hotspot_item)?,
-                visited: cell.visited,
-                solved: cell.solved,
-                finished: cell.finished,
-            })
-        })
-        .collect::<Result<_>>()?;
     let side = |value: u32, field| {
         number::<usize, _>(value, field)
             .ok()
@@ -817,10 +928,12 @@ fn map_from_schema(map: &s::WorldMap) -> Result<WorldMap> {
     Ok(WorldMap {
         seed: map.seed,
         score_weight: number(map.score_weight, "world.map.score_weight")?,
-        cells: cells.try_into().map_err(|_| DecodeError {
-            field,
-            problem: "not one entry for each cell of the world",
-        })?,
+        cells: cells_from_schema(&map.cells)?
+            .try_into()
+            .map_err(|_| DecodeError {
+                field: "world.map.cells",
+                problem: "not one entry for each cell of the world",
+            })?,
         current: generator::Point {
             x: side(map.current_x, "world.map.current_x")?,
             y: side(map.current_y, "world.map.current_y")?,
@@ -830,15 +943,8 @@ fn map_from_schema(map: &s::WorldMap) -> Result<WorldMap> {
             .goal_item
             .map(|item| number(item, "world.map.goal_item"))
             .transpose()?,
-        gate_puzzles: map
-            .gate_puzzles
-            .iter()
-            .map(|gate| {
-                gate.puzzle
-                    .map(|puzzle| number(puzzle, "world.map.gate_puzzles"))
-                    .transpose()
-            })
-            .collect::<Result<_>>()?,
+        gate_puzzles: puzzles_from_schema(&map.gate_puzzles)?,
+        yoda: map.yoda.as_ref().map(yoda_map_from_schema).transpose()?,
     })
 }
 
@@ -958,12 +1064,20 @@ fn zone_state_to_schema(number: u16, state: &ZoneState) -> s::ZoneState {
                 retreating: placed.retreating,
                 rolling: placed.rolling,
                 roll_frame: u32::from(placed.roll_frame),
+                mind: (placed.mind != CharacterMind::default()).then(|| s::CharacterMind {
+                    approach: u32::from(placed.mind.approach),
+                    wait: i32::from(placed.mind.wait),
+                    heading: i32::from(placed.mind.heading),
+                    first_draw: placed.mind.first_draw,
+                    index: i32::from(placed.mind.index),
+                }),
             })
             .collect(),
         counter: i32::from(state.counter),
         random: i32::from(state.random),
         set_up: state.set_up,
         door: Some(position_to_schema(state.door)),
+        sector_counter: i32::from(state.sector_counter),
     }
 }
 
@@ -1023,6 +1137,11 @@ fn zone_state_from_schema(state: s::ZoneState) -> Result<(u16, ZoneState)> {
                 retreating: placed.retreating,
                 rolling: placed.rolling,
                 roll_frame: number(placed.roll_frame, "world.zones.characters.roll_frame")?,
+                mind: placed
+                    .mind
+                    .map(mind_from_schema)
+                    .transpose()?
+                    .unwrap_or_default(),
             })
         })
         .collect::<Result<_>>()?;
@@ -1060,8 +1179,20 @@ fn zone_state_from_schema(state: s::ZoneState) -> Result<(u16, ZoneState)> {
             set_up: state.set_up,
             door: optional_position(state.door.as_ref(), "world.zones.door")?
                 .unwrap_or(Position { x: 0, y: 0 }),
+            sector_counter: number(state.sector_counter, "world.zones.sector_counter")?,
         },
     ))
+}
+
+fn mind_from_schema(mind: s::CharacterMind) -> Result<CharacterMind> {
+    let field = "world.zones.characters.mind";
+    Ok(CharacterMind {
+        approach: number(mind.approach, field)?,
+        wait: number(mind.wait, field)?,
+        heading: number(mind.heading, field)?,
+        first_draw: mind.first_draw,
+        index: number(mind.index, field)?,
+    })
 }
 
 fn script_to_schema(script: &ScriptRun) -> s::ScriptRun {
@@ -1102,6 +1233,12 @@ fn script_to_schema(script: &ScriptRun) -> s::ScriptRun {
         played_sound: script.played_sound,
         moved_hero: script.moved_hero,
         drop_sound: script.drop_sound.map(u32::from),
+        next_change: match script.next_change {
+            NextChange::GoesOn => s::NextChange::Unspecified,
+            NextChange::RestartsAfterLook => s::NextChange::RestartsAfterLook,
+            NextChange::Restarts => s::NextChange::Restarts,
+        }
+        .into(),
     }
 }
 
@@ -1164,6 +1301,12 @@ fn script_from_schema(script: s::ScriptRun) -> Result<ScriptRun> {
             .drop_sound
             .map(|sound| number(sound, "state.script.drop_sound"))
             .transpose()?,
+        next_change: match s::NextChange::try_from(script.next_change) {
+            Ok(s::NextChange::Unspecified) => NextChange::GoesOn,
+            Ok(s::NextChange::RestartsAfterLook) => NextChange::RestartsAfterLook,
+            Ok(s::NextChange::Restarts) => NextChange::Restarts,
+            Err(_) => return Err(out_of_range("state.script.next_change")),
+        },
     })
 }
 
@@ -1237,5 +1380,22 @@ fn game_end_from_schema(end: i32, field: &'static str) -> Result<GameEnd> {
         Ok(s::GameEnd::Won) => Ok(GameEnd::Won),
         Ok(s::GameEnd::Lost) => Ok(GameEnd::Lost),
         _ => Err(out_of_range(field)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_cheats_go_through_the_schema() {
+        for cheat in [
+            Cheat::Invincible(true),
+            Cheat::Invincible(false),
+            Cheat::JediItems,
+        ] {
+            let command = Command::Cheat(cheat);
+            assert_eq!(command_from_schema(command_to_schema(command)), Ok(command));
+        }
     }
 }

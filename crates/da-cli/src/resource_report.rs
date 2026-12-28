@@ -4,11 +4,17 @@
 use std::fmt::Write;
 
 use da_formats::ne::{self, Id, MenuItem, Resource};
+use da_formats::pe;
 
 /// # Errors
-/// Returns an error when the program has no NE header or a resource cannot be decoded.
-pub fn resources_report(program: &[u8]) -> Result<String, ne::Error> {
-    let resources = ne::resources(program)?;
+/// Returns an error when the program is not one of a game or a resource cannot be decoded.
+pub fn resources_report(program: &[u8]) -> Result<String, Box<dyn std::error::Error>> {
+    let is_32_bit = pe::is_program(program);
+    let resources = if is_32_bit {
+        pe::resources(program)?.list
+    } else {
+        ne::resources(program)?
+    };
     let mut report = String::new();
     let mut line = |text: String| writeln!(report, "{text}").expect("writing to a String");
 
@@ -22,15 +28,21 @@ pub fn resources_report(program: &[u8]) -> Result<String, ne::Error> {
             resource.data.len()
         ));
     }
-    for resource in of_kind(&resources, ne::MENU) {
-        line(format!("\nMENU {}", resource.id));
-        menu_lines(&ne::menu(resource.data)?, 1, &mut line);
+    if !is_32_bit {
+        for resource in of_kind(&resources, ne::MENU) {
+            line(format!("\nMENU {}", resource.id));
+            menu_lines(&ne::menu(resource.data)?, 1, &mut line);
+        }
     }
-    for resource in of_kind(&resources, ne::DIALOG) {
-        let dialog = ne::dialog(resource.data)?;
+    let (dialogs, strings) = if is_32_bit {
+        (pe::dialogs(&resources)?, pe::strings(&resources)?)
+    } else {
+        (ne::dialogs(&resources)?, ne::strings(&resources)?)
+    };
+    for (id, dialog) in &dialogs {
         line(format!(
-            "\nDIALOG {}  {:?}  style {:#010x}",
-            resource.id, dialog.caption, dialog.style
+            "\nDIALOG {id}  {:?}  style {:#010x}",
+            dialog.caption, dialog.style
         ));
         for control in &dialog.controls {
             let [x, y, width, height] = control.rect;
@@ -47,7 +59,7 @@ pub fn resources_report(program: &[u8]) -> Result<String, ne::Error> {
         }
     }
     line("\nSTRINGS".into());
-    for (id, text) in ne::strings(&resources)? {
+    for (id, text) in strings {
         line(format!("  {}  {text:?}", number(id)));
     }
     Ok(report)

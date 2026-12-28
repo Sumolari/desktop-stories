@@ -17,6 +17,7 @@ use crate::journal::{
     page_of_entry, page_people, people_entries, text_runs, wrap_text,
 };
 use crate::map::{CellView, SIDE, cell_view};
+use crate::mention::TextInk;
 use crate::theme::{FontRole, gold, ink, paper, rgba};
 use crate::{
     DrawItem, FontFamily, Image, IntRect, Layer, LinePattern, Paint, PointF, Radii, RectF, Rgba,
@@ -431,7 +432,7 @@ fn rich_rows(
             }
             if let Some(mention) = &run.mention {
                 flush(items, &mut spans, &mut x);
-                x += mention.draw(items, x, text_y, &metrics.line, measure);
+                x += mention.draw(items, x, text_y, (&metrics.line, TextInk::PAPER), measure);
                 continue;
             }
             spans.push(TextSpan {

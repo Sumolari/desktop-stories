@@ -18,7 +18,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         // One game window: no tab bar and no tab items in the View and Window menus.
         NSWindow.allowsAutomaticWindowTabbing = false
         NSApplication.shared.mainMenu = menu()
-        startOrAsk()
+        // Files that open the app are here before this function: the files window shows them.
+        if filesWindow == nil {
+            startOrAsk()
+        }
         CloudFiles.shared?.start { [weak self] changes in self?.cloudChanged(changes) }
         if Playtest.folder == nil {
             NSApplication.shared.activate(ignoringOtherApps: true)
@@ -79,7 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false)
-        window.title = "Aventuras de Despacho"
+        window.title = "Desktop Stories"
         window.collectionBehavior = [.fullScreenPrimary]
         window.delegate = self
         if asked == nil {
@@ -109,9 +112,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     /// drop on the files window or on the app icon, or the file box), and the app keeps a
     /// copy. Closing this window quits the app. When the player changes the files, the window
     /// is a sheet on the game window.
-    private func showFilesWindow(error: String? = nil) {
-        if filesWindow == nil {
-            let view = FilesView(changes: host != nil)
+    private func showFilesWindow(error: String? = nil, stored: GameFiles.Stored = .init()) {
+        let state = FilesState(
+            given: GameFiles(folder: givenFolder).given, stored: stored, error: error)
+        if filesWindow == nil || Palette.game != state.game || filesView?.kind != state.kind {
+            Palette.game = state.game
+            let view = FilesView(changes: host != nil, state: state)
+            view.onUse = { [weak self] urls, game in self?.take(urls, chosen: game) }
             view.onFiles = { [weak self] urls in self?.take(urls) }
             view.onChoose = { [weak self] in self?.chooseFiles() }
             view.onPlay = { [weak self] in
@@ -122,18 +129,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
                 self?.closeFilesWindow()
                 self?.endFilesPause()
             }
-            let window = NSWindow(
-                contentRect: NSRect(origin: .zero, size: view.fittingSize),
-                styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-            window.title = "Aventuras de Despacho"
-            window.appearance = NSAppearance(named: .darkAqua)
-            window.isReleasedWhenClosed = false
+            let window = filesWindow ?? newFilesWindow(size: view.fittingSize)
             window.contentView = view
-            window.center()
             filesWindow = window
             filesView = view
         }
-        filesView?.show(GameFiles(folder: givenFolder).given, error: error)
+        filesView?.show(state)
         guard let filesWindow else { return }
         if let view = filesView {
             filesWindow.setContentSize(view.fittingSize)
@@ -143,6 +144,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         } else if filesWindow.sheetParent == nil {
             window?.beginSheet(filesWindow)
         }
+    }
+
+    private func newFilesWindow(size: NSSize) -> NSWindow {
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+        window.title = "Desktop Stories"
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.isReleasedWhenClosed = false
+        window.center()
+        return window
     }
 
     private func closeFilesWindow() {
@@ -186,9 +198,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
 
     /// The player gave files or folders: the app keeps the game files in them, and shows
     /// them in the checklist. Play starts the game.
-    private func take(_ urls: [URL]) {
+    private func take(_ urls: [URL], chosen: UiGame? = nil) {
         guard host == nil || filesWindow != nil else { return }
-        showFilesWindow(error: GameFiles.store(urls, in: givenFolder).problem)
+        let stored = GameFiles.store(urls, in: givenFolder, chosen: chosen)
+        showFilesWindow(error: stored.problem, stored: stored)
     }
 
     /// The file box, on the files window. A cancel goes back to the files window.
@@ -328,7 +341,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     /// Game (the items of Options and the pause), View (full screen), Window and Help
     /// (with the search of the help file). No Edit menu: the game view pastes on ⌘V.
     private func menu() -> NSMenu {
-        let name = "Aventuras de Despacho"
+        let name = "Desktop Stories"
         let main = NSMenu()
         func submenu(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
             let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")

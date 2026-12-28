@@ -31,6 +31,10 @@ fn server(test: &str) -> (FileServer, PathBuf, MutexGuard<'static, ()>) {
                 .is_some_and(|extension| extension == "daw")
                 .then(|| bytes.starts_with(b"GOOD"))
         }),
+        replaced: |name| match name {
+            "new.daw" => vec!["old.daw".to_owned()],
+            _ => Vec::new(),
+        },
     };
     std::fs::create_dir_all(&folders.saves).expect("a folder");
     let texts = PageTexts {
@@ -195,6 +199,29 @@ fn a_game_file_goes_in_only_when_the_game_can_read_it() {
         ask(&server, "DELETE", "/api/game/desktop.daw", code, b"").0,
         200
     );
+}
+
+#[test]
+fn a_file_of_one_game_removes_only_those_of_the_other_game() {
+    let (server, root, _turn) = server("replaced");
+    let code = server.code().to_owned();
+    let put = |name: &str, body: &[u8]| {
+        ask(
+            &server,
+            "PUT",
+            &format!("/api/game/{name}"),
+            Some(&code),
+            body,
+        )
+        .0
+    };
+    let exists = |name: &str| root.join("GameFiles").join(name).exists();
+    assert_eq!(put("old.daw", b"GOOD 1"), 200);
+    assert_eq!(put("other.daw", b"GOOD 2"), 200);
+    assert_ne!(put("new.daw", b"BAD"), 200);
+    assert!(exists("old.daw"), "a refused file removes nothing");
+    assert_eq!(put("new.daw", b"GOOD 3"), 200);
+    assert!(exists("new.daw") && exists("other.daw") && !exists("old.daw"));
 }
 
 #[test]

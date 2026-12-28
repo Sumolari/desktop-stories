@@ -33,6 +33,8 @@ pub mod flags {
     /// A frame of an enemy, with [`CHARACTER`]. In `DESKADV.EXE`, a bump into such a tile
     /// plays `INDYHURT.WAV` and damages the hero.
     pub const ENEMY: u32 = 0x2_0000;
+    /// A frame of a friend, with [`CHARACTER`]. Yoda Stories tests it (0x403BE0, 0x4091C0).
+    pub const FRIEND: u32 = 0x4_0000;
     /// On a floor tile: characters do not walk onto it (`DESKADV.EXE`, character moves).
     /// On 50 floor tiles. The same bit is also on item tiles and character frames, where
     /// it has other meanings.

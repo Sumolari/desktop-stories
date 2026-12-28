@@ -2,15 +2,11 @@
 //! has a name for some tiles only, and some of those names are of a place or a thing. The
 //! tables are additions to the original data: see `speakers.toml` in `da-enhancements`.
 
-use da_engine::World;
-use da_enhancements::{DeskSpeaker, Speakers};
+use da_engine::{Position, World};
+use da_enhancements::DeskSpeaker;
 use da_formats::GameData;
 
 use crate::Speaker;
-
-fn tables() -> &'static Speakers {
-    &da_enhancements::original().speakers
-}
 
 /// The speaker of `text` when it is a desk text of a goal puzzle of the `goal_desk` table.
 #[must_use]
@@ -20,7 +16,11 @@ pub(crate) fn goal_speaker(game: &GameData, world: &World, text: &str) -> Option
 }
 
 fn desk_speaker(game: &GameData, goal: u16, text: &str) -> Option<Speaker> {
-    let desk = tables().goal_desk.iter().find(|desk| desk.puzzle == goal)?;
+    let desk = da_enhancements::of(game)
+        .speakers
+        .goal_desk
+        .iter()
+        .find(|desk| desk.puzzle == goal)?;
     let speaker = |who: DeskSpeaker| match who {
         DeskSpeaker::Tile(tile) => Speaker::Tile(tile),
         DeskSpeaker::Hero(_) => Speaker::Hero,
@@ -33,10 +33,29 @@ fn desk_speaker(game: &GameData, goal: u16, text: &str) -> Option<Speaker> {
     }
 }
 
+/// The speaker of the texts that the scripts of `zone` show at `cell`, from the
+/// `cell_speakers` table.
+#[must_use]
+pub(crate) fn cell_speaker(game: &GameData, zone: u16, cell: Position) -> Option<Speaker> {
+    da_enhancements::of(game)
+        .speakers
+        .cell_speakers
+        .iter()
+        .find(|speaker| (speaker.zone, speaker.x, speaker.y) == (zone, cell.x, cell.y))
+        .map(|speaker| Speaker::Tile(speaker.speaks_as))
+}
+
+/// Whether `tile` only stops the hero, so that it cannot speak.
+#[must_use]
+pub(crate) fn is_invisible(game: &GameData, tile: u16) -> bool {
+    let tables = &da_enhancements::of(game).speakers;
+    tables.invisible_tiles.contains(&tile)
+}
+
 /// The speaker that the journal shows for a text that `speaker` says.
 #[must_use]
 pub(crate) fn shown_speaker(game: &GameData, speaker: Speaker) -> Speaker {
-    let tables = tables();
+    let tables = &da_enhancements::of(game).speakers;
     let tile = match speaker {
         Speaker::Tile(tile) => tile,
         Speaker::Character(character) => {
@@ -62,17 +81,18 @@ pub(crate) fn shown_speaker(game: &GameData, speaker: Speaker) -> Speaker {
 }
 
 /// The name of `speaker` as the journal shows it (see [`shown_speaker`]), if the table or the
-/// data has one. The hero has no name here: the UI shows its own words for the hero.
+/// data has one.
 #[must_use]
 pub fn speaker_name(game: &GameData, speaker: Speaker) -> Option<String> {
     let name = match shown_speaker(game, speaker) {
-        Speaker::Tile(tile) => tables()
+        Speaker::Tile(tile) => da_enhancements::of(game)
             .tile_names
             .iter()
             .find(|named| named.tile == tile)
             .map(|named| named.name.as_str())
             .or_else(|| game.tile_names.get(&tile).map(String::as_str)),
-        Speaker::Character(_) | Speaker::Hero | Speaker::Unknown => None,
+        Speaker::Hero => Some(da_enhancements::of(game).speakers.hero_name.as_str()),
+        Speaker::Character(_) | Speaker::Unknown => None,
     };
     name.filter(|name| !name.is_empty()).map(str::to_owned)
 }
@@ -80,13 +100,14 @@ pub fn speaker_name(game: &GameData, speaker: Speaker) -> Option<String> {
 /// The people that a text can name, for the mentions: each name with the tile of the face
 /// of that person ([`shown_speaker`]). The names are the names of the `tile_names` table,
 /// then the data names of the character tiles that speak as themselves (not "Bar de
-/// Gabriela", which speaks as Gabriela). The hero is not in the list.
+/// Gabriela", which speaks as Gabriela). The hero and the `not_mentioned` tiles are not in the
+/// list.
 pub(crate) fn people(game: &GameData) -> Vec<(String, u16)> {
     let face = |tile: u16| match shown_speaker(game, Speaker::Tile(tile)) {
         Speaker::Tile(face) => Some(face),
         _ => None,
     };
-    let table = tables()
+    let table = da_enhancements::of(game)
         .tile_names
         .iter()
         .filter_map(|named| Some((named.name.clone(), face(named.tile)?)));
@@ -102,15 +123,22 @@ pub(crate) fn people(game: &GameData) -> Vec<(String, u16)> {
         .map(|(&tile, name)| (name.clone(), tile))
         .collect();
     data.sort_by_key(|&(_, tile)| tile);
+    let not_mentioned = &da_enhancements::of(game).speakers.not_mentioned;
     table
         .chain(data)
-        .filter(|(name, _)| !name.is_empty())
+        .filter(|(name, tile)| !name.is_empty() && !not_mentioned.contains(tile))
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn spanish_game() -> GameData {
+        let mut game = da_engine::test_game::game();
+        game.language = Some(da_formats::language::TextLanguage::Spanish);
+        game
+    }
 
     #[test]
     fn hero_tiles_and_the_desk_speak_as_others() {
@@ -143,7 +171,7 @@ mod tests {
 
     #[test]
     fn the_hero_and_schlossberg_say_the_desk_texts_of_marcusgo() {
-        let mut game = da_engine::test_game::game();
+        let mut game = spanish_game();
         let mut goal = da_formats::puzzle::Puzzle {
             kind: 0,
             item_class: 0,
@@ -154,6 +182,7 @@ mod tests {
             extra: "extra".to_owned(),
             fifth_text: String::new(),
             item: 0,
+            second_item: None,
         };
         game.puzzles.insert(111, goal.clone());
         goal.offer = "other offer".to_owned();
@@ -166,7 +195,7 @@ mod tests {
 
     #[test]
     fn the_table_names_come_before_the_data_names() {
-        let mut game = da_engine::test_game::game();
+        let mut game = spanish_game();
         game.tile_names.insert(585, "Marko".to_owned());
         game.tile_names.insert(447, "Bonifacio".to_owned());
         assert_eq!(
@@ -178,7 +207,7 @@ mod tests {
             Some("Bonifacio")
         );
         assert_eq!(speaker_name(&game, Speaker::Tile(1)), None);
-        assert_eq!(speaker_name(&game, Speaker::Hero), None);
+        assert_eq!(speaker_name(&game, Speaker::Hero).as_deref(), Some("Indy"));
     }
 
     /// A name of a person in capitals is a mention with the face of that person, also when
@@ -186,7 +215,7 @@ mod tests {
     #[test]
     #[ignore = "needs the original game files in binary/"]
     fn people_are_mentions_with_their_faces() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../binary");
+        let root = da_test_data::INDY_SPANISH.folder();
         let read = |name: &str| std::fs::read(root.join(name)).expect("original game file");
         let game = GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
         let play = crate::Play::new(game, 0);

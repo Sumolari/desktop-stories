@@ -20,20 +20,21 @@ mod ui_bindings;
 mod walk_frames;
 mod walk_to;
 mod world_map;
+mod yoda_record;
 
 use std::time::Duration;
 
 use da_engine::world_file;
 use da_engine::{
-    Buttons, CRand, Command, DEFAULT_DIFFICULTY, DEFAULT_TICK_LENGTH, Event, GameEnd, GameState,
-    Heading, MAX_TICK_LENGTH, MIN_PROFILE_TICK_LENGTH, MIN_TICK_LENGTH, Message, MouseAction,
-    MouseEvent, Outcome, Point, Random, Scene, generator, map_view,
+    Buttons, CRand, Cheat, Command, DEFAULT_DIFFICULTY, DEFAULT_TICK_LENGTH, Event, GameEnd,
+    GameState, Heading, MAX_TICK_LENGTH, MIN_PROFILE_TICK_LENGTH, MIN_TICK_LENGTH, Message,
+    MouseAction, MouseEvent, Outcome, Point, Random, Rules, Scene, generator, yoda,
 };
-use da_formats::GameData;
 use da_formats::character::{CharacterKind, ITEM_FRAME};
 use da_formats::profile::Profile;
 use da_formats::save_extension::{self, ChunkId, Extension, ExtensionError};
 use da_formats::tile::TILE_SIZE;
+use da_formats::{GameData, GameKind};
 use da_input::{
     Bindings, Change, Control, ControlEvent, DPadDiagonals, Device, KeyCode, Mixer, PointerAction,
     PointerEvent, Transition,
@@ -47,7 +48,10 @@ pub use crate::audio::{
 };
 pub use crate::autoplay::{Autoplay, AutoplayStats, BENCHMARK_SEEDS};
 pub use crate::frame_stats::{FrameRates, FrameStats};
-pub use crate::game_files::check_game_file;
+pub use crate::game_files::{
+    Arranged, FileNames, GivenFiles, arrange, check_game_file, game_of_file, is_file,
+    replaced_files,
+};
 pub use crate::hud::{CarriedItem, Hud, TextBubble};
 pub use crate::input::{Action, debug_bindings};
 pub use crate::journal::{JournalEntry, JournalRequest, Speaker};
@@ -61,9 +65,11 @@ pub use crate::ui_bindings::{
     UiAction, UiContext,
 };
 pub use crate::world_map::Terrain;
+pub use crate::yoda_record::Statistics;
+use crate::yoda_record::{YodaRecord, planet_of_seed};
 pub use da_audio::soundfont::FLUID_FILE_NAME as SOUND_FONT_FILE;
 pub use da_engine::map_overview::{CellMark, MapCell, MapOverview};
-pub use da_enhancements::ITEM_PLACEHOLDER;
+pub use da_enhancements::{ITEM_PLACEHOLDER, WrittenNames};
 use da_formats::help::Help as HelpFile;
 pub use da_i18n::{Language, LanguageChoice};
 pub use da_render::{
@@ -123,7 +129,9 @@ const SEED: u64 = 0;
 /// How much one press of + or - changes the tick length.
 const SPEED_STEP: Duration = Duration::from_millis(10);
 /// The items of [`Action::TestItems`]: three healing items and one harmful item.
-const TEST_ITEMS: [u16; 4] = [696, 1085, 1133, 1038];
+const INDY_TEST_ITEMS: [u16; 4] = [696, 1085, 1133, 1038];
+/// The two best healing items, the three other weapons and the detonator.
+const YODA_TEST_ITEMS: [u16; 6] = [505, 507, 511, 512, 513, 514];
 /// The seed of the first new world of [`Play::new`] with no seed source. The original takes
 /// each seed from the clock (`seg3:0xC1BC`); a fixed seed makes two sessions with the same
 /// keys play the same, as [`SEED`] does, for the tests. The hosts give a seed source
@@ -143,9 +151,10 @@ pub fn random_world_seed(entropy: u64) -> i32 {
 
 /// The generator inputs of a world from a chosen seed: only the world size, no history, no
 /// count of won games, so that the seed and the size alone decide the world.
-fn seeded_world_options(world_size: u16) -> generator::Options {
+fn seeded_world_options(world_size: u16, seed: i32) -> generator::Options {
     generator::Options {
         world_size,
+        planet: planet_of_seed(seed),
         ..generator::Options::default()
     }
 }
@@ -153,9 +162,15 @@ fn seeded_world_options(world_size: u16) -> generator::Options {
 const NEW_WORLD_QUESTION: u16 = 0xE001;
 const REPLAY_QUESTION: u16 = 0xE009;
 const NO_STORY: u16 = 0xE01C;
+/// The dialog with the zone, the cell of the hero and the goal.
+const STATE_DIALOG: u16 = 191;
+/// The last line of a dialog: the keys that close it. A UI shows its own prompts in its
+/// place.
+pub const INFORMATION_KEYS: &str = "[Enter]";
+pub const QUESTION_KEYS: &str = "[Enter] / [N]";
 
 /// The fonts of the new UI, each with its license file (SIL Open Font License 1.1).
-const FONTS: [(&str, &str); 4] = [
+const FONTS: [(&str, &str); 5] = [
     (
         "Josefin Sans",
         include_str!("../../da-ui-rendering/fonts/josefin-sans/OFL.txt"),
@@ -171,6 +186,10 @@ const FONTS: [(&str, &str); 4] = [
     (
         "JetBrains Mono",
         include_str!("../../da-ui-rendering/fonts/jetbrains-mono/OFL.txt"),
+    ),
+    (
+        "M PLUS 1p",
+        include_str!("../../da-ui-rendering/fonts/mplus-1p/OFL.txt"),
     ),
 ];
 
@@ -231,8 +250,6 @@ pub fn notices() -> String {
     )
 }
 
-/// The name of the help file of the game, unpacked.
-pub const HELP_FILE: &str = "deskadv.hlp";
 /// The longest line of a dialog, in characters of the debug font.
 const DIALOG_LINE_LENGTH: usize = 44;
 /// The world sizes of the original: "Más pequeño" (1) to "Más grande" (3). The middle size
@@ -276,6 +293,10 @@ const INTERFACE_SECTION: &str = "Interface";
 const LANGUAGE_KEY: &str = "Language";
 
 #[derive(Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent flags, each for one part of the front end"
+)]
 pub struct Play {
     game: GameData,
     /// No session shows the start-up image.
@@ -298,6 +319,8 @@ pub struct Play {
     /// The open text when it last scrolled, and the first line that its bubble shows. The text dialog of the original scrolls by itself: the game does not know it.
     text_scroll: Option<(Message, usize)>,
     redraw: bool,
+    /// The sounds and the music wait for the end of a pause.
+    sounds_paused: bool,
     toggles: Toggles,
     /// The cells of the hero and the characters before and after the last tick.
     cells_before: Option<Cells>,
@@ -314,6 +337,7 @@ pub struct Play {
     d_pad: DPadDiagonals,
     /// The zone changes of the generator in the current world.
     world_options: generator::Options,
+    yoda_record: YodaRecord,
     zone_memory: generator::ZoneMemory,
     /// `DESKADV.INI`: the options and the history of the generator.
     profile: Profile,
@@ -323,6 +347,9 @@ pub struct Play {
     edge_slid: bool,
     /// The difficulty of each new game (`OPTIONS`, `Difficulty`).
     difficulty: u16,
+    /// The cheat [`Cheat::Invincible`] is on: for this game and the next ones, until the
+    /// program ends, as in the original.
+    invincible: bool,
     /// The first seed to try for the next world, when there is no seed source or the seed
     /// is pinned.
     next_world_seed: i32,
@@ -409,7 +436,7 @@ struct Dialog {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DialogKind {
-    /// "Aceptar" only: Enter, Space, Escape or a click closes it.
+    /// The OK button only: Enter, Space, Escape or a click closes it.
     Information,
     /// A Yes/No box: the command runs on "Sí".
     Question(Question),
@@ -449,7 +476,8 @@ impl Play {
     /// Shows the start-up image. A front end then starts the first game with
     /// [`Play::start_world`]; without a game, a walk starts one in `first_zone`.
     #[must_use]
-    pub fn new(game: GameData, first_zone: u16) -> Self {
+    pub fn new(mut game: GameData, first_zone: u16) -> Self {
+        da_enhancements::correct_texts(&mut game);
         let zone_memory = generator::ZoneMemory::new(&game);
         let audio = audio::Audio::new(&game);
         let mentions_by_name = mentions_by_name(&game);
@@ -465,6 +493,7 @@ impl Play {
             bubble_press: None,
             scroll_press: None,
             redraw: true,
+            sounds_paused: false,
             toggles: Toggles::default(),
             cells_before: None,
             cells_now: None,
@@ -477,11 +506,13 @@ impl Play {
                 world_size: WORLD_SIZE,
                 ..generator::Options::default()
             },
+            yoda_record: YodaRecord::read(&Profile::default()),
             zone_memory,
             profile: Profile::default(),
             profile_changes: 0,
             edge_slid: false,
             difficulty: DEFAULT_DIFFICULTY,
+            invincible: false,
             next_world_seed: FIRST_WORLD_SEED,
             seed_source: None,
             pinned_seed: None,
@@ -604,7 +635,13 @@ impl Play {
     pub fn language_choice(&self) -> LanguageChoice {
         self.profile
             .string(INTERFACE_SECTION, LANGUAGE_KEY)
-            .map_or(LanguageChoice::System, LanguageChoice::from_code)
+            .map_or(LanguageChoice::Automatic, LanguageChoice::from_code)
+    }
+
+    /// The language of the game files, if the UI has it.
+    #[must_use]
+    pub fn game_language(&self) -> Option<Language> {
+        Language::from_code(self.game().language?.code())
     }
 
     pub fn set_language_choice(&mut self, choice: LanguageChoice) {
@@ -744,6 +781,45 @@ impl Play {
         self.profile_changes += 1;
     }
 
+    /// Whether [`Cheat::Invincible`] is on. `None`: the game has no cheats (Indiana Jones).
+    #[must_use]
+    pub fn invincible(&self) -> Option<bool> {
+        (self.game.kind == GameKind::Yoda).then_some(self.invincible)
+    }
+
+    /// Does a cheat at `time`. False when the game has no cheats.
+    pub fn cheat(&mut self, cheat: Cheat, time: Duration) -> bool {
+        if self.invincible().is_none() {
+            return false;
+        }
+        if let Cheat::Invincible(on) = cheat {
+            self.invincible = on;
+        }
+        if let Some(session) = &mut self.session {
+            let mut outcomes = session.advance_to(&self.game, time);
+            session.queue(Command::Cheat(cheat));
+            outcomes.extend(session.advance_to(&self.game, time));
+            self.report(&outcomes);
+        }
+        self.log.push(format!("cheat {cheat}"));
+        self.redraw = true;
+        true
+    }
+
+    /// The items of [`Cheat::JediItems`] with the names of the game files, for example
+    /// "Blaster, Thermal Detonator × 5".
+    #[must_use]
+    pub fn jedi_items(&self) -> String {
+        da_engine::yoda::weapon::JEDI_ITEMS
+            .chunk_by(|one, other| one == other)
+            .map(|same| match same {
+                [item] => self.item_name(*item).to_owned(),
+                _ => format!("{} × {}", self.item_name(same[0]), same.len()),
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     /// The interval of the game timer.
     #[must_use]
     pub fn tick_length(&self) -> Duration {
@@ -781,6 +857,10 @@ impl Play {
         self.difficulty = word(DIFFICULTY, DEFAULT_DIFFICULTY);
         self.world_options.world_size = word(WORLD_SIZE_KEY, WORLD_SIZE);
         self.world_options.games_won = word(COUNT, 0);
+        self.yoda_record = YodaRecord::read(&profile);
+        if self.game.kind == GameKind::Yoda {
+            self.world_options.games_won = self.yoda_record.statistics.games_won;
+        }
         self.audio.play_sound = profile.int(OPTIONS, PLAY_SOUND, 1) != 0;
         self.audio
             .set_play_music(profile.int(OPTIONS, PLAY_MUSIC, 1) != 0);
@@ -831,10 +911,17 @@ impl Play {
             (DIFFICULTY, i32::from(self.difficulty)),
             (GAME_SPEED, speed),
             (WORLD_SIZE_KEY, i32::from(self.world_options.world_size)),
-            (COUNT, i32::from(self.world_options.games_won.cast_signed())),
         ];
         for (key, value) in options {
             profile.set_int(OPTIONS, key, value);
+        }
+        match self.game.kind {
+            GameKind::Indy => profile.set_int(
+                OPTIONS,
+                COUNT,
+                i32::from(self.world_options.games_won.cast_signed()),
+            ),
+            GameKind::Yoda => self.yoda_record.write(&mut profile),
         }
         profile.text()
     }
@@ -952,16 +1039,18 @@ impl Play {
         } else {
             self.chosen_seed.take()
         };
+        if self.game.kind == GameKind::Yoda {
+            self.choose_planet(replay);
+        }
         let world = if let Some(first) = chosen {
-            let options = seeded_world_options(self.world_options.world_size);
+            let size = self.world_options.world_size;
             self.zone_memory = generator::ZoneMemory::new(&self.game);
-            generator::generate(
-                &self.game,
-                &mut self.zone_memory,
-                &options,
-                first..=i32::MAX,
-            )
-            .ok_or_else(|| format!("no seed from {first} on gives a world"))
+            (first..=i32::MAX)
+                .find_map(|seed| {
+                    let options = seeded_world_options(size, seed);
+                    generator::attempt(&self.game, &mut self.zone_memory, &options, seed)
+                })
+                .ok_or_else(|| format!("no seed from {first} on gives a world"))
         } else {
             self.zone_memory.reload(&self.game);
             let options = self.world_options.clone();
@@ -972,11 +1061,31 @@ impl Play {
         state.replay = replay;
         generator::History::write(&mut self.profile, &world);
         self.world_options.history = generator::History::read(&self.profile);
+        if let Some(yoda) = &world.yoda {
+            self.yoda_record.planet = yoda.planet;
+        }
         self.profile_changes += 1;
         self.next_world_seed = world.seed.wrapping_add(1);
         self.log.push(format!("new world: seed {}", world.seed));
         self.begin_world(state);
         Ok(())
+    }
+
+    /// The planet of the next world and its history. A replay stays on the last planet.
+    fn choose_planet(&mut self, replay: bool) {
+        let last = self.yoda_record.planet;
+        self.world_options.planet = if replay {
+            last
+        } else {
+            let seed = match (self.pinned_seed, self.seed_source) {
+                (None, Some(source)) => random_world_seed(source()),
+                (pinned, _) => pinned.unwrap_or(self.next_world_seed),
+            };
+            let mut random = Random::from(CRand::from_world_seed(seed));
+            yoda::next_planet(last, self.world_options.games_won, &mut random)
+        };
+        self.world_options.history =
+            generator::History::read_planet(&self.profile, self.world_options.planet);
     }
 
     fn last_heading(&self) -> Heading {
@@ -1003,6 +1112,7 @@ impl Play {
             self.install(state);
             return;
         };
+        self.audio.world_ends();
         self.heading = session.state().world.hero.heading;
         self.world_start = Some(WorldStart {
             scene: session.scene(&self.game),
@@ -1030,6 +1140,10 @@ impl Play {
         state.set_tick_length(self.tick_length);
         state.world.set_difficulty(self.difficulty);
         state.world.hero.heading = self.last_heading();
+        if let Some(yoda) = &mut state.world.yoda {
+            yoda.games_won = self.world_options.games_won;
+            yoda.invincible = self.invincible;
+        }
         if let Some(at) = self.pointer {
             state.new_game_mouse_moves(at);
         }
@@ -1037,7 +1151,8 @@ impl Play {
         self.cells_before = None;
         self.cells_now = Some(Cells::of(&state.world));
         self.walk_ticks = 0;
-        self.audio.set_paused(state.controls.paused);
+        self.sounds_paused = state.controls.paused;
+        self.audio.set_paused(self.sounds_paused);
         self.session = Some(Session::new(state));
         self.audio.game_starts();
         self.sync_active();
@@ -1125,23 +1240,53 @@ impl Play {
         };
         let world = &session.state().world;
         let goal = world.map.as_ref().map_or(0, |map| map.goal);
-        let lines = vec![
-            "Información de Estado".to_owned(),
-            format!("La Zona Actual es la: {}", world.zone),
-            format!(
-                "X: {}  Y: {}  E: {goal}",
-                world.hero.position.x, world.hero.position.y
-            ),
-            "Aceptar: Enter".to_owned(),
+        let values = [
+            usize::from(world.zone),
+            world.hero.position.x,
+            world.hero.position.y,
+            usize::from(goal),
         ];
-        self.log.push(format!(
-            "Información de Estado: La Zona Actual es la: {} · X: {} · Y: {} · E: {goal}",
-            world.zone, world.hero.position.x, world.hero.position.y,
-        ));
+        let dialog = self.game.dialogs.get(&STATE_DIALOG);
+        let labels = dialog.into_iter().flat_map(|dialog| {
+            dialog
+                .controls
+                .iter()
+                .filter_map(|control| match &control.text {
+                    da_formats::ne::Id::Name(text)
+                        if control.class == "static" && !text.is_empty() =>
+                    {
+                        Some(text.trim())
+                    }
+                    _ => None,
+                })
+        });
+        let fields: Vec<String> = labels
+            .chain(std::iter::repeat(""))
+            .zip(values)
+            .map(|(label, value)| format!("{label} {value}").trim().to_owned())
+            .collect();
+        let title = dialog.map_or("", |dialog| dialog.caption.as_str());
+        let lines = vec![
+            title.to_owned(),
+            fields[0].clone(),
+            fields[1..].join("  "),
+            INFORMATION_KEYS.to_owned(),
+        ];
+        self.log.push(format!("{title}: {}", fields.join(" · ")));
         self.open_dialog(lines, DialogKind::Information);
     }
 
-    /// The help file of "Cómo Jugar" (F1), [`HELP_FILE`] or its packed form.
+    #[must_use]
+    pub const fn game_kind(&self) -> GameKind {
+        self.game.kind
+    }
+
+    #[must_use]
+    pub const fn file_names(&self) -> FileNames {
+        FileNames::of(self.game.kind)
+    }
+
+    /// The help file of the game ([`FileNames::help`]) or its packed form.
     ///
     /// # Errors
     /// Returns an error when the file cannot be unpacked or read.
@@ -1258,7 +1403,7 @@ impl Play {
         generator::attempt(
             &self.game,
             &mut zones,
-            &seeded_world_options(world_size),
+            &seeded_world_options(world_size, seed.max(0)),
             seed.max(0),
         )
         .is_some()
@@ -1315,7 +1460,7 @@ impl Play {
                 Question::ReplayStory => REPLAY_QUESTION,
             };
             let mut lines = wrap(self.string(string), DIALOG_LINE_LENGTH);
-            lines.push("Sí: Enter, S o Y   No: N".to_owned());
+            lines.push(QUESTION_KEYS.to_owned());
             self.open_dialog(lines, DialogKind::Question(command));
             return;
         }
@@ -1343,11 +1488,17 @@ impl Play {
         let goal = if current > 0 {
             Some(current)
         } else {
-            self.world_options.history.recent_goals.last().copied()
+            let history = match self.game.kind {
+                GameKind::Indy => generator::History::read(&self.profile),
+                GameKind::Yoda => {
+                    generator::History::read_planet(&self.profile, self.yoda_record.planet)
+                }
+            };
+            history.recent_goals.last().copied()
         };
         let Some(goal) = goal else {
             let mut lines = wrap(self.string(NO_STORY), DIALOG_LINE_LENGTH);
-            lines.push("Aceptar: Enter".to_owned());
+            lines.push(INFORMATION_KEYS.to_owned());
             self.log.push(lines[..lines.len() - 1].join(" "));
             self.open_dialog(lines, DialogKind::Information);
             return Ok(());
@@ -1447,6 +1598,13 @@ impl Play {
         })
     }
 
+    /// Whether `bytes` starts as a world file of this game: the saves of the other games stay
+    /// out of the save picker.
+    #[must_use]
+    pub fn is_world_of_this_game(&self, bytes: &[u8]) -> bool {
+        world_file::is_of(self.game.kind, bytes)
+    }
+
     /// "Abrir Mundo" with the file that the front end read: a new game in the world of
     /// the file, which also takes its difficulty. For a file that is not a world, the
     /// original shows string `0xE008` and the game goes on. A world file of the original
@@ -1474,7 +1632,7 @@ impl Play {
             Err(error) => {
                 self.log.push(format!("Abrir Mundo: {error}"));
                 let mut lines = wrap(self.string(world_file::NOT_A_WORLD), DIALOG_LINE_LENGTH);
-                lines.push("Aceptar: Enter".to_owned());
+                lines.push(INFORMATION_KEYS.to_owned());
                 self.open_dialog(lines, DialogKind::Information);
             }
         }
@@ -1998,6 +2156,12 @@ impl Play {
         self.mentions_by_name.get(&name.to_uppercase()).copied()
     }
 
+    /// The names of people that the texts do not write in capitals, for the mentions.
+    #[must_use]
+    pub fn written_names(&self) -> &'static [WrittenNames] {
+        &da_enhancements::of(&self.game).speakers.written_names
+    }
+
     /// One line about the game: zone, hero cell, health, weapon and tick length.
     #[must_use]
     pub fn status(&self) -> String {
@@ -2169,13 +2333,20 @@ impl Play {
                 self.log.push(line);
             }
             Action::TestItems => {
-                state.world.inventory.extend(TEST_ITEMS);
+                state
+                    .world
+                    .inventory
+                    .extend_from_slice(match self.game.kind {
+                        GameKind::Indy => &INDY_TEST_ITEMS,
+                        GameKind::Yoda => &YODA_TEST_ITEMS,
+                    });
                 self.log_inventory();
             }
             Action::GiveMap => {
                 let inventory = &mut state.world.inventory;
-                inventory.retain(|&item| item != map_view::LOCATOR);
-                inventory.insert(0, map_view::LOCATOR);
+                let locator = Rules::of(self.game.kind).locator;
+                inventory.retain(|&item| item != locator);
+                inventory.insert(0, locator);
                 self.log_inventory();
             }
             Action::Inventory => self.log_inventory(),
@@ -2238,12 +2409,15 @@ impl Play {
                     self.walk_ticks,
                 );
             }
-            if outcome.command == Command::Pause {
+            let paused = outcome.state.controls.paused;
+            // The game cannot pause during a start scene, and the front end asks again.
+            if outcome.command == Command::Pause && paused != self.sounds_paused {
+                self.sounds_paused = paused;
                 // Not in the original, which plays on during its pause (user request,
                 // 2026-12-15): the sounds and the music wait.
-                self.audio.set_paused(outcome.state.controls.paused);
+                self.audio.set_paused(paused);
                 self.log.push(
-                    if outcome.state.controls.paused {
+                    if paused {
                         "paused (press P to go on)"
                     } else {
                         "not paused"
@@ -2295,7 +2469,13 @@ impl Play {
             for event in &outcome.events {
                 if let Event::GameEnded { end } = *event {
                     let games_won = &mut self.world_options.games_won;
-                    *games_won = end.games_won_after(*games_won);
+                    *games_won = Rules::of(self.game.kind).games_won_after(end, *games_won);
+                    let score = outcome
+                        .state
+                        .controls
+                        .end_screen
+                        .and_then(|screen| screen.score);
+                    self.yoda_record.game_ended(end, *games_won, score);
                     self.profile_changes += 1;
                     if end == GameEnd::Won {
                         self.log.push(format!("game won: {games_won} games won"));
@@ -2303,7 +2483,9 @@ impl Play {
                 }
             }
         }
-        if let Some(text) = self.lock_thoughts.thought(outcomes, self.journal.entries())
+        if let Some(text) = self
+            .lock_thoughts
+            .thought(&self.game, outcomes, self.journal.entries())
             && let Some(session) = self.session.as_mut()
         {
             lock_thoughts::think(session.state_mut(), text);
@@ -2316,6 +2498,28 @@ impl Play {
     #[must_use]
     pub fn games_won(&self) -> u16 {
         self.world_options.games_won
+    }
+
+    /// Sets the count of won games for the next worlds, for a test of the worlds that come
+    /// late.
+    pub fn set_games_won(&mut self, games_won: u16) {
+        self.world_options.games_won = games_won;
+    }
+
+    /// What is left of the charge of the weapon, and a full charge.
+    #[must_use]
+    pub fn weapon_charge(&self) -> Option<(u16, u16)> {
+        self.session
+            .as_ref()?
+            .state()
+            .world
+            .weapon_charge(&self.game)
+    }
+
+    /// The numbers of the "Statistics" dialog, which only Yoda Stories has.
+    #[must_use]
+    pub fn statistics(&self) -> Option<Statistics> {
+        (self.game.kind == GameKind::Yoda).then_some(self.yoda_record.statistics)
     }
 }
 
@@ -2361,7 +2565,7 @@ fn mentions_by_name(game: &GameData) -> std::collections::HashMap<String, u16> {
             items.entry(name.to_uppercase()).or_insert(tile);
         }
     }
-    for item in &da_enhancements::original().item_names {
+    for item in &da_enhancements::of(game).item_names {
         items.entry(item.name.clone()).or_insert(item.tile);
     }
     items
@@ -2653,9 +2857,10 @@ mod tests {
         play.set_world_size(9);
         assert_eq!(play.world_size(), 3);
         play.start(0).unwrap();
-        play.session.as_mut().unwrap().state_mut().world.inventory = vec![1, map_view::LOCATOR];
+        let locator = Rules::of(play.game().kind).locator;
+        play.session.as_mut().unwrap().state_mut().world.inventory = vec![1, locator];
         tap(&mut play, Action::GiveMap);
-        assert_eq!(play.inventory(), [map_view::LOCATOR, 1]);
+        assert_eq!(play.inventory(), [locator, 1]);
     }
 
     /// The steps of the edge slide are script waits of one tick: each end of a wait shows
@@ -2824,7 +3029,7 @@ mod tests {
     #[test]
     fn the_profile_keeps_the_language_choice() {
         let mut play = Play::new(test_game::game(), 0);
-        assert_eq!(play.language_choice(), LanguageChoice::System);
+        assert_eq!(play.language_choice(), LanguageChoice::Automatic);
         let changes = play.profile_changes();
         play.set_language_choice(LanguageChoice::Fixed(Language::Spanish));
         assert_eq!(play.profile_changes(), changes + 1);
