@@ -9,7 +9,7 @@ use crate::a11y::{A11yNode, A11yRole};
 use crate::hud_geometry::{HealthState, health_state};
 use crate::input::detect::InputKind;
 use crate::layout::{LayoutKind, Part as Region};
-use crate::theme::{FontRole, faded, gold, panel, rgba, text};
+use crate::theme::{CAPS_DROP_EM, FontRole, faded, gold, panel, rgba, text};
 use crate::{Dash, DrawItem, Image, Paint, PointF, RectF, Shape, Stroke, TextStyle, TextureId};
 
 /// Regions lower than this show health and weapon on one line.
@@ -249,12 +249,13 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     );
     if let (Some((end, mid)), false) = (label_end, use_symbols.is_empty()) {
         let gap = ctx.px(HINT_GAP);
-        let end = ctx.symbols(&mut items, &use_symbols, end + gap, mid, HINT_GAP);
         let to_equip_text = Text {
             color: label_color,
             ..label_text(ctx, da_i18n::text("hud-to-equip"), z.label, look)
-        }
-        .max((text_x + text_w - end - gap).max(0.0));
+        };
+        let capitals_mid = mid - to_equip_text.style.size_px * CAPS_DROP_EM;
+        let end = ctx.symbols(&mut items, &use_symbols, end + gap, capitals_mid, HINT_GAP);
+        let to_equip_text = to_equip_text.max((text_x + text_w - end - gap).max(0.0));
         items.push(ctx.text(end + gap, mid, to_equip_text));
     }
     out.push_part(part_id::HEALTH, outset(rect, ctx.px(12.0)), items);
