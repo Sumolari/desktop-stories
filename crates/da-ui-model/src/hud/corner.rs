@@ -129,7 +129,7 @@ fn corner_button(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>, button: &But
 fn lit_glow(skin: Skin) -> Rgba {
     match skin {
         Skin::Expedition | Skin::Neutral => rgba(217, 164, 65, 0.8),
-        Skin::Blade => rgba(120, 205, 255, 0.8),
+        Skin::DeepSpace => rgba(120, 205, 255, 0.8),
     }
 }
 

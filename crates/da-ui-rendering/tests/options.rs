@@ -115,7 +115,7 @@ fn draw_values(
         opener,
     });
     if values.invincible.is_some() {
-        Skin::Blade.paint(std::slice::from_mut(&mut out.part));
+        Skin::DeepSpace.paint(std::slice::from_mut(&mut out.part));
     }
     #[expect(
         clippy::cast_possible_truncation,

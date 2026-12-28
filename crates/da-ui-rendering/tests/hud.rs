@@ -680,7 +680,7 @@ fn hud_yoda_speech() {
         &|_| None,
         &people,
     );
-    let size = |width, height, dpr| Viewport::new(width, height, dpr).with_skin(Skin::Blade);
+    let size = |width, height, dpr| Viewport::new(width, height, dpr).with_skin(Skin::DeepSpace);
     for (name, viewport, state) in [
         (
             "hud-yoda-speech-person-1440x900",

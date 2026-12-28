@@ -21,8 +21,8 @@ pub enum Skin {
     /// Leather, parchment and brass: *Desktop Adventures*.
     #[default]
     Expedition,
-    /// Dark steel, pale data cards and a green blade: *Yoda Stories*.
-    Blade,
+    /// Dark blue panels, pale data cards and light blue accents: *Yoda Stories*.
+    DeepSpace,
     /// Graphite, for the screens before a game is known.
     Neutral,
 }
@@ -55,12 +55,13 @@ struct Tones {
     accent_lift: f32,
 }
 
-const BLADE: Tones = Tones {
-    neutral_hue: 198.0,
-    neutral_saturation: [1.35, 0.6, 0.27],
-    accent_hue: 102.0,
-    accent_saturation: 0.92,
-    accent_lift: 0.04,
+/// It makes `gold::GOLD` the light blue `#62BFFF` (the user, 2026-12-28).
+const DEEP_SPACE: Tones = Tones {
+    neutral_hue: 226.0,
+    neutral_saturation: [1.65, 0.6, 0.3],
+    accent_hue: 204.5,
+    accent_saturation: 1.5,
+    accent_lift: 0.139,
 };
 
 const NEUTRAL: Tones = Tones {
@@ -77,14 +78,14 @@ impl Skin {
     pub const fn of(game: GameKind) -> Self {
         match game {
             GameKind::Indy => Self::Expedition,
-            GameKind::Yoda => Self::Blade,
+            GameKind::Yoda => Self::DeepSpace,
         }
     }
 
     const fn tones(self) -> Option<&'static Tones> {
         match self {
             Self::Expedition => None,
-            Self::Blade => Some(&BLADE),
+            Self::DeepSpace => Some(&DEEP_SPACE),
             Self::Neutral => Some(&NEUTRAL),
         }
     }
@@ -94,7 +95,7 @@ impl Skin {
     pub const fn other_game(self) -> Option<GameKind> {
         match self {
             Self::Expedition => Some(GameKind::Yoda),
-            Self::Blade => Some(GameKind::Indy),
+            Self::DeepSpace => Some(GameKind::Indy),
             Self::Neutral => None,
         }
     }
@@ -282,10 +283,10 @@ mod tests {
 
     #[test]
     fn a_skin_moves_the_warm_colors_and_keeps_the_others() {
-        let blade = Skin::of(GameKind::Yoda);
-        let accent = blade.color(gold::GOLD);
-        assert!(accent.g > accent.r && accent.g > accent.b, "{accent:?}");
-        let page = blade.color(panel::P0);
+        let space = Skin::of(GameKind::Yoda);
+        let accent = space.color(gold::GOLD);
+        assert_eq!(accent, Rgba::rgb(0x62, 0xBF, 0xFF));
+        let page = space.color(panel::P0);
         assert!(page.b > page.r, "{page:?}");
         for kept in [
             danger::FILL,
@@ -295,14 +296,14 @@ mod tests {
             Rgba::rgb(0xFF, 0xFF, 0x00),
             Rgba::rgb(0, 0, 0),
         ] {
-            assert_eq!(blade.color(kept), kept);
+            assert_eq!(space.color(kept), kept);
         }
-        assert_eq!(blade.color(gold::BAND).a, gold::BAND.a);
+        assert_eq!(space.color(gold::BAND).a, gold::BAND.a);
     }
 
     #[test]
     fn texts_stay_easy_to_read() {
-        for skin in [Skin::Expedition, Skin::Blade, Skin::Neutral] {
+        for skin in [Skin::Expedition, Skin::DeepSpace, Skin::Neutral] {
             for (words, ground) in [
                 (text::LIGHT, panel::P0),
                 (text::MUTED, panel::P3),

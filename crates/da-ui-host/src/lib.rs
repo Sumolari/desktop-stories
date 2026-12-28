@@ -992,7 +992,7 @@ fn journal_art(skin: Skin) -> Option<Texture> {
         Skin::Expedition | Skin::Neutral => {
             include_bytes!("../../da-ui-rendering/art/journal.png")
         }
-        Skin::Blade => include_bytes!("../../da-ui-rendering/art/holocron.png"),
+        Skin::DeepSpace => include_bytes!("../../da-ui-rendering/art/holocron.png"),
     };
     let pixmap = tiny_skia::Pixmap::decode_png(png).ok()?;
     let rgba = pixmap

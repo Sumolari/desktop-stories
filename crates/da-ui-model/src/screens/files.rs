@@ -1105,7 +1105,7 @@ mod tests {
         screen.given = ready();
         assert_eq!(page(&mut screen), panel::P0);
         screen.given.game = Some(GameKind::Yoda);
-        assert_eq!(page(&mut screen), Skin::Blade.color(panel::P0));
+        assert_eq!(page(&mut screen), Skin::DeepSpace.color(panel::P0));
         assert_ne!(neutral, panel::P0);
     }
 

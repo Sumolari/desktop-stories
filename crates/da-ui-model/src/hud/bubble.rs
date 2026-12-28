@@ -90,7 +90,7 @@ struct Look {
 
 impl Look {
     fn of(skin: Skin) -> Self {
-        if skin == Skin::Blade {
+        if skin == Skin::DeepSpace {
             return Self {
                 font: [18.0, 20.0],
                 weight: Some(500),
@@ -353,7 +353,7 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     });
     let paper_rect = RectF::new(place.left as f32 * at, place.top as f32 * at, width, height);
     let tip_x = place.tip_x as f32 * at;
-    let mut items = if ctx.skin() == Skin::Blade {
+    let mut items = if ctx.skin() == Skin::DeepSpace {
         let reach = (CHEVRON * z) as f32 * at;
         let tip_y = if place.below {
             paper_rect.y - reach
@@ -492,7 +492,7 @@ pub(crate) fn chevron_shape(paper_rect: RectF, tip_x: f32, below: bool, k: f32) 
 /// The outline of the paper on `rect`, as one polygon: the torn paper of `.parchment`, or a
 /// data card with cut corners.
 pub(crate) fn paper_outline(skin: Skin, rect: RectF) -> Vec<PointF> {
-    if skin == Skin::Blade {
+    if skin == Skin::DeepSpace {
         let cut = rect.width.min(rect.height) * CARD_CUT;
         let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
         return vec![

@@ -82,7 +82,7 @@ const YELLOW: Rgba = Rgba::rgb(0xF2, 0xD6, 0x4B);
 fn size(skin: Skin) -> (f32, f32) {
     match skin {
         Skin::Expedition | Skin::Neutral => shapes::SIZE,
-        Skin::Blade => receding::SIZE,
+        Skin::DeepSpace => receding::SIZE,
     }
 }
 
@@ -91,7 +91,7 @@ fn items(place: RectF, skin: Skin) -> Vec<DrawItem> {
     match skin {
         Skin::Expedition => growing(place, &FIRE),
         Skin::Neutral => growing(place, &STEEL),
-        Skin::Blade => receding(place, YELLOW),
+        Skin::DeepSpace => receding(place, YELLOW),
     }
 }
 
