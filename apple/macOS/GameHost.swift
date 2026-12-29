@@ -153,8 +153,8 @@ final class GameHost: NSObject {
                 playGame(world.game, .chosen(world))
             case .playSave(let save):
                 playGame(save.game, .save(save))
-            case .restartGame:
-                // Only Share files of tvOS asks for it.
+            case .restartGame, .sendLink:
+                // Only Share files of tvOS and iOS asks for them.
                 break
             case .exportSave(let name, _):
                 let save = GameFiles.savesFolder.appendingPathComponent(name)

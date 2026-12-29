@@ -260,9 +260,9 @@ final class GameViewController: GCEventViewController {
                 playOtherGame(save.game, start: .save(save))
             case .restartGame:
                 restart()
-            case .openFile, .changeFiles, .exportSave, .openUrl, .fullscreen,
+            case .openFile, .changeFiles, .exportSave, .sendLink, .openUrl, .fullscreen,
                  .copyText, .quit, .minimize:
-                // The TV has no file box, browser, windows or pasteboard, and an app does
+                // The TV has no file box, share sheet, browser, windows or pasteboard, and an app does
                 // not quit itself.
                 break
             }
