@@ -180,6 +180,8 @@ struct Shot {
     details: Option<usize>,
     /// The Siri Remote has the focus on the tabs.
     on_tabs: bool,
+    /// The state of the lift on the Apple TV.
+    look: FocusLook,
     language: Language,
 }
 
@@ -197,10 +199,7 @@ fn draw(shot: &Shot) -> Pixmap {
     let prompts = journal_prompts(shot.input, &table, PadFamily::Xbox, KeyStyle::Names);
     let map = fake_map();
     let (lines, requests) = fake_journal();
-    let look = shot.viewport.tv.then_some(FocusLook {
-        pull: (0.0, 0.0),
-        rise: 1.0,
-    });
+    let look = shot.viewport.tv.then_some(shot.look);
     let view = JournalView {
         layout: &layout,
         painter: &painter,
@@ -272,6 +271,10 @@ fn computer(section: Section) -> Shot {
         section,
         details: None,
         on_tabs: false,
+        look: FocusLook {
+            pull: (0.0, 0.0),
+            rise: 1.0,
+        },
         language: Language::English,
     }
 }
@@ -410,21 +413,30 @@ fn map_on_a_tv() {
 }
 
 /// The open tab and the window are one surface: the pixels at the two sides of their join are
-/// the same, in each form and for each tab (the user, 2026-12-29).
+/// the same, in each form and for each tab, also while the focused tab grows and moves with the
+/// thumb (the user, 2026-12-29).
 #[test]
 fn the_open_tab_goes_on_into_the_window() {
     for section in Section::ALL {
-        let on_tabs = Shot {
-            on_tabs: true,
-            ..tv(section)
-        };
-        for shot in [
+        let mut shots = vec![
             computer(section),
             phone(section),
             wide_phone(section),
             tv(section),
-            on_tabs,
-        ] {
+        ];
+        let looks = [
+            ((0.0, 0.0), 1.0),
+            ((0.0, 0.0), 0.0),
+            ((0.0, 0.0), 0.4),
+            ((1.0, 1.0), 1.0),
+            ((-1.0, -1.0), 1.0),
+        ];
+        shots.extend(looks.map(|(pull, rise)| Shot {
+            on_tabs: true,
+            look: FocusLook { pull, rise },
+            ..tv(section)
+        }));
+        for shot in shots {
             let pixels = draw(&shot);
             let layout = compute_layout(shot.viewport.with_skin(Skin::DeepSpace));
             let frame = Frame::new(&layout);
@@ -440,7 +452,9 @@ fn the_open_tab_goes_on_into_the_window() {
                     .map(|x| [(x, bottom - period / 2), (x, bottom + period / 2)])
                     .collect()
             } else {
-                (top + 5..bottom - 5)
+                // The thumb moves the edges of the tab.
+                let inset = if shot.on_tabs { 14 } else { 5 };
+                (top + inset..bottom - inset)
                     .map(|y| [(right - 3, y), (right + 2, y)])
                     .collect()
             };
@@ -453,8 +467,9 @@ fn the_open_tab_goes_on_into_the_window() {
                 let step = one.iter().zip(other).map(|(a, b)| a.abs_diff(b)).max();
                 assert!(
                     step <= Some(9),
-                    "{kind:?} {section:?} on tabs {}: {one:?} at {a:?}, {other:?} at {b:?}",
-                    shot.on_tabs
+                    "{kind:?} {section:?} on tabs {} {:?}: {one:?} at {a:?}, {other:?} at {b:?}",
+                    shot.on_tabs,
+                    shot.look
                 );
             }
         }

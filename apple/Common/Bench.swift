@@ -344,7 +344,7 @@ final class PerfLog {
 /// their start times in seconds are in `steps`. `--perf-screens`: the same for Options
 /// and Help (`perf-screens:` lines), and `--perf-dialogs` for New game, Load game, Save
 /// and About (`perf-dialogs:` lines); `--perf-options-dialogs` opens them over Options. `--perf-pictures` writes a picture of each screen
-/// that opened to Caches (`perf-<step>.png`); the times are then not valid. The work of a frame does not count the wait for a free
+/// that opened, and of each step of the journal, to Caches (`perf-<step>.png`); the times are then not valid. The work of a frame does not count the wait for a free
 /// drawable (the display and the GPU are behind); `wait` gives it. `--perf-gpu` also
 /// waits for the GPU after each draw and gives its time (`gpu`); `--perf-passes` gives the
 /// GPU time of each pass of the slow frames (`perf-passes:` lines). The frame rate can then
@@ -533,8 +533,9 @@ final class PerfScript {
             report()
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--perf-pictures"),
-               steps[index].name.hasSuffix("open") {
-                let name = steps[index].name.replacingOccurrences(of: " ", with: "-")
+               label == "perf-journal" || steps[index].name.hasSuffix("open") {
+                let name = steps[index].name.replacingOccurrences(of: ",", with: "")
+                    .replacingOccurrences(of: " ", with: "-")
                 GameSession.writeSnapshot(of: game, to: "perf-\(name).png")
             }
             #endif
