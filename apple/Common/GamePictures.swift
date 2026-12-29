@@ -17,15 +17,16 @@ enum GamePictures {
     }
 
     /// The icon of `game`, or the icons of the two games side by side, `size` high, in one color.
-    static func icons(for game: UiGame?, size: CGFloat, color: CGColor) -> CALayer {
+    /// With no color, the icon has its own colors: the game has its needed files.
+    static func icons(for game: UiGame?, size: CGFloat, color: CGColor?) -> CALayer {
         let shown = game.map { [$0] } ?? games
         let all = CALayer()
         for (index, game) in shown.enumerated() {
             let icon = CALayer()
-            for shape in gameIcon(game: game) {
+            for shape in gameIcon(game: game, colored: color == nil) {
                 let layer = CAShapeLayer()
                 layer.path = path(of: shape, scale: size / units)
-                layer.fillColor = color
+                layer.fillColor = color ?? shape.color.map { self.color($0, for: nil) }
                 icon.addSublayer(layer)
             }
             icon.frame = CGRect(

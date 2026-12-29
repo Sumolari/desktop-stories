@@ -40,13 +40,26 @@ func gameTitle(_ text: String, color: UIColor = Palette.title) -> NSAttributedSt
 
 /// The icon of a game, or of the two games side by side.
 final class GameIcon: UIView {
-    init(game: UiGame?, size: CGFloat, color: UIColor) {
+    private let game: UiGame?
+    private let size: CGFloat
+    private var picture = CALayer()
+
+    /// `color`: nil for the colors of the icon, when the game has its needed files.
+    init(game: UiGame?, size: CGFloat, color: UIColor?) {
+        self.game = game
+        self.size = size
         super.init(frame: .zero)
-        layer.addSublayer(GamePictures.icons(for: game, size: size, color: color.cgColor))
+        paint(color)
         NSLayoutConstraint.activate([
             widthAnchor.constraint(equalToConstant: GamePictures.width(for: game, size: size)),
             heightAnchor.constraint(equalToConstant: size),
         ])
+    }
+
+    func paint(_ color: UIColor?) {
+        picture.removeFromSuperlayer()
+        picture = GamePictures.icons(for: game, size: size, color: color?.cgColor)
+        layer.addSublayer(picture)
     }
 
     @available(*, unavailable)

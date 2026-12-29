@@ -150,9 +150,6 @@ export function createFilesScreen({ root, debug, onPlay, onCancel, language }) {
     for (const [name, color] of Object.entries(COLORS)) {
       style.setProperty(`--${name}`, WebGame.skin_color(game ?? "", color));
     }
-    for (const name of GAMES) {
-      $(`icon-${name}`).toggleAttribute("hidden", Boolean(game) && game !== name);
-    }
     root.classList.toggle("mixed", mixed);
     const drop = mixed ? "apple-files-mixed-drop" : "web-files-drop";
     $("drop-title").textContent = game ? gameName(game) : text(words, drop);
@@ -170,6 +167,32 @@ export function createFilesScreen({ root, debug, onPlay, onCancel, language }) {
     icon.removeAttribute("hidden");
     icon.setAttribute("aria-hidden", "true");
     return icon;
+  }
+
+  /** The icon of a game that has its needed files. */
+  function coloredIcon(game) {
+    const icon = gameIcon(game);
+    const parts = WebGame.colored_icon(game);
+    const paths = parts.filter((_, index) => index % 2 === 0).map((shape, index) => {
+      const path = document.createElementNS(SVG, "path");
+      path.setAttribute("d", shape);
+      path.setAttribute("fill", parts[2 * index + 1]);
+      return path;
+    });
+    icon.replaceChildren(...paths);
+    return icon;
+  }
+
+  /** The icon of the drop place: with its colors when the game has its needed files. */
+  function showDropIcon(game, complete) {
+    for (const name of GAMES) {
+      $(`icon-${name}`).toggleAttribute("hidden", complete || (Boolean(game) && game !== name));
+    }
+    root.querySelector(".game-icons .colored")?.remove();
+    if (!complete) return;
+    const icon = coloredIcon(game);
+    icon.classList.add("colored");
+    root.querySelector(".game-icons").append(icon);
   }
 
   const element = (name, words, className = "") =>
@@ -211,7 +234,7 @@ export function createFilesScreen({ root, debug, onPlay, onCancel, language }) {
       const { list } = choice;
       use.addEventListener("click", () => take(list, game));
       card.append(
-        gameIcon(game),
+        coloredIcon(game),
         element("h2", gameName(game)),
         element("p", contents.filter(Boolean).join(", "), "muted"),
         use,
@@ -298,7 +321,9 @@ export function createFilesScreen({ root, debug, onPlay, onCancel, language }) {
         return item;
       }),
     );
-    $("play").disabled = !(game && data() && program());
+    const complete = Boolean(game && data() && program());
+    showDropIcon(game, complete);
+    $("play").disabled = !complete;
   }
 
   function showError(message) {

@@ -134,6 +134,7 @@ final class FilesView: NSView {
     /// Shows the files that the player gave until now, and an error, if any.
     func show(_ state: FilesState) {
         let given = state.given
+        drop.complete = given.ready
         data.show(.needed(given.data, in: given))
         program.show(.needed(given.program, in: given))
         sounds.show(given.sounds > 0 ? .count(Int(given.sounds)) : .optional)
@@ -216,14 +217,27 @@ private func label(_ text: String, _ font: NSFont, _ color: NSColor,
 
 /// The icon of a game, or of the two games side by side.
 private final class GameIcon: NSView {
-    init(game: UiGame?, size: CGFloat, color: NSColor) {
+    private let game: UiGame?
+    private let size: CGFloat
+    private var picture = CALayer()
+
+    /// `color`: nil for the colors of the icon, when the game has its needed files.
+    init(game: UiGame?, size: CGFloat, color: NSColor?) {
+        self.game = game
+        self.size = size
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.addSublayer(GamePictures.icons(for: game, size: size, color: color.cgColor))
+        paint(color)
         NSLayoutConstraint.activate([
             widthAnchor.constraint(equalToConstant: GamePictures.width(for: game, size: size)),
             heightAnchor.constraint(equalToConstant: size),
         ])
+    }
+
+    func paint(_ color: NSColor?) {
+        picture.removeFromSuperlayer()
+        picture = GamePictures.icons(for: game, size: size, color: color?.cgColor)
+        layer?.addSublayer(picture)
     }
 
     @available(*, unavailable)
@@ -255,7 +269,7 @@ private final class GameCard: NSView {
         let space = NSView()
         space.setContentHuggingPriority(.init(1), for: .vertical)
         let column = NSStackView(
-            views: [GameIcon(game: game, size: 64, color: Palette.accent(of: game)), name, contents, space, use])
+            views: [GameIcon(game: game, size: 64, color: nil), name, contents, space, use])
         column.orientation = .vertical
         column.spacing = 12
         column.setCustomSpacing(0, after: contents)
@@ -281,6 +295,9 @@ private final class GameCard: NSView {
 /// The drop place: a dashed frame with a folder, the words, and the Choose button.
 private final class DropPlace: NSView {
     private let border = CAShapeLayer()
+    private let icon = GameIcon(game: Palette.game, size: 40, color: Palette.gold)
+    /// The game has its needed files: its icon has its colors.
+    var complete = false { didSet { icon.paint(complete ? nil : Palette.gold) } }
     let choose = GameButton(title: Texts.text("apple-files-choose"), primary: true)
     var highlighted = false { didSet { update() } }
 
@@ -292,7 +309,6 @@ private final class DropPlace: NSView {
         border.lineWidth = 2
         border.lineDashPattern = [8, 6]
         layer?.addSublayer(border)
-        let icon = GameIcon(game: Palette.game, size: 40, color: Palette.gold)
         let title = label(
             Palette.game?.name ?? (kind == .mixed
                 ? Texts.text("apple-files-mixed-drop") : Texts.text("apple-files-drop-folder")),

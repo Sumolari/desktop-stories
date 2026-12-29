@@ -194,6 +194,7 @@ final class FilesView: UIView, UIDropInteractionDelegate {
     /// Shows the files that the player gave until now, and an error, if any.
     func show(_ state: FilesState) {
         let given = state.given
+        drop.complete = given.ready
         data.show(.needed(given.data, in: given))
         program.show(.needed(given.program, in: given))
         sounds.show(given.sounds > 0 ? .count(Int(given.sounds)) : .optional)
@@ -284,7 +285,7 @@ private final class GameCard: UIView {
         let spaceHeight = space.heightAnchor.constraint(equalToConstant: 12)
         spaceHeight.priority = .init(700)
         let column = UIStackView(arrangedSubviews: [
-            GameIcon(game: game, size: 64, color: Palette.accent(of: game)), name, contents, space, use,
+            GameIcon(game: game, size: 64, color: nil), name, contents, space, use,
         ])
         column.axis = .vertical
         column.alignment = .center
@@ -311,6 +312,9 @@ private final class GameCard: UIView {
 /// The drop place: a dashed frame with a folder and the words. A tap opens the file box.
 private final class DropPlace: UIControl {
     private let border = CAShapeLayer()
+    private let icon = GameIcon(game: Palette.game, size: 40, color: Palette.gold)
+    /// The game has its needed files: its icon has its colors.
+    var complete = false { didSet { icon.paint(complete ? nil : Palette.gold) } }
     /// Files are dragged over the screen.
     var dropping = false { didSet { update() } }
 
@@ -321,7 +325,6 @@ private final class DropPlace: UIControl {
         border.lineWidth = 2
         border.lineDashPattern = [8, 6]
         layer.addSublayer(border)
-        let icon = GameIcon(game: Palette.game, size: 40, color: Palette.gold)
         let choose = Texts.text(
             kind == .mixed ? "apple-files-mixed-choose" : "apple-files-choose-folder")
         let title = gameLabel(

@@ -482,6 +482,19 @@ impl WebGame {
         css_color(skin.color(Rgba { r, g, b, a: 255 }))
     }
 
+    /// The icon of `game` (a name of [`Self::game_of_files`]) in its colors: the SVG path and the
+    /// color of each shape in turn, in a box of 24 × 24.
+    #[must_use]
+    pub fn colored_icon(game: &str) -> Vec<String> {
+        let kind = GAMES.iter().find(|(name, _)| *name == game);
+        kind.map_or_else(Vec::new, |&(_, kind)| {
+            da_ui_model::game_icon::colored(kind)
+                .into_iter()
+                .flat_map(|(shape, color)| [shape.path.to_owned(), css_color(color)])
+                .collect()
+        })
+    }
+
     /// The CSS `cursor` value for the canvas.
     #[must_use]
     pub fn ui_cursor(&self) -> String {
@@ -1327,6 +1340,7 @@ mod tests {
         assert_eq!(game("desktop.da_").as_deref(), Some("indy"));
         assert_eq!(game("push.wav"), None);
         assert_eq!(WebGame::skin_color("indy", "#d9a441"), "#d9a441");
+        assert_eq!(WebGame::colored_icon("yoda").len(), 6);
         assert_ne!(WebGame::skin_color("yoda", "#d9a441"), "#d9a441");
         assert_ne!(WebGame::skin_color("", "#d9a441"), "#d9a441");
     }

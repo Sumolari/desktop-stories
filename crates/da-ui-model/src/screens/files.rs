@@ -463,14 +463,7 @@ impl FilesScreen {
             ));
             let middle = x + width / 2.0;
             let mut y = top + CARD_PADDING;
-            draw.game_icon(
-                game,
-                game_color(game),
-                CARD_ICON,
-                middle - CARD_ICON / 2.0,
-                y,
-            );
-            draw.own.extend(draw.items.pop());
+            draw.colored_icon(game, CARD_ICON, middle - CARD_ICON / 2.0, y);
             y += CARD_ICON + CARD_GAP;
             let mut name = draw.words(game_name(game), FontRole::Ui, 20.0, game_color(game));
             name.style.weight = 700;
@@ -560,6 +553,9 @@ impl FilesScreen {
             None => {
                 draw.game_icon(GameKind::Indy, gold::GOLD, icon, middle - 48.0, y);
                 draw.game_icon(GameKind::Yoda, gold::GOLD, icon, middle + 8.0, y);
+            }
+            Some(game) if self.given.ready() => {
+                draw.colored_icon(game, icon, middle - 20.0, y);
             }
             Some(game) => draw.game_icon(game, gold::GOLD, icon, middle - 20.0, y),
         }
@@ -924,7 +920,13 @@ impl Drawing<'_> {
         }
     }
 
-    /// The icon of a game, `size` CSS px high and wide.
+    /// The icon of a game with all its needed files, `size` CSS px high and wide.
+    fn colored_icon(&mut self, game: GameKind, size: f32, x: f32, y: f32) {
+        let place = self.device(RectF::new(x, y, size, size));
+        self.items.extend(game_icon::colored_items(game, place));
+    }
+
+    /// The icon of a game in one color, `size` CSS px high and wide.
     fn game_icon(&mut self, game: GameKind, color: Rgba, size: f32, x: f32, y: f32) {
         let unit = size / game_icon::SIZE;
         let place =

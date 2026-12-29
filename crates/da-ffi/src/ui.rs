@@ -186,6 +186,8 @@ pub fn skin_color(game: Option<UiGame>, rgb: u32) -> u32 {
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct UiIconShape {
     pub steps: Vec<UiPathStep>,
+    /// `0xRRGGBB`; `None` in an icon of one color.
+    pub color: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
@@ -210,14 +212,26 @@ pub enum UiPathStep {
     Close,
 }
 
-/// The shapes of the icon of `game`, from the back to the front.
+/// The shapes of the icon of `game`, from the back to the front, in one color or `colored`.
 #[must_use]
 #[uniffi::export]
-pub fn game_icon(game: UiGame) -> Vec<UiIconShape> {
+pub fn game_icon(game: UiGame, colored: bool) -> Vec<UiIconShape> {
+    use da_ui_model::game_icon;
+    let shapes: Vec<_> = if colored {
+        let rgb = |Rgba { r, g, b, .. }: Rgba| u32::from_be_bytes([0, r, g, b]);
+        let shapes = game_icon::colored(game.into()).into_iter();
+        shapes
+            .map(|(shape, color)| (shape, Some(rgb(color))))
+            .collect()
+    } else {
+        let shapes = game_icon::shapes(game.into()).iter();
+        shapes.map(|&shape| (shape, None)).collect()
+    };
     let point = |at: PointF| UiPathPoint { x: at.x, y: at.y };
-    da_ui_model::game_icon::shapes(game.into())
-        .iter()
-        .map(|shape| UiIconShape {
+    shapes
+        .into_iter()
+        .map(|(shape, color)| UiIconShape {
+            color,
             steps: shape
                 .commands(|at| at)
                 .into_iter()
