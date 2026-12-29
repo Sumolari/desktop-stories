@@ -23,7 +23,7 @@ import { WebGame, wasmMemoryBytes } from "./app/wasm.js";
 import { addFile, loadServedFiles, servedNeededFiles, serveWorldFiles } from "./app/files.js";
 import { keepFiles, keptFiles, notePlayed } from "./app/kept-files.js";
 import * as audio from "./app/audio.js";
-import { endKeptWorld, keepWorld, keptWorld } from "./app/autosave.js";
+import { startGame, startNewGameNext } from "./app/autosave.js";
 import { createFilesScreen } from "./app/files-screen.js";
 import { pageLanguage, text } from "./app/texts.js";
 import { createUiHost } from "./app/ui-host.js";
@@ -132,7 +132,7 @@ async function playChangedFiles(screen, files) {
     screen.showError(text(screen.language(), "web-files-error", { error: error.message ?? error }));
     return;
   }
-  endKeptWorld();
+  startNewGameNext();
   const page = new URL(location.href);
   if (!page.searchParams.has("ask-for-files")) return location.reload();
   page.searchParams.delete("ask-for-files");
@@ -197,15 +197,13 @@ if (!game) {
 }
 
 /** The start of the original: a game in a new world, without a key. The browser plays the
- * sounds only after the first click or key on the page. After a reload, the game that the
- * page kept goes on (app/autosave.js). */
-function startProgram() {
+ * sounds only after the first click or key on the page. After a reload, the last game goes
+ * on (app/autosave.js). */
+async function startProgram() {
   keepScreenOn(log);
-  const kept = bench ? null : keptWorld(game);
   try {
     if (bench) bench.start();
-    else if (kept) game.open_world(kept, performance.now());
-    else game.start_world();
+    else await startGame(game, log);
   } catch (error) {
     showStop(error?.stack ?? String(error));
   }
@@ -328,14 +326,15 @@ window.addEventListener("focus", () => {
 document.addEventListener("visibilitychange", () => {
   if (!game) return;
   game.set_minimized(document.hidden || changingFiles);
-  if (document.hidden && !bench) keepWorld(game, performance.now(), true);
+  if (document.hidden) host?.leave();
+  else host?.back();
 });
 // Closing the page is the end of the program (the MIDILoad guard of DESKADV.INI).
 window.addEventListener("pagehide", () => {
   if (!game) return;
+  host?.leave();
   game.exit();
   saveProfile();
-  if (!bench) keepWorld(game, performance.now(), true);
 });
 
 window.addEventListener("gamepadconnected", (event) => {
@@ -456,7 +455,6 @@ function runFrame(time) {
   serveWorldFiles(game);
   timed("audio", () => audio.playAudio(game, time));
   saveProfile();
-  if (!bench) keepWorld(game, time);
   for (const line of game.take_log()) log(line);
   if (debug) countFrame(time, start);
   bench?.frame(time, performance.now() - start, game.ui_frame_parts());

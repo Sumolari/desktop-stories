@@ -37,6 +37,34 @@ function then(work, log) {
   return queue;
 }
 
+/** All saves of the page, in no order. */
+export async function readSaves() {
+  await queue;
+  return (await withStore("readonly", (store) => store.getAll())) ?? [];
+}
+
+/** The name and the date of the last autosave that this page wrote. */
+let kept = { name: null, modified: 0 };
+
+/** The date of the last write of the autosave `name` by this page. */
+export const writtenDate = (name) => (kept.name === name ? kept.modified : null);
+
+const same = (a, b) => a.length === b.length && a.every((byte, at) => byte === b[at]);
+
+/**
+ * Writes an autosave. When the save is there with another date than `known`, another page
+ * changed it: gives false, and the save stays.
+ */
+export async function putAutosave({ name, modified, known, bytes }) {
+  let free = true;
+  await withStore("readwrite", async (store) => {
+    const old = await finished(store.get(name));
+    free = !old || old.modified === known || same(old.bytes, bytes);
+    return free ? store.put({ name, modified, bytes, picture: null, pictureModified: 0 }) : null;
+  });
+  return free;
+}
+
 /**
  * Serves one request of the UI about the saves; gives false for another request. `done()`
  * runs after a list reaches the game (the page then draws a frame).
@@ -73,6 +101,19 @@ export function serveSaveRequest(game, request, { log, done }) {
           ),
         log,
       );
+      return true;
+    }
+    case "keepGame": {
+      const bytes = request.bytes;
+      const opened = request.modified;
+      then(async () => {
+        const modified = Date.now();
+        if (await putAutosave({ name, modified, known: writtenDate(name) ?? opened, bytes })) {
+          kept = { name, modified };
+        } else {
+          game.ui_use_new_autosave();
+        }
+      }, log);
       return true;
     }
     case "deleteSave":

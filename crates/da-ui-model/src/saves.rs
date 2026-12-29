@@ -11,6 +11,7 @@ use std::sync::Arc;
 use da_frontend::{RgbImage, WorldSummary};
 
 use crate::TextureId;
+use crate::autosave::{AutosaveFile, is_autosave};
 use crate::ui::GamePicture;
 
 /// The side of a thumbnail in pixels: the game area (288 px) at half size.
@@ -108,6 +109,11 @@ pub struct SaveRow {
 }
 
 impl SaveRow {
+    #[must_use]
+    pub fn is_autosave(&self) -> bool {
+        is_autosave(&self.name)
+    }
+
     /// The UI still has to read the file (for the label, and the picture if none).
     #[must_use]
     pub const fn needs_reading(&self) -> bool {
@@ -121,6 +127,10 @@ pub struct Saves {
     /// Shared: the UI compares the screens of each frame with a copy of the last ones, and
     /// a row holds the bytes of its file.
     rows: Arc<Vec<SaveRow>>,
+    /// The rows that the list shows, as places in `rows`: no autosaves in Save.
+    shown: Vec<usize>,
+    /// The autosave that the player opened, until [`Self::take_opened`].
+    opened: Option<AutosaveFile>,
     /// The names of the saves of the other game, which the list does not show.
     other_names: Vec<String>,
     /// The host gave the list at least once.
@@ -128,8 +138,8 @@ pub struct Saves {
     next_version: u64,
     /// The pictures that the host has: (row, version).
     uploaded: Vec<(usize, u64)>,
-    /// The row that the footer buttons use: in Save, 0 is "New save" and `n` is save
-    /// `n - 1`; in Open, `n` is save `n`.
+    /// The row that the footer buttons use: in Save, 0 is "New save" and `n` is shown save
+    /// `n - 1`; in Open, `n` is shown save `n`.
     pub(crate) selected: usize,
     /// The name for the next file that the game saves (a replaced save), else a new name.
     target: Option<String>,
@@ -187,6 +197,7 @@ impl Saves {
             });
         }
         self.rows = Arc::new(rows);
+        self.show_rows();
         self.uploaded.clear();
         self.listed = true;
         // A save that is gone (deleted): the row at its place, or the last row.
@@ -196,6 +207,42 @@ impl Saves {
         if let Some(name) = selected_name {
             self.select_name(&name, self.saving);
         }
+    }
+
+    fn show_rows(&mut self) {
+        let shows = |row: &SaveRow| !(self.saving && row.is_autosave());
+        let rows = self.rows.iter().enumerate();
+        self.shown = rows
+            .filter(|(_, row)| shows(row))
+            .map(|(at, _)| at)
+            .collect();
+    }
+
+    /// The save at place `index` of the list, and its place in [`Self::rows`].
+    #[must_use]
+    pub fn shown_row(&self, index: usize) -> Option<(usize, &SaveRow)> {
+        let at = *self.shown.get(index)?;
+        Some((at, self.rows.get(at)?))
+    }
+
+    /// Notes that the game opens the selected save: an autosave goes on in its file.
+    pub fn note_opened(&mut self) {
+        self.opened = self
+            .selected_save(false)
+            .filter(|row| row.is_autosave())
+            .map(|row| AutosaveFile {
+                name: row.name.clone(),
+                modified_ms: Some(row.modified_ms),
+            });
+    }
+
+    /// The game opens the autosave `file`.
+    pub fn set_opened(&mut self, file: AutosaveFile) {
+        self.opened = Some(file);
+    }
+
+    pub const fn take_opened(&mut self) -> Option<AutosaveFile> {
+        self.opened.take()
     }
 
     /// The first row that the UI still has to read.
@@ -309,10 +356,8 @@ impl Saves {
         self.target = name;
     }
 
-    /// The row of the save `name`.
-    #[must_use]
-    pub fn index_of(&self, name: &str) -> Option<usize> {
-        self.rows.iter().position(|row| row.name == name)
+    fn index_of(&self, name: &str) -> Option<usize> {
+        self.shown.iter().position(|&at| self.rows[at].name == name)
     }
 
     /// The save of the selected row, if it is a save: in Save (`saving`), row 0 is "New
@@ -324,7 +369,7 @@ impl Saves {
         } else {
             self.selected
         };
-        self.rows.get(index)
+        self.shown_row(index).map(|(_, row)| row)
     }
 
     fn selected_name(&self, saving: bool) -> Option<&str> {
@@ -341,14 +386,14 @@ impl Saves {
     /// The count of rows of the picker: the saves, and "New save" in Save.
     #[must_use]
     pub fn row_count(&self, saving: bool) -> usize {
-        self.rows.len() + usize::from(saving)
+        self.shown.len() + usize::from(saving)
     }
 
-    /// The picker opens: the first row is selected ("New save", or the newest save).
     /// The picker opens: Save (`saving`) or Open, on the first row.
     pub fn open(&mut self, saving: bool) {
         self.saving = saving;
         self.selected = 0;
+        self.show_rows();
     }
 
     /// The picker shows Save, else Open.
@@ -481,6 +526,29 @@ mod tests {
         saves.set_target(Some("MINE.WLD".to_owned()));
         assert_eq!(saves.take_target(), "MINE.WLD");
         assert_eq!(saves.take_target(), "SAVE0008.WLD");
+    }
+
+    #[test]
+    fn autosaves_are_only_in_open() {
+        let mut saves = Saves::default();
+        saves.set(vec![file("A.WLD", 10), file("AUTO0000000A.WLD", 20)], 0);
+        saves.open(false);
+        assert_eq!(saves.row_count(false), 2);
+        saves.note_opened();
+        let opened = saves.take_opened().expect("an autosave");
+        assert_eq!(
+            (opened.name.as_str(), opened.modified_ms),
+            ("AUTO0000000A.WLD", Some(20))
+        );
+        assert_eq!(saves.take_opened(), None);
+        saves.select(1, false);
+        saves.note_opened();
+        assert_eq!(saves.take_opened(), None, "a save of the player");
+        saves.open(true);
+        assert_eq!(saves.row_count(true), 2, "New save and A");
+        saves.select(1, true);
+        let selected = saves.selected_save(true).map(|row| row.name.as_str());
+        assert_eq!(selected, Some("A.WLD"));
     }
 
     /// The play time shows in minutes under an hour, else in hours and minutes.

@@ -88,6 +88,7 @@ use da_frontend::{
 use da_input::{Change, Device, Transition, w3c_key};
 
 use crate::a11y::{A11yAction, A11yNode, A11yRole, A11yTree, ScrollDirection};
+use crate::autosave::{Autosave, AutosaveFile, Moment};
 use crate::dialogs::DialogId;
 use crate::fog::{GameWalls, PlayCanvas, SideRegion, ring_walls};
 use crate::hit::{HitMap, Hover};
@@ -271,6 +272,14 @@ pub enum HostRequest {
         name: String,
         bytes: Vec<u8>,
         picture: Option<SavePicture>,
+    },
+    /// Write `bytes` into the autosave `name`, with no thumbnail ([`crate::autosave`]). When
+    /// the file is there with a date that is not `modified_ms` and not that of the last write
+    /// of the host, do not write: call [`Ui::use_new_autosave`].
+    KeepGame {
+        name: String,
+        bytes: Vec<u8>,
+        modified_ms: Option<i64>,
     },
     /// Delete the save `name` and its thumbnail. A [`Self::ListSaves`] follows.
     DeleteSave { name: String },
@@ -459,6 +468,7 @@ pub struct Ui {
     system_language: da_i18n::Language,
     /// The files that the game uses (see [`Self::set_game_files`]).
     game_files: Option<Given>,
+    autosave: Autosave,
 }
 
 /// The safe area of tvOS in points (the margins that the TV may cut off), for the TV debug
@@ -526,6 +536,7 @@ impl Ui {
             banner: None,
             system_language: da_i18n::Language::English,
             game_files: None,
+            autosave: Autosave::default(),
             atlas_tiles: Vec::new(),
             atlas_new: Vec::new(),
             mods: Mods::default(),
@@ -592,6 +603,40 @@ impl Ui {
     /// not call it.
     pub fn set_game_files(&mut self, files: Given) {
         self.game_files = Some(files);
+    }
+
+    /// Opens the autosave `file` with its `bytes` at the start of the program: the game goes
+    /// on in that file.
+    pub fn continue_game(
+        &mut self,
+        play: &mut Play,
+        file: AutosaveFile,
+        bytes: &[u8],
+        time: Duration,
+    ) {
+        self.modal.dialogs.saves_mut().set_opened(file);
+        play.open_world(bytes, time);
+    }
+
+    /// The game in play has an autosave from now on ([`crate::autosave`]).
+    pub const fn turn_on_autosave(&mut self) {
+        self.autosave.turn_on();
+    }
+
+    /// The requests of the autosave: call it after each frame.
+    pub fn autosave(
+        &mut self,
+        play: &mut Play,
+        moment: Moment,
+        time: Duration,
+    ) -> Vec<HostRequest> {
+        let opened = self.modal.dialogs.saves_mut().take_opened();
+        self.autosave.follow(play, opened, moment, time)
+    }
+
+    /// The answer to a [`HostRequest::KeepGame`] whose file another program changed.
+    pub fn use_new_autosave(&mut self) {
+        self.autosave.use_new_file();
     }
 
     /// Tells that the device is a touch screen with a keyboard, a mouse or a trackpad (an

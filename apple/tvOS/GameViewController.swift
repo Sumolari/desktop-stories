@@ -57,7 +57,7 @@ final class GameViewController: GCEventViewController {
                 daw: try Data(contentsOf: data), exe: try Data(contentsOf: program), firstZone: 0)
             let session = GameSession(
                 game: game, files: files, platform: .tvOs, touchScreen: false,
-                finePointer: false, keepsGame: true)
+                finePointer: false, goesOn: true)
             session.serveRequests = { [weak self] in self?.serveRequests() }
             hideMissingFiles()
             self.session = session
@@ -125,8 +125,8 @@ final class GameViewController: GCEventViewController {
         controllerUserInteractionEnabled = false
     }
 
-    /// Restart of Share files: the game in progress stays in the kept game, and a new game
-    /// starts with the game files that are there now. It runs after the frame that asked.
+    /// Restart of Share files: the game in progress goes on with the game files that are
+    /// there now. It runs after the frame that asked.
     private func restart() {
         DispatchQueue.main.async { [self] in
             displayLink?.invalidate()
@@ -164,7 +164,7 @@ final class GameViewController: GCEventViewController {
     func setActive(_ active: Bool) {
         session?.setActive(active)
         if !active {
-            session?.keepGame(now: GameSession.now, at: true)
+            session?.leave()
         }
     }
 
@@ -172,7 +172,7 @@ final class GameViewController: GCEventViewController {
         session?.setMinimized(background)
         if background {
             session?.saveProfile()
-            session?.keepGame(now: GameSession.now, at: true)
+            session?.leave()
             CloudFiles.shared?.sync()
         }
     }

@@ -77,6 +77,10 @@ struct GameFiles {
     /// The saved games: the save picker lists this folder. On iOS it is in Documents, which
     /// the Files app and the Finder show.
     static var savesFolder: URL {
+        if askForFiles {
+            return FileManager.default.temporaryDirectory
+                .appendingPathComponent("TestSaves", isDirectory: true)
+        }
         #if os(iOS)
         let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let folder = base.appendingPathComponent("Saves", isDirectory: true)
@@ -85,6 +89,14 @@ struct GameFiles {
         #endif
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder
+    }
+
+    /// Earlier versions kept only the last game, in a file of its own: it becomes an autosave.
+    static func moveKeptGame() {
+        let name = String(format: "AUTO%08X.WLD", UInt32.random(in: .min ... .max))
+        try? FileManager.default.moveItem(
+            at: appSupport.appendingPathComponent("kept-game.wld"),
+            to: savesFolder.appendingPathComponent(name))
     }
 
     /// The thumbnails of the saves: a cache, which the UI makes again when it is gone.

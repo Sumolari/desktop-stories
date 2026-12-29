@@ -46,14 +46,13 @@ final class GameSession {
 
     /// Starts the game and the Rust UI. `touchScreen` tells that the main pointer is a
     /// touch screen, and `finePointer` that the device has a mouse or a trackpad. With
-    /// `keepsGame`, the game goes on after the system stops the app (`keepGame`).
+    /// `goesOn`, the last game goes on, else a new world starts. Both have an autosave.
     init(game: Game, files: GameFiles, platform: UiPlatform, touchScreen: Bool,
-         finePointer: Bool, keepsGame: Bool = false) {
+         finePointer: Bool, goesOn: Bool) {
         self.game = game
         bench = Bench.fromArguments(game: game)
         perfLog = PerfLog.fromArguments(game: game)
         perfScript = PerfScript.fromArguments(game: game)
-        self.keepsGame = keepsGame && bench == nil && Playtest.folder == nil
         let profile = (try? String(contentsOf: GameFiles.profileURL, encoding: .utf8)) ?? ""
         game.loadProfile(text: profile)
         savedProfileChanges = game.profileChanges()
@@ -83,14 +82,9 @@ final class GameSession {
             }
         } else if let bench {
             bench.start(now: Self.now)
-        } else if self.keepsGame, let bytes = try? Data(contentsOf: Self.keptGameURL),
-                  game.isWorldOfThisGame(bytes: bytes) {
-            game.openWorld(bytes: bytes, timeMs: Self.now)
-            keptBytes = bytes
-            print("kept game: opened (\(bytes.count) bytes)")
         } else {
-            // The original starts a game in a new world at its start, without a key.
-            try? game.startWorld()
+            GameFiles.moveKeptGame()
+            game.uiStartGame(goesOn: goesOn, timeMs: Self.now)
         }
         // The output started at launch (`AudioOutput.prepare`): it plays from the first frame.
         audio = AudioOutput.take()
@@ -174,19 +168,14 @@ final class GameSession {
         if perfScript?.frame(now: now) != true {
             pads.poll(game: game, timeMs: now)
         }
-        drew = game.uiFrame(timeMs: now)
-        guard drew, !gpu else { return nil }
+        guard game.uiFrame(timeMs: now), !gpu else { return nil }
         return game.uiCpuFrame()
     }
-
-    /// The last frame had new pixels.
-    private var drew = false
 
     /// The last part of a frame, after the host served the requests: the profile and the
     /// log, and the debug tools.
     func finishFrame(now: Double) {
         keepScreenOn(!paused)
-        keepGame(now: now)
         bench?.frameDone()
         perfLog?.frameDone()
         perfScript?.frameDone()
@@ -288,57 +277,12 @@ final class GameSession {
         #endif
     }
 
-    // MARK: Kept game
+    // MARK: End
 
-    /// The game goes on after the system stops the app (not in the original): the app keeps
-    /// the world file of "Guardar Mundo" (with the journal) in this file, and opens it at
-    /// the next start in place of a new world. iOS can stop an app in the background at
-    /// any time, with no event before.
-    static var keptGameURL: URL {
-        GameFiles.appSupport.appendingPathComponent("kept-game.wld")
-    }
-
-    /// The time between two writes of the kept game, in ms.
-    private static let keepInterval = 5000.0
-    /// The world file takes about 3 ms on the Apple TV HD: a frame with no new pixels and no
-    /// scene that waits for the next frame (`uiSceneWaits`) makes it, unless the frames drew
-    /// for this long.
-    private static let keepLatest = 3 * keepInterval
-    private let keepsGame: Bool
-    private var lastKeep = -Double.infinity
-    private var keptBytes: Data?
-    /// The writes of the kept game in play: a write on the main thread took a frame on the
-    /// Apple TV HD.
-    private static let keepQueue = DispatchQueue(label: "kept game", qos: .utility)
-
-    /// Keeps the world file every `keepInterval`, and at once with `once` (when the app
-    /// goes to the background or ends: then the write is done before the return). The game
-    /// cannot be saved at all times (a speech, a zone change, the end of a world): then the
-    /// last kept file stays.
-    func keepGame(now: Double, at once: Bool = false) {
-        // The first frames of a world are slow already; the world is new or just read.
-        if lastKeep == -Double.infinity && !once {
-            lastKeep = now
-            return
-        }
-        let idle = !drew && !game.uiSceneWaits()
-        let due = (idle && now - lastKeep >= Self.keepInterval) || now - lastKeep >= Self.keepLatest
-        guard keepsGame, once || due else { return }
-        lastKeep = now
-        guard let bytes = game.worldFileNow(), bytes != keptBytes else { return }
-        keptBytes = bytes
-        let write = {
-            do {
-                try bytes.write(to: Self.keptGameURL, options: .atomic)
-            } catch {
-                print("kept game: not written (\(error))")
-            }
-        }
-        if once {
-            Self.keepQueue.sync(execute: write)
-        } else {
-            Self.keepQueue.async(execute: write)
-        }
+    /// Writes the autosave now: iOS and tvOS can stop an app in the background at any time,
+    /// with no event before.
+    func leave() {
+        game.uiLeave(timeMs: Self.now)
     }
 
     func saveProfile() {
@@ -352,7 +296,7 @@ final class GameSession {
             NotificationCenter.default.removeObserver(languageObserver)
         }
         keepScreenOn(false)
-        keepGame(now: Self.now, at: true)
+        leave()
         audio?.stop()
         game.exit()
         saveProfile()

@@ -17,11 +17,13 @@
 
 pub mod game_folders;
 pub mod save_folder;
+pub mod save_worker;
 
 use std::rc::Rc;
 
 use accesskit::{ActionRequest, TreeUpdate};
 use da_frontend::Play;
+use da_ui_model::autosave::{AutosaveFile, Moment};
 use da_ui_model::input::InputEvent;
 use da_ui_model::layout::Viewport;
 use da_ui_model::skin::Skin;
@@ -31,6 +33,7 @@ use da_ui_rendering::fog::FogRenderer;
 use da_ui_rendering::gpu::surface::SurfaceOutput;
 use da_ui_rendering::hud::Painter;
 use da_ui_rendering::{AnyRenderer, CpuRenderer, GpuRenderer, Renderer, Text, Texture};
+use save_worker::Report;
 
 /// The tiles in a row of the GPU tile atlas: 2048 pixels, the texture side that the GPU
 /// back end needs at least ([`da_ui_rendering::select::MIN_TEXTURE_SIDE`]).
@@ -151,10 +154,7 @@ pub struct UiHost {
     measure_passes: bool,
     /// With [`UiHost::set_measure_gpu`]: the passes of the last draw and their GPU ms.
     last_passes: String,
-    saves: Option<save_folder::SaveFolder>,
-    /// The list of the saves that a thread reads (`HostRequest::ListSaves`): the read of
-    /// each save file was 3 ms of the first game frame on the Apple TV HD.
-    listing: Option<std::sync::mpsc::Receiver<Vec<da_ui_model::saves::SaveFile>>>,
+    saves: Option<save_worker::SaveWorker>,
     first: FirstScene,
     /// A scene that waits one frame for the level of its new blur
     /// ([`GpuRenderer::prepare_backdrop`]).
@@ -196,7 +196,6 @@ impl UiHost {
             measure_passes: false,
             last_passes: String::new(),
             saves: None,
-            listing: None,
             first: FirstScene::None,
             prepared: None,
             blacks: (0, 0),
@@ -217,39 +216,78 @@ impl UiHost {
     /// The saves of this host are in `folder`; `utc_offset_minutes` is its time zone. Call
     /// it before the first frame.
     pub fn set_save_folder(&mut self, folder: save_folder::SaveFolder, utc_offset_minutes: i32) {
-        self.saves = Some(folder);
+        match save_worker::SaveWorker::start(folder) {
+            Ok(worker) => self.saves = Some(worker),
+            Err(error) => self.log.push(format!("saves: {error}")),
+        }
         self.utc_offset_minutes = utc_offset_minutes;
     }
 
     /// The saves folder of [`Self::set_save_folder`].
     #[must_use]
-    pub const fn save_folder(&self) -> Option<&save_folder::SaveFolder> {
-        self.saves.as_ref()
+    pub fn save_folder(&self) -> Option<&save_folder::SaveFolder> {
+        self.saves.as_ref().map(save_worker::SaveWorker::folder)
+    }
+
+    /// Starts the game of the program, with autosaves: with `goes_on`, the newest autosave of
+    /// this game in the saves folder goes on. Else, or with none, a new world starts, as in
+    /// the original.
+    pub fn start_game(&mut self, play: &mut Play, goes_on: bool, time: std::time::Duration) {
+        let fits = |bytes: &[u8]| {
+            play.is_world_of_this_game(bytes) && play.world_file_summary(bytes).is_some()
+        };
+        let newest = self
+            .save_folder()
+            .filter(|_| goes_on)
+            .and_then(|folder| folder.newest_autosave(fits));
+        self.ui.turn_on_autosave();
+        if let Some((file, bytes)) = newest {
+            self.continue_game(play, file, &bytes, time);
+        } else if let Err(error) = play.start_world() {
+            self.log.push(format!("no new world: {error}"));
+        }
+    }
+
+    /// The game goes on from the autosave `file`.
+    pub fn continue_game(
+        &mut self,
+        play: &mut Play,
+        file: AutosaveFile,
+        bytes: &[u8],
+        time: std::time::Duration,
+    ) {
+        self.ui.turn_on_autosave();
+        self.ui.continue_game(play, file, bytes, time);
+    }
+
+    /// Writes the autosave now, before the program ends or the system can stop it. With a
+    /// saves folder, the file is there at the return; else serve the requests.
+    pub fn leave(&mut self, play: &mut Play, time: std::time::Duration) {
+        self.autosave(play, Moment::Leave, time);
+        let Some(saves) = &self.saves else {
+            return;
+        };
+        saves.wait();
+        if self.take_reports() {
+            self.autosave(play, Moment::Leave, time);
+            if let Some(saves) = &self.saves {
+                saves.wait();
+            }
+        }
+    }
+
+    fn autosave(&mut self, play: &mut Play, moment: Moment, time: std::time::Duration) {
+        for request in self.ui.autosave(play, moment, time) {
+            if let Some(request) = self.serve_save(request) {
+                self.requests.push(request);
+            }
+        }
     }
 
     /// Reads the saves folder again (another program changed it).
     pub fn reload_saves(&mut self) {
-        self.list_saves();
-    }
-
-    /// Starts a read of the list of the saves on a thread ([`Self::take_listing`] gives it
-    /// to the UI); with no thread, reads it now.
-    fn list_saves(&mut self) {
-        let Some(folder) = &self.saves else {
-            return;
-        };
-        let (send, receive) = std::sync::mpsc::channel();
-        let reader = folder.clone();
-        let spawned = std::thread::Builder::new()
-            .name("save list".to_owned())
-            .spawn(move || {
-                let _ = send.send(reader.list());
-            });
-        if spawned.is_ok() {
-            self.listing = Some(receive);
-        } else {
-            self.listing = None;
-            self.ui.set_saves(folder.list(), self.utc_offset_minutes);
+        if let Some(saves) = &self.saves {
+            saves.list();
         }
     }
 
@@ -262,32 +300,28 @@ impl UiHost {
             }
             return None;
         }
-        let Some(folder) = &self.saves else {
+        let Some(saves) = &self.saves else {
             return Some(request);
         };
-        let failed = match request {
-            HostRequest::ListSaves => {
-                self.list_saves();
-                Ok(())
-            }
+        match request {
+            HostRequest::ListSaves => saves.list(),
             HostRequest::WriteSave {
                 name,
                 bytes,
                 picture,
-            } => folder.write(&name, &bytes, picture.as_ref()),
-            HostRequest::DeleteSave { name } => folder.delete(&name),
+            } => saves.write(name, bytes, picture),
+            HostRequest::KeepGame {
+                name,
+                bytes,
+                modified_ms,
+            } => saves.keep(name, bytes, modified_ms),
+            HostRequest::DeleteSave { name } => saves.delete(name),
             HostRequest::CacheSavePicture {
                 name,
                 modified_ms,
                 picture,
-            } => {
-                folder.cache_picture(&name, modified_ms, &picture);
-                Ok(())
-            }
+            } => saves.cache_picture(name, modified_ms, picture),
             request => return Some(request),
-        };
-        if let Err(error) = failed {
-            self.log.push(format!("saves: {error}"));
         }
         None
     }
@@ -415,11 +449,22 @@ impl UiHost {
     /// Runs the UI and the game to `time` and draws the frame if it changed. Gives whether
     /// the host has new pixels: on the CPU path, show [`Self::dirty`] then.
     pub fn frame(&mut self, play: &mut Play, time: std::time::Duration) -> bool {
+        let shown = self.draw_frame(play, time);
+        let moment = if shown || self.scene_waits() {
+            Moment::Busy
+        } else {
+            Moment::Idle
+        };
+        self.autosave(play, moment, time);
+        shown
+    }
+
+    fn draw_frame(&mut self, play: &mut Play, time: std::time::Duration) -> bool {
         self.timing.last = [0.0; 5];
         self.timing.last_warm = 0.0;
         self.timing.last_wait = 0.0;
         self.timing.last_gpu = 0.0;
-        self.take_listing();
+        self.take_reports();
         let start = (self.clock)();
         let out = self.ui.frame(play, time);
         self.timing.frames += 1;
@@ -720,23 +765,27 @@ impl UiHost {
         std::mem::take(&mut self.log)
     }
 
-    /// Keeps the requests that the last input made (for example `OpenFile`), so that the
-    /// host serves them in the event of the press: a browser shows a file box only then.
-    /// Gives the UI the list of the saves when the thread has read it.
-    fn take_listing(&mut self) {
-        let Some(listing) = &self.listing else {
-            return;
+    /// Takes what the thread of the saves did. Gives whether the game needs a new autosave.
+    fn take_reports(&mut self) -> bool {
+        let Some(saves) = &self.saves else {
+            return false;
         };
-        match listing.try_recv() {
-            Ok(files) => {
-                self.listing = None;
-                self.ui.set_saves(files, self.utc_offset_minutes);
+        let mut taken = false;
+        while let Some(report) = saves.report() {
+            match report {
+                Report::Listed(files) => self.ui.set_saves(files, self.utc_offset_minutes),
+                Report::AutosaveTaken => {
+                    self.ui.use_new_autosave();
+                    taken = true;
+                }
+                Report::Failed(error) => self.log.push(format!("saves: {error}")),
             }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.listing = None,
         }
+        taken
     }
 
+    /// Keeps the requests that the last input made (for example `OpenFile`), so that the
+    /// host serves them in the event of the press: a browser shows a file box only then.
     fn take_event_requests(&mut self) {
         for request in self.ui.take_requests() {
             if let Some(request) = self.serve_save(request) {
@@ -1047,17 +1096,15 @@ mod tests {
         let mut host = UiHost::new(Platform::MacOs, || 0.0, false);
         host.set_save_folder(folder, 0);
         host.reload_saves();
-        assert!(host.listing.is_some(), "a thread reads the list");
         assert!(!host.ui().dialogs().saves().listed());
         let deadline = Instant::now() + Duration::from_secs(10);
         while !host.ui().dialogs().saves().listed() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(1));
-            host.take_listing();
+            host.take_reports();
         }
         let saves = host.ui().dialogs().saves();
         assert!(saves.listed());
         assert_eq!(saves.rows().len(), 1);
-        assert!(host.listing.is_none());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -10,7 +10,8 @@ import { WebGame } from "./wasm.js";
 import { downloadFile } from "./files.js";
 import { onSoundFontNote, retrySoundFont, setMuted, startAudio } from "./audio.js";
 import { createA11yMirror } from "./a11y-mirror.js";
-import { serveSaveRequest } from "./saves-store.js";
+import { serveSaveRequest, writtenDate } from "./saves-store.js";
+import { forgetLastAutosave, keepLastAutosave } from "./autosave.js";
 
 /**
  * Makes the host in `container` (an element that fills the window), with the hidden input
@@ -140,8 +141,15 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
     }
   }
 
-  function serveRequests() {
+  /** The page goes to the background or ends: the browser can stop it now. */
+  function leave() {
+    game.ui_leave(performance.now());
+    serveRequests(true);
+  }
+
+  function serveRequests(leaving = false) {
     for (const request of game.ui_take_requests()) {
+      if (leaving && request.kind === "keepGame") keepLastAutosave(request, writtenDate(request.name));
       if (serveSaveRequest(game, request, { log, done: frameNow })) {
         request.free();
         continue;
@@ -380,6 +388,8 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
         game.ui_gamepad(pad.index, pad.id, buttons, Float32Array.from(pad.axes), time);
       }
     },
+    leave,
+    back: forgetLastAutosave,
     gamepadRemoved(index) {
       game.ui_gamepad_removed(index, performance.now());
     },

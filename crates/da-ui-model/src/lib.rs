@@ -13,6 +13,7 @@
 //! [`Damage`].
 
 pub mod a11y;
+pub mod autosave;
 pub mod dialogs;
 pub mod focus_look;
 pub mod fog;

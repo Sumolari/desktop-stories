@@ -653,12 +653,6 @@ impl Game {
         self.lock().play.set_minimized(minimized);
     }
 
-    /// Whether `bytes` is a world file of this game, and not of an other one.
-    #[must_use]
-    pub fn is_world_of_this_game(&self, bytes: &[u8]) -> bool {
-        self.lock().play.is_world_of_this_game(bytes)
-    }
-
     /// "Abrir Mundo" with the bytes of the file that the player chose.
     pub fn open_world(&self, bytes: &[u8], time_ms: f64) {
         self.lock().play.open_world(bytes, duration(time_ms));

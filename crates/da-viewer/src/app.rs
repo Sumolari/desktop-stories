@@ -138,10 +138,17 @@ const fn platform() -> Platform {
     }
 }
 
+/// The game of a new [`App`].
+pub struct FirstGame {
+    pub play: Play,
+    /// The last game goes on, else a new world starts.
+    pub goes_on: bool,
+}
+
 impl App {
     pub fn new(
         sdl: &sdl3::Sdl,
-        mut play: Play,
+        FirstGame { mut play, goes_on }: FirstGame,
         inputs: Inputs,
         profile: Profile,
         data_folder: PathBuf,
@@ -161,9 +168,10 @@ impl App {
         }
         let languages: Vec<String> = sys_locale::get_locales().collect();
         host.ui_mut().set_system_languages(&languages);
-        // The original starts a game in a new world at its start, without a key.
-        if let Err(error) = play.start_world() {
-            eprintln!("no new world: {error}");
+        if options.perf {
+            play.start_world()?;
+        } else {
+            host.start_game(&mut play, goes_on, now());
         }
         let gpu = if options.cpu {
             Err("--cpu".to_owned())
@@ -336,6 +344,7 @@ impl App {
             eprintln!("the place of the window: {error}");
         }
         let mut play = lock(&self.play);
+        self.host.leave(&mut play, now());
         play.exit();
         self.profile.save(&play);
         drop(play);
@@ -508,6 +517,7 @@ impl App {
                 // Share files.
                 | HostRequest::ListSaves
                 | HostRequest::WriteSave { .. }
+                | HostRequest::KeepGame { .. }
                 | HostRequest::DeleteSave { .. }
                 | HostRequest::CacheSavePicture { .. }
                 | HostRequest::UploadSavePicture(_)

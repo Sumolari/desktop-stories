@@ -58,6 +58,7 @@ fn a_game_saves_from_the_app_menu_and_opens_in_a_new_game() {
     }
     run(&game, 5060, 5100);
     game.ui_take_requests();
+    game.ui_leave(5110.0);
     assert_eq!(game.take_requests(), []);
     let bytes = std::fs::read(root.join("Saves/SAVE0001.WLD")).expect("the new save");
     assert!(bytes.starts_with(b"INDYSAV44"));
@@ -74,7 +75,48 @@ fn a_game_saves_from_the_app_menu_and_opens_in_a_new_game() {
     };
     assert!(place(&game).contains("zone"), "{}", game.status());
     assert_eq!(place(&again), place(&game));
-    assert!(again.world_file_now().is_some());
+    std::fs::remove_dir_all(&root).expect("the test folder");
+}
+
+/// The game that the player leaves goes on at the next start, in the same autosave.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn the_autosave_goes_on_at_the_next_start() {
+    let root = std::env::temp_dir().join(format!("da-ffi-autosave-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let folder = |name: &str| root.join(name).to_string_lossy().into_owned();
+    let start = |goes_on: bool| {
+        let game = game();
+        start_ui(&game);
+        game.ui_set_save_folders(
+            ShareFolders {
+                saves: folder("Saves"),
+                thumbnails: folder("Thumbnails"),
+                game: folder("GameFiles"),
+                bundled_game: None,
+            },
+            0,
+        )
+        .expect("the folders");
+        game.ui_start_game(goes_on, 5000.0);
+        run(&game, 5010, 14_000);
+        game
+    };
+    let files = || {
+        let names = std::fs::read_dir(root.join("Saves")).expect("the saves");
+        names.count()
+    };
+    let first = start(true);
+    let place = first.status();
+    first.ui_leave(14_010.0);
+    assert_eq!(files(), 1);
+    let second = start(true);
+    second.ui_leave(14_010.0);
+    assert_eq!(files(), 1, "the same file");
+    let place_of = |status: &str| status.split(',').next().unwrap_or_default().to_owned();
+    assert_eq!(place_of(&second.status()), place_of(&place));
+    start(false).ui_leave(14_010.0);
+    assert_eq!(files(), 2, "a new world has its own file");
     std::fs::remove_dir_all(&root).expect("the test folder");
 }
 

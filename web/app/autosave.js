@@ -1,55 +1,84 @@
-// The game of the page goes on after a reload (not in the original): the page keeps the
-// world file of "Guardar Mundo" (with the journal) in localStorage, and opens it at the next
-// start in place of a new world. A phone can stop a page in the background at any time and
-// load it again later, with no event before.
-//
-// The page keeps the file every SAVE_MS, and at once when it goes to the background. The
-// game cannot be saved at all times (a speech, a zone change, the end of a world): then the
-// last kept file stays.
+// The start of the game with its autosaves (crates/da-ui-model/src/autosave.rs): the newest
+// autosave of the game goes on after a reload. The page has no time for IndexedDB when it goes
+// away, so it puts the last autosave in localStorage too; the next start moves it to the saves.
 
-const AUTOSAVE_KEY = "DESKADV.AUTOSAVE";
-const SAVE_MS = 5000;
+import { putAutosave, readSaves } from "./saves-store.js";
 
-let lastSave = -Infinity;
-let lastText = null;
-let ended = false;
+const LAST_KEY = "DESKADV.AUTOSAVE";
+const NEW_GAME_KEY = "DESKADV.NEW-GAME";
+const AUTOSAVE_NAME = /^AUTO[0-9A-F]{8}\.WLD$/i;
 
-/** The kept world file, or null when there is none of this game. */
-export function keptWorld(game) {
-  const text = localStorage.getItem(AUTOSAVE_KEY);
-  if (!text) return null;
-  try {
-    const bytes = Uint8Array.from(atob(text), (char) => char.charCodeAt(0));
-    return game.is_world_of_this_game(bytes) ? bytes : null;
-  } catch {
-    localStorage.removeItem(AUTOSAVE_KEY);
-    return null;
-  }
-}
-
-/** Forgets the kept world file, and keeps no other one until the next load of the page. */
-export function endKeptWorld() {
-  ended = true;
-  localStorage.removeItem(AUTOSAVE_KEY);
-}
-
-/** Keeps the world file of the game now; with `now` false, only after SAVE_MS. */
-export function keepWorld(game, time, now = false) {
-  if (ended || (!now && time - lastSave < SAVE_MS)) return;
-  lastSave = time;
-  const bytes = game.world_file_now();
-  if (!bytes) return;
+function toText(bytes) {
   let binary = "";
   const CHUNK = 0x8000;
   for (let at = 0; at < bytes.length; at += CHUNK) {
     binary += String.fromCharCode(...bytes.subarray(at, at + CHUNK));
   }
-  const text = btoa(binary);
-  if (text === lastText) return;
+  return btoa(binary);
+}
+
+const toBytes = (text) => Uint8Array.from(atob(text), (char) => char.charCodeAt(0));
+
+function newName() {
+  const [number] = crypto.getRandomValues(new Uint32Array(1));
+  return `AUTO${number.toString(16).toUpperCase().padStart(8, "0")}.WLD`;
+}
+
+/** The last autosave of the page before. An older version of the page kept only the bytes. */
+function lastAutosave(text) {
+  if (!text.startsWith("{")) return { name: newName(), modified: Date.now(), known: 0, bytes: toBytes(text) };
+  const last = JSON.parse(text);
+  return { ...last, bytes: toBytes(last.text) };
+}
+
+async function storeLastAutosave() {
+  const text = localStorage.getItem(LAST_KEY);
+  if (!text) return;
+  let last;
   try {
-    localStorage.setItem(AUTOSAVE_KEY, text);
-    lastText = text;
+    last = lastAutosave(text);
   } catch {
-    // The storage is full: the last kept file stays.
+    localStorage.removeItem(LAST_KEY);
+    return;
   }
+  if (!(await putAutosave(last))) await putAutosave({ ...last, name: newName(), known: 0 });
+  localStorage.removeItem(LAST_KEY);
+}
+
+/** The next start of the page begins a new world. */
+export function startNewGameNext() {
+  sessionStorage.setItem(NEW_GAME_KEY, "1");
+}
+
+/** Starts the game: its newest autosave goes on, else a new world starts. */
+export async function startGame(game, log) {
+  let newest = null;
+  try {
+    await storeLastAutosave();
+    if (!sessionStorage.getItem(NEW_GAME_KEY)) {
+      const saves = await readSaves();
+      newest = saves
+        .filter(({ name, bytes }) => AUTOSAVE_NAME.test(name) && game.is_world_of_this_game(bytes))
+        .sort((a, b) => b.modified - a.modified)[0];
+    }
+    sessionStorage.removeItem(NEW_GAME_KEY);
+  } catch (error) {
+    log(`autosave: ${error}`);
+  }
+  game.ui_start_game(newest?.name ?? "", newest?.modified ?? 0, newest?.bytes ?? new Uint8Array(), performance.now());
+}
+
+/** Keeps the autosave `request` at once, when the page goes away. */
+export function keepLastAutosave({ name, modified, bytes }, written) {
+  const known = written ?? modified;
+  try {
+    localStorage.setItem(LAST_KEY, JSON.stringify({ name, modified: Date.now(), known, text: toText(bytes) }));
+  } catch {
+    // The storage is full: the last autosave of IndexedDB stays.
+  }
+}
+
+/** The page shows again: IndexedDB has the autosaves. */
+export function forgetLastAutosave() {
+  localStorage.removeItem(LAST_KEY);
 }

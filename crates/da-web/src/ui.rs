@@ -640,6 +640,39 @@ impl WebGame {
         }
     }
 
+    /// Starts the game, with an autosave from now on: the autosave `name` goes on, or with
+    /// empty `bytes` a new world starts, as in the original.
+    pub fn ui_start_game(&mut self, name: String, modified_ms: f64, bytes: &[u8], time_ms: f64) {
+        let WebGame { play, ui, .. } = self;
+        let Some(web) = ui.as_mut() else {
+            return;
+        };
+        let time = duration(time_ms);
+        if bytes.is_empty() {
+            web.start_game(play, false, time);
+        } else {
+            #[expect(clippy::cast_possible_truncation, reason = "a date in ms fits in i64")]
+            let modified_ms = Some(modified_ms as i64);
+            let file = da_ui_model::autosave::AutosaveFile { name, modified_ms };
+            web.continue_game(play, file, bytes, time);
+        }
+    }
+
+    /// The page goes away: a `keepGame` request can follow, for the page to serve at once.
+    pub fn ui_leave(&mut self, time_ms: f64) {
+        let WebGame { play, ui, .. } = self;
+        if let Some(web) = ui.as_mut() {
+            web.leave(play, duration(time_ms));
+        }
+    }
+
+    /// The answer to a `keepGame` request whose save another page changed.
+    pub fn ui_use_new_autosave(&mut self) {
+        if let Some(web) = self.ui.as_mut() {
+            web.ui_mut().use_new_autosave();
+        }
+    }
+
     /// The page read the world file that the player chose after an `openFile` request:
     /// the screens close and the game opens it (in place of [`WebGame::open_world`] while
     /// the Rust UI runs).
@@ -829,6 +862,11 @@ mod request {
         pub modified: f64,
     }
 
+    #[expect(clippy::cast_precision_loss, reason = "a date in ms fits in f64")]
+    const fn date(ms: i64) -> f64 {
+        ms as f64
+    }
+
     impl UiRequest {
         pub(super) fn new(request: HostRequest) -> Option<Self> {
             let mut out = Self {
@@ -868,6 +906,16 @@ mod request {
                     out.picture = picture.map_or_else(Vec::new, |picture| picture.rgba);
                     "writeSave"
                 }
+                HostRequest::KeepGame {
+                    name,
+                    bytes,
+                    modified_ms,
+                } => {
+                    out.name = name;
+                    out.bytes = bytes;
+                    out.modified = modified_ms.map_or(0.0, date);
+                    "keepGame"
+                }
                 HostRequest::DeleteSave { name } => {
                     out.name = name;
                     "deleteSave"
@@ -878,9 +926,7 @@ mod request {
                     picture,
                 } => {
                     out.name = name;
-                    #[expect(clippy::cast_precision_loss, reason = "a date in ms fits in f64")]
-                    let modified = modified_ms as f64;
-                    out.modified = modified;
+                    out.modified = date(modified_ms);
                     out.picture = picture.rgba;
                     "cacheSavePicture"
                 }

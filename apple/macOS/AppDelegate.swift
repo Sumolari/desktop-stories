@@ -45,14 +45,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             showFilesWindow(error: Texts.text("apple-files-cannot-read", String(describing: error)))
             return
         }
-        run(game, files: files, in: makeGameWindow())
+        run(game, files: files, in: makeGameWindow(), goesOn: true)
         closeFilesWindow()
     }
 
     /// Runs `game` in `view`. The search of the help runs on other threads: it stops while
     /// the topics change.
-    private func run(_ game: Game, files: GameFiles, in view: GameView) {
-        let host = GameHost(game: game, files: files, view: view)
+    private func run(_ game: Game, files: GameFiles, in view: GameView, goesOn: Bool) {
+        let host = GameHost(game: game, files: files, view: view, goesOn: goesOn)
         host.changeFiles = { [weak self] in self?.changeFiles() }
         self.host = host
         host.start()
@@ -190,7 +190,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         let view = GameView(frame: window.contentLayoutRect)
         window.contentView = view
         window.makeFirstResponder(view)
-        run(game, files: GameFiles.find() ?? new, in: view)
+        run(game, files: GameFiles.find() ?? new, in: view, goesOn: false)
         closeFilesWindow()
     }
 
@@ -252,6 +252,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     /// The last saves go to iCloud before the app ends, for 5 seconds at most.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let cloud = CloudFiles.shared else { return .terminateNow }
+        host?.session.leave()
         var answered = false
         let answer = {
             guard !answered else { return }

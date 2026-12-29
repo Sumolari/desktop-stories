@@ -431,6 +431,21 @@ impl Game {
         Ok(())
     }
 
+    /// Starts the game, with an autosave from now on: with `goes_on`, the newest autosave of
+    /// this game goes on; else, or with none, a new world starts, as in the original. Call it
+    /// after [`Game::ui_set_save_folders`], in place of [`Game::start_world`].
+    pub fn ui_start_game(&self, goes_on: bool, time_ms: f64) {
+        self.with_ui(|host, inner| {
+            host.start_game(&mut inner.play, goes_on, duration(time_ms));
+        });
+    }
+
+    /// Writes the autosave now, and waits for the writes of the saves: before the program
+    /// ends, or when the system can stop it.
+    pub fn ui_leave(&self, time_ms: f64) {
+        self.with_ui(|host, inner| host.leave(&mut inner.play, duration(time_ms)));
+    }
+
     /// Draws with the GPU on `layer`, the address of the `CAMetalLayer` of the game view
     /// (`Unmanaged.passUnretained(layer).toOpaque()`), at `width × height` device pixels.
     /// Call it on the main thread, before the first frame. Gives the adapter and the back
@@ -718,11 +733,6 @@ impl Game {
         .unwrap_or(false)
     }
 
-    /// Whether a scene waits for the next frame ([`UiHost::scene_waits`]).
-    pub fn ui_scene_waits(&self) -> bool {
-        self.with_ui(|host, _| host.scene_waits()).unwrap_or(false)
-    }
-
     /// The size and the scale of the last frame.
     pub fn ui_frame_size(&self) -> UiFrameSize {
         self.with_ui(|host, _| {
@@ -936,6 +946,7 @@ fn request(request: HostRequest) -> Option<UiRequest> {
         // `ui_take_requests` serves Share files.
         | HostRequest::ListSaves
         | HostRequest::WriteSave { .. }
+        | HostRequest::KeepGame { .. }
         | HostRequest::DeleteSave { .. }
         | HostRequest::CacheSavePicture { .. }
         | HostRequest::UploadSavePicture(_)
@@ -1476,6 +1487,7 @@ mod tests {
             press_key(&game, "Enter", 5020.0);
             game.ui_frame(5030.0);
             game.ui_take_requests();
+            game.ui_leave(5040.0);
             assert!(root.join("Saves/SAVE0001.WLD").is_file());
             std::fs::remove_file(root.join("Saves/SAVE0001.WLD")).expect("the save");
         }

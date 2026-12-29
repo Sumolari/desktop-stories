@@ -63,17 +63,17 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
         do {
             let game = try Game(
                 daw: try Data(contentsOf: data), exe: try Data(contentsOf: program), firstZone: 0)
-            run(game, files: files)
+            run(game, files: files, goesOn: true)
             watchKeyboardsAndPointers()
         } catch {
             showFiles(error: Texts.text("apple-files-cannot-read", String(describing: error)))
         }
     }
 
-    private func run(_ game: Game, files: GameFiles) {
+    private func run(_ game: Game, files: GameFiles, goesOn: Bool) {
         let session = GameSession(
             game: game, files: files, platform: .ios, touchScreen: true,
-            finePointer: Self.hasKeyboardOrPointer, keepsGame: true)
+            finePointer: Self.hasKeyboardOrPointer, goesOn: goesOn)
         session.serveRequests = { [weak self] in self?.serveRequests() }
         self.session = session
         gameView.session = session
@@ -104,8 +104,7 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
         }
     }
 
-    /// Ends the game and starts a new one with the new files, when the game can use them. The
-    /// kept game goes too: it belongs to the old files.
+    /// Ends the game and starts a new one with the new files, when the game can use them.
     private func playNewFiles() {
         let new = GameFiles(folder: GameFiles.newFolder)
         guard let data = new.data, let program = new.program else { return }
@@ -120,8 +119,7 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
         }
         exit()
         session = nil
-        try? FileManager.default.removeItem(at: GameSession.keptGameURL)
-        run(game, files: GameFiles.find() ?? new)
+        run(game, files: GameFiles.find() ?? new, goesOn: false)
     }
 
     /// Starts the first game with the files that the player gave, or that iCloud brought.
@@ -226,7 +224,7 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
     func setActive(_ active: Bool) {
         session?.setActive(active)
         if !active {
-            keepGame()
+            leave()
         }
     }
 
@@ -234,7 +232,7 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
         session?.setMinimized(background)
         if background {
             session?.saveProfile()
-            keepGame()
+            leave()
             syncCloudInBackground()
         }
     }
@@ -250,12 +248,12 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
         }
     }
 
-    /// Writes the kept game now. iOS can stop the app soon after it leaves the screen: the
+    /// Writes the autosave now. iOS can stop the app soon after it leaves the screen: the
     /// background task asks for the time to finish the write.
-    private func keepGame() {
+    private func leave() {
         guard let session else { return }
         let task = UIApplication.shared.beginBackgroundTask(withName: "Keep the game")
-        session.keepGame(now: GameSession.now, at: true)
+        session.leave()
         if task != .invalid {
             UIApplication.shared.endBackgroundTask(task)
         }

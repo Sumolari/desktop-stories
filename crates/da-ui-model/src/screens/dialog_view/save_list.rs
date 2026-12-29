@@ -82,7 +82,7 @@ fn picker_blocks<'a>(
     if saving && dialogs.cannot_save() {
         blocks.push(Block::Note(text::cannot_save()));
     }
-    if saves.rows().is_empty() && !saving {
+    if saves.row_count(saving) == 0 {
         blocks.push(sheet::text(da_i18n::text("saves-empty")));
     } else {
         blocks.push(Block::Slot {
@@ -235,14 +235,15 @@ fn rows(
         } else {
             Some(index)
         };
-        let save = save_index.and_then(|at| saves.rows().get(at));
+        let shown = save_index.and_then(|at| saves.shown_row(at));
+        let save = shown.map(|(_, row)| row);
         let selected = saves.selected == index;
         let visible = place.y + place.height > slot.y && place.y < slot.y + slot.height;
         let name = row_name(save, saves.new_name().as_str());
         if visible {
             let start = out.items.len();
             item_box(&mut out.items, &draw, place, selected, false);
-            let texture = save_index.and_then(|at| saves.texture(at));
+            let texture = shown.and_then(|(at, _)| saves.texture(at));
             let new_name = saves.new_name();
             row_look(
                 &mut out.items,
@@ -329,8 +330,9 @@ pub(super) fn delete_question(
     if let Some(place) = out.slot(DELETE_SLOT) {
         let draw = ctx.draw();
         let index = saves.selected.checked_sub(usize::from(saves.saving()));
-        let save = index.and_then(|at| saves.rows().get(at));
-        let texture = index.and_then(|at| saves.texture(at));
+        let shown = index.and_then(|at| saves.shown_row(at));
+        let save = shown.map(|(_, row)| row);
+        let texture = shown.and_then(|(at, _)| saves.texture(at));
         item_box(&mut out.items, &draw, place, false, false);
         let new_name = saves.new_name();
         row_look(
@@ -406,7 +408,15 @@ fn row_lines(save: Option<&SaveRow>, new_name: &str) -> (String, String) {
                     .clone()
                     .unwrap_or_else(|| da_i18n::text("saves-reading").to_owned())
             };
-            (row.when.clone(), second)
+            if row.is_autosave() {
+                let args = [("label", second.as_str().into())];
+                (
+                    row.when.clone(),
+                    da_i18n::text_with("saves-autosave", &args),
+                )
+            } else {
+                (row.when.clone(), second)
+            }
         }
     }
 }

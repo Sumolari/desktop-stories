@@ -1291,6 +1291,7 @@ impl Dialogs {
                         .filter(|row| !row.broken)
                         .map(|row| row.bytes.clone());
                     if let Some(bytes) = bytes {
+                        self.saves.note_opened();
                         self.world_file_chosen(core, stack, &bytes, time);
                     }
                 }

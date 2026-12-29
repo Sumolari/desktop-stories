@@ -26,9 +26,10 @@ final class GameHost: NSObject {
     /// The clock of all game times, in milliseconds.
     static var now: Double { GameSession.now }
 
-    init(game: Game, files: GameFiles, view: GameView) {
+    init(game: Game, files: GameFiles, view: GameView, goesOn: Bool) {
         session = GameSession(
-            game: game, files: files, platform: .macOs, touchScreen: false, finePointer: true)
+            game: game, files: files, platform: .macOs, touchScreen: false, finePointer: true,
+            goesOn: goesOn)
         self.view = view
         super.init()
         session.serveRequests = { [weak self] in self?.serveRequests() }

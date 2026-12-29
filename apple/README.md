@@ -65,7 +65,7 @@ The app does not include the files of the original game.
 - tvOS has no file picker. On tvOS, use a debug build. "Guardar Mundo" writes into the
   `Saves` folder of the app, and "Abrir Mundo" opens the newest file of that folder.
 - tvOS gives an app only its Caches folder for files, and the system can empty it when it
-  needs room: then the options, the kept game and the saves go.
+  needs room: then the options and the saves go.
 - To test the question for the files in a debug build, give it the argument
   `--ask-for-files`. The app then uses neither its own files nor the copies of an earlier
   choice. It keeps the chosen files in an empty test folder (`TestGameFiles`), which the
@@ -91,15 +91,15 @@ SIMCTL_CHILD_DA_SNAPSHOT=/tmp/frame.png xcrun simctl launch --console-pty booted
 The GPU of the simulator does not meet WebGPU, so there the CPU draws (see
 `crates/da-ffi/src/ui.rs`). Real devices draw with the GPU.
 
-## Kept game (iOS and tvOS)
+## Autosave
 
-iOS and tvOS can stop an app in the background at any time. The app keeps the game: it
-writes the world file of "Guardar Mundo" (with the journal) to `kept-game.wld` in its
-Application Support folder (on tvOS, its Caches folder) every 5 seconds when the game changed, and at once when the
-app leaves the screen. At the next start it opens that file in place of a new world. The
-game cannot be saved during a speech, with the map open, during a zone change or at the
-end of a world: then the last kept file stays. This is not in the original; the macOS app
-starts a new world, as the original.
+Each game that starts has one autosave in the saves folder (`AUTO` and 8 hexadecimal
+digits), with the world file of "Guardar Mundo" (with the journal). The app writes it every
+5 seconds when the game changed, and at once when the app leaves the screen or ends. A won
+game loses its autosave. The game cannot be saved during a speech, with the map open, during
+a zone change or at the end of a world: then the last file stays. This is not in the
+original. The newest autosave of the game goes on at the next start; the original starts a new
+world. With new game files, a new world starts. The rules are in `crates/da-ui-model/src/autosave.rs`.
 
 ## Play test (macOS)
 

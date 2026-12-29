@@ -7,6 +7,7 @@ mod audio;
 mod autoplay;
 pub mod frame_stats;
 mod game_files;
+mod games;
 mod hud;
 pub mod input;
 mod journal;
@@ -356,6 +357,7 @@ pub struct Play {
     /// the clock seeds of the original. `None`: the seeds count up from
     /// `next_world_seed`.
     seed_source: Option<fn() -> u64>,
+    games: games::Games,
     /// The first seed of the next world from [`Play::set_world_seed`].
     pinned_seed: Option<i32>,
     /// The seed that the player chose for the next new world (the New game dialog): that
@@ -514,6 +516,7 @@ impl Play {
             invincible: false,
             next_world_seed: FIRST_WORLD_SEED,
             seed_source: None,
+            games: games::Games::default(),
             pinned_seed: None,
             chosen_seed: None,
             modifiers: Modifiers::default(),
@@ -1093,9 +1096,15 @@ impl Play {
             .map_or(self.heading, |session| session.state().world.hero.heading)
     }
 
+    fn leave_game(&mut self) {
+        let left = self.world_file_now();
+        self.games.begins(left);
+    }
+
     /// Starts `state` at once: the starts of the front ends that the original does not
     /// have (a zone, a debug world).
     fn begin(&mut self, state: GameState) {
+        self.leave_game();
         self.world_start = None;
         self.journal.clear();
         self.install(state);
@@ -1104,6 +1113,7 @@ impl Play {
     /// Starts the world of `state` as the original does (`seg5:0x0ED0`): without a game
     /// at once, else after the world start effect.
     fn begin_world(&mut self, state: GameState) {
+        self.leave_game();
         self.world_start = None;
         self.journal.clear();
         let Some(session) = self.session.take() else {
@@ -2477,6 +2487,7 @@ impl Play {
                     self.yoda_record.game_ended(end, *games_won, score);
                     self.profile_changes += 1;
                     if end == GameEnd::Won {
+                        self.games.won();
                         self.log.push(format!("game won: {games_won} games won"));
                     }
                 }

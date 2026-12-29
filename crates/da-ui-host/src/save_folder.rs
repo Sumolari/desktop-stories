@@ -7,10 +7,20 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use da_ui_model::autosave::{AutosaveFile, is_autosave};
 use da_ui_model::saves::{MAX_SAVES, SaveFile, SavePicture};
 
 /// The largest save that the list reads. A world file of the original is about 200 KB.
 pub const MAX_SAVE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// What [`SaveFolder::keep`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    /// The file has this date now.
+    At(i64),
+    /// Another program changed the file: it stays as it is.
+    Taken,
+}
 
 /// The saves folder and the thumbnail cache of a host.
 #[derive(Clone, Debug)]
@@ -93,7 +103,46 @@ impl SaveFolder {
         Ok(())
     }
 
-    /// Deletes the save `name` and its thumbnails.
+    /// Writes the autosave `name`, unless its file is there with another date than `known`:
+    /// then another program changed it.
+    ///
+    /// # Errors
+    /// The errors of [`Self::write`].
+    pub fn keep(&self, name: &str, bytes: &[u8], known: Option<i64>) -> io::Result<Kept> {
+        let path = self.saves.join(name);
+        if let Ok(meta) = fs::metadata(&path)
+            && known != Some(modified_ms(&meta))
+        {
+            return Ok(Kept::Taken);
+        }
+        self.write(name, bytes, None)?;
+        Ok(Kept::At(modified_ms(&fs::metadata(&path)?)))
+    }
+
+    /// The newest autosave whose bytes `fits` accepts.
+    pub fn newest_autosave(&self, fits: impl Fn(&[u8]) -> bool) -> Option<(AutosaveFile, Vec<u8>)> {
+        let mut files: Vec<(i64, String)> = fs::read_dir(&self.saves)
+            .ok()?
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                let meta = entry.metadata().ok()?;
+                let fits = is_autosave(&name) && meta.is_file() && meta.len() <= MAX_SAVE_BYTES;
+                fits.then(|| (modified_ms(&meta), name))
+            })
+            .collect();
+        files.sort_unstable();
+        files.into_iter().rev().find_map(|(modified, name)| {
+            let bytes = fs::read(self.saves.join(&name)).ok().filter(|b| fits(b))?;
+            let file = AutosaveFile {
+                name,
+                modified_ms: Some(modified),
+            };
+            Some((file, bytes))
+        })
+    }
+
+    /// Deletes the save `name` and its thumbnails. A save that is gone already is no error.
     ///
     /// # Errors
     /// When `name` is not a save name, or the file cannot be deleted.
@@ -105,7 +154,10 @@ impl SaveFolder {
             ));
         }
         self.forget_pictures(name);
-        fs::remove_file(self.saves.join(name))
+        match fs::remove_file(self.saves.join(name)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
     }
 
     /// Caches `picture` as the thumbnail of `name` at `modified_ms`. A cache is not
@@ -192,7 +244,7 @@ pub fn decode_png(png: &[u8]) -> Option<SavePicture> {
 
 #[cfg(test)]
 mod tests {
-    use super::{SaveFolder, is_save_name};
+    use super::{Kept, SaveFolder, is_save_name};
     use da_ui_model::saves::{PICTURE_SIDE, SavePicture};
 
     fn folder(test: &str) -> SaveFolder {
@@ -233,6 +285,45 @@ mod tests {
         );
         saves.delete("SAVE0001.WLD").expect("deleted");
         assert_eq!(saves.list().len(), 0);
+    }
+
+    #[test]
+    fn an_autosave_that_another_program_changed_is_not_written() {
+        let saves = folder("keep");
+        let name = "AUTO0000000A.WLD";
+        let Ok(Kept::At(date)) = saves.keep(name, &[1], None) else {
+            panic!("a new file");
+        };
+        assert!(matches!(
+            saves.keep(name, &[2], Some(date)),
+            Ok(Kept::At(_))
+        ));
+        assert_eq!(saves.keep(name, &[3], None).expect("no error"), Kept::Taken);
+        assert_eq!(saves.list()[0].bytes, [2]);
+    }
+
+    #[test]
+    fn the_newest_autosave_that_fits_goes_on() {
+        let saves = folder("newest");
+        let write = |name: &str, bytes: &[u8], seconds: u64| {
+            saves.write(name, bytes, None).expect("written");
+            let file = std::fs::File::options()
+                .write(true)
+                .open(saves.path().join(name))
+                .expect("the file");
+            let date = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+            file.set_modified(date).expect("a date");
+        };
+        write("AUTO0000000B.WLD", &[1], 10);
+        write("AUTO0000000A.WLD", &[1], 20);
+        write("AUTO0000000C.WLD", &[2], 30);
+        write("SAVE0001.WLD", &[1], 40);
+        let (file, bytes) = saves
+            .newest_autosave(|bytes| bytes == [1])
+            .expect("an autosave");
+        assert_eq!(file.name, "AUTO0000000A.WLD");
+        assert_eq!((file.modified_ms, bytes), (Some(20_000), vec![1]));
+        assert!(saves.newest_autosave(|bytes| bytes == [9]).is_none());
     }
 
     #[test]

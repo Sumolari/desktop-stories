@@ -87,11 +87,12 @@ fn run() -> Result<(), Box<dyn Error>> {
     else {
         return Ok(());
     };
+    let mut goes_on = true;
     loop {
         profile.loaded(&play);
         let app = app::App::new(
             &sdl,
-            play,
+            app::FirstGame { play, goes_on },
             inputs,
             profile,
             data_folder.clone(),
@@ -104,6 +105,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         };
         (inputs, profile) = app.end();
         play = new_play;
+        goes_on = false;
         folder = game_folders(&data_folder).of(play.game_kind());
     }
 }
