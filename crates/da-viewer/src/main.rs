@@ -11,6 +11,7 @@ use std::process::ExitCode;
 use std::sync::{Mutex, MutexGuard};
 
 use da_frontend::Play;
+use da_ui_host::game_folders::GameFolders;
 use sdl3::EventPump;
 use sdl3::messagebox::{MessageBoxFlag, show_simple_message_box};
 
@@ -103,7 +104,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         };
         (inputs, profile) = app.end();
         play = new_play;
-        folder = kept_folder(&data_folder);
+        folder = game_folders(&data_folder).of(play.game_kind());
     }
 }
 
@@ -119,9 +120,14 @@ fn texture_cache(options: &Options, data_folder: &Path) -> PathBuf {
         .join("Textures")
 }
 
-/// The folder with the copies of the files that the player gave.
-fn kept_folder(data_folder: &Path) -> PathBuf {
-    data_folder.join("GameFiles")
+/// The folders with the copies of the files that the player gave.
+fn game_folders(data_folder: &Path) -> GameFolders {
+    GameFolders::new(data_folder.join("GameFiles"))
+}
+
+/// The folder of the files that the player gives, until Play.
+fn new_folder(data_folder: &Path) -> PathBuf {
+    data_folder.join("NewGameFiles")
 }
 
 /// Runs the game until the player ends it, or until the player gives other game files: then
@@ -134,8 +140,8 @@ fn run_or_change(
     data_folder: &Path,
 ) -> Result<Option<(app::App, Play)>, Box<dyn Error>> {
     let video = sdl.video()?;
-    let kept = kept_folder(data_folder);
-    let new = data_folder.join("NewGameFiles");
+    let games = game_folders(data_folder);
+    let new = new_folder(data_folder);
     loop {
         app = match app::run(app, events, sdl)? {
             Some(app) => app,
@@ -144,8 +150,8 @@ fn run_or_change(
         files::remove(&new)?;
         app.set_waiting(true);
         let profile = app.profile_text();
-        let answer = FilesWindow::open(&video, app.inputs(), &new, options, None)?
-            .replacing(&kept)
+        let answer = FilesWindow::open(&video, app.inputs(), &new, &games, options, None)?
+            .changing()
             .ask(events, &profile)?;
         files::remove(&new)?;
         match answer {
@@ -180,21 +186,27 @@ fn game(
         let play = files.load(profile, options.debug)?;
         return Ok(Some((play, folder.clone())));
     }
-    let kept = kept_folder(data_folder);
+    let games = game_folders(data_folder);
+    games.repair()?;
+    let kept = games.first().map(|game| games.of(game));
     let program_folder = std::env::current_exe()
         .ok()
         .and_then(|program| program.parent().map(Path::to_path_buf));
+    let new = new_folder(data_folder);
     let mut problem = None;
-    for folder in [Some(kept.clone()), program_folder].into_iter().flatten() {
+    for folder in [kept, program_folder].into_iter().flatten() {
         match GameFiles::find(&folder).map(|files| files.load(profile, options.debug)) {
             Some(Ok(play)) => return Ok(Some((play, folder))),
             Some(Err(error)) => problem = Some(files::cannot_read(&error)),
             None => {}
         }
     }
-    let window = FilesWindow::open(video, inputs, &kept, options, problem)?;
+    let window = FilesWindow::open(video, inputs, &new, &games, options, problem)?;
     Ok(match window.ask(events, profile)? {
-        Answer::Play(play) => Some((*play, kept)),
+        Answer::Play(play) => {
+            let folder = games.of(play.game_kind());
+            Some((*play, folder))
+        }
         Answer::Leave | Answer::End => None,
     })
 }

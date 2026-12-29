@@ -4,14 +4,15 @@
 //! files.
 //!
 //! The server runs on its own thread from [`FileServer::start`] until [`FileServer::stop`]
-//! or a drop. It reads and writes the two folders of [`Folders`] only, and reads
-//! [`Folders::bundled_game`]. A game file goes in
+//! or a drop. It reads and writes the folders of [`Folders`] only, and reads
+//! [`GameFolder::bundled`]. A game file goes in
 //! only when [`Folders::check`] accepts it; the app reads [`FileServer::take_changes`] to
 //! know that a folder changed.
 //!
 //! The API (each request has the code, as `?code=` or the header `X-Code`):
-//! - `GET /`: the page. `GET /api/files`: the lists, as JSON.
-//! - `GET`, `PUT` and `DELETE` `/api/saves/{name}` and `/api/game/{name}`.
+//! - `GET /`: the page, and `GET /assets/{name}`: its fonts and pictures (no code).
+//!   `GET /api/files`: the lists, as JSON.
+//! - `GET`, `PUT` and `DELETE` `/api/saves/{name}` and `/api/game/{game}/{name}`.
 //! - `GET /api/thumbs/{name}`: the thumbnail of a save, if the cache has it.
 
 mod http;
@@ -27,7 +28,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-pub use page::PageTexts;
+pub use page::{Page, PageGame};
 
 /// The port of the server, when it is free; else the system gives one.
 pub const PORT: u16 = 8080;
@@ -39,6 +40,34 @@ const MAX_WRONG_CODES: u32 = 30;
 /// no use for a file with this name.
 pub type GameFileCheck = dyn Fn(&str, &[u8]) -> Option<bool> + Send + Sync;
 
+/// The folder of the files of one game.
+#[derive(Clone, Debug)]
+pub struct GameFolder {
+    /// The id of the game in the API ([`PageGame::id`]).
+    pub id: &'static str,
+    /// The files that the player gave, with lowercase names.
+    pub folder: PathBuf,
+    /// The files of this game inside the app (debug builds), read only: the page lists those that
+    /// `folder` does not have, with no delete.
+    pub bundled: Option<PathBuf>,
+    /// The app plays this game now.
+    pub playing: bool,
+}
+
+/// What the files of a game are, for the checklist of the page.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GameStatus {
+    /// The game can start with these files.
+    pub ready: bool,
+    pub data: Option<String>,
+    pub program: Option<String>,
+    pub help: Option<String>,
+    pub sounds: usize,
+    pub music: usize,
+    /// This game has its music in the sounds.
+    pub music_in_sounds: bool,
+}
+
 /// The folders that the server shares.
 #[derive(Clone)]
 pub struct Folders {
@@ -46,15 +75,15 @@ pub struct Folders {
     pub saves: PathBuf,
     /// The thumbnails of the saves (`{name}.{modified ms}.png`), read only.
     pub thumbnails: PathBuf,
-    /// The game files, with lowercase names.
-    pub game: PathBuf,
-    /// The game files inside the app (debug builds), read only: the page lists those that
-    /// `game` does not have, with no delete.
-    pub bundled_game: Option<PathBuf>,
+    /// The folder of each game now, in the order of the page.
+    pub games: Arc<dyn Fn() -> Vec<GameFolder> + Send + Sync>,
+    /// What the files with some names are for the game with an id.
+    pub status: fn(&str, &[String]) -> GameStatus,
     pub check: Arc<GameFileCheck>,
-    /// The names of the game files that go away when the server keeps the file with a name:
-    /// those of another game.
-    pub replaced: fn(&str) -> Vec<String>,
+    /// The id of the only game that has a file with this name, if any.
+    pub game_of_file: fn(&str) -> Option<&'static str>,
+    /// The id of the game of a save with these bytes.
+    pub game_of_save: fn(&[u8]) -> Option<&'static str>,
 }
 
 /// What changed since the last [`FileServer::take_changes`].
@@ -85,7 +114,7 @@ impl std::fmt::Display for StartError {
 pub(crate) struct Shared {
     pub(crate) folders: Folders,
     pub(crate) code: String,
-    pub(crate) texts: PageTexts,
+    pub(crate) page: Page,
     pub(crate) wrong_codes: AtomicU32,
     pub(crate) saves_changed: AtomicBool,
     pub(crate) game_changed: AtomicBool,
@@ -105,12 +134,12 @@ impl FileServer {
     /// # Errors
     /// [`StartError::NoNetwork`] when the device has no local address, or the error of the
     /// socket.
-    pub fn start(folders: Folders, texts: PageTexts) -> Result<Self, StartError> {
+    pub fn start(folders: Folders, page: Page) -> Result<Self, StartError> {
         let ip = local_ip().ok_or(StartError::NoNetwork)?;
-        Self::start_at(ip, folders, texts)
+        Self::start_at(ip, folders, page)
     }
 
-    fn start_at(ip: IpAddr, folders: Folders, texts: PageTexts) -> Result<Self, StartError> {
+    fn start_at(ip: IpAddr, folders: Folders, page: Page) -> Result<Self, StartError> {
         let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, PORT))
             .or_else(|_| TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)))
             .map_err(StartError::Io)?;
@@ -123,7 +152,7 @@ impl FileServer {
         let shared = Arc::new(Shared {
             folders,
             code: new_code(),
-            texts,
+            page,
             wrong_codes: AtomicU32::new(0),
             saves_changed: AtomicBool::new(false),
             game_changed: AtomicBool::new(false),

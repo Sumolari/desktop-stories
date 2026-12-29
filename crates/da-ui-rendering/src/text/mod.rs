@@ -30,10 +30,12 @@ use tiny_skia::{Mask, Paint, PixmapMut, Rect, Transform};
 pub use glyphs::{GlyphImage, GlyphKey, GlyphPixels};
 pub use paragraph::{Paragraph, ParagraphLine};
 
-const JOSEFIN_SANS: &[u8] = include_bytes!("../../fonts/josefin-sans/JosefinSans-wght.ttf");
+/// The font of the texts of the UI, also for the page of the file server.
+pub const JOSEFIN_SANS: &[u8] = include_bytes!("../../fonts/josefin-sans/JosefinSans-wght.ttf");
 const ALEGREYA: &[u8] = include_bytes!("../../fonts/alegreya/Alegreya-wght.ttf");
 const SPECTRAL: &[u8] = include_bytes!("../../fonts/spectral/Spectral-Medium.ttf");
-const MONO: &[u8] = include_bytes!("../../fonts/jetbrains-mono/JetBrainsMono-wght.ttf");
+/// The font of the codes and the numbers.
+pub const MONO: &[u8] = include_bytes!("../../fonts/jetbrains-mono/JetBrainsMono-wght.ttf");
 /// The letters that no other font has: the texts of the Japanese game files.
 const JAPANESE: &[u8] = include_bytes!("../../fonts/mplus-1p/MPLUS1p-Medium.ttf");
 

@@ -13,8 +13,6 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
     /// The full screen that asks for the game files, while they are not there or while the
     /// player changes them.
     private var filesView: FilesView?
-    /// Where the files go that the player gives now.
-    private var givenFolder: URL { session == nil ? GameFiles.storedFolder : GameFiles.newFolder }
     /// The game that takes the keys and the commands: none behind the files screen.
     private var activeSession: GameSession? { filesView == nil ? session : nil }
     /// What to do with the files of the open file box, and when the player cancels it.
@@ -123,21 +121,33 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
         exit()
         session = nil
         try? FileManager.default.removeItem(at: GameSession.keptGameURL)
-        run(game, files: GameFiles(folder: GameFiles.storedFolder))
+        run(game, files: GameFiles.find() ?? new)
+    }
+
+    /// Starts the first game with the files that the player gave, or that iCloud brought.
+    private func playFirstFiles() {
+        do {
+            if GameFiles(folder: GameFiles.newFolder).given.ready {
+                try GameFiles.useNewFiles()
+            }
+            start()
+        } catch {
+            showFiles(error: Texts.text("apple-files-cannot-read", String(describing: error)))
+        }
     }
 
     /// The files of the original game are not in the app: the player gives them once (a
     /// drop on the files screen, or the file box), and the app keeps a copy.
     private func showFiles(error: String? = nil, stored: GameFiles.Stored = .init()) {
         let state = FilesState(
-            given: GameFiles(folder: givenFolder).given, stored: stored, error: error)
+            given: (session == nil ? GameFiles.shown : GameFiles(folder: GameFiles.newFolder)).given, stored: stored, error: error)
         if filesView == nil || Palette.game != state.game || filesView?.kind != state.kind {
             Palette.game = state.game
             let old = filesView
             let files = FilesView(changes: session != nil, state: state)
             files.onFiles = { [weak self] urls, game in self?.gave(urls, chosen: game) }
             files.onChoose = { [weak self] in self?.chooseFiles() }
-            files.onPlay = old?.onPlay ?? { [weak self] in self?.start() }
+            files.onPlay = old?.onPlay ?? { [weak self] in self?.playFirstFiles() }
             files.onCancel = old?.onCancel ?? {}
             files.frame = view.bounds
             files.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -151,7 +161,7 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
     /// The app keeps the game files in `urls`, and the checklist shows them. Play starts the
     /// game.
     private func gave(_ urls: [URL], chosen: UiGame? = nil) {
-        let stored = GameFiles.store(urls, in: givenFolder, chosen: chosen)
+        let stored = GameFiles.store(urls, chosen: chosen)
         showFiles(error: stored.problem, stored: stored)
     }
 

@@ -887,12 +887,16 @@ fn share_files(host: &mut UiHost, inner: &mut crate::Inner, on: bool) {
     if !on {
         return;
     }
+    let playing = Some(inner.play.game_kind());
     let Some(folders) = &inner.share_folders else {
         host.ui_mut()
             .set_share_state(ShareState::Failed("no folders".to_owned()));
         return;
     };
-    let state = match FileServer::start(folders.folders(), share::page_texts()) {
+    let state = match FileServer::start(
+        folders.folders(playing),
+        share::page(playing, share::ShareDevice::HERE),
+    ) {
         Ok(server) => {
             let state = ShareState::Running {
                 url: server.url().to_owned(),

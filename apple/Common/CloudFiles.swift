@@ -7,8 +7,8 @@ import Foundation
 /// all three use CloudKit. On a real Apple TV it is also the lasting copy: the app can write
 /// only in Caches, which the system can empty (`GameFiles.tvFolder`).
 ///
-/// One record of type `File` for each file, in the zone `Files`: `kind` (`saves`, `game`
-/// or `app`), `name`, `modified` and the bytes in `file`. Each folder has a hidden list
+/// One record of type `File` for each file, in the zone `Files`: `kind` (`saves`, `game`,
+/// `game-yoda` or `app`), `name`, `modified` and the bytes in `file`. Each folder has a hidden list
 /// (`CloudFiles.listName`) of the files and dates of the last sync:
 /// - a file and its record: the side that changed since the last sync wins; when both
 ///   changed, the newer one;
@@ -58,7 +58,10 @@ final class CloudFiles {
     /// (`DESKADV.INI`) and the game in progress, the files at the top of the folder of the
     /// app, which the system can empty there. Each other device keeps its own.
     private static var folders: [(kind: String, url: URL)] {
-        var folders = [("saves", GameFiles.savesFolder), ("game", GameFiles.storedFolder)]
+        var folders = [
+            ("saves", GameFiles.savesFolder), ("game", GameFiles.storedFolder),
+            ("game-yoda", GameFiles.storedFolder(of: .yodaStories)),
+        ]
         #if os(tvOS)
         folders.append(("app", GameFiles.appSupport))
         #endif
@@ -121,7 +124,7 @@ final class CloudFiles {
                 records: records.filter { $0.kind == kind }, database: database)
             switch kind {
             case "saves": changes.saves = changed
-            case "game": changes.game = changed
+            case "game", "game-yoda": changes.game = changes.game || changed
             default: break
             }
         }

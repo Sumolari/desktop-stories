@@ -3,7 +3,7 @@ use std::net::{IpAddr, Ipv4Addr, TcpStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use super::{Changes, FileServer, Folders, PageTexts};
+use super::{Changes, FileServer, Folders, GameFolder, GameStatus, Page};
 
 fn root(test: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("da-file-server-{test}-{}", std::process::id()));
@@ -23,26 +23,48 @@ fn server(test: &str) -> (FileServer, PathBuf, MutexGuard<'static, ()>) {
     let folders = Folders {
         saves: root.join("Saves"),
         thumbnails: root.join("Thumbnails"),
-        game: root.join("GameFiles"),
-        bundled_game: Some(root.join("Bundled")),
+        games: {
+            let root = root.clone();
+            Arc::new(move || {
+                vec![
+                    GameFolder {
+                        id: "indy",
+                        folder: root.join("Indy"),
+                        bundled: Some(root.join("Bundled")),
+                        playing: true,
+                    },
+                    GameFolder {
+                        id: "yoda",
+                        folder: root.join("Yoda"),
+                        bundled: None,
+                        playing: false,
+                    },
+                ]
+            })
+        },
+        status: |_, names| GameStatus {
+            data: names.iter().find(|name| name.contains(".da")).cloned(),
+            ..GameStatus::default()
+        },
         check: Arc::new(|name: &str, bytes: &[u8]| {
             std::path::Path::new(name)
                 .extension()
                 .is_some_and(|extension| extension == "daw")
                 .then(|| bytes.starts_with(b"GOOD"))
         }),
-        replaced: |name| match name {
-            "new.daw" => vec!["old.daw".to_owned()],
-            _ => Vec::new(),
-        },
+        game_of_file: |name| (name == "yoda.daw").then_some("yoda"),
+        game_of_save: |bytes| bytes.starts_with(b"WORLD").then_some("indy"),
     };
     std::fs::create_dir_all(&folders.saves).expect("a folder");
-    let texts = PageTexts {
+    let page = Page {
         lang: "en".to_owned(),
         texts: vec![("title".to_owned(), "Files <of> the game".to_owned())],
+        colors: vec![("page", "#15161a".to_owned())],
+        assets: vec![("text.ttf", b"FONT")],
+        ..Page::default()
     };
     let server =
-        FileServer::start_at(IpAddr::V4(Ipv4Addr::LOCALHOST), folders, texts).expect("a server");
+        FileServer::start_at(IpAddr::V4(Ipv4Addr::LOCALHOST), folders, page).expect("a server");
     (server, root, turn)
 }
 
@@ -85,6 +107,12 @@ fn the_page_shows_with_no_code_and_its_texts_are_escaped() {
     assert!(page.contains("<title>Files &lt;of&gt; the game</title>"));
     assert!(page.contains(r#""title":"Files \u003cof> the game""#));
     assert!(!page.contains("{{"));
+    assert!(page.contains("--page: #15161a;"));
+    assert_eq!(
+        ask(&server, "GET", "/assets/text.ttf", None, b"").1,
+        b"FONT"
+    );
+    assert_eq!(ask(&server, "GET", "/assets/other.ttf", None, b"").0, 404);
 }
 
 #[test]
@@ -137,10 +165,11 @@ fn saves_go_in_come_out_and_go_away() {
         }
     );
     let (_, list) = ask(&server, "GET", "/api/files", code, b"");
+    let list = String::from_utf8(list).expect("json");
+    assert!(list.contains(r#""name":"Mi partida.wld","size":5"#));
     assert!(
-        String::from_utf8(list)
-            .expect("json")
-            .contains(r#""name":"Mi partida.wld","size":5"#)
+        list.contains(r#""readOnly":false,"game":"indy"}"#),
+        "{list}"
     );
     assert_eq!(
         ask(&server, "GET", "/api/saves/Mi%20partida.wld", code, b"").1,
@@ -171,21 +200,28 @@ fn a_game_file_goes_in_only_when_the_game_can_read_it() {
     let code = server.code().to_owned();
     let code = Some(code.as_str());
     assert_eq!(
-        ask(&server, "PUT", "/api/game/DESKTOP.DAW", code, b"BAD").0,
+        ask(&server, "PUT", "/api/game/indy/DESKTOP.DAW", code, b"BAD").0,
         422
     );
     assert_eq!(
-        ask(&server, "PUT", "/api/game/readme.txt", code, b"GOOD").0,
+        ask(&server, "PUT", "/api/game/indy/readme.txt", code, b"GOOD").0,
         422
     );
-    assert!(!root.join("GameFiles/desktop.daw").exists());
+    assert!(!root.join("Indy/desktop.daw").exists());
     assert_eq!(server.take_changes(), Changes::default());
     assert_eq!(
-        ask(&server, "PUT", "/api/game/DESKTOP.DAW", code, b"GOOD data").0,
+        ask(
+            &server,
+            "PUT",
+            "/api/game/indy/DESKTOP.DAW",
+            code,
+            b"GOOD data"
+        )
+        .0,
         200
     );
     assert_eq!(
-        std::fs::read(root.join("GameFiles/desktop.daw")).expect("lowercase name"),
+        std::fs::read(root.join("Indy/desktop.daw")).expect("lowercase name"),
         b"GOOD data"
     );
     assert_eq!(
@@ -196,32 +232,35 @@ fn a_game_file_goes_in_only_when_the_game_can_read_it() {
         }
     );
     assert_eq!(
-        ask(&server, "DELETE", "/api/game/desktop.daw", code, b"").0,
+        ask(&server, "DELETE", "/api/game/indy/desktop.daw", code, b"").0,
         200
     );
 }
 
 #[test]
-fn a_file_of_one_game_removes_only_those_of_the_other_game() {
-    let (server, root, _turn) = server("replaced");
+fn each_game_keeps_its_own_files() {
+    let (server, root, _turn) = server("games");
     let code = server.code().to_owned();
-    let put = |name: &str, body: &[u8]| {
-        ask(
-            &server,
-            "PUT",
-            &format!("/api/game/{name}"),
-            Some(&code),
-            body,
-        )
-        .0
+    let put = |path: &str| {
+        let path = format!("/api/game/{path}");
+        ask(&server, "PUT", &path, Some(&code), b"GOOD").0
     };
-    let exists = |name: &str| root.join("GameFiles").join(name).exists();
-    assert_eq!(put("old.daw", b"GOOD 1"), 200);
-    assert_eq!(put("other.daw", b"GOOD 2"), 200);
-    assert_ne!(put("new.daw", b"BAD"), 200);
-    assert!(exists("old.daw"), "a refused file removes nothing");
-    assert_eq!(put("new.daw", b"GOOD 3"), 200);
-    assert!(exists("new.daw") && exists("other.daw") && !exists("old.daw"));
+    assert_eq!(put("indy/a.daw"), 200);
+    assert_eq!(put("yoda/a.daw"), 200);
+    assert_eq!(put("indy/YODA.DAW"), 200);
+    assert_eq!(put("other/a.daw"), 404);
+    assert_eq!(put("a.daw"), 404);
+    assert!(root.join("Indy/a.daw").exists() && root.join("Yoda/a.daw").exists());
+    assert!(
+        root.join("Yoda/yoda.daw").exists(),
+        "the name tells its game"
+    );
+    assert!(!root.join("Indy/yoda.daw").exists());
+    let (_, list) = ask(&server, "GET", "/api/files", Some(&code), b"");
+    let list = String::from_utf8(list).expect("json");
+    assert!(
+        list.contains(r#"{"id":"indy","playing":true,"ready":false,"data":"a.daw","program":null"#)
+    );
 }
 
 #[test]
@@ -238,22 +277,22 @@ fn the_game_files_inside_the_app_can_be_downloaded_but_not_deleted() {
             .contains(r#""name":"desktop.da_","size":6"#)
     );
     assert_eq!(
-        ask(&server, "GET", "/api/game/desktop.da_", code, b"").1,
+        ask(&server, "GET", "/api/game/indy/desktop.da_", code, b"").1,
         b"inside"
     );
     assert_eq!(
-        ask(&server, "DELETE", "/api/game/desktop.da_", code, b"").0,
+        ask(&server, "DELETE", "/api/game/indy/desktop.da_", code, b"").0,
         404
     );
     assert!(root.join("Bundled/DESKTOP.DA_").exists());
-    std::fs::create_dir_all(root.join("GameFiles")).expect("a folder");
-    std::fs::write(root.join("GameFiles/desktop.da_"), b"given").expect("a file");
+    std::fs::create_dir_all(root.join("Indy")).expect("a folder");
+    std::fs::write(root.join("Indy/desktop.da_"), b"given").expect("a file");
     let (_, list) = ask(&server, "GET", "/api/files", code, b"");
     let list = String::from_utf8(list).expect("json");
-    assert_eq!(list.matches("desktop.da_").count(), 1);
+    assert_eq!(list.matches(r#""name":"desktop.da_""#).count(), 1);
     assert!(list.contains(r#""readOnly":false"#));
     assert_eq!(
-        ask(&server, "GET", "/api/game/desktop.da_", code, b"").1,
+        ask(&server, "GET", "/api/game/indy/desktop.da_", code, b"").1,
         b"given"
     );
 }

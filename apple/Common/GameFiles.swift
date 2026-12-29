@@ -5,45 +5,37 @@ import UniformTypeIdentifiers
 /// files of a folder of `binary/` into the app (folder `GameFiles`), and else the player
 /// chooses them once, and the app keeps a copy in its own folder.
 struct GameFiles {
-    /// The folders with game files, in the order of use: the files that the player gave win.
-    static var folders: [URL] {
-        [storedFolder] + [bundledFolder].compactMap { $0 }
-    }
-
     /// The game files inside the app, in debug builds.
     static var bundledFolder: URL? {
         askForFiles ? nil : Bundle.main.resourceURL?.appendingPathComponent("GameFiles")
     }
 
-    /// The copies of the files that the player chose.
+    /// The folder of the copies for Desktop Adventures: the Rust side puts the folder of Yoda
+    /// Stories and the note of the last game beside it (`GameFolders`).
     static var storedFolder: URL {
-        askForFiles ? testFolder : appSupport.appendingPathComponent("GameFiles", isDirectory: true)
+        givenFiles.appendingPathComponent("GameFiles", isDirectory: true)
     }
 
-    /// The files that the player gives to change those of the running game, until Play puts
-    /// them in `storedFolder`.
-    static var newFolder: URL {
-        appSupport.appendingPathComponent("NewGameFiles", isDirectory: true)
+    /// The folder of the copies for `game`.
+    static func storedFolder(of game: UiGame) -> URL {
+        URL(fileURLWithPath: storedGameFolder(folder: storedFolder.path, game: game), isDirectory: true)
     }
+
+    /// The files that the player gives, until Play puts them in the folder of their game.
+    static var newFolder: URL {
+        givenFiles.appendingPathComponent("NewGameFiles", isDirectory: true)
+    }
+
+    private static var givenFiles: URL { askForFiles ? testFolder : appSupport }
 
     /// Removes the files in `newFolder`.
     static func removeNewFiles() {
         try? FileManager.default.removeItem(at: newFolder)
     }
 
-    /// Puts the files in `newFolder` in place of all the files in `storedFolder`. The list of
-    /// the iCloud sync stays, so that the sync deletes the old files in iCloud too.
+    /// Puts the files in `newFolder` in place of the files of the same game.
     static func useNewFiles() throws {
-        let manager = FileManager.default
-        let list = storedFolder.appendingPathComponent(CloudFiles.listName)
-        if manager.fileExists(atPath: list.path) {
-            try? manager.copyItem(at: list, to: newFolder.appendingPathComponent(CloudFiles.listName))
-        }
-        if manager.fileExists(atPath: storedFolder.path) {
-            _ = try manager.replaceItemAt(storedFolder, withItemAt: newFolder)
-        } else {
-            try manager.moveItem(at: newFolder, to: storedFolder)
-        }
+        _ = try replaceStoredGame(folder: storedFolder.path, new: newFolder.path)
     }
 
     /// Debug builds: with the argument `--ask-for-files`, the app uses neither the files of
@@ -204,15 +196,21 @@ struct GameFiles {
     let data: URL?
     let program: URL?
 
-    /// The files of the first folder that has the game data and the program.
+    /// The files of the game to play: the last one that the player gave or played, else those
+    /// in the app.
     static func find() -> GameFiles? {
-        for folder in folders {
-            let files = GameFiles(folder: folder)
-            if files.data != nil && files.program != nil {
-                return files
-            }
+        if let game = storedGame(folder: storedFolder.path) {
+            return GameFiles(folder: storedFolder(of: game))
         }
-        return nil
+        guard let bundledFolder else { return nil }
+        let files = GameFiles(folder: bundledFolder)
+        return files.data != nil && files.program != nil ? files : nil
+    }
+
+    /// What the files screen shows: the files that the player gives now, else those of the game.
+    static var shown: GameFiles {
+        let new = GameFiles(folder: newFolder)
+        return new.files.isEmpty ? find() ?? GameFiles(folder: storedFolder) : new
     }
 
     init(folder: URL) {
@@ -284,8 +282,13 @@ struct GameFiles {
     /// of the others stay. `chosen`: the answer of the player to `Stored.choice`.
     @discardableResult
     static func store(
-        _ urls: [URL], in folder: URL = storedFolder, chosen: UiGame? = nil
+        _ urls: [URL], in folder: URL = newFolder, chosen: UiGame? = nil
     ) -> Stored {
+        if let chosen, folder == newFolder {
+            // The other game stays for later.
+            let other: UiGame = chosen == .yodaStories ? .indianaJones : .yodaStories
+            store(urls, in: storedFolder(of: other), chosen: other)
+        }
         let manager = FileManager.default
         try? manager.createDirectory(at: folder, withIntermediateDirectories: true)
         var stored = Stored()

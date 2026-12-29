@@ -105,8 +105,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private var filesView: FilesView?
     /// Ends the pause of the game under the files sheet.
     private var endFilesPause: () -> Void = {}
-    /// Where the files go that the player gives now.
-    private var givenFolder: URL { host == nil ? GameFiles.storedFolder : GameFiles.newFolder }
 
     /// The files of the original game are not in the app: the player gives them once (a
     /// drop on the files window or on the app icon, or the file box), and the app keeps a
@@ -114,7 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     /// is a sheet on the game window.
     private func showFilesWindow(error: String? = nil, stored: GameFiles.Stored = .init()) {
         let state = FilesState(
-            given: GameFiles(folder: givenFolder).given, stored: stored, error: error)
+            given: (host == nil ? GameFiles.shown : GameFiles(folder: GameFiles.newFolder)).given, stored: stored, error: error)
         if filesWindow == nil || Palette.game != state.game || filesView?.kind != state.kind {
             Palette.game = state.game
             let view = FilesView(changes: host != nil, state: state)
@@ -123,7 +121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             view.onChoose = { [weak self] in self?.chooseFiles() }
             view.onPlay = { [weak self] in
                 guard let self else { return }
-                if self.host == nil { self.startOrAsk() } else { self.playNewFiles() }
+                if self.host == nil { self.playFirstFiles() } else { self.playNewFiles() }
             }
             view.onCancel = { [weak self] in
                 self?.closeFilesWindow()
@@ -192,15 +190,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         let view = GameView(frame: window.contentLayoutRect)
         window.contentView = view
         window.makeFirstResponder(view)
-        run(game, files: GameFiles(folder: GameFiles.storedFolder), in: view)
+        run(game, files: GameFiles.find() ?? new, in: view)
         closeFilesWindow()
+    }
+
+    /// Starts the first game with the files that the player gave, or that iCloud brought.
+    private func playFirstFiles() {
+        do {
+            if GameFiles(folder: GameFiles.newFolder).given.ready {
+                try GameFiles.useNewFiles()
+            }
+            startOrAsk()
+        } catch {
+            showFilesWindow(error: Texts.text("apple-files-cannot-read", String(describing: error)))
+        }
     }
 
     /// The player gave files or folders: the app keeps the game files in them, and shows
     /// them in the checklist. Play starts the game.
     private func take(_ urls: [URL], chosen: UiGame? = nil) {
         guard host == nil || filesWindow != nil else { return }
-        let stored = GameFiles.store(urls, in: givenFolder, chosen: chosen)
+        let stored = GameFiles.store(urls, chosen: chosen)
         showFilesWindow(error: stored.problem, stored: stored)
     }
 

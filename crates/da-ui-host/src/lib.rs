@@ -15,6 +15,7 @@
 //! A host with a file system gives its saves folder with [`UiHost::set_save_folder`]: then
 //! [`UiHost`] serves the requests of the saves itself (see [`save_folder`]).
 
+pub mod game_folders;
 pub mod save_folder;
 
 use std::rc::Rc;

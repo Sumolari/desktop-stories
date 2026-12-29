@@ -41,7 +41,7 @@ const extension = (name) => name.slice(name.lastIndexOf(".") + 1).toLowerCase();
 /**
  * Shows the files screen in `root` (the `#files` element of index.html) and returns
  * `{ hide, showError }`. `language()` gives the language of its texts (`pageLanguage` of
- * texts.js); the screen asks again when the languages of the browser change. `onPlay({ daw, exe, others, synthesizer })` gets the chosen `File`s
+ * texts.js); the screen asks again when the languages of the browser change. `onPlay({ daw, exe, others, other, synthesizer })` gets the chosen `File`s
  * (`others`: sounds, music, help, and in debug mode the driver files) and the synthesizer
  * choice of debug mode. With `onCancel`, a game runs with other files and the player gives a
  * new set: the Cancel button and Escape call it.
@@ -56,6 +56,8 @@ export function createFilesScreen({ root, debug, onPlay, onCancel, language }) {
   /** Two complete games, until the player chooses one: the given files and the counts of the
    * sounds, the music and the help files of each game (as in GAMES). */
   let choice = null;
+  /** The files of the game that the player did not choose, as `onPlay` gives them; or null. */
+  let other = null;
   /** A file of an other game, which the screen did not keep. */
   let notUsed = null;
   const needed = WebGame.needed_file_names();
@@ -85,9 +87,8 @@ export function createFilesScreen({ root, debug, onPlay, onCancel, language }) {
   let words = language();
   translate(root, words);
 
-  /** Keeps the files that the game can read, and names the others in the error. `list` has
-   * `{ file, path }`. `chosen` is the answer of the player to `choice`. */
-  async function take(list, chosen) {
+  /** The files of `list` that the game can read, and the names of those that it cannot. */
+  async function check(list) {
     const refused = new Set();
     const valid = [];
     for (const given of list) {
@@ -100,6 +101,30 @@ export function createFilesScreen({ root, debug, onPlay, onCancel, language }) {
       if (good) valid.push(given);
       else if (good === false) refused.add(name);
     }
+    return { valid, refused };
+  }
+
+  /** `list` as `onPlay` gives it. */
+  const setOf = (list) => {
+    const find = (names) => list.find((file) => names.some((name) => isFile(file.name, name)));
+    const [daw, exe] = [find(dataNames), find(programNames)];
+    return { daw, exe, others: list.filter((file) => file !== daw && file !== exe) };
+  };
+
+  /** The player plays `chosen` of the two games in `list`: the other one stays for later. */
+  async function keepOther(list, chosen) {
+    const { valid } = await check(list);
+    const game = GAMES.find((name) => name !== chosen);
+    const arranged = WebGame.arrange_files([], valid.map(({ path }) => path), game);
+    other = setOf([...arranged.keep()].map((index) => valid[index].file));
+    arranged.free();
+  }
+
+  /** Keeps the files that the game can read, and names the others in the error. `list` has
+   * `{ file, path }`. `chosen` is the answer of the player to `choice`. */
+  async function take(list, chosen) {
+    const { valid, refused } = await check(list);
+    if (chosen) await keepOther(list, chosen);
     const arranged = WebGame.arrange_files([...files.keys()], valid.map(({ path }) => path), chosen);
     for (const old of arranged.remove()) files.delete(old);
     for (const index of arranged.keep()) {
@@ -198,17 +223,17 @@ export function createFilesScreen({ root, debug, onPlay, onCancel, language }) {
 
   /** The file that has no use, or the names of the two games while the game is not known. */
   function showNotes(game) {
-    const other = notUsed && !choice && WebGame.game_of_file(notUsed);
+    const wrong = notUsed && !choice && WebGame.game_of_file(notUsed);
     const notes = !game && !choice
       ? GAMES.map((game) => [game, element("span", gameName(game), "muted")])
-      : other
+      : wrong
         ? [
             [
-              other,
+              wrong,
               element("span", text(words, "apple-files-not-used", { file: notUsed })),
               element(
                 "span",
-                text(words, other === "indy" ? "apple-files-from-indy" : "apple-files-from-yoda"),
+                text(words, wrong === "indy" ? "apple-files-from-indy" : "apple-files-from-yoda"),
                 "muted",
               ),
             ],
@@ -309,11 +334,9 @@ export function createFilesScreen({ root, debug, onPlay, onCancel, language }) {
     });
   }
   listen($("play"), "click", () => {
-    const needed = [data(), program()];
     onPlay({
-      daw: needed[0],
-      exe: needed[1],
-      others: [...files.values()].filter((file) => !needed.includes(file)),
+      ...setOf([...files.values()]),
+      other,
       synthesizer: $("synthesizer").value,
     });
   });

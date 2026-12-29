@@ -110,6 +110,12 @@ fn picker_blocks<'a>(
     if let Some(label) = extras.save_export {
         buttons.push(Button::secondary(widget_id::SAVE_EXPORT, label).disabled(selected.is_none()));
     }
+    if extras.file_server {
+        buttons.push(Button::secondary(
+            widget_id::SHARE_FILES,
+            da_i18n::text("saves-export"),
+        ));
+    }
     if !saving && dialogs.file_boxes() {
         buttons.push(Button::secondary(
             widget_id::SAVE_OTHER,
@@ -120,12 +126,6 @@ fn picker_blocks<'a>(
         buttons.push(Button::secondary(
             widget_id::SAVE_FOLDER,
             da_i18n::text("saves-show-folder"),
-        ));
-    }
-    if extras.file_server {
-        buttons.push(Button::secondary(
-            widget_id::SHARE_FILES,
-            da_i18n::text("saves-share-files"),
         ));
     }
     buttons.push(Button::secondary(widget_id::CLOSE, text::cancel()).pad(PadKey::Back));

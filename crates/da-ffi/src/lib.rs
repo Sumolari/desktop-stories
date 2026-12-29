@@ -24,7 +24,9 @@ use da_input::{Change, Device, GamepadPoller, PointerAction, PointerEvent, Trans
 mod share;
 mod ui;
 
-pub use share::{FileShare, QrCode, ShareFolders, qr_code};
+pub use share::{
+    FileShare, QrCode, ShareFolders, qr_code, replace_stored_game, stored_game, stored_game_folder,
+};
 pub use ui::{
     UiCursor, UiFrameSize, UiHelpTopic, UiMenuCommand, UiPixels, UiPlatform, UiPointerKind,
     UiPointerPhase, UiRequest,

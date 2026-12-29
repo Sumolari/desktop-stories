@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::UNIX_EPOCH;
 
-use crate::{Folders, MAX_WRONG_CODES, Shared, page};
+use crate::{Folders, GameFolder, MAX_WRONG_CODES, Shared, page};
 
 /// The largest body: a game file of the original is at most a few MB.
 const MAX_BODY: usize = 32 * 1024 * 1024;
@@ -28,6 +28,8 @@ pub(crate) struct Answer {
     kind: &'static str,
     body: Vec<u8>,
     download: Option<String>,
+    /// The browser can keep it: it does not change.
+    keep: bool,
 }
 
 impl Answer {
@@ -37,6 +39,7 @@ impl Answer {
             kind,
             body: body.into(),
             download: None,
+            keep: false,
         }
     }
 
@@ -166,10 +169,15 @@ fn write_answer(stream: &mut TcpStream, answer: &Answer) -> io::Result<()> {
     };
     let mut head = format!(
         "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\n\
-         Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n",
+         Cache-Control: {}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n",
         answer.status,
         answer.kind,
-        answer.body.len()
+        answer.body.len(),
+        if answer.keep {
+            "max-age=86400"
+        } else {
+            "no-store"
+        }
     );
     if let Some(name) = &answer.download {
         let _ = write!(
@@ -186,7 +194,20 @@ fn write_answer(stream: &mut TcpStream, answer: &Answer) -> io::Result<()> {
 
 fn route(request: &Request, shared: &Shared) -> Answer {
     if request.method == "GET" && (request.path == "/" || request.path == "/index.html") {
-        return Answer::new(200, "text/html; charset=utf-8", page::html(&shared.texts));
+        return Answer::new(200, "text/html; charset=utf-8", page::html(&shared.page));
+    }
+    if let ("GET", Some(name)) = (
+        request.method.as_str(),
+        request.path.strip_prefix("/assets/"),
+    ) {
+        let mut assets = shared.page.assets.iter();
+        return match assets.find(|(asset, _)| *asset == name) {
+            Some(&(_, bytes)) => Answer {
+                keep: true,
+                ..Answer::new(200, asset_kind(name), bytes)
+            },
+            None => Answer::text(404, "not found"),
+        };
     }
     if !request.path.starts_with("/api/") {
         return Answer::text(404, "not found");
@@ -220,11 +241,18 @@ fn route(request: &Request, shared: &Shared) -> Answer {
             }
             answer
         }
-        (method, Some(("game", name))) => {
+        (method, Some(("game", rest))) => {
+            let Some((id, name)) = rest.split_once('/') else {
+                return Answer::text(404, "not found");
+            };
             let name = name.to_ascii_lowercase();
             if !is_plain_name(&name) {
                 return Answer::text(422, "not a file name");
             }
+            let id = (folders.game_of_file)(&name).unwrap_or(id);
+            let Some(game) = (folders.games)().into_iter().find(|game| game.id == id) else {
+                return Answer::text(404, "no such game");
+            };
             if method == "PUT" {
                 match (folders.check)(&name, &request.body) {
                     Some(true) => {}
@@ -233,18 +261,11 @@ fn route(request: &Request, shared: &Shared) -> Answer {
                 }
             }
             let path = match method {
-                "GET" => game_file(folders, &name),
-                _ => folders.game.join(&name),
+                "GET" => game_file(&game, &name),
+                _ => game.folder.join(&name),
             };
             let answer = file_action(method, &path, &name, || {
-                write_file(&folders.game, &name, &request.body)?;
-                for old in (folders.replaced)(&name) {
-                    match fs::remove_file(folders.game.join(old)) {
-                        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-                        _ => {}
-                    }
-                }
-                Ok(())
+                write_file(&game.folder, &name, &request.body)
             });
             if answer.status == 200 && method != "GET" {
                 shared.game_changed.store(true, Ordering::Relaxed);
@@ -258,6 +279,13 @@ fn route(request: &Request, shared: &Shared) -> Answer {
             }
         }
         _ => Answer::text(404, "not found"),
+    }
+}
+
+fn asset_kind(name: &str) -> &'static str {
+    match Path::new(name).extension().and_then(|kind| kind.to_str()) {
+        Some("png") => "image/png",
+        _ => "font/ttf",
     }
 }
 
@@ -348,15 +376,14 @@ fn modified_ms(meta: &fs::Metadata) -> u128 {
         .map_or(0, |age| age.as_millis())
 }
 
-/// The game file `name` (lowercase) to read: the one that the player gave, else the one
+/// The file `name` (lowercase) of `game` to read: the one that the player gave, else the one
 /// inside the app with this name in any case.
-fn game_file(folders: &Folders, name: &str) -> PathBuf {
-    let given = folders.game.join(name);
+fn game_file(game: &GameFolder, name: &str) -> PathBuf {
+    let given = game.folder.join(name);
     if given.is_file() {
         return given;
     }
-    folders
-        .bundled_game
+    game.bundled
         .as_deref()
         .and_then(|bundled| {
             entries(bundled, is_plain_name)
@@ -367,12 +394,12 @@ fn game_file(folders: &Folders, name: &str) -> PathBuf {
         .unwrap_or(given)
 }
 
-/// The game files that the player gave, then those inside the app that the player did not
+/// The files of `game` that the player gave, then those inside the app that the player did not
 /// give, read only and with lowercase names.
-fn game_entries(folders: &Folders) -> Vec<Entry> {
-    let mut list = entries(&folders.game, is_plain_name);
-    let bundled = folders
-        .bundled_game
+fn game_entries(game: &GameFolder) -> Vec<Entry> {
+    let mut list = entries(&game.folder, is_plain_name);
+    let bundled = game
+        .bundled
         .as_deref()
         .map_or_default(|bundled| entries(bundled, is_plain_name));
     for entry in bundled {
@@ -391,28 +418,70 @@ fn game_entries(folders: &Folders) -> Vec<Entry> {
     list
 }
 
-/// `{"saves":[{"name":…,"size":…,"modified":…,"readOnly":…}],"game":[…]}`.
+/// `{"saves":[{…file, "game":…}],"games":[{…game, "files":[…file]}]}`, where a file is
+/// `"name":…,"size":…,"modified":…,"readOnly":…`.
 fn files_json(folders: &Folders) -> String {
-    let list = |entries: Vec<Entry>| {
-        entries
-            .iter()
-            .map(|entry| {
-                format!(
-                    "{{\"name\":{},\"size\":{},\"modified\":{},\"readOnly\":{}}}",
-                    json_string(&entry.name),
-                    entry.size,
-                    entry.modified_ms,
-                    entry.read_only
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(",")
-    };
+    let saves = entries(&folders.saves, is_save_name)
+        .iter()
+        .map(|entry| {
+            let game = first_bytes(&folders.saves.join(&entry.name))
+                .and_then(|bytes| (folders.game_of_save)(&bytes));
+            format!("{{{},\"game\":{}}}", file_json(entry), option_json(game))
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let games = (folders.games)()
+        .iter()
+        .map(|game| game_json(folders, game))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("{{\"saves\":[{saves}],\"games\":[{games}]}}")
+}
+
+fn game_json(folders: &Folders, game: &GameFolder) -> String {
+    let files = game_entries(game);
+    let names: Vec<String> = files.iter().map(|entry| entry.name.clone()).collect();
+    let status = (folders.status)(game.id, &names);
+    let files = files
+        .iter()
+        .map(|entry| format!("{{{}}}", file_json(entry)))
+        .collect::<Vec<_>>()
+        .join(",");
     format!(
-        "{{\"saves\":[{}],\"game\":[{}]}}",
-        list(entries(&folders.saves, is_save_name)),
-        list(game_entries(folders))
+        "{{\"id\":{},\"playing\":{},\"ready\":{},\"data\":{},\"program\":{},\"help\":{},\
+         \"sounds\":{},\"music\":{},\"musicInSounds\":{},\"files\":[{files}]}}",
+        json_string(game.id),
+        game.playing,
+        status.ready,
+        option_json(status.data.as_deref()),
+        option_json(status.program.as_deref()),
+        option_json(status.help.as_deref()),
+        status.sounds,
+        status.music,
+        status.music_in_sounds,
     )
+}
+
+fn file_json(entry: &Entry) -> String {
+    format!(
+        "\"name\":{},\"size\":{},\"modified\":{},\"readOnly\":{}",
+        json_string(&entry.name),
+        entry.size,
+        entry.modified_ms,
+        entry.read_only
+    )
+}
+
+fn option_json(text: Option<&str>) -> String {
+    text.map_or_else(|| "null".to_owned(), json_string)
+}
+
+/// The start of a file: a save tells its game there.
+fn first_bytes(path: &Path) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let file = fs::File::open(path).ok()?;
+    file.take(16).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
 }
 
 pub(crate) fn json_string(text: &str) -> String {

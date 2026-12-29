@@ -206,22 +206,6 @@ fn both_forms(file: &str) -> [String; 2] {
     [file.to_owned(), format!("{}_", &file[..file.len() - 1])]
 }
 
-/// The files that go away when a front end keeps the file `name`: with the game data or the
-/// program of one game, the needed files and the help of the other games, unpacked and packed.
-#[must_use]
-pub fn replaced_files(name: &str) -> Vec<String> {
-    let others = FileNames::ALL.into_iter().filter(|&game| {
-        !is_main_file(name, game)
-            && FileNames::ALL
-                .into_iter()
-                .any(|game| is_main_file(name, game))
-    });
-    others
-        .flat_map(FileNames::parts)
-        .flat_map(both_forms)
-        .collect()
-}
-
 /// The files that the player gave: the game, the names of the game data, the program and the
 /// help, and the counts of the sounds and the music.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -379,16 +363,6 @@ mod tests {
         assert_eq!(indy.game, Some(GameKind::Indy));
         assert_eq!((indy.ready(), indy.music), (true, 1));
         assert_eq!(GivenFiles::of(&names(&["push.wav"])).game, None);
-    }
-
-    #[test]
-    fn the_needed_files_of_one_game_replace_those_of_the_other() {
-        let replaced = replaced_files("YODESK.EXE");
-        assert_eq!(replaced, replaced_files("yodesk.dta"));
-        assert_eq!(replaced.len(), 6);
-        assert!(replaced.contains(&"desktop.da_".to_owned()));
-        assert_eq!(replaced_files("push.wav"), [] as [std::string::String; 0]);
-        assert_eq!(replaced_files("yodesk.hlp"), [] as [std::string::String; 0]);
     }
 
     const INDY: [&str; 4] = [

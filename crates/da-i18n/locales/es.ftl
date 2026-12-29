@@ -439,7 +439,7 @@ apple-files-not-used = Sin usar: { $file }
 apple-files-from-indy = Es de Aventuras de Despacho.
 apple-files-from-yoda = Es de Yoda Stories.
 apple-files-choice-title = Dos juegos encontrados
-apple-files-choice-intro = Elige uno. La app guarda los archivos de un solo juego a la vez.
+apple-files-choice-intro = La app guarda los dos. Elige con cuál jugar ahora.
 apple-files-choice-needed = Datos, programa
 apple-files-choice-sounds = sonidos: { $count }
 apple-files-choice-music = música: { $count }
@@ -497,7 +497,7 @@ saves-download = Descargar
 saves-share = Compartir…
 saves-other-file = Otro archivo…
 saves-show-folder = Mostrar carpeta
-saves-share-files = Compartir archivos
+saves-export = Exportar
 share-files-title = Compartir archivos
 share-files-body = En un teléfono o un ordenador de la misma red, escanea el código o abre esta dirección:
 share-files-code = Código
@@ -511,18 +511,48 @@ options-link-share-files = Compartir archivos…
 apple-tv-share-missing = Los archivos del juego no están en este Apple TV. En un teléfono o un ordenador de la misma red, escanea el código o abre la dirección, y añade los archivos del juego original: desktop.daw y deskadv.exe, o yodesk.dta y yodesk.exe. Después pulsa Jugar.
 apple-tv-share-code = Código: { $code }
 web-share-title = Archivos de Desktop Stories
-web-share-code-prompt = Escribe el código que muestra la televisión:
+web-share-intro = { $device ->
+    [tv] Añade, descarga y borra los archivos de tu televisión. Deja de compartir cuando cierras allí la ventana.
+   *[other] Añade, descarga y borra los archivos de tu iPhone o iPad. Deja de compartir cuando cierras allí la ventana.
+}
+web-share-code-prompt = { $device ->
+    [tv] Escribe los 6 dígitos que muestra la televisión
+   *[other] Escribe los 6 dígitos que muestra el iPhone o iPad
+}
+web-share-code-hint = { $device ->
+    [tv] Puedes pegar el código. O escanea el código QR de la televisión con la cámara del teléfono: así no necesitas código.
+   *[other] Puedes pegar el código. O escanea el código QR con la cámara de otro dispositivo: así no necesitas código.
+}
 web-share-code-wrong = El código no es correcto.
-web-share-saves = Partidas guardadas
+web-share-locked = { $device ->
+    [tv] Demasiados códigos incorrectos. Abre otra vez la ventana en la televisión.
+   *[other] Demasiados códigos incorrectos. Abre otra vez la ventana en el iPhone o iPad.
+}
 web-share-game-files = Archivos del juego
-web-share-drop = Suelta los archivos aquí, o elígelos
-web-share-choose = Elegir archivos…
+web-share-saves = Partidas guardadas
+web-share-tab-saves = Partidas
+web-share-tab-indy = Aventuras
+web-share-tab-yoda = Yoda
+web-share-add-saves = Añadir partidas…
+web-share-add-folder = Añadir carpeta…
+web-share-add-files = Añadir archivos…
+web-share-show-files = Mostrar { $count } archivos
+web-share-no-saves = No hay partidas guardadas. Añade una partida, o suéltala aquí.
+web-share-playing = Jugando ahora
+web-share-ready = Listo para jugar
+web-share-incomplete = Faltan archivos
+web-share-no-files = Sin archivos
 web-share-download = Descargar
 web-share-delete = Borrar
+web-share-cancel = Cancelar
 web-share-delete-ask = ¿Borrar { $file }?
-web-share-empty = No hay archivos.
-web-share-sent = Enviado: { $file }
-web-share-refused = El juego no puede usar { $file }.
-web-share-failed = No enviado: { $file }
-web-share-closed = La televisión dejó de compartir. Abre otra vez la ventana en la televisión.
+web-share-sending = Enviando { $done } de { $count }…
+web-share-sent = Archivos enviados: { $count }
+web-share-nothing = Ahí no hay archivos del juego ni partidas guardadas.
+web-share-refused = Estos archivos están dañados o no son del juego: { $files }
+web-share-failed = No ha funcionado: { $files }
+web-share-closed = { $device ->
+    [tv] La televisión dejó de compartir. Abre otra vez la ventana en la televisión.
+   *[other] El iPhone o iPad dejó de compartir. Abre otra vez allí la ventana.
+}
 web-share-in-app = En la app, solo lectura

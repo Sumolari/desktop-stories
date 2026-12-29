@@ -21,7 +21,7 @@
 
 import { WebGame, wasmMemoryBytes } from "./app/wasm.js";
 import { addFile, loadServedFiles, servedNeededFiles, serveWorldFiles } from "./app/files.js";
-import { changedFiles, keepChangedFiles } from "./app/changed-files.js";
+import { keepFiles, keptFiles, notePlayed } from "./app/kept-files.js";
 import * as audio from "./app/audio.js";
 import { endKeptWorld, keepWorld, keptWorld } from "./app/autosave.js";
 import { createFilesScreen } from "./app/files-screen.js";
@@ -114,13 +114,20 @@ function changeFiles() {
   });
 }
 
+/** Keeps the files of the game to play, and those of the other game that came with them. */
+async function keepSets(set, other) {
+  if (other) await keepFiles(await readFiles(other));
+  await keepFiles(set);
+  await notePlayed(set);
+}
+
 async function playChangedFiles(screen, files) {
   screen.showError(null);
   try {
     const set = await readFiles(files);
     // The game must be able to use the files before they replace the old ones.
     new WebGame(set.daw.bytes, set.exe.bytes, 0).free();
-    await keepChangedFiles(set);
+    await keepSets(set, files.other);
   } catch (error) {
     screen.showError(text(screen.language(), "web-files-error", { error: error.message ?? error }));
     return;
@@ -133,11 +140,13 @@ async function playChangedFiles(screen, files) {
 }
 
 /** Starts the game with the files that the player gave on the files screen. */
-async function play(screen, { daw, exe, others, synthesizer }) {
+async function play(screen, { daw, exe, others, other, synthesizer }) {
   screen.showError(null);
   try {
     const set = await readFiles({ daw, exe, others });
     await beginWith(set);
+    // Without room in the browser, the player gives the files again next time.
+    if (!askForFiles) await keepSets(set, other).catch((error) => log(`game files: ${error}`));
     screen.hide();
     if (debug) game.set_synthesizer(synthesizer);
     startProgram();
@@ -154,14 +163,14 @@ async function play(screen, { daw, exe, others, synthesizer }) {
 // the computer into game/ when it finds them. Then the page loads them, and the player does not
 // choose files.
 const askForFiles = params.has("ask-for-files") && WebGame.debug_allowed();
-const changed = askForFiles ? null : await changedFiles().catch(() => null);
-const served = askForFiles || changed
+const kept = askForFiles ? null : await keptFiles().catch(() => null);
+const served = askForFiles || kept
   ? null
   : await servedNeededFiles();
 let startError = null;
 try {
-  if (changed) {
-    await beginWith(changed);
+  if (kept) {
+    await beginWith(kept);
     startProgram();
   } else if (served) {
     await begin(...served.map((file) => file.bytes));

@@ -732,6 +732,7 @@ version = "0.1.0"
 dependencies = [
  "accesskit",
  "da-engine",
+ "da-formats",
  "da-frontend",
  "da-i18n",
  "da-ui-model",

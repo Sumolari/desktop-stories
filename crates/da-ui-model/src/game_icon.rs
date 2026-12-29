@@ -1,11 +1,12 @@
 //! The icons of the games on the files screen: a fedora with a whip, and two lightsabers.
 //!
-//! An icon has one color: a gap separates its parts. The gaps are cut out of the shapes, thus any
-//! background shows through them. `web/index.html` has the same paths: a test compares them.
+//! An icon has one color ([`shapes`]), or the colors of the things that it shows ([`colored`]): a
+//! game with all its needed files has its colors. A gap separates the parts. The gaps are cut out
+//! of the shapes, thus any background shows through them. `web/index.html` has the same paths: a test compares them.
 
 use da_formats::GameKind;
 
-use crate::{PathCmd, PointF};
+use crate::{PathCmd, PointF, Rgba};
 
 /// The side of the square box of an icon, in the units of the paths.
 pub const SIZE: f32 = 24.0;
@@ -23,6 +24,36 @@ pub fn shapes(game: GameKind) -> &'static [IconShape] {
     match game {
         GameKind::Indy => FEDORA_AND_WHIP,
         GameKind::Yoda => LIGHTSABERS,
+    }
+}
+
+/// The shapes of the icon of `game` with their colors, from the back to the front. These are colors
+/// of real things: a skin does not change them.
+#[must_use]
+pub fn colored(game: GameKind) -> Vec<(IconShape, Rgba)> {
+    const PALE: Rgba = Rgba::rgb(0xF0, 0xEF, 0xEB);
+    const WHIP: Rgba = Rgba::rgb(0xC9, 0x8A, 0x4B);
+    const FELT: Rgba = Rgba::rgb(0xD9, 0xA4, 0x41);
+    const GREEN: Rgba = Rgba::rgb(0x7C, 0xD6, 0x55);
+    const RED: Rgba = Rgba::rgb(0xE5, 0x60, 0x4D);
+    match game {
+        GameKind::Indy => {
+            let [handle, lash, _, brim] = *FEDORA_AND_WHIP else {
+                unreachable!("the parts of the icon");
+            };
+            vec![
+                (handle, PALE),
+                (lash, WHIP),
+                (CROWN_ON_BAND, FELT),
+                (HAT_BAND, PALE),
+                (brim, FELT),
+            ]
+        }
+        GameKind::Yoda => LIGHTSABERS
+            .iter()
+            .copied()
+            .zip([GREEN, RED, PALE])
+            .collect(),
     }
 }
 
@@ -83,6 +114,17 @@ const FEDORA_AND_WHIP: &[IconShape] = &[
     },
 ];
 
+/// The crown of the hat down to its band, which only the colored icon has.
+const CROWN_ON_BAND: IconShape = IconShape {
+    path: "M6.88 7.81C6.6 4.85 6.89 2.37 8.15 1.66C9.12 1.16 10.01 2.06 11.19 1.85\
+           C12.37 1.64 12.99 0.56 14.16 0.76C15.51 1.01 16.25 3.4 16.81 6.06\
+           L16.98 6.6L6.9 8.37Z",
+};
+
+const HAT_BAND: IconShape = IconShape {
+    path: "M6.94 8.61L17.02 6.84L17.41 8.55L7.17 10.36Z",
+};
+
 const LIGHTSABERS: &[IconShape] = &[
     IconShape {
         path: "M20.78 3.22C21.21 3.65 21.21 4.35 20.78 4.78L8.78 16.78\
@@ -115,7 +157,10 @@ mod tests {
     fn each_shape_is_closed_and_in_the_box() {
         for shape in [GameKind::Indy, GameKind::Yoda]
             .into_iter()
-            .flat_map(shapes)
+            .flat_map(|game| {
+                let colored = colored(game).into_iter().map(|(shape, _)| shape);
+                shapes(game).iter().copied().chain(colored)
+            })
         {
             let commands = shape.commands(|point| {
                 assert!((0.0..=SIZE).contains(&point.x) && (0.0..=SIZE).contains(&point.y));

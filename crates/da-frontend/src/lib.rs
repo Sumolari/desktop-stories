@@ -50,7 +50,6 @@ pub use crate::autoplay::{Autoplay, AutoplayStats, BENCHMARK_SEEDS};
 pub use crate::frame_stats::{FrameRates, FrameStats};
 pub use crate::game_files::{
     Arranged, FileNames, GivenFiles, arrange, check_game_file, game_of_file, is_file,
-    replaced_files,
 };
 pub use crate::hud::{CarriedItem, Hud, TextBubble};
 pub use crate::input::{Action, debug_bindings};

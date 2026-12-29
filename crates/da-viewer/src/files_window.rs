@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use da_formats::GameKind;
 use da_frontend::Play;
+use da_ui_host::game_folders::GameFolders;
 use da_ui_model::Damage;
 use da_ui_model::input::{InputEvent, PointerPhase};
 use da_ui_model::screens::files::{FilesAction, FilesScreen, WIDTH};
@@ -44,10 +45,9 @@ const QUIT_WITH_LAST_WINDOW: &str = "SDL_QUIT_ON_LAST_WINDOW_CLOSE";
 pub struct FilesWindow<'a> {
     window: Window,
     inputs: &'a mut Inputs,
-    /// The folder for the copies of the files.
+    /// The folder for the copies of the files, until Play puts them in `games`.
     kept: &'a Path,
-    /// The folder of the files of the running game, which the new files replace.
-    replaces: Option<&'a Path>,
+    games: &'a GameFolders,
     options: &'a Options,
     screen: FilesScreen,
     text: Rc<Text>,
@@ -73,6 +73,7 @@ impl<'a> FilesWindow<'a> {
         video: &sdl3::VideoSubsystem,
         inputs: &'a mut Inputs,
         kept: &'a Path,
+        games: &'a GameFolders,
         options: &'a Options,
         error: Option<String>,
     ) -> Result<Self, Box<dyn Error>> {
@@ -90,7 +91,7 @@ impl<'a> FilesWindow<'a> {
             window,
             inputs,
             kept,
-            replaces: None,
+            games,
             options,
             screen,
             text,
@@ -108,10 +109,8 @@ impl<'a> FilesWindow<'a> {
         })
     }
 
-    /// The player changes the files of the running game: `kept` is an empty folder for the new
-    /// files, which then replace those in the folder `replaces`.
-    pub fn replacing(mut self, replaces: &'a Path) -> Self {
-        self.replaces = Some(replaces);
+    /// The player changes the files of the running game.
+    pub fn changing(mut self) -> Self {
         self.screen.change = true;
         self
     }
@@ -157,6 +156,7 @@ impl<'a> FilesWindow<'a> {
                     FilesAction::ChooseFiles => self.choose_files(),
                     FilesAction::Use(game) => {
                         let waiting = std::mem::take(&mut self.waiting);
+                        self.keep_other(&waiting, game);
                         self.add(waiting, Some(game));
                     }
                     FilesAction::Play => match self.load(profile) {
@@ -186,11 +186,21 @@ impl<'a> FilesWindow<'a> {
         let play = files
             .load(profile, self.options.debug)
             .map_err(|error| files::cannot_read(&error))?;
-        if let Some(old) = self.replaces {
-            files::replace(old, self.kept)
-                .map_err(|error| files::cannot_read(&error.to_string()))?;
-        }
+        self.games
+            .replace(self.kept)
+            .map_err(|error| files::cannot_read(&error.to_string()))?;
         Ok(play)
+    }
+
+    /// The player plays `game` of the two games in `paths`: the other one stays for later.
+    fn keep_other(&self, paths: &[PathBuf], game: GameKind) {
+        let other = match game {
+            GameKind::Indy => GameKind::Yoda,
+            GameKind::Yoda => GameKind::Indy,
+        };
+        if let Err(error) = files::store(paths, &self.games.of(other), Some(other)) {
+            eprintln!("game files: {error}");
+        }
     }
 
     /// Keeps copies of the game files in `paths`, and shows what is there now.
