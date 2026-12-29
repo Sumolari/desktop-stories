@@ -303,6 +303,9 @@ pub enum HostRequest {
     /// Share files: start the game again with the game files that are there now (tvOS).
     /// Keep the game in progress first, as when the app ends.
     RestartGame,
+    /// Change the game: write the autosave of the game in play, load the files of the other
+    /// game, and start this world. Comes only after [`Ui::set_both_games`].
+    PlayGame(crate::dialogs::NewWorld),
     /// Not sent yet.
     OpenUrl(String),
     /// Go into (`true`) or out of the full screen. Not sent yet.
@@ -1034,7 +1037,7 @@ impl Ui {
     /// The built `parts` with their lifted controls in the lift part; keeps them as built
     /// for [`Self::lift_only`].
     fn resolve_lifts(&mut self, mut parts: Vec<crate::Part>) -> Vec<crate::Part> {
-        self.skin.paint(&mut parts);
+        self.paint(&mut parts);
         self.lifts = crate::focus_look::lifts(&parts);
         crate::focus_look::resolve(&mut parts, self.focus_look);
         self.shown_look = self.focus_look;

@@ -24,6 +24,7 @@ use std::rc::Rc;
 use accesskit::{ActionRequest, TreeUpdate};
 use da_frontend::Play;
 use da_ui_model::autosave::{AutosaveFile, Moment};
+use da_ui_model::dialogs::NewWorld;
 use da_ui_model::input::InputEvent;
 use da_ui_model::layout::Viewport;
 use da_ui_model::skin::Skin;
@@ -245,6 +246,21 @@ impl UiHost {
             self.continue_game(play, file, &bytes, time);
         } else if let Err(error) = play.start_world() {
             self.log.push(format!("no new world: {error}"));
+        }
+    }
+
+    /// Starts a new world that the player chose in the other game ([`HostRequest::PlayGame`]).
+    pub fn start_chosen_world(
+        &mut self,
+        play: &mut Play,
+        world: NewWorld,
+        time: std::time::Duration,
+    ) {
+        self.ui.turn_on_autosave();
+        play.set_world_size(world.size);
+        match world.seed {
+            Some(seed) => play.new_world_from_seed_command(seed, time),
+            None => play.new_world_command(time),
         }
     }
 

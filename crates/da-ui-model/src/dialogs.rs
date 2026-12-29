@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use da_engine::GameEnd;
+use da_formats::GameKind;
 use da_formats::help::{Help as HelpFile, Span, Topic};
 use da_frontend::{BindingTable, Chord, Play, UiAction};
 use da_input::KeyCode;
@@ -107,6 +108,10 @@ pub mod text {
         seed_note = "dialog-seed-note",
         seed_empty = "dialog-seed-empty",
         start_new_game = "dialog-start-new-game",
+        game = "dialog-game",
+        game_indy = "apple-files-game-indy",
+        game_yoda = "apple-files-game-yoda",
+        game_in_play = "dialog-game-in-play",
         cancel = "dialog-cancel",
         close = "dialog-close",
         save_link = "dialog-save-link",
@@ -144,6 +149,32 @@ pub mod text {
         replay_body = "dialog-replay-body",
         game_files = "dialog-game-files",
         change_files = "dialog-change-files",
+    }
+}
+
+/// The name of `game` in the UI.
+#[must_use]
+pub fn game_name(game: GameKind) -> &'static str {
+    match game {
+        GameKind::Indy => text::game_indy(),
+        GameKind::Yoda => text::game_yoda(),
+    }
+}
+
+/// The choice of the game in New game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GameChoice<'a> {
+    pub in_play: GameKind,
+    pub picked: GameKind,
+    /// The note of the game that is not in play: when the player played it last. Empty: never.
+    pub last_played: &'a str,
+}
+
+impl GameChoice<'_> {
+    /// The player picked the game that is not in play.
+    #[must_use]
+    pub fn changes(self) -> bool {
+        self.picked != self.in_play
     }
 }
 
@@ -602,6 +633,7 @@ pub fn dialog_placement(options_popup: Option<OptionsPopup>) -> DialogPlacement 
 
 /// The calls of the dialogs to the core.
 pub trait DialogCore: ScreenCore {
+    fn game_kind(&self) -> GameKind;
     fn game_view(&self) -> GameView;
     fn answer_dialog(&mut self, ok: bool, time: Duration);
     fn new_world_command(&mut self, time: Duration);
@@ -621,6 +653,10 @@ pub trait DialogCore: ScreenCore {
 }
 
 impl DialogCore for Play {
+    fn game_kind(&self) -> GameKind {
+        Self::game_kind(self)
+    }
+
     fn game_view(&self) -> GameView {
         let hud = self.hud();
         GameView {
@@ -687,6 +723,8 @@ pub enum DialogButton {
     Continue,
     /// Cancel or ✕ of the top dialog, as Close.
     Close,
+    /// New game: the game to start.
+    Game(GameKind),
     /// New game: one of [`WORLD_SIZES`].
     WorldSize(u16),
     /// New game: the seed field.
@@ -770,8 +808,20 @@ pub enum DialogEffect {
     ExportSave,
     /// The save picker: show the folder of the saves in the file manager of the system.
     OpenSavesFolder,
+    /// New game with the game that is not in play: the host changes the game.
+    PlayGame(NewWorld),
     /// Share files: Restart.
     RestartGame,
+}
+
+/// A new world of a game that is not in play yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NewWorld {
+    pub game: GameKind,
+    /// One of [`WORLD_SIZES`].
+    pub size: u16,
+    /// `None`: a world as the original makes it.
+    pub seed: Option<i32>,
 }
 
 /// The result of a key in a dialog.
@@ -866,6 +916,13 @@ pub struct SeedPad {
 /// The state of the dialogs and pages.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Dialogs {
+    /// The files of both games are there ([`Self::set_both_games`]).
+    both_games: bool,
+    /// New game: the game in play, and the picked one.
+    in_play: GameKind,
+    picked: GameKind,
+    /// The note of [`GameChoice::last_played`].
+    last_played: String,
     /// The size that New game shows as chosen.
     world_size: u16,
     /// New game: the digits of the seed field (empty: a world as the original makes it).
@@ -954,6 +1011,29 @@ impl Dialogs {
         self.share = state;
     }
 
+    /// The host has the needed files of both games: New game lets the player pick one.
+    pub const fn set_both_games(&mut self, on: bool) {
+        self.both_games = on;
+    }
+
+    pub fn set_last_played(&mut self, note: String) {
+        self.last_played = note;
+    }
+
+    /// The choice of the game in New game; `None` with the files of one game.
+    #[must_use]
+    pub fn game_choice(&self) -> Option<GameChoice<'_>> {
+        self.both_games.then_some(GameChoice {
+            in_play: self.in_play,
+            picked: self.picked,
+            last_played: &self.last_played,
+        })
+    }
+
+    fn changes_game(&self) -> bool {
+        self.game_choice().is_some_and(GameChoice::changes)
+    }
+
     /// The world size that New game shows as chosen.
     #[must_use]
     pub const fn world_size(&self) -> u16 {
@@ -996,6 +1076,23 @@ impl Dialogs {
         Some(i32::try_from(value).unwrap_or(i32::MAX))
     }
 
+    /// New game: whether `seed` makes its own world at the chosen world size. Only the game in
+    /// play can tell; the other one makes the world of a later seed when `seed` makes none.
+    fn seed_is_good<C: DialogCore + ?Sized>(&self, core: &C, seed: i32) -> bool {
+        self.changes_game() || core.seed_makes_world(seed, self.world_size)
+    }
+
+    /// New game: another random seed when the one of [`Self::prefill_seed`] is not good for
+    /// the game and the size that the player chose. A seed of the player stays.
+    fn check_prefilled_seed<C: DialogCore + ?Sized>(&mut self, core: &C, time: Duration) {
+        let good = self
+            .chosen_seed()
+            .is_some_and(|seed| self.seed_is_good(core, seed));
+        if self.seed == self.prefilled_seed && !good {
+            self.prefill_seed(core, time);
+        }
+    }
+
     /// New game: a random seed in the seed field that makes its own world at the chosen
     /// world size, so the world of the game is the world of the seed that shows.
     fn prefill_seed<C: DialogCore + ?Sized>(&mut self, core: &C, time: Duration) {
@@ -1003,7 +1100,7 @@ impl Dialogs {
         for _ in 0..PREFILL_TRIES {
             self.seeds_made += 1;
             seed = random_seed(time, self.seeds_made);
-            if i32::try_from(seed).is_ok_and(|seed| core.seed_makes_world(seed, self.world_size)) {
+            if i32::try_from(seed).is_ok_and(|seed| self.seed_is_good(core, seed)) {
                 break;
             }
         }
@@ -1128,6 +1225,8 @@ impl Dialogs {
     ) -> Option<DialogEffect> {
         match dialog {
             DialogId::NewGame => {
+                self.in_play = core.game_kind();
+                self.picked = self.in_play;
                 self.world_size = shown_world_size(core.world_size());
                 self.prefill_seed(core, time);
             }
@@ -1267,6 +1366,15 @@ impl Dialogs {
         let used = |effect| DialogKeyResult { used: true, effect };
         match answer {
             DialogAnswer::Ok => match dialog {
+                DialogId::NewGame if self.changes_game() => {
+                    self.seed_pad = None;
+                    stack.close_all(core, time);
+                    return used(Some(DialogEffect::PlayGame(NewWorld {
+                        game: self.picked,
+                        size: self.world_size,
+                        seed: self.chosen_seed(),
+                    })));
+                }
                 DialogId::NewGame => {
                     core.set_world_size(self.world_size);
                     self.seed_pad = None;
@@ -1354,15 +1462,13 @@ impl Dialogs {
                     .answer(core, stack, dialog, DialogAnswer::Close, time)
                     .effect;
             }
+            DialogButton::Game(game) => {
+                self.picked = game;
+                self.check_prefilled_seed(core, time);
+            }
             DialogButton::WorldSize(size) => {
                 self.world_size = shown_world_size(size);
-                if self.seed == self.prefilled_seed
-                    && !self
-                        .chosen_seed()
-                        .is_some_and(|seed| core.seed_makes_world(seed, self.world_size))
-                {
-                    self.prefill_seed(core, time);
-                }
+                self.check_prefilled_seed(core, time);
             }
             DialogButton::Seed => return Some(DialogEffect::EditSeed),
             DialogButton::SeedKey(key) => {
@@ -1512,6 +1618,7 @@ impl Dialogs {
 
 #[cfg(test)]
 mod tests {
+    use da_formats::GameKind;
     use std::time::Duration;
 
     use da_engine::GameEnd;
@@ -1522,7 +1629,7 @@ mod tests {
     use super::{
         DialogAnswer, DialogButton, DialogCore, DialogEffect, DialogId, DialogInput,
         DialogPlacement, Dialogs, EndWatch, GameView, HelpNavigation, HelpPart,
-        LARGEST_RANDOM_SEED, PageScroll, SEED_DIGITS, about_notices, about_notices_with,
+        LARGEST_RANDOM_SEED, NewWorld, PageScroll, SEED_DIGITS, about_notices, about_notices_with,
         dialog_answer_for_chord, dialog_key, dialog_placement, end_screen, help_paragraphs,
         message_lines, message_paragraphs, reflow_notices, shown_world_size,
     };
@@ -1792,6 +1899,7 @@ mod tests {
         calls: Vec<Call>,
         view: GameView,
         world_size: u16,
+        game: GameKind,
         can_save: bool,
         without_journal: bool,
         help: Option<HelpFile>,
@@ -1822,6 +1930,10 @@ mod tests {
     }
 
     impl DialogCore for FakeCore {
+        fn game_kind(&self) -> GameKind {
+            self.game
+        }
+
         fn game_view(&self) -> GameView {
             self.view.clone()
         }
@@ -1957,6 +2069,41 @@ mod tests {
             dialogs.press(&mut core, &mut stack, DialogButton::Seed, T),
             Some(DialogEffect::EditSeed)
         );
+    }
+
+    /// With the files of both games, New game starts the picked one: the game in play as
+    /// always, and the other one through the host, with the size and the seed.
+    #[test]
+    fn new_game_starts_the_picked_game() {
+        let mut core = FakeCore {
+            game: GameKind::Yoda,
+            ..FakeCore::default()
+        };
+        let mut stack = ScreenStack::new();
+        let mut dialogs = Dialogs::new();
+        dialogs.open(&mut core, &mut stack, DialogId::NewGame, T);
+        assert_eq!(dialogs.game_choice(), None, "the files of one game");
+        dialogs.set_both_games(true);
+        let choice = dialogs.game_choice().expect("a choice");
+        assert!(!choice.changes());
+        dialogs.press(&mut core, &mut stack, DialogButton::Game(GameKind::Indy), T);
+        dialogs.press(&mut core, &mut stack, DialogButton::WorldSize(3), T);
+        dialogs.set_seed_text("123");
+        let effect = dialogs.press(&mut core, &mut stack, DialogButton::Continue, T);
+        let world = NewWorld {
+            game: GameKind::Indy,
+            size: 3,
+            seed: Some(123),
+        };
+        assert_eq!(effect, Some(DialogEffect::PlayGame(world)));
+        assert_eq!(stack.top(), None);
+        assert_eq!(core.game_calls(), [], "the game in play does not change");
+
+        dialogs.open(&mut core, &mut stack, DialogId::NewGame, T);
+        let choice = dialogs.game_choice().expect("a choice");
+        assert!(!choice.changes(), "each open starts with the game in play");
+        dialogs.press(&mut core, &mut stack, DialogButton::Continue, T);
+        assert!(core.game_calls().contains(&Call::WorldSize(2)));
     }
 
     /// The prefilled seed makes its own world at the chosen size; a change of the size

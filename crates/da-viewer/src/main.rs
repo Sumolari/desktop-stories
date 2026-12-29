@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Mutex, MutexGuard};
 
+use da_formats::GameKind;
 use da_frontend::Play;
 use da_ui_host::game_folders::GameFolders;
 use sdl3::EventPump;
@@ -28,6 +29,7 @@ mod place;
 mod screen;
 mod surface;
 
+use app::{Change, Start};
 use files::{GameFiles, Profile};
 use files_window::{Answer, FilesWindow};
 use input::Inputs;
@@ -47,7 +49,7 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
-    let options = Options::read(std::env::args().skip(1), cfg!(debug_assertions))?;
+    let mut options = Options::read(std::env::args().skip(1), cfg!(debug_assertions))?;
     if options.notices {
         println!(
             "{}\n\n{}",
@@ -87,25 +89,26 @@ fn run() -> Result<(), Box<dyn Error>> {
     else {
         return Ok(());
     };
-    let mut goes_on = true;
+    let mut start = Start::GoOn;
     loop {
         profile.loaded(&play);
         let app = app::App::new(
             &sdl,
-            app::FirstGame { play, goes_on },
+            app::FirstGame { play, start },
             inputs,
             profile,
             data_folder.clone(),
             &folder,
             options.clone(),
         )?;
-        let Some((app, new_play)) = run_or_change(app, &mut events, &sdl, &options, &data_folder)?
+        let Some((app, next)) = run_or_change(app, &mut events, &sdl, &options, &data_folder)?
         else {
             return Ok(());
         };
         (inputs, profile) = app.end();
-        play = new_play;
-        goes_on = false;
+        app::FirstGame { play, start } = next;
+        // The keys of the script are for the first game.
+        options.keys.clear();
         folder = game_folders(&data_folder).of(play.game_kind());
     }
 }
@@ -132,23 +135,33 @@ fn new_folder(data_folder: &Path) -> PathBuf {
     data_folder.join("NewGameFiles")
 }
 
-/// Runs the game until the player ends it, or until the player gives other game files: then
-/// gives the old app and the new game.
+/// Runs the game until the player ends it, or until the player gives other game files or picks
+/// the other game: then gives the old app and the new game.
 fn run_or_change(
     mut app: app::App,
     events: &mut EventPump,
     sdl: &sdl3::Sdl,
     options: &Options,
     data_folder: &Path,
-) -> Result<Option<(app::App, Play)>, Box<dyn Error>> {
+) -> Result<Option<(app::App, app::FirstGame)>, Box<dyn Error>> {
     let video = sdl.video()?;
     let games = game_folders(data_folder);
     let new = new_folder(data_folder);
     loop {
-        app = match app::run(app, events, sdl)? {
-            Some(app) => app,
-            None => return Ok(None),
+        let Some((same_app, change)) = app::run(app, events, sdl)? else {
+            return Ok(None);
         };
+        app = same_app;
+        if let Change::Game(world) = change {
+            match other_game(&games, world.game, &app.profile_text(), options.debug) {
+                Ok(play) => {
+                    let start = Start::Chosen(world);
+                    return Ok(Some((app, app::FirstGame { play, start })));
+                }
+                Err(error) => app.show_error(&files::cannot_read(&error)),
+            }
+            continue;
+        }
         files::remove(&new)?;
         app.set_waiting(true);
         let profile = app.profile_text();
@@ -157,7 +170,10 @@ fn run_or_change(
             .ask(events, &profile)?;
         files::remove(&new)?;
         match answer {
-            Answer::Play(play) => return Ok(Some((app, *play))),
+            Answer::Play(play) => {
+                let start = Start::NewWorld;
+                return Ok(Some((app, app::FirstGame { play: *play, start })));
+            }
             Answer::Leave => app.set_waiting(false),
             Answer::End => {
                 app.end();
@@ -165,6 +181,20 @@ fn run_or_change(
             }
         }
     }
+}
+
+/// The game `game` from its kept copies, as the game that the app plays now.
+fn other_game(
+    games: &GameFolders,
+    game: GameKind,
+    profile: &str,
+    debug: bool,
+) -> Result<Play, String> {
+    let files = GameFiles::find(&games.of(game))
+        .ok_or_else(|| da_i18n::text("apple-files-none").to_owned())?;
+    let play = files.load(profile, debug)?;
+    games.played(game).map_err(|error| error.to_string())?;
+    Ok(play)
 }
 
 /// The game from the folder of the arguments, the kept copies, or the folder of the program;

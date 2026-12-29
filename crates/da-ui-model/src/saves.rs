@@ -479,6 +479,19 @@ pub fn when_text(ms: i64, offset_minutes: i32) -> String {
     da_i18n::text_with("saves-when", &args)
 }
 
+/// The note of a game that the player played last at `ms`, as [`when_text`].
+#[must_use]
+pub fn last_played_text(ms: i64, offset_minutes: i32) -> String {
+    let minutes = ms.div_euclid(60_000) + i64::from(offset_minutes);
+    let (_, month, day) = civil_from_days(minutes.div_euclid(24 * 60));
+    #[expect(clippy::cast_precision_loss, reason = "a month and a day are small")]
+    let number = |value: i64| da_i18n::Value::Number(value as f64);
+    da_i18n::text_with(
+        "dialog-game-last-played",
+        &[("month", number(month)), ("day", number(day))],
+    )
+}
+
 /// The year, month and day of `days` since 1970-01-01 (the civil calendar; Howard
 /// Hinnant, "chrono-Compatible Low-Level Date Algorithms").
 const fn civil_from_days(days: i64) -> (i64, i64, i64) {
@@ -665,6 +678,14 @@ mod tests {
         assert_eq!(saves.picture(id).map(|p| p.rgba), Some(vec![1, 2, 3, 255]));
         saves.textures_lost();
         assert!(saves.needs_upload(0));
+    }
+
+    #[test]
+    fn the_last_day_of_a_game_shows_in_the_time_zone_of_the_host() {
+        // 2026-12-27 23:30 UTC.
+        let ms = 1_798_414_200_000;
+        assert_eq!(last_played_text(ms, 0), "Last played Dec 27");
+        assert_eq!(last_played_text(ms, 60), "Last played Dec 28");
     }
 
     #[test]

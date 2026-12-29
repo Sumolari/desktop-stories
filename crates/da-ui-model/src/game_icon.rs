@@ -6,7 +6,7 @@
 
 use da_formats::GameKind;
 
-use crate::{PathCmd, PointF, Rgba};
+use crate::{DrawItem, Paint, PathCmd, PointF, RectF, Rgba, Shape};
 
 /// The side of the square box of an icon, in the units of the paths.
 pub const SIZE: f32 = 24.0;
@@ -33,7 +33,8 @@ pub fn shapes(game: GameKind) -> &'static [IconShape] {
 pub fn colored(game: GameKind) -> Vec<(IconShape, Rgba)> {
     const PALE: Rgba = Rgba::rgb(0xF0, 0xEF, 0xEB);
     const WHIP: Rgba = Rgba::rgb(0xC9, 0x8A, 0x4B);
-    const FELT: Rgba = Rgba::rgb(0xD9, 0xA4, 0x41);
+    // Not the gold of the theme: the skins keep it (`skin::KEPT`).
+    const FELT: Rgba = Rgba::rgb(0xD8, 0xA4, 0x41);
     const GREEN: Rgba = Rgba::rgb(0x7C, 0xD6, 0x55);
     const RED: Rgba = Rgba::rgb(0xE5, 0x60, 0x4D);
     match game {
@@ -55,6 +56,20 @@ pub fn colored(game: GameKind) -> Vec<(IconShape, Rgba)> {
             .zip([GREEN, RED, PALE])
             .collect(),
     }
+}
+
+/// The colored icon of `game` in the square `rect` (device px).
+#[must_use]
+pub fn colored_items(game: GameKind, rect: RectF) -> Vec<DrawItem> {
+    let unit = rect.width / SIZE;
+    let place = |at: PointF| PointF::new(rect.x + at.x * unit, rect.y + at.y * unit);
+    colored(game)
+        .into_iter()
+        .map(|(shape, color)| DrawItem::Fill {
+            shape: Shape::Path(shape.commands(place)),
+            paint: Paint::Solid(color),
+        })
+        .collect()
 }
 
 impl IconShape {
@@ -170,6 +185,19 @@ mod tests {
             assert_eq!(commands.last(), Some(&PathCmd::Close));
             let letters = shape.path.matches(|c: char| c.is_ascii_uppercase());
             assert_eq!(commands.len(), letters.count());
+        }
+    }
+
+    #[test]
+    fn the_skins_keep_the_colors() {
+        use crate::skin::Skin;
+        for game in [GameKind::Indy, GameKind::Yoda] {
+            let icon = colored_items(game, RectF::new(0.0, 0.0, SIZE, SIZE));
+            for skin in [Skin::Expedition, Skin::DeepSpace, Skin::Neutral] {
+                let mut painted = icon.clone();
+                skin.paint_items(&mut painted);
+                assert_eq!(painted, icon, "{game:?} {skin:?}");
+            }
         }
     }
 

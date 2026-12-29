@@ -7,6 +7,15 @@ import UniformTypeIdentifiers
 import UIKit
 #endif
 
+/// How a game starts. Each start has an autosave.
+enum GameStart {
+    /// The last game goes on; with none, a new world starts.
+    case goesOn
+    case newWorld
+    /// The world that the player chose in New game for the other game.
+    case chosen(UiNewWorld)
+}
+
 /// The part of the game host that is the same on all Apple platforms: it gives the game
 /// its files and the profile, starts the Rust UI, plays the sound, reads the gamepads,
 /// and runs the frames. The view, the cursor and the requests of the UI stay in the host
@@ -45,10 +54,9 @@ final class GameSession {
     private var languageObserver: NSObjectProtocol?
 
     /// Starts the game and the Rust UI. `touchScreen` tells that the main pointer is a
-    /// touch screen, and `finePointer` that the device has a mouse or a trackpad. With
-    /// `goesOn`, the last game goes on, else a new world starts. Both have an autosave.
+    /// touch screen, and `finePointer` that the device has a mouse or a trackpad.
     init(game: Game, files: GameFiles, platform: UiPlatform, touchScreen: Bool,
-         finePointer: Bool, goesOn: Bool) {
+         finePointer: Bool, start: GameStart) {
         self.game = game
         bench = Bench.fromArguments(game: game)
         perfLog = PerfLog.fromArguments(game: game)
@@ -84,7 +92,11 @@ final class GameSession {
             bench.start(now: Self.now)
         } else {
             GameFiles.moveKeptGame()
-            game.uiStartGame(goesOn: goesOn, timeMs: Self.now)
+            switch start {
+            case .goesOn: game.uiStartGame(goesOn: true, timeMs: Self.now)
+            case .newWorld: game.uiStartGame(goesOn: false, timeMs: Self.now)
+            case .chosen(let world): game.uiStartChosenWorld(world: world, timeMs: Self.now)
+            }
         }
         // The output started at launch (`AudioOutput.prepare`): it plays from the first frame.
         audio = AudioOutput.take()
@@ -107,7 +119,9 @@ final class GameSession {
     private static func tellGameFiles(game: Game, files: GameFiles, known: Set<String> = []) {
         filesQueue.async {
             let given = files.given(known: known)
+            let both = bothGamesStored(folder: GameFiles.storedFolder.path)
             DispatchQueue.main.async {
+                game.uiSetBothGames(on: both)
                 game.uiSetGameFiles(files: given)
             }
         }

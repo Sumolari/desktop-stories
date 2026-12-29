@@ -658,6 +658,27 @@ impl WebGame {
         }
     }
 
+    /// Starts the world of a `playGame` request, with an autosave from now on, in place of
+    /// [`Self::ui_start_game`]. A negative `seed`: a world as the original makes it.
+    pub fn ui_start_chosen_world(&mut self, size: u16, seed: i32, time_ms: f64) {
+        let WebGame { play, ui, .. } = self;
+        if let Some(web) = ui.as_mut() {
+            let world = da_ui_model::dialogs::NewWorld {
+                game: play.game_kind(),
+                size,
+                seed: (seed >= 0).then_some(seed),
+            };
+            web.start_chosen_world(play, world, duration(time_ms));
+        }
+    }
+
+    /// Whether the page has the files of both games: New game then lets the player pick one.
+    pub fn ui_set_both_games(&mut self, on: bool) {
+        if let Some(web) = self.ui.as_mut() {
+            web.ui_mut().set_both_games(on);
+        }
+    }
+
     /// The page goes away: a `keepGame` request can follow, for the page to serve at once.
     pub fn ui_leave(&mut self, time_ms: f64) {
         let WebGame { play, ui, .. } = self;
@@ -848,7 +869,9 @@ mod request {
     /// `retrySoundFont`, `copyText` (with `text`: put it on the clipboard), or one of the
     /// saves in `IndexedDB`: `listSaves` (give them with `ui_saves_begin`…), `writeSave`
     /// (`name`, `bytes`, `picture`), `deleteSave` (`name`), `cacheSavePicture` (`name`,
-    /// `modified`, `picture`) and `exportSave` (`name`, `bytes`: download it). A
+    /// `modified`, `picture`) `exportSave` (`name`, `bytes`: download it) and
+    /// `playGame` (`name`: a name of [`WebGame::game_of_files`], `size`, `seed`: load the page
+    /// again with that game and call [`WebGame::ui_start_chosen_world`]). A
     /// `picture` is RGBA, `saves::PICTURE_SIDE` px a side, or empty.
     #[wasm_bindgen(getter_with_clone)]
     pub struct UiRequest {
@@ -860,6 +883,8 @@ mod request {
         pub bytes: Vec<u8>,
         pub picture: Vec<u8>,
         pub modified: f64,
+        pub size: u16,
+        pub seed: i32,
     }
 
     #[expect(clippy::cast_precision_loss, reason = "a date in ms fits in f64")]
@@ -878,6 +903,8 @@ mod request {
                 bytes: Vec::new(),
                 picture: Vec::new(),
                 modified: 0.0,
+                size: 0,
+                seed: -1,
             };
             match request {
                 HostRequest::UploadGamePicture
@@ -895,6 +922,12 @@ mod request {
                 | HostRequest::RestartGame => return None,
                 HostRequest::OpenFile => "openFile",
                 HostRequest::ChangeFiles => "changeFiles",
+                HostRequest::PlayGame(world) => {
+                    out.name = super::name_of_game(world.game);
+                    out.size = world.size;
+                    out.seed = world.seed.unwrap_or(-1);
+                    "playGame"
+                }
                 HostRequest::ListSaves => "listSaves",
                 HostRequest::WriteSave {
                     name,

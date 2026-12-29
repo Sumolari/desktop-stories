@@ -63,17 +63,17 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
         do {
             let game = try Game(
                 daw: try Data(contentsOf: data), exe: try Data(contentsOf: program), firstZone: 0)
-            run(game, files: files, goesOn: true)
+            run(game, files: files, start: .goesOn)
             watchKeyboardsAndPointers()
         } catch {
             showFiles(error: Texts.text("apple-files-cannot-read", String(describing: error)))
         }
     }
 
-    private func run(_ game: Game, files: GameFiles, goesOn: Bool) {
+    private func run(_ game: Game, files: GameFiles, start: GameStart) {
         let session = GameSession(
             game: game, files: files, platform: .ios, touchScreen: true,
-            finePointer: Self.hasKeyboardOrPointer, goesOn: goesOn)
+            finePointer: Self.hasKeyboardOrPointer, start: start)
         session.serveRequests = { [weak self] in self?.serveRequests() }
         self.session = session
         gameView.session = session
@@ -119,7 +119,22 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
         }
         exit()
         session = nil
-        run(game, files: GameFiles.find() ?? new, goesOn: false)
+        run(game, files: GameFiles.find() ?? new, start: .newWorld)
+    }
+
+    /// New game with the other game: this game ends with its autosave. It runs after the frame
+    /// that asked.
+    private func playOtherGame(_ world: UiNewWorld) {
+        DispatchQueue.main.async { [self] in
+            do {
+                let (game, files) = try GameFiles.otherGame(world.game)
+                exit()
+                session = nil
+                run(game, files: files, start: .chosen(world))
+            } catch {
+                showProblem(Texts.text("apple-files-cannot-read", String(describing: error)))
+            }
+        }
     }
 
     /// Starts the first game with the files that the player gave, or that iCloud brought.
@@ -352,6 +367,8 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
                 save(name: name, bytes: bytes)
             case .gameFilesChanged:
                 session.gameFilesChanged()
+            case .playGame(let world):
+                playOtherGame(world)
             case .restartGame:
                 // Only Share files of tvOS asks for it.
                 break

@@ -23,7 +23,7 @@ use da_file_server::FileServer;
 use da_formats::GameKind;
 use da_ui_host::UiHost;
 use da_ui_host::save_folder::SaveFolder;
-use da_ui_model::dialogs::ShareState;
+use da_ui_model::dialogs::{NewWorld, ShareState};
 use da_ui_model::input::{
     InputEvent, Mods, PointerButton, PointerButtons, PointerKind, PointerPhase, WheelUnit,
 };
@@ -99,6 +99,12 @@ pub enum UiRequest {
     /// Share files: keep the game in progress, then start a new `Game` with the game files
     /// that are there now.
     RestartGame,
+    /// End this game as when the app ends, make a new `Game` with the files of the game of
+    /// `world`, and start it with [`Game::ui_start_chosen_world`]. Comes only after
+    /// [`Game::ui_set_both_games`].
+    PlayGame {
+        world: UiNewWorld,
+    },
     OpenUrl {
         url: String,
     },
@@ -122,6 +128,15 @@ pub enum UiRequest {
 pub enum UiGame {
     IndianaJones,
     YodaStories,
+}
+
+/// A new world that the player chose for the game that is not in play.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct UiNewWorld {
+    pub game: UiGame,
+    pub size: u16,
+    /// `None`: a world as the original makes it.
+    pub seed: Option<i32>,
 }
 
 /// The files that the game uses: the names of the game data, the program and the help, and the
@@ -438,6 +453,24 @@ impl Game {
         self.with_ui(|host, inner| {
             host.start_game(&mut inner.play, goes_on, duration(time_ms));
         });
+    }
+
+    /// Starts the world of a [`UiRequest::PlayGame`], with an autosave from now on, in place of
+    /// [`Game::ui_start_game`].
+    pub fn ui_start_chosen_world(&self, world: UiNewWorld, time_ms: f64) {
+        let world = NewWorld {
+            game: world.game.into(),
+            size: world.size,
+            seed: world.seed,
+        };
+        self.with_ui(|host, inner| {
+            host.start_chosen_world(&mut inner.play, world, duration(time_ms));
+        });
+    }
+
+    /// Whether the files of both games are there: New game then lets the player pick one.
+    pub fn ui_set_both_games(&self, on: bool) {
+        self.with_ui(|host, _| host.ui_mut().set_both_games(on));
     }
 
     /// Writes the autosave now, and waits for the writes of the saves: before the program
@@ -954,6 +987,13 @@ fn request(request: HostRequest) -> Option<UiRequest> {
         HostRequest::OpenFile => UiRequest::OpenFile,
         HostRequest::ChangeFiles => UiRequest::ChangeFiles,
         HostRequest::RestartGame => UiRequest::RestartGame,
+        HostRequest::PlayGame(world) => UiRequest::PlayGame {
+            world: UiNewWorld {
+                game: world.game.into(),
+                size: world.size,
+                seed: world.seed,
+            },
+        },
         HostRequest::ExportSave { name, bytes } => UiRequest::ExportSave { name, bytes },
         HostRequest::OpenSavesFolder => UiRequest::OpenSavesFolder,
         HostRequest::OpenUrl(url) => UiRequest::OpenUrl { url },

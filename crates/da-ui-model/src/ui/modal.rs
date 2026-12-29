@@ -49,6 +49,7 @@ use super::cheats::{TypedCheat, cheat_banner};
 use super::{GamePicture, HostRequest, SoundFontNote, Ui};
 use crate::dialogs::ShareState;
 use crate::saves::{SaveFile, SavePicture};
+use crate::skin::Skin;
 
 /// The most rounds of builds of [`Ui::prepare_step`]: a text whose shape does not come
 /// (a full cache that clears) must not hold the warm-up.
@@ -302,6 +303,12 @@ use crate::{DrawItem, IntRect, Part, PartId, PointF, RectF, TextMeasure, TextSty
 /// The scene parts of the dialogs: 200 + the index in the stack (Help, About, Options and
 /// the journal have their own parts: 260, 261, 280 and 290).
 const PART_FIRST: u32 = 200;
+
+/// The part of the dialog at place `index` of the open screens.
+fn dialog_part(index: usize) -> PartId {
+    PartId(PART_FIRST + u32::try_from(index).unwrap_or(0))
+}
+
 /// The part of the pause menu, the first screen.
 pub(super) const PAUSE_PART: PartId = PartId(PART_FIRST);
 
@@ -501,6 +508,9 @@ impl Ui {
             dialog_placement(Some(layout.options_popup)) == crate::dialogs::DialogPlacement::Sheet
         });
         match self.stack.top() {
+            Some(ScreenId::Dialog(DialogId::NewGame)) if sheet => {
+                self.new_game_skin().color(crate::theme::panel::P2)
+            }
             Some(screen) if sheet && screen != ScreenId::Journal => {
                 self.skin.color(crate::theme::panel::P2)
             }
@@ -704,6 +714,12 @@ impl Ui {
         let (other_saves, files): (Vec<_>, Vec<_>) = files
             .into_iter()
             .partition(|file| other.is_some_and(|game| is_of(game, &file.bytes)));
+        let last_played = other_saves.iter().map(|file| file.modified_ms).max();
+        self.modal
+            .dialogs
+            .set_last_played(last_played.map_or_else(String::new, |ms| {
+                crate::saves::last_played_text(ms, utc_offset_minutes)
+            }));
         let other_names = other_saves.into_iter().map(|file| file.name).collect();
         self.modal.dialogs.saves_mut().set_other_names(other_names);
         self.modal
@@ -721,6 +737,46 @@ impl Ui {
             ));
         }
         self.modal.pages += 1;
+    }
+
+    /// The files of both games are on this device: New game lets the player pick one, and
+    /// [`HostRequest::PlayGame`] starts the one that is not in play.
+    pub fn set_both_games(&mut self, on: bool) {
+        self.modal.dialogs.set_both_games(on);
+        self.modal.pages += 1;
+    }
+
+    /// The skin of New game: that of the game that the player picked there.
+    fn new_game_skin(&self) -> Skin {
+        self.modal
+            .dialogs
+            .game_choice()
+            .map_or(self.skin, |choice| Skin::of(choice.picked))
+    }
+
+    /// Gives `parts` the colors of the game in play, and New game those of the picked game.
+    /// The dark layer under New game keeps the color of the game in play.
+    pub(super) fn paint(&self, parts: &mut [Part]) {
+        let new_game = ScreenId::Dialog(DialogId::NewGame);
+        let new_game = self
+            .stack
+            .screens()
+            .iter()
+            .position(|&screen| screen == new_game)
+            .map(dialog_part);
+        for part in parts {
+            if Some(part.id) != new_game {
+                self.skin.paint_items(&mut part.items);
+                continue;
+            }
+            for item in &mut part.items {
+                let skin = match item {
+                    DrawItem::Backdrop(_) => self.skin,
+                    _ => self.new_game_skin(),
+                };
+                skin.paint_items(std::slice::from_mut(item));
+            }
+        }
     }
 
     /// The state of the dialogs (the saves of the picker, the state of Share files).
@@ -1625,7 +1681,7 @@ impl Ui {
                         continue;
                     };
                     out.parts.push(Part {
-                        id: PartId(PART_FIRST + u32::try_from(index).unwrap_or(0)),
+                        id: dialog_part(index),
                         bounds: window,
                         items: sheet.items,
                     });
@@ -2254,6 +2310,9 @@ impl Ui {
             Some(DialogEffect::ChooseWorldFile) => self.requests.push(HostRequest::OpenFile),
             Some(DialogEffect::EditSeed) => self.edit_seed(),
             Some(DialogEffect::LeaveSeed) => self.focus = None,
+            Some(DialogEffect::PlayGame(world)) => {
+                self.requests.push(HostRequest::PlayGame(world));
+            }
             Some(DialogEffect::Quit) => self.requests.push(HostRequest::Quit),
             Some(DialogEffect::ChangeFiles) => self.requests.push(HostRequest::ChangeFiles),
             Some(DialogEffect::RestartGame) => {

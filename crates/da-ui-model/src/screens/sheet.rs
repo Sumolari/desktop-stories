@@ -44,6 +44,9 @@ use crate::{
     PointF, Radii, RectF, Rgba, Shape, Stroke, TextLine, TextSpan, TextStyle, WidgetId,
 };
 
+mod games;
+pub use games::GameButton;
+
 /// The dark layer over the blurred game behind a dialog: the `--backdrop` color of the JS
 /// UI at 45 % (the JS UI had 62 % and no blur). Answer D1, task T1.
 pub const BACKDROP: Rgba = Rgba {
@@ -241,7 +244,7 @@ pub struct Field<'a> {
     pub value: &'a str,
     /// The text that shows when `value` is empty.
     pub empty: &'a str,
-    /// A note under the box.
+    /// A note under the box (empty: none).
     pub note: &'a str,
     /// The block cursor shows on the next empty slot.
     pub cursor: bool,
@@ -389,6 +392,24 @@ pub enum Block<'a> {
         legend: &'a str,
         choices: Vec<Choice<'a>>,
         row: bool,
+    },
+    /// The choice of a game as cards with a large icon, under a legend in capitals.
+    GameCards {
+        legend: &'a str,
+        games: [GameButton<'a>; 2],
+    },
+    /// The choice of a game as a switch, lower than the cards. `legend` is only the
+    /// accessible name.
+    GameSwitch {
+        legend: &'a str,
+        games: [GameButton<'a>; 2],
+    },
+    /// A title of `size` CSS px with the switch at its right.
+    TitleSwitch {
+        text: &'a str,
+        size: f32,
+        legend: &'a str,
+        games: [GameButton<'a>; 2],
     },
     /// Two stacks of blocks side by side, each one half of the width less
     /// [`COLUMN_GAP`].
@@ -924,14 +945,24 @@ impl Builder<'_, '_> {
                         + 8.0 * gaps(choices.len())
                 }
             }
+            Block::GameCards { games, .. } => self.game_cards_height(games, width),
+            Block::GameSwitch { .. } => Self::game_switch_height(),
+            Block::TitleSwitch {
+                text, size, games, ..
+            } => self.title_switch_height((text, *size), games, width),
             Block::Columns(left, right) => {
                 let width = column_width(width);
                 self.stack_height(left, width)
                     .max(self.stack_height(right, width))
             }
             Block::Field(field) => {
-                let note = line_count(&self.wrap_plain_size(field.note, width, 14.0));
-                13.0 * NORMAL_EM + 8.0 + FIELD_HEIGHT + 6.0 + note * 14.0 * 1.45
+                let note = if field.note.is_empty() {
+                    0.0
+                } else {
+                    let lines = line_count(&self.wrap_plain_size(field.note, width, 14.0));
+                    6.0 + lines * 14.0 * 1.45
+                };
+                13.0 * NORMAL_EM + 8.0 + FIELD_HEIGHT + note
             }
             Block::Buttons(buttons) => {
                 let rows = self.button_rows(buttons, width).0.len();
@@ -1123,6 +1154,14 @@ impl Builder<'_, '_> {
                 choices,
                 row,
             } => self.choices(legend, choices, *row, rect),
+            Block::GameCards { legend, games } => self.game_cards(legend, games, rect),
+            Block::GameSwitch { legend, games } => self.game_switch(legend, games, rect),
+            Block::TitleSwitch {
+                text,
+                size,
+                legend,
+                games,
+            } => self.title_switch((text, *size), legend, games, rect),
             Block::Columns(left, right) => {
                 let width = column_width(rect.width);
                 for (stack, x) in [(left, rect.x), (right, rect.x + width + COLUMN_GAP)] {
@@ -1371,6 +1410,19 @@ impl Builder<'_, '_> {
         self.label_node(A11yRole::Label, words, rect);
     }
 
+    /// The size of the names of choices: smaller in one row when a name does not fit in its box.
+    fn choice_name_size(&self, choices: &[Choice<'_>], row: bool, width: f32) -> f32 {
+        let box_width =
+            choice_rect(RectF::new(0.0, 0.0, width, 0.0), 0.0, row, 0, choices.len()).width;
+        let style = self.ui(17.0, 700);
+        let widths = choices
+            .iter()
+            .map(|choice| self.draw.width(choice.name, &style));
+        let widest = widths.fold(0.0, f32::max) / self.s();
+        let room = box_width - 18.0 - 10.0 - 2.0 * 8.0;
+        if row && widest > room { 14.0 } else { 17.0 }
+    }
+
     fn choices(&mut self, legend: &str, choices: &[Choice<'_>], row: bool, rect: RectF) {
         let legend_rect = RectF::new(rect.x, rect.y, rect.width, 13.0 * NORMAL_EM);
         self.line(
@@ -1385,6 +1437,7 @@ impl Builder<'_, '_> {
             .with_bounds(scale(rect, self.s()).round_out());
         let saved = std::mem::take(&mut self.children);
         let top = rect.y + legend_rect.height + 8.0;
+        let name_size = self.choice_name_size(choices, row, rect.width);
         for (index, choice) in choices.iter().enumerate() {
             let start = self.out.items.len();
             let box_rect = choice_rect(rect, top, row, index, choices.len());
@@ -1402,7 +1455,14 @@ impl Builder<'_, '_> {
                 Some((self.px(1.0), border)),
             ));
             let mid = y + box_rect.height / 2.0;
-            let dot = RectF::new(x + 15.0, mid - 9.0, 18.0, 18.0);
+            let name_style = self.ui(name_size, 700);
+            let dot_x = if row {
+                let name = self.draw.width(choice.name, &name_style) / self.s();
+                x + ((box_rect.width - 18.0 - 10.0 - name) / 2.0).max(8.0)
+            } else {
+                x + 15.0
+            };
+            let dot = RectF::new(dot_x, mid - 9.0, 18.0, 18.0);
             let dot_d = scale(dot, self.s());
             self.out.items.push(DrawItem::Stroke {
                 shape: Shape::Ellipse(inset(dot_d, self.px(1.0))),
@@ -1414,17 +1474,17 @@ impl Builder<'_, '_> {
                     paint: Paint::Solid(gold::GOLD),
                 });
             }
-            let words_x = x + 15.0 + 18.0 + if row { 10.0 } else { 14.0 };
-            let words_w = box_rect.width - (words_x - x) - 14.0;
+            let words_x = dot_x + 18.0 + if row { 10.0 } else { 14.0 };
+            let words_w = box_rect.width - (words_x - x) - if row { 8.0 } else { 14.0 };
             let name_top = if row { mid - 8.5 } else { y + 13.0 };
             let name_rect = RectF::new(words_x, name_top, words_w, 17.0);
             let name_t = Text {
-                style: self.ui(17.0, 700),
+                style: name_style,
                 ..Text::new(
                     self.draw,
                     choice.name,
                     FontRole::Ui,
-                    17.0,
+                    name_size,
                     text_color::LIGHT,
                 )
             };

@@ -11,6 +11,8 @@ final class GameHost: NSObject {
     let view: GameView
     /// The player wants to give other game files.
     var changeFiles: () -> Void = {}
+    /// The player picked the other game in New game.
+    var playGame: (UiNewWorld) -> Void = { _ in }
     private var cursor = UiCursor.arrow
     private var cursorHidden = false
     /// macOS 14 and later: a display link of the view, at the rate of its screen.
@@ -26,10 +28,10 @@ final class GameHost: NSObject {
     /// The clock of all game times, in milliseconds.
     static var now: Double { GameSession.now }
 
-    init(game: Game, files: GameFiles, view: GameView, goesOn: Bool) {
+    init(game: Game, files: GameFiles, view: GameView, start: GameStart) {
         session = GameSession(
             game: game, files: files, platform: .macOs, touchScreen: false, finePointer: true,
-            goesOn: goesOn)
+            start: start)
         self.view = view
         super.init()
         session.serveRequests = { [weak self] in self?.serveRequests() }
@@ -149,6 +151,8 @@ final class GameHost: NSObject {
                 NSWorkspace.shared.open(GameFiles.savesFolder)
             case .gameFilesChanged:
                 session.gameFilesChanged()
+            case .playGame(let world):
+                playGame(world)
             case .restartGame:
                 // Only Share files of tvOS asks for it.
                 break

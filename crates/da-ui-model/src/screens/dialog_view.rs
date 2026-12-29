@@ -12,10 +12,11 @@
 //! (their own screen code draws them).
 
 use super::sheet::{
-    self, Block, Button, Choice, Close, Field, Link, ListScroll, PadKey, Sheet, SheetCtx, SheetOut,
+    self, Block, Button, Choice, Close, Field, GameButton, Link, ListScroll, PadKey, Sheet,
+    SheetCtx, SheetOut,
 };
 use crate::a11y::{A11yNode, A11yRole};
-use crate::dialogs::{DialogButton, DialogId, Dialogs, WORLD_SIZES, text};
+use crate::dialogs::{DialogButton, DialogId, Dialogs, GameChoice, WORLD_SIZES, game_name, text};
 use crate::hud::draw::{PAD_SYMBOL, hit};
 use crate::hud::inventory::{
     GLOW_ROOM, LIST_BAR_ROOM, ListPlan, item_box, list_clip, named_item, scroll_marks,
@@ -27,6 +28,7 @@ use crate::input::symbols::{KeyCap, gamepad_glyph};
 use crate::screens::files::{self, Given};
 use crate::theme::{ink, size, text as text_color};
 use crate::{DrawItem, RectF, Shape, WidgetId};
+use da_formats::GameKind;
 use da_frontend::Statistics;
 use da_input::{Control, GamepadButton};
 
@@ -48,6 +50,9 @@ pub mod widget_id {
     pub const SEED: WidgetId = WidgetId(3006);
     /// World size `n` (1 to 3) is `WORLD_SIZE_FIRST + n`.
     pub const WORLD_SIZE_FIRST: WidgetId = WidgetId(3010);
+    /// New game: the choice of the game.
+    pub const GAME_INDY: WidgetId = WidgetId(3014);
+    pub const GAME_YODA: WidgetId = WidgetId(3015);
     /// The rows of the pause menu after Resume (Resume is [`CONTINUE`]).
     pub const PAUSE_ITEMS: WidgetId = WidgetId(3020);
     pub const PAUSE_MAP: WidgetId = WidgetId(3021);
@@ -145,6 +150,8 @@ pub fn button(id: WidgetId) -> Option<DialogButton> {
         w::REPLAY_STORY => DialogButton::ReplayStory,
         w::SAVE_LINK => DialogButton::SaveLink,
         w::OPEN_LINK => DialogButton::OpenLink,
+        w::GAME_INDY => DialogButton::Game(GameKind::Indy),
+        w::GAME_YODA => DialogButton::Game(GameKind::Yoda),
         w::SEED => DialogButton::Seed,
         w::SEED_OUTSIDE => DialogButton::SeedOutside,
         w::PAUSE_ITEMS => DialogButton::PauseItems,
@@ -213,22 +220,319 @@ pub struct DialogExtras {
     pub file_server: bool,
 }
 
+/// The width of the forms of New game with one column, in CSS px.
+const NEW_GAME_COLUMN: f32 = 480.0;
 /// The width of New game in two columns, in CSS px.
 const NEW_GAME_WIDE: f32 = 960.0;
-/// The panel width under which New game keeps one column (two columns would be too narrow).
+/// The panel width under which the two columns would be too narrow.
 const NEW_GAME_TWO_COLUMNS_MIN: f32 = 760.0;
+/// The panel width under which the low form is of no use.
+const NEW_GAME_LOW_MIN: f32 = 600.0;
 
-/// The blocks of New game (title, text, sizes, seed, buttons, links) in the first form that
-/// fits the window: one column; two columns (title, text and sizes at the left); two columns
-/// with the sizes in one row. With no fit, the last form (its end is cut). One column is wide
-/// enough for Start and Cancel in one row. A window too
-/// narrow for two columns keeps one column. The fit is
-/// measured with the menu keys under the links and gamepad glyphs on the buttons (the
-/// tallest form of each input), so that a change of the input does not change the form.
+/// The texts of New game that the state of the dialog changes.
+#[derive(Default)]
+struct NewGameWords {
+    picked: NewGameText,
+    /// The texts after a pick of the other game. `None`: there is no choice.
+    other: Option<NewGameText>,
+    /// The label of Start with the name of the picked game.
+    named_start: String,
+}
+
+#[derive(Default)]
+struct NewGameText {
+    body: String,
+    /// The label of Start.
+    start: String,
+}
+
+impl NewGameWords {
+    fn new(dialogs: &Dialogs, statistics: Option<&str>) -> Self {
+        let stays = match statistics {
+            Some(words) => format!("{} {words}", text::new_game_body()),
+            None => text::new_game_body().to_owned(),
+        };
+        let stays = NewGameText {
+            body: stays,
+            start: text::start_new_game().to_owned(),
+        };
+        let Some(choice) = dialogs.game_choice() else {
+            return Self {
+                picked: stays,
+                ..Self::default()
+            };
+        };
+        let other = match choice.in_play {
+            GameKind::Indy => GameKind::Yoda,
+            GameKind::Yoda => GameKind::Indy,
+        };
+        let changes = NewGameText {
+            body: da_i18n::text_with(
+                "dialog-new-game-change",
+                &[
+                    ("new", game_name(other).into()),
+                    ("old", game_name(choice.in_play).into()),
+                ],
+            ),
+            start: start_game(other),
+        };
+        let (picked, other) = if choice.changes() {
+            (changes, stays)
+        } else {
+            (stays, changes)
+        };
+        Self {
+            picked,
+            other: Some(other),
+            named_start: start_game(choice.picked),
+        }
+    }
+}
+
+fn start_game(game: GameKind) -> String {
+    da_i18n::text_with("dialog-start-game", &[("game", game_name(game).into())])
+}
+
+fn game_buttons(choice: GameChoice<'_>) -> [GameButton<'_>; 2] {
+    let button = |id, game| GameButton {
+        id,
+        game,
+        name: game_name(game),
+        note: if game == choice.in_play {
+            text::game_in_play()
+        } else {
+            choice.last_played
+        },
+        checked: game == choice.picked,
+    };
+    [
+        button(widget_id::GAME_INDY, GameKind::Indy),
+        button(widget_id::GAME_YODA, GameKind::Yoda),
+    ]
+}
+
+/// The forms of New game, from the tallest one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NewGameForm {
+    /// One column, with the cards of the games.
+    Column,
+    /// Two columns, with the cards of the games.
+    TwoColumns,
+    /// Two columns with no cards, and the sizes in one row.
+    LowTwoColumns,
+    /// One column, with the switch of the games.
+    Switch,
+    /// [`Self::Switch`] with no note under the seed.
+    ShortSwitch,
+    /// The switch beside the title, the sizes beside the seed, and all buttons in one row.
+    Low,
+}
+
+impl NewGameForm {
+    const fn width(self) -> f32 {
+        match self {
+            Self::Column | Self::Switch | Self::ShortSwitch => NEW_GAME_COLUMN,
+            Self::TwoColumns | Self::LowTwoColumns | Self::Low => NEW_GAME_WIDE,
+        }
+    }
+
+    /// The panel width under which the form is of no use.
+    const fn least_width(self) -> f32 {
+        match self {
+            Self::Column | Self::Switch | Self::ShortSwitch => 0.0,
+            Self::TwoColumns | Self::LowTwoColumns => NEW_GAME_TWO_COLUMNS_MIN,
+            Self::Low => NEW_GAME_LOW_MIN,
+        }
+    }
+}
+
+/// The parts of New game, which its forms put in place.
+struct NewGameParts<'a> {
+    games: Option<[GameButton<'a>; 2]>,
+    words: &'a NewGameWords,
+    sizes: Vec<Choice<'a>>,
+    seed: Field<'a>,
+    links: Vec<Link<'a>>,
+    /// The low form has no room for the long labels of Save and Load.
+    short_links: bool,
+    /// The low form has no room for the names of the games on Start.
+    unnamed: bool,
+}
+
+impl<'a> NewGameParts<'a> {
+    fn new(dialogs: &'a Dialogs, extras: &DialogExtras, words: &'a NewGameWords) -> Self {
+        let choice = dialogs.game_choice();
+        Self {
+            games: choice.map(game_buttons),
+            words,
+            sizes: WORLD_SIZES
+                .iter()
+                .map(|size| Choice {
+                    id: WidgetId(widget_id::WORLD_SIZE_FIRST.0 + u64::from(size.size)),
+                    name: size.name(),
+                    note: size.note(),
+                    checked: size.size == dialogs.world_size(),
+                })
+                .collect(),
+            seed: Field {
+                id: widget_id::SEED,
+                legend: text::seed(),
+                value: dialogs.seed_text(),
+                empty: text::seed_empty(),
+                note: text::seed_note(),
+                cursor: extras.seed_spotlight && dialogs.seed_text().len() < sheet::SEED_SLOTS,
+                spotlight: extras.seed_spotlight,
+                warning: dialogs.seed_too_large(),
+            },
+            links: vec![
+                Link {
+                    id: widget_id::SAVE_LINK,
+                    label: text::save_link(),
+                    keys: link_keys(extras, &extras.save_keys, SAVE_PAD),
+                    disabled: !extras.can_save,
+                },
+                Link {
+                    id: widget_id::OPEN_LINK,
+                    label: text::open_link(),
+                    keys: link_keys(extras, &extras.open_keys, OPEN_PAD),
+                    disabled: false,
+                },
+            ],
+            short_links: false,
+            unnamed: false,
+        }
+    }
+
+    const fn forms(&self) -> &'static [NewGameForm] {
+        use NewGameForm::{Column, Low, LowTwoColumns, ShortSwitch, Switch, TwoColumns};
+        if self.games.is_some() {
+            &[Column, TwoColumns, Switch, ShortSwitch, Low]
+        } else {
+            &[Column, TwoColumns, LowTwoColumns]
+        }
+    }
+
+    /// Start and Cancel.
+    fn buttons(start: &'a str) -> Vec<Button<'a>> {
+        vec![
+            Button::primary(widget_id::CONTINUE, start),
+            Button::secondary(widget_id::CLOSE, text::cancel()).pad(PadKey::Back),
+        ]
+    }
+
+    fn blocks(&self, form: NewGameForm, words: &'a NewGameText) -> Vec<Block<'a>> {
+        let title = Block::Title {
+            text: text::new_game_title(),
+            size: 23.0,
+            color: text_color::LIGHT,
+        };
+        let sizes = |row| Block::Choices {
+            legend: text::world_size(),
+            choices: self.sizes.clone(),
+            row,
+        };
+        let cards = self.games.map(|games| Block::GameCards {
+            legend: text::game(),
+            games,
+        });
+        let buttons = Block::Buttons(Self::buttons(&words.start));
+        let mut seed = self.seed;
+        if form == NewGameForm::ShortSwitch {
+            seed.note = "";
+        }
+        let end = [
+            Block::Field(seed),
+            buttons,
+            Block::Links(self.links.clone()),
+        ];
+        let first = [title, sheet::text(&words.body)];
+        match (form, self.games) {
+            (NewGameForm::Switch | NewGameForm::ShortSwitch, Some(games)) => {
+                let [title, body] = first;
+                let legend = text::game();
+                let switch = Block::GameSwitch { legend, games };
+                [title, switch, body, sizes(true)]
+                    .into_iter()
+                    .chain(end)
+                    .collect()
+            }
+            (NewGameForm::Low, Some(games)) => self.low_blocks(games, &words.body, sizes(true)),
+            (NewGameForm::TwoColumns | NewGameForm::LowTwoColumns, _) => {
+                let row = cards.is_some() || form == NewGameForm::LowTwoColumns;
+                let left = first.into_iter().chain(cards).chain([sizes(row)]);
+                vec![Block::Columns(left.collect(), end.into())]
+            }
+            _ => first
+                .into_iter()
+                .chain(cards)
+                .chain([sizes(true)])
+                .chain(end)
+                .collect(),
+        }
+    }
+
+    /// All buttons of the low form, in one row.
+    fn low_buttons(&self, start: &'a str) -> Vec<Button<'a>> {
+        let mut buttons = Self::buttons(start);
+        buttons.extend(self.links.iter().map(|link| {
+            let label = match link.id {
+                widget_id::SAVE_LINK if self.short_links => da_i18n::text("options-link-save"),
+                widget_id::OPEN_LINK if self.short_links => da_i18n::text("options-link-open"),
+                _ => link.label,
+            };
+            Button::secondary(link.id, label).disabled(link.disabled)
+        }));
+        buttons
+    }
+
+    /// Whether the buttons of the low form need more than one row with the name of a game.
+    fn low_row_is_too_wide(&self, ctx: &SheetCtx<'_>, spec: &Sheet<'_>) -> bool {
+        let room = sheet::panel_width(ctx, spec) - 2.0 * spec.padding;
+        [GameKind::Indy, GameKind::Yoda].into_iter().any(|game| {
+            let start = start_game(game);
+            sheet::buttons_width(ctx, spec, &self.low_buttons(&start)) > room
+        })
+    }
+
+    fn low_blocks(
+        &self,
+        games: [GameButton<'a>; 2],
+        body: &'a str,
+        sizes: Block<'a>,
+    ) -> Vec<Block<'a>> {
+        let start = if self.unnamed {
+            text::start_new_game()
+        } else {
+            &self.words.named_start
+        };
+        let buttons = self.low_buttons(start);
+        let seed = Field {
+            note: "",
+            ..self.seed
+        };
+        vec![
+            Block::TitleSwitch {
+                text: text::new_game_title(),
+                size: 20.0,
+                legend: text::game(),
+                games,
+            },
+            sheet::text(body),
+            Block::Columns(vec![sizes], vec![Block::Field(seed)]),
+            Block::Buttons(buttons),
+        ]
+    }
+}
+
+/// The blocks of New game in the first of its forms that fits the window with no scroll. With
+/// no fit, the last form that is not too narrow (its end is cut). One column is wide enough for
+/// Start and Cancel in one row. The fit is measured with the menu keys under the links, gamepad
+/// glyphs on the buttons (the tallest form of each input) and the texts of both games, so that a
+/// change of the input or of the game does not change the form.
 fn new_game_blocks<'a>(
     ctx: &SheetCtx<'_>,
     spec: &mut Sheet<'_>,
-    blocks: [Block<'a>; 6],
+    parts: &mut NewGameParts<'a>,
 ) -> Vec<Block<'a>> {
     let glyph =
         |button| gamepad_glyph(Control::Gamepad(button), PadFamily::Xbox).map(PromptSymbol::Pad);
@@ -249,43 +553,44 @@ fn new_game_blocks<'a>(
         second_prompt: ctx.second_prompt.clone(),
         focus_look: ctx.focus_look,
     };
-    let measured = |spec: &Sheet<'_>, blocks: &[Block<'_>]| {
-        let with_keys: Vec<Block<'_>> = blocks.iter().map(with_menu_keys).collect();
-        sheet::fits(&tallest, spec, &with_keys)
-    };
-    if let Block::Buttons(buttons) = &blocks[4] {
-        // Start and Cancel stay in one row, with the prompts of each input.
-        let row = sheet::buttons_width(ctx, spec, buttons)
-            .max(sheet::buttons_width(&tallest, spec, buttons));
-        // Rounded up to 8 px: the prompts of the inputs differ by a few px.
-        let needed = ((row + 2.0 * spec.padding) / 8.0).ceil() * 8.0;
-        spec.width = spec.width.max(needed);
+    let words = parts.words;
+    let states = || std::iter::once(&words.picked).chain(&words.other);
+    let mut last = (NewGameForm::Column, NEW_GAME_COLUMN);
+    for &form in parts.forms() {
+        spec.width = form.width();
+        if form.width() == NEW_GAME_COLUMN {
+            // Start and Cancel stay in one row, with the prompts of each input.
+            let row = states()
+                .map(|words| NewGameParts::buttons(&words.start))
+                .map(|buttons| {
+                    sheet::buttons_width(ctx, spec, &buttons)
+                        .max(sheet::buttons_width(&tallest, spec, &buttons))
+                })
+                .fold(0.0, f32::max);
+            // Rounded up to 8 px: the prompts of the inputs differ by a few px.
+            let needed = ((row + 2.0 * spec.padding) / 8.0).ceil() * 8.0;
+            spec.width = spec.width.max(needed);
+        }
+        if sheet::panel_width(ctx, spec) < form.least_width() {
+            continue;
+        }
+        last = (form, spec.width);
+        let fits = states().all(|words| {
+            let blocks = parts.blocks(form, words);
+            let with_keys: Vec<Block<'_>> = blocks.iter().map(with_menu_keys).collect();
+            sheet::fits(&tallest, spec, &with_keys)
+        });
+        if fits {
+            break;
+        }
     }
-    let column = blocks.to_vec();
-    if measured(spec, &column) {
-        return column;
+    let (form, width) = last;
+    spec.width = width;
+    if form == NewGameForm::Low {
+        parts.short_links = parts.low_row_is_too_wide(ctx, spec);
+        parts.unnamed = parts.low_row_is_too_wide(ctx, spec);
     }
-    let one_column_width = spec.width;
-    spec.width = NEW_GAME_WIDE;
-    if sheet::panel_width(ctx, spec) < NEW_GAME_TWO_COLUMNS_MIN {
-        spec.width = one_column_width;
-        return column;
-    }
-    let [title, body, mut choices, field, buttons, links] = blocks;
-    let two = |choices| {
-        vec![Block::Columns(
-            vec![title.clone(), body.clone(), choices],
-            vec![field.clone(), buttons.clone(), links.clone()],
-        )]
-    };
-    let wide = two(choices.clone());
-    if measured(spec, &wide) {
-        return wide;
-    }
-    if let Block::Choices { row, .. } = &mut choices {
-        *row = true;
-    }
-    two(choices)
+    parts.blocks(form, &words.picked)
 }
 
 /// Makes `spec` wide enough for its row of buttons, so that the two buttons of the end
@@ -339,61 +644,17 @@ pub fn build(
     let cancel = Button::secondary(widget_id::CLOSE, text::cancel()).pad(PadKey::Back);
     let score = dialogs.score().map(|score| score.to_string());
     let statistics = extras.statistics.map(statistics_words);
-    let new_game_body = match &statistics {
-        Some(words) => format!("{} {words}", text::new_game_body()),
-        None => text::new_game_body().to_owned(),
+    let new_game_words = if dialog == DialogId::NewGame {
+        NewGameWords::new(dialogs, statistics.as_deref())
+    } else {
+        NewGameWords::default()
     };
     let message = dialogs.message_paragraphs();
     let blocks = match dialog {
-        DialogId::NewGame => new_game_blocks(
-            ctx,
-            &mut spec,
-            [
-                title(text::new_game_title()),
-                sheet::text(&new_game_body),
-                Block::Choices {
-                    legend: text::world_size(),
-                    choices: WORLD_SIZES
-                        .iter()
-                        .map(|size| Choice {
-                            id: WidgetId(widget_id::WORLD_SIZE_FIRST.0 + u64::from(size.size)),
-                            name: size.name(),
-                            note: size.note(),
-                            checked: size.size == dialogs.world_size(),
-                        })
-                        .collect(),
-                    row: false,
-                },
-                Block::Field(Field {
-                    id: widget_id::SEED,
-                    legend: text::seed(),
-                    value: dialogs.seed_text(),
-                    empty: text::seed_empty(),
-                    note: text::seed_note(),
-                    cursor: extras.seed_spotlight && dialogs.seed_text().len() < sheet::SEED_SLOTS,
-                    spotlight: extras.seed_spotlight,
-                    warning: dialogs.seed_too_large(),
-                }),
-                Block::Buttons(vec![
-                    Button::primary(widget_id::CONTINUE, text::start_new_game()),
-                    cancel,
-                ]),
-                Block::Links(vec![
-                    Link {
-                        id: widget_id::SAVE_LINK,
-                        label: text::save_link(),
-                        keys: link_keys(extras, &extras.save_keys, SAVE_PAD),
-                        disabled: !extras.can_save,
-                    },
-                    Link {
-                        id: widget_id::OPEN_LINK,
-                        label: text::open_link(),
-                        keys: link_keys(extras, &extras.open_keys, OPEN_PAD),
-                        disabled: false,
-                    },
-                ]),
-            ],
-        ),
+        DialogId::NewGame => {
+            let mut parts = NewGameParts::new(dialogs, extras, &new_game_words);
+            new_game_blocks(ctx, &mut spec, &mut parts)
+        }
         DialogId::SaveGame | DialogId::OpenGame => {
             let saving = dialog == DialogId::SaveGame;
             return Some(save_list::picker(ctx, dialogs, extras, &mut spec, saving));

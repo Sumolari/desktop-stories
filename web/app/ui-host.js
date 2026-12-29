@@ -16,9 +16,10 @@ import { forgetLastAutosave, keepLastAutosave } from "./autosave.js";
 /**
  * Makes the host in `container` (an element that fills the window), with the hidden input
  * for world files `fileInput`. `forceCpu` (`?cpu`) skips the GPU. `onChangeFiles()` runs when
- * the player wants to give other game files. `log` gets lines for the log. Gives the host after the choice of the renderer.
+ * the player wants to give other game files, and `onPlayGame(request)` when the player picks the
+ * other game in New game. `log` gets lines for the log. Gives the host after the choice of the renderer.
  */
-export async function createUiHost(game, { container, a11yLayer, fileInput, forceCpu, onChangeFiles, log }) {
+export async function createUiHost(game, { container, a11yLayer, fileInput, forceCpu, onChangeFiles, onPlayGame, log }) {
   let canvas = null;
   let context = null;
   let touch = false;
@@ -160,6 +161,9 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
           break;
         case "changeFiles":
           onChangeFiles();
+          break;
+        case "playGame":
+          onPlayGame({ game: request.name, size: request.size, seed: request.seed });
           break;
         case "exportSave":
           downloadFile(request.bytes, request.name);
@@ -399,13 +403,13 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
   };
 }
 
-/** Keys that stay with the browser: the Command (Meta) shortcuts, Tab (it moves the focus in
- * the accessibility mirror), reload, full screen and the developer tools. */
+/** Keys that stay with the browser: the Command (Meta) shortcuts, reload, full screen and the
+ * developer tools. Not Tab: the game moves its focus, and the browser would move it again. */
 function browserKey(event) {
   if (event.metaKey) return true;
   // Ctrl V must keep its default action: the paste event.
   if (event.ctrlKey && event.code === "KeyV") return true;
-  if (["Tab", "F5", "F11", "F12"].includes(event.code)) return true;
+  if (["F5", "F11", "F12"].includes(event.code)) return true;
   return event.ctrlKey && event.shiftKey && ["KeyI", "KeyJ"].includes(event.code);
 }
 

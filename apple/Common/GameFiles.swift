@@ -38,6 +38,18 @@ struct GameFiles {
         _ = try replaceStoredGame(folder: storedFolder.path, new: newFolder.path)
     }
 
+    /// The game `game` from its kept files, as the game that the app plays now.
+    static func otherGame(_ game: UiGame) throws -> (Game, GameFiles) {
+        let files = GameFiles(folder: storedFolder(of: game))
+        guard let data = files.data, let program = files.program else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        let made = try Game(
+            daw: try Data(contentsOf: data), exe: try Data(contentsOf: program), firstZone: 0)
+        try notePlayedGame(folder: storedFolder.path, game: game)
+        return (made, files)
+    }
+
     /// Debug builds: with the argument `--ask-for-files`, the app uses neither the files of
     /// the app nor the copies of an earlier choice, so it asks for the files, as a release
     /// build without files. The chosen files go to an empty test folder, which the next run

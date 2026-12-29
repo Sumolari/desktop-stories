@@ -1122,6 +1122,57 @@ mod screens {
         assert_eq!(ui.screens(), [ScreenId::Dialog(DialogId::NewGame)]);
     }
 
+    /// New game with the files of both games: the window takes the colors of the picked game,
+    /// and Start asks the host for it. The game in play does not change.
+    #[test]
+    fn new_game_asks_the_host_for_the_other_game() {
+        use crate::screens::dialog_view::widget_id::GAME_YODA;
+        use crate::skin::Skin;
+        use crate::{Paint, PartId};
+        let (mut ui, mut play) = opened(DialogId::NewGame);
+        ui.set_both_games(true);
+        ui.frame(&mut play, ms(3));
+        let sheet = |ui: &mut Ui, play: &mut Play, time| {
+            ui.previous = None;
+            let scene = ui.frame(play, time).scene.expect("a scene");
+            let part = scene.parts.iter().find(|part| part.id == PartId(200));
+            let tints = scene.parts.iter().flat_map(|part| &part.items);
+            let tints: Vec<_> = tints
+                .filter_map(|item| match item {
+                    DrawItem::Backdrop(layer) => Some(layer.tint),
+                    _ => None,
+                })
+                .collect();
+            (part.expect("the window").items.clone(), tints)
+        };
+        let before = sheet(&mut ui, &mut play, ms(4));
+        ui.a11y_action(&mut play, request(GAME_YODA, Action::Click), ms(5));
+        let after = sheet(&mut ui, &mut play, ms(6));
+        let panel = crate::theme::panel::P2;
+        let has = |items: &[DrawItem], color| {
+            items.iter().any(|item| {
+                matches!(item, DrawItem::Fill { paint: Paint::Solid(fill), .. } if *fill == color)
+            })
+        };
+        assert!(has(&before.0, panel) && !has(&after.0, panel));
+        assert!(has(&after.0, Skin::DeepSpace.color(panel)));
+        assert_eq!(before.1.len(), 1);
+        assert_eq!(before.1, after.1, "the layer over the game");
+        assert_eq!(ui.skin(), Skin::Expedition);
+
+        ui.modal.dialogs.set_seed_text("77");
+        tap_key(&mut ui, &mut play, "Enter", ms(7));
+        let out = ui.frame(&mut play, ms(8));
+        let world = crate::dialogs::NewWorld {
+            game: da_formats::GameKind::Yoda,
+            size: 2,
+            seed: Some(77),
+        };
+        assert!(out.requests.contains(&HostRequest::PlayGame(world)));
+        assert_eq!(ui.screens(), []);
+        assert_eq!(play.game_kind(), da_formats::GameKind::Indy);
+    }
+
     /// Share files: Restart asks the host to start again, only when both needed game files
     /// are there.
     #[test]

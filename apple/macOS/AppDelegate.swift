@@ -45,15 +45,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             showFilesWindow(error: Texts.text("apple-files-cannot-read", String(describing: error)))
             return
         }
-        run(game, files: files, in: makeGameWindow(), goesOn: true)
+        run(game, files: files, in: makeGameWindow(), start: .goesOn)
         closeFilesWindow()
     }
 
     /// Runs `game` in `view`. The search of the help runs on other threads: it stops while
     /// the topics change.
-    private func run(_ game: Game, files: GameFiles, in view: GameView, goesOn: Bool) {
-        let host = GameHost(game: game, files: files, view: view, goesOn: goesOn)
+    private func run(_ game: Game, files: GameFiles, in view: GameView, start: GameStart) {
+        let host = GameHost(game: game, files: files, view: view, start: start)
         host.changeFiles = { [weak self] in self?.changeFiles() }
+        host.playGame = { [weak self] world in
+            // After the frame that asked.
+            DispatchQueue.main.async { self?.playOtherGame(world) }
+        }
         self.host = host
         host.start()
         NSApplication.shared.unregisterUserInterfaceItemSearchHandler(self)
@@ -186,12 +190,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             showFilesWindow(error: Texts.text("apple-files-cannot-read", String(describing: error)))
             return
         }
+        replaceGame(with: game, files: GameFiles.find() ?? new, in: window, start: .newWorld)
+        closeFilesWindow()
+    }
+
+    /// New game with the other game: this game ends with its autosave.
+    private func playOtherGame(_ world: UiNewWorld) {
+        guard let window else { return }
+        do {
+            let (game, files) = try GameFiles.otherGame(world.game)
+            replaceGame(with: game, files: files, in: window, start: .chosen(world))
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = Texts.text("apple-files-cannot-read", String(describing: error))
+            alert.beginSheetModal(for: window)
+        }
+    }
+
+    private func replaceGame(
+        with game: Game, files: GameFiles, in window: NSWindow, start: GameStart
+    ) {
         host?.exit()
         let view = GameView(frame: window.contentLayoutRect)
         window.contentView = view
         window.makeFirstResponder(view)
-        run(game, files: GameFiles.find() ?? new, in: view, goesOn: false)
-        closeFilesWindow()
+        run(game, files: files, in: view, start: start)
     }
 
     /// Starts the first game with the files that the player gave, or that iCloud brought.

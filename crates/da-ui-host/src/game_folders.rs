@@ -64,6 +64,12 @@ impl GameFolders {
         given.ready() && given.game == Some(game)
     }
 
+    /// Whether both games have their game data and their program.
+    #[must_use]
+    pub fn has_both(&self) -> bool {
+        self.has(GameKind::Indy) && self.has(GameKind::Yoda)
+    }
+
     /// The game to play at the start: the last one that has its files, else the other one.
     #[must_use]
     pub fn first(&self) -> Option<GameKind> {

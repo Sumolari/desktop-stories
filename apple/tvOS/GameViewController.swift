@@ -55,20 +55,24 @@ final class GameViewController: GCEventViewController {
         do {
             let game = try Game(
                 daw: try Data(contentsOf: data), exe: try Data(contentsOf: program), firstZone: 0)
-            let session = GameSession(
-                game: game, files: files, platform: .tvOs, touchScreen: false,
-                finePointer: false, goesOn: true)
-            session.serveRequests = { [weak self] in self?.serveRequests() }
-            hideMissingFiles()
-            self.session = session
-            gameView.session = session
-            let (width, height) = gameView.drawableSize
-            session.attach(layer: gameView.metalLayer, width: width, height: height)
-            gameView.viewportChanged()
-            startFrames()
+            run(game, files: files, start: .goesOn)
         } catch {
             showMissingFiles(Texts.text("apple-files-cannot-read", String(describing: error)))
         }
+    }
+
+    private func run(_ game: Game, files: GameFiles, start: GameStart) {
+        let session = GameSession(
+            game: game, files: files, platform: .tvOs, touchScreen: false,
+            finePointer: false, start: start)
+        session.serveRequests = { [weak self] in self?.serveRequests() }
+        hideMissingFiles()
+        self.session = session
+        gameView.session = session
+        let (width, height) = gameView.drawableSize
+        session.attach(layer: gameView.metalLayer, width: width, height: height)
+        gameView.viewportChanged()
+        startFrames()
     }
 
     /// Shows the address and the QR code of the file server, and the files that are there.
@@ -129,13 +133,29 @@ final class GameViewController: GCEventViewController {
     /// there now. It runs after the frame that asked.
     private func restart() {
         DispatchQueue.main.async { [self] in
-            displayLink?.invalidate()
-            displayLink = nil
-            session?.exit()
-            session = nil
-            gameView.session = nil
+            endGame()
             start()
         }
+    }
+
+    /// New game with the other game: this game ends with its autosave. It runs after the frame
+    /// that asked.
+    private func playOtherGame(_ world: UiNewWorld) {
+        DispatchQueue.main.async { [self] in
+            do {
+                let (game, files) = try GameFiles.otherGame(world.game)
+                endGame()
+                run(game, files: files, start: .chosen(world))
+            } catch {
+                showProblem(Texts.text("apple-files-cannot-read", String(describing: error)))
+            }
+        }
+    }
+
+    private func endGame() {
+        exit()
+        session = nil
+        gameView.session = nil
     }
 
     // MARK: Frames
@@ -234,6 +254,8 @@ final class GameViewController: GCEventViewController {
                 session.setMuted(on)
             case .gameFilesChanged:
                 session.gameFilesChanged()
+            case .playGame(let world):
+                playOtherGame(world)
             case .restartGame:
                 restart()
             case .openFile, .changeFiles, .exportSave, .openSavesFolder, .openUrl, .fullscreen,

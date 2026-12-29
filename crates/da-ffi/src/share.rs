@@ -96,6 +96,24 @@ pub fn stored_game(folder: &str) -> Option<UiGame> {
     games.first().map(UiGame::from)
 }
 
+/// Whether the folders of both games have their needed files. `folder`: as [`stored_game`].
+#[must_use]
+#[uniffi::export]
+pub fn both_games_stored(folder: &str) -> bool {
+    GameFolders::new(folder.into()).has_both()
+}
+
+/// Notes that the app plays `game` now: the next start of the app plays it.
+///
+/// # Errors
+/// When the system cannot write the note.
+#[uniffi::export]
+pub fn note_played_game(folder: &str, game: UiGame) -> Result<(), GameError> {
+    GameFolders::new(folder.into())
+        .played(game.into())
+        .map_err(failed)
+}
+
 /// The folder for the files of `game`.
 #[must_use]
 #[uniffi::export]

@@ -34,9 +34,12 @@ const WARM: std::ops::RangeInclusive<f32> = 15.0..=57.0;
 const ACCENT_CHROMA: f32 = 0.42;
 
 /// Warm colors that a skin does not change: the sand and scrub of the world map
-/// (`Terrain::rgb`), the yellow Y of the Xbox gamepads, and the yellow title logo
-/// (`da-title-logo`).
-const KEPT: [[u8; 3]; 4] = [
+/// (`Terrain::rgb`), the yellow Y of the Xbox gamepads, the yellow title logo
+/// (`da-title-logo`), and the icon of Desktop Adventures (`game_icon::colored`).
+const KEPT: [[u8; 3]; 7] = [
+    [0xF0, 0xEF, 0xEB],
+    [0xC9, 0x8A, 0x4B],
+    [0xD8, 0xA4, 0x41],
     [0xC9, 0xA3, 0x5A],
     [0x8C, 0x8A, 0x3E],
     [0xF2, 0xC2, 0x30],

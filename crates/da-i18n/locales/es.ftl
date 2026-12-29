@@ -9,12 +9,30 @@ language-name-es = Español
 ## Dialogs
 
 dialog-new-game-title = ¿Nueva Partida?
-dialog-new-game-body = La partida actual termina. Guárdala antes si quieres volver a jugarla más tarde.
+dialog-new-game-body = Tu partida se guarda automáticamente. Para seguir con ella más tarde, usa Cargar Partida.
+dialog-new-game-change = El juego cambia a { $new }. Tu partida de { $old } se guarda automáticamente. Para seguir con ella más tarde, usa Cargar Partida.
+dialog-game = Juego
+dialog-game-in-play = Es el juego actual
+dialog-game-last-played = Última vez: { $day } { $month ->
+    [1] ene
+    [2] feb
+    [3] mar
+    [4] abr
+    [5] may
+    [6] jun
+    [7] jul
+    [8] ago
+    [9] sept
+    [10] oct
+    [11] nov
+   *[12] dic
+}
 dialog-world-size = Tamaño del mundo
 dialog-seed = Semilla del mundo
 dialog-seed-note = La misma semilla y el mismo tamaño crean el mismo mundo. Bórrala para tener un mundo como lo crea el juego original.
 dialog-seed-empty = Ninguna
 dialog-start-new-game = Empezar Nueva Partida
+dialog-start-game = Empezar { $game }
 dialog-cancel = Cancelar
 dialog-close = Cerrar
 dialog-save-link = Guardar Partida…
@@ -46,12 +64,12 @@ dialog-journal = Diario
 dialog-options = Opciones
 dialog-no-items = Aún no tienes ningún objeto.
 dialog-quit-title = ¿Salir del Juego?
-dialog-quit-body = La partida actual termina. Guárdala antes si quieres volver a jugarla más tarde.
+dialog-quit-body = Tu partida se guarda automáticamente. Sigue cuando abras la aplicación de nuevo.
 dialog-quit = Salir
 dialog-game-files = Archivos del juego
 dialog-change-files = Cambiar archivos…
 dialog-replay-title = ¿Repetir la Historia?
-dialog-replay-body = Empieza un mundo nuevo con el mismo objetivo y la partida actual termina. Guárdala antes si quieres volver a jugarla más tarde.
+dialog-replay-body = Empieza un mundo nuevo con el mismo objetivo. Tu partida se guarda automáticamente. Para seguir con ella más tarde, usa Cargar Partida.
 dialog-back-to-menu = Volver al menú
 world-size-small = Pequeño
 world-size-small-note = El mundo más pequeño
@@ -211,7 +229,7 @@ hud-mute = Silenciar el sonido
 hud-unmute = Activar el sonido
 hud-walk-pad = Control de movimiento
 hud-make-larger = Agranda la ventana
-hud-smaller-tiles = Continuar con casillas más pequeñas
+hud-smaller-tiles = Usar casillas pequeñas
 hud-window-size = Esta ventana mide { $width } × { $height } píxeles.
 hud-window-needs = El juego necesita una ventana de al menos { $width } × { $height } píxeles con el zoom al 100 %. En un teléfono o una tableta, gira el dispositivo.
 
@@ -399,6 +417,7 @@ apple-window = Ventana
 apple-minimize = Minimizar
 apple-zoom = Zoom
 apple-help = Ayuda
+apple-ok = Aceptar
 apple-app-help = Ayuda de { $app }
 apple-files-title = Añade los archivos del juego
 apple-files-intro-computer = La app usa los archivos del juego original. Se quedan en este ordenador.

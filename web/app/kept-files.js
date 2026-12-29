@@ -43,8 +43,18 @@ const gameOf = (set) => WebGame.game_of_files([set.daw.name.toLowerCase(), set.e
  * the same game. */
 export const keepFiles = (set) => withStore("readwrite", (store) => store.put(set, gameOf(set)));
 
-/** Notes that the page plays the game of `set` now. */
-export const notePlayed = (set) => withStore("readwrite", (store) => store.put(gameOf(set), PLAYED));
+/** Notes that the page plays `game` (a name of `WebGame.game_of_files`) now. */
+export const notePlayedGame = (game) => withStore("readwrite", (store) => store.put(game, PLAYED));
+
+export const notePlayed = (set) => notePlayedGame(gameOf(set));
+
+const games = () => new Set(WebGame.needed_file_names().map(WebGame.game_of_file));
+
+/** Whether the page keeps the files of both games. */
+export async function keepsBothGames() {
+  const sets = await Promise.all([...games()].map(read));
+  return sets.every(Boolean);
+}
 
 /** The set of the game to play: the last one, else the other one; or null. */
 export async function keptFiles() {
@@ -54,7 +64,7 @@ export async function keptFiles() {
     await notePlayed(old);
     await withStore("readwrite", (store) => store.delete(OLD));
   }
-  for (const game of [await read(PLAYED), ...WebGame.needed_file_names().map(WebGame.game_of_file)]) {
+  for (const game of [await read(PLAYED), ...games()]) {
     const set = game && (await read(game));
     if (set) return set;
   }

@@ -9,12 +9,30 @@ language-name-es = Español
 ## Dialogs
 
 dialog-new-game-title = Start a new game?
-dialog-new-game-body = The game you play now ends. Save it first if you want to play it again later.
+dialog-new-game-body = Your game is saved automatically. To go on with it later, use Load game.
+dialog-new-game-change = The game changes to { $new }. Your { $old } game is saved automatically. To go on with it later, use Load game.
+dialog-game = Game
+dialog-game-in-play = You play it now
+dialog-game-last-played = Last played { $month ->
+    [1] Jan
+    [2] Feb
+    [3] Mar
+    [4] Apr
+    [5] May
+    [6] Jun
+    [7] Jul
+    [8] Aug
+    [9] Sep
+    [10] Oct
+    [11] Nov
+   *[12] Dec
+} { $day }
 dialog-world-size = World size
 dialog-seed = World seed
 dialog-seed-note = The same seed and size make the same world. Clear it for a world as the original game makes it.
 dialog-seed-empty = None
 dialog-start-new-game = Start new game
+dialog-start-game = Start { $game }
 dialog-cancel = Cancel
 dialog-close = Close
 dialog-save-link = Save game…
@@ -47,12 +65,12 @@ dialog-options = Options
 dialog-no-items = The hero carries no items yet.
 dialog-back-to-menu = Back to the menu
 dialog-quit-title = Quit the game?
-dialog-quit-body = The game you play now ends. Save it first if you want to play it again later.
+dialog-quit-body = Your game is saved automatically. It goes on when you start the app again.
 dialog-quit = Quit
 dialog-game-files = Game files
 dialog-change-files = Change files…
 dialog-replay-title = Replay this story?
-dialog-replay-body = A new world with the same goal starts, and the game you play now ends. Save it first if you want to play it again later.
+dialog-replay-body = A new world with the same goal starts. Your game is saved automatically. To go on with it later, use Load game.
 world-size-small = Small
 world-size-small-note = Smallest world
 world-size-middle = Middle
@@ -390,6 +408,7 @@ apple-window = Window
 apple-minimize = Minimize
 apple-zoom = Zoom
 apple-help = Help
+apple-ok = OK
 apple-app-help = { $app } Help
 apple-files-title = Add the game files
 apple-files-intro-computer = The app plays the files of the original game. They stay on this computer.

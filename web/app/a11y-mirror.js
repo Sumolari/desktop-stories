@@ -126,7 +126,7 @@ export function createA11yMirror(layer, onAction) {
       view.remove();
       elements.delete(id);
     }
-    // Moves the focus only when it is in the mirror (a screen reader or Tab put it there):
+    // Moves the focus only when it is in the mirror (a screen reader put it there):
     // else the game keeps the keys.
     const target = elements.get(focus);
     if (target && layer.contains(document.activeElement) && document.activeElement !== target) {

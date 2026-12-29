@@ -12,11 +12,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use da_engine::GameEnd;
+use da_formats::GameKind;
 use da_formats::help::Help;
 use da_frontend::{ItemKind, WorldSummary};
 use da_input::{Control, GamepadButton};
 use da_ui_model::dialogs::{
-    DialogCore, DialogId, Dialogs, GameView, SeedKey, SeedPad, ShareState, dialog_placement,
+    DialogButton, DialogCore, DialogId, Dialogs, GameView, SeedKey, SeedPad, ShareState,
+    dialog_placement,
 };
 use da_ui_model::focus_look::{self, FocusLook};
 use da_ui_model::hud::{HudItem, TILES_PER_ROW};
@@ -29,6 +31,7 @@ use da_ui_model::screens::dialog_view::{self, DialogExtras, widget_id};
 use da_ui_model::screens::files::Given;
 use da_ui_model::screens::sheet::SheetCtx;
 use da_ui_model::screens::{ScreenCore, ScreenStack};
+use da_ui_model::skin::Skin;
 use da_ui_model::{
     Damage, DrawItem, Image, IntRect, Part, PartId, Scene, TextureId, WidgetId, theme,
 };
@@ -51,6 +54,9 @@ impl ScreenCore for FakeCore {
 }
 
 impl DialogCore for FakeCore {
+    fn game_kind(&self) -> GameKind {
+        GameKind::Indy
+    }
     fn game_view(&self) -> GameView {
         self.view.clone()
     }
@@ -437,6 +443,9 @@ fn draw_picture(picture: &Picture, state: &Dialogs) -> Pixmap {
             },
         ],
     };
+    if let Some(choice) = state.game_choice() {
+        Skin::of(choice.picked).paint(&mut scene.parts[1..]);
+    }
     focus_look::resolve(&mut scene.parts, ctx.focus_look);
     let mut renderer = CpuRenderer::new();
     renderer.set_device_pixel_ratio(1.0);
@@ -710,20 +719,23 @@ fn pause_menu_on_tv_with_the_focus_look() {
     );
 }
 
-/// New game where one column does not fit: two columns on the TV, and two columns with the
-/// world sizes in one row on a phone in landscape.
-#[test]
-fn new_game_in_two_columns_on_short_screens() {
-    let tv = Viewport::new(1920.0, 1080.0, 1.0)
+fn tv() -> Viewport {
+    Viewport::new(1920.0, 1080.0, 1.0)
         .with_tv(true)
         .with_safe_area(Insets {
             top: 60.0,
             right: 80.0,
             bottom: 60.0,
             left: 80.0,
-        });
+        })
+}
+
+/// New game where one column does not fit: two columns on the TV, and two columns with the
+/// world sizes in one row on a phone in landscape.
+#[test]
+fn new_game_in_two_columns_on_short_screens() {
     let phone = Viewport::new(956.0, 330.0, 1.0);
-    for (viewport, name) in [(tv, "tv-1920x1080"), (phone, "956x330")] {
+    for (viewport, name) in [(tv(), "tv-1920x1080"), (phone, "956x330")] {
         check_golden(
             &format!("dialog-new-game-{name}"),
             &draw_on(
@@ -736,6 +748,73 @@ fn new_game_in_two_columns_on_short_screens() {
                 false,
             ),
         );
+    }
+}
+
+/// New game with the files of both games: the cards where they fit, else the switch. The
+/// window has the look of the picked game, and its form does not change with the game.
+#[test]
+fn new_game_with_two_games() {
+    let phone = Viewport::new(440.0, 956.0, 1.0);
+    let small_phone = Viewport::new(375.0, 667.0, 1.0);
+    let phone_on_its_side = Viewport::new(844.0, 390.0, 1.0);
+    let cases = [
+        ("1440x900", Viewport::new(1440.0, 900.0, 1.0)),
+        ("tv", tv()),
+        ("phone", phone),
+        ("small-phone", small_phone),
+        ("phone-on-its-side", phone_on_its_side),
+    ];
+    check_two_games(&cases);
+}
+
+/// The small forms of New game in Spanish: its texts are longer.
+#[test]
+fn new_game_with_two_games_in_spanish() {
+    da_i18n::set_current(da_i18n::Language::Spanish);
+    check_two_games(&[
+        ("small-phone-es", Viewport::new(375.0, 667.0, 1.0)),
+        ("phone-on-its-side-es", Viewport::new(844.0, 390.0, 1.0)),
+    ]);
+}
+
+fn check_two_games(cases: &[(&str, Viewport)]) {
+    for &(name, viewport) in cases {
+        for picked in [GameKind::Indy, GameKind::Yoda] {
+            let mut state = dialogs(DialogId::NewGame, true);
+            state.set_both_games(true);
+            state.set_last_played("Last played Dec 27".to_owned());
+            let mut core = FakeCore::default();
+            let mut stack = ScreenStack::new();
+            let _ = state.open(&mut core, &mut stack, DialogId::NewGame, Duration::ZERO);
+            state.set_seed_text("0003772472");
+            state.press(
+                &mut core,
+                &mut stack,
+                DialogButton::Game(picked),
+                Duration::ZERO,
+            );
+            let picture = Picture {
+                viewport,
+                dialog: DialogId::NewGame,
+                can_save: true,
+                count: 5,
+                focus: widget_id::CONTINUE,
+                xbox: viewport.tv,
+                over_the_hud: false,
+                seed_spotlight: false,
+                lifted: false,
+            };
+            let game = if picked == GameKind::Indy {
+                "indy"
+            } else {
+                "yoda"
+            };
+            check_golden(
+                &format!("dialog-new-game-two-{name}-{game}"),
+                &draw_picture(&picture, &state),
+            );
+        }
     }
 }
 

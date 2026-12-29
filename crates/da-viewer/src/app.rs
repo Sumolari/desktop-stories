@@ -9,6 +9,7 @@ use da_frontend::Play;
 use da_frontend::toggles::Toggle;
 use da_ui_host::UiHost;
 use da_ui_host::save_folder::SaveFolder;
+use da_ui_model::dialogs::NewWorld;
 use da_ui_model::input::{InputEvent, Mods};
 use da_ui_model::ui::{Cursor, HostRequest, Platform};
 use sdl3::EventPump;
@@ -65,9 +66,13 @@ fn with_app<T>(work: impl FnOnce(&mut App) -> T) -> Option<T> {
     APP.with(|app| app.try_borrow_mut().ok()?.as_mut().map(work))
 }
 
-/// Runs the game until the player ends it. Gives the app back when the player wants to give
-/// other game files.
-pub fn run(app: App, events: &mut EventPump, sdl: &sdl3::Sdl) -> Result<Option<App>, sdl3::Error> {
+/// Runs the game until the player ends it. Gives the app back when the player wants other
+/// game files or the other game.
+pub fn run(
+    app: App,
+    events: &mut EventPump,
+    sdl: &sdl3::Sdl,
+) -> Result<Option<(App, Change)>, sdl3::Error> {
     APP.set(Some(app));
     // While the player moves or resizes the window on Windows, the system keeps the main
     // loop waiting, and only this watch gets the calls to draw.
@@ -80,7 +85,7 @@ pub fn run(app: App, events: &mut EventPump, sdl: &sdl3::Sdl) -> Result<Option<A
             with_app(App::draw_while_sdl_waits);
         }
     });
-    let change_files = loop {
+    let change = loop {
         let start = Instant::now();
         let mut quit = false;
         while let Some(event) = events.poll_event() {
@@ -91,14 +96,14 @@ pub fn run(app: App, events: &mut EventPump, sdl: &sdl3::Sdl) -> Result<Option<A
             Some(Step::GoOn(shortest)) if !quit => {
                 std::thread::sleep(shortest.saturating_sub(start.elapsed()));
             }
-            Some(Step::ChangeFiles) if !quit => break true,
-            _ => break false,
+            Some(Step::Change(change)) if !quit => break Some(change),
+            _ => break None,
         }
     };
     drop(watch);
     let app = APP.take();
-    if change_files {
-        return Ok(app);
+    if let Some(change) = change {
+        return Ok(app.map(|app| (app, change)));
     }
     if let Some(app) = app {
         app.end();
@@ -106,11 +111,18 @@ pub fn run(app: App, events: &mut EventPump, sdl: &sdl3::Sdl) -> Result<Option<A
     Ok(None)
 }
 
+/// What the player wants to change.
+pub enum Change {
+    /// Ask the player for other game files.
+    Files,
+    /// Play the other game, in this world.
+    Game(NewWorld),
+}
+
 /// What the main loop does after a step.
 enum Step {
     GoOn(Duration),
-    /// Ask the player for other game files.
-    ChangeFiles,
+    Change(Change),
     End,
 }
 
@@ -141,14 +153,22 @@ const fn platform() -> Platform {
 /// The game of a new [`App`].
 pub struct FirstGame {
     pub play: Play,
-    /// The last game goes on, else a new world starts.
-    pub goes_on: bool,
+    pub start: Start,
+}
+
+/// How a game starts.
+#[derive(Clone, Copy)]
+pub enum Start {
+    /// The last game goes on; with none, a new world starts.
+    GoOn,
+    NewWorld,
+    Chosen(NewWorld),
 }
 
 impl App {
     pub fn new(
         sdl: &sdl3::Sdl,
-        FirstGame { mut play, goes_on }: FirstGame,
+        FirstGame { mut play, start }: FirstGame,
         inputs: Inputs,
         profile: Profile,
         data_folder: PathBuf,
@@ -161,6 +181,8 @@ impl App {
         host.ui_mut().set_a11y_updates(false);
         host.ui_mut().set_pointers(false, true);
         host.ui_mut().set_game_files(files::given(game_folder));
+        host.ui_mut()
+            .set_both_games(crate::game_folders(&data_folder).has_both());
         host.ui_mut().set_title_art(Some(da_title_logo::ART));
         match SaveFolder::new(saves_folder(&data_folder), data_folder.join("Thumbnails")) {
             Ok(folder) => host.set_save_folder(folder, utc_offset_minutes()),
@@ -171,7 +193,11 @@ impl App {
         if options.perf {
             play.start_world()?;
         } else {
-            host.start_game(&mut play, goes_on, now());
+            match start {
+                Start::GoOn => host.start_game(&mut play, true, now()),
+                Start::NewWorld => host.start_game(&mut play, false, now()),
+                Start::Chosen(world) => host.start_chosen_world(&mut play, world, now()),
+            }
         }
         let gpu = if options.cpu {
             Err("--cpu".to_owned())
@@ -471,6 +497,12 @@ impl App {
         }
     }
 
+    pub fn show_error(&self, text: &str) {
+        let flag = sdl3::messagebox::MessageBoxFlag::ERROR;
+        let title = crate::screen::TITLE;
+        sdl3::messagebox::show_simple_message_box(flag, title, text, self.screen.window()).ok();
+    }
+
     fn picture(&self) -> Option<tiny_skia::Pixmap> {
         let (width, height, rgba) = self.host.frame_pixels()?;
         tiny_skia::Pixmap::from_vec(rgba, tiny_skia::IntSize::from_wh(width, height)?)
@@ -506,7 +538,10 @@ impl App {
                 }
                 HostRequest::Quit => next = Some(Step::End),
                 HostRequest::Minimize => self.screen.minimize(),
-                HostRequest::ChangeFiles => next = Some(Step::ChangeFiles),
+                HostRequest::ChangeFiles => next = Some(Step::Change(Change::Files)),
+                HostRequest::PlayGame(world) => {
+                    next = Some(Step::Change(Change::Game(world)));
+                }
                 // The host part of all platforms serves the uploads, and the SoundFont is in
                 // the program.
                 HostRequest::UploadGamePicture

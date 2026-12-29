@@ -21,9 +21,9 @@
 
 import { WebGame, wasmMemoryBytes } from "./app/wasm.js";
 import { addFile, loadServedFiles, servedNeededFiles, serveWorldFiles } from "./app/files.js";
-import { keepFiles, keptFiles, notePlayed } from "./app/kept-files.js";
+import { keepFiles, keepsBothGames, keptFiles, notePlayed, notePlayedGame } from "./app/kept-files.js";
 import * as audio from "./app/audio.js";
-import { startGame, startNewGameNext } from "./app/autosave.js";
+import { startGame, startNewGameNext, startWorldNext } from "./app/autosave.js";
 import { createFilesScreen } from "./app/files-screen.js";
 import { pageLanguage, text } from "./app/texts.js";
 import { createUiHost } from "./app/ui-host.js";
@@ -133,6 +133,23 @@ async function playChangedFiles(screen, files) {
     return;
   }
   startNewGameNext();
+  loadPageAgain();
+}
+
+/** New game with the other game: the page loads again with its files. The autosave of this game
+ * stays (`pagehide`). */
+async function playOtherGame({ game: name, size, seed }) {
+  try {
+    await notePlayedGame(name);
+  } catch (error) {
+    log(`game files: ${error}`);
+    return;
+  }
+  startWorldNext({ size, seed });
+  loadPageAgain();
+}
+
+function loadPageAgain() {
   const page = new URL(location.href);
   if (!page.searchParams.has("ask-for-files")) return location.reload();
   page.searchParams.delete("ask-for-files");
@@ -201,6 +218,8 @@ if (!game) {
  * on (app/autosave.js). */
 async function startProgram() {
   keepScreenOn(log);
+  // Without room in the browser, the page has one game.
+  keepsBothGames().then((both) => game.ui_set_both_games(both), () => {});
   try {
     if (bench) bench.start();
     else await startGame(game, log);
@@ -240,6 +259,7 @@ async function begin(daw, exe) {
     fileInput: $("world-file"),
     forceCpu,
     onChangeFiles: changeFiles,
+    onPlayGame: playOtherGame,
     log,
   });
   if (benchSeconds > 0) {
