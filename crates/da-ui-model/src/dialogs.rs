@@ -56,6 +56,8 @@ pub enum DialogId {
     /// The question before the picker deletes the selected save, with that save
     /// ([`DialogEffect::DeleteSave`]).
     DeleteSave,
+    /// The QR code of Share files, as large as the window lets it.
+    ShareCode,
 }
 
 impl DialogId {
@@ -79,6 +81,7 @@ impl DialogId {
             Self::GameFiles => text::game_files(),
             Self::ShareFiles => da_i18n::text("share-files-title"),
             Self::DeleteSave => da_i18n::text("saves-delete-title"),
+            Self::ShareCode => da_i18n::text("share-code-title"),
         }
     }
 
@@ -769,6 +772,7 @@ pub enum DialogButton {
     UnusableSaves,
     /// Opens Share files over the picker or Options.
     ShareFiles,
+    ShareCode,
 }
 
 /// A scroll of the page that shows (Help).
@@ -814,6 +818,8 @@ pub enum DialogEffect {
     PlayGame(NewWorld),
     /// Share files: Restart.
     RestartGame,
+    /// Give the link of Share files to the player ([`Dialogs::share`]).
+    SendLink,
 }
 
 /// A new world of a game that is not in play yet.
@@ -955,6 +961,17 @@ pub struct Dialogs {
     saves: Saves,
     /// The state of the file server that Share files shows.
     share: ShareState,
+    share_form: ShareForm,
+}
+
+/// What Share files offers besides the address and the code.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShareForm {
+    /// The checklist of the game files, and Restart to use the new ones.
+    #[default]
+    Checklist,
+    /// Send the link with the share sheet of the system.
+    Link,
 }
 
 /// The state of the file server of the host ([`DialogId::ShareFiles`]).
@@ -1002,6 +1019,15 @@ impl Dialogs {
 
     pub const fn saves_mut(&mut self) -> &mut Saves {
         &mut self.saves
+    }
+
+    pub const fn set_share_form(&mut self, form: ShareForm) {
+        self.share_form = form;
+    }
+
+    #[must_use]
+    pub const fn share_form(&self) -> ShareForm {
+        self.share_form
     }
 
     #[must_use]
@@ -1268,7 +1294,8 @@ impl Dialogs {
             | DialogId::Quit
             | DialogId::Replay
             | DialogId::GameFiles
-            | DialogId::DeleteSave => {}
+            | DialogId::DeleteSave
+            | DialogId::ShareCode => {}
         }
         stack.open(core, dialog.screen(), time);
         None
@@ -1418,8 +1445,11 @@ impl Dialogs {
                     self.saves.note_opened();
                     self.world_file_chosen(core, stack, &bytes, time);
                 }
+                DialogId::ShareFiles if self.share_form == ShareForm::Link => {
+                    return used(Some(DialogEffect::SendLink));
+                }
                 DialogId::ShareFiles => return used(Some(DialogEffect::RestartGame)),
-                DialogId::NoJournal | DialogId::Pause => {
+                DialogId::NoJournal | DialogId::Pause | DialogId::ShareCode => {
                     stack.close(core, dialog.screen(), time);
                 }
                 DialogId::StoryComplete => Self::start_new_game(core, stack, time),
@@ -1568,6 +1598,7 @@ impl Dialogs {
                 self.saves.show_unusable(!self.saves.shows_unusable());
             }
             DialogButton::ShareFiles => return self.open(core, stack, DialogId::ShareFiles, time),
+            DialogButton::ShareCode => return self.open(core, stack, DialogId::ShareCode, time),
         }
         None
     }

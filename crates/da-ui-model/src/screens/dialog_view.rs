@@ -16,7 +16,9 @@ use super::sheet::{
     SheetCtx, SheetOut,
 };
 use crate::a11y::{A11yNode, A11yRole};
-use crate::dialogs::{DialogButton, DialogId, Dialogs, GameChoice, WORLD_SIZES, game_name, text};
+use crate::dialogs::{
+    DialogButton, DialogId, Dialogs, GameChoice, ShareForm, WORLD_SIZES, game_name, text,
+};
 use crate::hud::draw::{PAD_SYMBOL, hit};
 use crate::hud::inventory::{
     GLOW_ROOM, LIST_BAR_ROOM, ListPlan, item_box, list_clip, named_item, scroll_marks,
@@ -85,6 +87,8 @@ pub mod widget_id {
     /// The address and the code of Share files (text, not controls).
     pub const SHARE_ADDRESS: WidgetId = WidgetId(3185);
     pub const SHARE_CODE: WidgetId = WidgetId(3186);
+    /// The small QR code of Share files, which opens the large one.
+    pub const SHARE_QR: WidgetId = WidgetId(3187);
     /// The row `n` of the save picker is `SAVE_ROW_FIRST + n` (at most
     /// `saves::MAX_SAVES + 1` rows).
     pub const SAVE_ROW_FIRST: WidgetId = WidgetId(3200);
@@ -92,6 +96,7 @@ pub mod widget_id {
 
 pub mod save_list;
 mod seed_pad;
+pub mod share;
 pub use seed_pad::key_id as seed_key_id;
 
 /// The most items that the Items list shows (the ids up to the dialog nodes).
@@ -111,7 +116,7 @@ const ITEMS_TOP_FADE: f32 = 24.0;
 const FILES_SLOT: u32 = 2;
 
 /// The dialogs, for their node ids.
-pub const DIALOG_ORDER: [DialogId; 16] = [
+pub const DIALOG_ORDER: [DialogId; 17] = [
     DialogId::NewGame,
     DialogId::SaveGame,
     DialogId::OpenGame,
@@ -128,6 +133,7 @@ pub const DIALOG_ORDER: [DialogId; 16] = [
     DialogId::GameFiles,
     DialogId::ShareFiles,
     DialogId::DeleteSave,
+    DialogId::ShareCode,
 ];
 
 /// The id of the node of `dialog`.
@@ -164,6 +170,7 @@ pub fn button(id: WidgetId) -> Option<DialogButton> {
         w::SAVE_OTHER => DialogButton::SaveOtherFile,
         w::SAVE_UNUSABLE => DialogButton::UnusableSaves,
         w::SHARE_FILES => DialogButton::ShareFiles,
+        w::SHARE_QR => DialogButton::ShareCode,
         id if let Some(row) = save_list::row_of(id) => DialogButton::SaveRow(row),
         WidgetId(n)
             if (w::ITEM_FIRST.0..w::ITEM_FIRST.0 + MAX_LISTED_ITEMS as u64).contains(&n) =>
@@ -668,8 +675,13 @@ pub fn build(
             return Some(save_list::picker(ctx, dialogs, extras, &mut spec, saving));
         }
         DialogId::ShareFiles => {
-            return Some(save_list::share_files(ctx, dialogs, extras, &mut spec));
+            return Some(if dialogs.share_form() == ShareForm::Link {
+                share::link(ctx, dialogs, &mut spec)
+            } else {
+                share::on_tv(ctx, dialogs, extras, &mut spec)
+            });
         }
+        DialogId::ShareCode => return Some(share::large_code(ctx, dialogs, &mut spec)),
         DialogId::DeleteSave => return Some(save_list::delete_question(ctx, dialogs, &mut spec)),
         DialogId::NoJournal => {
             if extras.close_button {

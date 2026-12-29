@@ -220,8 +220,7 @@ impl<'a> Sheet<'a> {
     }
 }
 
-/// A part of a text: `strong` shows it in gold, in the monospace font, semibold (the file
-/// name of Save: `.dlg-file`, 600 14 px).
+/// A part of a text: `strong` shows it bold and lighter.
 #[derive(Clone, Copy, Debug)]
 pub struct Run<'a> {
     pub text: &'a str,
@@ -294,7 +293,8 @@ pub struct Button<'a> {
     pub pad: Option<PadKey>,
     /// The button does something that cannot be undone: red.
     pub danger: bool,
-    /// Shows in place of the label, which is then only the accessible name.
+    /// Shows before the label of a primary button. In a secondary button, it shows in place of
+    /// the label, which is then only the accessible name.
     pub icon: Option<ButtonIcon>,
 }
 
@@ -1032,15 +1032,12 @@ impl Builder<'_, '_> {
 
     fn wrap_runs(&self, runs: &[Run<'_>], width: f32) -> Vec<Vec<Span>> {
         let regular = self.ui(16.0, 400);
-        let strong = TextStyle {
-            family: FontFamily::Mono,
-            ..self.ui(14.0, 600)
-        };
+        let strong = self.ui(16.0, 700);
         let parts: Vec<(&str, TextStyle, Rgba)> = runs
             .iter()
             .map(|run| {
                 if run.strong {
-                    (run.text, strong, gold::LIGHT)
+                    (run.text, strong, text_color::LIGHT)
                 } else {
                     (run.text, regular, BODY)
                 }
@@ -1671,7 +1668,7 @@ impl Builder<'_, '_> {
 
     /// The width of `button` with its label at `size` CSS px.
     fn button_width(&self, button: &Button<'_>, size: f32) -> f32 {
-        if button.icon.is_some() {
+        if button.icon.is_some() && button.kind == ButtonKind::Secondary {
             return toggle::ICON_BUTTON;
         }
         let (t, pad) = self.button_text(button, size);
@@ -1679,6 +1676,9 @@ impl Builder<'_, '_> {
         let symbols = self.button_symbols(button);
         if !symbols.is_empty() {
             w += self.draw.symbols_width(&symbols, 6.0) / self.s() + 8.0;
+        }
+        if button.icon.is_some() {
+            w += toggle::LABEL_ICON_ROOM;
         }
         w
     }
@@ -1853,8 +1853,8 @@ impl Builder<'_, '_> {
                 )),
             )),
         }
-        if let Some(icon) = button.icon {
-            self.button_icon(icon, rect);
+        if let Some(icon) = button.icon.filter(|_| button.kind == ButtonKind::Secondary) {
+            self.button_icon(icon, rect.center(), text_color::LIGHT);
         } else {
             self.button_label(button, rect, size);
         }
@@ -1881,7 +1881,10 @@ impl Builder<'_, '_> {
             self.draw.symbols_width(&symbols, 6.0) + self.px(8.0)
         };
         let text_w = self.draw.text_width(&t);
-        let x = rect.x + ((rect.width - symbols_w - text_w) / 2.0).max(0.0);
+        let icon_w = button
+            .icon
+            .map_or(0.0, |_| self.px(toggle::LABEL_ICON_ROOM));
+        let x = rect.x + ((rect.width - symbols_w - icon_w - text_w) / 2.0).max(0.0);
         let mid = rect.y + rect.height / 2.0;
         let mut items = Vec::new();
         let text_x = if symbols.is_empty() {
@@ -1889,6 +1892,11 @@ impl Builder<'_, '_> {
         } else {
             self.draw.symbols(&mut items, &symbols, x, mid, 6.0) + self.px(8.0)
         };
+        if let Some(icon) = button.icon {
+            let middle = PointF::new(text_x + self.px(toggle::BUTTON_ICON / 2.0), mid);
+            self.button_icon(icon, middle, t.color);
+        }
+        let text_x = text_x + icon_w;
         items.push(self.draw.text(text_x, mid, t.max(rect.width)));
         self.out.items.extend(items);
     }

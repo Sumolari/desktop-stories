@@ -233,13 +233,25 @@ fn serve(listener: &TcpListener, shared: &Shared, stop: &AtomicBool) {
     }
 }
 
-/// The address of this device in the local network: the source address of a route to a
-/// public address. A UDP "connect" sends no packet.
+/// The address of this device in the local network. A phone also has cellular and VPN addresses,
+/// which other devices cannot reach: those interfaces are point-to-point. Of the others, the one
+/// with the route to a public address goes first.
 fn local_ip() -> Option<IpAddr> {
+    let interfaces = if_addrs::get_if_addrs().ok()?;
+    let local: Vec<IpAddr> = interfaces
+        .iter()
+        .filter(|it| it.ip().is_ipv4() && !it.is_p2p() && !it.is_loopback() && !it.is_link_local())
+        .map(if_addrs::Interface::ip)
+        .collect();
+    let routed = routed_ip().filter(|ip| local.contains(ip));
+    routed.or_else(|| local.first().copied())
+}
+
+/// The source address of a route to a public address. A UDP "connect" sends no packet.
+fn routed_ip() -> Option<IpAddr> {
     let socket = UdpSocket::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))).ok()?;
     socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
-    let ip = socket.local_addr().ok()?.ip();
-    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+    Some(socket.local_addr().ok()?.ip())
 }
 
 /// A code of 6 digits.

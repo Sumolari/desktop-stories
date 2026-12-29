@@ -7,7 +7,7 @@ use super::{
 use crate::game_icon::{self, IconShape};
 use crate::hud::draw::{Text, boxed};
 use crate::theme::FontRole;
-use crate::{DrawItem, Paint, PointF, RectF, Shape, WidgetId};
+use crate::{DrawItem, Paint, PointF, RectF, Rgba, Shape, WidgetId};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Toggle<'a> {
@@ -58,7 +58,9 @@ const TRACK_HEIGHT: f32 = 26.0;
 const KNOB: f32 = 18.0;
 const GAP: f32 = 14.0;
 const RADIUS: f32 = 12.0;
-const BUTTON_ICON: f32 = 22.0;
+pub(super) const BUTTON_ICON: f32 = 22.0;
+/// An icon and the space after it, before a label.
+pub(super) const LABEL_ICON_ROOM: f32 = BUTTON_ICON + 9.0;
 
 /// The width of a button with an icon.
 pub(super) const ICON_BUTTON: f32 = 50.0;
@@ -139,10 +141,9 @@ impl Builder<'_, '_> {
         });
     }
 
-    /// The icon in the middle of the button `rect` (device px).
-    pub(super) fn button_icon(&mut self, icon: ButtonIcon, rect: RectF) {
+    /// The icon around `middle` (device px).
+    pub(super) fn button_icon(&mut self, icon: ButtonIcon, middle: PointF, color: Rgba) {
         let unit = self.px(BUTTON_ICON) / game_icon::SIZE;
-        let middle = rect.center();
         let place = |at: PointF| {
             let half = game_icon::SIZE / 2.0;
             PointF::new(
@@ -152,7 +153,7 @@ impl Builder<'_, '_> {
         };
         self.out.items.push(DrawItem::Fill {
             shape: Shape::Path(icon.shape().commands(place)),
-            paint: Paint::Solid(text_color::LIGHT),
+            paint: Paint::Solid(color),
         });
     }
 }

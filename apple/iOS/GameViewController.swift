@@ -365,6 +365,10 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
                 changeFiles()
             case .exportSave(let name, let bytes):
                 share(name: name, bytes: bytes)
+            case .sendLink(let link):
+                if let url = URL(string: link) {
+                    showShareSheet(for: url, done: session.pauseForPanel())
+                }
             case .gameFilesChanged:
                 session.gameFilesChanged()
             case .playGame(let world):
@@ -415,8 +419,12 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
             resume()
             return
         }
+        showShareSheet(for: url, done: resume)
+    }
+
+    private func showShareSheet(for url: URL, done: @escaping () -> Void) {
         let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-        sheet.completionWithItemsHandler = { _, _, _, _ in resume() }
+        sheet.completionWithItemsHandler = { _, _, _, _ in done() }
         // An iPad shows the sheet as a popover, which must have a place.
         if let popover = sheet.popoverPresentationController {
             popover.sourceView = view

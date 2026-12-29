@@ -1,30 +1,26 @@
-//! The save picker (Save this game, Open a game file) and Share files (decision 76).
+//! The save picker (Save this game, Open a game file).
 //!
 //! The picker is a list of rows in a slot of the sheet, as the Items list: a thumbnail of the
 //! game area, the date, the game and its label. In Save, the first row is "New save".
 //! The footer buttons act on the selected row (see [`crate::dialogs::DialogButton::SaveRow`]).
 
 use super::widget_id;
-use super::{DialogExtras, ITEMS_TOP_FADE, checklist_in, sheet_bar};
+use super::{DialogExtras, ITEMS_TOP_FADE, sheet_bar};
 use crate::a11y::{A11yNode, A11yRole};
 use da_formats::GameKind;
 use da_frontend::WorldSummary;
 
-use crate::dialogs::{Dialogs, ShareState, game_name, text};
+use crate::dialogs::{Dialogs, game_name, text};
 use crate::game_icon;
 use crate::hud::draw::{Ctx, Text, hit};
 use crate::hud::inventory::{GLOW_ROOM, LIST_BAR_ROOM, ListPlan, item_box, list_clip};
 use crate::saves::{PICTURE_SIDE, SaveRow, Saves};
-use crate::screens::files;
 use crate::screens::sheet::{
     self, Block, Button, ButtonIcon, GameButton, ListScroll, PadKey, Sheet, SheetCtx, SheetOut,
     Toggle, count_f32,
 };
 use crate::theme::{FontRole, danger, gold, panel, size, text as text_color};
-use crate::{
-    Dash, DrawItem, FontFamily, Image, IntRect, Paint, RectF, Shape, Stroke, TextStyle, TextureId,
-    WidgetId,
-};
+use crate::{Dash, DrawItem, Image, IntRect, Paint, RectF, Shape, Stroke, TextureId, WidgetId};
 
 /// A row of the picker (CSS px): the thumbnail and three lines of text: the
 /// date, the game, and what the save is.
@@ -43,15 +39,6 @@ const GAME_ICON: f32 = 18.0;
 const TITLE_ROW_LEAST: f32 = 540.0;
 /// The slot key of the list.
 const LIST_SLOT: u32 = 3;
-/// The slot key of the QR code and the checklist of the game files in Share files: the QR
-/// code at the left, as high as the checklist.
-const SHARE_SLOT: u32 = 4;
-const SHARE_GAP: f32 = 28.0;
-/// Under the QR code and the checklist of Share files: the gap, the label line and the
-/// fields of the address and the code, in CSS px.
-const SHARE_CODE_GAP: f32 = 18.0;
-const SHARE_LABEL: f32 = 20.0;
-const SHARE_FIELD: f32 = 56.0;
 /// The slot key of the save in the question before Delete.
 const DELETE_SLOT: u32 = 5;
 /// The list takes up to this part of the window height.
@@ -627,7 +614,7 @@ fn detail(save: &SaveRow) -> String {
 }
 
 /// The dashed border of a row that cannot open, or of a field to read.
-fn dashed_box(items: &mut Vec<DrawItem>, draw: &Ctx<'_>, place: RectF, radius: f32) {
+pub(super) fn dashed_box(items: &mut Vec<DrawItem>, draw: &Ctx<'_>, place: RectF, radius: f32) {
     let stroke = draw.px(1.0);
     items.push(DrawItem::Stroke {
         shape: crate::hud::draw::round_rect(
@@ -664,205 +651,6 @@ fn placeholder(items: &mut Vec<DrawItem>, draw: &Ctx<'_>, thumb: RectF, plus: bo
                 shape: Shape::Rect(rect),
                 paint: Paint::Solid(gold::GOLD),
             });
-        }
-    }
-}
-
-/// Share files: the address and the code, with the QR code that has both, while the server
-/// runs (else a note that it starts, or why it cannot), and the checklist of the game files.
-/// Restart starts the game again with the files there now.
-pub(super) fn share_files(
-    ctx: &SheetCtx<'_>,
-    dialogs: &Dialogs,
-    extras: &DialogExtras,
-    spec: &mut Sheet<'_>,
-) -> SheetOut {
-    // Wide, so that the long texts take few lines: the sheet must fit a TV in 1080p.
-    spec.width = 900.0;
-    let title = Block::Title {
-        text: da_i18n::text("share-files-title"),
-        size: 23.0,
-        color: text_color::LIGHT,
-    };
-    let buttons = Block::Buttons(vec![
-        Button::primary(widget_id::CONTINUE, da_i18n::text("share-files-restart"))
-            .disabled(!extras.files.ready()),
-        Button::secondary(widget_id::CLOSE, text::close()).pad(PadKey::Back),
-    ]);
-    let checklist = Block::Slot {
-        key: SHARE_SLOT,
-        height: files::CHECKLIST_HEIGHT,
-    };
-    let failed;
-    let blocks = match dialogs.share() {
-        ShareState::Starting => vec![
-            title,
-            sheet::text(da_i18n::text("share-files-starting")),
-            checklist,
-            buttons,
-        ],
-        ShareState::Failed(error) => {
-            failed = da_i18n::text_with("share-files-failed", &[("error", error.as_str().into())]);
-            vec![title, Block::Note(&failed), checklist, buttons]
-        }
-        ShareState::Running { .. } => vec![
-            title,
-            sheet::text(da_i18n::text("share-files-body")),
-            Block::Slot {
-                key: SHARE_SLOT,
-                height: files::CHECKLIST_HEIGHT + SHARE_CODE_GAP + SHARE_LABEL + SHARE_FIELD,
-            },
-            sheet::text(da_i18n::text("share-files-note")),
-            buttons,
-        ],
-    };
-    let mut out = sheet::build(ctx, spec, &blocks);
-    if let Some(slot) = out.slot(SHARE_SLOT) {
-        let mut list = slot;
-        if let ShareState::Running { url, code } = dialogs.share() {
-            let draw = ctx.draw();
-            let side = draw.px(files::CHECKLIST_HEIGHT);
-            let square = RectF::new(slot.x, slot.y, side, side);
-            qr(&mut out.items, &draw, square, &share_link(url, code));
-            let shift = side + draw.px(SHARE_GAP);
-            list = RectF::new(slot.x + shift, slot.y, slot.width - shift, side);
-            let fields = RectF::new(
-                slot.x,
-                slot.y + side + draw.px(SHARE_CODE_GAP),
-                slot.width,
-                draw.px(SHARE_LABEL + SHARE_FIELD),
-            );
-            address_and_code(&mut out, &draw, fields, url, code);
-        }
-        checklist_in(ctx, &mut out, &extras.files, list);
-    }
-    out
-}
-
-/// The address of the page and the code of Share files side by side in `rect`, each under
-/// its label: the address in a box, the code in a dashed field with a slot for each digit,
-/// as the world seed.
-fn address_and_code(out: &mut SheetOut, draw: &Ctx<'_>, rect: RectF, url: &str, code: &str) {
-    let gap = draw.px(16.0);
-    let label_h = draw.px(SHARE_LABEL);
-    let field_h = draw.px(SHARE_FIELD);
-    let half = (rect.width - gap) / 2.0;
-    let address_label = da_i18n::text("share-files-address");
-    let code_label = da_i18n::text("share-files-code");
-    let address = RectF::new(rect.x, rect.y + label_h, half, field_h);
-    let code_box = RectF::new(rect.x + half + gap, rect.y + label_h, half, field_h);
-    for (words, x) in [(address_label, address.x), (code_label, code_box.x)] {
-        let label = Text::new(draw, words, FontRole::Ui, 14.0, text_color::MUTED);
-        out.items
-            .push(draw.text(x, rect.y + label_h / 2.0 - draw.px(2.0), label));
-    }
-    out.items.extend(crate::hud::draw::boxed(
-        address,
-        draw.px(12.0),
-        Paint::Solid(panel::P0),
-        Some((draw.px(1.0), panel::LINE)),
-    ));
-    let pad = draw.px(16.0);
-    let mut link = mono(draw, url, 17.0, 500);
-    link.max_width = Some((address.width - 2.0 * pad).max(1.0));
-    out.items
-        .push(draw.text(address.x + pad, address.center().y, link));
-    dashed_box(&mut out.items, draw, code_box, 12.0);
-    // Each digit in the middle of its own slot; the slots share the width of the field.
-    #[expect(clippy::cast_precision_loss, reason = "a code of a few digits")]
-    let slot = (code_box.width - 2.0 * pad) / code.chars().count().max(1) as f32;
-    for (index, (at, digit)) in code.char_indices().enumerate() {
-        let digit = mono(draw, &code[at..at + digit.len_utf8()], 30.0, 700);
-        let width = draw.text_width(&digit);
-        #[expect(clippy::cast_precision_loss, reason = "a code of a few digits")]
-        let x = code_box.x + pad + slot * index as f32 + (slot - width) / 2.0;
-        out.items.push(draw.text(x, code_box.center().y, digit));
-    }
-    if let Some(dialog) = out.node.as_mut() {
-        let at = dialog.children.len().min(2);
-        let nodes = [
-            (
-                widget_id::SHARE_ADDRESS,
-                format!("{address_label}: {url}"),
-                address,
-            ),
-            (
-                widget_id::SHARE_CODE,
-                format!("{code_label}: {code}"),
-                code_box,
-            ),
-        ]
-        .map(|(id, name, place)| {
-            A11yNode::new(id, A11yRole::Label)
-                .with_name(&name)
-                .with_bounds(place.round_out())
-        });
-        dialog.children.splice(at..at, nodes);
-    }
-}
-
-/// Gold monospaced text, as the digits of the world seed.
-fn mono<'a>(draw: &Ctx<'_>, words: &'a str, size: f32, weight: u16) -> Text<'a> {
-    let base = Text::new(draw, words, FontRole::Ui, size, gold::LIGHT);
-    Text {
-        style: TextStyle {
-            family: FontFamily::Mono,
-            weight,
-            ..base.style
-        },
-        ..base
-    }
-}
-
-/// The address in the QR code: the page with the code, so that a phone needs no typing.
-#[must_use]
-pub fn share_link(url: &str, code: &str) -> String {
-    format!("{url}/?code={code}")
-}
-
-/// The QR code of `link`, centered in `slot` on a white square with its quiet zone.
-fn qr(items: &mut Vec<DrawItem>, draw: &Ctx<'_>, slot: RectF, link: &str) {
-    let Some(code) = crate::qr::modules(link) else {
-        return;
-    };
-    let side = slot.height.min(slot.width);
-    let quiet = 4;
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "a QR code has at most 177 modules"
-    )]
-    let module = (side / (code.size + 2 * quiet) as f32).floor().max(1.0);
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "a QR code has at most 177 modules"
-    )]
-    let full = module * (code.size + 2 * quiet) as f32;
-    let x0 = (slot.x + (slot.width - full) / 2.0).round();
-    let y0 = (slot.y + (slot.height - full) / 2.0).round();
-    items.extend(crate::hud::draw::boxed(
-        RectF::new(x0, y0, full, full),
-        draw.px(6.0),
-        Paint::Solid(crate::Rgba::rgb(255, 255, 255)),
-        None,
-    ));
-    for y in 0..code.size {
-        for x in 0..code.size {
-            if code.dark(x, y) {
-                #[expect(
-                    clippy::cast_precision_loss,
-                    reason = "a QR code has at most 177 modules"
-                )]
-                let rect = RectF::new(
-                    x0 + module * (x + quiet) as f32,
-                    y0 + module * (y + quiet) as f32,
-                    module,
-                    module,
-                );
-                items.push(DrawItem::Fill {
-                    shape: Shape::Rect(rect),
-                    paint: Paint::Solid(crate::Rgba::rgb(0, 0, 0)),
-                });
-            }
         }
     }
 }

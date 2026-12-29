@@ -87,7 +87,7 @@ const ID_PREFIXES: [&str; 21] = [
     "remote-",
     "saves-",
     "seed-",
-    "share-files-",
+    "share-",
     "web-",
     "world-size-",
 ];

@@ -1194,6 +1194,49 @@ mod screens {
         assert!(out.requests.contains(&HostRequest::RestartGame));
     }
 
+    /// Share files of iOS: the button gives the link with the code. A tap on the QR code shows
+    /// it large over the window, and a tap outside goes back; the server runs all the time.
+    #[test]
+    fn share_files_of_ios_sends_the_link_and_shows_the_large_code() {
+        use crate::screens::dialog_view::widget_id as w;
+        let mut play = play();
+        let mut ui = Ui::new(Platform::Ios, Box::new(FakePainter));
+        ui.set_viewport(Viewport::new(390.0, 844.0, 1.0));
+        ui.frame(&mut play, ms(0));
+        ui.open_dialog(&mut play, DialogId::ShareFiles, ms(1));
+        let shares = |out: &FrameOut| -> Vec<bool> {
+            let share = |request: &HostRequest| match request {
+                HostRequest::ShareFiles(on) => Some(*on),
+                _ => None,
+            };
+            out.requests.iter().filter_map(share).collect()
+        };
+        assert_eq!(shares(&ui.frame(&mut play, ms(2))), [true]);
+        ui.set_share_state(crate::dialogs::ShareState::Running {
+            url: "http://192.168.1.20:8080".to_owned(),
+            code: "925372".to_owned(),
+        });
+        ui.frame(&mut play, ms(3));
+        let send = center(&ui, w::CONTINUE);
+        click(&mut ui, &mut play, send, ms(400));
+        let out = ui.frame(&mut play, ms(401));
+        let link = "http://192.168.1.20:8080/?code=925372".to_owned();
+        assert!(out.requests.contains(&HostRequest::SendLink(link)));
+
+        let code = center(&ui, w::SHARE_QR);
+        click(&mut ui, &mut play, code, ms(800));
+        assert_eq!(shares(&ui.frame(&mut play, ms(801))), []);
+        let share = ScreenId::Dialog(DialogId::ShareFiles);
+        let large = ScreenId::Dialog(DialogId::ShareCode);
+        assert_eq!(ui.screens(), [share, large]);
+        click(&mut ui, &mut play, PointF::new(4.0, 4.0), ms(1200));
+        assert_eq!(shares(&ui.frame(&mut play, ms(1201))), []);
+        assert_eq!(ui.screens(), [share]);
+        click(&mut ui, &mut play, PointF::new(4.0, 4.0), ms(1600));
+        assert_eq!(shares(&ui.frame(&mut play, ms(1601))), [false]);
+        assert_eq!(ui.screens(), []);
+    }
+
     #[test]
     fn gamepad_a_continues_and_gamepad_b_closes() {
         // Rule R1.

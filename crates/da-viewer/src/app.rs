@@ -562,6 +562,7 @@ impl App {
                 | HostRequest::UploadSavePicture(_)
                 | HostRequest::ReadOtherSaves
                 | HostRequest::ShareFiles(_)
+                | HostRequest::SendLink(_)
                 | HostRequest::RestartGame => {}
             }
         }

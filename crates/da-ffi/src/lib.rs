@@ -651,6 +651,7 @@ impl Game {
     /// shows again.
     pub fn set_minimized(&self, minimized: bool) {
         self.lock().play.set_minimized(minimized);
+        self.share_in_background(minimized);
     }
 
     /// "Abrir Mundo" with the bytes of the file that the player chose.

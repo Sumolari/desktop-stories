@@ -168,9 +168,15 @@ impl Platform {
     }
 
     /// The app shares its files with a server of its own (Share files): tvOS, which has no
-    /// file box and no other way to get files.
+    /// other way to get files, and iOS.
     #[must_use]
     pub const fn has_file_server(&self) -> bool {
+        matches!(self, Self::TvOs | Self::Ios)
+    }
+
+    /// The file server is the only way to give files to the app and to get them.
+    #[must_use]
+    pub const fn needs_file_server(&self) -> bool {
         matches!(self, Self::TvOs)
     }
 
@@ -299,6 +305,8 @@ pub enum HostRequest {
     /// Start (`true`) or stop the file server of the app (tvOS, Share files); give its
     /// state with [`Ui::set_share_state`].
     ShareFiles(bool),
+    /// Give this link of Share files to the player: the share sheet of the system.
+    SendLink(String),
     /// Share files: start the game again with the game files that are there now (tvOS).
     /// Keep the game in progress first, as when the app ends.
     RestartGame,
@@ -492,6 +500,11 @@ impl Ui {
         modal
             .dialogs
             .set_file_boxes(platform.has_file_boxes() || matches!(platform, Platform::Web { .. }));
+        if platform == Platform::Ios {
+            modal
+                .dialogs
+                .set_share_form(crate::dialogs::ShareForm::Link);
+        }
         Self {
             platform,
             painter,

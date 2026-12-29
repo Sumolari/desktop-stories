@@ -17,7 +17,7 @@ use da_formats::help::Help;
 use da_frontend::{ItemKind, WorldSummary};
 use da_input::{Control, GamepadButton};
 use da_ui_model::dialogs::{
-    DialogButton, DialogCore, DialogId, Dialogs, GameView, SeedKey, SeedPad, ShareState,
+    DialogButton, DialogCore, DialogId, Dialogs, GameView, SeedKey, SeedPad, ShareForm, ShareState,
     dialog_placement,
 };
 use da_ui_model::focus_look::{self, FocusLook};
@@ -128,7 +128,7 @@ fn dialogs(dialog: DialogId, can_save: bool) -> Dialogs {
             }
             let _ = dialogs.open(&mut core, &mut stack, dialog, time);
         }
-        DialogId::ShareFiles => {
+        DialogId::ShareFiles | DialogId::ShareCode => {
             let _ = dialogs.open(&mut core, &mut stack, dialog, time);
             dialogs.set_share(ShareState::Running {
                 url: "http://192.168.1.20:8080".to_owned(),
@@ -598,6 +598,46 @@ fn open_game_on_tv() {
         "dialog-open-game-tv-1920x1080",
         &draw_picture(&picture, &dialogs(DialogId::OpenGame, true)),
     );
+}
+
+/// Share files of iOS and its large QR code on a phone, a phone on its side and an iPad.
+#[test]
+fn share_the_link() {
+    check_share_link("");
+}
+
+#[test]
+fn share_the_link_in_spanish() {
+    da_i18n::set_current(da_i18n::Language::Spanish);
+    check_share_link("-es");
+}
+
+fn check_share_link(suffix: &str) {
+    for (dialog, name) in [
+        (DialogId::ShareFiles, "share-link"),
+        (DialogId::ShareCode, "share-code"),
+    ] {
+        let mut state = dialogs(dialog, true);
+        state.set_share_form(ShareForm::Link);
+        let windows = load_game_windows();
+        for (window, viewport) in windows.into_iter().filter(|(_, viewport)| !viewport.tv) {
+            let picture = Picture {
+                viewport,
+                dialog,
+                can_save: true,
+                count: 0,
+                focus: dialog_view::widget_id::CONTINUE,
+                xbox: false,
+                over_the_hud: false,
+                seed_spotlight: false,
+                lifted: false,
+            };
+            check_golden(
+                &format!("dialog-{name}-{window}{suffix}"),
+                &draw_picture(&picture, &state),
+            );
+        }
+    }
 }
 
 /// Share files on the TV, in Spanish (its texts are longer): the whole sheet fits in the

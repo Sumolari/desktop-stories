@@ -24,12 +24,13 @@ use da_formats::GameKind;
 use da_ui_host::UiHost;
 use da_ui_host::game_folders::GameFolders;
 use da_ui_host::save_folder::SaveFolder;
-use da_ui_model::dialogs::{NewWorld, ShareState};
+use da_ui_model::dialogs::{DialogId, NewWorld, ShareState};
 use da_ui_model::input::{
     InputEvent, Mods, PointerButton, PointerButtons, PointerKind, PointerPhase, WheelUnit,
 };
 use da_ui_model::layout::{Insets, Viewport};
 use da_ui_model::saves::ChosenSave;
+use da_ui_model::screens::ScreenId;
 use da_ui_model::screens::files::Given;
 use da_ui_model::skin::Skin;
 use da_ui_model::ui::{Cursor, HostRequest, Platform, Ui};
@@ -109,6 +110,10 @@ pub enum UiRequest {
     /// As [`Self::PlayGame`], but start the new `Game` with [`Game::ui_start_chosen_save`].
     PlaySave {
         save: UiChosenSave,
+    },
+    /// Give this link to the player with the share sheet (iOS).
+    SendLink {
+        link: String,
     },
     OpenUrl {
         url: String,
@@ -872,6 +877,24 @@ impl Game {
         .unwrap_or_default()
     }
 
+    /// The server of Share files runs: the screen must stay on.
+    pub fn ui_shares_files(&self) -> bool {
+        self.with_ui(|_, inner| inner.share.is_some())
+            .unwrap_or_default()
+    }
+
+    /// The app goes to the background, or comes back. In the background the system stops the
+    /// server, and can take its socket: Share files then starts a new one.
+    pub(crate) fn share_in_background(&self, background: bool) {
+        self.with_ui(|host, inner| {
+            let shown = ScreenId::Dialog(DialogId::ShareFiles);
+            if host.ui().screens().contains(&shown) {
+                host.ui_mut().set_share_state(ShareState::Starting);
+                share_files(host, inner, !background);
+            }
+        });
+    }
+
     /// The bytes of the world file that the player chose after [`UiRequest::OpenFile`].
     pub fn ui_open_file(&self, bytes: &[u8], time_ms: f64) {
         self.with_ui(|host, inner| {
@@ -955,7 +978,7 @@ impl Game {
 
 /// Starts or stops the server of Share files, and tells the UI its state.
 fn share_files(host: &mut UiHost, inner: &mut crate::Inner, on: bool) {
-    inner.share = None;
+    stop_sharing(inner);
     if !on {
         return;
     }
@@ -980,6 +1003,13 @@ fn share_files(host: &mut UiHost, inner: &mut crate::Inner, on: bool) {
         Err(error) => ShareState::Failed(share::start_error(&error)),
     };
     host.ui_mut().set_share_state(state);
+}
+
+/// The end of the server waits for a request in progress: a thread does that.
+fn stop_sharing(inner: &mut crate::Inner) {
+    if let Some(server) = inner.share.take() {
+        std::thread::spawn(move || drop(server));
+    }
 }
 
 /// What Share files changed: the saves go to the picker again; the app reads the game
@@ -1024,6 +1054,7 @@ fn request(request: HostRequest) -> Option<UiRequest> {
                 seed: world.seed,
             },
         },
+        HostRequest::SendLink(link) => UiRequest::SendLink { link },
         HostRequest::PlaySave(save) => UiRequest::PlaySave {
             save: UiChosenSave {
                 game: save.game.into(),
@@ -1607,11 +1638,16 @@ mod tests {
             Some(ShareState::Failed(reason)) => assert_ne!(reason, ""),
             other => panic!("no state: {other:?}"),
         }
+        // In the background, the server stops; it starts again when the app comes back.
+        game.set_minimized(true);
+        assert!(!game.ui_shares_files());
+        game.set_minimized(false);
+        assert_eq!(Some(game.ui_shares_files()), running);
         press_key(&game, "Escape", 6100.0);
         game.ui_frame(6110.0);
         game.ui_take_requests();
         assert_eq!(screens(&game), []);
-        assert_eq!(game.with_ui(|_, inner| inner.share.is_some()), Some(false));
+        assert!(!game.ui_shares_files());
     }
 
     #[test]

@@ -191,7 +191,7 @@ final class GameSession {
     /// The last part of a frame, after the host served the requests: the profile and the
     /// log, and the debug tools.
     func finishFrame(now: Double) {
-        keepScreenOn(!paused)
+        keepScreenOn(!paused || game.uiSharesFiles())
         bench?.frameDone()
         perfLog?.frameDone()
         perfScript?.frameDone()

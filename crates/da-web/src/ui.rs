@@ -962,6 +962,7 @@ mod request {
                 // `UiHost` uploads the thumbnails; a page has no file server.
                 | HostRequest::UploadSavePicture(_)
                 | HostRequest::ShareFiles(_)
+                | HostRequest::SendLink(_)
                 | HostRequest::RestartGame => return None,
                 HostRequest::OpenFile => "openFile",
                 HostRequest::ChangeFiles => "changeFiles",

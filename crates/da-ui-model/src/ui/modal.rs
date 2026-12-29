@@ -1291,7 +1291,7 @@ impl Ui {
             statistics: play.statistics(),
             files: self.game_files.clone().unwrap_or_default(),
             save_export: self.platform.save_export(),
-            file_server: self.platform.has_file_server(),
+            file_server: self.platform.needs_file_server(),
         };
         (back_prompt, second_prompt, extras)
     }
@@ -1686,7 +1686,7 @@ impl Ui {
                         jedi_items: &play.jedi_items(),
                         copy: self.platform != super::Platform::TvOs,
                         // On tvOS, Share files shows the game files.
-                        files: self.game_files.is_some() && !self.platform.has_file_server(),
+                        files: self.game_files.is_some() && !self.platform.needs_file_server(),
                         share: self.platform.has_file_server(),
                         quit: self.platform.can_quit(),
                         minimize: self.platform.can_minimize(),
@@ -2375,6 +2375,12 @@ impl Ui {
             }
             Some(DialogEffect::Quit) => self.requests.push(HostRequest::Quit),
             Some(DialogEffect::ChangeFiles) => self.requests.push(HostRequest::ChangeFiles),
+            Some(DialogEffect::SendLink) => {
+                if let ShareState::Running { url, code } = self.modal.dialogs.share() {
+                    let link = dialog_view::share::link_with_code(url, code);
+                    self.requests.push(HostRequest::SendLink(link));
+                }
+            }
             Some(DialogEffect::RestartGame) => {
                 if self
                     .game_files
