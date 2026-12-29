@@ -446,6 +446,7 @@ pub(super) fn delete_question(
     spec: &mut Sheet<'_>,
 ) -> SheetOut {
     spec.width = 520.0;
+    spec.warning = true;
     let saves = dialogs.saves();
     let inner = sheet::panel_width(ctx, spec) - 2.0 * spec.padding;
     let blocks = [

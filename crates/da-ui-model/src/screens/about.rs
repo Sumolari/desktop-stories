@@ -162,6 +162,7 @@ impl AboutScreen {
             back_prompt: view.sheet.back_prompt.clone(),
             second_prompt: view.sheet.second_prompt.clone(),
             focus_look: view.sheet.focus_look,
+            hologram: view.sheet.hologram,
         };
         // The device px of one sheet unit: the texts of the notices grow with the sheet on
         // tvOS.

@@ -192,6 +192,8 @@ pub struct Body<'c> {
     pub focus: Option<WidgetId>,
     /// The control under the mouse: the hover look, unless it has the focus.
     pub hover: Option<WidgetId>,
+    /// The rows are on a hologram ([`crate::hologram`]).
+    pub hologram: bool,
     /// The focus look of tvOS in place of the focus ring.
     pub look: Option<crate::focus_look::FocusLook>,
     pub focus_base: u32,
@@ -220,6 +222,7 @@ impl<'c> Body<'c> {
             z: 1002,
             focus: None,
             hover: None,
+            hologram: false,
             look: None,
             focus_base: 0,
             items: Vec::new(),
@@ -490,10 +493,18 @@ impl<'c> Body<'c> {
             track_w,
             track_h,
         );
-        self.items.push(DrawItem::Fill {
-            shape: round_rect(track, self.px(16.0)),
-            paint: Paint::Solid(if on { gold::GOLD } else { panel::LINE_STRONG }),
-        });
+        let white = Rgba::rgb(0xFF, 0xFF, 0xFF);
+        let (fill, border, knob_color) = match (self.hologram, on) {
+            (false, true) => (gold::GOLD, None, white),
+            (false, false) => (panel::LINE_STRONG, None, white),
+            (true, true) => (gold::GOLD, None, crate::hologram::DARK),
+            (true, false) => {
+                let border = Some((self.px(1.0), panel::LINE_STRONG));
+                (panel::P0, border, text_color::MUTED)
+            }
+        };
+        let shape = boxed(track, self.px(16.0), Paint::Solid(fill), border);
+        self.items.extend(shape);
         let knob = self.px(27.0);
         let x = track.x + self.px(if on { 22.0 } else { 2.0 });
         let knob_rect = RectF::new(x, track.y + self.px(2.0), knob, knob);
@@ -512,7 +523,7 @@ impl<'c> Body<'c> {
         ));
         self.items.push(DrawItem::Fill {
             shape: Shape::Ellipse(knob_rect),
-            paint: Paint::Solid(Rgba::rgb(0xFF, 0xFF, 0xFF)),
+            paint: Paint::Solid(knob_color),
         });
         let mut node = A11yNode::new(id, A11yRole::Switch).with_name(label);
         node.toggled = Some(on);

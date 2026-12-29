@@ -567,6 +567,7 @@ fn new_game_blocks<'a>(
             .or_else(|| glyph(GamepadButton::East)),
         second_prompt: ctx.second_prompt.clone(),
         focus_look: ctx.focus_look,
+        hologram: ctx.hologram,
     };
     let words = parts.words;
     let states = || std::iter::once(&words.picked).chain(&words.other);
@@ -724,6 +725,7 @@ pub fn build(
             blocks
         }
         DialogId::GameOver => {
+            spec.warning = true;
             let mut blocks = vec![
                 Block::Title {
                     text: text::game_over_title(),

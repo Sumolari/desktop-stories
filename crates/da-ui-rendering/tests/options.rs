@@ -10,14 +10,16 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use da_frontend::{BindingTable, KeyStyle, Language, LanguageChoice, Synthesizer, Toggles};
-use da_ui_model::dialogs::dialog_placement;
+use da_ui_model::dialogs::{DialogPlacement, dialog_placement};
 use da_ui_model::layout::{Viewport, compute_layout};
 use da_ui_model::options::OptionsTab;
 use da_ui_model::screens::options_view::{OptionsPage, OptionsValues, OptionsView};
-use da_ui_model::screens::sheet::SheetCtx;
+use da_ui_model::screens::sheet::{self, SheetCtx};
 use da_ui_model::skin::Skin;
 use da_ui_model::theme::PAGE;
-use da_ui_model::{Damage, DrawItem, IntRect, Paint, Part, PartId, RectF, Rgba, Scene, Shape};
+use da_ui_model::{
+    Damage, DrawItem, IntRect, Paint, Part, PartId, RectF, Rgba, Scene, Shape, TextureId,
+};
 
 /// The world seed that the Game tab shows.
 const SEED: i32 = 123_456_789;
@@ -81,16 +83,20 @@ fn draw_values(
     let text = Rc::new(Text::new());
     text.set_device_pixel_ratio(dpr);
     let painter = Painter::new(Rc::clone(&text));
+    let placement = dialog_placement(Some(layout.options_popup));
+    let yoda = values.invincible.is_some();
+    let hologram = yoda && placement == DialogPlacement::Popup;
     let ctx = SheetCtx {
         layout: &layout,
         painter: &painter,
-        placement: dialog_placement(Some(layout.options_popup)),
+        placement,
         focus: None,
         hover: None,
         continue_prompt: None,
         back_prompt: None,
         second_prompt: None,
         focus_look: None,
+        hologram,
     };
     let table = BindingTable::default();
     let mut page = OptionsPage::new();
@@ -114,7 +120,9 @@ fn draw_values(
         minimize: desktop,
         opener,
     });
-    if values.invincible.is_some() {
+    if hologram {
+        da_ui_model::hologram::paint_dialog(&mut out.part.items, sheet::unit(&layout));
+    } else if yoda {
         Skin::DeepSpace.paint(std::slice::from_mut(&mut out.part));
     }
     #[expect(
@@ -142,6 +150,7 @@ fn draw_values(
     let mut renderer = CpuRenderer::new();
     renderer.set_device_pixel_ratio(dpr);
     renderer.set_text(Rc::clone(&text));
+    renderer.set_texture(TextureId::Holocron, common::holocron());
     renderer
         .render(&scene, &Damage::full(width, height))
         .expect("the scene is valid");

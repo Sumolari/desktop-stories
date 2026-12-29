@@ -126,7 +126,12 @@ impl Builder<'_, '_> {
     fn track(&mut self, on: bool, track: RectF) {
         let side = (track.height - KNOB) / 2.0;
         let (fill, knob, x) = if on {
-            (gold::GOLD, ON_GOLD, track.x + track.width - side - KNOB)
+            let knob = if self.ctx.hologram {
+                crate::hologram::DARK
+            } else {
+                ON_GOLD
+            };
+            (gold::GOLD, knob, track.x + track.width - side - KNOB)
         } else {
             (panel::P0, text_color::MUTED, track.x + side)
         };

@@ -290,9 +290,9 @@ use crate::input::{PointerButton, PointerKind, PointerPhase, WheelUnit};
 use crate::layout::Layout;
 use crate::options::OptionsTab;
 use crate::options::PadState;
-use crate::screens::about::{AboutScreen, AboutView};
+use crate::screens::about::{self, AboutScreen, AboutView};
 use crate::screens::dialog_view::{self, DialogExtras};
-use crate::screens::help::{HelpScreen, HelpView, PageInput, picture_rgba, picture_texture};
+use crate::screens::help::{self, HelpScreen, HelpView, PageInput, picture_rgba, picture_texture};
 use crate::screens::journal_view::{
     JournalInput, JournalOut, JournalPrompts, JournalScreen, JournalView, Section, journal_prompts,
     speaker_tile,
@@ -309,6 +309,17 @@ const PART_FIRST: u32 = 200;
 /// The part of the dialog at place `index` of the open screens.
 fn dialog_part(index: usize) -> PartId {
     PartId(PART_FIRST + u32::try_from(index).unwrap_or(0))
+}
+
+/// The part of `screen` at place `index` of the open screens.
+fn screen_part(index: usize, screen: ScreenId) -> PartId {
+    match screen {
+        ScreenId::Options => options_view::PART,
+        ScreenId::Dialog(DialogId::Help) => help::PART,
+        ScreenId::Dialog(DialogId::About) => about::PART,
+        ScreenId::Journal => crate::screens::journal_view::PART,
+        ScreenId::Dialog(_) => dialog_part(index),
+    }
 }
 
 /// The part of the pause menu, the first screen.
@@ -797,27 +808,49 @@ impl Ui {
         self.modal.pages += 1;
     }
 
-    /// Gives `parts` the colors of the game in play, or those of [`Self::screen_skin`]. The dark
-    /// layer under a dialog keeps the color of the game in play.
+    /// Whether the window of `screen` is a hologram: the dialogs of *Yoda Stories*, but not the
+    /// sheets from the bottom of a phone.
+    pub(super) fn is_hologram(&self, screen: ScreenId, layout: &Layout) -> bool {
+        let placement = dialog_placement(Some(layout.options_popup));
+        screen != ScreenId::Journal
+            && self.screen_skin(screen) == Skin::DeepSpace
+            && placement == crate::dialogs::DialogPlacement::Popup
+    }
+
+    /// Gives `parts` the colors of the game in play, or those of [`Self::screen_skin`].
     pub(super) fn paint(&self, parts: &mut [Part]) {
         let screens = self.stack.screens().iter().enumerate();
-        let skins: Vec<(PartId, Skin)> = screens
-            .map(|(index, &screen)| (dialog_part(index), self.screen_skin(screen)))
-            .filter(|&(_, skin)| skin != self.skin)
+        let screens: Vec<(PartId, ScreenId)> = screens
+            .map(|(index, &screen)| (screen_part(index, screen), screen))
             .collect();
         for part in parts {
-            let own = skins.iter().find(|(id, _)| *id == part.id);
-            let Some(&(_, own)) = own else {
-                self.skin.paint_items(&mut part.items);
-                continue;
+            let id = if part.id == help::FOCUS_PART {
+                help::PART
+            } else {
+                part.id
             };
-            for item in &mut part.items {
-                let skin = match item {
-                    DrawItem::Backdrop(_) => self.skin,
-                    _ => own,
-                };
-                skin.paint_items(std::slice::from_mut(item));
+            match (screens.iter().find(|(own, _)| *own == id), self.layout()) {
+                (Some(&(_, screen)), Some(layout)) => self.paint_screen(part, screen, layout),
+                _ => self.skin.paint_items(&mut part.items),
             }
+        }
+    }
+
+    /// Gives `part` the colors of `screen`. The dark layer under a dialog keeps the color of the
+    /// game in play.
+    fn paint_screen(&self, part: &mut Part, screen: ScreenId, layout: &Layout) {
+        let skin = self.screen_skin(screen);
+        let layer = part
+            .items
+            .iter()
+            .take_while(|item| matches!(item, DrawItem::Backdrop(_)))
+            .count();
+        let (layer, items) = part.items.split_at_mut(layer);
+        self.skin.paint_items(layer);
+        if self.is_hologram(screen, layout) {
+            crate::hologram::paint_dialog(items, crate::screens::sheet::unit(layout));
+        } else {
+            skin.paint_items(items);
         }
     }
 
@@ -1329,6 +1362,7 @@ impl Ui {
             back_prompt,
             second_prompt,
             focus_look: look,
+            hologram: self.is_hologram(ScreenId::Dialog(DialogId::Pause), layout),
         };
         let sheet = dialog_view::build(&ctx, &self.modal.dialogs, DialogId::Pause, &extras)?;
         let mut parts = vec![Part {
@@ -1336,7 +1370,7 @@ impl Ui {
             bounds: IntRect::new(0, 0, size.0, size.1),
             items: sheet.items,
         }];
-        self.skin.paint(&mut parts);
+        self.paint_screen(&mut parts[0], ScreenId::Dialog(DialogId::Pause), layout);
         crate::focus_look::resolve(&mut parts, look);
         self.keep_pictures(&mut parts, true);
         Some(parts)
@@ -1640,6 +1674,7 @@ impl Ui {
                 back_prompt: back_prompt.clone(),
                 second_prompt: second_prompt.clone(),
                 focus_look: if top { self.focus_look } else { None },
+                hologram: self.is_hologram(screen, layout),
             };
             let page = match screen {
                 ScreenId::Journal => {

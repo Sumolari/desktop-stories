@@ -50,3 +50,20 @@ pub fn check_golden(name: &str, pixels: &tiny_skia::Pixmap) {
         );
     }
 }
+
+/// The picture of [`da_ui_model::TextureId::Holocron`].
+///
+/// # Panics
+///
+/// When the picture cannot be read.
+#[allow(dead_code, reason = "only the tests with holograms use it")]
+pub fn holocron() -> da_ui_rendering::Texture {
+    let png = include_bytes!("../../art/holocron-cube.png");
+    let pixmap = tiny_skia::Pixmap::decode_png(png).expect("the holocron");
+    let rgba = pixmap.pixels().iter().flat_map(|pixel| {
+        let color = pixel.demultiply();
+        [color.red(), color.green(), color.blue(), color.alpha()]
+    });
+    da_ui_rendering::Texture::new(pixmap.width(), pixmap.height(), rgba.collect())
+        .expect("a texture")
+}

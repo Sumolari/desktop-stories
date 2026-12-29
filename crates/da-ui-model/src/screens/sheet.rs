@@ -110,6 +110,9 @@ pub struct SheetCtx<'a> {
     pub second_prompt: Option<PromptSymbol>,
     /// The focus look of tvOS: the focused control lifts in place of the focus ring.
     pub focus_look: Option<crate::focus_look::FocusLook>,
+    /// The window is a hologram ([`crate::hologram`]): the screen is painted with
+    /// [`crate::hologram::paint_dialog`].
+    pub hologram: bool,
 }
 
 impl SheetCtx<'_> {
@@ -119,13 +122,8 @@ impl SheetCtx<'_> {
         self.layout.kind == crate::layout::LayoutKind::TvRails
     }
 
-    #[expect(clippy::cast_possible_truncation, reason = "a scale fits in f32")]
     pub(crate) fn units(&self) -> f32 {
-        if self.on_tv() {
-            self.layout.scale as f32
-        } else {
-            1.0
-        }
+        units(self.layout)
     }
 
     pub(crate) fn draw(&self) -> Ctx<'_> {
@@ -142,6 +140,25 @@ impl SheetCtx<'_> {
             painter: self.painter,
         }
     }
+}
+
+#[expect(clippy::cast_possible_truncation, reason = "a scale fits in f32")]
+fn units(layout: &Layout) -> f32 {
+    if layout.kind == crate::layout::LayoutKind::TvRails {
+        layout.scale as f32
+    } else {
+        1.0
+    }
+}
+
+/// The device px for each CSS px of a sheet.
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a device pixel ratio fits in f32"
+)]
+pub fn unit(layout: &Layout) -> f32 {
+    layout.viewport.dpr as f32 * units(layout)
 }
 
 /// The close button ✕ of a sheet.
@@ -171,6 +188,8 @@ pub struct Sheet<'a> {
     pub gap: f32,
     /// Story complete: a 2 px gold border.
     pub gold_border: bool,
+    /// A warning (the hero is dead, a delete): a hologram is red.
+    pub warning: bool,
     /// Story complete: the blocks are centered.
     pub centered: bool,
     pub close: Option<Close<'a>>,
@@ -211,6 +230,7 @@ impl<'a> Sheet<'a> {
             padding: 28.0,
             gap: 20.0,
             gold_border: false,
+            warning: false,
             centered: false,
             close: None,
             z: 1000,
@@ -512,8 +532,14 @@ impl SheetOut {
 }
 
 /// Fills `rect` (device px) with the parchment of the pages (`.parchment` with
-/// `border-radius: 6px`, as `.help-paper`). `s` is device px for each CSS px.
-pub fn parchment(items: &mut Vec<DrawItem>, rect: RectF, s: f32) {
+/// `border-radius: 6px`, as `.help-paper`), or with the dark glass of a `hologram`. `s` is
+/// device px for each CSS px.
+pub fn parchment(items: &mut Vec<DrawItem>, rect: RectF, s: f32, hologram: bool) {
+    if hologram {
+        let border = Some((s, panel::LINE));
+        items.extend(boxed(rect, 6.0 * s, Paint::Solid(panel::P1), border));
+        return;
+    }
     let shape = round_rect(rect, 6.0 * s);
     crate::hud::bubble::paper_fill(items, &shape, rect, s);
 }
@@ -773,10 +799,15 @@ impl Builder<'_, '_> {
         let panel = scale(panel_css, self.s());
         self.out.panel = panel;
         self.frame_items(panel, frame.sheet);
+        let hologram = self.ctx.hologram;
         if let Some(x) = frame.chevron_x {
             self.chevron(panel, x * self.s());
         }
-        let clip = round_rect(panel, self.px(20.0));
+        let clip = if hologram {
+            Shape::Rect(panel)
+        } else {
+            round_rect(panel, self.px(20.0))
+        };
         self.out.items.push(DrawItem::PushClip(clip));
         let mut top = y + frame.pad_top;
         let left = frame.x + frame.pad_side;
@@ -832,6 +863,14 @@ impl Builder<'_, '_> {
         let window = self.window();
         self.out.items.push(backdrop(window, self.s()));
         self.out.items.extend_from_slice(self.sheet.above_backdrop);
+        if self.ctx.hologram {
+            let bottom = crate::hologram::lowest(self.ctx.layout);
+            let (red, px) = (self.sheet.warning, self.px(1.0));
+            self.out
+                .items
+                .extend(crate::hologram::dialog_window(panel, bottom, red, px));
+            return;
+        }
         let radius = self.px(20.0);
         let shape = if sheet {
             Shape::RoundRect {
@@ -897,6 +936,17 @@ impl Builder<'_, '_> {
             (panel.x + panel.width - corner).max(panel.x + corner),
         );
         let border = self.px(1.0);
+        if self.ctx.hologram {
+            self.out.items.push(DrawItem::Fill {
+                shape: Shape::Polygon(vec![
+                    PointF::new(x - half, panel.y),
+                    PointF::new(x, panel.y - self.px(CHEVRON_HEIGHT)),
+                    PointF::new(x + half, panel.y),
+                ]),
+                paint: Paint::Solid(crate::hologram::chevron_color()),
+            });
+            return;
+        }
         let base = panel.y + border / 2.0;
         let tip = PointF::new(x, panel.y - self.px(CHEVRON_HEIGHT));
         let left = PointF::new(x - half, base);
@@ -1305,7 +1355,11 @@ impl Builder<'_, '_> {
     fn close_button(&mut self, close: Close<'_>, rect_css: RectF) {
         let start = self.out.items.len();
         let rect = scale(rect_css, self.s());
-        let radius = self.px(22.0);
+        let radius = self.px(if self.ctx.hologram {
+            crate::hologram::RADIUS
+        } else {
+            22.0
+        });
         self.out.items.extend(boxed(
             rect,
             radius,
@@ -2215,6 +2269,7 @@ mod tests {
                 back_prompt: None,
                 second_prompt: None,
                 focus_look: None,
+                hologram: false,
             };
             let sheet = Sheet::new(WidgetId(900), "Test");
             let out = build(
@@ -2256,6 +2311,7 @@ mod tests {
                 back_prompt: None,
                 second_prompt: None,
                 focus_look: None,
+                hologram: false,
             };
             let sheet = Sheet::new(WidgetId(900), "Test");
             let out = build(

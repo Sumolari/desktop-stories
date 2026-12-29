@@ -71,6 +71,7 @@ pub enum TextureSlot {
     GameView,
     Tiles,
     Art,
+    Holocron,
     Picture(u32),
 }
 
@@ -80,6 +81,7 @@ impl From<TextureId> for TextureSlot {
             TextureId::GameView { .. } => Self::GameView,
             TextureId::Tiles => Self::Tiles,
             TextureId::Art => Self::Art,
+            TextureId::Holocron => Self::Holocron,
             TextureId::Picture { id, .. } => Self::Picture(id),
         }
     }

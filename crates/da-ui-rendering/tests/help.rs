@@ -16,12 +16,13 @@ use std::rc::Rc;
 
 use da_formats::help::{Help as HelpFile, Picture, Span, Topic};
 use da_ui_model::dialogs::{DialogPlacement, HelpNavigation, about_notices};
+use da_ui_model::hologram::paint_dialog;
 use da_ui_model::layout::{Viewport, compute_layout};
 use da_ui_model::screens::about::{AboutScreen, AboutView};
 use da_ui_model::screens::help::{HelpScreen, HelpView, PageOut, picture_rgba, picture_texture};
 use da_ui_model::screens::sheet::SheetCtx;
 use da_ui_model::theme::PAGE;
-use da_ui_model::{Damage, DrawItem, IntRect, Part, PartId, Scene};
+use da_ui_model::{Damage, DrawItem, IntRect, Part, PartId, Scene, TextureId};
 use da_ui_rendering::hud::Painter;
 use da_ui_rendering::{CpuRenderer, Renderer, Text, Texture};
 use tiny_skia::{IntSize, Pixmap, PixmapPaint, Transform};
@@ -130,6 +131,7 @@ fn renderer(text: &Rc<Text>) -> CpuRenderer {
     let mut renderer = CpuRenderer::new();
     renderer.set_device_pixel_ratio(1.0);
     renderer.set_text(Rc::clone(text));
+    renderer.set_texture(TextureId::Holocron, common::holocron());
     renderer
 }
 
@@ -153,7 +155,11 @@ fn draw(renderer: &mut CpuRenderer, out: PageOut) -> Pixmap {
     renderer.frame().expect("a frame").clone()
 }
 
-fn draw_help(help: &HelpFile, topic: usize) -> Pixmap {
+fn draw_help(help: &HelpFile, topic: usize, hologram: bool) -> Pixmap {
+    draw_help_note(help, topic, None, hologram)
+}
+
+fn draw_help_note(help: &HelpFile, topic: usize, note: Option<usize>, hologram: bool) -> Pixmap {
     let layout = compute_layout(Viewport::new(f64::from(WIDTH), f64::from(HEIGHT), 1.0));
     let text = Rc::new(Text::new());
     text.set_device_pixel_ratio(1.0);
@@ -168,15 +174,19 @@ fn draw_help(help: &HelpFile, topic: usize) -> Pixmap {
         back_prompt: None,
         second_prompt: None,
         focus_look: None,
+        hologram,
     };
     let mut navigation = HelpNavigation::new(help.topics.len());
     navigation.go(topic);
-    let out = HelpScreen::new().build(&HelpView {
+    let mut out = HelpScreen::new().build(&HelpView {
         sheet: &ctx,
         help: Some(help),
         navigation: &navigation,
-        note: None,
+        note,
     });
+    if hologram {
+        paint_dialog(&mut out.part.items, 1.0);
+    }
     let mut renderer = renderer(&text);
     for &number in &out.pictures {
         let (width, height, rgba) = picture_rgba(help, number).expect("a picture");
@@ -188,7 +198,7 @@ fn draw_help(help: &HelpFile, topic: usize) -> Pixmap {
     draw(&mut renderer, out)
 }
 
-fn draw_about() -> Pixmap {
+fn draw_about(hologram: bool) -> Pixmap {
     let layout = compute_layout(Viewport::new(f64::from(WIDTH), f64::from(HEIGHT), 1.0));
     let text = Rc::new(Text::new());
     text.set_device_pixel_ratio(1.0);
@@ -203,12 +213,16 @@ fn draw_about() -> Pixmap {
         back_prompt: None,
         second_prompt: None,
         focus_look: None,
+        hologram,
     };
     let notices = about_notices();
-    let out = AboutScreen::new().build(&AboutView {
+    let mut out = AboutScreen::new().build(&AboutView {
         sheet: &ctx,
         notices: &notices,
     });
+    if hologram {
+        paint_dialog(&mut out.part.items, 1.0);
+    }
     draw(&mut renderer(&text), out)
 }
 
@@ -263,7 +277,7 @@ fn side_by_side(name: &str, reference: &str, pixels: &Pixmap) {
 
 #[test]
 fn help_contents_1440x900() {
-    let pixels = draw_help(&fake_help(), 0);
+    let pixels = draw_help(&fake_help(), 0, false);
     check_golden("help-contents-1440x900", &pixels);
     side_by_side(
         "help-contents-1440x900",
@@ -274,22 +288,32 @@ fn help_contents_1440x900() {
 
 #[test]
 fn help_topic_1440x900() {
-    let pixels = draw_help(&fake_help(), 1);
+    let pixels = draw_help(&fake_help(), 1, false);
     check_golden("help-topic-1440x900", &pixels);
     side_by_side("help-topic-1440x900", "help-1440x900.png", &pixels);
 }
 
 #[test]
 fn about_1440x900() {
-    let pixels = draw_about();
+    let pixels = draw_about(false);
     check_golden("about-1440x900", &pixels);
     side_by_side("about-1440x900", "about-1440x900.png", &pixels);
+}
+
+/// Help and About of *Yoda Stories* are holograms, with light text on dark glass.
+#[test]
+fn the_pages_of_yoda_stories_are_holograms() {
+    let help = draw_help(&fake_help(), 1, true);
+    check_golden("help-topic-yoda-1440x900", &help);
+    let note = draw_help_note(&fake_help(), 1, Some(0), true);
+    check_golden("help-note-yoda-1440x900", &note);
+    check_golden("about-yoda-1440x900", &draw_about(true));
 }
 
 #[test]
 #[ignore = "needs the original game files in binary/"]
 fn help_original_contents_1440x900() {
-    let pixels = draw_help(&original_help(), 0);
+    let pixels = draw_help(&original_help(), 0, false);
     check_golden("help-original-contents-1440x900", &pixels);
     side_by_side(
         "help-original-contents-1440x900",
@@ -308,7 +332,7 @@ fn help_original_map_marks_1440x900() {
         .iter()
         .position(|topic| topic.title.contains("símbolos del mapa"))
         .expect("the topic of the map marks");
-    let pixels = draw_help(&help, topic);
+    let pixels = draw_help(&help, topic, false);
     check_golden("help-original-map-marks-1440x900", &pixels);
     side_by_side(
         "help-original-map-marks-1440x900",

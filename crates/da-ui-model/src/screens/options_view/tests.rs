@@ -186,6 +186,7 @@ fn build_connected(
         back_prompt: None,
         second_prompt: None,
         focus_look: None,
+        hologram: false,
     };
     let values = OptionsValues::read(core);
     page.build(&OptionsView {

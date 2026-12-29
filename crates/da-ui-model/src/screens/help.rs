@@ -65,8 +65,8 @@ use crate::screens::sheet::{self, Block, Button, Close, Sheet, SheetCtx};
 use crate::theme::{ink, panel, rgba, text as text_color};
 use crate::ui::HostRequest;
 use crate::{
-    DrawItem, FontFamily, LineCap, Paint, PartId, PathCmd, PointF, RectF, Shape, Stroke, TextStyle,
-    WidgetId,
+    DrawItem, FontFamily, LineCap, Paint, PartId, PathCmd, PointF, RectF, Rgba, Shape, Stroke,
+    TextStyle, WidgetId,
 };
 
 /// The scene part of Help.
@@ -305,6 +305,7 @@ impl HelpScreen {
             back_prompt: view.sheet.back_prompt.clone(),
             second_prompt: view.sheet.second_prompt.clone(),
             focus_look: view.sheet.focus_look,
+            hologram: view.sheet.hologram,
         };
         let frame = Sheet {
             width: 780.0,
@@ -360,7 +361,7 @@ impl HelpScreen {
 
         let paper = out.slot(PAPER_SLOT).unwrap_or_default();
         self.paper = paper;
-        sheet::parchment(&mut items, paper, k);
+        sheet::parchment(&mut items, paper, k, ctx.hologram);
         let metrics = Metrics::new(layout.viewport.width, layout.viewport.height);
         let style = paper_style(metrics.font, k);
         let max_width = 62.0 * view.sheet.painter.width("0", &style.text);
@@ -422,7 +423,7 @@ impl HelpScreen {
                 4.0 * k,
                 paper.height - 28.0 * k,
             ),
-            paper_bar_colors(),
+            page_bar_colors(view.sheet.hologram),
         );
         let mut paper_node = A11yNode::new(ids::PAPER, A11yRole::Group)
             .with_name(title)
@@ -563,9 +564,16 @@ impl HelpScreen {
         self.note_rect = Some(rect);
         self.note_scroll.set_sizes(height, content);
         // The torn paper and the edge and shadow of the speech bubble (answer A33).
-        let shape = Shape::Polygon(paper_outline(view.sheet.layout.viewport.skin, rect));
-        torn_edge(items, &shape, 0x4E_07E0, k);
-        paper_fill(items, &shape, rect, k);
+        let shape = if view.sheet.hologram {
+            let glass = Paint::Solid(crate::hologram::DARK);
+            items.extend(boxed(rect, 6.0 * k, glass, Some((k, panel::LINE_STRONG))));
+            Shape::Rect(rect)
+        } else {
+            let shape = Shape::Polygon(paper_outline(view.sheet.layout.viewport.skin, rect));
+            torn_edge(items, &shape, 0x4E_07E0, k);
+            paper_fill(items, &shape, rect, k);
+            shape
+        };
         hits.push(hit(ids::NOTE, rect, z + 3, None));
         let origin = PointF::new(
             rect.x + 22.0 * k,
@@ -598,7 +606,7 @@ impl HelpScreen {
                 3.0 * k,
                 rect.height - 20.0 * k,
             ),
-            paper_bar_colors(),
+            page_bar_colors(view.sheet.hologram),
         );
         // The close button: float right, margin -6 px -10 px 0 8 px in the padding box.
         let close = RectF::new(
@@ -1043,6 +1051,15 @@ const fn alegreya(weight: u16, css: f32, k: f32) -> TextStyle {
         weight,
         size_px: css * k,
         letter_spacing_em: 0.0,
+    }
+}
+
+/// The colors of a scroll bar on a page of Help.
+fn page_bar_colors(hologram: bool) -> (Rgba, Rgba) {
+    if hologram {
+        dark_bar_colors()
+    } else {
+        paper_bar_colors()
     }
 }
 

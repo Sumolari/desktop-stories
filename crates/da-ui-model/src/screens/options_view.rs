@@ -519,6 +519,7 @@ impl OptionsPage {
             back_prompt: view.sheet.back_prompt.clone(),
             second_prompt: view.sheet.second_prompt.clone(),
             focus_look: view.sheet.focus_look,
+            hologram: view.sheet.hologram,
         };
         let tab_h = if short { 34.0 } else { 40.0 };
         let frame = |height: f32| Sheet {
@@ -586,6 +587,7 @@ impl OptionsPage {
         });
         let clip = RectF::new(area.x - room, area.y, area.width + 2.0 * room, area.height);
         let mut body = Body::new(draw_ctx(&draw), area, area.y - self.scroll.offset(), clip);
+        body.hologram = ctx.hologram;
         body.focus = self.focus;
         body.hover = view.sheet.hover;
         body.look = view.sheet.focus_look;
@@ -655,12 +657,26 @@ impl OptionsPage {
         let k = draw.s;
         let mut items = Vec::new();
         let mut hits = Vec::new();
-        items.push(DrawItem::Fill {
-            shape: round_rect(strip, 12.0 * k),
-            paint: Paint::Solid(panel::P0),
+        // The tabs of a hologram are on a line, and the open one has a bright line under it.
+        let hologram = view.sheet.hologram;
+        items.push(if hologram {
+            DrawItem::Fill {
+                shape: Shape::Rect(RectF::new(
+                    strip.x,
+                    strip.y + strip.height - k,
+                    strip.width,
+                    k,
+                )),
+                paint: Paint::Solid(panel::LINE),
+            }
+        } else {
+            DrawItem::Fill {
+                shape: round_rect(strip, 12.0 * k),
+                paint: Paint::Solid(panel::P0),
+            }
         });
         let names = tabs(debug);
-        let pad = 4.0 * k;
+        let pad = if hologram { 0.0 } else { 4.0 * k };
         let width = (strip.width - 2.0 * pad - pad * count(names.len() - 1)) / count(names.len());
         let mut list = A11yNode::new(ids::TAB_LIST, A11yRole::TabList)
             .with_name(da_i18n::text("options-title"))
@@ -682,6 +698,18 @@ impl OptionsPage {
                     shape: round_rect(rect, 9.0 * k),
                     paint: Paint::Solid(if selected { panel::LINE } else { panel::P3 }),
                 });
+                if selected && hologram {
+                    let line = 3.0 * k;
+                    items.push(DrawItem::Fill {
+                        shape: Shape::Rect(RectF::new(
+                            rect.x,
+                            rect.y + rect.height - line,
+                            rect.width,
+                            line,
+                        )),
+                        paint: Paint::Solid(text_color::LIGHT),
+                    });
+                }
             }
             let color = if selected {
                 text_color::LIGHT

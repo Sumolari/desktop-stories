@@ -943,6 +943,12 @@ impl UiHost {
                 _ => self.log.push("UI: the tile atlas is too large".to_owned()),
             }
         }
+        match picture(include_bytes!(
+            "../../da-ui-rendering/art/holocron-cube.png"
+        )) {
+            Some(cube) => output.renderer().set_texture(TextureId::Holocron, cube),
+            None => self.log.push("UI: the holocron cannot be read".to_owned()),
+        }
         match journal_art(Skin::of(play.game_kind())) {
             Some(art) => output.renderer().set_texture(TextureId::Art, art),
             None => self
@@ -1086,8 +1092,7 @@ pub fn scaled((width, height): (u32, u32), scale: f64) -> (u32, u32) {
     (side(width), side(height))
 }
 
-/// The art of the UI (`crates/da-ui-rendering/art`) as straight RGBA: the leather journal,
-/// or a holocron.
+/// The art of the UI (`crates/da-ui-rendering/art`): the leather journal, or a holocron.
 fn journal_art(skin: Skin) -> Option<Texture> {
     let png: &[u8] = match skin {
         Skin::Expedition | Skin::Neutral => {
@@ -1095,6 +1100,11 @@ fn journal_art(skin: Skin) -> Option<Texture> {
         }
         Skin::DeepSpace => include_bytes!("../../da-ui-rendering/art/holocron.png"),
     };
+    picture(png)
+}
+
+/// A PNG picture as straight RGBA.
+fn picture(png: &[u8]) -> Option<Texture> {
     let pixmap = tiny_skia::Pixmap::decode_png(png).ok()?;
     let rgba = pixmap
         .pixels()

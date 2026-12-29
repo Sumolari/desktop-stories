@@ -1122,13 +1122,30 @@ mod screens {
         assert_eq!(ui.screens(), [ScreenId::Dialog(DialogId::NewGame)]);
     }
 
+    /// The dialogs of *Yoda Stories* are holograms, but the sheets of a phone and the journal
+    /// are not.
+    #[test]
+    fn the_popups_of_yoda_stories_are_holograms() {
+        let (mut ui, _) = opened(DialogId::Quit);
+        let quit = ScreenId::Dialog(DialogId::Quit);
+        let window =
+            |width, height| crate::layout::compute_layout(Viewport::new(width, height, 1.0));
+        let (desktop, phone) = (window(1440.0, 900.0), window(402.0, 796.0));
+        assert!(!ui.is_hologram(quit, &desktop));
+        ui.skin = crate::skin::Skin::DeepSpace;
+        assert!(ui.is_hologram(quit, &desktop));
+        assert!(ui.is_hologram(ScreenId::Options, &desktop));
+        assert!(!ui.is_hologram(quit, &phone));
+        assert!(!ui.is_hologram(ScreenId::Journal, &desktop));
+    }
+
     /// New game with the files of both games: the window takes the colors of the picked game,
     /// and Start asks the host for it. The game in play does not change.
     #[test]
     fn new_game_asks_the_host_for_the_other_game() {
         use crate::screens::dialog_view::widget_id::GAME_YODA;
         use crate::skin::Skin;
-        use crate::{Paint, PartId};
+        use crate::{Paint, PartId, TextureId};
         let (mut ui, mut play) = opened(DialogId::NewGame);
         ui.set_both_games(true);
         ui.frame(&mut play, ms(3));
@@ -1155,7 +1172,12 @@ mod screens {
             })
         };
         assert!(has(&before.0, panel) && !has(&after.0, panel));
-        assert!(has(&after.0, Skin::DeepSpace.color(panel)));
+        let holocron = |items: &[DrawItem]| {
+            items.iter().any(|item| {
+                matches!(item, DrawItem::Image(image) if image.texture == TextureId::Holocron)
+            })
+        };
+        assert!(holocron(&after.0) && !holocron(&before.0));
         assert_eq!(before.1.len(), 1);
         assert_eq!(before.1, after.1, "the layer over the game");
         assert_eq!(ui.skin(), Skin::Expedition);

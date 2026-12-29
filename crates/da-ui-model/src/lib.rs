@@ -19,6 +19,7 @@ pub mod focus_look;
 pub mod fog;
 pub mod game_icon;
 pub mod hit;
+pub mod hologram;
 pub mod hud;
 pub mod hud_geometry;
 pub mod input;
@@ -518,6 +519,8 @@ pub enum TextureId {
     Tiles,
     /// The art of the UI (Mapa, the journal sprite).
     Art,
+    /// The open holocron below the dialogs of *Yoda Stories*.
+    Holocron,
     /// Another picture of the model (for example a help picture). `version` changes when the
     /// picture changes.
     Picture { id: u32, version: u64 },

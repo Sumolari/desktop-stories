@@ -17,10 +17,11 @@ use da_formats::help::Help;
 use da_frontend::{ItemKind, WorldSummary};
 use da_input::{Control, GamepadButton};
 use da_ui_model::dialogs::{
-    DialogButton, DialogCore, DialogId, Dialogs, GameView, SeedKey, SeedPad, ShareForm, ShareState,
-    dialog_placement,
+    DialogButton, DialogCore, DialogId, DialogPlacement, Dialogs, GameView, SeedKey, SeedPad,
+    ShareForm, ShareState, dialog_placement,
 };
 use da_ui_model::focus_look::{self, FocusLook};
+use da_ui_model::hologram::paint_dialog;
 use da_ui_model::hud::{HudItem, TILES_PER_ROW};
 use da_ui_model::input::gamepad_ids::PadFamily;
 use da_ui_model::input::prompts::PromptSymbol;
@@ -29,7 +30,7 @@ use da_ui_model::layout::{Insets, Viewport, compute_layout};
 use da_ui_model::saves::{PICTURE_SIDE, SaveFile, SavePicture};
 use da_ui_model::screens::dialog_view::{self, DialogExtras, widget_id};
 use da_ui_model::screens::files::Given;
-use da_ui_model::screens::sheet::SheetCtx;
+use da_ui_model::screens::sheet::{SheetCtx, unit};
 use da_ui_model::screens::{ScreenCore, ScreenStack};
 use da_ui_model::skin::Skin;
 use da_ui_model::ui::Platform;
@@ -312,6 +313,7 @@ fn draw_on(
         over_the_hud,
         seed_spotlight: false,
         lifted: false,
+        game: GameKind::Indy,
     };
     draw_picture(&picture, &state)
 }
@@ -329,6 +331,8 @@ struct Picture {
     seed_spotlight: bool,
     /// The focus look of tvOS, with the thumb a little to the right.
     lifted: bool,
+    /// The game in play, for a dialog with no picked game.
+    game: GameKind,
 }
 
 /// The focus look with the thumb a little to the right of the place of the last focus step.
@@ -371,6 +375,7 @@ fn draw_picture(picture: &Picture, state: &Dialogs) -> Pixmap {
         over_the_hud,
         seed_spotlight,
         lifted,
+        game: _,
     } = *picture;
     let layout = compute_layout(viewport);
     let pad = |button| {
@@ -381,10 +386,18 @@ fn draw_picture(picture: &Picture, state: &Dialogs) -> Pixmap {
     let text = Rc::new(Text::new());
     text.set_device_pixel_ratio(1.0);
     let painter = Painter::new(Rc::clone(&text));
+    let game = match dialog {
+        DialogId::OpenGame | DialogId::DeleteSave => state.saves().shown_game(),
+        _ => state
+            .game_choice()
+            .map_or(picture.game, |choice| choice.picked),
+    };
+    let placement = dialog_placement(Some(layout.options_popup));
+    let hologram = game == GameKind::Yoda && placement == DialogPlacement::Popup;
     let ctx = SheetCtx {
         layout: &layout,
         painter: &painter,
-        placement: dialog_placement(Some(layout.options_popup)),
+        placement,
         focus: Some(focus),
         hover: None,
         continue_prompt: if xbox {
@@ -395,6 +408,7 @@ fn draw_picture(picture: &Picture, state: &Dialogs) -> Pixmap {
         back_prompt: pad(GamepadButton::East),
         second_prompt: pad(GamepadButton::West),
         focus_look: lifted.then_some(THUMB_RIGHT),
+        hologram,
     };
     let extras = DialogExtras {
         can_save,
@@ -445,18 +459,17 @@ fn draw_picture(picture: &Picture, state: &Dialogs) -> Pixmap {
             },
         ],
     };
-    let game = match dialog {
-        DialogId::OpenGame | DialogId::DeleteSave => state.saves().shown_game(),
-        _ => state
-            .game_choice()
-            .map_or(GameKind::Indy, |choice| choice.picked),
-    };
-    Skin::of(game).paint(&mut scene.parts[1..]);
+    if hologram {
+        paint_dialog(&mut scene.parts[1].items, unit(&layout));
+    } else {
+        Skin::of(game).paint(&mut scene.parts[1..]);
+    }
     focus_look::resolve(&mut scene.parts, ctx.focus_look);
     let mut renderer = CpuRenderer::new();
     renderer.set_device_pixel_ratio(1.0);
     renderer.set_text(Rc::clone(&text));
     renderer.set_texture(TextureId::Tiles, tiles());
+    renderer.set_texture(TextureId::Holocron, common::holocron());
     for index in 0..state.saves().rows().len() {
         let Some(TextureId::Picture { id, .. }) = state.saves().texture(index) else {
             continue;
@@ -593,6 +606,7 @@ fn open_game_on_tv() {
         over_the_hud: false,
         seed_spotlight: false,
         lifted: true,
+        game: GameKind::Indy,
     };
     check_golden(
         "dialog-open-game-tv-1920x1080",
@@ -631,6 +645,7 @@ fn check_share_link(suffix: &str) {
                 over_the_hud: false,
                 seed_spotlight: false,
                 lifted: false,
+                game: GameKind::Indy,
             };
             check_golden(
                 &format!("dialog-{name}-{window}{suffix}"),
@@ -663,6 +678,7 @@ fn share_files_on_tv() {
         over_the_hud: false,
         seed_spotlight: false,
         lifted: true,
+        game: GameKind::Indy,
     };
     check_golden(
         "dialog-share-files-tv-1920x1080",
@@ -758,6 +774,7 @@ fn pause_menu_on_tv_with_the_focus_look() {
         over_the_hud: false,
         seed_spotlight: false,
         lifted: true,
+        game: GameKind::Indy,
     };
     check_golden(
         "dialog-pause-tv-lifted-1920x1080",
@@ -850,6 +867,7 @@ fn check_two_games(cases: &[(&str, Viewport)]) {
                 over_the_hud: false,
                 seed_spotlight: false,
                 lifted: false,
+                game: GameKind::Indy,
             };
             let game = if picked == GameKind::Indy {
                 "indy"
@@ -914,6 +932,7 @@ fn check_load_game(name: &str, viewport: Viewport, state: &Dialogs) {
         over_the_hud: false,
         seed_spotlight: false,
         lifted: viewport.tv,
+        game: GameKind::Indy,
     };
     check_golden(
         &format!("dialog-open-game-{name}"),
@@ -1020,6 +1039,7 @@ fn the_seed_field_in_the_spotlight_with_its_pad() {
             over_the_hud: false,
             seed_spotlight: true,
             lifted: false,
+            game: GameKind::Indy,
         };
         check_golden(
             &format!("dialog-new-game-seed-{name}"),
@@ -1043,6 +1063,58 @@ fn a_dialog_blurs_the_game_under_it() {
             false,
             true,
         ),
+    );
+}
+
+/// The dialogs of *Yoda Stories* are holograms above a holocron, over the blurred game; a warning
+/// is red. In a low window there is no room for the holocron.
+#[test]
+fn the_dialogs_of_yoda_stories_are_holograms() {
+    let desktop = Viewport::new(1440.0, 900.0, 1.0);
+    let low = Viewport::new(1000.0, 620.0, 1.0);
+    let resume = widget_id::CONTINUE;
+    let cases = [
+        ("pause", desktop, DialogId::Pause, resume),
+        ("items", desktop, DialogId::Items, resume),
+        ("quit", desktop, DialogId::Quit, resume),
+        ("quit-low", low, DialogId::Quit, resume),
+        ("save-game-low", low, DialogId::SaveGame, resume),
+        ("save-game", desktop, DialogId::SaveGame, resume),
+        ("game-files", desktop, DialogId::GameFiles, resume),
+        ("game-over", desktop, DialogId::GameOver, resume),
+        ("story-complete", desktop, DialogId::StoryComplete, resume),
+        ("pause-tv", tv(), DialogId::Pause, widget_id::PAUSE_JOURNAL),
+        ("quit-tv", tv(), DialogId::Quit, resume),
+        (
+            "share-files-tv",
+            tv(),
+            DialogId::ShareFiles,
+            widget_id::CLOSE,
+        ),
+    ];
+    for (name, viewport, dialog, focus) in cases {
+        check_yoda(name, viewport, dialog, focus, &dialogs(dialog, true));
+    }
+    let state = load_game(true, false, GameKind::Yoda);
+    check_yoda("delete-save", desktop, DialogId::DeleteSave, resume, &state);
+}
+
+fn check_yoda(name: &str, viewport: Viewport, dialog: DialogId, focus: WidgetId, state: &Dialogs) {
+    let picture = Picture {
+        viewport,
+        dialog,
+        can_save: true,
+        count: 5,
+        focus,
+        xbox: viewport.tv,
+        over_the_hud: name == "pause",
+        seed_spotlight: false,
+        lifted: viewport.tv,
+        game: GameKind::Yoda,
+    };
+    check_golden(
+        &format!("dialog-yoda-{name}"),
+        &draw_picture(&picture, state),
     );
 }
 

@@ -123,6 +123,7 @@ fn build(
         back_prompt: None,
         second_prompt: None,
         focus_look: None,
+        hologram: false,
     };
     screen.build(&HelpView {
         sheet: &ctx,
