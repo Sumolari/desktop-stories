@@ -3,11 +3,11 @@
 //! and Apple TV boards, the user, 2026-12-29). The sizes are journal px, as in [`super::book`].
 
 use crate::hit::HitRegion;
-use crate::hologram::{around, beam, cube, lines, stops};
+use crate::hologram::{JOINED_LIGHT, around, beam, cube, lines, stops};
 use crate::hud::Symbol;
 use crate::hud::draw::{Ctx, Text, boxed, focus_ring, hit, outset, shadow};
 use crate::input::detect::InputKind;
-use crate::theme::{FontRole, rgba};
+use crate::theme::{FontRole, faded, rgba};
 use crate::{
     CacheKey, DrawItem, Fade, Layer, Lift, Paint, PathCmd, PointF, RectF, Rgba, Shadow, Shape,
     Stroke, TextStyle,
@@ -337,20 +337,8 @@ fn place_cube(frame: &Frame, kind: Kind) -> Option<Cube> {
     }
 }
 
-const FILL: [Rgba; 2] = [
-    Rgba {
-        r: 9,
-        g: 48,
-        b: 106,
-        a: 240,
-    },
-    Rgba {
-        r: 13,
-        g: 66,
-        b: 138,
-        a: 238,
-    },
-];
+/// The window is opaque: a glow behind it would show where the window and the open tab join.
+const FILL: [Rgba; 2] = [Rgba::rgb(8, 45, 100), Rgba::rgb(12, 62, 129)];
 const EDGE: Rgba = Rgba {
     r: 190,
     g: 234,
@@ -444,33 +432,19 @@ pub fn chrome(items: &mut Vec<DrawItem>, frame: &Frame, kind: Kind) {
     glow(items, panel, panel, px);
     items.push(fill(panel, window_paint(panel)));
     items.push(fill(panel, lines(LINES, None, px)));
-    let right = PointF::new(panel.x + panel.width, panel.y);
-    let band = panel.width * BAND.1;
-    items.push(fill(
-        RectF::new(right.x - band, panel.y, band, panel.height),
-        linear(
-            right,
-            PointF::new(right.x - band, panel.y),
-            &[(0.0, BAND.0), (1.0, clear(BAND.0))],
-        ),
-    ));
-    // The light inside the window goes out through the side of the tabs.
-    let reach = 2.0 * INNER_BLUR * px;
-    let open = match kind {
-        Kind::Tall => RectF::new(panel.x, panel.y - reach, panel.width, panel.height + reach),
-        _ => RectF::new(panel.x - reach, panel.y, panel.width + reach, panel.height),
-    };
-    items.push(DrawItem::PushClip(Shape::Rect(panel)));
-    items.push(DrawItem::Shadow(Shadow {
-        cache: CacheKey(0x4A52_0000_0040),
-        shape: Shape::Rect(open),
-        offset: PointF::new(0.0, 0.0),
-        blur_px: INNER_BLUR * px,
-        spread_px: 0.0,
-        color: rgba(110, 200, 255, 0.28),
-        inset: true,
-    }));
-    items.push(DrawItem::PopClip);
+    if kind != Kind::Tall {
+        let right = PointF::new(panel.x + panel.width, panel.y);
+        let band = panel.width * BAND.1;
+        items.push(fill(
+            RectF::new(right.x - band, panel.y, band, panel.height),
+            linear(
+                right,
+                PointF::new(right.x - band, panel.y),
+                &[(0.0, BAND.0), (1.0, clear(BAND.0))],
+            ),
+        ));
+    }
+    inner_light(items, frame, kind, panel, px);
     let line = px.round().max(1.0);
     let bottom = panel.y + panel.height - line;
     let edges = match kind {
@@ -483,6 +457,33 @@ pub fn chrome(items: &mut Vec<DrawItem>, frame: &Frame, kind: Kind) {
             Paint::Solid(EDGE),
         ));
     }
+}
+
+/// The light at the edges inside the window, drawn on `part` of it: the window or the open tab.
+/// It goes out through the side of the tabs, past them, so that both parts have the same light
+/// where they join.
+fn inner_light(items: &mut Vec<DrawItem>, frame: &Frame, kind: Kind, part: RectF, px: f32) {
+    let panel = whole(frame.rect(panel_rect(frame, kind)));
+    let tab = frame.rect(tab_rect(frame, kind, 0, true));
+    let reach = 2.0 * INNER_BLUR * px;
+    let open = if kind == Kind::Tall {
+        let reach = reach + tab.height;
+        RectF::new(panel.x, panel.y - reach, panel.width, panel.height + reach)
+    } else {
+        let reach = reach + tab.width;
+        RectF::new(panel.x - reach, panel.y, panel.width + reach, panel.height)
+    };
+    items.push(DrawItem::PushClip(Shape::Rect(part)));
+    items.push(DrawItem::Shadow(Shadow {
+        cache: CacheKey(0x4A52_0000_0040),
+        shape: Shape::Rect(open),
+        offset: PointF::new(0.0, 0.0),
+        blur_px: INNER_BLUR * px,
+        spread_px: 0.0,
+        color: rgba(110, 200, 255, 0.28),
+        inset: true,
+    }));
+    items.push(DrawItem::PopClip);
 }
 
 /// The glow round `rect`, clipped to the outside of `hole`.
@@ -499,17 +500,16 @@ fn glow(items: &mut Vec<DrawItem>, rect: RectF, hole: RectF, px: f32) {
     items.push(DrawItem::PopClip);
 }
 
-/// The light at the side of the tabs of the window, not at the open tab: the tab goes on into
-/// the window there.
+/// The light at the side of the tabs of the window. There is none in the rows of the open tab: the
+/// tab goes on into the window there.
 fn side_light(items: &mut Vec<DrawItem>, panel: RectF, tab: RectF, px: f32) {
     let width = panel.width * BAND.1;
     let soft = 44.0 * px;
     let end = tab.y + tab.height;
     let bottom = panel.y + panel.height;
-    for (top, bottom, top_band, bottom_band) in [
-        (panel.y, tab.y + soft / 2.0, 0.0, soft),
-        (end - soft / 2.0, bottom, soft, 0.0),
-    ] {
+    for (top, bottom, top_band, bottom_band) in
+        [(panel.y, tab.y, 0.0, soft), (end, bottom, soft, 0.0)]
+    {
         let rect = RectF::new(panel.x, top, width, (bottom - top).max(0.0));
         items.push(DrawItem::PushLayer(Layer {
             opacity: u8::MAX,
@@ -519,8 +519,8 @@ fn side_light(items: &mut Vec<DrawItem>, panel: RectF, tab: RectF, px: f32) {
             fade: Some(Fade {
                 top,
                 bottom,
-                top_band: top_band.min(rect.height),
-                bottom_band: bottom_band.min(rect.height),
+                top_band,
+                bottom_band,
             }),
         }));
         items.push(fill(
@@ -536,7 +536,8 @@ fn side_light(items: &mut Vec<DrawItem>, panel: RectF, tab: RectF, px: f32) {
 }
 
 /// The open tab at `tab`, joined to the window `panel` (device px).
-fn open_tab(items: &mut Vec<DrawItem>, kind: Kind, panel: RectF, tab: RectF, px: f32) {
+fn open_tab(items: &mut Vec<DrawItem>, frame: &Frame, kind: Kind, tab: RectF, px: f32) {
+    let panel = whole(frame.rect(panel_rect(frame, kind)));
     let line = px.round().max(1.0);
     // The glow does not fall on the window.
     let far = RectF::from(outset(panel, tab.width + tab.height));
@@ -545,6 +546,7 @@ fn open_tab(items: &mut Vec<DrawItem>, kind: Kind, panel: RectF, tab: RectF, px:
     items.push(DrawItem::PopClip);
     items.push(fill(tab, window_paint(panel)));
     items.push(fill(tab, lines(LINES, None, px)));
+    inner_light(items, frame, kind, tab, px);
     let bright = rgba(90, 190, 255, 0.45);
     let start = PointF::new(tab.x, tab.y);
     let end = match kind {
@@ -578,12 +580,14 @@ fn open_tab(items: &mut Vec<DrawItem>, kind: Kind, panel: RectF, tab: RectF, px:
 }
 
 /// The light of the focused tab of the Apple TV on the window, behind the content (the user,
-/// 2026-12-29).
-fn leak(items: &mut Vec<DrawItem>, panel: RectF, tab: RectF, px: f32) {
+/// 2026-12-29). It starts with the color and the lines that the tab has at the window
+/// ([`crate::hologram::JOINED_LIGHT`]), in all the rows of the lifted tab.
+fn leak(items: &mut Vec<DrawItem>, panel: RectF, tab: RectF, unit: f32, px: f32) {
     let middle = tab.y + tab.height / 2.0;
-    let half = 104.0 * px;
+    let half = 104.0 * unit;
     let top = (middle - half).max(panel.y);
-    let rect = RectF::new(panel.x, top, 250.0 * px, middle + half - top);
+    let rect = RectF::new(panel.x, top, 250.0 * unit, middle + half - top);
+    let soft = half - tab.height / 2.0 * OPEN_TAB_SCALE - crate::focus_look::PULL_PX * px;
     items.push(DrawItem::PushClip(Shape::Rect(panel)));
     items.push(DrawItem::PushLayer(Layer {
         opacity: u8::MAX,
@@ -593,26 +597,30 @@ fn leak(items: &mut Vec<DrawItem>, panel: RectF, tab: RectF, px: f32) {
         fade: Some(Fade {
             top: middle - half,
             bottom: middle + half,
-            top_band: half * 0.86,
-            bottom_band: half * 0.86,
+            top_band: soft,
+            bottom_band: soft,
         }),
     }));
-    let light = |alpha: f32| rgba(90, 168, 228, alpha);
-    items.push(fill(
-        rect,
-        linear(
-            PointF::new(rect.x, 0.0),
-            PointF::new(rect.x + rect.width, 0.0),
-            &[
-                (0.0, light(0.97)),
-                (0.24, light(0.8)),
-                (0.5, light(0.42)),
-                (0.76, light(0.14)),
-                (1.0, light(0.0)),
-            ],
-        ),
-    ));
-    items.push(fill(rect, lines(rgba(6, 40, 90, 0.16), None, px)));
+    let (color, line) = JOINED_LIGHT;
+    let strips = [1.0, 0.92, 0.8, 0.62, 0.42, 0.26, 0.14, 0.05, 0.0];
+    #[expect(clippy::cast_precision_loss, reason = "a few strips")]
+    let at = |index: usize| index as f32 / (strips.len() - 1) as f32;
+    let colors: Vec<(f32, Rgba)> = strips
+        .iter()
+        .enumerate()
+        .map(|(index, &alpha)| (at(index), faded(color, alpha)))
+        .collect();
+    let end = PointF::new(rect.x + rect.width, 0.0);
+    items.push(fill(rect, linear(PointF::new(rect.x, 0.0), end, &colors)));
+    // A pattern of lines has one color: the lines fade in strips.
+    for (index, &alpha) in strips.iter().enumerate().take(strips.len() - 1) {
+        let left = (rect.x + at(index) * rect.width).round();
+        let right = (rect.x + at(index + 1) * rect.width).round();
+        items.push(fill(
+            RectF::new(left, rect.y, right - left, rect.height),
+            lines(faded(line, alpha), None, px),
+        ));
+    }
     items.push(DrawItem::PopLayer);
     items.push(DrawItem::PopClip);
 }
@@ -700,10 +708,10 @@ pub fn tabs(
                 side_light(items, panel, tab, px);
             }
             if lifted {
-                leak(items, panel, tab, unit.s);
-                items.push(lifted_tab(&face, state, &unit, &small));
+                leak(items, panel, tab, unit.s, px);
+                items.push(lifted_tab(&face, state, (&unit, &small), px));
             } else {
-                open_tab(items, kind, panel, tab, px);
+                open_tab(items, frame, kind, tab, px);
             }
         } else {
             items.extend(boxed(
@@ -803,10 +811,15 @@ impl Face<'_> {
 
 /// The open tab with the focus on the Apple TV: it grows to the left and stays joined to the
 /// window. [`crate::hologram`] gives it the light and the lines.
-fn lifted_tab(face: &Face<'_>, state: &FrameState<'_>, ctx: &Ctx<'_>, small: &Ctx<'_>) -> DrawItem {
+fn lifted_tab(
+    face: &Face<'_>,
+    state: &FrameState<'_>,
+    (ctx, small): (&Ctx<'_>, &Ctx<'_>),
+    px: f32,
+) -> DrawItem {
     let tab = face.tab;
     let (right, bottom) = (tab.x + tab.width, tab.y + tab.height);
-    let line = ctx.px(1.0).round().max(1.0);
+    let line = px.round().max(1.0);
     let half = line / 2.0;
     let mut items = vec![
         fill(tab, Paint::Solid(FILL[1])),
@@ -825,7 +838,7 @@ fn lifted_tab(face: &Face<'_>, state: &FrameState<'_>, ctx: &Ctx<'_>, small: &Ct
         rect: tab,
         radius: 0.0,
         scale: OPEN_TAB_SCALE,
-        px: ctx.px(1.0),
+        px,
         joined: Some(right),
         items,
     })

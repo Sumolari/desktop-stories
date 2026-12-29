@@ -28,7 +28,7 @@ pub const NARROW_LIFT_SCALE: f32 = 1.2;
 /// The part of the lifted controls, over all other parts.
 pub const PART: PartId = PartId(300);
 /// The most that the thumb moves the focused control (CSS px).
-const PULL_PX: f32 = 6.0;
+pub const PULL_PX: f32 = 6.0;
 const SHADOW_KEY: u64 = 0x1A_F0_C5;
 
 /// The state of the focus look in one frame.
@@ -166,8 +166,9 @@ fn lift(control: Lift, look: FocusLook) -> (Vec<DrawItem>, RectF) {
     );
     // The shadow offset, and three standard deviations of its blur (half the blur radius).
     let area = inset(complete, -(12.0 + 1.5 * 30.0 + 2.0) * px);
-    let area = joined.map_or(area, |edge| {
-        RectF::new(area.x, area.y, edge - area.x, area.height)
+    let area = joined.map_or(area, |edge| RectF {
+        width: edge - area.x,
+        ..area
     });
     if joined.is_some() {
         items.push(DrawItem::PushClip(Shape::Rect(area)));
@@ -189,17 +190,14 @@ fn lift(control: Lift, look: FocusLook) -> (Vec<DrawItem>, RectF) {
         scale,
         complete: full,
         offset,
+        lines: joined.map_or(scale, |_| 1.0),
     };
+    // The light of a joined control stops at its joined side.
+    let light_x = joined.map_or(pull_x, |_| pull_x.min(0.4));
     let light = PointF::new(
-        middle.x + pull_x * rect.width * 0.4,
+        middle.x + light_x * rect.width * 0.4,
         rect.y + rect.height * (0.2 + 0.4 * pull_y.max(-0.5)),
     );
-    let white = |alpha: f32| Rgba {
-        r: 255,
-        g: 255,
-        b: 255,
-        a: alpha_u8(alpha * ease),
-    };
     // The light goes on the background of the control (its first fill), under its label.
     let background = control
         .iter()
@@ -213,23 +211,10 @@ fn lift(control: Lift, look: FocusLook) -> (Vec<DrawItem>, RectF) {
         },
         _ => (round_rect(rect, radius), rect),
     };
-    let light = DrawItem::Fill {
-        shape: lit,
-        paint: Paint::Radial {
-            center: light,
-            radius: lit_rect.width.max(lit_rect.height) * 0.9,
-            stops: vec![
-                GradientStop {
-                    offset: 0.0,
-                    color: white(0.2),
-                },
-                GradientStop {
-                    offset: 1.0,
-                    color: white(0.0),
-                },
-            ],
-        },
-    };
+    let reach = joined.map_or(lit_rect.width.max(lit_rect.height) * 0.9, |edge| {
+        edge - light.x
+    });
+    let light = thumb_light(lit, light, reach, ease);
     let mut control = control.into_iter();
     items.extend(
         control
@@ -243,6 +228,27 @@ fn lift(control: Lift, look: FocusLook) -> (Vec<DrawItem>, RectF) {
         items.push(DrawItem::PopClip);
     }
     (items, area)
+}
+
+/// The light of the thumb on `shape`, from `center` to `radius`; `ease` is its strength.
+fn thumb_light(shape: Shape, center: PointF, radius: f32, ease: f32) -> DrawItem {
+    let white = |offset: f32, alpha: f32| GradientStop {
+        offset,
+        color: Rgba {
+            r: 255,
+            g: 255,
+            b: 255,
+            a: alpha_u8(alpha * ease),
+        },
+    };
+    DrawItem::Fill {
+        shape,
+        paint: Paint::Radial {
+            center,
+            radius,
+            stops: vec![white(0.0, 0.2), white(1.0, 0.0)],
+        },
+    }
 }
 
 /// The rect of a shape that has one.
@@ -309,6 +315,9 @@ struct Grow {
     scale: f32,
     complete: f32,
     offset: PointF,
+    /// The scale of the line patterns. The lines of a joined control keep their size, to go on
+    /// into the window.
+    lines: f32,
 }
 
 impl Grow {
@@ -413,8 +422,8 @@ impl Grow {
                 stops,
             },
             Paint::Lines(lines) => Paint::Lines(crate::LinePattern {
-                period_px: lines.period_px * self.scale,
-                line_px: lines.line_px * self.scale,
+                period_px: lines.period_px * self.lines,
+                line_px: lines.line_px * self.lines,
                 ..lines
             }),
             solid_or_noise => solid_or_noise,
@@ -699,6 +708,7 @@ mod tests {
             scale: 2.0,
             complete: 2.0,
             offset: PointF::new(3.0, 0.0),
+            lines: 1.0,
         };
         let turned = DrawItem::PushLayer(crate::Layer {
             opacity: 255,

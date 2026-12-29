@@ -346,6 +346,8 @@ pub fn paint_content(items: &mut [DrawItem], px: f32) {
             DrawItem::Lift(lift) => {
                 paint_content(&mut lift.items, px);
                 lift.radius = lift.radius.min(RADIUS * px);
+                // The lines of a joined control are those of the window that it is joined to.
+                let px = lift.joined.map_or(px, |_| lift.px);
                 light_up(&mut lift.items, lift.joined, px);
             }
             DrawItem::Fill { shape, paint } => {
@@ -417,6 +419,17 @@ fn small_corners(shape: &mut Shape, px: f32) {
     }
 }
 
+/// The color and the lines of a joined control ([`crate::Lift::joined`]) at its joined side.
+pub(crate) const JOINED_LIGHT: (Rgba, Rgba) = (
+    Rgba::rgb(0x4D, 0x92, 0xC9),
+    Rgba {
+        r: 235,
+        g: 248,
+        b: 255,
+        a: 38,
+    },
+);
+
 /// The focused control on the Apple TV: brighter, with a glow, and with the lines of the
 /// hologram on it.
 fn light_up(items: &mut Vec<DrawItem>, joined: Option<f32>, px: f32) {
@@ -440,10 +453,7 @@ fn light_up(items: &mut Vec<DrawItem>, joined: Option<f32>, px: f32) {
         *paint = Paint::Linear {
             start: PointF::new(rect.x, rect.y),
             end: PointF::new(rect.x + rect.width, rect.y),
-            stops: stops(&[
-                (0.15, Rgba::rgb(0x14, 0x50, 0x8F)),
-                (1.0, Rgba::rgb(0x58, 0xA2, 0xDA)),
-            ]),
+            stops: stops(&[(0.15, Rgba::rgb(0x12, 0x4B, 0x88)), (1.0, JOINED_LIGHT.0)]),
         };
     }
     // A button in the accent color keeps it.
@@ -464,11 +474,12 @@ fn light_up(items: &mut Vec<DrawItem>, joined: Option<f32>, px: f32) {
             }
         }
     }
+    let between = joined.is_none().then_some(rgba(6, 40, 90, 0.13));
     items.insert(
         at + 1,
         DrawItem::Fill {
             shape: shape.clone(),
-            paint: lines(rgba(235, 248, 255, 0.15), Some(rgba(6, 40, 90, 0.13)), px),
+            paint: lines(JOINED_LIGHT.1, between, px),
         },
     );
     items.insert(

@@ -16,6 +16,8 @@ use da_ui_model::focus_look::{FocusLook, resolve};
 use da_ui_model::input::detect::InputKind;
 use da_ui_model::input::gamepad_ids::PadFamily;
 use da_ui_model::layout::{Insets, Viewport, compute_layout};
+use da_ui_model::screens::journal_view::book::Frame;
+use da_ui_model::screens::journal_view::holo::{Kind, tab_rect};
 use da_ui_model::screens::journal_view::map_sheet::cell_id;
 use da_ui_model::screens::journal_view::{
     JournalScreen, JournalView, Section, journal_prompts, speaker_tile,
@@ -24,6 +26,8 @@ use da_ui_model::skin::Skin;
 use da_ui_model::{Damage, Scene, TextureId};
 use da_ui_rendering::hud::Painter;
 use da_ui_rendering::{CpuRenderer, Renderer, Text};
+
+use tiny_skia::Pixmap;
 
 use common::check_golden;
 
@@ -180,7 +184,7 @@ struct Shot {
 }
 
 /// Draws the data holocron as `shot` says, with the colors and the lifts that the UI gives.
-fn check(name: &str, shot: &Shot) {
+fn draw(shot: &Shot) -> Pixmap {
     da_i18n::set_current(shot.language);
     da_i18n::set_words(Skin::DeepSpace.words());
     let layout = compute_layout(shot.viewport.with_skin(Skin::DeepSpace));
@@ -254,7 +258,11 @@ fn check(name: &str, shot: &Shot) {
     renderer
         .render(&scene, &Damage::full(width, height))
         .expect("the scene is valid");
-    check_golden(name, renderer.frame().expect("a frame"));
+    renderer.frame().expect("a frame").clone()
+}
+
+fn check(name: &str, shot: &Shot) {
+    check_golden(name, &draw(shot));
 }
 
 fn computer(section: Section) -> Shot {
@@ -399,4 +407,56 @@ fn hints_on_a_tv_with_the_focus_on_the_tabs() {
 #[test]
 fn map_on_a_tv() {
     check("holocron-map-tv-1920x1080", &tv(Section::Map));
+}
+
+/// The open tab and the window are one surface: the pixels at the two sides of their join are
+/// the same, in each form and for each tab (the user, 2026-12-29).
+#[test]
+fn the_open_tab_goes_on_into_the_window() {
+    for section in Section::ALL {
+        let on_tabs = Shot {
+            on_tabs: true,
+            ..tv(section)
+        };
+        for shot in [
+            computer(section),
+            phone(section),
+            wide_phone(section),
+            tv(section),
+            on_tabs,
+        ] {
+            let pixels = draw(&shot);
+            let layout = compute_layout(shot.viewport.with_skin(Skin::DeepSpace));
+            let frame = Frame::new(&layout);
+            let kind = frame.hologram.expect("a data holocron");
+            let index = Section::ALL.iter().position(|&own| own == section).unwrap();
+            let tab = frame.rect(tab_rect(&frame, kind, index, true)).round_out();
+            let (left, top) = (u32::try_from(tab.x).unwrap(), u32::try_from(tab.y).unwrap());
+            let (right, bottom) = (left + tab.width, top + tab.height);
+            let seam: Vec<[(u32, u32); 2]> = if kind == Kind::Tall {
+                // The two rows are one period of the lines apart.
+                let period = 6;
+                (left + 4..right - 4)
+                    .map(|x| [(x, bottom - period / 2), (x, bottom + period / 2)])
+                    .collect()
+            } else {
+                (top + 5..bottom - 5)
+                    .map(|y| [(right - 3, y), (right + 2, y)])
+                    .collect()
+            };
+            for [a, b] in seam {
+                let color = |(x, y)| {
+                    let pixel = pixels.pixel(x, y).expect("a pixel");
+                    [pixel.red(), pixel.green(), pixel.blue()]
+                };
+                let (one, other) = (color(a), color(b));
+                let step = one.iter().zip(other).map(|(a, b)| a.abs_diff(b)).max();
+                assert!(
+                    step <= Some(9),
+                    "{kind:?} {section:?} on tabs {}: {one:?} at {a:?}, {other:?} at {b:?}",
+                    shot.on_tabs
+                );
+            }
+        }
+    }
 }
