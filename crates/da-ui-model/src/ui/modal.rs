@@ -37,9 +37,10 @@ use std::time::Duration;
 
 use da_engine::Cheat;
 use da_engine::world_file::is_of;
+use da_formats::GameKind;
 use da_frontend::{
     BindingTable, Chord, JournalEntry, MAX_VOLUME, Play, Request, Speaker, Synthesizer, UiAction,
-    Volume,
+    Volume, WorldSummary,
 };
 use da_input::{
     Change, Control, ControlKind, Device, Direction8, GamepadButton, GamepadStyle, KeyCode, Stick,
@@ -48,7 +49,7 @@ use da_input::{
 use super::cheats::{TypedCheat, cheat_banner};
 use super::{GamePicture, HostRequest, SoundFontNote, Ui};
 use crate::dialogs::ShareState;
-use crate::saves::{SaveFile, SavePicture};
+use crate::saves::{ChosenSave, SaveFile, SavePicture};
 use crate::skin::Skin;
 
 /// The most rounds of builds of [`Ui::prepare_step`]: a text whose shape does not come
@@ -273,7 +274,8 @@ impl Preview {
 }
 use crate::a11y::A11yAction;
 use crate::dialogs::{
-    DialogAnswer, DialogEffect, DialogId, Dialogs, dialog_answer_for_chord, dialog_placement,
+    DialogAnswer, DialogButton, DialogEffect, DialogId, Dialogs, dialog_answer_for_chord,
+    dialog_placement,
 };
 use crate::hit::FocusDirection;
 use crate::hud::{HudOut, HudPainter, HudState, Symbol};
@@ -508,11 +510,8 @@ impl Ui {
             dialog_placement(Some(layout.options_popup)) == crate::dialogs::DialogPlacement::Sheet
         });
         match self.stack.top() {
-            Some(ScreenId::Dialog(DialogId::NewGame)) if sheet => {
-                self.new_game_skin().color(crate::theme::panel::P2)
-            }
             Some(screen) if sheet && screen != ScreenId::Journal => {
-                self.skin.color(crate::theme::panel::P2)
+                self.screen_skin(screen).color(crate::theme::panel::P2)
             }
             _ => self.skin.color(crate::theme::PAGE),
         }
@@ -707,25 +706,24 @@ impl Ui {
     }
 
     /// The saved games of the host, after [`HostRequest::ListSaves`] (or at any time):
-    /// `utc_offset_minutes` is the time zone of the host, for the dates. The list has no
-    /// saves of the other game: this game cannot open them.
+    /// `utc_offset_minutes` is the time zone of the host, for the dates.
     pub fn set_saves(&mut self, files: Vec<SaveFile>, utc_offset_minutes: i32) {
         let other = self.skin.other_game();
-        let (other_saves, files): (Vec<_>, Vec<_>) = files
-            .into_iter()
-            .partition(|file| other.is_some_and(|game| is_of(game, &file.bytes)));
-        let last_played = other_saves.iter().map(|file| file.modified_ms).max();
-        self.modal
-            .dialogs
-            .set_last_played(last_played.map_or_else(String::new, |ms| {
-                crate::saves::last_played_text(ms, utc_offset_minutes)
-            }));
-        let other_names = other_saves.into_iter().map(|file| file.name).collect();
-        self.modal.dialogs.saves_mut().set_other_names(other_names);
-        self.modal
-            .dialogs
-            .saves_mut()
-            .set(files, utc_offset_minutes);
+        let last_played = files
+            .iter()
+            .filter(|file| other.is_some_and(|game| is_of(game, &file.bytes)))
+            .map(|file| file.modified_ms)
+            .max();
+        let last_played = last_played.map_or_else(String::new, |ms| {
+            crate::saves::last_played_text(ms, utc_offset_minutes)
+        });
+        let dialogs = &mut self.modal.dialogs;
+        dialogs.set_last_played(last_played);
+        if let Some(game) = self.skin.game() {
+            dialogs.set_game_in_play(game);
+        }
+        dialogs.saves_mut().set(files, utc_offset_minutes);
+        self.read_other_saves();
         // The row of a deleted save is gone: the focus goes to the row selected now.
         if self
             .focus
@@ -743,36 +741,80 @@ impl Ui {
     /// [`HostRequest::PlayGame`] starts the one that is not in play.
     pub fn set_both_games(&mut self, on: bool) {
         self.modal.dialogs.set_both_games(on);
+        self.read_other_saves();
         self.modal.pages += 1;
     }
 
-    /// The skin of New game: that of the game that the player picked there.
-    fn new_game_skin(&self) -> Skin {
-        self.modal
-            .dialogs
-            .game_choice()
-            .map_or(self.skin, |choice| Skin::of(choice.picked))
+    /// The skin of `screen`: New game has that of the picked game, and the window of the saves
+    /// that of the game of its tab.
+    fn screen_skin(&self, screen: ScreenId) -> Skin {
+        let dialogs = &self.modal.dialogs;
+        match screen {
+            ScreenId::Dialog(DialogId::NewGame) => dialogs
+                .game_choice()
+                .map_or(self.skin, |choice| Skin::of(choice.picked)),
+            ScreenId::Dialog(DialogId::OpenGame | DialogId::DeleteSave) => {
+                Skin::of(dialogs.saves().shown_game())
+            }
+            _ => self.skin,
+        }
     }
 
-    /// Gives `parts` the colors of the game in play, and New game those of the picked game.
-    /// The dark layer under New game keeps the color of the game in play.
+    /// Asks the host for the summaries of the saves of the other game, when Open shows them.
+    fn read_other_saves(&mut self) {
+        let open = self.stack.is_open(ScreenId::Dialog(DialogId::OpenGame));
+        if open && !self.modal.dialogs.saves().unread_others().is_empty() {
+            self.requests.push(HostRequest::ReadOtherSaves);
+        }
+    }
+
+    /// The saves for [`HostRequest::ReadOtherSaves`].
+    #[must_use]
+    pub fn unread_saves(&self) -> Vec<SaveFile> {
+        self.modal.dialogs.saves().unread_others()
+    }
+
+    /// A reader with the files of the other game read a save of [`Self::unread_saves`]. `summary`:
+    /// `None` for a file that is no world.
+    pub fn set_save_read(
+        &mut self,
+        name: String,
+        modified_ms: i64,
+        summary: Option<&WorldSummary>,
+        picture: Option<SavePicture>,
+    ) {
+        let saves = self.modal.dialogs.saves_mut();
+        let Some(index) = saves.place_of(&name, modified_ms) else {
+            return;
+        };
+        if let Some(picture) = saves.read(index, summary, picture) {
+            self.requests.push(HostRequest::CacheSavePicture {
+                name,
+                modified_ms,
+                picture,
+            });
+        }
+        self.modal.pages += 1;
+    }
+
+    /// Gives `parts` the colors of the game in play, or those of [`Self::screen_skin`]. The dark
+    /// layer under a dialog keeps the color of the game in play.
     pub(super) fn paint(&self, parts: &mut [Part]) {
-        let new_game = ScreenId::Dialog(DialogId::NewGame);
-        let new_game = self
-            .stack
-            .screens()
-            .iter()
-            .position(|&screen| screen == new_game)
-            .map(dialog_part);
+        let screens = self.stack.screens().iter().enumerate();
+        let skins: Vec<(PartId, Skin)> = screens
+            .map(|(index, &screen)| (dialog_part(index), self.screen_skin(screen)))
+            .filter(|&(_, skin)| skin != self.skin)
+            .collect();
         for part in parts {
-            if Some(part.id) != new_game {
+            let own = skins.iter().find(|(id, _)| *id == part.id);
+            let Some(&(_, own)) = own else {
                 self.skin.paint_items(&mut part.items);
                 continue;
-            }
+            };
             for item in &mut part.items {
                 let skin = match item {
                     DrawItem::Backdrop(_) => self.skin,
-                    _ => self.new_game_skin(),
+                    _ => own,
                 };
                 skin.paint_items(std::slice::from_mut(item));
             }
@@ -1249,7 +1291,6 @@ impl Ui {
             statistics: play.statistics(),
             files: self.game_files.clone().unwrap_or_default(),
             save_export: self.platform.save_export(),
-            save_folder: self.platform.has_save_folder(),
             file_server: self.platform.has_file_server(),
         };
         (back_prompt, second_prompt, extras)
@@ -1756,45 +1797,59 @@ impl Ui {
         }
     }
 
-    /// A direction (arrows, walk keys, gamepad) in the save picker: up and down go from row
-    /// to row, down from the last row to the buttons, up from the buttons to the selected
-    /// row, and left and right from button to button. False when the picker is not on top.
+    /// A direction (arrows, walk keys, gamepad) in the save picker. From top to bottom: the tabs,
+    /// the rows, the toggle, the buttons; left and right go along the tabs and the buttons. False
+    /// when the picker is not on top.
     fn picker_move(&mut self, direction: FocusDirection) -> bool {
         use dialog_view::save_list::{row_id, row_of};
+        use dialog_view::widget_id::{GAME_INDY, GAME_YODA, SAVE_UNUSABLE};
         let Some(saving) = self.picker_saving() else {
             return false;
         };
         let saves = self.modal.dialogs.saves();
         let count = saves.row_count(saving);
-        let selected_row = (count > 0).then(|| row_id(saves.selected.min(count - 1)));
         let order = &self.modal.focus_order;
+        let there = |id: WidgetId| order.contains(&id).then_some(id);
+        let row = (count > 0).then(|| row_id(saves.selected.min(count - 1)));
+        let tab = there(match saves.shown_game() {
+            GameKind::Indy => GAME_INDY,
+            GameKind::Yoda => GAME_YODA,
+        });
+        let toggle = there(SAVE_UNUSABLE);
+        let is_tab = |id: WidgetId| id == GAME_INDY || id == GAME_YODA;
         let buttons: Vec<WidgetId> = order
             .iter()
             .copied()
-            .filter(|&id| row_of(id).is_none())
+            .filter(|&id| row_of(id).is_none() && !is_tab(id) && id != SAVE_UNUSABLE)
             .collect();
-        let focused = self.focus.filter(|id| order.contains(id));
-        let next = match (focused, focused.and_then(row_of)) {
-            (None, _) => selected_row,
-            (Some(_), Some(row)) => match direction {
-                FocusDirection::Up => Some(row_id(row.saturating_sub(1))),
-                FocusDirection::Down if row + 1 < count => Some(row_id(row + 1)),
-                FocusDirection::Down => buttons.first().copied(),
+        let button = buttons.first().copied();
+        let beside = |ids: &[WidgetId], id: WidgetId| {
+            let at = ids.iter().position(|&other| other == id)?;
+            let next = if direction == FocusDirection::Left {
+                at.checked_sub(1)?
+            } else {
+                at + 1
+            };
+            ids.get(next).copied()
+        };
+        let next = match (self.focus.and_then(there), direction) {
+            (None, _) => row.or(tab).or(toggle).or(button),
+            (Some(id), _) if let Some(at) = row_of(id) => match direction {
+                FocusDirection::Up if at > 0 => Some(row_id(at - 1)),
+                FocusDirection::Up => tab,
+                FocusDirection::Down if at + 1 < count => Some(row_id(at + 1)),
+                FocusDirection::Down => toggle.or(button),
                 FocusDirection::Left | FocusDirection::Right => None,
             },
-            (Some(id), None) => match direction {
-                FocusDirection::Up => selected_row,
-                FocusDirection::Down => None,
-                FocusDirection::Left | FocusDirection::Right => {
-                    let at = buttons.iter().position(|&button| button == id);
-                    let next = if direction == FocusDirection::Left {
-                        at.and_then(|at| at.checked_sub(1))
-                    } else {
-                        at.map(|at| at + 1)
-                    };
-                    next.and_then(|at| buttons.get(at).copied())
-                }
-            },
+            (Some(id), FocusDirection::Left | FocusDirection::Right) if is_tab(id) => {
+                beside(&[GAME_INDY, GAME_YODA], id)
+            }
+            (Some(id), FocusDirection::Left | FocusDirection::Right) => beside(&buttons, id),
+            (Some(id), FocusDirection::Down) if is_tab(id) => row.or(toggle).or(button),
+            (Some(SAVE_UNUSABLE), FocusDirection::Down) => button,
+            (Some(SAVE_UNUSABLE), FocusDirection::Up) => row.or(tab),
+            (Some(id), FocusDirection::Up) if !is_tab(id) => toggle.or(row).or(tab),
+            (Some(_), FocusDirection::Up | FocusDirection::Down) => None,
         };
         if let Some(next) = next {
             self.focus = Some(next);
@@ -2194,9 +2249,14 @@ impl Ui {
                     .dialogs
                     .press(play, &mut self.stack, button, time);
                 self.dialog_effect(play, effect, None, time);
+                if matches!(button, DialogButton::Game(_) | DialogButton::UnusableSaves) {
+                    // The picker shows other rows, from the first one.
+                    self.modal.items_scroll = None;
+                    self.read_other_saves();
+                }
                 // A pressed row of the picker takes the focus: the focused row is the
                 // selected row (`Self::follow_save_focus`).
-                if let crate::dialogs::DialogButton::SaveRow(row) = button
+                if let DialogButton::SaveRow(row) = button
                     && self.picker_saving().is_some()
                 {
                     self.focus = Some(dialog_view::save_list::row_id(row));
@@ -2342,7 +2402,16 @@ impl Ui {
                     }
                 }
             }
-            Some(DialogEffect::OpenSavesFolder) => self.requests.push(HostRequest::OpenSavesFolder),
+            Some(DialogEffect::PlaySave) => {
+                if let Some(save) = self.modal.dialogs.saves().selected_save(false) {
+                    self.requests.push(HostRequest::PlaySave(ChosenSave {
+                        game: save.game,
+                        name: save.name.clone(),
+                        modified_ms: save.modified_ms,
+                        bytes: save.bytes.clone(),
+                    }));
+                }
+            }
             Some(DialogEffect::Scroll(scroll)) => {
                 match top {
                     Some(Top::Help) => {

@@ -140,12 +140,12 @@ final class GameViewController: GCEventViewController {
 
     /// New game with the other game: this game ends with its autosave. It runs after the frame
     /// that asked.
-    private func playOtherGame(_ world: UiNewWorld) {
+    private func playOtherGame(_ other: UiGame, start: GameStart) {
         DispatchQueue.main.async { [self] in
             do {
-                let (game, files) = try GameFiles.otherGame(world.game)
+                let (game, files) = try GameFiles.otherGame(other)
                 endGame()
-                run(game, files: files, start: .chosen(world))
+                run(game, files: files, start: start)
             } catch {
                 showProblem(Texts.text("apple-files-cannot-read", String(describing: error)))
             }
@@ -255,10 +255,12 @@ final class GameViewController: GCEventViewController {
             case .gameFilesChanged:
                 session.gameFilesChanged()
             case .playGame(let world):
-                playOtherGame(world)
+                playOtherGame(world.game, start: .chosen(world))
+            case .playSave(let save):
+                playOtherGame(save.game, start: .save(save))
             case .restartGame:
                 restart()
-            case .openFile, .changeFiles, .exportSave, .openSavesFolder, .openUrl, .fullscreen,
+            case .openFile, .changeFiles, .exportSave, .openUrl, .fullscreen,
                  .copyText, .quit, .minimize:
                 // The TV has no file box, browser, windows or pasteboard, and an app does
                 // not quit itself.

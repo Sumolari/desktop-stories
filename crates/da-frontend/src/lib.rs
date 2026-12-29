@@ -14,6 +14,7 @@ mod journal;
 mod lock_thoughts;
 mod motion;
 mod ring;
+mod save_reader;
 mod selection;
 mod speakers;
 pub mod toggles;
@@ -57,6 +58,7 @@ pub use crate::input::{Action, debug_bindings};
 pub use crate::journal::{JournalEntry, JournalRequest, Speaker};
 use crate::motion::{Cells, Motion, slide_back};
 pub use crate::ring::{PlayAreaRing, PlayAreaTiles};
+pub use crate::save_reader::{SaveReader, WorldSummary};
 pub use crate::selection::{ItemKind, SelectedItem};
 pub use crate::speakers::speaker_name;
 pub use crate::toggles::{TOGGLES, Toggle, ToggleInfo, Toggles};
@@ -384,18 +386,6 @@ pub struct Play {
     /// The tiles of the mentions by their names in capitals, for [`Play::mention_named`].
     mentions_by_name: std::collections::HashMap<String, u16>,
     ui_input: ui_bindings::UiInput,
-}
-
-/// What the save picker shows of a world file ([`Play::world_file_summary`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorldSummary {
-    /// The name of the item that the story asks for, if the world has one.
-    pub goal: Option<String>,
-    /// The puzzles of the world (its gates and the goal) and how many are solved.
-    pub puzzles: usize,
-    pub solved: usize,
-    /// The play time of the world (`ScoreRecord::played`): without the pauses.
-    pub played: Duration,
 }
 
 /// Something that only the front end can do, for a command of the original.
@@ -1070,6 +1060,7 @@ impl Play {
         self.next_world_seed = world.seed.wrapping_add(1);
         self.log.push(format!("new world: seed {}", world.seed));
         self.begin_world(state);
+        self.games.world_size = Some(self.world_options.world_size);
         Ok(())
     }
 
@@ -1552,6 +1543,9 @@ impl Play {
         }
         let mut extension = Extension::default();
         extension.set(ChunkId::JOURNAL, self.journal_text().into_bytes());
+        if let Some(size) = self.games.world_size {
+            extension.set(ChunkId::WORLD_SIZE, size.to_le_bytes().to_vec());
+        }
         world_file::save(state, &self.game).and_then(|original| extension.to_file(&original))
     }
 
@@ -1561,50 +1555,6 @@ impl Play {
     pub fn game_area_picture(&self) -> Option<da_render::RgbImage> {
         let session = self.session.as_ref()?;
         game_area(&self.game, &session.scene(&self.game))
-    }
-
-    /// The game area of the world file `bytes`, for a save that has no thumbnail in the
-    /// cache of the front end. `None` for a file that is not a world.
-    #[must_use]
-    pub fn world_file_picture(&self, bytes: &[u8]) -> Option<da_render::RgbImage> {
-        let file = save_extension::split(bytes);
-        let state =
-            world_file::load(file.original, &self.game, Random::from(CRand::new(1))).ok()?;
-        // An opened world starts with the zone change, which first shows the start-up
-        // image: the thumbnail shows the zone as the game shows it after the change.
-        let mut scene = Scene::new(&self.game, &state);
-        scene.start_up_image = false;
-        scene.zone_change_frame = None;
-        game_area(&self.game, &scene)
-    }
-
-    /// The goal and the puzzles of the world file `bytes`, for the save picker. `None` for
-    /// a file that is not a world.
-    #[must_use]
-    pub fn world_file_summary(&self, bytes: &[u8]) -> Option<WorldSummary> {
-        let file = save_extension::split(bytes);
-        let state =
-            world_file::load(file.original, &self.game, Random::from(CRand::new(1))).ok()?;
-        let map = state.world.map.as_ref();
-        let gates = map.map_or(0, |map| {
-            map.cells.iter().filter(|c| c.gate.is_some()).count()
-        });
-        let solved = map.map_or(0, |map| {
-            map.cells
-                .iter()
-                .filter(|cell| cell.gate.is_some() && cell.solved)
-                .count()
-        });
-        let goal = map
-            .and_then(|map| map.goal_item)
-            .map(|item| self.item_name(item).to_owned())
-            .filter(|name| !name.is_empty());
-        Some(WorldSummary {
-            goal,
-            puzzles: gates,
-            solved,
-            played: state.world.score.played,
-        })
     }
 
     /// Whether `bytes` starts as a world file of this game: the saves of the other games stay
@@ -1664,6 +1614,9 @@ impl Play {
                 return;
             }
         };
+        self.games.world_size = extension
+            .get(ChunkId::WORLD_SIZE)
+            .and_then(save_reader::world_size);
         if let Some(journal) = extension.get(ChunkId::JOURNAL) {
             let loaded = std::str::from_utf8(journal)
                 .map_err(|error| error.to_string())

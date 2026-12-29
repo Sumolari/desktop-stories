@@ -1485,7 +1485,7 @@ mod screens {
     }
 
     #[test]
-    fn the_saves_of_the_other_game_are_not_in_the_list_and_keep_their_names() {
+    fn save_does_not_list_the_saves_of_the_other_game_and_keeps_their_names() {
         let (mut ui, _) = opened(DialogId::SaveGame);
         let file = |name: &str, bytes: &[u8]| crate::saves::SaveFile {
             name: name.to_owned(),
@@ -1499,9 +1499,122 @@ mod screens {
         ];
         ui.set_saves(files, 0);
         let saves = ui.modal.dialogs.saves();
-        let names: Vec<&str> = saves.rows().iter().map(|row| row.name.as_str()).collect();
-        assert_eq!(names, ["SAVE0001.WLD"]);
+        let listed = saves.shown_row(0).map(|(_, row)| row.name.as_str());
+        assert_eq!(listed, Some("SAVE0001.WLD"));
+        assert_eq!(saves.row_count(true), 2, "New save and one save");
         assert_eq!(saves.new_name(), "SAVE0003.WLD");
+    }
+
+    /// Two saves of the game in play and two of Yoda Stories.
+    fn saves_of_two_games() -> Vec<crate::saves::SaveFile> {
+        let saves = [
+            ("SAVE0001.WLD", "INDYSAV44"),
+            ("SAVE0002.WLD", "INDYSAV44"),
+            ("SAVE0003.WLD", "YODASAV44"),
+            ("SAVE0004.WLD", "YODASAV44"),
+        ];
+        let file = |(name, bytes): (&str, &str)| crate::saves::SaveFile {
+            name: name.to_owned(),
+            modified_ms: 0,
+            bytes: bytes.as_bytes().to_vec(),
+            picture: None,
+        };
+        saves.map(file).into()
+    }
+
+    fn open_with_two_games(both_files: bool) -> (Ui, Play) {
+        let (mut ui, mut play, _) = desktop();
+        ui.set_both_games(both_files);
+        ui.set_saves(saves_of_two_games(), 0);
+        ui.open_dialog(&mut play, DialogId::OpenGame, ms(1));
+        (ui, play)
+    }
+
+    #[test]
+    fn the_arrows_go_over_the_tabs_the_saves_the_switch_and_the_buttons() {
+        use crate::screens::dialog_view::save_list::row_id;
+        let (mut ui, mut play) = open_with_two_games(true);
+        ui.frame(&mut play, ms(3));
+        let mut time = 10;
+        let mut press = |ui: &mut Ui, code: &str| {
+            tap_key(ui, &mut play, code, ms(time));
+            ui.frame(&mut play, ms(time + 1));
+            time += 3;
+            ui.focus
+        };
+        assert_eq!(press(&mut ui, "ArrowUp"), Some(dialog::GAME_INDY));
+        assert_eq!(press(&mut ui, "ArrowRight"), Some(dialog::GAME_YODA));
+        press(&mut ui, "Enter");
+        let saves = ui.modal.dialogs.saves();
+        assert_eq!(saves.shown_game(), da_formats::GameKind::Yoda);
+        assert_eq!(press(&mut ui, "ArrowDown"), Some(row_id(0)));
+        assert_eq!(press(&mut ui, "ArrowDown"), Some(row_id(1)));
+        assert_eq!(press(&mut ui, "ArrowDown"), Some(dialog::CONTINUE));
+        assert_eq!(press(&mut ui, "ArrowUp"), Some(row_id(1)));
+
+        let (mut ui, mut play) = open_with_two_games(false);
+        ui.frame(&mut play, ms(3));
+        for (time, id) in [
+            (10, row_id(1)),
+            (20, dialog::SAVE_UNUSABLE),
+            // The saves of the test are no worlds: Open is off.
+            (30, dialog::SAVE_EXPORT),
+        ] {
+            tap_key(&mut ui, &mut play, "ArrowDown", ms(time));
+            ui.frame(&mut play, ms(time + 1));
+            assert_eq!(ui.focus, Some(id));
+        }
+    }
+
+    #[test]
+    fn a_save_of_the_other_game_asks_the_host_to_change_the_game() {
+        let (mut ui, mut play) = open_with_two_games(true);
+        let asked = ui.frame(&mut play, ms(3)).requests;
+        assert!(asked.contains(&HostRequest::ListSaves), "{asked:?}");
+        ui.set_saves(saves_of_two_games(), 0);
+        let asked = ui.frame(&mut play, ms(4)).requests;
+        assert!(asked.contains(&HostRequest::ReadOtherSaves), "{asked:?}");
+        let unread = ui.unread_saves();
+        assert_eq!(unread.len(), 2);
+        let summary = da_frontend::WorldSummary {
+            world_size: Some(1),
+            puzzles: 5,
+            solved: 2,
+        };
+        for save in unread {
+            ui.set_save_read(save.name, save.modified_ms, Some(&summary), None);
+        }
+        assert_eq!(ui.unread_saves(), []);
+        let at = center(&ui, dialog::GAME_YODA);
+        click(&mut ui, &mut play, at, ms(10));
+        ui.frame(&mut play, ms(11));
+        let at = center(&ui, dialog::CONTINUE);
+        click(&mut ui, &mut play, at, ms(20));
+        let asked = ui.frame(&mut play, ms(21)).requests;
+        let save = asked.iter().find_map(|request| match request {
+            HostRequest::PlaySave(save) => Some((save.game, save.name.as_str())),
+            _ => None,
+        });
+        assert_eq!(save, Some((da_formats::GameKind::Yoda, "SAVE0003.WLD")));
+    }
+
+    #[test]
+    fn a_list_before_the_first_frame_waits_for_the_game_in_play() {
+        let mut game = da_engine::test_game::game();
+        game.kind = da_formats::GameKind::Yoda;
+        let mut play = Play::new(game, 1);
+        let mut ui = ui(Viewport::new(1440.0, 900.0, 1.0));
+        ui.set_saves(saves_of_two_games(), 0);
+        let asked = ui.frame(&mut play, ms(1)).requests;
+        assert!(asked.contains(&HostRequest::ListSaves), "{asked:?}");
+        ui.frame(&mut play, ms(2));
+        let saves = ui.modal.dialogs.saves();
+        assert_eq!(saves.in_play(), da_formats::GameKind::Yoda);
+        let broken = saves.rows().iter().filter(|row| row.broken);
+        assert!(
+            broken.clone().all(|row| row.game == saves.in_play()),
+            "the game reads only its own saves"
+        );
     }
 
     fn selected_row(ui: &Ui) -> usize {

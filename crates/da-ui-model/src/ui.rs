@@ -101,8 +101,10 @@ use crate::input::remote::{RemoteCommand, RemoteContext, RemoteInput, Thumb};
 use crate::input::to_core::CoreInput;
 use crate::input::{InputEvent, Mods};
 use crate::layout::{Layout, Viewport, WindowLayout, window_layout};
-use crate::saves::SavePicture;
+use crate::saves::{ChosenSave, SavePicture};
+use crate::screens::dialog_view::SaveExport;
 use crate::screens::files::Given;
+use crate::screens::sheet::ButtonIcon;
 use crate::screens::{KeyRoute, ScreenId, ScreenKey, ScreenStack};
 use crate::skin::Skin;
 use crate::{Damage, PointF, Scene, TextureId, WidgetId};
@@ -148,25 +150,21 @@ impl Platform {
         )
     }
 
-    /// The saves are in a folder that the player can see (Show folder of the picker): a
-    /// desktop system.
+    /// The button of the picker that gives a save to the player: the file manager with the save
+    /// selected on a desktop system, a download in a browser, the share sheet on iOS. tvOS has
+    /// Share files in its place.
     #[must_use]
-    pub const fn has_save_folder(&self) -> bool {
-        matches!(
-            self,
-            Self::MacOs | Self::Windows | Self::Linux | Self::SteamDeck
-        )
-    }
-
-    /// The button of the picker that gives a save to the player: Download in a browser,
-    /// Share… on iOS; none elsewhere (the folder of a desktop system shows the files).
-    #[must_use]
-    pub fn save_export(&self) -> Option<&'static str> {
-        match self {
-            Self::Web { .. } => Some(da_i18n::text("saves-download")),
-            Self::Ios => Some(da_i18n::text("saves-share")),
-            _ => None,
-        }
+    pub fn save_export(&self) -> Option<SaveExport> {
+        let (label, icon) = match self {
+            Self::Web { .. } => (da_i18n::text("saves-download"), ButtonIcon::Download),
+            Self::Ios => (da_i18n::text("saves-share"), ButtonIcon::Share),
+            Self::MacOs => (da_i18n::text("saves-show-finder"), ButtonIcon::Folder),
+            Self::Windows | Self::Linux | Self::SteamDeck => {
+                (da_i18n::text("saves-show-explorer"), ButtonIcon::Folder)
+            }
+            Self::TvOs => return None,
+        };
+        Some(SaveExport { label, icon })
     }
 
     /// The app shares its files with a server of its own (Share files): tvOS, which has no
@@ -289,11 +287,12 @@ pub enum HostRequest {
         modified_ms: i64,
         picture: SavePicture,
     },
-    /// Give the save `name` to the player: a download in a browser, the share sheet on
-    /// iOS ([`Platform::save_export`]).
+    /// Give the save `name` to the player, as [`Platform::save_export`] tells.
     ExportSave { name: String, bytes: Vec<u8> },
-    /// Show the folder of the saves in the file manager ([`Platform::has_save_folder`]).
-    OpenSavesFolder,
+    /// The picker shows saves of the game that is not in play: read [`Ui::unread_saves`] with the
+    /// files of that game ([`da_frontend::SaveReader`]), and give each one to
+    /// [`Ui::set_save_read`].
+    ReadOtherSaves,
     /// A save thumbnail shows for the first time: get it with [`Ui::save_picture`] and
     /// upload it as its texture.
     UploadSavePicture(u32),
@@ -306,6 +305,8 @@ pub enum HostRequest {
     /// Change the game: write the autosave of the game in play, load the files of the other
     /// game, and start this world. Comes only after [`Ui::set_both_games`].
     PlayGame(crate::dialogs::NewWorld),
+    /// As [`Self::PlayGame`], but the other game starts with this save.
+    PlaySave(ChosenSave),
     /// Not sent yet.
     OpenUrl(String),
     /// Go into (`true`) or out of the full screen. Not sent yet.
@@ -1438,6 +1439,10 @@ impl Ui {
         let skin = Skin::of(play.game_kind());
         if skin != self.skin {
             self.skin = skin;
+            // The list of the saves can come before the first frame: its marks of the game in
+            // play are then those of the default game.
+            self.modal.dialogs.set_game_in_play(play.game_kind());
+            self.requests.push(HostRequest::ListSaves);
             self.lay_out();
             self.previous = None;
             self.upload = true;

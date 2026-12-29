@@ -54,9 +54,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private func run(_ game: Game, files: GameFiles, in view: GameView, start: GameStart) {
         let host = GameHost(game: game, files: files, view: view, start: start)
         host.changeFiles = { [weak self] in self?.changeFiles() }
-        host.playGame = { [weak self] world in
+        host.playGame = { [weak self] other, start in
             // After the frame that asked.
-            DispatchQueue.main.async { self?.playOtherGame(world) }
+            DispatchQueue.main.async { self?.playOtherGame(other, start: start) }
         }
         self.host = host
         host.start()
@@ -195,11 +195,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     }
 
     /// New game with the other game: this game ends with its autosave.
-    private func playOtherGame(_ world: UiNewWorld) {
+    private func playOtherGame(_ other: UiGame, start: GameStart) {
         guard let window else { return }
         do {
-            let (game, files) = try GameFiles.otherGame(world.game)
-            replaceGame(with: game, files: files, in: window, start: .chosen(world))
+            let (game, files) = try GameFiles.otherGame(other)
+            replaceGame(with: game, files: files, in: window, start: start)
         } catch {
             let alert = NSAlert()
             alert.messageText = Texts.text("apple-files-cannot-read", String(describing: error))

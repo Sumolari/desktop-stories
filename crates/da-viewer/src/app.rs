@@ -5,12 +5,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use da_formats::GameKind;
 use da_frontend::Play;
 use da_frontend::toggles::Toggle;
 use da_ui_host::UiHost;
 use da_ui_host::save_folder::SaveFolder;
 use da_ui_model::dialogs::NewWorld;
 use da_ui_model::input::{InputEvent, Mods};
+use da_ui_model::saves::ChosenSave;
 use da_ui_model::ui::{Cursor, HostRequest, Platform};
 use sdl3::EventPump;
 use sdl3::dialog::{self, DialogFileFilter};
@@ -19,6 +21,7 @@ use sdl3::keyboard::{Mod, Scancode};
 use sdl3::mouse::SystemCursor;
 
 use crate::audio::Sound;
+use crate::file_manager;
 use crate::files::{self, Profile};
 use crate::input::Inputs;
 use crate::options::Options;
@@ -115,8 +118,8 @@ pub fn run(
 pub enum Change {
     /// Ask the player for other game files.
     Files,
-    /// Play the other game, in this world.
-    Game(NewWorld),
+    /// Play the other game, with this start.
+    Game(GameKind, Start),
 }
 
 /// What the main loop does after a step.
@@ -157,12 +160,12 @@ pub struct FirstGame {
 }
 
 /// How a game starts.
-#[derive(Clone, Copy)]
 pub enum Start {
     /// The last game goes on; with none, a new world starts.
     GoOn,
     NewWorld,
     Chosen(NewWorld),
+    Save(ChosenSave),
 }
 
 impl App {
@@ -181,8 +184,9 @@ impl App {
         host.ui_mut().set_a11y_updates(false);
         host.ui_mut().set_pointers(false, true);
         host.ui_mut().set_game_files(files::given(game_folder));
-        host.ui_mut()
-            .set_both_games(crate::game_folders(&data_folder).has_both());
+        let games = crate::game_folders(&data_folder);
+        host.ui_mut().set_both_games(games.has_both());
+        host.set_game_folders(games);
         host.ui_mut().set_title_art(Some(da_title_logo::ART));
         match SaveFolder::new(saves_folder(&data_folder), data_folder.join("Thumbnails")) {
             Ok(folder) => host.set_save_folder(folder, utc_offset_minutes()),
@@ -197,6 +201,7 @@ impl App {
                 Start::GoOn => host.start_game(&mut play, true, now()),
                 Start::NewWorld => host.start_game(&mut play, false, now()),
                 Start::Chosen(world) => host.start_chosen_world(&mut play, world, now()),
+                Start::Save(save) => host.start_chosen_save(&mut play, save, now()),
             }
         }
         let gpu = if options.cpu {
@@ -516,12 +521,9 @@ impl App {
         for request in self.host.take_requests() {
             match request {
                 HostRequest::OpenFile => self.open_box(),
-                HostRequest::OpenSavesFolder => {
+                HostRequest::ExportSave { name, .. } => {
                     if let Some(folder) = self.host.save_folder() {
-                        let url = file_url(folder.path());
-                        if let Err(error) = sdl3::url::open_url(&url) {
-                            eprintln!("{url}: {error}");
-                        }
+                        file_manager::show(folder.path(), &name);
                     }
                 }
                 HostRequest::OpenUrl(url) => {
@@ -540,7 +542,10 @@ impl App {
                 HostRequest::Minimize => self.screen.minimize(),
                 HostRequest::ChangeFiles => next = Some(Step::Change(Change::Files)),
                 HostRequest::PlayGame(world) => {
-                    next = Some(Step::Change(Change::Game(world)));
+                    next = Some(Step::Change(Change::Game(world.game, Start::Chosen(world))));
+                }
+                HostRequest::PlaySave(save) => {
+                    next = Some(Step::Change(Change::Game(save.game, Start::Save(save))));
                 }
                 // The host part of all platforms serves the uploads, and the SoundFont is in
                 // the program.
@@ -548,15 +553,14 @@ impl App {
                 | HostRequest::UploadTiles
                 | HostRequest::UploadPicture(_)
                 | HostRequest::RetrySoundFont
-                // `UiHost` serves the saves with its folder; a desktop has no Export and no
-                // Share files.
+                // `UiHost` serves the saves with its folder; a desktop has no Share files.
                 | HostRequest::ListSaves
                 | HostRequest::WriteSave { .. }
                 | HostRequest::KeepGame { .. }
                 | HostRequest::DeleteSave { .. }
                 | HostRequest::CacheSavePicture { .. }
                 | HostRequest::UploadSavePicture(_)
-                | HostRequest::ExportSave { .. }
+                | HostRequest::ReadOtherSaves
                 | HostRequest::ShareFiles(_)
                 | HostRequest::RestartGame => {}
             }
@@ -681,23 +685,4 @@ fn utc_offset_minutes() -> i32 {
         .to_offset(jiff::Timestamp::now())
         .seconds()
         / 60
-}
-
-/// A `file:` URL of `path`, for the file manager of the system.
-fn file_url(path: &Path) -> String {
-    use std::fmt::Write as _;
-    let text = path.to_string_lossy().replace('\\', "/");
-    let mut url = String::from(if text.starts_with('/') {
-        "file://"
-    } else {
-        "file:///"
-    });
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || b"/-._~:".contains(&byte) {
-            url.push(char::from(byte));
-        } else {
-            let _ = write!(url, "%{byte:02X}");
-        }
-    }
-    url
 }

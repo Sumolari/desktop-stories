@@ -45,7 +45,9 @@ use crate::{
 };
 
 mod games;
+mod toggle;
 pub use games::GameButton;
+pub use toggle::{ButtonIcon, Toggle};
 
 /// The dark layer over the blurred game behind a dialog: the `--backdrop` color of the JS
 /// UI at 45 % (the JS UI had 62 % and no blur). Answer D1, task T1.
@@ -292,6 +294,8 @@ pub struct Button<'a> {
     pub pad: Option<PadKey>,
     /// The button does something that cannot be undone: red.
     pub danger: bool,
+    /// Shows in place of the label, which is then only the accessible name.
+    pub icon: Option<ButtonIcon>,
 }
 
 /// The gamepad button of a secondary button (answer D3).
@@ -314,6 +318,7 @@ impl<'a> Button<'a> {
             disabled: false,
             pad: None,
             danger: false,
+            icon: None,
         }
     }
 
@@ -327,12 +332,19 @@ impl<'a> Button<'a> {
             disabled: false,
             pad: None,
             danger: false,
+            icon: None,
         }
     }
 
     #[must_use]
     pub const fn danger(mut self) -> Self {
         self.danger = true;
+        self
+    }
+
+    #[must_use]
+    pub const fn icon(mut self, icon: ButtonIcon) -> Self {
+        self.icon = Some(icon);
         self
     }
 
@@ -417,6 +429,7 @@ pub enum Block<'a> {
     /// A field of digits under a legend in capitals, with a note under it.
     Field(Field<'a>),
     Buttons(Vec<Button<'a>>),
+    Toggle(Toggle<'a>),
     /// Links in a row, over a line.
     Links(Vec<Link<'a>>),
     /// A large gold number with a note under it.
@@ -968,6 +981,7 @@ impl Builder<'_, '_> {
                 let rows = self.button_rows(buttons, width).0.len();
                 48.0 * count_f32(rows) + 10.0 * gaps(rows)
             }
+            Block::Toggle(toggle) => self.toggle_height(toggle, width),
             Block::Links(links) => 1.0 + 16.0 + self.link_row(links) + 2.0 * 8.0,
             Block::Score { .. } => 64.0 + 2.0 + 14.0 * NORMAL_EM,
             Block::Slot { height, .. } => *height,
@@ -1175,6 +1189,7 @@ impl Builder<'_, '_> {
             }
             Block::Field(field) => self.field(field, rect),
             Block::Buttons(buttons) => self.buttons(buttons, rect),
+            Block::Toggle(toggle) => self.toggle(toggle, rect),
             Block::Links(links) => self.links(links, rect),
             Block::Score { value, note } => {
                 let big = RectF::new(rect.x, rect.y, rect.width, 64.0);
@@ -1654,9 +1669,11 @@ impl Builder<'_, '_> {
         }
     }
 
-    /// The natural width of a button in CSS px.
     /// The width of `button` with its label at `size` CSS px.
     fn button_width(&self, button: &Button<'_>, size: f32) -> f32 {
+        if button.icon.is_some() {
+            return toggle::ICON_BUTTON;
+        }
         let (t, pad) = self.button_text(button, size);
         let mut w = self.draw.text_width(&t) / self.s() + 2.0 * pad;
         let symbols = self.button_symbols(button);
@@ -1836,6 +1853,26 @@ impl Builder<'_, '_> {
                 )),
             )),
         }
+        if let Some(icon) = button.icon {
+            self.button_icon(icon, rect);
+        } else {
+            self.button_label(button, rect, size);
+        }
+        if button.disabled {
+            self.out.items.push(DrawItem::PopLayer);
+        }
+        self.control(
+            start,
+            button.id,
+            A11yRole::Button,
+            button.label,
+            rect,
+            radius,
+            button.disabled,
+        );
+    }
+
+    fn button_label(&mut self, button: &Button<'_>, rect: RectF, size: f32) {
         let (t, _) = self.button_text(button, size);
         let symbols = self.button_symbols(button);
         let symbols_w = if symbols.is_empty() {
@@ -1854,18 +1891,6 @@ impl Builder<'_, '_> {
         };
         items.push(self.draw.text(text_x, mid, t.max(rect.width)));
         self.out.items.extend(items);
-        if button.disabled {
-            self.out.items.push(DrawItem::PopLayer);
-        }
-        self.control(
-            start,
-            button.id,
-            A11yRole::Button,
-            button.label,
-            rect,
-            radius,
-            button.disabled,
-        );
     }
 
     /// The height of the line of links: the same with all inputs, so the sheet keeps its
@@ -1967,6 +1992,19 @@ struct Span {
     width: f32,
 }
 
+/// `words` in lines of at most `width` device px.
+pub(super) fn wrap_words(
+    measure: &dyn HudPainter,
+    words: &str,
+    style: TextStyle,
+    width: f32,
+) -> Vec<String> {
+    wrap(measure, &[(words, style, BODY)], width)
+        .into_iter()
+        .map(|line| line.into_iter().map(|span| span.text).collect())
+        .collect()
+}
+
 /// The parts in lines of at most `width` device px. Lines break at spaces only; a word
 /// longer than the line gets its own line. The spaces between parts stay.
 fn wrap(measure: &dyn HudPainter, parts: &[(&str, TextStyle, Rgba)], width: f32) -> Vec<Vec<Span>> {
@@ -2030,7 +2068,7 @@ fn line_count(lines: &[Vec<Span>]) -> f32 {
 }
 
 #[expect(clippy::cast_precision_loss, reason = "small counts")]
-fn count_f32(count: usize) -> f32 {
+pub(super) fn count_f32(count: usize) -> f32 {
     count as f32
 }
 

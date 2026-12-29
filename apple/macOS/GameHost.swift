@@ -12,7 +12,7 @@ final class GameHost: NSObject {
     /// The player wants to give other game files.
     var changeFiles: () -> Void = {}
     /// The player picked the other game in New game.
-    var playGame: (UiNewWorld) -> Void = { _ in }
+    var playGame: (UiGame, GameStart) -> Void = { _, _ in }
     private var cursor = UiCursor.arrow
     private var cursorHidden = false
     /// macOS 14 and later: a display link of the view, at the rate of its screen.
@@ -147,18 +147,18 @@ final class GameHost: NSObject {
                 }
             case .changeFiles:
                 changeFiles()
-            case .openSavesFolder:
-                NSWorkspace.shared.open(GameFiles.savesFolder)
             case .gameFilesChanged:
                 session.gameFilesChanged()
             case .playGame(let world):
-                playGame(world)
+                playGame(world.game, .chosen(world))
+            case .playSave(let save):
+                playGame(save.game, .save(save))
             case .restartGame:
                 // Only Share files of tvOS asks for it.
                 break
-            case .exportSave:
-                // Show folder gives the files on macOS: the picker has no Export here.
-                break
+            case .exportSave(let name, _):
+                let save = GameFiles.savesFolder.appendingPathComponent(name)
+                NSWorkspace.shared.activateFileViewerSelecting([save])
             case .openUrl(let url):
                 if let url = URL(string: url) {
                     NSWorkspace.shared.open(url)

@@ -53,7 +53,7 @@ impl SaveFolder {
         let Ok(entries) = fs::read_dir(&self.saves) else {
             return Vec::new();
         };
-        let mut files: Vec<SaveFile> = entries
+        let mut files: Vec<(i64, String)> = entries
             .flatten()
             .filter_map(|entry| {
                 let name = entry.file_name().into_string().ok()?;
@@ -64,20 +64,22 @@ impl SaveFolder {
                 if !meta.is_file() || meta.len() > MAX_SAVE_BYTES {
                     return None;
                 }
-                let modified_ms = modified_ms(&meta);
-                let bytes = fs::read(entry.path()).ok()?;
-                let picture = self.cached_picture(&name, modified_ms);
-                Some(SaveFile {
-                    name,
-                    modified_ms,
-                    bytes,
-                    picture,
-                })
+                Some((modified_ms(&meta), name))
             })
             .collect();
-        files.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms).then(a.name.cmp(&b.name)));
+        files.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
         files.truncate(MAX_SAVES);
         files
+            .into_iter()
+            .filter_map(|(modified_ms, name)| {
+                Some(SaveFile {
+                    bytes: fs::read(self.saves.join(&name)).ok()?,
+                    picture: self.cached_picture(&name, modified_ms),
+                    name,
+                    modified_ms,
+                })
+            })
+            .collect()
     }
 
     /// Writes the save `name` (a new file, or in place of the file) and caches `picture`.

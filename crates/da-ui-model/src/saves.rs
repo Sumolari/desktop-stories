@@ -8,10 +8,13 @@
 
 use std::sync::Arc;
 
+use da_engine::world_file::is_of;
+use da_formats::GameKind;
 use da_frontend::{RgbImage, WorldSummary};
 
 use crate::TextureId;
 use crate::autosave::{AutosaveFile, is_autosave};
+use crate::dialogs::shown_world_size;
 use crate::ui::GamePicture;
 
 /// The side of a thumbnail in pixels: the game area (288 px) at half size.
@@ -20,8 +23,9 @@ pub const PICTURE_SIDE: u32 = 144;
 /// The texture ids of the thumbnails: `SAVE_TEXTURE_BASE + row`.
 pub const SAVE_TEXTURE_BASE: u32 = 0x5341_0000;
 
-/// The most saves that the picker lists.
-pub const MAX_SAVES: usize = 200;
+/// The most saves that the picker lists, of both games: a list has the bytes and the thumbnail
+/// of each one in memory (about 150 KB).
+pub const MAX_SAVES: usize = 1000;
 
 /// The file name of a new save: `SAVE` and 4 digits.
 const PREFIX: &str = "SAVE";
@@ -100,8 +104,11 @@ pub struct SaveRow {
     pub picture: Option<SavePicture>,
     /// Changes when the picture changes (the texture version).
     pub version: u64,
-    /// The label from the game; `None` until the UI reads the file.
-    pub label: Option<String>,
+    pub game: GameKind,
+    /// The needed files of [`Self::game`] are there: the save can open.
+    pub usable: bool,
+    /// `None` until the UI reads the file.
+    pub summary: Option<WorldSummary>,
     /// The date and time of the save, in the time zone of the host.
     pub when: String,
     /// The UI read the file, and it is not a world.
@@ -114,15 +121,28 @@ impl SaveRow {
         is_autosave(&self.name)
     }
 
-    /// The UI still has to read the file (for the label, and the picture if none).
+    /// The UI still has to read the file (for the summary, and the picture if none).
     #[must_use]
     pub const fn needs_reading(&self) -> bool {
-        self.label.is_none() && !self.broken
+        self.usable && self.summary.is_none() && !self.broken
     }
+}
+
+/// A save of the game that is not in play, for the host to open ([`crate::ui::HostRequest::PlaySave`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChosenSave {
+    pub game: GameKind,
+    pub name: String,
+    pub modified_ms: i64,
+    pub bytes: Vec<u8>,
 }
 
 /// The saved games and the state of the picker.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "four states that change alone"
+)]
 pub struct Saves {
     /// Shared: the UI compares the screens of each frame with a copy of the last ones, and
     /// a row holds the bytes of its file.
@@ -131,8 +151,13 @@ pub struct Saves {
     shown: Vec<usize>,
     /// The autosave that the player opened, until [`Self::take_opened`].
     opened: Option<AutosaveFile>,
-    /// The names of the saves of the other game, which the list does not show.
-    other_names: Vec<String>,
+    in_play: GameKind,
+    /// The needed files of both games are there.
+    both_games: bool,
+    /// The tab that the player chose in Open.
+    tab: GameKind,
+    /// Open shows the saves that cannot open, too.
+    shows_unusable: bool,
     /// The host gave the list at least once.
     listed: bool,
     next_version: u64,
@@ -159,9 +184,82 @@ impl Saves {
         self.listed
     }
 
-    /// The names of the saves of the other game: a new save must not take one of them.
-    pub fn set_other_names(&mut self, names: Vec<String>) {
-        self.other_names = names;
+    /// The game in play, and whether the needed files of both games are there.
+    pub fn set_games(&mut self, in_play: GameKind, both_games: bool) {
+        if (self.in_play, self.both_games) == (in_play, both_games) {
+            return;
+        }
+        if self.in_play != in_play {
+            self.tab = in_play;
+        }
+        self.in_play = in_play;
+        self.both_games = both_games;
+        for row in Arc::make_mut(&mut self.rows) {
+            row.usable = both_games || row.game == in_play;
+            // The picture of a save that cannot open is gray.
+            self.next_version += 1;
+            row.version = self.next_version;
+        }
+        self.show_rows_again();
+    }
+
+    /// Open has a tab for each game: the window shows saves of both.
+    #[must_use]
+    pub fn has_tabs(&self) -> bool {
+        !self.saving && [GameKind::Indy, GameKind::Yoda].map(|game| self.lists(game)) == [true; 2]
+    }
+
+    fn lists(&self, game: GameKind) -> bool {
+        let mut rows = self.rows.iter();
+        rows.any(|row| row.game == game && (row.usable || self.shows_unusable))
+    }
+
+    /// The game whose saves the list shows.
+    #[must_use]
+    pub fn shown_game(&self) -> GameKind {
+        if self.saving || !self.lists(self.tab) && self.lists(self.in_play) {
+            return self.in_play;
+        }
+        if self.lists(self.tab) {
+            return self.tab;
+        }
+        let mut games = [GameKind::Indy, GameKind::Yoda].into_iter();
+        games.find(|&game| self.lists(game)).unwrap_or(self.in_play)
+    }
+
+    #[must_use]
+    pub const fn in_play(&self) -> GameKind {
+        self.in_play
+    }
+
+    pub fn show_tab(&mut self, game: GameKind) {
+        self.tab = game;
+        self.show_from_the_top();
+    }
+
+    /// The saves that cannot open, because the files of their game are missing: the game and
+    /// their count.
+    #[must_use]
+    pub fn unusable(&self) -> Option<(GameKind, usize)> {
+        let mut rows = self.rows.iter().filter(|row| !row.usable);
+        let game = rows.next()?.game;
+        Some((game, rows.count() + 1))
+    }
+
+    #[must_use]
+    pub const fn shows_unusable(&self) -> bool {
+        self.shows_unusable
+    }
+
+    pub fn show_unusable(&mut self, on: bool) {
+        self.shows_unusable = on;
+        self.tab = self.in_play;
+        self.show_from_the_top();
+    }
+
+    fn show_from_the_top(&mut self) {
+        self.selected = 0;
+        self.show_rows();
     }
 
     /// Takes the list of the host, newest first, and keeps the labels and the pictures of
@@ -173,7 +271,7 @@ impl Saves {
                 .then_with(|| a.name.cmp(&b.name))
         });
         files.truncate(MAX_SAVES);
-        let selected_name = self.selected_name(self.saving).map(str::to_owned);
+        let old_name = self.selected_name(self.saving).map(str::to_owned);
         let old = std::mem::take(&mut self.rows);
         let mut rows = Vec::with_capacity(files.len());
         for file in files {
@@ -185,9 +283,15 @@ impl Saves {
                 .filter(SavePicture::is_valid)
                 .or_else(|| kept.and_then(|row| row.picture.clone()));
             self.next_version += 1;
+            // A file that is no world shows with the game in play.
+            let games = [GameKind::Indy, GameKind::Yoda];
+            let game = games.into_iter().find(|&game| is_of(game, &file.bytes));
+            let game = game.unwrap_or(self.in_play);
             rows.push(SaveRow {
                 when: when_text(file.modified_ms, utc_offset_minutes),
-                label: kept.and_then(|row| row.label.clone()),
+                game,
+                usable: self.both_games || game == self.in_play,
+                summary: kept.and_then(|row| row.summary),
                 broken: kept.is_some_and(|row| row.broken),
                 name: file.name,
                 modified_ms: file.modified_ms,
@@ -197,20 +301,31 @@ impl Saves {
             });
         }
         self.rows = Arc::new(rows);
-        self.show_rows();
         self.uploaded.clear();
         self.listed = true;
+        self.show_rows();
+        self.keep_selection(old_name.as_deref());
+    }
+
+    fn show_rows_again(&mut self) {
+        let old_name = self.selected_name(self.saving).map(str::to_owned);
+        self.show_rows();
+        self.keep_selection(old_name.as_deref());
+    }
+
+    fn keep_selection(&mut self, name: Option<&str>) {
         // A save that is gone (deleted): the row at its place, or the last row.
         self.selected = self
             .selected
             .min(self.row_count(self.saving).saturating_sub(1));
-        if let Some(name) = selected_name {
-            self.select_name(&name, self.saving);
+        if let Some(name) = name {
+            self.select_name(name, self.saving);
         }
     }
 
     fn show_rows(&mut self) {
-        let shows = |row: &SaveRow| !(self.saving && row.is_autosave());
+        let game = self.shown_game();
+        let shows = |row: &SaveRow| row.game == game && !(self.saving && row.is_autosave());
         let rows = self.rows.iter().enumerate();
         self.shown = rows
             .filter(|(_, row)| shows(row))
@@ -245,10 +360,33 @@ impl Saves {
         self.opened.take()
     }
 
-    /// The first row that the UI still has to read.
+    /// The first row of the game in play that the UI still has to read.
     #[must_use]
     pub fn next_missing(&self) -> Option<usize> {
-        self.rows.iter().position(SaveRow::needs_reading)
+        let mut rows = self.rows.iter();
+        rows.position(|row| row.game == self.in_play && row.needs_reading())
+    }
+
+    /// The saves of the other game that a reader with its files still has to read.
+    #[must_use]
+    pub fn unread_others(&self) -> Vec<SaveFile> {
+        self.rows
+            .iter()
+            .filter(|row| row.game != self.in_play && row.usable && row.needs_reading())
+            .map(|row| SaveFile {
+                name: row.name.clone(),
+                modified_ms: row.modified_ms,
+                bytes: row.bytes.clone(),
+                picture: row.picture.clone(),
+            })
+            .collect()
+    }
+
+    /// The place of the save `name` with the date `modified_ms`.
+    #[must_use]
+    pub fn place_of(&self, name: &str, modified_ms: i64) -> Option<usize> {
+        let mut rows = self.rows.iter();
+        rows.position(|row| row.name == name && row.modified_ms == modified_ms)
     }
 
     /// The UI read row `index`: its summary (`None`: not a world) and, if the row had no
@@ -261,7 +399,7 @@ impl Saves {
     ) -> Option<SavePicture> {
         let row = Arc::make_mut(&mut self.rows).get_mut(index)?;
         match summary {
-            Some(summary) => row.label = Some(label(summary)),
+            Some(summary) => row.summary = Some(*summary),
             None => row.broken = true,
         }
         if row.picture.is_some() {
@@ -314,12 +452,17 @@ impl Saves {
     #[must_use]
     pub fn picture(&self, id: u32) -> Option<GamePicture> {
         let index = usize::try_from(id.checked_sub(SAVE_TEXTURE_BASE)?).ok()?;
-        let picture = self.rows.get(index)?.picture.as_ref()?;
+        let row = self.rows.get(index)?;
+        let picture = row.picture.as_ref()?;
+        let mut rgba = picture.rgba.clone();
+        if !row.usable {
+            turn_gray(&mut rgba);
+        }
         Some(GamePicture {
             texture: self.texture(index)?,
             width: picture.width,
             height: picture.height,
-            rgba: picture.rgba.clone(),
+            rgba,
         })
     }
 
@@ -337,9 +480,7 @@ impl Saves {
         let next = self
             .rows
             .iter()
-            .map(|row| &row.name)
-            .chain(&self.other_names)
-            .filter_map(|name| number(name))
+            .filter_map(|row| number(&row.name))
             .max()
             .map_or(1, |max| max + 1);
         format!("{PREFIX}{next:04}{EXTENSION}")
@@ -392,8 +533,9 @@ impl Saves {
     /// The picker opens: Save (`saving`) or Open, on the first row.
     pub fn open(&mut self, saving: bool) {
         self.saving = saving;
-        self.selected = 0;
-        self.show_rows();
+        self.tab = self.in_play;
+        self.shows_unusable = false;
+        self.show_from_the_top();
     }
 
     /// The picker shows Save, else Open.
@@ -413,46 +555,32 @@ impl Saves {
     }
 }
 
-/// The label of a save: the goal of its world, its solved puzzles and its play time.
+/// The label of a save: "Middle world · 7 of 12 puzzles", with no size when the file does not
+/// tell it.
 #[must_use]
 pub fn label(summary: &WorldSummary) -> String {
     let (solved, puzzles) = (summary.solved.to_string(), summary.puzzles.to_string());
-    let played = played_text(summary.played);
     let counts = [
         ("solved", solved.as_str().into()),
         ("puzzles", puzzles.as_str().into()),
-        ("played", played.as_str().into()),
     ];
-    match &summary.goal {
-        Some(goal) => {
-            let mut args = counts.to_vec();
-            args.push(("goal", goal.as_str().into()));
-            da_i18n::text_with("saves-label", &args)
-        }
-        None => da_i18n::text_with("saves-label-no-goal", &counts),
-    }
+    let counts = da_i18n::text_with("saves-puzzles", &counts);
+    let Some(size) = summary.world_size.map(shown_world_size) else {
+        return counts;
+    };
+    let size = match size {
+        1 => da_i18n::text("saves-world-small"),
+        2 => da_i18n::text("saves-world-middle"),
+        _ => da_i18n::text("saves-world-large"),
+    };
+    format!("{size} · {counts}")
 }
 
-/// A play time in hours and minutes ("1 h 05 min"), or in minutes under an hour.
-#[must_use]
-pub fn played_text(played: std::time::Duration) -> String {
-    let minutes = played.as_secs() / 60;
-    let (hours, minutes) = (minutes / 60, minutes % 60);
-    if hours == 0 {
-        let minutes = minutes.to_string();
-        return da_i18n::text_with(
-            "saves-played-minutes",
-            &[("minutes", minutes.as_str().into())],
-        );
+fn turn_gray(rgba: &mut [u8]) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        let light = 54 * u32::from(pixel[0]) + 183 * u32::from(pixel[1]) + 19 * u32::from(pixel[2]);
+        pixel[..3].fill(u8::try_from(light / 256).unwrap_or(u8::MAX));
     }
-    let (hours, minutes) = (hours.to_string(), format!("{minutes:02}"));
-    da_i18n::text_with(
-        "saves-played",
-        &[
-            ("hours", hours.as_str().into()),
-            ("minutes", minutes.as_str().into()),
-        ],
-    )
 }
 
 /// The date and time `ms` (ms since 1970 UTC) in a time zone `offset_minutes` east of UTC,
@@ -564,37 +692,15 @@ mod tests {
         assert_eq!(selected, Some("A.WLD"));
     }
 
-    /// The play time shows in minutes under an hour, else in hours and minutes.
-    #[test]
-    fn the_play_time_shows_in_hours_and_minutes() {
-        let text = |seconds| played_text(std::time::Duration::from_secs(seconds));
-        assert_eq!(
-            text(59),
-            da_i18n::text_with("saves-played-minutes", &[("minutes", "0".into())])
-        );
-        assert_eq!(
-            text(754),
-            da_i18n::text_with("saves-played-minutes", &[("minutes", "12".into())])
-        );
-        assert_eq!(
-            text(3900),
-            da_i18n::text_with(
-                "saves-played",
-                &[("hours", "1".into()), ("minutes", "05".into())]
-            )
-        );
-    }
-
     #[test]
     fn a_new_list_keeps_the_labels_of_files_that_did_not_change_and_the_selection() {
         let mut saves = Saves::default();
         saves.set(vec![file("A.WLD", 10), file("B.WLD", 20)], 0);
         assert_eq!(saves.next_missing(), Some(0));
         let summary = WorldSummary {
-            goal: None,
+            world_size: None,
             puzzles: 3,
             solved: 1,
-            played: std::time::Duration::from_secs(754),
         };
         saves.read(0, Some(&summary), None);
         saves.read(1, None, None);
@@ -608,8 +714,8 @@ mod tests {
             vec![file("B.WLD", 20), file("A.WLD", 15), file("C.WLD", 5)],
             0,
         );
-        assert!(saves.rows()[0].label.is_some(), "B did not change");
-        assert!(saves.rows()[1].label.is_none(), "A changed");
+        assert!(saves.rows()[0].summary.is_some(), "B did not change");
+        assert!(saves.rows()[1].summary.is_none(), "A changed");
         assert_eq!(
             saves.selected_save(false).map(|r| r.name.as_str()),
             Some("A.WLD")
@@ -660,10 +766,9 @@ mod tests {
             rgba: vec![1, 2, 3, 255],
         };
         let summary = WorldSummary {
-            goal: Some("Pala".to_owned()),
+            world_size: Some(2),
             puzzles: 2,
             solved: 2,
-            played: std::time::Duration::from_mins(65),
         };
         assert_eq!(
             saves.read(0, Some(&summary), Some(picture.clone())),
@@ -707,5 +812,106 @@ mod tests {
         let picture = SavePicture::from_game_area(&image);
         assert_eq!((picture.width, picture.height), (1, 1));
         assert_eq!(picture.rgba, [50, 50, 50, 255]);
+    }
+
+    const INDY: &[u8] = b"INDYSAV44";
+    const YODA: &[u8] = b"YODASAV44";
+
+    fn save_of(name: &str, modified_ms: i64, bytes: &[u8]) -> SaveFile {
+        SaveFile {
+            bytes: bytes.to_vec(),
+            ..file(name, modified_ms)
+        }
+    }
+
+    fn names(saves: &Saves) -> Vec<&str> {
+        let rows = (0..).map_while(|at| saves.shown_row(at));
+        rows.map(|(_, row)| row.name.as_str()).collect()
+    }
+
+    fn saves_of_both() -> Saves {
+        let mut saves = Saves::default();
+        let files = vec![
+            save_of("I1.WLD", 30, INDY),
+            save_of("Y1.WLD", 20, YODA),
+            save_of("Y2.WLD", 10, YODA),
+        ];
+        saves.set(files, 0);
+        saves.open(false);
+        saves
+    }
+
+    #[test]
+    fn with_the_files_of_both_games_each_game_has_a_tab() {
+        let mut saves = saves_of_both();
+        saves.set_games(GameKind::Indy, true);
+        assert!(saves.has_tabs());
+        assert_eq!(saves.unusable(), None);
+        assert_eq!(names(&saves), ["I1.WLD"]);
+        saves.show_tab(GameKind::Yoda);
+        assert_eq!(names(&saves), ["Y1.WLD", "Y2.WLD"]);
+        assert_eq!(saves.next_missing(), Some(0), "only the game in play reads");
+        assert_eq!(saves.unread_others().len(), 2);
+        saves.set(vec![save_of("I1.WLD", 30, INDY)], 0);
+        assert!(!saves.has_tabs());
+        assert_eq!(
+            names(&saves),
+            ["I1.WLD"],
+            "the other game has no saves left"
+        );
+        saves.open(true);
+        assert!(!saves.has_tabs(), "Save has only the game in play");
+    }
+
+    #[test]
+    fn saves_of_a_game_with_no_files_show_only_with_the_toggle() {
+        let mut saves = saves_of_both();
+        assert_eq!(saves.unusable(), Some((GameKind::Yoda, 2)));
+        assert!(!saves.has_tabs());
+        assert_eq!(names(&saves), ["I1.WLD"]);
+        saves.show_unusable(true);
+        assert!(saves.has_tabs());
+        assert_eq!(names(&saves), ["I1.WLD"]);
+        saves.show_tab(GameKind::Yoda);
+        assert!(saves.selected_save(false).is_some_and(|row| !row.usable));
+        assert_eq!(saves.unread_others(), []);
+        saves.show_unusable(false);
+        assert_eq!(names(&saves), ["I1.WLD"]);
+        saves.open(false);
+        assert!(!saves.shows_unusable());
+    }
+
+    #[test]
+    fn a_list_with_saves_of_the_other_game_only_shows_them() {
+        let mut saves = Saves::default();
+        saves.set(vec![save_of("Y1.WLD", 20, YODA)], 0);
+        saves.open(false);
+        assert_eq!(names(&saves), [""; 0]);
+        saves.set_games(GameKind::Indy, true);
+        assert_eq!(
+            (saves.shown_game(), saves.has_tabs()),
+            (GameKind::Yoda, false)
+        );
+        assert_eq!(names(&saves), ["Y1.WLD"]);
+    }
+
+    #[test]
+    fn the_picture_of_a_save_that_cannot_open_is_gray() {
+        let mut saves = Saves::default();
+        let picture = SavePicture {
+            width: 1,
+            height: 1,
+            rgba: vec![200, 100, 0, 255],
+        };
+        let file = SaveFile {
+            picture: Some(picture),
+            ..save_of("Y1.WLD", 20, YODA)
+        };
+        saves.set(vec![file], 0);
+        let pixels = |saves: &Saves| saves.picture(SAVE_TEXTURE_BASE).map(|picture| picture.rgba);
+        assert_eq!(pixels(&saves), Some(vec![113, 113, 113, 255]));
+        saves.set_games(GameKind::Indy, true);
+        assert_eq!(pixels(&saves), Some(vec![200, 100, 0, 255]));
+        assert!(saves.needs_upload(0));
     }
 }

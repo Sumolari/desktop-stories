@@ -124,13 +124,13 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
 
     /// New game with the other game: this game ends with its autosave. It runs after the frame
     /// that asked.
-    private func playOtherGame(_ world: UiNewWorld) {
+    private func playOtherGame(_ other: UiGame, start: GameStart) {
         DispatchQueue.main.async { [self] in
             do {
-                let (game, files) = try GameFiles.otherGame(world.game)
+                let (game, files) = try GameFiles.otherGame(other)
                 exit()
                 session = nil
-                run(game, files: files, start: .chosen(world))
+                run(game, files: files, start: start)
             } catch {
                 showProblem(Texts.text("apple-files-cannot-read", String(describing: error)))
             }
@@ -364,16 +364,15 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
             case .changeFiles:
                 changeFiles()
             case .exportSave(let name, let bytes):
-                save(name: name, bytes: bytes)
+                share(name: name, bytes: bytes)
             case .gameFilesChanged:
                 session.gameFilesChanged()
             case .playGame(let world):
-                playOtherGame(world)
+                playOtherGame(world.game, start: .chosen(world))
+            case .playSave(let save):
+                playOtherGame(save.game, start: .save(save))
             case .restartGame:
                 // Only Share files of tvOS asks for it.
-                break
-            case .openSavesFolder:
-                // The Files app shows the saves folder: the picker has no Show folder here.
                 break
             case .openUrl(let url):
                 if let url = URL(string: url) {
@@ -406,9 +405,8 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
         }, cancel: resume)
     }
 
-    /// Writes the file in the temporary folder, and the player chooses where to keep a
-    /// copy.
-    private func save(name: String, bytes: Data) {
+    /// Writes the file in the temporary folder, and shows the share sheet for it.
+    private func share(name: String, bytes: Data) {
         guard let resume = session?.pauseForPanel() else { return }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
         do {
@@ -417,8 +415,15 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
             resume()
             return
         }
-        let box = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
-        show(box, done: { _ in resume() }, cancel: resume)
+        let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        sheet.completionWithItemsHandler = { _, _, _, _ in resume() }
+        // An iPad shows the sheet as a popover, which must have a place.
+        if let popover = sheet.popoverPresentationController {
+            popover.sourceView = view
+            popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 0, height: 0)
+            popover.permittedArrowDirections = []
+        }
+        present(sheet, animated: true)
     }
 
     /// Shows an open file box. With `asCopy`, the app gets its own copies of the files,

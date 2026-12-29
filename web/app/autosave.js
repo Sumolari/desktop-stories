@@ -55,16 +55,23 @@ export function startWorldNext({ size, seed }) {
   sessionStorage.setItem(NEW_GAME_KEY, JSON.stringify({ size, seed }));
 }
 
-/** Starts the game: the world that the page before asked for, else the newest autosave of the
+/** The next start of the page opens the save of the request `playSave`. */
+export function openSaveNext({ name, modified }) {
+  sessionStorage.setItem(NEW_GAME_KEY, JSON.stringify({ save: name, modified }));
+}
+
+/** Starts the game: the world or the save that the page before asked for, else the newest autosave of the
  * game goes on, else a new world starts. */
 export async function startGame(game, log) {
   let newest = null;
   let chosen = null;
+  let opened = null;
   try {
     await storeLastAutosave();
     chosen = JSON.parse(sessionStorage.getItem(NEW_GAME_KEY));
+    const saves = chosen && !chosen.save ? [] : await readSaves();
+    opened = saves.find(({ name, modified }) => name === chosen?.save && modified === chosen.modified);
     if (!chosen) {
-      const saves = await readSaves();
       newest = saves
         .filter(({ name, bytes }) => AUTOSAVE_NAME.test(name) && game.is_world_of_this_game(bytes))
         .sort((a, b) => b.modified - a.modified)[0];
@@ -73,6 +80,7 @@ export async function startGame(game, log) {
   } catch (error) {
     log(`autosave: ${error}`);
   }
+  if (opened) return game.ui_start_chosen_save(opened.name, opened.modified, opened.bytes, performance.now());
   if (chosen?.size) return game.ui_start_chosen_world(chosen.size, chosen.seed, performance.now());
   game.ui_start_game(newest?.name ?? "", newest?.modified ?? 0, newest?.bytes ?? new Uint8Array(), performance.now());
 }

@@ -18,6 +18,7 @@ use sdl3::messagebox::{MessageBoxFlag, show_simple_message_box};
 
 mod app;
 mod audio;
+mod file_manager;
 mod files;
 mod files_window;
 mod input;
@@ -152,10 +153,9 @@ fn run_or_change(
             return Ok(None);
         };
         app = same_app;
-        if let Change::Game(world) = change {
-            match other_game(&games, world.game, &app.profile_text(), options.debug) {
+        if let Change::Game(game, start) = change {
+            match other_game(&games, game, &app.profile_text(), options.debug) {
                 Ok(play) => {
-                    let start = Start::Chosen(world);
                     return Ok(Some((app, app::FirstGame { play, start })));
                 }
                 Err(error) => app.show_error(&files::cannot_read(&error)),

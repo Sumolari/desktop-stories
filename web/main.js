@@ -21,9 +21,9 @@
 
 import { WebGame, wasmMemoryBytes } from "./app/wasm.js";
 import { addFile, loadServedFiles, servedNeededFiles, serveWorldFiles } from "./app/files.js";
-import { keepFiles, keepsBothGames, keptFiles, notePlayed, notePlayedGame } from "./app/kept-files.js";
+import { keepFiles, keepsBothGames, keptFiles, notePlayed, notePlayedGame, otherKeptSet } from "./app/kept-files.js";
 import * as audio from "./app/audio.js";
-import { startGame, startNewGameNext, startWorldNext } from "./app/autosave.js";
+import { openSaveNext, startGame, startNewGameNext, startWorldNext } from "./app/autosave.js";
 import { createFilesScreen } from "./app/files-screen.js";
 import { pageLanguage, text } from "./app/texts.js";
 import { createUiHost } from "./app/ui-host.js";
@@ -136,17 +136,27 @@ async function playChangedFiles(screen, files) {
   loadPageAgain();
 }
 
-/** New game with the other game: the page loads again with its files. The autosave of this game
- * stays (`pagehide`). */
-async function playOtherGame({ game: name, size, seed }) {
+/** The page loads again with the files of the game `name`; `prepare` tells the next start what to
+ * play. The autosave of this game stays (`pagehide`). */
+async function playOtherGame(name, prepare) {
   try {
     await notePlayedGame(name);
   } catch (error) {
     log(`game files: ${error}`);
     return;
   }
-  startWorldNext({ size, seed });
+  prepare();
   loadPageAgain();
+}
+
+/** Load game shows saves of the game that is not in play: its files tell what is in them. */
+async function readOtherSaves() {
+  try {
+    const set = await otherKeptSet(game.game_name());
+    if (set) game.ui_read_other_saves(set.daw.bytes, set.exe.bytes);
+  } catch (error) {
+    log(`saves: ${error.message ?? error}`);
+  }
 }
 
 function loadPageAgain() {
@@ -259,7 +269,9 @@ async function begin(daw, exe) {
     fileInput: $("world-file"),
     forceCpu,
     onChangeFiles: changeFiles,
-    onPlayGame: playOtherGame,
+    onPlayGame: (world) => playOtherGame(world.game, () => startWorldNext(world)),
+    onPlaySave: (save) => playOtherGame(save.game, () => openSaveNext(save)),
+    onReadOtherSaves: readOtherSaves,
     log,
   });
   if (benchSeconds > 0) {

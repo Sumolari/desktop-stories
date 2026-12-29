@@ -23,10 +23,11 @@ use std::rc::Rc;
 
 use accesskit::{ActionRequest, TreeUpdate};
 use da_frontend::Play;
-use da_ui_model::autosave::{AutosaveFile, Moment};
+use da_ui_model::autosave::{AutosaveFile, Moment, is_autosave};
 use da_ui_model::dialogs::NewWorld;
 use da_ui_model::input::InputEvent;
 use da_ui_model::layout::Viewport;
+use da_ui_model::saves::ChosenSave;
 use da_ui_model::skin::Skin;
 use da_ui_model::ui::{Cursor, GamePicture, GameRing, HostRequest, Platform, Ui};
 use da_ui_model::{IntRect, TextureId};
@@ -34,6 +35,7 @@ use da_ui_rendering::fog::FogRenderer;
 use da_ui_rendering::gpu::surface::SurfaceOutput;
 use da_ui_rendering::hud::Painter;
 use da_ui_rendering::{AnyRenderer, CpuRenderer, GpuRenderer, Renderer, Text, Texture};
+use game_folders::GameFolders;
 use save_worker::Report;
 
 /// The tiles in a row of the GPU tile atlas: 2048 pixels, the texture side that the GPU
@@ -156,6 +158,7 @@ pub struct UiHost {
     /// With [`UiHost::set_measure_gpu`]: the passes of the last draw and their GPU ms.
     last_passes: String,
     saves: Option<save_worker::SaveWorker>,
+    game_folders: Option<GameFolders>,
     first: FirstScene,
     /// A scene that waits one frame for the level of its new blur
     /// ([`GpuRenderer::prepare_backdrop`]).
@@ -197,6 +200,7 @@ impl UiHost {
             measure_passes: false,
             last_passes: String::new(),
             saves: None,
+            game_folders: None,
             first: FirstScene::None,
             prepared: None,
             blacks: (0, 0),
@@ -262,6 +266,30 @@ impl UiHost {
             Some(seed) => play.new_world_from_seed_command(seed, time),
             None => play.new_world_command(time),
         }
+    }
+
+    /// Opens a save that the player chose in the other game ([`HostRequest::PlaySave`]).
+    pub fn start_chosen_save(
+        &mut self,
+        play: &mut Play,
+        save: ChosenSave,
+        time: std::time::Duration,
+    ) {
+        if is_autosave(&save.name) {
+            let file = AutosaveFile {
+                name: save.name,
+                modified_ms: Some(save.modified_ms),
+            };
+            self.continue_game(play, file, &save.bytes, time);
+        } else {
+            self.ui.turn_on_autosave();
+            self.open_file(play, &save.bytes, time);
+        }
+    }
+
+    /// The folders of the game files: Open then reads the saves of the game that is not in play.
+    pub fn set_game_folders(&mut self, folders: GameFolders) {
+        self.game_folders = Some(folders);
     }
 
     /// The game goes on from the autosave `file`.
@@ -332,6 +360,12 @@ impl UiHost {
                 modified_ms,
             } => saves.keep(name, bytes, modified_ms),
             HostRequest::DeleteSave { name } => saves.delete(name),
+            HostRequest::ReadOtherSaves => {
+                let game = self.ui.skin().other_game();
+                if let Some((folders, game)) = self.game_folders.clone().zip(game) {
+                    saves.read_others(folders, game, self.ui.unread_saves());
+                }
+            }
             HostRequest::CacheSavePicture {
                 name,
                 modified_ms,
@@ -794,6 +828,7 @@ impl UiHost {
                     self.ui.use_new_autosave();
                     taken = true;
                 }
+                Report::Read(save) => save.give(&mut self.ui),
                 Report::Failed(error) => self.log.push(format!("saves: {error}")),
             }
         }

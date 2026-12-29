@@ -672,6 +672,47 @@ impl WebGame {
         }
     }
 
+    /// Opens the save of a `playSave` request, with an autosave from now on, in place of
+    /// [`Self::ui_start_game`].
+    pub fn ui_start_chosen_save(
+        &mut self,
+        name: String,
+        modified_ms: f64,
+        bytes: Vec<u8>,
+        time_ms: f64,
+    ) {
+        let WebGame { play, ui, .. } = self;
+        if let Some(web) = ui.as_mut() {
+            #[expect(clippy::cast_possible_truncation, reason = "a date in ms fits in i64")]
+            let save = da_ui_model::saves::ChosenSave {
+                game: play.game_kind(),
+                name,
+                modified_ms: modified_ms as i64,
+                bytes,
+            };
+            web.start_chosen_save(play, save, duration(time_ms));
+        }
+    }
+
+    /// The name of the game in play, as [`Self::game_of_files`] gives it.
+    #[must_use]
+    pub fn game_name(&self) -> String {
+        name_of_game(self.play.game_kind())
+    }
+
+    /// The answer to `readOtherSaves`: the game data and the program of the game that is not in
+    /// play.
+    ///
+    /// # Errors
+    /// When the game cannot use the files.
+    pub fn ui_read_other_saves(&mut self, daw: &[u8], exe: &[u8]) -> Result<(), JsError> {
+        let reader = da_frontend::SaveReader::new(da_formats::GameData::from_bytes(daw, exe)?);
+        if let Some(web) = self.ui.as_mut() {
+            da_ui_host::save_worker::read_all(&reader, web.ui_mut());
+        }
+        Ok(())
+    }
+
     /// Whether the page has the files of both games: New game then lets the player pick one.
     pub fn ui_set_both_games(&mut self, on: bool) {
         if let Some(web) = self.ui.as_mut() {
@@ -871,12 +912,15 @@ mod request {
     /// (`name`, `bytes`, `picture`), `deleteSave` (`name`), `cacheSavePicture` (`name`,
     /// `modified`, `picture`) `exportSave` (`name`, `bytes`: download it) and
     /// `playGame` (`name`: a name of [`WebGame::game_of_files`], `size`, `seed`: load the page
-    /// again with that game and call [`WebGame::ui_start_chosen_world`]). A
+    /// again with that game and call [`WebGame::ui_start_chosen_world`]), `playSave` (`game`,
+    /// `name`, `modified`: the same with [`WebGame::ui_start_chosen_save`]) and `readOtherSaves`
+    /// (call [`WebGame::ui_read_other_saves`]). A
     /// `picture` is RGBA, `saves::PICTURE_SIDE` px a side, or empty.
     #[wasm_bindgen(getter_with_clone)]
     pub struct UiRequest {
         pub kind: String,
         pub name: String,
+        pub game: String,
         pub url: String,
         pub text: String,
         pub on: bool,
@@ -897,6 +941,7 @@ mod request {
             let mut out = Self {
                 kind: String::new(),
                 name: String::new(),
+                game: String::new(),
                 url: String::new(),
                 text: String::new(),
                 on: false,
@@ -914,10 +959,8 @@ mod request {
                 // browser (`Platform::can_quit`).
                 | HostRequest::Quit
                 | HostRequest::Minimize
-                // `UiHost` uploads the thumbnails; a page has no folder to show and no
-                // file server.
+                // `UiHost` uploads the thumbnails; a page has no file server.
                 | HostRequest::UploadSavePicture(_)
-                | HostRequest::OpenSavesFolder
                 | HostRequest::ShareFiles(_)
                 | HostRequest::RestartGame => return None,
                 HostRequest::OpenFile => "openFile",
@@ -928,7 +971,14 @@ mod request {
                     out.seed = world.seed.unwrap_or(-1);
                     "playGame"
                 }
+                HostRequest::PlaySave(save) => {
+                    out.game = super::name_of_game(save.game);
+                    out.name = save.name;
+                    out.modified = date(save.modified_ms);
+                    "playSave"
+                }
                 HostRequest::ListSaves => "listSaves",
+                HostRequest::ReadOtherSaves => "readOtherSaves",
                 HostRequest::WriteSave {
                     name,
                     bytes,

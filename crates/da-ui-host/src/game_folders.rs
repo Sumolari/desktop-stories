@@ -4,8 +4,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use da_formats::GameKind;
-use da_frontend::{GivenFiles, game_of_file};
+use da_formats::{GameData, GameKind};
+use da_frontend::{FileNames, GivenFiles, SaveReader, game_of_file, is_file};
 
 /// The game files in `folder` as the player gave them: only the names count.
 fn given(folder: &Path) -> GivenFiles {
@@ -68,6 +68,23 @@ impl GameFolders {
     #[must_use]
     pub fn has_both(&self) -> bool {
         self.has(GameKind::Indy) && self.has(GameKind::Yoda)
+    }
+
+    /// Reads the saves of `game` with its files.
+    ///
+    /// # Errors
+    /// When a needed file is not there, or the game cannot use it.
+    pub fn reader(&self, game: GameKind) -> Result<SaveReader, String> {
+        let folder = self.of(game);
+        let read = |file: &str| {
+            let name = names(&folder).into_iter().find(|name| is_file(name, file));
+            let name = name.ok_or_else(|| format!("{file} is not there"))?;
+            std::fs::read(folder.join(&name)).map_err(|error| format!("{name}: {error}"))
+        };
+        let files = FileNames::of(game);
+        GameData::from_bytes(&read(files.data)?, &read(files.program)?)
+            .map(SaveReader::new)
+            .map_err(|error| error.to_string())
     }
 
     /// The game to play at the start: the last one that has its files, else the other one.
@@ -187,6 +204,17 @@ mod tests {
         for name in names {
             std::fs::write(folder.join(name), text).expect("a file");
         }
+    }
+
+    #[test]
+    fn files_that_the_game_cannot_use_give_no_reader() {
+        let root = root("reader");
+        let games = GameFolders::new(root.join("GameFiles"));
+        let error = games.reader(GameKind::Yoda).err();
+        assert!(error.is_some_and(|text| text.ends_with("is not there")));
+        write(&games.of(GameKind::Yoda), &YODA, "yoda");
+        assert!(games.reader(GameKind::Yoda).is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -16,10 +16,12 @@ import { forgetLastAutosave, keepLastAutosave } from "./autosave.js";
 /**
  * Makes the host in `container` (an element that fills the window), with the hidden input
  * for world files `fileInput`. `forceCpu` (`?cpu`) skips the GPU. `onChangeFiles()` runs when
- * the player wants to give other game files, and `onPlayGame(request)` when the player picks the
- * other game in New game. `log` gets lines for the log. Gives the host after the choice of the renderer.
+ * the player wants to give other game files, `onPlayGame(request)` or `onPlaySave(request)` when the
+ * player starts a world or a save of the other game, and `onReadOtherSaves()` when Load game shows
+ * saves of the other game. `log` gets lines for the log. Gives the host after the choice of the
+ * renderer.
  */
-export async function createUiHost(game, { container, a11yLayer, fileInput, forceCpu, onChangeFiles, onPlayGame, log }) {
+export async function createUiHost(game, { container, a11yLayer, fileInput, forceCpu, onChangeFiles, onPlayGame, onPlaySave, onReadOtherSaves, log }) {
   let canvas = null;
   let context = null;
   let touch = false;
@@ -164,6 +166,12 @@ export async function createUiHost(game, { container, a11yLayer, fileInput, forc
           break;
         case "playGame":
           onPlayGame({ game: request.name, size: request.size, seed: request.seed });
+          break;
+        case "playSave":
+          onPlaySave({ game: request.game, name: request.name, modified: request.modified });
+          break;
+        case "readOtherSaves":
+          onReadOtherSaves().then(frameNow);
           break;
         case "exportSave":
           downloadFile(request.bytes, request.name);

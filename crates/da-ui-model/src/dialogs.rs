@@ -765,7 +765,8 @@ pub enum DialogButton {
     SaveExport,
     /// The file box of the system (or of the browser) for a file that is not in the list.
     SaveOtherFile,
-    SaveFolder,
+    /// Shows or hides the saves that cannot open.
+    UnusableSaves,
     /// Opens Share files over the picker or Options.
     ShareFiles,
 }
@@ -804,10 +805,11 @@ pub enum DialogEffect {
     ChangeFiles,
     /// The save picker: delete the selected save (the second press of Delete).
     DeleteSave,
-    /// The save picker: download (web) or share (iOS) the selected save.
+    /// The save picker: give the selected save to the player
+    /// ([`crate::ui::Platform::save_export`]).
     ExportSave,
-    /// The save picker: show the folder of the saves in the file manager of the system.
-    OpenSavesFolder,
+    /// The save picker: open the selected save, whose game is not in play.
+    PlaySave,
     /// New game with the game that is not in play: the host changes the game.
     PlayGame(NewWorld),
     /// Share files: Restart.
@@ -1012,8 +1014,15 @@ impl Dialogs {
     }
 
     /// The host has the needed files of both games: New game lets the player pick one.
-    pub const fn set_both_games(&mut self, on: bool) {
+    pub fn set_both_games(&mut self, on: bool) {
         self.both_games = on;
+        self.saves.set_games(self.in_play, on);
+    }
+
+    /// The host tells it before it gives the saves.
+    pub fn set_game_in_play(&mut self, game: GameKind) {
+        self.in_play = game;
+        self.saves.set_games(game, self.both_games);
     }
 
     pub fn set_last_played(&mut self, note: String) {
@@ -1225,16 +1234,20 @@ impl Dialogs {
     ) -> Option<DialogEffect> {
         match dialog {
             DialogId::NewGame => {
-                self.in_play = core.game_kind();
+                self.set_game_in_play(core.game_kind());
                 self.picked = self.in_play;
                 self.world_size = shown_world_size(core.world_size());
                 self.prefill_seed(core, time);
             }
             DialogId::SaveGame => {
                 self.cannot_save = !core.can_save_world();
+                self.set_game_in_play(core.game_kind());
                 self.saves.open(true);
             }
-            DialogId::OpenGame => self.saves.open(false),
+            DialogId::OpenGame => {
+                self.set_game_in_play(core.game_kind());
+                self.saves.open(false);
+            }
             DialogId::ShareFiles => self.share = ShareState::Starting,
             DialogId::Help => {
                 let count = core.help_file().map_or(0, |help| help.topics.len());
@@ -1393,15 +1406,17 @@ impl Dialogs {
                     self.save(core, stack, time);
                 }
                 DialogId::OpenGame => {
-                    let bytes = self
-                        .saves
-                        .selected_save(false)
-                        .filter(|row| !row.broken)
-                        .map(|row| row.bytes.clone());
-                    if let Some(bytes) = bytes {
-                        self.saves.note_opened();
-                        self.world_file_chosen(core, stack, &bytes, time);
+                    let save = self.saves.selected_save(false);
+                    let Some(save) = save.filter(|row| row.usable && !row.broken) else {
+                        return used(None);
+                    };
+                    if save.game != self.in_play {
+                        stack.close_all(core, time);
+                        return used(Some(DialogEffect::PlaySave));
                     }
+                    let bytes = save.bytes.clone();
+                    self.saves.note_opened();
+                    self.world_file_chosen(core, stack, &bytes, time);
                 }
                 DialogId::ShareFiles => return used(Some(DialogEffect::RestartGame)),
                 DialogId::NoJournal | DialogId::Pause => {
@@ -1441,6 +1456,7 @@ impl Dialogs {
     }
 
     /// A press of a button of the top dialog.
+    #[expect(clippy::too_many_lines, reason = "one arm for each button")]
     pub fn press<C: DialogCore + ?Sized>(
         &mut self,
         core: &mut C,
@@ -1461,6 +1477,11 @@ impl Dialogs {
                 return self
                     .answer(core, stack, dialog, DialogAnswer::Close, time)
                     .effect;
+            }
+            DialogButton::Game(game) if dialog == DialogId::OpenGame => {
+                if game != self.saves.shown_game() {
+                    self.saves.show_tab(game);
+                }
             }
             DialogButton::Game(game) => {
                 self.picked = game;
@@ -1543,7 +1564,9 @@ impl Dialogs {
             }
             DialogButton::SaveExport => return Some(DialogEffect::ExportSave),
             DialogButton::SaveOtherFile => return Some(DialogEffect::ChooseWorldFile),
-            DialogButton::SaveFolder => return Some(DialogEffect::OpenSavesFolder),
+            DialogButton::UnusableSaves => {
+                self.saves.show_unusable(!self.saves.shows_unusable());
+            }
             DialogButton::ShareFiles => return self.open(core, stack, DialogId::ShareFiles, time),
         }
         None

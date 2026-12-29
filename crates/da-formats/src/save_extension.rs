@@ -35,6 +35,8 @@
 //! The chunks of version 1:
 //! - [`ChunkId::JOURNAL`]: the journal of the front end, as UTF-8 text (format
 //!   `DA-JOURNAL 1`, see `da_frontend::Play::journal_text`).
+//! - [`ChunkId::WORLD_SIZE`]: the world size of New game (16 bits). The original does not write
+//!   it in its world file.
 
 use std::fmt;
 
@@ -58,6 +60,8 @@ pub struct ChunkId(pub [u8; 4]);
 impl ChunkId {
     /// The journal, as UTF-8 text.
     pub const JOURNAL: Self = Self(*b"JRNL");
+    /// The world size of New game, 16 bits.
+    pub const WORLD_SIZE: Self = Self(*b"SIZE");
 }
 
 impl fmt::Display for ChunkId {

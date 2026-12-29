@@ -56,6 +56,9 @@ export async function keepsBothGames() {
   return sets.every(Boolean);
 }
 
+/** The set of the game that is not `set`, or undefined. */
+export const otherKeptSet = (game) => read([...games()].find((name) => name !== game));
+
 /** The set of the game to play: the last one, else the other one; or null. */
 export async function keptFiles() {
   const old = await read(OLD);

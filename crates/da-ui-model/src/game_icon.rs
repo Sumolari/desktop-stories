@@ -6,6 +6,7 @@
 
 use da_formats::GameKind;
 
+use crate::theme::text;
 use crate::{DrawItem, Paint, PathCmd, PointF, RectF, Rgba, Shape};
 
 /// The side of the square box of an icon, in the units of the paths.
@@ -58,13 +59,27 @@ pub fn colored(game: GameKind) -> Vec<(IconShape, Rgba)> {
     }
 }
 
+/// The icon of `game` in the square `rect` (device px): with its colors when the game has its
+/// needed files.
+#[must_use]
+pub fn items(game: GameKind, has_files: bool, rect: RectF) -> Vec<DrawItem> {
+    if has_files {
+        return colored_items(game, rect);
+    }
+    let one_color = shapes(game).iter().map(|&shape| (shape, text::MUTED));
+    draw(one_color, rect)
+}
+
 /// The colored icon of `game` in the square `rect` (device px).
 #[must_use]
 pub fn colored_items(game: GameKind, rect: RectF) -> Vec<DrawItem> {
+    draw(colored(game).into_iter(), rect)
+}
+
+fn draw(shapes: impl Iterator<Item = (IconShape, Rgba)>, rect: RectF) -> Vec<DrawItem> {
     let unit = rect.width / SIZE;
     let place = |at: PointF| PointF::new(rect.x + at.x * unit, rect.y + at.y * unit);
-    colored(game)
-        .into_iter()
+    shapes
         .map(|(shape, color)| DrawItem::Fill {
             shape: Shape::Path(shape.commands(place)),
             paint: Paint::Solid(color),

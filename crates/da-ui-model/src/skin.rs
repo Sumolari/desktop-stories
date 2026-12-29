@@ -108,6 +108,16 @@ impl Skin {
         }
     }
 
+    /// The game with this skin.
+    #[must_use]
+    pub const fn game(self) -> Option<GameKind> {
+        match self {
+            Self::Expedition => Some(GameKind::Indy),
+            Self::DeepSpace => Some(GameKind::Yoda),
+            Self::Neutral => None,
+        }
+    }
+
     /// The game that does not have this skin.
     #[must_use]
     pub const fn other_game(self) -> Option<GameKind> {

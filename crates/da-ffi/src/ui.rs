@@ -22,12 +22,14 @@ use std::path::PathBuf;
 use da_file_server::FileServer;
 use da_formats::GameKind;
 use da_ui_host::UiHost;
+use da_ui_host::game_folders::GameFolders;
 use da_ui_host::save_folder::SaveFolder;
 use da_ui_model::dialogs::{NewWorld, ShareState};
 use da_ui_model::input::{
     InputEvent, Mods, PointerButton, PointerButtons, PointerKind, PointerPhase, WheelUnit,
 };
 use da_ui_model::layout::{Insets, Viewport};
+use da_ui_model::saves::ChosenSave;
 use da_ui_model::screens::files::Given;
 use da_ui_model::skin::Skin;
 use da_ui_model::ui::{Cursor, HostRequest, Platform, Ui};
@@ -87,13 +89,12 @@ pub enum UiRequest {
     /// Show the files screen, so that the player can give other game files. Comes only after
     /// [`Game::ui_set_game_files`].
     ChangeFiles,
-    /// Give the save `name` to the player: the share sheet (iOS).
+    /// Give the save `name` to the player: the share sheet (iOS), or the Finder with the file
+    /// of the saves folder selected (macOS).
     ExportSave {
         name: String,
         bytes: Vec<u8>,
     },
-    /// Show the saves folder of [`Game::ui_set_save_folders`] (macOS: the Finder).
-    OpenSavesFolder,
     /// Share files changed the game files: give them again with [`Game::ui_set_game_files`].
     GameFilesChanged,
     /// Share files: keep the game in progress, then start a new `Game` with the game files
@@ -104,6 +105,10 @@ pub enum UiRequest {
     /// [`Game::ui_set_both_games`].
     PlayGame {
         world: UiNewWorld,
+    },
+    /// As [`Self::PlayGame`], but start the new `Game` with [`Game::ui_start_chosen_save`].
+    PlaySave {
+        save: UiChosenSave,
     },
     OpenUrl {
         url: String,
@@ -137,6 +142,15 @@ pub struct UiNewWorld {
     pub size: u16,
     /// `None`: a world as the original makes it.
     pub seed: Option<i32>,
+}
+
+/// A save of the game that is not in play.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct UiChosenSave {
+    pub game: UiGame,
+    pub name: String,
+    pub modified_ms: i64,
+    pub bytes: Vec<u8>,
 }
 
 /// The files that the game uses: the names of the game data, the program and the help, and the
@@ -441,6 +455,7 @@ impl Game {
         .map_err(failed)?;
         self.with_ui(|host, inner| {
             host.set_save_folder(folder, utc_offset_minutes);
+            host.set_game_folders(GameFolders::new(PathBuf::from(&folders.game)));
             inner.share_folders = Some(folders);
         });
         Ok(())
@@ -465,6 +480,20 @@ impl Game {
         };
         self.with_ui(|host, inner| {
             host.start_chosen_world(&mut inner.play, world, duration(time_ms));
+        });
+    }
+
+    /// Opens the save of a [`UiRequest::PlaySave`], with an autosave from now on, in place of
+    /// [`Game::ui_start_game`].
+    pub fn ui_start_chosen_save(&self, save: UiChosenSave, time_ms: f64) {
+        let save = ChosenSave {
+            game: save.game.into(),
+            name: save.name,
+            modified_ms: save.modified_ms,
+            bytes: save.bytes,
+        };
+        self.with_ui(|host, inner| {
+            host.start_chosen_save(&mut inner.play, save, duration(time_ms));
         });
     }
 
@@ -983,6 +1012,7 @@ fn request(request: HostRequest) -> Option<UiRequest> {
         | HostRequest::DeleteSave { .. }
         | HostRequest::CacheSavePicture { .. }
         | HostRequest::UploadSavePicture(_)
+        | HostRequest::ReadOtherSaves
         | HostRequest::ShareFiles(_) => return None,
         HostRequest::OpenFile => UiRequest::OpenFile,
         HostRequest::ChangeFiles => UiRequest::ChangeFiles,
@@ -994,8 +1024,15 @@ fn request(request: HostRequest) -> Option<UiRequest> {
                 seed: world.seed,
             },
         },
+        HostRequest::PlaySave(save) => UiRequest::PlaySave {
+            save: UiChosenSave {
+                game: save.game.into(),
+                name: save.name,
+                modified_ms: save.modified_ms,
+                bytes: save.bytes,
+            },
+        },
         HostRequest::ExportSave { name, bytes } => UiRequest::ExportSave { name, bytes },
-        HostRequest::OpenSavesFolder => UiRequest::OpenSavesFolder,
         HostRequest::OpenUrl(url) => UiRequest::OpenUrl { url },
         HostRequest::Fullscreen(on) => UiRequest::Fullscreen { on },
         HostRequest::Mute(on) => UiRequest::Mute { on },
@@ -1617,7 +1654,6 @@ mod tests {
                     bytes: vec![1],
                 },
             ),
-            (HostRequest::OpenSavesFolder, UiRequest::OpenSavesFolder),
             (
                 HostRequest::OpenUrl("a:b".to_owned()),
                 UiRequest::OpenUrl {

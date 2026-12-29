@@ -5,8 +5,12 @@
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 
+use da_formats::GameKind;
+use da_frontend::{SaveReader, WorldSummary};
 use da_ui_model::saves::{SaveFile, SavePicture};
+use da_ui_model::ui::Ui;
 
+use crate::game_folders::GameFolders;
 use crate::save_folder::{Kept, SaveFolder};
 
 /// What a job tells the host.
@@ -15,6 +19,27 @@ pub enum Report {
     /// Another program changed the file of an autosave: it was not written.
     AutosaveTaken,
     Failed(String),
+    Read(ReadSave),
+}
+
+/// What a reader found in a save of the other game.
+pub struct ReadSave {
+    name: String,
+    modified_ms: i64,
+    /// `None`: the file is no world.
+    summary: Option<WorldSummary>,
+    picture: Option<SavePicture>,
+}
+
+impl ReadSave {
+    pub fn give(self, ui: &mut Ui) {
+        ui.set_save_read(
+            self.name,
+            self.modified_ms,
+            self.summary.as_ref(),
+            self.picture,
+        );
+    }
 }
 
 enum Job {
@@ -34,6 +59,11 @@ enum Job {
         name: String,
         modified_ms: i64,
         picture: SavePicture,
+    },
+    ReadOthers {
+        folders: GameFolders,
+        game: GameKind,
+        saves: Vec<SaveFile>,
     },
     Wait(Sender<()>),
 }
@@ -60,7 +90,7 @@ impl SaveWorker {
             .name("saves".to_owned())
             .spawn(move || {
                 for job in received {
-                    if let Some(report) = desk.run(job) {
+                    for report in desk.run(job) {
                         let _ = send.send(report);
                     }
                 }
@@ -117,6 +147,15 @@ impl SaveWorker {
         });
     }
 
+    /// Reads `saves` of `game`, which is not in play, with its files in `folders`.
+    pub fn read_others(&self, folders: GameFolders, game: GameKind, saves: Vec<SaveFile>) {
+        self.send(Job::ReadOthers {
+            folders,
+            game,
+            saves,
+        });
+    }
+
     /// Waits until the jobs sent before this call end.
     pub fn wait(&self) {
         let (done, wait) = channel();
@@ -147,12 +186,25 @@ struct Desk {
 }
 
 impl Desk {
-    fn run(&mut self, job: Job) -> Option<Report> {
+    fn run(&mut self, job: Job) -> Vec<Report> {
         let done = match job {
-            Job::List => return Some(Report::Listed(self.folder.list())),
+            Job::List => return vec![Report::Listed(self.folder.list())],
+            Job::ReadOthers {
+                folders,
+                game,
+                saves,
+            } => {
+                return match folders.reader(game) {
+                    Ok(reader) => saves
+                        .iter()
+                        .map(|save| Report::Read(read(&reader, save)))
+                        .collect(),
+                    Err(error) => vec![Report::Failed(error)],
+                };
+            }
             Job::Wait(done) => {
                 let _ = done.send(());
-                return None;
+                return Vec::new();
             }
             Job::Write {
                 name,
@@ -171,7 +223,7 @@ impl Desk {
                         self.last_kept = Some((name, date));
                         Ok(())
                     }
-                    Ok(Kept::Taken) => return Some(Report::AutosaveTaken),
+                    Ok(Kept::Taken) => return vec![Report::AutosaveTaken],
                     Err(error) => Err(error),
                 }
             }
@@ -185,6 +237,27 @@ impl Desk {
                 Ok(())
             }
         };
-        done.err().map(|error| Report::Failed(error.to_string()))
+        let failed = done.err().map(|error| Report::Failed(error.to_string()));
+        failed.into_iter().collect()
+    }
+}
+
+/// Reads the saves of the other game at once, for a host with no saves folder.
+pub fn read_all(reader: &SaveReader, ui: &mut Ui) {
+    for save in ui.unread_saves() {
+        read(reader, &save).give(ui);
+    }
+}
+
+fn read(reader: &SaveReader, save: &SaveFile) -> ReadSave {
+    let picture = match save.picture {
+        Some(_) => None,
+        None => reader.picture(&save.bytes),
+    };
+    ReadSave {
+        name: save.name.clone(),
+        modified_ms: save.modified_ms,
+        summary: reader.summary(&save.bytes),
+        picture: picture.map(|image| SavePicture::from_game_area(&image)),
     }
 }

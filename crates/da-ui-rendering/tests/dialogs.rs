@@ -32,6 +32,7 @@ use da_ui_model::screens::files::Given;
 use da_ui_model::screens::sheet::SheetCtx;
 use da_ui_model::screens::{ScreenCore, ScreenStack};
 use da_ui_model::skin::Skin;
+use da_ui_model::ui::Platform;
 use da_ui_model::{
     Damage, DrawItem, Image, IntRect, Part, PartId, Scene, TextureId, WidgetId, theme,
 };
@@ -111,16 +112,14 @@ fn dialogs(dialog: DialogId, can_save: bool) -> Dialogs {
             dialogs.saves_mut().set(saves(), 60);
             let summaries = [
                 Some(WorldSummary {
-                    goal: Some("Ídolo de oro".to_owned()),
+                    world_size: Some(2),
                     puzzles: 12,
                     solved: 7,
-                    played: std::time::Duration::from_mins(65),
                 }),
                 Some(WorldSummary {
-                    goal: None,
+                    world_size: None,
                     puzzles: 9,
                     solved: 0,
-                    played: std::time::Duration::from_secs(754),
                 }),
                 None,
             ];
@@ -415,8 +414,11 @@ fn draw_picture(picture: &Picture, state: &Dialogs) -> Pixmap {
         seed_spotlight,
         statistics: None,
         files: files(),
-        save_export: None,
-        save_folder: !viewport.tv,
+        save_export: if viewport.tv {
+            None
+        } else {
+            Platform::MacOs.save_export()
+        },
         file_server: viewport.tv,
     };
     let sheet = dialog_view::build(&ctx, state, dialog, &extras).expect("a dialog sheet");
@@ -443,9 +445,13 @@ fn draw_picture(picture: &Picture, state: &Dialogs) -> Pixmap {
             },
         ],
     };
-    if let Some(choice) = state.game_choice() {
-        Skin::of(choice.picked).paint(&mut scene.parts[1..]);
-    }
+    let game = match dialog {
+        DialogId::OpenGame | DialogId::DeleteSave => state.saves().shown_game(),
+        _ => state
+            .game_choice()
+            .map_or(GameKind::Indy, |choice| choice.picked),
+    };
+    Skin::of(game).paint(&mut scene.parts[1..]);
     focus_look::resolve(&mut scene.parts, ctx.focus_look);
     let mut renderer = CpuRenderer::new();
     renderer.set_device_pixel_ratio(1.0);
@@ -816,6 +822,98 @@ fn check_two_games(cases: &[(&str, Viewport)]) {
             );
         }
     }
+}
+
+/// Load game with saves of both games: `both_files` when the files of Yoda Stories are there,
+/// `hidden` with its saves not shown yet.
+fn load_game(both_files: bool, hidden: bool, tab: GameKind) -> Dialogs {
+    let mut state = Dialogs::new();
+    let mut core = FakeCore::default();
+    let mut stack = ScreenStack::new();
+    let time = Duration::ZERO;
+    state.set_game_in_play(GameKind::Indy);
+    state.set_both_games(both_files);
+    let mut files = saves();
+    files.truncate(2);
+    "AUTO0000000A.WLD".clone_into(&mut files[0].name);
+    let mut yoda = saves();
+    yoda.truncate(2);
+    for (file, name) in yoda.iter_mut().zip(["AUTO0000000B.WLD", "SAVE0009.WLD"]) {
+        name.clone_into(&mut file.name);
+        file.bytes = b"YODASAV44".to_vec();
+        file.modified_ms -= 90_000_000;
+    }
+    files.extend(yoda);
+    state.saves_mut().set(files, 60);
+    let _ = state.open(&mut core, &mut stack, DialogId::OpenGame, time);
+    if !hidden && !both_files {
+        state.press(&mut core, &mut stack, DialogButton::UnusableSaves, time);
+    }
+    for index in 0..state.saves().rows().len() {
+        let summary = WorldSummary {
+            world_size: Some(if index == 0 { 2 } else { 3 }),
+            puzzles: 12,
+            solved: 7,
+        };
+        state.saves_mut().read(index, Some(&summary), None);
+    }
+    if !hidden {
+        state.press(&mut core, &mut stack, DialogButton::Game(tab), time);
+    }
+    state
+}
+
+fn check_load_game(name: &str, viewport: Viewport, state: &Dialogs) {
+    let picture = Picture {
+        viewport,
+        dialog: DialogId::OpenGame,
+        can_save: true,
+        count: 5,
+        focus: da_ui_model::screens::dialog_view::save_list::row_id(0),
+        xbox: viewport.tv,
+        over_the_hud: false,
+        seed_spotlight: false,
+        lifted: viewport.tv,
+    };
+    check_golden(
+        &format!("dialog-open-game-{name}"),
+        &draw_picture(&picture, state),
+    );
+}
+
+/// The tabs show with saves of both games, and the window has the colors of the game of its tab.
+/// Saves of a game with no files show only with the switch on.
+#[test]
+fn open_game_with_the_saves_of_two_games() {
+    for (name, viewport) in load_game_windows() {
+        for (kind, both_files, hidden, tab) in [
+            ("tabs-indy", true, false, GameKind::Indy),
+            ("tabs-yoda", true, false, GameKind::Yoda),
+            ("hidden", false, true, GameKind::Indy),
+            ("no-files", false, false, GameKind::Yoda),
+        ] {
+            let state = load_game(both_files, hidden, tab);
+            check_load_game(&format!("{kind}-{name}"), viewport, &state);
+        }
+    }
+}
+
+#[test]
+fn open_game_with_the_saves_of_two_games_in_spanish() {
+    da_i18n::set_current(da_i18n::Language::Spanish);
+    let state = load_game(false, false, GameKind::Yoda);
+    for (name, viewport) in load_game_windows() {
+        check_load_game(&format!("no-files-{name}-es"), viewport, &state);
+    }
+}
+
+fn load_game_windows() -> [(&'static str, Viewport); 4] {
+    [
+        ("desktop", Viewport::new(1440.0, 900.0, 1.0)),
+        ("phone", Viewport::new(402.0, 796.0, 1.0)),
+        ("phone-on-its-side", Viewport::new(844.0, 390.0, 1.0)),
+        ("tv", tv()),
+    ]
 }
 
 /// The seed field with the focus: a dark layer covers the dialog, and the legend, the

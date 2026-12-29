@@ -7,6 +7,8 @@ use crate::Play;
 pub(crate) struct Games {
     begun: u64,
     won: bool,
+    /// `None`: a world of a file that does not tell its size, or a world of the debug tools.
+    pub(crate) world_size: Option<u16>,
     left: Option<Vec<u8>>,
 }
 
@@ -14,6 +16,7 @@ impl Games {
     pub(crate) fn begins(&mut self, left: Option<Vec<u8>>) {
         self.begun += 1;
         self.won = false;
+        self.world_size = None;
         self.left = left;
     }
 

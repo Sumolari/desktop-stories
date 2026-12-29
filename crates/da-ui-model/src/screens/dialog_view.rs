@@ -26,6 +26,7 @@ use crate::input::gamepad_ids::PadFamily;
 use crate::input::prompts::PromptSymbol;
 use crate::input::symbols::{KeyCap, gamepad_glyph};
 use crate::screens::files::{self, Given};
+use crate::screens::sheet::ButtonIcon;
 use crate::theme::{ink, size, text as text_color};
 use crate::{DrawItem, RectF, Shape, WidgetId};
 use da_formats::GameKind;
@@ -79,7 +80,7 @@ pub mod widget_id {
     pub const SAVE_DELETE: WidgetId = WidgetId(3180);
     pub const SAVE_EXPORT: WidgetId = WidgetId(3181);
     pub const SAVE_OTHER: WidgetId = WidgetId(3182);
-    pub const SAVE_FOLDER: WidgetId = WidgetId(3183);
+    pub const SAVE_UNUSABLE: WidgetId = WidgetId(3183);
     pub const SHARE_FILES: WidgetId = WidgetId(3184);
     /// The address and the code of Share files (text, not controls).
     pub const SHARE_ADDRESS: WidgetId = WidgetId(3185);
@@ -161,7 +162,7 @@ pub fn button(id: WidgetId) -> Option<DialogButton> {
         w::SAVE_DELETE => DialogButton::SaveDelete,
         w::SAVE_EXPORT => DialogButton::SaveExport,
         w::SAVE_OTHER => DialogButton::SaveOtherFile,
-        w::SAVE_FOLDER => DialogButton::SaveFolder,
+        w::SAVE_UNUSABLE => DialogButton::UnusableSaves,
         w::SHARE_FILES => DialogButton::ShareFiles,
         id if let Some(row) = save_list::row_of(id) => DialogButton::SaveRow(row),
         WidgetId(n)
@@ -213,11 +214,17 @@ pub struct DialogExtras {
     pub statistics: Option<Statistics>,
     /// Game files: the files that the game uses.
     pub files: Given,
-    /// The save picker: the label of the button that gives a save to the player
-    /// (`Platform::save_export`), Show folder, and Share files.
-    pub save_export: Option<&'static str>,
-    pub save_folder: bool,
+    /// The save picker: the button that gives a save to the player (`Platform::save_export`),
+    /// and Share files.
+    pub save_export: Option<SaveExport>,
     pub file_server: bool,
+}
+
+/// The button of the save picker that gives a save to the player.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SaveExport {
+    pub label: &'static str,
+    pub icon: ButtonIcon,
 }
 
 /// The width of the forms of New game with one column, in CSS px.
@@ -304,6 +311,7 @@ fn game_buttons(choice: GameChoice<'_>) -> [GameButton<'_>; 2] {
             choice.last_played
         },
         checked: game == choice.picked,
+        has_files: true,
     };
     [
         button(widget_id::GAME_INDY, GameKind::Indy),

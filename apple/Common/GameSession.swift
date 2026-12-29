@@ -14,6 +14,7 @@ enum GameStart {
     case newWorld
     /// The world that the player chose in New game for the other game.
     case chosen(UiNewWorld)
+    case save(UiChosenSave)
 }
 
 /// The part of the game host that is the same on all Apple platforms: it gives the game
@@ -96,6 +97,7 @@ final class GameSession {
             case .goesOn: game.uiStartGame(goesOn: true, timeMs: Self.now)
             case .newWorld: game.uiStartGame(goesOn: false, timeMs: Self.now)
             case .chosen(let world): game.uiStartChosenWorld(world: world, timeMs: Self.now)
+            case .save(let save): game.uiStartChosenSave(save: save, timeMs: Self.now)
             }
         }
         // The output started at launch (`AudioOutput.prepare`): it plays from the first frame.

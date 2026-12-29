@@ -5,7 +5,7 @@ use da_formats::GameKind;
 
 use super::{
     A11yNode, A11yRole, Builder, NORMAL_EM, Rgba, TITLE_LINE_EM, count_f32, gaps, gold, panel,
-    scale, text_color, wrap,
+    scale, text_color, wrap_words,
 };
 use crate::game_icon;
 use crate::hud::draw::{Text, boxed};
@@ -24,6 +24,8 @@ pub struct GameButton<'a> {
     /// A card shows it under the name. Empty: none.
     pub note: &'a str,
     pub checked: bool,
+    /// The needed files of the game are there: its icon has its colors.
+    pub has_files: bool,
 }
 
 // All sizes are CSS px.
@@ -60,14 +62,7 @@ impl Builder<'_, '_> {
     /// The lines of `words` in a card of the width `card`.
     fn card_lines(&self, words: &str, style: TextStyle, card: f32) -> Vec<String> {
         let width = self.px(card - 2.0 * CARD_SIDE);
-        wrap(
-            self.ctx.painter,
-            &[(words, style, text_color::LIGHT)],
-            width,
-        )
-        .into_iter()
-        .map(|line| line.into_iter().map(|span| span.text).collect())
-        .collect()
+        wrap_words(self.ctx.painter, words, style, width)
     }
 
     fn name_style(&self) -> TextStyle {
@@ -227,7 +222,7 @@ impl Builder<'_, '_> {
         let mid = tab.y + tab.height / 2.0;
         let x = tab.x + ((tab.width - self.switch_content(game, size)) / 2.0).max(4.0);
         let icon = RectF::new(x, mid - SWITCH_ICON / 2.0, SWITCH_ICON, SWITCH_ICON);
-        let icon = game_icon::colored_items(game.game, scale(icon, self.s()));
+        let icon = game_icon::items(game.game, game.has_files, scale(icon, self.s()));
         self.out.items.extend(icon);
         let words_x = x + SWITCH_ICON + SWITCH_ICON_GAP;
         let room = (tab.x + tab.width - 4.0 - words_x).max(0.0);
