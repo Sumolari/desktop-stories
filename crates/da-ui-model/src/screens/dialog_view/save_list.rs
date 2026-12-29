@@ -300,7 +300,7 @@ fn row_height(ctx: &SheetCtx<'_>, width: f32) -> f32 {
         &[("label", longest_label().as_str().into())],
     );
     let line = Text::new(&draw, &longest, FontRole::Ui, NOTE_SIZE, text_color::MUTED);
-    let room = width - LIST_BAR_ROOM - ROW_PAD - THUMB - THUMB_GAP - ROW_END;
+    let room = width - ROW_PAD - THUMB - THUMB_GAP - ROW_END;
     if draw.text_width(&line) > draw.px(room) {
         ROW_HEIGHT + NOTE_LINE
     } else {
@@ -319,7 +319,8 @@ fn longest_label() -> String {
     labels.max_by_key(String::len).unwrap_or_default()
 }
 
-/// The rows of the picker in the list slot, clipped and scrolled as the Items list. `row`: the
+/// The rows of the picker in the list slot, clipped and scrolled as the Items list, but as wide
+/// as the buttons: the scroll bar is in the padding of the dialog. `row`: the
 /// height of a row in CSS px, and the z of its hits.
 #[expect(clippy::too_many_lines, reason = "one pass over the rows")]
 fn rows(
@@ -338,7 +339,7 @@ fn rows(
     let count = saves.row_count(saving);
     let row_h = draw.px(row_height);
     let gap = draw.px(ROW_GAP);
-    let width = slot.width - draw.px(LIST_BAR_ROOM);
+    let width = slot.width;
     let content = count_f32(count) * row_h + count_f32(count.saturating_sub(1)) * gap;
     let max_scroll = (content - slot.height).max(0.0);
     let focused = ctx.focus.and_then(row_of).filter(|&row| row < count);
@@ -412,7 +413,10 @@ fn rows(
     }
     out.items.push(DrawItem::PopClip);
     let plan = ListPlan {
-        view: slot,
+        view: RectF {
+            width: slot.width + draw.px(LIST_BAR_ROOM),
+            ..slot
+        },
         items: places,
         scroll,
         max_scroll,
