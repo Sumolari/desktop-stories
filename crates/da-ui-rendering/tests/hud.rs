@@ -194,7 +194,7 @@ fn state_for(input: InputKind, family: PadFamily) -> HudState {
             last_scroll: 0,
         }),
         debug_zone: None,
-        title_art: Some(da_title_logo::ART),
+        title_art: Some(da_ui_model::hud::title_logo::ART),
         ..HudState::default()
     }
 }

@@ -81,7 +81,8 @@ impl WebGame {
             debug,
         );
         host.ui_mut().set_pointers(primary_coarse, any_fine);
-        host.ui_mut().set_title_art(Some(da_title_logo::ART));
+        host.ui_mut()
+            .set_title_art(Some(da_ui_model::hud::title_logo::ART));
         self.play
             .set_debug_mode(debug && cfg!(feature = "dev-tools"));
         self.ui = Some(host);

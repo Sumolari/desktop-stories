@@ -561,7 +561,6 @@ dependencies = [
  "da-input",
  "da-pilot",
  "da-test-data",
- "da-title-logo",
  "da-ui-host",
  "da-ui-model",
  "da-ui-rendering",
@@ -723,13 +722,6 @@ name = "da-test-data"
 version = "0.1.0"
 
 [[package]]
-name = "da-title-logo"
-version = "0.1.0"
-dependencies = [
- "da-ui-model",
-]
-
-[[package]]
 name = "da-ui-host"
 version = "0.1.0"
 dependencies = [
@@ -769,7 +761,6 @@ dependencies = [
  "da-i18n",
  "da-input",
  "da-test-data",
- "da-title-logo",
  "da-ui-model",
  "lyon_tessellation",
  "pollster",
@@ -787,7 +778,6 @@ dependencies = [
  "da-frontend",
  "da-i18n",
  "da-input",
- "da-title-logo",
  "da-ui-host",
  "da-ui-model",
  "da-ui-rendering",
@@ -813,7 +803,6 @@ dependencies = [
  "da-i18n",
  "da-input",
  "da-test-data",
- "da-title-logo",
  "da-ui-host",
  "da-ui-model",
  "da-ui-rendering",

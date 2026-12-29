@@ -282,26 +282,39 @@ impl Saves {
                 .picture
                 .filter(SavePicture::is_valid)
                 .or_else(|| kept.and_then(|row| row.picture.clone()));
-            self.next_version += 1;
             // A file that is no world shows with the game in play.
             let games = [GameKind::Indy, GameKind::Yoda];
             let game = games.into_iter().find(|&game| is_of(game, &file.bytes));
             let game = game.unwrap_or(self.in_play);
+            let usable = self.both_games || game == self.in_play;
+            // The host keeps the texture of a picture that did not change.
+            let version = kept
+                .filter(|row| row.picture == picture && row.usable == usable)
+                .map_or_else(
+                    || {
+                        self.next_version += 1;
+                        self.next_version
+                    },
+                    |row| row.version,
+                );
             rows.push(SaveRow {
                 when: when_text(file.modified_ms, utc_offset_minutes),
                 game,
-                usable: self.both_games || game == self.in_play,
+                usable,
                 summary: kept.and_then(|row| row.summary),
                 broken: kept.is_some_and(|row| row.broken),
                 name: file.name,
                 modified_ms: file.modified_ms,
                 bytes: file.bytes,
                 picture,
-                version: self.next_version,
+                version,
             });
         }
-        self.rows = Arc::new(rows);
-        self.uploaded.clear();
+        // The same rows stay in place: a comparison of the screens is then one of pointers.
+        self.rows = if *old == rows { old } else { Arc::new(rows) };
+        let rows = &self.rows;
+        self.uploaded
+            .retain(|&(at, version)| rows.get(at).is_some_and(|row| row.version == version));
         self.listed = true;
         self.show_rows();
         self.keep_selection(old_name.as_deref());
@@ -358,6 +371,10 @@ impl Saves {
 
     pub const fn take_opened(&mut self) -> Option<AutosaveFile> {
         self.opened.take()
+    }
+
+    pub(crate) fn shared_rows(&self) -> Arc<Vec<SaveRow>> {
+        Arc::clone(&self.rows)
     }
 
     /// The first row of the game in play that the UI still has to read.
@@ -753,6 +770,32 @@ mod tests {
             Some("A.WLD"),
             "Open keeps the selected save when a new one comes first"
         );
+    }
+
+    #[test]
+    fn the_same_list_keeps_the_textures_and_a_new_file_gets_its_own() {
+        let picture = SavePicture {
+            width: 1,
+            height: 1,
+            rgba: vec![1, 2, 3, 255],
+        };
+        let with_picture = |name, time| SaveFile {
+            picture: Some(picture.clone()),
+            ..file(name, time)
+        };
+        let mut saves = Saves::default();
+        saves.set(vec![with_picture("A.WLD", 10)], 0);
+        let first = saves.texture(0);
+        assert!(saves.needs_upload(0));
+        saves.set(vec![with_picture("A.WLD", 10)], 0);
+        assert_eq!(saves.texture(0), first);
+        assert!(!saves.needs_upload(0), "the host has the texture");
+        saves.set(
+            vec![with_picture("B.WLD", 20), with_picture("A.WLD", 10)],
+            0,
+        );
+        assert!(saves.needs_upload(0), "the new save");
+        assert!(saves.needs_upload(1), "A.WLD has another place");
     }
 
     #[test]

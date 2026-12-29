@@ -2683,6 +2683,13 @@ fn journal_warms_up_once_before_its_first_open(
             warms.push((frame, play.journal().len(), scene));
         }
     }
+    let is_journal = |scene: &crate::Scene| {
+        let part = crate::screens::journal_view::PART;
+        scene.parts.iter().any(|one| one.id == part)
+    };
+    let last = warms.iter().rposition(|(_, _, scene)| is_journal(scene));
+    let dialogs = warms.split_off(last.expect("the journal warms") + 1);
+    assert_eq!(dialogs.len(), 4, "the dialogs warm after the journal");
     let (_, _, pause) = warms.remove(0);
     assert!(
         shows_text(&pause, da_i18n::text("dialog-resume")),
@@ -3309,6 +3316,55 @@ mod siri_remote {
         assert_eq!(opened.parts[..under_blur.len()], under_blur[..]);
     }
 
+    /// After Options rests, its warm-up scene has the parts that each dialog blurs when it opens
+    /// over Options, for each place of the focus.
+    #[test]
+    #[ignore = "needs the original game files in binary/"]
+    fn options_at_rest_warm_up_the_picture_under_a_dialog() {
+        use crate::input::gamepad_ids::RemoteKind;
+        let mut play = first_world();
+        let mut ui = ui(Viewport::new(1440.0, 900.0, 1.0));
+        ui.set_tv_stand_in(Some(RemoteKind::Clickpad));
+        press(&mut ui, &mut play, DOWN, 0);
+        press(&mut ui, &mut play, BACK, 100);
+        press(&mut ui, &mut play, BACK, 200);
+        let mut time = 1000;
+        for dialog in [DialogId::NewGame, DialogId::SaveGame, DialogId::About] {
+            ui.open_options(&mut play, ms(time));
+            press(&mut ui, &mut play, DOWN, time);
+            let mut warms = Vec::new();
+            for _ in 0..60 {
+                time += 16;
+                ui.event(&mut play, remote(&[]), ms(time));
+                warms.extend(ui.frame(&mut play, ms(time)).warm);
+            }
+            let blurs = |scene: &&crate::Scene| {
+                scene
+                    .parts
+                    .iter()
+                    .filter(|part| part.id.0 >= super::super::BACKDROP_PART)
+                    .count()
+                    == 2
+            };
+            let unders: Vec<_> = warms.iter().filter(blurs).collect();
+            let [warm] = unders.as_slice() else {
+                panic!("{dialog:?}: {} warm-up scenes", unders.len());
+            };
+            ui.open_dialog(&mut play, dialog, ms(time));
+            let opened = ui.frame(&mut play, ms(time)).scene.expect("a scene");
+            assert!(warm.parts.len() > 3, "{dialog:?}");
+            assert_eq!(
+                opened.parts[..warm.parts.len()],
+                warm.parts[..],
+                "{dialog:?}"
+            );
+            while !ui.screens().is_empty() {
+                time += 100;
+                press(&mut ui, &mut play, BACK, time);
+            }
+        }
+    }
+
     /// The panel of the pause menu is a kept picture with the key of its warm-up, also when
     /// the warm-up comes before the first input of the remote: the frame that opens the
     /// menu draws the picture that the renderer drew in the warm-up.
@@ -3355,23 +3411,8 @@ mod siri_remote {
     fn options_open_with_the_picture_of_their_warm_up() {
         use crate::input::gamepad_ids::RemoteKind;
         use crate::screens::options_view::PART;
-        let root = da_test_data::INDY_SPANISH.folder();
-        let read = |name: &str| std::fs::read(root.join(name)).unwrap();
-        let picture = |parts: &[crate::Part]| {
-            parts
-                .iter()
-                .filter(|part| part.id == PART)
-                .flat_map(|part| &part.items)
-                .find_map(|item| match item {
-                    DrawItem::PushLayer(layer) => layer.cache,
-                    _ => None,
-                })
-        };
         for remote in [None, Some(RemoteKind::Clickpad)] {
-            let game = da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_"))
-                .unwrap();
-            let mut play = Play::new(game, 0);
-            play.start_world().unwrap();
+            let mut play = first_world();
             let mut ui = ui(Viewport::new(1440.0, 900.0, 1.0));
             ui.set_tv_stand_in(remote);
             if remote.is_some() {
@@ -3381,18 +3422,121 @@ mod siri_remote {
             let warmed = (20..1000)
                 .step_by(16)
                 .filter_map(|time| ui.frame(&mut play, ms(time)).warm)
-                .find_map(|warm| picture(&warm.parts));
+                .find_map(|warm| picture(&warm.parts, PART));
             assert!(warmed.is_some(), "{remote:?}: a warm-up of Options");
             if remote.is_some() {
                 press(&mut ui, &mut play, BACK, 1010);
             }
             ui.open_options(&mut play, ms(1100));
             let opened = ui.frame(&mut play, ms(1100)).scene.expect("a scene");
-            assert_eq!(picture(&opened.parts), warmed, "{remote:?}");
+            assert_eq!(picture(&opened.parts, PART), warmed, "{remote:?}");
             press(&mut ui, &mut play, DOWN, 1200);
             let moved = Arc::clone(&ui.previous.as_ref().expect("a scene").0);
-            assert_eq!(picture(&moved.parts), None, "{remote:?}: the focus moved");
+            assert_eq!(
+                picture(&moved.parts, PART),
+                None,
+                "{remote:?}: the focus moved"
+            );
         }
+    }
+
+    fn first_world() -> Play {
+        let root = da_test_data::INDY_SPANISH.folder();
+        let read = |name: &str| std::fs::read(root.join(name)).unwrap();
+        let game =
+            da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_")).unwrap();
+        let mut play = Play::new(game, 0);
+        play.start_world().unwrap();
+        play
+    }
+
+    /// The key of the kept picture of the part `id`.
+    fn picture(parts: &[crate::Part], id: crate::PartId) -> Option<crate::CacheKey> {
+        parts
+            .iter()
+            .filter(|part| part.id == id)
+            .flat_map(|part| &part.items)
+            .find_map(|item| match item {
+                DrawItem::PushLayer(layer) => layer.cache,
+                _ => None,
+            })
+    }
+
+    /// On the TV, New game, Load game, Save and About open with the picture of their warm-up,
+    /// over the game and over Options, and New game has another seed at each opening.
+    #[test]
+    #[ignore = "needs the original game files in binary/"]
+    fn the_dialogs_open_with_the_pictures_of_their_warm_up() {
+        use crate::input::gamepad_ids::RemoteKind;
+        use crate::screens::about;
+        let mut play = first_world();
+        let save = crate::saves::SaveFile {
+            name: "SAVE0001.WLD".to_owned(),
+            modified_ms: 0,
+            bytes: b"INDYSAV44".to_vec(),
+            picture: None,
+        };
+        let mut ui = Ui::new(Platform::TvOs, Box::new(FakePainter));
+        ui.set_viewport(Viewport::new(1920.0, 1080.0, 1.0));
+        ui.set_tv_stand_in(Some(RemoteKind::Clickpad));
+        let mut saves = vec![save.clone()];
+        ui.set_saves(saves.clone(), 0);
+        press(&mut ui, &mut play, DOWN, 0);
+        let mut time = 20;
+        let mut keys = Vec::new();
+        let mut seeds = std::collections::HashSet::new();
+        for over_options in [false, true] {
+            for dialog in [
+                DialogId::NewGame,
+                DialogId::OpenGame,
+                DialogId::SaveGame,
+                DialogId::About,
+            ] {
+                for _ in 0..200 {
+                    time += 16;
+                    let _ = ui.frame(&mut play, ms(time));
+                }
+                if over_options {
+                    ui.open_options(&mut play, ms(time));
+                    let _ = ui.frame(&mut play, ms(time));
+                    // The pause writes an autosave: the list changes over Options.
+                    let mut newer = save.clone();
+                    newer.modified_ms = i64::try_from(time).unwrap();
+                    saves = vec![newer];
+                    ui.set_saves(saves.clone(), 0);
+                    for _ in 0..60 {
+                        time += 16;
+                        ui.event(&mut play, remote(&[]), ms(time));
+                        let _ = ui.frame(&mut play, ms(time));
+                    }
+                }
+                ui.open_dialog(&mut play, dialog, ms(time));
+                let opened = ui.frame(&mut play, ms(time)).scene.expect("a scene");
+                let part = match dialog {
+                    DialogId::About => about::PART,
+                    _ => crate::PartId(200 + u32::from(over_options)),
+                };
+                let shown = picture(&opened.parts, part);
+                // Only a warm dialog has a picture.
+                assert!(shown.is_some(), "{dialog:?}, over Options: {over_options}");
+                keys.push(shown);
+                if dialog == DialogId::NewGame {
+                    seeds.insert(ui.modal.dialogs.chosen_seed());
+                }
+                // The list that comes after the opening is the same, and changes nothing.
+                ui.set_saves(saves.clone(), 0);
+                time += 16;
+                if let Some(scene) = ui.frame(&mut play, ms(time)).scene {
+                    assert_eq!(picture(&scene.parts, part), shown, "{dialog:?}: the list");
+                }
+                while !ui.screens().is_empty() {
+                    time += 100;
+                    press(&mut ui, &mut play, BACK, time);
+                }
+            }
+        }
+        assert_eq!(seeds.len(), 2, "{seeds:?}");
+        assert_eq!(keys[3], keys[7], "the same picture of About at each place");
     }
 
     fn lift_a_journal_tab(mut ui: Ui, mut play: Play, frame_graph: bool) -> (Ui, Play) {

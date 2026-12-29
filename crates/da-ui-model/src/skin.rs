@@ -35,7 +35,7 @@ const ACCENT_CHROMA: f32 = 0.42;
 
 /// Warm colors that a skin does not change: the sand and scrub of the world map
 /// (`Terrain::rgb`), the yellow Y of the Xbox gamepads, the yellow title logo
-/// (`da-title-logo`), and the icon of Desktop Adventures (`game_icon::colored`).
+/// (`hud::title_logo`), and the icon of Desktop Adventures (`game_icon::colored`).
 const KEPT: [[u8; 3]; 7] = [
     [0xF0, 0xEF, 0xEB],
     [0xC9, 0x8A, 0x4B],

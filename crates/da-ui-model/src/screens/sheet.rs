@@ -2068,7 +2068,9 @@ pub(super) fn wrap_words(
 }
 
 /// The parts in lines of at most `width` device px. Lines break at spaces only; a word
-/// longer than the line gets its own line. The spaces between parts stay.
+/// longer than the line gets its own line. The spaces between parts stay. The words decide
+/// the breaks and each line is measured one time: a measure of the line after each word was
+/// most of the shaping of a dialog.
 fn wrap(measure: &dyn HudPainter, parts: &[(&str, TextStyle, Rgba)], width: f32) -> Vec<Vec<Span>> {
     let mut lines: Vec<Vec<Span>> = vec![Vec::new()];
     let mut line_w = 0.0;
@@ -2086,9 +2088,13 @@ fn wrap(measure: &dyn HudPainter, parts: &[(&str, TextStyle, Rgba)], width: f32)
             };
             space_before = false;
             let piece = format!("{space}{word}");
-            let piece_w = measure.width(&piece, &style);
+            let w = measure.width(word, &style);
+            let piece_w = if space.is_empty() {
+                w
+            } else {
+                measure.width(space, &style) + w
+            };
             if line_w > 0.0 && line_w + piece_w > width {
-                let w = measure.width(word, &style);
                 lines.push(vec![Span {
                     text: word.to_owned(),
                     style,
@@ -2102,7 +2108,6 @@ fn wrap(measure: &dyn HudPainter, parts: &[(&str, TextStyle, Rgba)], width: f32)
             match line.last_mut() {
                 Some(last) if last.style == style && last.color == color => {
                     last.text.push_str(&piece);
-                    last.width = measure.width(&last.text, &style);
                 }
                 _ => line.push(Span {
                     text: piece,
@@ -2111,10 +2116,13 @@ fn wrap(measure: &dyn HudPainter, parts: &[(&str, TextStyle, Rgba)], width: f32)
                     width: piece_w,
                 }),
             }
-            line_w = line.iter().map(|span| span.width).sum();
+            line_w += piece_w;
         }
     }
     lines.retain(|line| !line.is_empty());
+    for span in lines.iter_mut().flatten() {
+        span.width = measure.width(&span.text, &span.style);
+    }
     lines
 }
 

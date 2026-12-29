@@ -34,7 +34,6 @@ da-ui-host = { path = "../da-ui-host" }
 da-ui-model = { path = "../da-ui-model" }
 da-ui-rendering = { path = "../da-ui-rendering" }
 # The logo of this game (non-commercial letter shapes: see its crate).
-da-title-logo = { path = "../da-title-logo" }
 pollster = "1"
 uniffi = "0.33"
 wgpu = "31"

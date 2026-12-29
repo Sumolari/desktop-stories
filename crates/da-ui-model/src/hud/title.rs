@@ -2,7 +2,7 @@
 //! button). Port of `parts/title.js`. The pause shows over the play area (see `super::paused`).
 //!
 //! The name is a picture of the game when the host gives one ([`TitleArt`], through
-//! `Ui::set_title_art`), else text. So the UI has no art of a game.
+//! `Ui::set_title_art`), else text. The logo of this game is [`super::title_logo`].
 
 use super::draw::{
     Ctx, LINE_HEIGHT_EM, Text, boxed, dark_panel, focus_ring, hit, hit_circle, outset,
@@ -30,15 +30,11 @@ pub struct TitleArt {
     /// The draw items of the art in a place (device px) with the aspect of `size`, for a
     /// skin.
     pub draw: fn(RectF, Skin) -> Vec<DrawItem>,
-    /// The license notice of the art, which About shows first (empty: no notice).
-    pub notice: &'static str,
 }
 
 impl PartialEq for TitleArt {
     fn eq(&self, other: &Self) -> bool {
-        std::ptr::fn_addr_eq(self.size, other.size)
-            && std::ptr::fn_addr_eq(self.draw, other.draw)
-            && self.notice == other.notice
+        std::ptr::fn_addr_eq(self.size, other.size) && std::ptr::fn_addr_eq(self.draw, other.draw)
     }
 }
 

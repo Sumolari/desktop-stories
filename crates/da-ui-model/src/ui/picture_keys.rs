@@ -15,8 +15,8 @@ use crate::{
     Stroke, TextBand, TextLine, TextSpan, TextStyle,
 };
 
-/// The keys that stay: a few journal parts (its cover, and its sections).
-const KEPT: usize = 8;
+/// The keys that stay: a few journal parts (its cover, and its sections) and the dialogs.
+const KEPT: usize = 12;
 
 #[derive(Default)]
 pub struct PictureKeys {

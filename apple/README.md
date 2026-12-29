@@ -93,7 +93,8 @@ SIMCTL_CHILD_DA_SNAPSHOT=/tmp/frame.png xcrun simctl launch --console-pty booted
 The GPU of the simulator does not meet WebGPU, so there the CPU draws (see
 `crates/da-ffi/src/ui.rs`). Real devices draw with the GPU.
 
-On tvOS the arguments `--perf-journal`, `--perf-screens` and `--perf-dialogs` open the screens
+On tvOS the arguments `--perf-journal`, `--perf-screens`, `--perf-dialogs` and
+`--perf-options-dialogs` (the dialogs over Options) open the screens
 with a scripted remote and log their frame times (`apple/Common/Bench.swift`). With
 `--perf-pictures` each screen also writes a picture into Caches.
 

@@ -3,7 +3,7 @@
 //! Bold (SIL Open Font License 1.1, the font of the UI): both words stretched to one width, then
 //! turned by 27° round their lower edge and seen from 104 units.
 
-use crate::shapes::Seg::{self, L, M, Q, Z};
+use super::shapes::Seg::{self, L, M, Q, Z};
 
 /// The size of the logo: the letters with their edge.
 pub(super) const SIZE: (f32, f32) = (113.85, 38.72);

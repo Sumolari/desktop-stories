@@ -1,12 +1,11 @@
 //! The title logo of this game, for the title block of the UI ([`ART`], which the hosts give to
-//! `da_ui_model::ui::Ui::set_title_art`). For *Desktop Adventures*: a small white "DESKTOP" over
+//! `Ui::set_title_art`). For *Desktop Adventures*: a small white "DESKTOP" over
 //! "STORIES" in the colors of fire that grows from left to right, slanted, with a dark outline and
 //! a shadow (`shapes`). For *Yoda Stories*: two lines of the same width in one color that go away
 //! from the viewer (`receding`).
 //!
-//! The letter shapes come from Josefin Sans, the font of the UI titles. A program
-//! for another game leaves this crate out and gives its own art, or none (the UI then shows
-//! the name as text).
+//! The letter shapes come from Josefin Sans, the font of the UI titles. A program for another
+//! game gives its own art, or none (the UI then shows the name as text).
 
 #[rustfmt::skip]
 #[expect(clippy::approx_constant, reason = "coordinates that look like 2π")]
@@ -16,23 +15,13 @@ mod receding;
 
 use shapes::Seg;
 
-use da_ui_model::hud::TitleArt;
-use da_ui_model::skin::Skin;
-use da_ui_model::theme::panel;
-use da_ui_model::{
-    DrawItem, GradientStop, LineJoin, Paint, PathCmd, PointF, RectF, Rgba, Shape, Stroke,
-};
+use super::TitleArt;
+use crate::skin::Skin;
+use crate::theme::panel;
+use crate::{DrawItem, GradientStop, LineJoin, Paint, PathCmd, PointF, RectF, Rgba, Shape, Stroke};
 
 /// The logo for the title block.
-pub const ART: TitleArt = TitleArt {
-    size,
-    draw: items,
-    notice: NOTICE,
-};
-
-/// The license of this crate (the folder `LICENSE`: the source of the letter shapes), for the
-/// About page.
-pub const NOTICE: &str = include_str!("../LICENSE");
+pub const ART: TitleArt = TitleArt { size, draw: items };
 
 /// The colors of "STORIES".
 struct Colors {

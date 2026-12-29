@@ -54,7 +54,7 @@ use crate::skin::Skin;
 
 /// The most rounds of builds of [`Ui::prepare_step`]: a text whose shape does not come
 /// (a full cache that clears) must not hold the warm-up.
-const PREPARE_ROUNDS: usize = 4;
+pub(super) const PREPARE_ROUNDS: usize = 4;
 
 /// The time that the journal does not change before a warm-up (see `Ui::warm_journal`): a
 /// new line comes with a speech bubble, whose first frames are slow already.
@@ -146,34 +146,26 @@ enum Prepared {
 }
 
 /// The scene size and the input that a dialog of the warm-up is for.
-type SceneKey = ((u32, u32), InputKind);
-
-/// What a frame has of the warm-up of Options (`Ui::warm_options`).
-pub(super) enum OptionsWarmUp {
-    /// Its texts are not shaped yet.
-    Waits,
-    Draws(Vec<Part>),
-    Done,
-}
+pub(super) type SceneKey = ((u32, u32), InputKind);
 
 /// The painter of a build that gives the texts that its painter has no shape of to
 /// [`TextMeasure::prepare`] (see `Ui::prepare_step`): their widths are 0, and the texts
 /// with a shape have their widths.
-struct Preparer<'a> {
-    painter: &'a dyn HudPainter,
-    notes: &'a PrepareNotes,
+pub(super) struct Preparer<'a> {
+    pub(super) painter: &'a dyn HudPainter,
+    pub(super) notes: &'a PrepareNotes,
 }
 
 /// What a build of a [`Preparer`] did.
-struct PrepareNotes {
+pub(super) struct PrepareNotes {
     /// False when the painter could not prepare a text.
-    all: Cell<bool>,
+    pub(super) all: Cell<bool>,
     /// True when the build gave a text to prepare.
-    sent: Cell<bool>,
+    pub(super) sent: Cell<bool>,
 }
 
 impl PrepareNotes {
-    const fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Self {
             all: Cell::new(true),
             sent: Cell::new(false),
@@ -322,6 +314,15 @@ fn dialog_part(index: usize) -> PartId {
     PartId(PART_FIRST + u32::try_from(index).unwrap_or(0))
 }
 
+/// The part that the key of a kept picture of `part` has: the same at each place of a dialog.
+pub(super) fn picture_part(part: PartId) -> PartId {
+    if (PART_FIRST..help::PART.0).contains(&part.0) {
+        PAUSE_PART
+    } else {
+        part
+    }
+}
+
 /// The part of `screen` at place `index` of the open screens.
 fn screen_part(index: usize, screen: ScreenId) -> PartId {
     match screen {
@@ -436,11 +437,9 @@ pub(super) struct Modal {
     /// The scene size and the input of the last warm-up of the pause menu
     /// (`Ui::warm_pause`).
     pause_warmed: Option<SceneKey>,
-    /// The scene size and the input of the last warm-up of Options, and the next round of its
-    /// text step, or `None` at its end (`Ui::warm_options`).
-    options_warmed: Option<(SceneKey, Option<usize>)>,
-    /// The items of the picture of that warm-up (`Ui::keep_pictures`).
-    options_picture: Vec<DrawItem>,
+    /// The warm-ups of Options and the dialogs (`Ui::warm_dialog`).
+    pub(super) warm_dialogs: super::warm_dialogs::WarmDialogs,
+    pub(super) options_rest: super::warm_dialogs::OptionsRest,
     /// The world and the time of its first frame with no screen (`Ui::warm_scene`).
     pub(super) warm_from: Option<(Option<i32>, Duration)>,
     /// The journal length, and the time when it became this length.
@@ -458,7 +457,7 @@ pub(super) struct Modal {
     synthesizer: Option<Synthesizer>,
     page_pause: PagePause,
     /// Grows at each input that a screen with its own view state used.
-    pages: u64,
+    pub(super) pages: u64,
     /// The keys whose down a screen used: their repeats and their up do not go to the game.
     keys: Vec<KeyCode>,
     cheats: TypedCheat,
@@ -522,11 +521,10 @@ struct PageDrag {
 }
 
 impl Modal {
-    /// `part` is Options as its warm-up drew it.
-    pub(super) fn shows_warm_options(&self, part: &Part) -> bool {
-        part.id == options_view::PART
-            && !self.options_picture.is_empty()
-            && part.items[super::over_backdrop(&part.items)..] == self.options_picture
+    /// `part` is Options or a dialog as its warm-up drew it.
+    pub(super) fn shows_warm_dialog(&self, part: &Part) -> bool {
+        self.warm_dialogs
+            .shows(&part.items[super::over_backdrop(&part.items)..])
     }
 }
 
@@ -778,7 +776,6 @@ impl Ui {
                 self.modal.dialogs.saves().selected,
             ));
         }
-        self.modal.pages += 1;
     }
 
     /// The files of both games are on this device: New game lets the player pick one, and
@@ -871,7 +868,7 @@ impl Ui {
 
     /// Gives `part` the colors of `screen`. The dark layer under a dialog keeps the color of the
     /// game in play.
-    fn paint_screen(&self, part: &mut Part, screen: ScreenId, layout: &Layout) {
+    pub(super) fn paint_screen(&self, part: &mut Part, screen: ScreenId, layout: &Layout) {
         let skin = self.screen_skin(screen);
         let layer = part
             .items
@@ -1306,9 +1303,19 @@ impl Ui {
         true
     }
 
+    /// The warm-up of the closed journal has no step left in this world.
+    pub(super) fn journal_is_warm(&self, play: &Play, size: (u32, u32)) -> bool {
+        play.world_seed().is_some_and(|seed| {
+            let key = (seed, size, play.journal().len(), WarmOver::Game);
+            self.modal.warmed.is_some_and(|(warmed, done)| {
+                warmed == key && self.open_previews(false).len() <= done
+            })
+        })
+    }
+
     /// The prompts of Close and of the second button with `input`, and the extras of the
     /// dialogs.
-    fn dialog_inputs(
+    pub(super) fn dialog_inputs(
         &self,
         play: &Play,
         input: InputKind,
@@ -1407,82 +1414,11 @@ impl Ui {
     /// Remote, so with the focus look, also before an input of the remote turns it on: the
     /// panel picture of the warm-up then has the key of the menu that opens
     /// (`Self::keep_pictures`).
-    fn look_to_warm(&self, layout: &Layout) -> Option<crate::focus_look::FocusLook> {
+    pub(super) fn look_to_warm(&self, layout: &Layout) -> Option<crate::focus_look::FocusLook> {
         self.focus_look.or_else(|| {
             (layout.kind == crate::layout::LayoutKind::TvRails)
                 .then(crate::focus_look::FocusLook::default)
         })
-    }
-
-    /// A step of the warm-up of Options, as [`Self::warm_pause`] and after it: Options opened
-    /// in 160 ms on the Apple TV HD. The first steps have its texts shaped away from this
-    /// thread, as [`Self::prepare_step`] does for the journal.
-    pub(super) fn warm_options(
-        &mut self,
-        play: &Play,
-        layout: &Layout,
-        input: InputKind,
-        size: (u32, u32),
-    ) -> OptionsWarmUp {
-        let key = (size, input);
-        let round = match self.modal.options_warmed {
-            Some((warmed, None)) if warmed == key => return OptionsWarmUp::Done,
-            Some((warmed, Some(round))) if warmed == key => round,
-            _ => 0,
-        };
-        if !self.screens().is_empty() {
-            return OptionsWarmUp::Done;
-        }
-        if round > 0 && self.painter.preparing() {
-            return OptionsWarmUp::Waits;
-        }
-        if round < PREPARE_ROUNDS {
-            let notes = PrepareNotes::new();
-            let painter = Preparer {
-                painter: self.painter.as_ref(),
-                notes: &notes,
-            };
-            let _ = self.options_to_warm(play, layout, input, &painter);
-            if notes.sent.get() && notes.all.get() {
-                self.modal.options_warmed = Some((key, Some(round + 1)));
-                return OptionsWarmUp::Waits;
-            }
-        }
-        self.modal.options_warmed = Some((key, None));
-        let mut parts = vec![self.options_to_warm(play, layout, input, self.painter.as_ref())];
-        self.paint_screen(&mut parts[0], ScreenId::Options, layout);
-        crate::focus_look::resolve(&mut parts, self.look_to_warm(layout));
-        let items = &parts[0].items;
-        self.modal.options_picture = items[super::over_backdrop(items)..].to_vec();
-        self.keep_pictures(&mut parts, false);
-        OptionsWarmUp::Draws(parts)
-    }
-
-    /// Options as it opens, built with `painter`.
-    fn options_to_warm(
-        &self,
-        play: &Play,
-        layout: &Layout,
-        input: InputKind,
-        painter: &dyn HudPainter,
-    ) -> Part {
-        let (back_prompt, second_prompt, _) = self.dialog_inputs(play, input);
-        let ctx = SheetCtx {
-            layout,
-            painter,
-            placement: dialog_placement(Some(layout.options_popup)),
-            focus: None,
-            hover: None,
-            continue_prompt: None,
-            back_prompt,
-            second_prompt,
-            focus_look: self.look_to_warm(layout),
-            hologram: self.is_hologram(ScreenId::Options, layout),
-        };
-        let mut page = self.modal.options.clone();
-        page.reset();
-        let state = self.previous.as_ref().map(|(_, state, ..)| state);
-        self.options_out(play, &mut page, &ctx, state).part
     }
 
     /// The states of the journal for the warm-up, the likely first. Closed: each section, the
@@ -1739,7 +1675,7 @@ impl Ui {
     }
 
     /// A build of Options from the state of `page`.
-    fn options_out(
+    pub(super) fn options_out(
         &self,
         play: &Play,
         page: &mut OptionsPage,

@@ -49,6 +49,7 @@ pub(crate) mod paused;
 mod play;
 pub mod roller;
 pub(crate) mod title;
+pub mod title_logo;
 pub(crate) mod too_small;
 mod touch;
 

@@ -476,15 +476,10 @@ impl Game {
             .map_err(GameError::Failed)
     }
 
-    /// The licenses of the data of other projects in the program, with the license of the
-    /// title logo first.
+    /// The licenses of the data of other projects in the program.
     #[must_use]
     pub fn notices(&self) -> String {
-        format!(
-            "{}\n\n{}",
-            da_title_logo::NOTICE.trim(),
-            da_frontend::notices()
-        )
+        da_frontend::notices()
     }
 
     /// The names of the music synthesizers that can play (see `Play::synthesizers`).
@@ -984,13 +979,6 @@ mod tests {
         let game = Game::with_play(Play::new(data, 0));
         assert!(game.sound_files().contains(&"push.wav".to_owned()));
         assert!(game.add_sound_file("push.wav", b"no sound").is_err());
-    }
-
-    #[test]
-    fn the_notices_start_with_the_title_logo() {
-        let notices = game().notices();
-        assert!(notices.starts_with(da_title_logo::NOTICE.trim()));
-        assert!(notices.ends_with(&da_frontend::notices()));
     }
 
     #[test]

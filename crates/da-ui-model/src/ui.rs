@@ -32,6 +32,7 @@ mod modal;
 mod picture_keys;
 mod pointer;
 mod state;
+mod warm_dialogs;
 
 /// The ring of the play area for [`HostRequest::UploadGamePicture`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -580,12 +581,9 @@ impl Ui {
     }
 
     /// Sets the picture of the game name in the title block; `None` (the start) shows the
-    /// name as text. The art of a game comes from the host, not from this crate.
-    pub fn set_title_art(&mut self, art: Option<crate::hud::TitleArt>) {
+    /// name as text. The host chooses the art of its game ([`crate::hud::title_logo`]).
+    pub const fn set_title_art(&mut self, art: Option<crate::hud::TitleArt>) {
         self.title_art = art;
-        self.modal
-            .dialogs
-            .set_art_notice(art.map_or("", |art| art.notice));
     }
 
     /// Tells the pointers of the device: whether its primary pointer is coarse (a touch
@@ -1067,22 +1065,25 @@ impl Ui {
     /// it): the GPU keeps the picture of each key ([`crate::Layer::cache`]), and draws it
     /// in the warm-ups (`Self::warm_journal`, `Self::warm_pause`). A new section then
     /// draws as one picture: on the Apple TV HD it took 40 to 60 ms to draw. The frame
-    /// that opens the pause menu then draws its panel from the picture. Options has a picture
-    /// only of the state that `Self::warm_options` drew: a picture of each move of the focus
-    /// would be more work than its draw.
+    /// that opens the pause menu then draws its panel from the picture. Options and the
+    /// dialogs have a picture only of the state that `Self::warm_dialog` drew: a picture of
+    /// each move of the focus would be more work than its draw.
     pub(super) fn keep_pictures(&mut self, parts: &mut [crate::Part], pause: bool) {
         use crate::screens::journal_view::{CHROME_PART, PART};
         for part in parts.iter_mut().filter(|part| {
             part.id == CHROME_PART
                 || part.id == PART
                 || (pause && part.id == modal::PAUSE_PART)
-                || self.modal.shows_warm_options(part)
+                || self.modal.shows_warm_dialog(part)
         }) {
             let start = over_backdrop(&part.items);
             if start >= part.items.len() {
                 continue;
             }
-            let key = self.picture_keys.key(part.id, &part.items[start..]);
+            // The part of a dialog has the id of its place in the stack: over the game in the
+            // warm-up, also over Options when it opens.
+            let id = modal::picture_part(part.id);
+            let key = self.picture_keys.key(id, &part.items[start..]);
             part.items.insert(
                 start,
                 crate::DrawItem::PushLayer(crate::Layer {
@@ -1143,10 +1144,10 @@ impl Ui {
         Some((scene, damage))
     }
 
-    /// The scene of [`FrameOut::warm`] (see `Ui::warm_pause`, `Ui::warm_options` and
-    /// `Ui::warm_journal`), at the size of the scenes of `window`. Over a screen, none in a frame that draws (`drawn`: a
-    /// new scene, or the rise of a lift): the build of the warm-up would add to a frame of
-    /// input or of an animation.
+    /// The scene of [`FrameOut::warm`] (see `Ui::warm_pause`, `Ui::warm_dialog` and
+    /// `Ui::warm_journal`), at the size of the scenes of `window`. Over a screen, none in a
+    /// frame that draws (`drawn`: a new scene, or the rise of a lift): the build of the
+    /// warm-up would add to a frame of input or of an animation.
     fn warm_scene(
         &mut self,
         play: &Play,
@@ -1156,6 +1157,10 @@ impl Ui {
         drawn: bool,
         requests: &mut Vec<HostRequest>,
     ) -> Option<Scene> {
+        let over_options = self.screens() == [ScreenId::Options];
+        if !over_options {
+            self.modal.options_rest = warm_dialogs::OptionsRest::default();
+        }
         if window.too_small || (drawn && !self.screens().is_empty()) {
             return None;
         }
@@ -1172,6 +1177,15 @@ impl Ui {
             return None;
         }
         let (width, height) = device_size(&window.layout.viewport);
+        if over_options
+            && let Some(parts) = self.warm_under_dialog(play, &window.layout, input, time)
+        {
+            return Some(Scene {
+                width,
+                height,
+                parts,
+            });
+        }
         if let Some(parts) = self.warm_pause(play, &window.layout, input, (width, height)) {
             return Some(Scene {
                 width,
@@ -1179,16 +1193,29 @@ impl Ui {
                 parts,
             });
         }
-        match self.warm_options(play, &window.layout, input, (width, height)) {
-            modal::OptionsWarmUp::Waits => return None,
-            modal::OptionsWarmUp::Draws(parts) => {
-                return Some(Scene {
-                    width,
-                    height,
-                    parts,
-                });
+        let ready = if over_options {
+            self.modal.options_rest.is_over()
+        } else {
+            self.journal_is_warm(play, (width, height))
+        };
+        let after_journal = if ready {
+            &warm_dialogs::AFTER_JOURNAL[..]
+        } else {
+            &[]
+        };
+        for &screen in std::iter::once(&ScreenId::Options).chain(after_journal) {
+            let key = ((width, height), input);
+            match self.warm_dialog(screen, play, &window.layout, key, time, requests) {
+                warm_dialogs::WarmUp::Waits => return None,
+                warm_dialogs::WarmUp::Draws(parts) => {
+                    return Some(Scene {
+                        width,
+                        height,
+                        parts,
+                    });
+                }
+                warm_dialogs::WarmUp::Done => {}
             }
-            modal::OptionsWarmUp::Done => {}
         }
         let mut parts = self.warm_journal(play, &window.layout, input, (width, height), time)?;
         self.put_under_pause_parts(&mut parts);
@@ -1839,7 +1866,8 @@ fn atlas_tiles(state: &HudState) -> Vec<u16> {
     tiles
 }
 
-/// The part of the blur of a screen part: [`BACKDROP_PART`] more than the id of the screen.
+/// The parts of the blurs of the screens: [`BACKDROP_PART`] and the count of the blurs under
+/// it. All screens at one place have the same blur, so a change of the screen keeps it.
 const BACKDROP_PART: u32 = 10_000;
 
 /// Puts the blur at the start of a screen part (`sheet::backdrop`) in a part of its own,
@@ -1848,18 +1876,21 @@ const BACKDROP_PART: u32 = 10_000;
 /// time of a frame).
 fn split_backdrops(parts: &mut Vec<crate::Part>) {
     let mut index = 0;
+    let mut blurs = 0;
     while index < parts.len() {
         let part = &mut parts[index];
+        blurs += u32::from(part.id.0 >= BACKDROP_PART);
         if part.items.len() > 1
             && let Some(crate::DrawItem::Backdrop(backdrop)) = part.items.first()
         {
             let bounds = backdrop.rect;
             let blur = crate::Part {
-                id: crate::PartId(part.id.0 + BACKDROP_PART),
+                id: crate::PartId(BACKDROP_PART + blurs),
                 bounds,
                 items: vec![part.items.remove(0)],
             };
             parts.insert(index, blur);
+            blurs += 1;
             index += 1;
         }
         index += 1;

@@ -3,7 +3,7 @@
 //! size, with four samples for each pixel, on the Apple TV HD.
 #![expect(clippy::cast_precision_loss, reason = "UI sizes are far below 2^24")]
 
-use da_ui_model::{DrawItem, IntRect, PointF, Shape};
+use da_ui_model::{DrawItem, IntRect, PathCmd, PointF, Shape};
 
 use crate::text::Text;
 
@@ -249,7 +249,8 @@ fn whole(pixels: f32) -> u32 {
     pixels
 }
 
-/// The whole-pixel bounds of a clip shape. Exact for rects; for other shapes the bounds only.
+/// The whole-pixel bounds of a shape (`None` for a path with no points). Exact for rects; for
+/// other shapes the bounds only.
 pub fn shape_bounds(shape: &Shape) -> Option<IntRect> {
     match shape {
         Shape::Rect(rect) | Shape::RoundRect { rect, .. } | Shape::Ellipse(rect) => {
@@ -268,8 +269,35 @@ pub fn shape_bounds(shape: &Shape) -> Option<IntRect> {
             }
             .round_out(),
         ),
-        Shape::Polygon(_) | Shape::Path(_) => None,
+        Shape::Polygon(points) => points_bounds(points.iter().copied()),
+        // A curve stays in the hull of its control points.
+        Shape::Path(commands) => points_bounds(commands.iter().flat_map(|command| {
+            let [a, b, c] = match *command {
+                PathCmd::MoveTo(to) | PathCmd::LineTo(to) => [Some(to), None, None],
+                PathCmd::QuadTo { control, to } => [Some(control), Some(to), None],
+                PathCmd::CubicTo {
+                    control1,
+                    control2,
+                    to,
+                } => [Some(control1), Some(control2), Some(to)],
+                PathCmd::Close => [None; 3],
+            };
+            [a, b, c].into_iter().flatten()
+        })),
     }
+}
+
+fn points_bounds(points: impl Iterator<Item = PointF>) -> Option<IntRect> {
+    let (low, high) = points
+        .map(|point| (point, point))
+        .reduce(|(low, high), (point, _)| {
+            (
+                PointF::new(low.x.min(point.x), low.y.min(point.y)),
+                PointF::new(high.x.max(point.x), high.y.max(point.y)),
+            )
+        })?;
+    let (width, height) = (high.x - low.x, high.y - low.y);
+    Some(da_ui_model::RectF::new(low.x, low.y, width, height).round_out())
 }
 
 #[cfg(test)]
@@ -369,7 +397,7 @@ mod tests {
     }
 
     #[test]
-    fn a_backdrop_or_a_path_has_no_known_area() {
+    fn a_path_covers_its_control_points() {
         let open = DrawItem::PushLayer(Layer {
             opacity: 255,
             filter: None,
@@ -378,12 +406,19 @@ mod tests {
             fade: None,
         });
         let path = DrawItem::Fill {
-            shape: Shape::Polygon(vec![PointF::new(0.0, 0.0), PointF::new(4.0, 0.0)]),
+            shape: Shape::Path(vec![
+                PathCmd::MoveTo(PointF::new(10.5, 20.0)),
+                PathCmd::QuadTo {
+                    control: PointF::new(30.0, 60.0),
+                    to: PointF::new(50.0, 20.0),
+                },
+                PathCmd::Close,
+            ]),
             paint: da_ui_model::Paint::Solid(Rgba::rgb(1, 2, 3)),
         };
         assert_eq!(
-            layer_items_area(&[open.clone(), path, DrawItem::PopLayer], None),
-            None
+            layer_items_area(&[open, path, DrawItem::PopLayer], None),
+            Some(IntRect::new(8, 18, 44, 44))
         );
     }
 }

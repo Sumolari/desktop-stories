@@ -2582,7 +2582,8 @@ mod tests {
     }
 
     /// The crates of `notices/rust-crates.txt` are those of Cargo.lock: after a crate update,
-    /// run `tools/notices/rust-crates.sh` again.
+    /// run `tools/notices/rust-crates.sh` again. The crates of the project are not there: they
+    /// are under the license of the program.
     #[test]
     fn the_crate_notices_name_the_crate_versions_of_cargo_lock() {
         let lock =
@@ -2598,6 +2599,10 @@ mod tests {
                 let (name, version) = named.split_once(' ').expect("name and version");
                 let entry = format!("name = \"{name}\"\nversion = \"{version}\"\n");
                 assert!(lock.contains(&entry), "{named} is not in Cargo.lock");
+                assert!(
+                    !name.starts_with("da-"),
+                    "{named} is a crate of the project"
+                );
                 count += 1;
             }
         }

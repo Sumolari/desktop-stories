@@ -415,7 +415,8 @@ impl Game {
         let mut host = UiHost::new(platform, clock, debug);
         host.ui_mut().set_a11y_updates(false);
         set_pointers(host.ui_mut(), touch_screen, fine_pointer);
-        host.ui_mut().set_title_art(Some(da_title_logo::ART));
+        host.ui_mut()
+            .set_title_art(Some(da_ui_model::hud::title_logo::ART));
         let mut inner = self.lock();
         inner.play.set_debug_mode(debug);
         drop(inner);

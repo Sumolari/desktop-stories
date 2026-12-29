@@ -187,7 +187,8 @@ impl App {
         let games = crate::game_folders(&data_folder);
         host.ui_mut().set_both_games(games.has_both());
         host.set_game_folders(games);
-        host.ui_mut().set_title_art(Some(da_title_logo::ART));
+        host.ui_mut()
+            .set_title_art(Some(da_ui_model::hud::title_logo::ART));
         match SaveFolder::new(saves_folder(&data_folder), data_folder.join("Thumbnails")) {
             Ok(folder) => host.set_save_folder(folder, utc_offset_minutes()),
             Err(error) => eprintln!("saves: no folder ({error})"),

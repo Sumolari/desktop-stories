@@ -603,18 +603,7 @@ pub fn reflow_notices(text: &str) -> String {
 /// About shows only these notices, each one time.
 #[must_use]
 pub fn about_notices() -> String {
-    about_notices_with("")
-}
-
-/// [`about_notices`] with the notice of the title art of the host first (empty: none).
-#[must_use]
-pub fn about_notices_with(art_notice: &str) -> String {
-    let notices = da_frontend::notices();
-    if art_notice.is_empty() {
-        reflow_notices(&notices)
-    } else {
-        reflow_notices(&format!("{}\n\n{notices}", art_notice.trim()))
-    }
+    reflow_notices(&da_frontend::notices())
 }
 
 /// Where a dialog shows: from the bottom (a sheet) or near the top (a popup), as the
@@ -941,6 +930,7 @@ pub struct Dialogs {
     seeds_made: u64,
     /// New game: the seed of [`Self::prefill_seed`].
     prefilled_seed: String,
+    next_seed: NextSeed,
     /// Save this game: the game cannot save now.
     cannot_save: bool,
     end_watch: EndWatch,
@@ -952,8 +942,6 @@ pub struct Dialogs {
     /// About: the notices, made one time (shared: the UI keeps a copy of the dialogs of the
     /// last frame).
     notices: Option<Arc<str>>,
-    /// The license notice of the title art ([`Self::set_art_notice`]).
-    art_notice: &'static str,
     /// The host has a file box for a world file that is not in the list of saves (Other
     /// file… of the picker).
     file_boxes: bool,
@@ -962,6 +950,15 @@ pub struct Dialogs {
     /// The state of the file server that Share files shows.
     share: ShareState,
     share_form: ShareForm,
+}
+
+/// New game: the seed that its next opening shows, found ahead of time
+/// ([`Dialogs::prepare_seed`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct NextSeed {
+    world_size: u16,
+    tries: u64,
+    seed: Option<u64>,
 }
 
 /// What Share files offers besides the address and the code.
@@ -991,15 +988,6 @@ impl Dialogs {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// The license notice of the title art of the host, which About shows first (empty:
-    /// none).
-    pub fn set_art_notice(&mut self, notice: &'static str) {
-        if self.art_notice != notice {
-            self.art_notice = notice;
-            self.notices = None;
-        }
     }
 
     /// The host has a file box for a world file (Other file… of the picker): not tvOS.
@@ -1047,6 +1035,9 @@ impl Dialogs {
 
     /// The host tells it before it gives the saves.
     pub fn set_game_in_play(&mut self, game: GameKind) {
+        if self.in_play != game {
+            self.next_seed = NextSeed::default();
+        }
         self.in_play = game;
         self.saves.set_games(game, self.both_games);
     }
@@ -1131,17 +1122,56 @@ impl Dialogs {
     /// New game: a random seed in the seed field that makes its own world at the chosen
     /// world size, so the world of the game is the world of the seed that shows.
     fn prefill_seed<C: DialogCore + ?Sized>(&mut self, core: &C, time: Duration) {
+        let next = std::mem::take(&mut self.next_seed);
+        let seed = next
+            .seed
+            .filter(|_| next.world_size == self.world_size)
+            .unwrap_or_else(|| self.find_seed(core, time));
+        self.seed = format!("{seed:0SEED_DIGITS$}");
+        self.seed_pad = None;
+        self.prefilled_seed.clone_from(&self.seed);
+    }
+
+    fn find_seed<C: DialogCore + ?Sized>(&mut self, core: &C, time: Duration) -> u64 {
         let mut seed = 0;
         for _ in 0..PREFILL_TRIES {
-            self.seeds_made += 1;
-            seed = random_seed(time, self.seeds_made);
+            seed = self.make_seed(time);
             if i32::try_from(seed).is_ok_and(|seed| self.seed_is_good(core, seed)) {
                 break;
             }
         }
-        self.seed = format!("{seed:0SEED_DIGITS$}");
-        self.seed_pad = None;
-        self.prefilled_seed.clone_from(&self.seed);
+        seed
+    }
+
+    fn make_seed(&mut self, time: Duration) -> u64 {
+        self.seeds_made += 1;
+        random_seed(time, self.seeds_made)
+    }
+
+    /// New game: the seed of its next opening. Each call makes one try, as each try makes a
+    /// world (about 15 ms on the Apple TV HD); `None` when the try was not good.
+    pub(crate) fn prepare_seed<C: DialogCore + ?Sized>(
+        &mut self,
+        core: &C,
+        time: Duration,
+    ) -> Option<u64> {
+        let world_size = shown_world_size(core.world_size());
+        if self.next_seed.world_size != world_size {
+            self.next_seed = NextSeed {
+                world_size,
+                ..NextSeed::default()
+            };
+        }
+        if self.next_seed.seed.is_none() {
+            let seed = self.make_seed(time);
+            self.next_seed.tries += 1;
+            let good =
+                i32::try_from(seed).is_ok_and(|seed| core.seed_makes_world(seed, world_size));
+            if good || self.next_seed.tries >= PREFILL_TRIES {
+                self.next_seed.seed = Some(seed);
+            }
+        }
+        self.next_seed.seed
     }
 
     /// New game: puts the digits of `text` in the seed field (the text that the system
@@ -1258,6 +1288,18 @@ impl Dialogs {
         dialog: DialogId,
         time: Duration,
     ) -> Option<DialogEffect> {
+        self.show(core, dialog, time);
+        stack.open(core, dialog.screen(), time);
+        None
+    }
+
+    /// The state of `dialog` as it opens with the state of the game now.
+    pub(crate) fn show<C: DialogCore + ?Sized>(
+        &mut self,
+        core: &C,
+        dialog: DialogId,
+        time: Duration,
+    ) {
         match dialog {
             DialogId::NewGame => {
                 self.set_game_in_play(core.game_kind());
@@ -1281,9 +1323,7 @@ impl Dialogs {
                 self.help_note = None;
             }
             DialogId::About => {
-                let art_notice = self.art_notice;
-                self.notices
-                    .get_or_insert_with(|| about_notices_with(art_notice).into());
+                self.notices.get_or_insert_with(|| about_notices().into());
             }
             DialogId::StoryComplete
             | DialogId::GameOver
@@ -1297,8 +1337,6 @@ impl Dialogs {
             | DialogId::DeleteSave
             | DialogId::ShareCode => {}
         }
-        stack.open(core, dialog.screen(), time);
-        None
     }
 
     /// Opens and closes the screens that follow the state of the game: the dialog of the
@@ -1683,7 +1721,7 @@ mod tests {
     use super::{
         DialogAnswer, DialogButton, DialogCore, DialogEffect, DialogId, DialogInput,
         DialogPlacement, Dialogs, EndWatch, GameView, HelpNavigation, HelpPart,
-        LARGEST_RANDOM_SEED, NewWorld, PageScroll, SEED_DIGITS, about_notices, about_notices_with,
+        LARGEST_RANDOM_SEED, NewWorld, PageScroll, SEED_DIGITS, about_notices,
         dialog_answer_for_chord, dialog_key, dialog_placement, end_screen, help_paragraphs,
         message_lines, message_paragraphs, reflow_notices, shown_world_size,
     };
@@ -2492,26 +2530,5 @@ mod tests {
         dialogs.open(&mut core, &mut stack, DialogId::About, T);
         assert_eq!(dialogs.notices(), first);
         assert_eq!(first, about_notices());
-    }
-
-    #[test]
-    fn about_shows_the_notice_of_the_title_art_first_and_once() {
-        let mut core = FakeCore::default();
-        let mut stack = ScreenStack::new();
-        let mut dialogs = Dialogs::new();
-        dialogs.open(&mut core, &mut stack, DialogId::About, T);
-        assert!(!dialogs.notices().contains("Logo notice."));
-        dialogs.answer(
-            &mut core,
-            &mut stack,
-            DialogId::About,
-            DialogAnswer::Close,
-            T,
-        );
-        dialogs.set_art_notice("Logo notice.");
-        dialogs.open(&mut core, &mut stack, DialogId::About, T);
-        assert!(dialogs.notices().starts_with("Logo notice.\n\n"));
-        assert_eq!(dialogs.notices().matches("Logo notice.").count(), 1);
-        assert_eq!(dialogs.notices(), about_notices_with("Logo notice."));
     }
 }

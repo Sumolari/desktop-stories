@@ -98,8 +98,16 @@ struct Prefix {
 /// The most kept pictures of lower parts: one 1080p picture takes 8 MB.
 const MAX_LEVELS: usize = 3;
 
-/// The most layers that [`LayerCache`] keeps: the journal cover and its sections.
-const MAX_CACHED_LAYERS: usize = 8;
+/// The most layers that [`LayerCache`] keeps: the journal cover and its sections, the pause
+/// menu, and the dialogs. Of a scene larger than 1080p, where a layer takes more than 8 MB, it
+/// keeps fewer.
+const fn most_cached_layers((width, height): (u32, u32)) -> usize {
+    if width as u64 * height as u64 > 1920 * 1080 {
+        8
+    } else {
+        12
+    }
+}
 
 /// The drawn layers with a [`CacheKey`] (`Layer::cache`), at the scene size: a layer with a
 /// kept key draws as its picture, with no work for its items. The least used goes first.
@@ -146,7 +154,7 @@ impl LayerCache {
             let entry = self.entries.swap_remove(at);
             gone.push((entry.view, entry.size));
         }
-        if self.entries.len() >= MAX_CACHED_LAYERS
+        if self.entries.len() >= most_cached_layers(size)
             && let Some(oldest) = (0..self.entries.len()).min_by_key(|&at| self.entries[at].used)
         {
             let entry = self.entries.swap_remove(oldest);
@@ -921,17 +929,23 @@ impl GpuRenderer {
             .iter()
             .filter_map(|part| Some((part, part.bounds.intersection(&area)?)))
             .all(|(part, bounds)| {
-                part.items
-                    .iter()
-                    .enumerate()
-                    .all(|(index, item)| match item {
+                let mut skipped = 0;
+                part.items.iter().enumerate().all(|(index, item)| {
+                    if skip_in_kept_layer(item, &mut skipped) {
+                        return true;
+                    }
+                    match item {
                         DrawItem::Backdrop(_) => false,
                         DrawItem::PushLayer(layer) => match layer.cache {
-                            Some(key) => self.cached_layers.contains(key, size),
+                            Some(key) => {
+                                skipped = 1;
+                                self.cached_layers.contains(key, size)
+                            }
                             None => layer_area(&part.items[index..], bounds, scene, text).is_some(),
                         },
                         _ => true,
-                    })
+                    }
+                })
             })
     }
 
@@ -1719,7 +1733,7 @@ impl Renderer for GpuRenderer {
         let (mut root, stencil, area, target_size) = match area {
             Some((area, from)) => {
                 first = from;
-                self.part_target(area, limit, false)
+                self.part_target(area, limit, true)
             }
             None => (
                 Target {
@@ -2293,14 +2307,16 @@ impl GpuRenderer {
         }
         if let Some(next) = self.next_level.take() {
             let top = self.levels.last().map_or(0, |prefix| prefix.parts.len());
-            let under = next.parts.len() - 1;
+            let under = next.parts.iter().position(is_blur).unwrap_or(0);
             if fits(&next) && next.parts.len() > top {
                 self.push_level(next);
             } else if (next.width, next.height) == size
                 && under < scene.parts.len()
                 && scene.parts[..under] == next.parts[..under]
             {
-                // The parts under its blur still show (the pause menu): it may come next.
+                // The game under its blurs still shows (under the pause menu, or under Options
+                // with its lifted control, which goes down when a dialog opens): it may come
+                // next.
                 self.next_level = Some(next);
             } else {
                 self.spares.give(next.view, (next.width, next.height));
@@ -2428,13 +2444,13 @@ impl GpuRenderer {
     }
 
     /// For a scene with a part of one blur over other parts (`Ui` splits the blur of a
-    /// screen into a part of its own): the count of the parts up to that blur, and those
+    /// screen into a part of its own): the count of the parts up to the last such blur, and those
     /// parts when no level, no next level and no queued level holds them yet.
     fn level_to_warm(&self, scene: &Scene) -> (usize, Option<Vec<Part>>) {
         let Some(blur) = scene
             .parts
             .iter()
-            .position(|part| matches!(part.items.as_slice(), [DrawItem::Backdrop(_)]))
+            .rposition(is_blur)
             .filter(|&blur| blur > 0)
         else {
             return (0, None);
@@ -2673,6 +2689,11 @@ fn describe(step: &Step, plain: bool) -> String {
         texture.height(),
         kinds.join(" ")
     )
+}
+
+/// A part of one blur (`Ui` splits the blur of a screen into a part of its own).
+fn is_blur(part: &Part) -> bool {
+    matches!(part.items.as_slice(), [DrawItem::Backdrop(_)])
 }
 
 /// The count of the parts of `scene` up to the last part with a backdrop under its top part
@@ -2977,6 +2998,70 @@ mod tests {
             .max()
             .unwrap_or(0);
         assert!(worst <= 1, "a channel differs by {worst}");
+    }
+
+    /// The picture under a dialog over Options has the lifted control down. A frame of Options
+    /// with the control up must not drop it: Load game then drew it in its first frame, which
+    /// came 40 ms late on the Apple TV HD.
+    #[test]
+    fn a_frame_of_options_keeps_the_picture_under_its_next_dialog() {
+        let Some(mut gpu) = gpu() else {
+            return;
+        };
+        let rect = IntRect::new(0, 0, 32, 24);
+        let part = |id, item| Part {
+            id: PartId(id),
+            bounds: rect,
+            items: vec![item],
+        };
+        let fill = |id, color| {
+            let rect = IntRect::new(4, 4, 8, 8);
+            part(id, DrawItem::FillRect { rect, color })
+        };
+        let blur = |id| {
+            let tint = Rgba {
+                a: 40,
+                ..Rgba::rgb(0, 0, 0)
+            };
+            let blur = da_ui_model::Backdrop {
+                rect,
+                sigma: 4.0,
+                tint,
+            };
+            part(id, DrawItem::Backdrop(blur))
+        };
+        let scene = |parts| Scene {
+            parts,
+            ..Scene::new(32, 24)
+        };
+        let options = |game, lifted| {
+            scene(vec![
+                fill(1, Rgba::rgb(game, 30, 40)),
+                blur(10),
+                fill(2, Rgba::rgb(0, 0, 200)),
+                fill(3, Rgba::rgb(0, lifted, 0)),
+            ])
+        };
+        let damage = Damage::full(32, 24);
+        gpu.render(&options(200, 90), &damage).expect("a frame");
+        let dialog = scene(vec![
+            fill(1, Rgba::rgb(200, 30, 40)),
+            blur(10),
+            fill(2, Rgba::rgb(0, 90, 200)),
+            blur(11),
+            fill(4, Rgba::rgb(200, 200, 0)),
+        ]);
+        gpu.warm(&dialog);
+        while gpu.warm_step() {}
+        gpu.render(&options(200, 99), &damage).expect("a frame");
+        assert!(gpu.next_level.is_some(), "the game is the same");
+        gpu.render(&dialog, &damage).expect("a frame");
+        assert!(gpu.next_level.is_none(), "the dialog took it");
+        gpu.warm(&options(200, 90));
+        gpu.warm(&dialog);
+        while gpu.warm_step() {}
+        gpu.render(&options(10, 90), &damage).expect("a frame");
+        assert!(gpu.next_level.is_none(), "the game changed");
     }
 
     /// The pause menu blurs the game that the frame shows, after a frame of a part of it: the

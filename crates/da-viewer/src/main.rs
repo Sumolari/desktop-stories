@@ -52,11 +52,7 @@ fn main() -> ExitCode {
 fn run() -> Result<(), Box<dyn Error>> {
     let mut options = Options::read(std::env::args().skip(1), cfg!(debug_assertions))?;
     if options.notices {
-        println!(
-            "{}\n\n{}",
-            da_title_logo::NOTICE.trim(),
-            da_frontend::notices()
-        );
+        println!("{}", da_frontend::notices());
         return Ok(());
     }
     // A touch gives only touch events, and a pen only mouse events.

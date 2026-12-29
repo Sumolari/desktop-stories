@@ -343,7 +343,7 @@ final class PerfLog {
 /// measures the frames of each step and logs them (`perf-journal:` lines). The steps and
 /// their start times in seconds are in `steps`. `--perf-screens`: the same for Options
 /// and Help (`perf-screens:` lines), and `--perf-dialogs` for New game, Load game, Save
-/// and About (`perf-dialogs:` lines). `--perf-pictures` writes a picture of each screen
+/// and About (`perf-dialogs:` lines); `--perf-options-dialogs` opens them over Options. `--perf-pictures` writes a picture of each screen
 /// that opened to Caches (`perf-<step>.png`); the times are then not valid. The work of a frame does not count the wait for a free
 /// drawable (the display and the GPU are behind); `wait` gives it. `--perf-gpu` also
 /// waits for the GPU after each draw and gives its time (`gpu`); `--perf-passes` gives the
@@ -391,13 +391,17 @@ final class PerfScript {
         Step(name: "end", start: 46.5, press: nil, thumb: nil),
     ]
 
-    private static let dialogSteps: [Step] = {
+    /// The dialogs, opened over the game, or over Options as the Siri Remote opens them.
+    private static func dialogSteps(overOptions: Bool) -> [Step] {
         let dialogs: [(String, UiMenuCommand)] = [
             ("new game", .newGame), ("load game", .open), ("save", .save), ("about", .about),
         ]
         var steps = [Step(name: "game, no input", start: 0, press: nil, thumb: nil)]
+        if overOptions {
+            steps.append(Step(name: "options", start: 5, press: nil, thumb: nil, menu: .options))
+        }
         for (index, (name, menu)) in dialogs.enumerated() {
-            let start = 4 + 8 * Double(index)
+            let start = 7 + 8 * Double(index)
             steps += [
                 Step(name: "\(name) open", start: start, press: nil, thumb: nil, menu: menu),
                 Step(name: "\(name), swipes down", start: start + 2, press: nil,
@@ -407,8 +411,8 @@ final class PerfScript {
                 Step(name: "\(name) close", start: start + 6, press: Slot.menu, thumb: nil),
             ]
         }
-        return steps + [Step(name: "end", start: 36, press: nil, thumb: nil)]
-    }()
+        return steps + [Step(name: "end", start: 39, press: nil, thumb: nil)]
+    }
 
     private static let id = "Siri Remote (1st generation)"
     /// The W3C slots of the remote buttons.
@@ -490,7 +494,12 @@ final class PerfScript {
             return PerfScript(game: game, steps: screenSteps, label: "perf-screens")
         }
         if arguments.contains("--perf-dialogs") {
-            return PerfScript(game: game, steps: dialogSteps, label: "perf-dialogs")
+            return PerfScript(
+                game: game, steps: dialogSteps(overOptions: false), label: "perf-dialogs")
+        }
+        if arguments.contains("--perf-options-dialogs") {
+            return PerfScript(
+                game: game, steps: dialogSteps(overOptions: true), label: "perf-dialogs")
         }
         return nil
         #else

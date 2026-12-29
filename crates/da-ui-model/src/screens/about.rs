@@ -138,9 +138,13 @@ impl AboutScreen {
         &self.focus_order
     }
 
-    /// Forgets the view state; call it when About opens.
+    /// Forgets the view state; call it when About opens. The lines of the notices stay: their
+    /// wrap is most of the work of the first build.
     pub fn reset(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            lines: std::mem::take(&mut self.lines),
+            ..Self::default()
+        };
     }
 
     /// The panel, the license link, the notices box and the accessibility nodes.
@@ -331,16 +335,19 @@ impl AboutScreen {
             ..josefin(NOTICE_FONT, k)
         };
         let inner_w = (rect.width - 28.0 * k).max(1.0);
-        if self.lines.width.to_bits() != inner_w.to_bits()
-            || self.lines.k.to_bits() != k.to_bits()
-            || self.lines.length != view.notices.len()
-        {
-            self.lines = Lines {
-                width: inner_w,
-                k,
-                length: view.notices.len(),
-                text: wrap_pre(view.notices, inner_w, &style, painter),
-            };
+        let lines_fit = self.lines.width.to_bits() == inner_w.to_bits()
+            && self.lines.k.to_bits() == k.to_bits()
+            && self.lines.length == view.notices.len();
+        if !lines_fit {
+            let text = wrap_pre(view.notices, inner_w, &style, painter);
+            if painter.real_widths() {
+                self.lines = Lines {
+                    width: inner_w,
+                    k,
+                    length: view.notices.len(),
+                    text,
+                };
+            }
         }
         let line_h = NOTICE_LINE * k;
         #[expect(clippy::cast_precision_loss, reason = "line counts are small")]
@@ -570,7 +577,8 @@ fn focus_ring(rect: RectF, k: f32) -> DrawItem {
 }
 
 /// The lines of `text` in `width` as CSS `white-space: pre-wrap` shows them: the line ends
-/// stay, the spaces at the start of a line stay, and a long line breaks at spaces.
+/// stay, the spaces at the start of a line stay, and a long line breaks at spaces. All ASCII
+/// characters of the monospace font have the width of its space.
 #[must_use]
 pub fn wrap_pre<M: TextMeasure + ?Sized>(
     text: &str,
@@ -579,6 +587,15 @@ pub fn wrap_pre<M: TextMeasure + ?Sized>(
     measure: &M,
 ) -> Vec<String> {
     let space = measure.width(" ", style);
+    let width_of = |text: &str| {
+        if style.family == FontFamily::Mono && text.is_ascii() {
+            #[expect(clippy::cast_precision_loss, reason = "a word is short")]
+            let count = text.len() as f32;
+            count * space
+        } else {
+            measure.width(text, style)
+        }
+    };
     let mut lines = Vec::new();
     for raw in text.split('\n') {
         let words = raw.trim_start();
@@ -591,11 +608,11 @@ pub fn wrap_pre<M: TextMeasure + ?Sized>(
         let mut used = if indent.is_empty() {
             0.0
         } else {
-            measure.width(indent, style)
+            width_of(indent)
         };
         let mut has_word = false;
         for word in words.split(' ').filter(|word| !word.is_empty()) {
-            let word_w = measure.width(word, style);
+            let word_w = width_of(word);
             if has_word && used + space + word_w > width {
                 lines.push(std::mem::take(&mut line));
                 used = 0.0;
