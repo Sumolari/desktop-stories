@@ -2688,6 +2688,11 @@ fn journal_warms_up_once_before_its_first_open(
         shows_text(&pause, da_i18n::text("dialog-resume")),
         "the pause menu warms first"
     );
+    let (_, _, options) = warms.remove(0);
+    assert!(
+        shows_text(&options, da_i18n::text("options-title")),
+        "then Options warms"
+    );
     let lengths: Vec<usize> = warms.iter().map(|(_, length, _)| *length).collect();
     let mut unique = lengths.clone();
     unique.dedup();
@@ -3164,6 +3169,7 @@ mod siri_remote {
         }
         assert!(!play.journal().is_empty(), "the journal has lines");
         // The warm-up of the pause menu comes first.
+        let hud: std::collections::HashSet<String> = measured.borrow().iter().cloned().collect();
         assert!(ui.frame(&mut play, ms(520)).warm.is_some());
         let mut warm = 0;
         for time in (600..4000).step_by(16) {
@@ -3177,7 +3183,7 @@ mod siri_remote {
             let new: Vec<String> = measured
                 .borrow()
                 .iter()
-                .filter(|text| !shaped.contains(text.as_str()))
+                .filter(|text| !shaped.contains(text.as_str()) && !hud.contains(*text))
                 .cloned()
                 .collect();
             assert!(
@@ -3340,6 +3346,53 @@ mod siri_remote {
         assert_eq!(ui.screens(), [ScreenId::Dialog(DialogId::Pause)]);
         let opened = Arc::clone(&ui.previous.as_ref().expect("a scene").0);
         assert_eq!(panel_key(&opened.parts), Some(warmed));
+    }
+
+    /// Options opens with the picture that its warm-up drew, as a popover and on tvOS; a
+    /// change of its state draws it with no picture.
+    #[test]
+    #[ignore = "needs the original game files in binary/"]
+    fn options_open_with_the_picture_of_their_warm_up() {
+        use crate::input::gamepad_ids::RemoteKind;
+        use crate::screens::options_view::PART;
+        let root = da_test_data::INDY_SPANISH.folder();
+        let read = |name: &str| std::fs::read(root.join(name)).unwrap();
+        let picture = |parts: &[crate::Part]| {
+            parts
+                .iter()
+                .filter(|part| part.id == PART)
+                .flat_map(|part| &part.items)
+                .find_map(|item| match item {
+                    DrawItem::PushLayer(layer) => layer.cache,
+                    _ => None,
+                })
+        };
+        for remote in [None, Some(RemoteKind::Clickpad)] {
+            let game = da_formats::GameData::from_bytes(&read("desktop.da_"), &read("deskadv.ex_"))
+                .unwrap();
+            let mut play = Play::new(game, 0);
+            play.start_world().unwrap();
+            let mut ui = ui(Viewport::new(1440.0, 900.0, 1.0));
+            ui.set_tv_stand_in(remote);
+            if remote.is_some() {
+                // The first input of the remote changes the prompts of a dialog.
+                press(&mut ui, &mut play, DOWN, 0);
+            }
+            let warmed = (20..1000)
+                .step_by(16)
+                .filter_map(|time| ui.frame(&mut play, ms(time)).warm)
+                .find_map(|warm| picture(&warm.parts));
+            assert!(warmed.is_some(), "{remote:?}: a warm-up of Options");
+            if remote.is_some() {
+                press(&mut ui, &mut play, BACK, 1010);
+            }
+            ui.open_options(&mut play, ms(1100));
+            let opened = ui.frame(&mut play, ms(1100)).scene.expect("a scene");
+            assert_eq!(picture(&opened.parts), warmed, "{remote:?}");
+            press(&mut ui, &mut play, DOWN, 1200);
+            let moved = Arc::clone(&ui.previous.as_ref().expect("a scene").0);
+            assert_eq!(picture(&moved.parts), None, "{remote:?}: the focus moved");
+        }
     }
 
     fn lift_a_journal_tab(mut ui: Ui, mut play: Play, frame_graph: bool) -> (Ui, Play) {

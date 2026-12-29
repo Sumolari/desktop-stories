@@ -59,7 +59,7 @@ pub(super) fn hud_state(play: &Play, ui: &Ui) -> HudState {
         map_tile: play.map_item().unwrap_or(0),
         map_available: play.has_map(),
         muted: play.muted(),
-        paused: play.paused(),
+        paused: play.paused() && !ui.paused_by_page(),
         saved: None,
         push_mode: ui.remote_push_mode(),
         push_hold: None,

@@ -145,6 +145,17 @@ enum Prepared {
     NoThread,
 }
 
+/// The scene size and the input that a dialog of the warm-up is for.
+type SceneKey = ((u32, u32), InputKind);
+
+/// What a frame has of the warm-up of Options (`Ui::warm_options`).
+pub(super) enum OptionsWarmUp {
+    /// Its texts are not shaped yet.
+    Waits,
+    Draws(Vec<Part>),
+    Done,
+}
+
 /// The painter of a build that gives the texts that its painter has no shape of to
 /// [`TextMeasure::prepare`] (see `Ui::prepare_step`): their widths are 0, and the texts
 /// with a shape have their widths.
@@ -424,7 +435,12 @@ pub(super) struct Modal {
     pub(super) last_own_focus: Option<OwnFocus>,
     /// The scene size and the input of the last warm-up of the pause menu
     /// (`Ui::warm_pause`).
-    pause_warmed: Option<((u32, u32), InputKind)>,
+    pause_warmed: Option<SceneKey>,
+    /// The scene size and the input of the last warm-up of Options, and the next round of its
+    /// text step, or `None` at its end (`Ui::warm_options`).
+    options_warmed: Option<(SceneKey, Option<usize>)>,
+    /// The items of the picture of that warm-up (`Ui::keep_pictures`).
+    options_picture: Vec<DrawItem>,
     /// The world and the time of its first frame with no screen (`Ui::warm_scene`).
     pub(super) warm_from: Option<(Option<i32>, Duration)>,
     /// The journal length, and the time when it became this length.
@@ -503,6 +519,15 @@ struct PageDrag {
     start: PointF,
     last_y: f32,
     moving: bool,
+}
+
+impl Modal {
+    /// `part` is Options as its warm-up drew it.
+    pub(super) fn shows_warm_options(&self, part: &Part) -> bool {
+        part.id == options_view::PART
+            && !self.options_picture.is_empty()
+            && part.items[super::over_backdrop(&part.items)..] == self.options_picture
+    }
 }
 
 impl Ui {
@@ -667,6 +692,14 @@ impl Ui {
             self.modal.page_pause = PagePause::None;
             play.set_paused(false, time);
         }
+    }
+
+    /// Help, About or Options made the pause ([`Self::pause_for_pages`]). Its blur of the
+    /// window hides the blur of the play area and the badge "Paused", so the HUD leaves them
+    /// out: the game under the page is then as the last frame shows it, and the renderer
+    /// makes one blur in place of two (`GpuRenderer::prepare_backdrop`).
+    pub(super) fn paused_by_page(&self) -> bool {
+        self.modal.page_pause == PagePause::Paused
     }
 
     /// Opens Options (the Options item of an app menu).
@@ -1345,13 +1378,7 @@ impl Ui {
         }
         self.modal.pause_warmed = Some(key);
         let (back_prompt, second_prompt, extras) = self.dialog_inputs(play, input);
-        // On the TV layout the pause menu opens with the Siri Remote, so with the focus look,
-        // also before an input of the remote turns it on: the panel picture of the warm-up
-        // then has the key of the menu that opens (`Self::keep_pictures`).
-        let look = self.focus_look.or_else(|| {
-            (layout.kind == crate::layout::LayoutKind::TvRails)
-                .then(crate::focus_look::FocusLook::default)
-        });
+        let look = self.look_to_warm(layout);
         let ctx = SheetCtx {
             layout,
             painter: self.painter.as_ref(),
@@ -1374,6 +1401,88 @@ impl Ui {
         crate::focus_look::resolve(&mut parts, look);
         self.keep_pictures(&mut parts, true);
         Some(parts)
+    }
+
+    /// The focus look of a screen that opens. On the TV layout the screens open with the Siri
+    /// Remote, so with the focus look, also before an input of the remote turns it on: the
+    /// panel picture of the warm-up then has the key of the menu that opens
+    /// (`Self::keep_pictures`).
+    fn look_to_warm(&self, layout: &Layout) -> Option<crate::focus_look::FocusLook> {
+        self.focus_look.or_else(|| {
+            (layout.kind == crate::layout::LayoutKind::TvRails)
+                .then(crate::focus_look::FocusLook::default)
+        })
+    }
+
+    /// A step of the warm-up of Options, as [`Self::warm_pause`] and after it: Options opened
+    /// in 160 ms on the Apple TV HD. The first steps have its texts shaped away from this
+    /// thread, as [`Self::prepare_step`] does for the journal.
+    pub(super) fn warm_options(
+        &mut self,
+        play: &Play,
+        layout: &Layout,
+        input: InputKind,
+        size: (u32, u32),
+    ) -> OptionsWarmUp {
+        let key = (size, input);
+        let round = match self.modal.options_warmed {
+            Some((warmed, None)) if warmed == key => return OptionsWarmUp::Done,
+            Some((warmed, Some(round))) if warmed == key => round,
+            _ => 0,
+        };
+        if !self.screens().is_empty() {
+            return OptionsWarmUp::Done;
+        }
+        if round > 0 && self.painter.preparing() {
+            return OptionsWarmUp::Waits;
+        }
+        if round < PREPARE_ROUNDS {
+            let notes = PrepareNotes::new();
+            let painter = Preparer {
+                painter: self.painter.as_ref(),
+                notes: &notes,
+            };
+            let _ = self.options_to_warm(play, layout, input, &painter);
+            if notes.sent.get() && notes.all.get() {
+                self.modal.options_warmed = Some((key, Some(round + 1)));
+                return OptionsWarmUp::Waits;
+            }
+        }
+        self.modal.options_warmed = Some((key, None));
+        let mut parts = vec![self.options_to_warm(play, layout, input, self.painter.as_ref())];
+        self.paint_screen(&mut parts[0], ScreenId::Options, layout);
+        crate::focus_look::resolve(&mut parts, self.look_to_warm(layout));
+        let items = &parts[0].items;
+        self.modal.options_picture = items[super::over_backdrop(items)..].to_vec();
+        self.keep_pictures(&mut parts, false);
+        OptionsWarmUp::Draws(parts)
+    }
+
+    /// Options as it opens, built with `painter`.
+    fn options_to_warm(
+        &self,
+        play: &Play,
+        layout: &Layout,
+        input: InputKind,
+        painter: &dyn HudPainter,
+    ) -> Part {
+        let (back_prompt, second_prompt, _) = self.dialog_inputs(play, input);
+        let ctx = SheetCtx {
+            layout,
+            painter,
+            placement: dialog_placement(Some(layout.options_popup)),
+            focus: None,
+            hover: None,
+            continue_prompt: None,
+            back_prompt,
+            second_prompt,
+            focus_look: self.look_to_warm(layout),
+            hologram: self.is_hologram(ScreenId::Options, layout),
+        };
+        let mut page = self.modal.options.clone();
+        page.reset();
+        let state = self.previous.as_ref().map(|(_, state, ..)| state);
+        self.options_out(play, &mut page, &ctx, state).part
     }
 
     /// The states of the journal for the warm-up, the likely first. Closed: each section, the
@@ -1629,6 +1738,46 @@ impl Ui {
         }
     }
 
+    /// A build of Options from the state of `page`.
+    fn options_out(
+        &self,
+        play: &Play,
+        page: &mut OptionsPage,
+        ctx: &SheetCtx<'_>,
+        state: Option<&HudState>,
+    ) -> help::PageOut {
+        let values = OptionsValues::read(play);
+        let sound_font_note = self.modal.sound_font_note.as_ref().map(SoundFontNote::text);
+        // A popover under the Options button, except on tvOS (no pointer).
+        let popover = ctx.layout.kind != crate::layout::LayoutKind::TvRails
+            && ctx.placement == crate::dialogs::DialogPlacement::Popup;
+        let opener = state
+            .filter(|_| popover)
+            .and_then(|state| crate::hud::title::options_opener(state, &ctx.draw()));
+        let pad_id = self.tracker.gamepad_id();
+        page.build(&OptionsView {
+            sheet: ctx,
+            values: &values,
+            table: play.binding_table(),
+            key_style: self.platform.key_style(),
+            connected: (!pad_id.is_empty()).then(|| self.pad_family(pad_id)),
+            sound_font_note: sound_font_note.as_deref(),
+            automatic_language: self.automatic_language(play),
+            seed: play.world_seed(),
+            jedi_items: &play.jedi_items(),
+            copy: self.platform != super::Platform::TvOs,
+            // On tvOS, Share files shows the game files.
+            files: self.game_files.is_some() && !self.platform.needs_file_server(),
+            share: self.platform.has_file_server(),
+            quit: self.platform.can_quit(),
+            minimize: self.platform.can_minimize(),
+            copied: self.modal.seed_copied_until.is_some(),
+            opener: opener
+                .as_ref()
+                .map(|(rect, items)| (*rect, items.as_slice())),
+        })
+    }
+
     #[expect(clippy::too_many_lines, reason = "one arm for each kind of screen")]
     fn build_screens_once(
         &mut self,
@@ -1645,10 +1794,7 @@ impl Ui {
             return;
         };
         let input = state.input;
-        let table = play.binding_table();
-        let pad_id = self.tracker.gamepad_id();
-        let family = self.pad_family(pad_id);
-        let connected = (!pad_id.is_empty()).then_some(family);
+        let family = self.pad_family(self.tracker.gamepad_id());
         let key_style = self.platform.key_style();
         let (back_prompt, second_prompt, extras) = self.dialog_inputs(play, input);
         self.follow_save_focus();
@@ -1701,35 +1847,9 @@ impl Ui {
                     (built.part, built.hits, built.node, built.focus)
                 }
                 ScreenId::Options => {
-                    let values = OptionsValues::read(play);
-                    let sound_font_note =
-                        self.modal.sound_font_note.as_ref().map(SoundFontNote::text);
-                    // A popover under the Options button, except on tvOS (no pointer).
-                    let opener = (layout.kind != crate::layout::LayoutKind::TvRails
-                        && ctx.placement == crate::dialogs::DialogPlacement::Popup)
-                        .then(|| crate::hud::title::options_opener(state, &ctx.draw()))
-                        .flatten();
-                    let built = self.modal.options.build(&OptionsView {
-                        sheet: &ctx,
-                        values: &values,
-                        table,
-                        key_style,
-                        connected,
-                        sound_font_note: sound_font_note.as_deref(),
-                        automatic_language: self.automatic_language(play),
-                        seed: play.world_seed(),
-                        jedi_items: &play.jedi_items(),
-                        copy: self.platform != super::Platform::TvOs,
-                        // On tvOS, Share files shows the game files.
-                        files: self.game_files.is_some() && !self.platform.needs_file_server(),
-                        share: self.platform.has_file_server(),
-                        quit: self.platform.can_quit(),
-                        minimize: self.platform.can_minimize(),
-                        copied: self.modal.seed_copied_until.is_some(),
-                        opener: opener
-                            .as_ref()
-                            .map(|(rect, items)| (*rect, items.as_slice())),
-                    });
+                    let mut page = std::mem::take(&mut self.modal.options);
+                    let built = self.options_out(play, &mut page, &ctx, Some(state));
+                    self.modal.options = page;
                     (built.part, built.hits, built.node, built.focus)
                 }
                 ScreenId::Dialog(DialogId::Help) => {

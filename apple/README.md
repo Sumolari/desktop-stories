@@ -71,10 +71,12 @@ The app does not include the files of the original game.
   choice. It keeps the chosen files in an empty test folder (`TestGameFiles`), which the
   next run with the argument empties again.
 
-## Debug snapshot (macOS and iOS)
+## Debug snapshot
 
 A debug build writes the frame to a PNG file when `DA_SNAPSHOT` names the file, 4 seconds
-after the first frame (`DA_SNAPSHOT_DELAY` changes the delay in ms):
+after the first frame (`DA_SNAPSHOT_DELAY` changes the delay in ms). A name with no `/` at its
+start goes into the Caches folder of the app: use that on a real iPhone or Apple TV, where each
+install gives the app a new folder. The log names the file, or the step that failed.
 
 ```sh
 DA_SNAPSHOT=/tmp/frame.png NSUnbufferedIO=YES \
@@ -90,6 +92,10 @@ SIMCTL_CHILD_DA_SNAPSHOT=/tmp/frame.png xcrun simctl launch --console-pty booted
 
 The GPU of the simulator does not meet WebGPU, so there the CPU draws (see
 `crates/da-ffi/src/ui.rs`). Real devices draw with the GPU.
+
+On tvOS the arguments `--perf-journal`, `--perf-screens` and `--perf-dialogs` open the screens
+with a scripted remote and log their frame times (`apple/Common/Bench.swift`). With
+`--perf-pictures` each screen also writes a picture into Caches.
 
 ## Autosave
 

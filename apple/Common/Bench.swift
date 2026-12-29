@@ -342,7 +342,9 @@ final class PerfLog {
 /// focus to the tabs, holds and moves the thumb, and swipes over the tabs, while the app
 /// measures the frames of each step and logs them (`perf-journal:` lines). The steps and
 /// their start times in seconds are in `steps`. `--perf-screens`: the same for Options
-/// and Help (`perf-screens:` lines). The work of a frame does not count the wait for a free
+/// and Help (`perf-screens:` lines), and `--perf-dialogs` for New game, Load game, Save
+/// and About (`perf-dialogs:` lines). `--perf-pictures` writes a picture of each screen
+/// that opened to Caches (`perf-<step>.png`); the times are then not valid. The work of a frame does not count the wait for a free
 /// drawable (the display and the GPU are behind); `wait` gives it. `--perf-gpu` also
 /// waits for the GPU after each draw and gives its time (`gpu`); `--perf-passes` gives the
 /// GPU time of each pass of the slow frames (`perf-passes:` lines). The frame rate can then
@@ -381,14 +383,39 @@ final class PerfScript {
         Step(name: "help, no input", start: 25, press: nil, thumb: nil),
         Step(name: "help, swipes up", start: 28, press: nil, thumb: swipes(down: false)),
         Step(name: "help, swipes down", start: 34, press: nil, thumb: swipes(down: true)),
-        Step(name: "end", start: 40, press: nil, thumb: nil),
+        Step(name: "help close", start: 40, press: Slot.menu, thumb: nil),
+        Step(name: "pause menu", start: 42, press: Slot.menu, thumb: nil),
+        // From the first item the focus goes around to the last one, Options.
+        Step(name: "focus to Options", start: 43.5, press: Slot.up, thumb: nil),
+        Step(name: "options from pause open", start: 44.5, press: Slot.press, thumb: nil),
+        Step(name: "end", start: 46.5, press: nil, thumb: nil),
     ]
+
+    private static let dialogSteps: [Step] = {
+        let dialogs: [(String, UiMenuCommand)] = [
+            ("new game", .newGame), ("load game", .open), ("save", .save), ("about", .about),
+        ]
+        var steps = [Step(name: "game, no input", start: 0, press: nil, thumb: nil)]
+        for (index, (name, menu)) in dialogs.enumerated() {
+            let start = 4 + 8 * Double(index)
+            steps += [
+                Step(name: "\(name) open", start: start, press: nil, thumb: nil, menu: menu),
+                Step(name: "\(name), swipes down", start: start + 2, press: nil,
+                     thumb: swipes(down: true)),
+                Step(name: "\(name), swipes up", start: start + 4, press: nil,
+                     thumb: swipes(down: false)),
+                Step(name: "\(name) close", start: start + 6, press: Slot.menu, thumb: nil),
+            ]
+        }
+        return steps + [Step(name: "end", start: 36, press: nil, thumb: nil)]
+    }()
 
     private static let id = "Siri Remote (1st generation)"
     /// The W3C slots of the remote buttons.
     private enum Slot {
         static let press = 0
         static let menu = 9
+        static let up = 12
         static let down = 13
     }
     private static let journalSteps: [Step] = [
@@ -462,6 +489,9 @@ final class PerfScript {
         if arguments.contains("--perf-screens") {
             return PerfScript(game: game, steps: screenSteps, label: "perf-screens")
         }
+        if arguments.contains("--perf-dialogs") {
+            return PerfScript(game: game, steps: dialogSteps, label: "perf-dialogs")
+        }
         return nil
         #else
         return nil
@@ -492,6 +522,13 @@ final class PerfScript {
         workStart = now
         while index + 1 < steps.count, seconds >= steps[index + 1].start {
             report()
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--perf-pictures"),
+               steps[index].name.hasSuffix("open") {
+                let name = steps[index].name.replacingOccurrences(of: " ", with: "-")
+                GameSession.writeSnapshot(of: game, to: "perf-\(name).png")
+            }
+            #endif
             // The report is not work of the frame.
             workStart = GameSession.now
             index += 1

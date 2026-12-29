@@ -352,14 +352,31 @@ final class GameSession {
         guard !snapshotDone, let path = Self.snapshotPath else { return }
         let start = started ?? now
         started = start
-        guard now - start >= Self.snapshotDelay, let frame = game.uiSnapshot() else { return }
+        guard now - start >= Self.snapshotDelay else { return }
         snapshotDone = true
-        guard let image = Self.image(frame),
+        Self.writeSnapshot(of: game, to: path)
+    }
+
+    /// Writes the last frame to the PNG file `path`; a path with no `/` at its start is in
+    /// Caches, the only folder of a real Apple TV where the app can write.
+    static func writeSnapshot(of game: Game, to path: String) {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let url = path.hasPrefix("/")
+            ? URL(fileURLWithPath: path) : caches.appendingPathComponent(path)
+        guard let frame = game.uiSnapshot() else {
+            print("UI: no snapshot: the renderer gives no pixels")
+            return
+        }
+        guard let image = image(frame),
               let file = CGImageDestinationCreateWithURL(
-                URL(fileURLWithPath: path) as CFURL, UTType.png.identifier as CFString, 1, nil)
-        else { return }
+                url as CFURL, UTType.png.identifier as CFString, 1, nil)
+        else {
+            print("UI: no snapshot: \(url.path) cannot be made")
+            return
+        }
         CGImageDestinationAddImage(file, image, nil)
-        print(CGImageDestinationFinalize(file) ? "UI: snapshot \(path)" : "UI: no snapshot")
+        print(CGImageDestinationFinalize(file)
+            ? "UI: snapshot \(url.path)" : "UI: no snapshot: \(url.path) cannot be written")
     }
 
     /// Debug builds: with `DA_AUDIO_PROBE`, logs the audio render calls and the loudest

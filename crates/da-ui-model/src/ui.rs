@@ -1067,17 +1067,18 @@ impl Ui {
     /// it): the GPU keeps the picture of each key ([`crate::Layer::cache`]), and draws it
     /// in the warm-ups (`Self::warm_journal`, `Self::warm_pause`). A new section then
     /// draws as one picture: on the Apple TV HD it took 40 to 60 ms to draw. The frame
-    /// that opens the pause menu then draws its panel from the picture.
+    /// that opens the pause menu then draws its panel from the picture. Options has a picture
+    /// only of the state that `Self::warm_options` drew: a picture of each move of the focus
+    /// would be more work than its draw.
     pub(super) fn keep_pictures(&mut self, parts: &mut [crate::Part], pause: bool) {
         use crate::screens::journal_view::{CHROME_PART, PART};
         for part in parts.iter_mut().filter(|part| {
-            part.id == CHROME_PART || part.id == PART || (pause && part.id == modal::PAUSE_PART)
+            part.id == CHROME_PART
+                || part.id == PART
+                || (pause && part.id == modal::PAUSE_PART)
+                || self.modal.shows_warm_options(part)
         }) {
-            let start = part
-                .items
-                .iter()
-                .rposition(|item| matches!(item, crate::DrawItem::Backdrop(_)))
-                .map_or(0, |backdrop| backdrop + 1);
+            let start = over_backdrop(&part.items);
             if start >= part.items.len() {
                 continue;
             }
@@ -1142,8 +1143,8 @@ impl Ui {
         Some((scene, damage))
     }
 
-    /// The scene of [`FrameOut::warm`] (see `Ui::warm_pause` and `Ui::warm_journal`), at the
-    /// size of the scenes of `window`. Over a screen, none in a frame that draws (`drawn`: a
+    /// The scene of [`FrameOut::warm`] (see `Ui::warm_pause`, `Ui::warm_options` and
+    /// `Ui::warm_journal`), at the size of the scenes of `window`. Over a screen, none in a frame that draws (`drawn`: a
     /// new scene, or the rise of a lift): the build of the warm-up would add to a frame of
     /// input or of an animation.
     fn warm_scene(
@@ -1177,6 +1178,17 @@ impl Ui {
                 height,
                 parts,
             });
+        }
+        match self.warm_options(play, &window.layout, input, (width, height)) {
+            modal::OptionsWarmUp::Waits => return None,
+            modal::OptionsWarmUp::Draws(parts) => {
+                return Some(Scene {
+                    width,
+                    height,
+                    parts,
+                });
+            }
+            modal::OptionsWarmUp::Done => {}
         }
         let mut parts = self.warm_journal(play, &window.layout, input, (width, height), time)?;
         self.put_under_pause_parts(&mut parts);
@@ -1852,4 +1864,12 @@ fn split_backdrops(parts: &mut Vec<crate::Part>) {
         }
         index += 1;
     }
+}
+
+/// The index of the first item over the blurs of a screen.
+fn over_backdrop(items: &[crate::DrawItem]) -> usize {
+    items
+        .iter()
+        .rposition(|item| matches!(item, crate::DrawItem::Backdrop(_)))
+        .map_or(0, |backdrop| backdrop + 1)
 }
