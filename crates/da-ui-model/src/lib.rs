@@ -806,6 +806,9 @@ pub struct Lift {
     pub radius: f32,
     pub scale: f32,
     pub px: f32,
+    /// The control is joined to a panel at its right side, at this x: it grows only to the
+    /// other sides, and draws nothing past the panel edge.
+    pub joined: Option<f32>,
     pub items: Vec<DrawItem>,
 }
 

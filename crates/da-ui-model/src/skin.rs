@@ -13,6 +13,7 @@
 use da_formats::GameKind;
 
 use crate::fog::FogTone;
+use crate::layout::Layout;
 use crate::theme::{gold, panel, text};
 use crate::{DrawItem, GradientStop, Paint, Part, Rgba};
 
@@ -35,8 +36,13 @@ const ACCENT_CHROMA: f32 = 0.42;
 
 /// Warm colors that a skin does not change: the sand and scrub of the world map
 /// (`Terrain::rgb`), the yellow Y of the Xbox gamepads, the yellow title logo
-/// (`hud::title_logo`), and the icon of Desktop Adventures (`game_icon::colored`).
-const KEPT: [[u8; 3]; 7] = [
+/// (`hud::title_logo`), the icon of Desktop Adventures (`game_icon::colored`), and the sand,
+/// the yellow signs and their dark letters on the map of the data holocron
+/// (`journal_view::holo_chart`).
+const KEPT: [[u8; 3]; 10] = [
+    [0xFF, 0xB7, 0x65],
+    [0xFF, 0xD1, 0x66],
+    [0x2B, 0x1D, 0x00],
     [0xF0, 0xEF, 0xEB],
     [0xC9, 0x8A, 0x4B],
     [0xD8, 0xA4, 0x41],
@@ -115,6 +121,15 @@ impl Skin {
             Self::Expedition => Some(GameKind::Indy),
             Self::DeepSpace => Some(GameKind::Yoda),
             Self::Neutral => None,
+        }
+    }
+
+    /// The words of the texts of the UI in this skin.
+    #[must_use]
+    pub const fn words(self) -> da_i18n::Words {
+        match self {
+            Self::DeepSpace => da_i18n::Words::Yoda,
+            Self::Expedition | Self::Neutral => da_i18n::Words::Usual,
         }
     }
 
@@ -208,6 +223,15 @@ impl Skin {
                 | DrawItem::PushLayer(_)
                 | DrawItem::PopLayer => {}
             }
+        }
+    }
+
+    /// The colors of the parts of the journal: the data holocron is a hologram.
+    pub fn paint_journal(self, items: &mut [DrawItem], layout: &Layout) {
+        if self == Self::DeepSpace {
+            crate::hologram::paint_content(items, crate::screens::sheet::unit(layout));
+        } else {
+            self.paint_items(items);
         }
     }
 

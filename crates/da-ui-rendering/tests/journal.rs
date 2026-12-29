@@ -158,36 +158,7 @@ fn fake_terrain(zone: u16) -> Option<Terrain> {
 
 /// A tile atlas with a round mark in each tile, up to tile 767.
 fn tiles() -> Texture {
-    let columns = TILES_PER_ROW as usize;
-    let rows = 24;
-    let (width, height) = (columns * TILE, rows * TILE);
-    let mut rgba = vec![0; width * height * 4];
-    for tile in 0..columns * rows {
-        #[expect(clippy::cast_possible_truncation, reason = "tile numbers are small")]
-        let shade = (tile * 37 % 200) as u8;
-        let (left, top) = ((tile % columns) * TILE, (tile / columns) * TILE);
-        for y in 0..TILE {
-            for x in 0..TILE {
-                if x.abs_diff(16) + y.abs_diff(16) > 13 {
-                    continue;
-                }
-                let at = ((top + y) * width + left + x) * 4;
-                let edge = x.abs_diff(16) + y.abs_diff(16) > 11;
-                let pixel = if edge {
-                    [0x2A, 0x1D, 0x10, 255]
-                } else {
-                    [255 - shade, 80 + shade / 2, shade, 255]
-                };
-                rgba[at..at + 4].copy_from_slice(&pixel);
-            }
-        }
-    }
-    Texture::new(
-        u32::try_from(width).unwrap(),
-        u32::try_from(height).unwrap(),
-        rgba,
-    )
-    .expect("the atlas size")
+    common::tiles(24)
 }
 
 /// How to show the journal in one test.

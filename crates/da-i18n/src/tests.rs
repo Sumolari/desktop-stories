@@ -24,6 +24,36 @@ fn both_languages_have_the_same_messages_and_no_errors() {
     assert!(!ids(Language::English).is_empty());
 }
 
+/// The ids of the messages with an attribute of `language`, each with the name of the attribute.
+fn attributes(language: Language) -> BTreeSet<(String, String)> {
+    let resource = FluentResource::try_new(language.source().to_owned())
+        .unwrap_or_else(|(_, errors)| panic!("{language:?}: {errors:?}"));
+    resource
+        .entries()
+        .filter_map(|entry| match entry {
+            Entry::Message(message) => Some(message),
+            _ => None,
+        })
+        .flat_map(|message| {
+            let id = message.id.name.to_owned();
+            let names = message.attributes.iter();
+            names.map(move |attribute| (id.clone(), attribute.id.name.to_owned()))
+        })
+        .collect()
+}
+
+#[test]
+fn yoda_stories_has_its_own_words_in_both_languages() {
+    let words = attributes(Language::English);
+    assert_eq!(words, attributes(Language::Spanish));
+    assert!(words.iter().all(|(_, name)| name == "yoda"));
+    assert_eq!(text("journal-title"), "Journal");
+    set_words(Words::Yoda);
+    assert_eq!(text("journal-title"), "Data holocron");
+    assert_eq!(text("journal-people"), "People");
+    set_words(Words::Usual);
+}
+
 #[test]
 fn the_system_languages_choose_the_first_language_of_the_ui() {
     assert_eq!(Language::negotiate(&["es-ES", "en-US"]), Language::Spanish);

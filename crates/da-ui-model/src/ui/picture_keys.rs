@@ -149,9 +149,10 @@ impl Feed for Lift {
             radius,
             scale,
             px,
+            joined,
             items,
         } = self;
-        feed!(hasher; rect, radius, scale, px, items);
+        feed!(hasher; rect, radius, scale, px, joined, items);
     }
 }
 
@@ -506,6 +507,7 @@ mod tests {
                 radius: 1.0,
                 scale: 1.1,
                 px: 2.0,
+                joined: None,
                 items,
             }))
         };

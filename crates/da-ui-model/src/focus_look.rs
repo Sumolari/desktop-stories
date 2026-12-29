@@ -65,6 +65,7 @@ pub fn wrap(
         radius,
         scale,
         px,
+        joined: None,
         items: control,
     }));
 }
@@ -142,24 +143,35 @@ fn lift(control: Lift, look: FocusLook) -> (Vec<DrawItem>, RectF) {
         radius,
         scale: full,
         px,
+        joined,
         items: control,
     } = control;
-    let mut items = Vec::with_capacity(control.len() + 2);
+    let mut items = Vec::with_capacity(control.len() + 4);
     let ease = 1.0 - (1.0 - look.rise).powi(3);
     let (pull_x, pull_y) = (look.pull.0.clamp(-1.0, 1.0), look.pull.1.clamp(-1.0, 1.0));
-    let center = rect.center();
-    let offset = PointF::new(pull_x * PULL_PX * px, pull_y * PULL_PX * px);
+    let middle = rect.center();
+    let center = joined.map_or(middle, |edge| PointF::new(edge, middle.y));
+    let pull_right = if joined.is_some() { 0.0 } else { pull_x };
+    let offset = PointF::new(pull_right * PULL_PX * px, pull_y * PULL_PX * px);
     // Few font sizes during the rise: steps of 1 %.
     let scale = ((1.0 + (full - 1.0) * ease) * 100.0).round() / 100.0;
     // The shadow has the form of the complete lift in all the rise, and only fades in: a
     // shadow of a new form or blur needs a new blurred mask, which took most of a frame of
     // the Apple TV HD.
     let complete = RectF::new(
-        center.x - rect.width * full / 2.0 + offset.x,
-        center.y - rect.height * full / 2.0 + offset.y,
+        center.x + (rect.x - center.x) * full + offset.x,
+        center.y + (rect.y - center.y) * full + offset.y,
         rect.width * full,
         rect.height * full,
     );
+    // The shadow offset, and three standard deviations of its blur (half the blur radius).
+    let area = inset(complete, -(12.0 + 1.5 * 30.0 + 2.0) * px);
+    let area = joined.map_or(area, |edge| {
+        RectF::new(area.x, area.y, edge - area.x, area.height)
+    });
+    if joined.is_some() {
+        items.push(DrawItem::PushClip(Shape::Rect(area)));
+    }
     items.push(shadow(
         SHADOW_KEY,
         round_rect(complete, radius * full),
@@ -179,7 +191,7 @@ fn lift(control: Lift, look: FocusLook) -> (Vec<DrawItem>, RectF) {
         offset,
     };
     let light = PointF::new(
-        center.x + pull_x * rect.width * 0.4,
+        middle.x + pull_x * rect.width * 0.4,
         rect.y + rect.height * (0.2 + 0.4 * pull_y.max(-0.5)),
     );
     let white = |alpha: f32| Rgba {
@@ -227,8 +239,10 @@ fn lift(control: Lift, look: FocusLook) -> (Vec<DrawItem>, RectF) {
     );
     items.push(grow.item(light));
     items.extend(control.map(|item| grow.item(item)));
-    // The shadow offset, and three standard deviations of its blur (half the blur radius).
-    (items, inset(complete, -(12.0 + 1.5 * 30.0 + 2.0) * px))
+    if joined.is_some() {
+        items.push(DrawItem::PopClip);
+    }
+    (items, area)
 }
 
 /// The rect of a shape that has one.
@@ -515,6 +529,40 @@ fn alpha_u8(alpha: f32) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The open tab of the data holocron grows away from the window that it is joined to: its
+    /// joined side stays in place for each position of the thumb.
+    #[test]
+    fn a_joined_control_keeps_its_joined_side() {
+        let rect = RectF::new(50.0, 40.0, 100.0, 40.0);
+        let control = Lift {
+            rect,
+            radius: 0.0,
+            scale: 1.12,
+            px: 2.0,
+            joined: Some(150.0),
+            items: vec![DrawItem::Fill {
+                shape: Shape::Rect(rect),
+                paint: Paint::Solid(Rgba::rgb(1, 2, 3)),
+            }],
+        };
+        for pull in [(-1.0, 0.0), (0.0, 0.0), (1.0, 0.0)] {
+            let (items, area) = lift(control.clone(), FocusLook { pull, rise: 1.0 });
+            assert!((area.x + area.width - 150.0).abs() < 0.01);
+            assert!(matches!(items.first(), Some(DrawItem::PushClip(_))));
+            assert!(matches!(items.last(), Some(DrawItem::PopClip)));
+            let grown = items.iter().find_map(|item| match item {
+                DrawItem::Fill {
+                    shape: Shape::Rect(rect),
+                    ..
+                } => Some(*rect),
+                _ => None,
+            });
+            let grown = grown.expect("the background");
+            assert!((grown.x + grown.width - 150.0).abs() < 0.01, "{grown:?}");
+            assert!(grown.x < rect.x - 10.0, "{grown:?}");
+        }
+    }
 
     #[test]
     fn the_lift_takes_the_control_to_its_own_part_larger_and_pulled() {

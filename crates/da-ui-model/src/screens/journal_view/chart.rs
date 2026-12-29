@@ -12,11 +12,14 @@ use da_frontend::{MapOverview, Terrain};
 
 use crate::hud::draw::{Ctx, Text};
 use crate::map::{CellView, EdgeMark, Ground, KeySample, SIDE, Side};
+use crate::skin::Skin;
 use crate::theme::{FontRole, gold, ink, rgba, text};
 use crate::{
     CacheKey, DrawItem, LineJoin, LinePattern, Paint, PathCmd, PointF, RectF, Rgba, Shadow, Shape,
     Stroke,
 };
+
+use super::holo_chart;
 
 /// The paper disc under the ink symbols.
 const DISC: Rgba = Rgba::rgb(0xF3, 0xE6, 0xC4);
@@ -77,6 +80,7 @@ pub fn cell_rect(origin: PointF, cell: f32, index: usize) -> RectF {
 /// The chart: the grid, the zones, the selection ring, the marks and the hero pin.
 pub fn draw_chart(items: &mut Vec<DrawItem>, chart: &Chart<'_>, ctx: &Ctx<'_>) {
     let k = ctx.s;
+    let hologram = ctx.skin() == Skin::DeepSpace;
     #[expect(clippy::cast_precision_loss, reason = "the map has 10 cells on a side")]
     let size = SIDE as f32 * chart.cell;
     let mut grid = Vec::new();
@@ -100,17 +104,29 @@ pub fn draw_chart(items: &mut Vec<DrawItem>, chart: &Chart<'_>, ctx: &Ctx<'_>) {
             chart.origin.y + at,
         )));
     }
-    items.push(DrawItem::Stroke {
-        shape: Shape::Path(grid),
-        stroke: Stroke::new(k, Paint::Solid(rgba(74, 53, 32, 0.10))),
-    });
-    for (index, view) in chart.views.iter().enumerate().take(chart.map.cells.len()) {
-        if view.zone {
-            ground(items, chart.cell_rect(index), *view, k);
+    let line = if hologram {
+        rgba(170, 226, 255, 0.45)
+    } else {
+        rgba(74, 53, 32, 0.10)
+    };
+    if chart.marks || !hologram {
+        items.push(DrawItem::Stroke {
+            shape: Shape::Path(grid),
+            stroke: Stroke::new(k, Paint::Solid(line)),
+        });
+    }
+    if hologram {
+        holo_chart::cells(items, chart, k);
+    } else {
+        for (index, view) in chart.views.iter().enumerate().take(chart.map.cells.len()) {
+            if view.zone {
+                ground(items, chart.cell_rect(index), *view, k);
+            }
         }
     }
     // The selection ring goes under the marks and the pin (W15).
-    if let Some(focus) = chart.focus.filter(|&focus| focus < chart.map.cells.len()) {
+    let focus = chart.focus.filter(|&focus| focus < chart.map.cells.len());
+    if let Some(focus) = focus.filter(|_| !hologram) {
         focus_ring(items, chart.cell_rect(focus), k);
     }
     for (index, view) in chart.views.iter().enumerate().take(chart.map.cells.len()) {
@@ -120,12 +136,19 @@ pub fn draw_chart(items: &mut Vec<DrawItem>, chart: &Chart<'_>, ctx: &Ctx<'_>) {
     }
     let hero = crate::map::hero_cell(chart.map);
     if hero < chart.map.cells.len() {
-        hero_pin(items, chart.cell_rect(hero), k);
+        hero_pin(items, chart, hero, ctx);
+    }
+    if let Some(focus) = focus.filter(|_| hologram) {
+        holo_chart::selection(items, chart.cell_rect(focus), 3.0 * k);
     }
 }
 
 /// One cell of `rect` for the map key or the bubble head. The hero sample is the pin alone.
 pub fn draw_sample(items: &mut Vec<DrawItem>, sample: &KeySample, rect: RectF, ctx: &Ctx<'_>) {
+    if ctx.skin() == Skin::DeepSpace {
+        holo_chart::sample(items, *sample, rect, ctx);
+        return;
+    }
     let k = ctx.s;
     match sample {
         KeySample::HeroPin => {
@@ -200,6 +223,10 @@ fn hatching(cell_css: f32, k: f32) -> LinePattern {
 }
 
 fn marks(items: &mut Vec<DrawItem>, rect: RectF, view: CellView, ctx: &Ctx<'_>) {
+    if ctx.skin() == Skin::DeepSpace {
+        holo_chart::marks(items, rect, view, ctx);
+        return;
+    }
     let k = ctx.s;
     if let Some(edge) = view.edge {
         edge_bands(items, rect, edge, k);
@@ -324,14 +351,17 @@ fn symbol_disc(
 }
 
 /// The path of an ink symbol (journalfull.js `inkSymbols`, a 24 × 24 box).
-struct SymbolShape {
-    fill: Vec<PathCmd>,
-    line: Option<Vec<PathCmd>>,
+pub(super) struct SymbolShape {
+    pub fill: Vec<PathCmd>,
+    pub line: Option<Vec<PathCmd>>,
     /// The line width in the 24 × 24 box.
-    width: f32,
+    pub width: f32,
 }
 
-fn symbol_shape(symbol: crate::map::Symbol, at: &dyn Fn(f32, f32) -> PointF) -> SymbolShape {
+pub(super) fn symbol_shape(
+    symbol: crate::map::Symbol,
+    at: &dyn Fn(f32, f32) -> PointF,
+) -> SymbolShape {
     use crate::map::Symbol;
     let polygon = |points: &[(f32, f32)], path: &mut Vec<PathCmd>| {
         for (index, &(x, y)) in points.iter().enumerate() {
@@ -481,8 +511,14 @@ fn arc(
     }
 }
 
-/// The gold hero pin in the top right of the cell.
-fn hero_pin(items: &mut Vec<DrawItem>, rect: RectF, k: f32) {
+/// The hero pin in the cell `hero`: gold, in the top right of the cell.
+fn hero_pin(items: &mut Vec<DrawItem>, chart: &Chart<'_>, hero: usize, ctx: &Ctx<'_>) {
+    let (rect, k) = (chart.cell_rect(hero), ctx.s);
+    if ctx.skin() == Skin::DeepSpace {
+        let seal = chart.views.get(hero).is_some_and(|view| view.seal);
+        holo_chart::hero_pin(items, rect, seal);
+        return;
+    }
     let c = rect.width;
     let h = (10.0 * k).max(c * 0.42);
     pin(
@@ -493,11 +529,9 @@ fn hero_pin(items: &mut Vec<DrawItem>, rect: RectF, k: f32) {
     );
 }
 
-/// The hero pin (mapfull.js, a 26 × 34 box) with its top left at `top_left`, `h` px high:
-/// "M13 33C13 33 2 19 2 12a11 11 0 0 1 22 0c0 7-11 21-11 21z" and a light dot.
-fn pin(items: &mut Vec<DrawItem>, top_left: PointF, h: f32, k: f32) {
-    let scale = h / 34.0;
-    let at = |x: f32, y: f32| PointF::new(top_left.x + x * scale, top_left.y + y * scale);
+/// The outline of the pin (mapfull.js, a 26 × 34 box), with each point mapped by `at`:
+/// "M13 33C13 33 2 19 2 12a11 11 0 0 1 22 0c0 7-11 21-11 21z".
+pub(super) fn pin_shape(at: &dyn Fn(f32, f32) -> PointF) -> Shape {
     let mut path = vec![
         PathCmd::MoveTo(at(13.0, 33.0)),
         PathCmd::CubicTo {
@@ -506,14 +540,21 @@ fn pin(items: &mut Vec<DrawItem>, top_left: PointF, h: f32, k: f32) {
             to: at(2.0, 12.0),
         },
     ];
-    arc(&mut path, &at, (2.0, 12.0), (24.0, 12.0), 11.0, false, true);
+    arc(&mut path, at, (2.0, 12.0), (24.0, 12.0), 11.0, false, true);
     path.push(PathCmd::CubicTo {
         control1: at(24.0, 19.0),
         control2: at(13.0, 33.0),
         to: at(13.0, 33.0),
     });
     path.push(PathCmd::Close);
-    let shape = Shape::Path(path);
+    Shape::Path(path)
+}
+
+/// The gold pin ([`pin_shape`]) with its top left at `top_left`, `h` px high, and a light dot.
+fn pin(items: &mut Vec<DrawItem>, top_left: PointF, h: f32, k: f32) {
+    let scale = h / 34.0;
+    let at = |x: f32, y: f32| PointF::new(top_left.x + x * scale, top_left.y + y * scale);
+    let shape = pin_shape(&at);
     items.push(DrawItem::Shadow(Shadow {
         cache: size_key(0x4D41_5100_0000_0000, h),
         shape: shape.clone(),
@@ -586,6 +627,10 @@ pub fn focus_mark(
 ) {
     let k = ctx.s;
     let rect = chart.cell_rect(focus);
+    if ctx.skin() == Skin::DeepSpace {
+        holo_chart::selection(items, rect, 3.0 * k);
+        return;
+    }
     focus_ring(items, rect, k);
     items.push(DrawItem::PushClip(ring_area(rect, k)));
     let (row, column) = (focus / SIDE, focus % SIDE);
@@ -598,7 +643,7 @@ pub fn focus_mark(
     }
     let hero = crate::map::hero_cell(chart.map);
     if hero < chart.map.cells.len() {
-        hero_pin(items, chart.cell_rect(hero), k);
+        hero_pin(items, chart, hero, ctx);
     }
     over(items);
     items.push(DrawItem::PopClip);

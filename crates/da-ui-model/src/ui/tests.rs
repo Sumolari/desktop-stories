@@ -1122,21 +1122,16 @@ mod screens {
         assert_eq!(ui.screens(), [ScreenId::Dialog(DialogId::NewGame)]);
     }
 
-    /// The dialogs of *Yoda Stories* are holograms, but the sheets of a phone and the journal
-    /// are not.
+    /// The dialogs of *Yoda Stories* are holograms. The journal draws its own window.
     #[test]
-    fn the_popups_of_yoda_stories_are_holograms() {
+    fn the_dialogs_of_yoda_stories_are_holograms() {
         let (mut ui, _) = opened(DialogId::Quit);
         let quit = ScreenId::Dialog(DialogId::Quit);
-        let window =
-            |width, height| crate::layout::compute_layout(Viewport::new(width, height, 1.0));
-        let (desktop, phone) = (window(1440.0, 900.0), window(402.0, 796.0));
-        assert!(!ui.is_hologram(quit, &desktop));
+        assert!(!ui.is_hologram(quit));
         ui.skin = crate::skin::Skin::DeepSpace;
-        assert!(ui.is_hologram(quit, &desktop));
-        assert!(ui.is_hologram(ScreenId::Options, &desktop));
-        assert!(!ui.is_hologram(quit, &phone));
-        assert!(!ui.is_hologram(ScreenId::Journal, &desktop));
+        assert!(ui.is_hologram(quit));
+        assert!(ui.is_hologram(ScreenId::Options));
+        assert!(!ui.is_hologram(ScreenId::Journal));
     }
 
     /// New game with the files of both games: the window takes the colors of the picked game,

@@ -67,3 +67,43 @@ pub fn holocron() -> da_ui_rendering::Texture {
     da_ui_rendering::Texture::new(pixmap.width(), pixmap.height(), rgba.collect())
         .expect("a texture")
 }
+
+/// An atlas with `rows` rows of tiles: a diamond in each tile, a shade for each tile number (no
+/// art of the original games).
+///
+/// # Panics
+///
+/// When the size of the atlas is not a `u32`.
+#[allow(dead_code, reason = "only the tests with tiles use it")]
+pub fn tiles(rows: usize) -> da_ui_rendering::Texture {
+    const TILE: usize = 32;
+    let columns = da_ui_model::hud::TILES_PER_ROW as usize;
+    let (width, height) = (columns * TILE, rows * TILE);
+    let mut rgba = vec![0; width * height * 4];
+    for tile in 0..columns * rows {
+        #[expect(clippy::cast_possible_truncation, reason = "tile numbers are small")]
+        let shade = (tile * 37 % 200) as u8;
+        let (left, top) = ((tile % columns) * TILE, (tile / columns) * TILE);
+        for y in 0..TILE {
+            for x in 0..TILE {
+                if x.abs_diff(16) + y.abs_diff(16) > 13 {
+                    continue;
+                }
+                let at = ((top + y) * width + left + x) * 4;
+                let edge = x.abs_diff(16) + y.abs_diff(16) > 11;
+                let pixel = if edge {
+                    [0x2A, 0x1D, 0x10, 255]
+                } else {
+                    [255 - shade, 80 + shade / 2, shade, 255]
+                };
+                rgba[at..at + 4].copy_from_slice(&pixel);
+            }
+        }
+    }
+    da_ui_rendering::Texture::new(
+        u32::try_from(width).unwrap(),
+        u32::try_from(height).unwrap(),
+        rgba,
+    )
+    .expect("the atlas size")
+}

@@ -838,13 +838,10 @@ impl Ui {
         self.modal.pages += 1;
     }
 
-    /// Whether the window of `screen` is a hologram: the dialogs of *Yoda Stories*, but not the
-    /// sheets from the bottom of a phone.
-    pub(super) fn is_hologram(&self, screen: ScreenId, layout: &Layout) -> bool {
-        let placement = dialog_placement(Some(layout.options_popup));
-        screen != ScreenId::Journal
-            && self.screen_skin(screen) == Skin::DeepSpace
-            && placement == crate::dialogs::DialogPlacement::Popup
+    /// Whether the window of `screen` is a hologram: the dialogs of *Yoda Stories*. The data
+    /// holocron has its own window ([`crate::screens::journal_view::holo`]).
+    pub(super) fn is_hologram(&self, screen: ScreenId) -> bool {
+        screen != ScreenId::Journal && self.screen_skin(screen) == Skin::DeepSpace
     }
 
     /// Gives `parts` the colors of the game in play, or those of [`Self::screen_skin`].
@@ -854,12 +851,16 @@ impl Ui {
             .map(|(index, &screen)| (screen_part(index, screen), screen))
             .collect();
         for part in parts {
-            let id = if part.id == help::FOCUS_PART {
-                help::PART
-            } else {
-                part.id
+            use crate::screens::journal_view;
+            let id = match part.id {
+                help::FOCUS_PART => help::PART,
+                journal_view::CHROME_PART | journal_view::FOCUS_PART => journal_view::PART,
+                id => id,
             };
             match (screens.iter().find(|(own, _)| *own == id), self.layout()) {
+                (Some(&(_, ScreenId::Journal)), Some(layout)) => {
+                    self.skin.paint_journal(&mut part.items, layout);
+                }
                 (Some(&(_, screen)), Some(layout)) => self.paint_screen(part, screen, layout),
                 _ => self.skin.paint_items(&mut part.items),
             }
@@ -877,7 +878,7 @@ impl Ui {
             .count();
         let (layer, items) = part.items.split_at_mut(layer);
         self.skin.paint_items(layer);
-        if self.is_hologram(screen, layout) {
+        if self.is_hologram(screen) {
             crate::hologram::paint_dialog(items, crate::screens::sheet::unit(layout));
         } else {
             skin.paint_items(items);
@@ -1158,7 +1159,9 @@ impl Ui {
         let mark = out.take_focus_mark();
         let mut parts = vec![out.take_chrome(), out.part];
         parts.extend(mark);
-        self.skin.paint(&mut parts);
+        for part in &mut parts {
+            self.skin.paint_journal(&mut part.items, layout);
+        }
         crate::focus_look::resolve(&mut parts, self.focus_look);
         self.keep_pictures(&mut parts, false);
         Some(parts)
@@ -1396,7 +1399,7 @@ impl Ui {
             back_prompt,
             second_prompt,
             focus_look: look,
-            hologram: self.is_hologram(ScreenId::Dialog(DialogId::Pause), layout),
+            hologram: self.is_hologram(ScreenId::Dialog(DialogId::Pause)),
         };
         let sheet = dialog_view::build(&ctx, &self.modal.dialogs, DialogId::Pause, &extras)?;
         let mut parts = vec![Part {
@@ -1756,7 +1759,7 @@ impl Ui {
                 back_prompt: back_prompt.clone(),
                 second_prompt: second_prompt.clone(),
                 focus_look: if top { self.focus_look } else { None },
-                hologram: self.is_hologram(screen, layout),
+                hologram: self.is_hologram(screen),
             };
             let page = match screen {
                 ScreenId::Journal => {
@@ -1770,12 +1773,13 @@ impl Ui {
                     {
                         // The back button is a pill; the tabs and the page buttons have
                         // small corners.
-                        let radius =
-                            if state.hover == Some(crate::screens::journal_view::ids::CLOSE) {
-                                rect.height / 2.0
-                            } else {
-                                8.0 * px
-                            };
+                        let radius = if self.skin == Skin::DeepSpace {
+                            crate::hologram::RADIUS * px
+                        } else if state.hover == Some(crate::screens::journal_view::ids::CLOSE) {
+                            rect.height / 2.0
+                        } else {
+                            8.0 * px
+                        };
                         let look = crate::focus_look::hover(rect, radius, px);
                         built.focus_mark.extend(look);
                     }

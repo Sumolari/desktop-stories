@@ -12,14 +12,15 @@
 //! This file also has the parts that the Map sheet uses: the page head, the rules and the
 //! scroll of the pages.
 
-use super::people::{MiniMaps, RichLines, device_metrics, mini_map, mini_size, rich_text};
+use super::look::Look;
+use super::people::{MiniMaps, RichLines, device_metrics, mini_map, rich_text};
 use super::{Form, JournalInput, SectionBody, SectionOut, SectionView, ids, in_open_wrappers};
 use crate::a11y::{A11yAction, A11yNode, A11yRole, ScrollDirection};
 use crate::hud::draw::{Ctx, LINE_HEIGHT_EM, Text, focus_ring, hit, inset, round_rect};
 use crate::input::WheelUnit;
 use crate::journal::{HintRequest, PeopleMetrics, hint_requests};
 use crate::map::Direction;
-use crate::theme::{FontRole, ink, rgba};
+use crate::theme::{FontRole, rgba};
 use crate::{
     DrawItem, Fade, Layer, LayerTransform, Paint, PathCmd, PointF, RectF, Rgba, Shape, Stroke,
     TextMeasure, TextStyle, WidgetId,
@@ -29,18 +30,8 @@ use crate::{
 
 /// The space between the parts of a page (`.jr-page-body` gap), in journal px.
 pub(super) const PAGE_GAP: f32 = 14.0;
-/// The free space under the content of a page that scrolls, page form
-/// (`.jr-page-body.is-scroll` padding), in journal px.
-pub(super) const PAGE_FORM_BOTTOM: f32 = 110.0;
 /// One wheel line in journal px (`SCROLL_STEP` of the deleted `pages.js`, as in Help).
 const LINE_STEP: f32 = 48.0;
-/// The color of the rules (`.jr-rule`: 25 % of the ink line color).
-const RULE: Rgba = Rgba {
-    r: 74,
-    g: 53,
-    b: 32,
-    a: 64,
-};
 
 /// The text widths of the drawing context, for [`rich_text`].
 pub(super) struct Measure<'a>(pub &'a Ctx<'a>);
@@ -223,9 +214,10 @@ impl PageScroll {
 }
 
 /// The height of a page head in device px: the title, and the subtitle under it.
-pub(super) fn head_height(k: f32, subtitle: bool) -> f32 {
+pub(super) fn head_height(k: f32, subtitle: bool, look: &Look) -> f32 {
+    let k = k * look.unit;
     let title = 15.0 * LINE_HEIGHT_EM * k;
-    if subtitle {
+    if subtitle && !look.inline_heads {
         title + 2.0 * k + 14.0 * LINE_HEIGHT_EM * k
     } else {
         title
@@ -239,29 +231,35 @@ pub(super) fn page_head(
     at: PointF,
     title: &str,
     subtitle: Option<&str>,
+    look: &Look,
 ) {
+    let ctx = &Ctx {
+        s: ctx.s * look.unit,
+        ..*ctx
+    };
     let k = ctx.s;
     let title_line = 15.0 * LINE_HEIGHT_EM * k;
-    items.push(ctx.text(
-        at.x,
-        at.y + title_line / 2.0,
-        Text::new(ctx, title, FontRole::UiBold, 15.0, ink::RUST),
-    ));
-    if let Some(subtitle) = subtitle {
+    let head = Text::new(ctx, title, FontRole::UiBold, 15.0, look.head);
+    let end = at.x + ctx.text_width(&head);
+    items.push(ctx.text(at.x, at.y + title_line / 2.0, head));
+    if let Some(subtitle) = subtitle.filter(|_| look.inline_heads) {
+        let note = Text::new(ctx, subtitle, FontRole::Ui, 14.0, look.note);
+        items.push(ctx.text(end + 12.0 * k, at.y + title_line / 2.0, note));
+    } else if let Some(subtitle) = subtitle {
         let sub_line = 14.0 * LINE_HEIGHT_EM * k;
         items.push(ctx.text(
             at.x,
             at.y + title_line + 2.0 * k + sub_line / 2.0,
-            Text::new(ctx, subtitle, FontRole::Ui, 14.0, ink::TEXT),
+            Text::new(ctx, subtitle, FontRole::Ui, 14.0, look.note),
         ));
     }
 }
 
 /// A rule of 1 px across `width` at `y` (`.jr-rule`).
-pub(super) fn rule(items: &mut Vec<DrawItem>, k: f32, x: f32, y: f32, width: f32) {
+pub(super) fn rule(items: &mut Vec<DrawItem>, k: f32, x: f32, y: f32, width: f32, look: &Look) {
     items.push(DrawItem::Fill {
         shape: Shape::Rect(RectF::new(x, y, width, k)),
-        paint: Paint::Solid(RULE),
+        paint: Paint::Solid(look.rule),
     });
 }
 
@@ -273,6 +271,7 @@ pub(super) fn empty_text(
     at: PointF,
     width: f32,
     words: &str,
+    look: &Look,
 ) {
     let style = TextStyle {
         size_px: metrics.line.size_px * 0.9,
@@ -285,7 +284,7 @@ pub(super) fn empty_text(
             words,
             role: FontRole::Paper,
             style,
-            color: ink::TEXT,
+            color: look.note,
             max_width: Some(width),
         },
     ));
@@ -297,8 +296,8 @@ pub(super) fn empty_height(metrics: &PeopleMetrics) -> f32 {
 }
 
 /// The People metrics of a page `width` device px wide.
-pub(super) fn page_metrics(form: Form, width: f32, k: f32) -> PeopleMetrics {
-    device_metrics(form, width / k.max(f32::EPSILON), k)
+pub(super) fn page_metrics(look: &Look, width: f32, k: f32) -> PeopleMetrics {
+    device_metrics(&look.sizes, width / k.max(f32::EPSILON), k)
 }
 
 // The Hints section.
@@ -448,7 +447,7 @@ fn draw_stamp(out: &mut Vec<DrawItem>, ctx: &Ctx<'_>, left: f32, mid: f32, entry
 fn paragraphs(
     items: &mut Vec<DrawItem>,
     ctx: &Ctx<'_>,
-    metrics: &PeopleMetrics,
+    (metrics, look): (&PeopleMetrics, &Look),
     texts: &[String],
     left: f32,
     top: f32,
@@ -462,7 +461,7 @@ fn paragraphs(
             left,
             y,
             metrics.body_width,
-            &RichLines::of(metrics),
+            &RichLines::of(metrics, look),
             &measure,
         );
         y += metrics.line_padding_bottom;
@@ -473,12 +472,12 @@ fn paragraphs(
 impl<'a> Card<'a> {
     fn new(
         ctx: &Ctx<'_>,
-        metrics: &PeopleMetrics,
+        (metrics, look): (&PeopleMetrics, &Look),
         request: &'a HintRequest,
         done: bool,
         id: Option<WidgetId>,
     ) -> Self {
-        let head = if done {
+        let head = if done && !look.hologram {
             metrics.name_line_height.max(stamp(ctx).2)
         } else {
             metrics.name_line_height
@@ -486,11 +485,11 @@ impl<'a> Card<'a> {
         let mut scratch = Vec::new();
         let mut text = head
             + metrics.head_padding_bottom
-            + paragraphs(&mut scratch, ctx, metrics, &request.ask, 0.0, 0.0);
+            + paragraphs(&mut scratch, ctx, (metrics, look), &request.ask, 0.0, 0.0);
         if done && !request.then.is_empty() {
             text += metrics.talk_padding_top
                 + metrics.talk_line_height
-                + paragraphs(&mut scratch, ctx, metrics, &request.then, 0.0, 0.0);
+                + paragraphs(&mut scratch, ctx, (metrics, look), &request.then, 0.0, 0.0);
         }
         Self {
             request,
@@ -542,7 +541,7 @@ impl<'a> Card<'a> {
         &self,
         out: &mut Vec<DrawItem>,
         ctx: &Ctx<'_>,
-        form: Form,
+        look: &Look,
         metrics: &PeopleMetrics,
         maps: &MiniMaps,
         face_tile: Option<u16>,
@@ -550,7 +549,7 @@ impl<'a> Card<'a> {
         width: f32,
     ) -> String {
         let k = ctx.s;
-        let mini = mini_size(form) * k;
+        let mini = look.sizes.mini_map * k;
         let map_name = mini_map(
             out,
             ctx,
@@ -566,23 +565,26 @@ impl<'a> Card<'a> {
             words: &who,
             role: FontRole::Item,
             style: metrics.name,
-            color: ink::RUST,
+            color: look.head,
             max_width: Some(metrics.body_width),
         };
         let name_width = ctx.text_width(&name).min(metrics.body_width);
         out.push(ctx.text(x, at.y + self.head / 2.0, name));
-        if self.done {
+        let stamp_x = x + name_width + 10.0 * k;
+        if self.done && look.hologram {
+            super::holo_chart::done_label(out, ctx, stamp_x, at.y + self.head / 2.0, look.unit);
+        } else if self.done {
             draw_stamp(
                 out,
                 ctx,
-                x + name_width + 10.0 * k,
+                stamp_x,
                 at.y + self.head / 2.0,
                 self.request.entry,
             );
         }
         let top = at.y + self.head + metrics.head_padding_bottom;
         let mut ask = Vec::new();
-        let ask_height = paragraphs(&mut ask, ctx, metrics, &self.request.ask, x, top);
+        let ask_height = paragraphs(&mut ask, ctx, (metrics, look), &self.request.ask, x, top);
         if self.done {
             // `.jr-ask.is-done`: 60 % opacity and a line through each line.
             out.push(DrawItem::PushLayer(Layer {
@@ -602,7 +604,7 @@ impl<'a> Card<'a> {
                             .map(|span| ctx.width(&span.text, &span.style))
                             .sum();
                         let y = line.origin.y + metrics.line.size_px * LINE_HEIGHT_EM * 0.55;
-                        Some(strike(k, line.origin.x, y, width))
+                        Some(strike(k * look.unit, line.origin.x, y, width, look.strike))
                     }
                     _ => None,
                 })
@@ -622,25 +624,25 @@ impl<'a> Card<'a> {
                     words: da_i18n::text("journal-then"),
                     role: FontRole::Label,
                     style: metrics.talk,
-                    color: Rgba::rgb(0x8A, 0x72, 0x55),
+                    color: look.label,
                     max_width: None,
                 },
             ));
             y += metrics.talk_line_height;
-            paragraphs(out, ctx, metrics, &self.request.then, x, y);
+            paragraphs(out, ctx, (metrics, look), &self.request.then, x, y);
         }
         map_name
     }
 }
 
 /// A line through a text line (`text-decoration: line-through`).
-fn strike(k: f32, x: f32, y: f32, width: f32) -> DrawItem {
+fn strike(k: f32, x: f32, y: f32, width: f32, color: Rgba) -> DrawItem {
     DrawItem::Stroke {
         shape: Shape::Path(vec![
             PathCmd::MoveTo(PointF::new(x, y)),
             PathCmd::LineTo(PointF::new(x + width, y)),
         ]),
-        stroke: Stroke::new(k, Paint::Solid(rgba(42, 29, 16, 0.5))),
+        stroke: Stroke::new(k, Paint::Solid(color)),
     }
 }
 
@@ -664,7 +666,7 @@ impl HintsSection {
 fn push_cards<'a>(
     blocks: &mut Vec<Block<'a>>,
     ctx: &Ctx<'_>,
-    metrics: &PeopleMetrics,
+    metrics: (&PeopleMetrics, &Look),
     list: &'a [HintRequest],
     done: bool,
     first: usize,
@@ -687,11 +689,12 @@ fn push_cards<'a>(
 fn page_blocks<'a>(
     ctx: &Ctx<'_>,
     metrics: &[PeopleMetrics],
+    look: &Look,
     form: Form,
     open: &'a [HintRequest],
     done: &'a [HintRequest],
 ) -> Vec<Vec<Block<'a>>> {
-    let first = &metrics[0];
+    let first = (&metrics[0], look);
     match form {
         Form::Book => {
             let mut left = vec![Block::Head {
@@ -709,7 +712,7 @@ fn page_blocks<'a>(
             if done.is_empty() {
                 right.push(Block::Empty(da_i18n::text("journal-no-request-done")));
             }
-            let second = metrics.get(1).unwrap_or(first);
+            let second = (metrics.get(1).unwrap_or(first.0), look);
             push_cards(&mut right, ctx, second, done, true, open.len());
             vec![left, right]
         }
@@ -750,6 +753,7 @@ impl SectionBody for HintsSection {
     fn build(&mut self, view: &SectionView<'_>) -> SectionOut {
         let ctx = view.ctx;
         let k = ctx.s;
+        let look = view.look;
         let journal = view.journal;
         let mut out = SectionOut {
             pages: vec![Vec::new(); view.pages.len()],
@@ -760,13 +764,20 @@ impl SectionBody for HintsSection {
             return out;
         }
         let requests = hint_requests(journal.lines, journal.requests);
-        let maps = MiniMaps::new(journal.map, journal.has_map, view.terrains);
+        let maps = MiniMaps::new(journal.map, journal.has_map, view.terrains, look);
         let metrics: Vec<PeopleMetrics> = view
             .pages
             .iter()
-            .map(|page| page_metrics(view.content_form, page.width, k))
+            .map(|page| page_metrics(look, page.width, k))
             .collect();
-        let pages = page_blocks(ctx, &metrics, view.form, &requests.open, &requests.done);
+        let pages = page_blocks(
+            ctx,
+            &metrics,
+            look,
+            view.form,
+            &requests.open,
+            &requests.done,
+        );
         let gap = PAGE_GAP * k;
 
         // A new focus on a request: show it.
@@ -785,7 +796,7 @@ impl SectionBody for HintsSection {
             let heights: Vec<f32> = blocks
                 .iter()
                 .map(|block| match block {
-                    Block::Head { .. } => head_height(k, true),
+                    Block::Head { .. } => head_height(k, true, look),
                     Block::Empty(_) => empty_height(page_metrics),
                     Block::Card(card) => card.height,
                     Block::Rule => k,
@@ -795,7 +806,7 @@ impl SectionBody for HintsSection {
             let gaps = heights.len().saturating_sub(1) as f32 * gap;
             let bottom = match view.form {
                 Form::Book => 0.0,
-                Form::Page => PAGE_FORM_BOTTOM * k,
+                Form::Page => look.page_bottom * k,
             };
             let content = heights.iter().sum::<f32>() + gaps + bottom;
             let offset = self.scroll.fit(page, rect, content, k);
@@ -813,7 +824,7 @@ impl SectionBody for HintsSection {
                 match block {
                     Block::Head { title, sub } => {
                         if visible {
-                            page_head(&mut items, ctx, at, title, Some(sub));
+                            page_head(&mut items, ctx, at, title, Some(sub), look);
                         }
                         nodes.push(
                             A11yNode::new(page_widget(hint_ids::HEAD, page), A11yRole::Heading)
@@ -823,7 +834,7 @@ impl SectionBody for HintsSection {
                     }
                     Block::Empty(words) => {
                         if visible {
-                            empty_text(&mut items, ctx, page_metrics, at, rect.width, words);
+                            empty_text(&mut items, ctx, page_metrics, at, rect.width, words, look);
                         }
                         nodes.push(
                             A11yNode::new(page_widget(hint_ids::EMPTY, page), A11yRole::Label)
@@ -841,7 +852,7 @@ impl SectionBody for HintsSection {
                         let map_name = card.draw(
                             target,
                             ctx,
-                            view.content_form,
+                            look,
                             page_metrics,
                             &maps,
                             face_tile,
@@ -871,7 +882,7 @@ impl SectionBody for HintsSection {
                     }
                     Block::Rule => {
                         if visible {
-                            rule(&mut items, k, at.x, at.y, rect.width);
+                            rule(&mut items, k, at.x, at.y, rect.width, look);
                         }
                     }
                 }

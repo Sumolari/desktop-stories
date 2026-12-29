@@ -14,12 +14,14 @@ use crate::input::detect::InputKind;
 use crate::input::prompts::PromptSymbol;
 use crate::input::symbols::KeyCap;
 use crate::layout::Layout;
+use crate::skin::Skin;
 use crate::theme::{FontRole, gold, ink, panel, paper, rgba, text};
 use crate::{
     CacheKey, Dash, DrawItem, GradientStop, IntRect, Layer, LayerTransform, LineCap, LinePattern,
     NoiseKind, Paint, PathCmd, PointF, Radii, RectF, Rgba, Shadow, Shape, Stroke, WidgetId,
 };
 
+use super::holo::{self, Kind, Under};
 use super::map_sheet::PAGE_SHEET_ROOM;
 use super::{
     Form, JournalPrompts, JournalView, Section, SectionOut, caption_node, ids, page_id, tab_id,
@@ -161,6 +163,8 @@ pub struct Frame {
     /// The short book: the book form at scale 1 in a short, wide window. The cover takes
     /// the size of the journal and has narrower margins.
     pub short: bool,
+    /// The data holocron of *Yoda Stories* ([`super::holo`]) in place of the book.
+    pub hologram: Option<Kind>,
 }
 
 impl Frame {
@@ -233,6 +237,12 @@ impl Frame {
                 BAR_PAGE,
             )
         };
+        let hologram = (viewport.skin == Skin::DeepSpace).then_some(match form {
+            Form::Page => Kind::Tall,
+            Form::Book if tv.is_some() => Kind::Tv,
+            Form::Book if short => Kind::Short,
+            Form::Book => Kind::Wide,
+        });
         let free = safe.height - bar - height * scale;
         let origin = PointF::new(
             (safe.x + safe.width / 2.0 - width * scale / 2.0) * dpr,
@@ -250,6 +260,7 @@ impl Frame {
             safe,
             bar,
             short,
+            hologram,
         }
     }
 
@@ -302,6 +313,9 @@ impl Frame {
     /// The leather cover (`.jr-book`), in journal px.
     #[must_use]
     pub fn book(&self) -> RectF {
+        if let Some(kind) = self.hologram {
+            return holo::panel_rect(self, kind);
+        }
         match self.form {
             Form::Book if self.short => RectF::new(
                 52.0,
@@ -319,7 +333,7 @@ impl Frame {
     #[must_use]
     pub fn shown_book(&self) -> RectF {
         let book = self.book();
-        if self.short {
+        if self.short && self.hologram.is_none() {
             RectF::new(book.x, book.y, book.width, book.height - SHORT_BOOK_BELOW)
         } else {
             book
@@ -329,6 +343,9 @@ impl Frame {
     /// The paper pages (`.jr-page`), in journal px.
     #[must_use]
     pub fn pages(&self) -> Vec<RectF> {
+        if let Some(kind) = self.hologram {
+            return holo::columns(self, kind);
+        }
         let book = self.book();
         match self.form {
             Form::Book => {
@@ -354,7 +371,10 @@ impl Frame {
 
     /// The height of a page footer with its gap (`.jr-foot`, gap 12).
     #[must_use]
-    pub const fn footer_height(&self) -> f32 {
+    pub fn footer_height(&self) -> f32 {
+        if let Some(kind) = self.hologram {
+            return holo::row(self, kind, Under::Buttons).height;
+        }
         match self.form {
             Form::Book => 36.0,
             Form::Page => 44.0,
@@ -365,6 +385,10 @@ impl Frame {
     /// keeps the room of the footer at the bottom.
     #[must_use]
     pub fn content(&self, footer: bool) -> Vec<RectF> {
+        if let Some(kind) = self.hologram {
+            let under = if footer { Under::Buttons } else { Under::Words };
+            return holo::content(self, kind, under);
+        }
         let (top, right, bottom, left) = match self.form {
             Form::Book if self.short => (24.0, 24.0, 30.0, 24.0),
             Form::Book => (34.0, 40.0, 22.0, 40.0),
@@ -403,6 +427,13 @@ impl Frame {
     /// The footer row of each page, in journal px.
     #[must_use]
     pub fn footers(&self) -> Vec<RectF> {
+        if let Some(kind) = self.hologram {
+            let row = holo::row(self, kind, Under::Buttons);
+            return holo::columns(self, kind)
+                .into_iter()
+                .map(|column| RectF::new(column.x, row.y, column.width, row.height))
+                .collect();
+        }
         let height = self.footer_height();
         self.content(true)
             .into_iter()
@@ -417,13 +448,23 @@ impl Frame {
             .collect()
     }
 
-    /// [`Self::content`] in device px.
+    /// The row for the prompts of `section` under the two columns of the data holocron, in
+    /// device px.
     #[must_use]
-    pub fn content_rects(&self, footer: bool) -> Vec<RectF> {
-        self.content(footer)
-            .into_iter()
-            .map(|rect| self.rect(rect))
-            .collect()
+    pub fn prompt_row(&self, section: Section) -> Option<RectF> {
+        let kind = self.hologram.filter(|_| self.form == Form::Book)?;
+        let under = Under::of(kind, section);
+        (under == Under::Words).then(|| self.rect(holo::row(self, kind, under)))
+    }
+
+    /// The content of each page of `section`, in device px.
+    #[must_use]
+    pub fn content_rects(&self, section: Section) -> Vec<RectF> {
+        let content = match self.hologram {
+            Some(kind) => holo::content(self, kind, Under::of(kind, section)),
+            None => self.content(section == Section::People),
+        };
+        content.into_iter().map(|rect| self.rect(rect)).collect()
     }
 }
 
@@ -484,6 +525,16 @@ pub fn begin(frame: &Frame, state: &FrameState<'_>, view: &JournalView<'_>) -> B
         None,
     )];
     let bar = top_bar(&mut items, &mut hits, frame, state, view);
+    if let Some(kind) = frame.hologram {
+        holo::chrome(&mut items, frame, kind);
+        return Begun {
+            tabs_at: items.len(),
+            items,
+            hits,
+            bar,
+            marks_at: Vec::new(),
+        };
+    }
     cover(&mut items, frame);
     // The brass corners hold the cover: under the pages and the tabs.
     brass_corners(&mut items, frame);
@@ -509,6 +560,10 @@ pub fn begin(frame: &Frame, state: &FrameState<'_>, view: &JournalView<'_>) -> B
 
 /// The section content, the tabs, the caption, the fade and the
 /// accessibility tree.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the parts of the journal in their order, on paper and as a hologram"
+)]
 pub fn finish(
     frame: &Frame,
     state: &FrameState<'_>,
@@ -525,26 +580,44 @@ pub fn finish(
     items.extend(body.items);
     hits.extend(body.hits);
     let ctx = frame.ctx(view);
-    let mut closed_tabs = Vec::new();
-    let tabs = draw_tabs(&mut closed_tabs, &mut items, &mut hits, frame, state, &ctx);
+    let mut under = Vec::new();
+    let tabs = match frame.hologram {
+        Some(kind) => {
+            let row = Under::of(kind, state.section);
+            let tabs = holo::tabs(&mut under, &mut hits, frame, kind, state, &ctx);
+            holo::separator(&mut under, frame, kind, row);
+            // The Map section has its prompts in this row.
+            if frame.form == Form::Book && state.section != Section::Map {
+                holo::caption(&mut items, frame, kind, &ctx, &body.caption, row);
+            }
+            tabs
+        }
+        None => draw_tabs(&mut under, &mut items, &mut hits, frame, state, &ctx),
+    };
     // The short book has no bottom edge for the caption: only its accessibility node stays.
-    if frame.form == Form::Book && !frame.short && !body.caption.is_empty() {
+    if frame.form == Form::Book
+        && !frame.short
+        && frame.hologram.is_none()
+        && !body.caption.is_empty()
+    {
         let caption = Text::new(&ctx, &body.caption, FontRole::Ui, 15.0, text::MUTED);
         let width = ctx.text_width(&caption);
         let mid = frame.pt(frame.width / 2.0, frame.height - 8.0 - 9.0);
         items.push(ctx.text(mid.x - width / 2.0, mid.y, caption));
     }
-    decorate(
-        &mut items,
-        frame,
-        state,
-        view,
-        begun,
-        content_at,
-        [&closed_tabs, &body.keep_clear],
-    );
+    if frame.hologram.is_none() {
+        decorate(
+            &mut items,
+            frame,
+            state,
+            view,
+            begun,
+            content_at,
+            [&under, &body.keep_clear],
+        );
+    }
     items.extend(body.over);
-    items.splice(begun.tabs_at..begun.tabs_at, closed_tabs);
+    items.splice(begun.tabs_at..begun.tabs_at, under);
     if frame.form == Form::Page && body.scrolls {
         fade(&mut items, frame, state, &ctx);
     }
@@ -651,6 +724,7 @@ fn close_button(
         s: d * units,
         ..*ctx
     };
+    let hologram = ctx.skin() == Skin::DeepSpace;
     let side = 44.0 * units;
     let (right, mid) = at;
     let symbols: Vec<Symbol> = state
@@ -679,12 +753,12 @@ fn close_button(
     } else {
         panel::LINE_STRONG
     };
-    items.extend(boxed(
-        device,
-        side / 2.0 * d,
-        Paint::Solid(panel::P3),
-        Some((d, border)),
-    ));
+    let (radius, fill) = if hologram {
+        (crate::hologram::RADIUS * units * d, rgba(6, 34, 80, 0.72))
+    } else {
+        (side / 2.0 * d, panel::P3)
+    };
+    items.extend(boxed(device, radius, Paint::Solid(fill), Some((d, border))));
     if keyed {
         let x = device.x + (device.width - content) / 2.0;
         let end = button.symbols(items, &symbols, x, mid * d, 6.0);
@@ -715,8 +789,18 @@ fn top_bar(
     };
     // The bar is as wide as the leather cover (the user, journal review 2), inside the safe
     // area.
-    let pad = if frame.form == Form::Book { 32.0 } else { 16.0 };
-    let cover = frame.rect(frame.book());
+    let pad = match (frame.form, frame.hologram) {
+        (_, Some(_)) => 0.0,
+        (Form::Book, None) => 32.0,
+        (Form::Page, None) => 16.0,
+    };
+    let book = frame.book();
+    // With the tabs of the data holocron.
+    let book = frame.hologram.map_or(book, |kind| {
+        let first = holo::tab_rect(frame, kind, 0, true).x;
+        RectF::new(first, book.y, book.x + book.width - first, book.height)
+    });
+    let cover = frame.rect(book);
     let left = (cover.x / d).max(frame.safe.x + pad);
     let right = ((cover.x + cover.width) / d).min(frame.safe.x + frame.safe.width - pad);
     let bar = RectF::new(left, frame.safe.y, (right - left).max(0.0), frame.bar);
@@ -746,16 +830,29 @@ fn top_bar(
         pill_w,
         pill_h,
     );
-    items.extend(boxed(
-        dev(pill),
-        pill_h / 2.0 * d,
-        Paint::Solid(gold::PALE),
-        None,
-    ));
+    let paused_line = if frame.hologram.is_some() {
+        holo::paused_box(items, dev(pill), d * u);
+        Text {
+            color: Rgba::rgb(0xEA, 0xF7, 0xFF),
+            ..paused_line
+        }
+    } else {
+        items.extend(boxed(
+            dev(pill),
+            pill_h / 2.0 * d,
+            Paint::Solid(gold::PALE),
+            None,
+        ));
+        paused_line
+    };
     items.push(big.caps_text((pill.x + 10.0 * u) * d, mid * d, paused_line));
     let size = if frame.form == Form::Book { 22.0 } else { 20.0 };
-    let title = Text::new(&big, journal, FontRole::Title, size, text::LIGHT)
-        .max((pill.x - 12.0 * u - bar.x) * d);
+    let room = (pill.x - 12.0 * u - bar.x) * d;
+    let mut title = Text::new(&big, journal, FontRole::Title, size, text::LIGHT).max(room);
+    if frame.hologram.is_some() {
+        // "Holocrón de datos" is long for a phone.
+        title.style.size_px *= (room / big.text_width(&title).max(1.0)).clamp(0.6, 1.0);
+    }
     items.push(big.text(bar.x * d, mid * d, title));
 
     let mut close_node = A11yNode::new(ids::CLOSE, A11yRole::Button).with_name(close_label);
@@ -1584,7 +1681,7 @@ fn brass_corners(items: &mut Vec<DrawItem>, frame: &Frame) {
 
 /// The symbols on a tab (`tabKey`): the digit with a keyboard; with a gamepad, LT or RT on
 /// the tabs next to the open one.
-fn tab_symbols(state: &FrameState<'_>, section: Section, index: usize) -> Vec<Symbol> {
+pub(super) fn tab_symbols(state: &FrameState<'_>, section: Section, index: usize) -> Vec<Symbol> {
     let prompts = state.prompts;
     if prompts.tab_digits {
         return vec![Symbol::KeyCap(KeyCap::Text((index + 1).to_string()))];
@@ -1598,6 +1695,16 @@ fn tab_symbols(state: &FrameState<'_>, section: Section, index: usize) -> Vec<Sy
         prompts.next_section.as_ref()
     };
     prompt.map_or_else(Vec::new, Ctx::prompt_symbols)
+}
+
+/// The accessibility node of the tab of `section` at `rect` (device px).
+pub(super) fn tab_node(section: Section, open: bool, rect: RectF) -> A11yNode {
+    let mut node = A11yNode::new(tab_id(section), A11yRole::Tab).with_name(section.title());
+    node.selected = Some(open);
+    node.focusable = true;
+    node.clickable = true;
+    node.bounds = Some(rect.round_out());
+    node
 }
 
 /// The tabs with their fasteners (`tabs`, `tabFastener`). Gives the accessibility nodes of
@@ -1839,12 +1946,7 @@ fn draw_tabs(
         }
         #[expect(clippy::cast_possible_truncation, reason = "three tabs")]
         hits.push(hit(id, device, 3, Some(1 + index as u32)));
-        let mut node = A11yNode::new(id, A11yRole::Tab).with_name(section.title());
-        node.selected = Some(on);
-        node.focusable = true;
-        node.clickable = true;
-        node.bounds = Some(device.round_out());
-        nodes.push(node);
+        nodes.push(tab_node(section, on, device));
     }
     // The pages lie on the closed tabs: their shadow falls on them, only there.
     for tab in closed {
@@ -1997,24 +2099,26 @@ pub(super) fn fastener(
 /// (`.jr-fade`, `scrollPill`).
 fn fade(items: &mut Vec<DrawItem>, frame: &Frame, state: &FrameState<'_>, ctx: &Ctx<'_>) {
     let k = frame.k;
-    let rect = frame.rect(RectF::new(
-        10.0,
-        frame.height - 110.0,
-        frame.width - 20.0,
-        110.0,
-    ));
-    items.push(DrawItem::Fill {
-        shape: Shape::Rect(rect),
-        paint: linear(
-            PointF::new(0.0, rect.y),
-            PointF::new(0.0, rect.y + rect.height),
-            &[
-                (0.0, rgba(52, 32, 14, 0.0)),
-                (0.45, rgba(52, 32, 14, 0.28)),
-                (1.0, rgba(30, 18, 8, 0.72)),
-            ],
-        ),
-    });
+    if frame.hologram.is_none() {
+        let rect = frame.rect(RectF::new(
+            10.0,
+            frame.height - 110.0,
+            frame.width - 20.0,
+            110.0,
+        ));
+        items.push(DrawItem::Fill {
+            shape: Shape::Rect(rect),
+            paint: linear(
+                PointF::new(0.0, rect.y),
+                PointF::new(0.0, rect.y + rect.height),
+                &[
+                    (0.0, rgba(52, 32, 14, 0.0)),
+                    (0.45, rgba(52, 32, 14, 0.28)),
+                    (1.0, rgba(30, 18, 8, 0.72)),
+                ],
+            ),
+        });
+    }
     let keyed = matches!(state.input, InputKind::Keyboard | InputKind::Gamepad);
     let Some(prompt) = state.prompts.scroll.as_ref().filter(|_| keyed) else {
         return;
@@ -2034,16 +2138,23 @@ fn fade(items: &mut Vec<DrawItem>, frame: &Frame, state: &FrameState<'_>, ctx: &
         .fold(13.0 * 1.2, f32::max)
         + 12.0;
     let width = 12.0 + symbols_w + 6.0 + ctx.text_width(&words) / k + 12.0;
+    let bottom = frame.hologram.map_or(frame.height - 14.0, |kind| {
+        holo::scroll_pill_bottom(frame, kind)
+    });
     let pill = RectF::new(
         frame.width / 2.0 - width / 2.0,
-        frame.height - 14.0 - height,
+        bottom - height,
         width,
         height,
     );
     let device = frame.rect(pill);
+    let radius = match frame.hologram {
+        Some(_) => crate::hologram::RADIUS * k,
+        None => device.height / 2.0,
+    };
     items.extend(boxed(
         device,
-        device.height / 2.0,
+        radius,
         Paint::Solid(rgba(23, 19, 15, 0.9)),
         Some((k, panel::LINE)),
     ));

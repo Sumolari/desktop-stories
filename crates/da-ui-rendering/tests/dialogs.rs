@@ -17,12 +17,12 @@ use da_formats::help::Help;
 use da_frontend::{ItemKind, WorldSummary};
 use da_input::{Control, GamepadButton};
 use da_ui_model::dialogs::{
-    DialogButton, DialogCore, DialogId, DialogPlacement, Dialogs, GameView, SeedKey, SeedPad,
-    ShareForm, ShareState, dialog_placement,
+    DialogButton, DialogCore, DialogId, Dialogs, GameView, SeedKey, SeedPad, ShareForm, ShareState,
+    dialog_placement,
 };
 use da_ui_model::focus_look::{self, FocusLook};
 use da_ui_model::hologram::paint_dialog;
-use da_ui_model::hud::{HudItem, TILES_PER_ROW};
+use da_ui_model::hud::HudItem;
 use da_ui_model::input::gamepad_ids::PadFamily;
 use da_ui_model::input::prompts::PromptSymbol;
 use da_ui_model::input::symbols::{KeyCap, gamepad_glyph};
@@ -196,41 +196,9 @@ fn files() -> Given {
     }
 }
 
-/// The side of a tile in the atlas of [`tiles`].
-const TILE: usize = 32;
-
 /// A tile atlas with a diamond in each tile, a shade for each tile number (as `tests/hud.rs`).
 fn tiles() -> Texture {
-    let columns = TILES_PER_ROW as usize;
-    let rows = 9;
-    let (width, height) = (columns * TILE, rows * TILE);
-    let mut rgba = vec![0; width * height * 4];
-    for tile in 0..columns * rows {
-        #[expect(clippy::cast_possible_truncation, reason = "tile numbers are small")]
-        let shade = (tile * 37 % 200) as u8;
-        let (left, top) = ((tile % columns) * TILE, (tile / columns) * TILE);
-        for y in 0..TILE {
-            for x in 0..TILE {
-                if x.abs_diff(16) + y.abs_diff(16) > 13 {
-                    continue;
-                }
-                let at = ((top + y) * width + left + x) * 4;
-                let edge = x.abs_diff(16) + y.abs_diff(16) > 11;
-                let pixel = if edge {
-                    [0x2A, 0x1D, 0x10, 255]
-                } else {
-                    [255 - shade, 80 + shade / 2, shade, 255]
-                };
-                rgba[at..at + 4].copy_from_slice(&pixel);
-            }
-        }
-    }
-    Texture::new(
-        u32::try_from(width).unwrap(),
-        u32::try_from(height).unwrap(),
-        rgba,
-    )
-    .expect("the atlas size")
+    common::tiles(9)
 }
 
 /// The first `count` items of a long inventory.
@@ -393,7 +361,7 @@ fn draw_picture(picture: &Picture, state: &Dialogs) -> Pixmap {
             .map_or(picture.game, |choice| choice.picked),
     };
     let placement = dialog_placement(Some(layout.options_popup));
-    let hologram = game == GameKind::Yoda && placement == DialogPlacement::Popup;
+    let hologram = game == GameKind::Yoda;
     let ctx = SheetCtx {
         layout: &layout,
         painter: &painter,
@@ -1072,6 +1040,8 @@ fn a_dialog_blurs_the_game_under_it() {
 fn the_dialogs_of_yoda_stories_are_holograms() {
     let desktop = Viewport::new(1440.0, 900.0, 1.0);
     let low = Viewport::new(1000.0, 620.0, 1.0);
+    let phone = Viewport::new(390.0, 844.0, 1.0);
+    let wide_phone = Viewport::new(844.0, 390.0, 1.0);
     let resume = widget_id::CONTINUE;
     let cases = [
         ("pause", desktop, DialogId::Pause, resume),
@@ -1083,6 +1053,16 @@ fn the_dialogs_of_yoda_stories_are_holograms() {
         ("game-files", desktop, DialogId::GameFiles, resume),
         ("game-over", desktop, DialogId::GameOver, resume),
         ("story-complete", desktop, DialogId::StoryComplete, resume),
+        ("new-game-phone", phone, DialogId::NewGame, resume),
+        ("save-game-phone", phone, DialogId::SaveGame, resume),
+        ("items-phone", phone, DialogId::Items, resume),
+        (
+            "story-complete-phone",
+            phone,
+            DialogId::StoryComplete,
+            resume,
+        ),
+        ("new-game-wide-phone", wide_phone, DialogId::NewGame, resume),
         ("pause-tv", tv(), DialogId::Pause, widget_id::PAUSE_JOURNAL),
         ("quit-tv", tv(), DialogId::Quit, resume),
         (
@@ -1097,6 +1077,13 @@ fn the_dialogs_of_yoda_stories_are_holograms() {
     }
     let state = load_game(true, false, GameKind::Yoda);
     check_yoda("delete-save", desktop, DialogId::DeleteSave, resume, &state);
+    check_yoda(
+        "delete-save-phone",
+        phone,
+        DialogId::DeleteSave,
+        resume,
+        &state,
+    );
 }
 
 fn check_yoda(name: &str, viewport: Viewport, dialog: DialogId, focus: WidgetId, state: &Dialogs) {

@@ -14,10 +14,15 @@ pub enum Terrain {
     Scrub,
     Sand,
     Water,
+    /// Only in *Yoda Stories*.
+    Snow,
 }
 
 impl Terrain {
+    /// The terrains of *Desktop Adventures*.
     pub const ALL: [Self; 4] = [Self::Forest, Self::Scrub, Self::Sand, Self::Water];
+    /// The terrains of *Yoda Stories*.
+    pub const YODA: [Self; 4] = [Self::Forest, Self::Sand, Self::Water, Self::Snow];
 
     /// A stable name, in lower case.
     #[must_use]
@@ -27,6 +32,7 @@ impl Terrain {
             Self::Scrub => "scrub",
             Self::Sand => "sand",
             Self::Water => "water",
+            Self::Snow => "snow",
         }
     }
 
@@ -38,6 +44,7 @@ impl Terrain {
             Self::Scrub => [0x8C, 0x8A, 0x3E],
             Self::Sand => [0xC9, 0xA3, 0x5A],
             Self::Water => [0x3F, 0x7A, 0x78],
+            Self::Snow => [0xDD, 0xF3, 0xFF],
         }
     }
 
@@ -56,6 +63,23 @@ impl Terrain {
             Self::Sand
         } else {
             Self::Scrub
+        }
+    }
+
+    /// The terrain of a zone of *Yoda Stories* (the map tiles that the user chose, 2026-12-29):
+    /// sand as in [`Self::of_mean`]; forest when green > 1.12 × the other two; snow when the
+    /// mean is above 120 and blue is not below red; else water.
+    #[must_use]
+    pub fn of_yoda_mean(sum: [u64; 3], count: u64) -> Self {
+        let [red, green, blue] = sum;
+        if Self::of_mean(sum, count) == Self::Sand {
+            Self::Sand
+        } else if 25 * green > 28 * red && 25 * green > 28 * blue {
+            Self::Forest
+        } else if blue >= red && red + green + blue > 360 * count {
+            Self::Snow
+        } else {
+            Self::Water
         }
     }
 }
@@ -79,7 +103,7 @@ impl Play {
         session.state().world.map.as_ref().map(|map| map.seed)
     }
 
-    /// The [`Terrain`] of `zone` (see [`Terrain::of_mean`]): from the mean color of all
+    /// The [`Terrain`] of `zone` (see [`Terrain::of_mean`] and [`Terrain::of_yoda_mean`]): from the mean color of all
     /// pixels of the zone tiles, as the game data has it. `None` when
     /// the zone does not exist, has no cells or refers to a tile that does not exist. A front end can keep the
     /// result: it does not change during the program.
@@ -88,7 +112,10 @@ impl Play {
         let zone = self.game.zones.get(usize::from(zone))?;
         let palette = da_render::window_palette(&self.game.palette);
         let (sum, count) = da_render::zone_color_sum(zone, &self.game.tiles, &palette).ok()?;
-        (count > 0).then(|| Terrain::of_mean(sum, count))
+        (count > 0).then(|| match self.game.kind {
+            da_formats::GameKind::Indy => Terrain::of_mean(sum, count),
+            da_formats::GameKind::Yoda => Terrain::of_yoda_mean(sum, count),
+        })
     }
 
     /// The item that opens the world map: "Mapa" or "Localizador".
@@ -153,6 +180,15 @@ mod tests {
             Terrain::Water,
             "the mean (10.5, 19.5, 45.5) is exact"
         );
+    }
+
+    #[test]
+    fn yoda_stories_has_snow_and_no_scrub() {
+        let of = |rgb: [u64; 3]| Terrain::of_yoda_mean(rgb, 1);
+        assert_eq!(of([180, 200, 210]), Terrain::Snow);
+        assert_eq!(of([140, 100, 60]), Terrain::Sand);
+        assert_eq!(of([60, 90, 50]), Terrain::Forest);
+        assert_eq!(of([60, 62, 70]), Terrain::Water);
     }
 
     #[test]

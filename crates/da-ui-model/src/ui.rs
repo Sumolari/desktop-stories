@@ -1489,6 +1489,7 @@ impl Ui {
 
     fn follow_skin(&mut self, play: &Play) {
         let skin = Skin::of(play.game_kind());
+        da_i18n::set_words(skin.words());
         if skin != self.skin {
             self.skin = skin;
             // The list of the saves can come before the first frame: its marks of the game in

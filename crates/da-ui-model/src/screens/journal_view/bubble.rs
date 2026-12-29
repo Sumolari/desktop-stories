@@ -8,11 +8,13 @@
 //! the `.map-bubble` and `.jr-bubble` rules (commit `43f7f98`).
 
 use super::chart::draw_sample;
+use super::look::Look;
 use super::map_input::MapPrompts;
 use super::map_sheet::sheet_ids as ids;
 use super::people::{RichLines, face, rich_text};
 use crate::a11y::{A11yLive, A11yNode, A11yRole};
 use crate::hit::HitRegion;
+use crate::hologram::{Light, beam, window};
 use crate::hud::Symbol;
 use crate::hud::bubble::{bounds_of, paper_fill_cover, paper_outline, paper_with_tail};
 use crate::hud::draw::{Ctx, LINE_HEIGHT_EM, Text, boxed, hit, shadow};
@@ -21,8 +23,10 @@ use crate::input::detect::InputKind;
 use crate::input::prompts::PromptSymbol;
 use crate::journal::wrap_text;
 use crate::map::{BubbleInfo, KeySample, Rect, here_text, place_bubble};
-use crate::theme::{FontRole, ink, rgba};
-use crate::{DrawItem, Image, LineCap, Paint, PathCmd, PointF, RectF, Shape, Stroke, TextureId};
+use crate::theme::{FontRole, faded, ink, rgba};
+use crate::{
+    DrawItem, Image, LineCap, Paint, PathCmd, PointF, RectF, Rgba, Shape, Stroke, TextureId,
+};
 
 /// The CSS sizes of `.map-bubble`, with larger texts than the JS UI: its texts were too
 /// small to read on the Apple TV and on a laptop (the user, 2026-12-26).
@@ -52,6 +56,9 @@ const PROMPT_HEIGHT: f32 = 22.0;
 /// `BUBBLE_TIP` of screen.js: the room of the chevron.
 const TIP: f32 = 22.0;
 const CLOSE_SIZE: f32 = 28.0;
+const HOLOGRAM_CLOSE: f32 = 40.0;
+/// The size of the quotes in the data holocron.
+pub const HOLOGRAM_TEXT: f32 = 17.0;
 
 /// What the bubble needs.
 pub struct BubbleInput<'a> {
@@ -75,6 +82,7 @@ pub struct BubbleInput<'a> {
     pub room_css: f32,
     /// The size of the quotes in CSS px: the size of the People text.
     pub text_size: f32,
+    pub look: &'a Look,
 }
 
 /// A person in the bubble: the face, the name and the last line that the person said.
@@ -110,12 +118,25 @@ enum Row {
     Prompt,
 }
 
-fn row_height(row: &Row, k: f32, text_size: f32) -> f32 {
+/// The square close button of the data holocron is in the row of the head.
+const fn close_in_head(input: &BubbleInput<'_>) -> bool {
+    input.look.hologram && has_close_button(input.input)
+}
+
+/// The side of the picture of a person: as the picture of the item in the data holocron.
+const fn face_side(look: &Look) -> f32 {
+    if look.hologram { PICTURE } else { FACE }
+}
+
+fn row_height(row: &Row, input: &BubbleInput<'_>, k: f32) -> f32 {
     let css = match row {
+        Row::Head if close_in_head(input) => HOLOGRAM_CLOSE,
         Row::Head => SAMPLE.max(FONT * LINE_HEIGHT_EM),
         Row::Item { .. } => PICTURE,
         #[expect(clippy::cast_precision_loss, reason = "a few lines")]
-        Row::Person { lines, .. } => FACE + PERSON_GAP + *lines as f32 * text_size * TEXT_LINE,
+        Row::Person { lines, .. } => {
+            face_side(input.look) + PERSON_GAP + *lines as f32 * input.text_size * TEXT_LINE
+        }
         Row::Here => SMALL_FONT * LINE_HEIGHT_EM,
         Row::Read(_) => BUTTON_HEIGHT,
         Row::Prompt => 2.0 + PROMPT_HEIGHT,
@@ -245,10 +266,11 @@ fn prompt_symbols(symbol: Option<&PromptSymbol>) -> Vec<Symbol> {
 pub fn build(ctx: &Ctx<'_>, input: &BubbleInput<'_>) -> BubbleOut {
     let k = ctx.s;
     let info = input.info;
+    let look = input.look;
     let close_button = has_close_button(input.input);
     let width_css = MAX_WIDTH.min(input.room_css - 32.0).max(120.0);
     let width = width_css * k;
-    let pad_right = if close_button {
+    let pad_right = if close_button && !look.hologram {
         PAD_RIGHT_CLOSE
     } else {
         PAD_SIDE
@@ -266,6 +288,7 @@ pub fn build(ctx: &Ctx<'_>, input: &BubbleInput<'_>) -> BubbleOut {
         line: ctx.style(FontRole::Paper, input.text_size),
         caps: ctx.style(FontRole::PaperBold, input.text_size),
         line_height: input.text_size * TEXT_LINE * k,
+        look: *look,
     };
     for (index, person) in input.people.iter().enumerate() {
         let quote = short_quote(&person.line, &quote_lines, content, ctx.painter);
@@ -305,49 +328,39 @@ pub fn build(ctx: &Ctx<'_>, input: &BubbleInput<'_>) -> BubbleOut {
         + gaps
         + rows
             .iter()
-            .map(|row| row_height(row, k, input.text_size))
+            .map(|row| row_height(row, input, k))
             .sum::<f32>();
 
     let (paper_rect, tail) = bubble_place(input, width, height, k);
-    let mut items = Vec::new();
-    // The paper and the chevron are one shape: one outline, one paper fill.
-    let points = match tail {
-        Tail::Vertical { tip_x, below } => paper_with_tail(ctx.skin(), paper_rect, tip_x, below, k),
-        // The chevron of a bubble above, on the paper with x and y swapped: its right side.
-        Tail::Right { tip_y } => paper_with_tail(ctx.skin(), swapped(paper_rect), tip_y, false, k)
-            .into_iter()
-            .map(|point| PointF::new(point.y, point.x))
-            .collect(),
-        Tail::None => paper_outline(ctx.skin(), paper_rect),
+    let mut items = if look.hologram {
+        card(paper_rect, tail, k)
+    } else {
+        paper(ctx, paper_rect, tail)
     };
-    let cover = bounds_of(&points);
-    let paper = Shape::Polygon(points);
-    items.push(shadow(
-        0x4D41_5200,
-        paper.clone(),
-        6.0 * k,
-        20.0 * k,
-        rgba(0, 0, 0, 0.4),
-    ));
-    items.push(DrawItem::Stroke {
-        shape: paper.clone(),
-        stroke: Stroke::new(2.0 * k, Paint::Solid(ink::INK)),
-    });
-    paper_fill_cover(&mut items, &paper, paper_rect, cover, k);
 
     let left = paper_rect.x + PAD_SIDE * k;
     let mut y = paper_rect.y + PAD_TOP * k;
     let mut hits = vec![hit(ids::BUBBLE, paper_rect, 5, None)];
     let mut children = Vec::new();
     for row in &rows {
-        let h = row_height(row, k, input.text_size);
+        let h = row_height(row, input, k);
         let mid = y + h / 2.0;
         match row {
             Row::Head => {
                 let sample = RectF::new(left, mid - SAMPLE * k / 2.0, SAMPLE * k, SAMPLE * k);
                 draw_sample(&mut items, &KeySample::Cell(info.view), sample, ctx);
-                let title = Text::new(ctx, &info.title, FontRole::Item, FONT, ink::RUST)
-                    .max(content - (SAMPLE + 10.0) * k);
+                let (role, color) = if look.hologram {
+                    (FontRole::UiBold, look.mention.letters)
+                } else {
+                    (FontRole::Item, look.head)
+                };
+                let close_room = if close_in_head(input) {
+                    HOLOGRAM_CLOSE
+                } else {
+                    0.0
+                };
+                let title = Text::new(ctx, &info.title, role, FONT, color)
+                    .max(content - (SAMPLE + 10.0 + close_room) * k);
                 items.push(ctx.text(left + (SAMPLE + 10.0) * k, mid, title));
                 let mut heading = A11yNode::new(ids::BUBBLE_TITLE, A11yRole::Heading)
                     .with_name(info.title.as_str());
@@ -360,9 +373,10 @@ pub fn build(ctx: &Ctx<'_>, input: &BubbleInput<'_>) -> BubbleOut {
                     *tile,
                     RectF::new(x, mid - PICTURE * k / 2.0, PICTURE * k, PICTURE * k),
                 ));
-                x += (PICTURE + SMALL_GAP) * k;
-                let name_text = Text::new(ctx, name, FontRole::Item, ITEM_FONT, ink::INK)
-                    .max((left + content - x).max(0.0));
+                x += (PICTURE + if look.hologram { WHO_GAP } else { SMALL_GAP }) * k;
+                let name_text =
+                    Text::new(ctx, name, FontRole::Item, ITEM_FONT, look.mention.letters)
+                        .max((left + content - x).max(0.0));
                 items.push(ctx.text(x, mid, name_text));
                 children.push(
                     A11yNode::new(ids::BUBBLE_TEXT, A11yRole::Label).with_name(name.as_str()),
@@ -370,10 +384,16 @@ pub fn build(ctx: &Ctx<'_>, input: &BubbleInput<'_>) -> BubbleOut {
             }
             Row::Person { index, quote, .. } => {
                 let person = &input.people[*index];
-                let who = RectF::new(left, y, FACE * k, FACE * k);
-                face(&mut items, ctx, person.tile, who, true);
-                let name = Text::new(ctx, &person.name, FontRole::Ui, SMALL_FONT, ink::INK)
-                    .max(content - (FACE + WHO_GAP) * k);
+                let side = face_side(look);
+                let who = RectF::new(left, y, side * k, side * k);
+                face(&mut items, ctx, person.tile, who, !look.hologram, look);
+                let (role, color) = if look.hologram {
+                    (FontRole::Item, look.head)
+                } else {
+                    (FontRole::Ui, look.body)
+                };
+                let name = Text::new(ctx, &person.name, role, SMALL_FONT, color)
+                    .max(content - (side + WHO_GAP) * k);
                 items.push(ctx.text(who.x + who.width + WHO_GAP * k, who.center().y, name));
                 let top = who.y + who.height + PERSON_GAP * k;
                 rich_text(
@@ -398,7 +418,7 @@ pub fn build(ctx: &Ctx<'_>, input: &BubbleInput<'_>) -> BubbleOut {
                 }
             }
             Row::Here => {
-                let here = Text::new(ctx, here_text(), FontRole::Ui, SMALL_FONT, ink::TEXT);
+                let here = Text::new(ctx, here_text(), FontRole::Ui, SMALL_FONT, look.note);
                 items.push(ctx.text(left, mid, here));
                 children
                     .push(A11yNode::new(ids::BUBBLE_HERE, A11yRole::Label).with_name(here_text()));
@@ -409,14 +429,18 @@ pub fn build(ctx: &Ctx<'_>, input: &BubbleInput<'_>) -> BubbleOut {
                 } else {
                     prompt_symbols(input.prompts.read.as_ref())
                 };
-                let label = read_label(ctx, words);
+                let label = Text {
+                    color: look.body,
+                    ..read_label(ctx, words)
+                };
                 let button_w = read_button_width(ctx, &symbols, words, content);
                 let button = RectF::new(left, y, button_w, h);
+                let (radius, fill, border) = button_colors(look, 8.0, 0.55);
                 items.extend(boxed(
                     button,
-                    8.0 * k,
-                    Paint::Solid(rgba(255, 250, 230, 0.35)),
-                    Some((k, rgba(74, 53, 32, 0.55))),
+                    radius * k,
+                    Paint::Solid(fill),
+                    Some((k, border)),
                 ));
                 let mut x = left + 14.0 * k;
                 if !symbols.is_empty() {
@@ -427,7 +451,7 @@ pub fn build(ctx: &Ctx<'_>, input: &BubbleInput<'_>) -> BubbleOut {
                     close_prompt_at(
                         &mut items,
                         ctx,
-                        &close_prompt,
+                        (&close_prompt, look),
                         button.x + button.width + INLINE_GAP * k,
                         mid,
                     );
@@ -440,25 +464,34 @@ pub fn build(ctx: &Ctx<'_>, input: &BubbleInput<'_>) -> BubbleOut {
                 node.clickable = true;
                 children.push(node);
             }
-            Row::Prompt => close_prompt_at(&mut items, ctx, &close_prompt, left, mid + k),
+            Row::Prompt => {
+                close_prompt_at(&mut items, ctx, (&close_prompt, look), left, mid + k);
+            }
         }
         y += h + GAP * k;
     }
     if close_button {
+        let (side, margin) = if look.hologram {
+            (HOLOGRAM_CLOSE * k, PAD_TOP * k)
+        } else {
+            (CLOSE_SIZE * k, 8.0 * k)
+        };
         let close = RectF::new(
-            paper_rect.x + width - (8.0 + CLOSE_SIZE) * k,
-            paper_rect.y + 8.0 * k,
-            CLOSE_SIZE * k,
-            CLOSE_SIZE * k,
+            paper_rect.x + width - margin - side,
+            paper_rect.y + margin,
+            side,
+            side,
         );
+        let (radius, fill, border) = button_colors(look, CLOSE_SIZE / 2.0, 0.5);
         items.extend(boxed(
             close,
-            CLOSE_SIZE / 2.0 * k,
-            Paint::Solid(rgba(255, 250, 230, 0.35)),
-            Some((k, rgba(74, 53, 32, 0.5))),
+            radius * k,
+            Paint::Solid(fill),
+            Some((k, border)),
         ));
         let c = close.center();
-        let half = 4.0 * k;
+        let half = if look.hologram { 6.0 } else { 4.0 } * k;
+        let line = if look.hologram { 2.0 } else { 2.6 } * k;
         items.push(DrawItem::Stroke {
             shape: Shape::Path(vec![
                 PathCmd::MoveTo(PointF::new(c.x - half, c.y - half)),
@@ -468,7 +501,7 @@ pub fn build(ctx: &Ctx<'_>, input: &BubbleInput<'_>) -> BubbleOut {
             ]),
             stroke: Stroke {
                 cap: LineCap::Round,
-                ..Stroke::new(2.6 * k, Paint::Solid(ink::INK))
+                ..Stroke::new(line, Paint::Solid(look.body))
             },
         });
         hits.push(hit(ids::BUBBLE_CLOSE, close, 6, Some(2)));
@@ -485,6 +518,102 @@ pub fn build(ctx: &Ctx<'_>, input: &BubbleInput<'_>) -> BubbleOut {
         .with_children(children);
     node.live = Some(A11yLive::Polite);
     BubbleOut { items, hits, node }
+}
+
+/// The radius (CSS px), the fill and the border of a button of the bubble: `radius` and a line
+/// with the alpha `line` on paper.
+fn button_colors(look: &Look, radius: f32, line: f32) -> (f32, Rgba, Rgba) {
+    if look.hologram {
+        (
+            crate::hologram::RADIUS,
+            look.button.fill,
+            look.button.border,
+        )
+    } else {
+        (radius, rgba(255, 250, 230, 0.35), faded(look.line, line))
+    }
+}
+
+/// The torn paper of the bubble on `rect` with its chevron.
+fn paper(ctx: &Ctx<'_>, rect: RectF, tail: Tail) -> Vec<DrawItem> {
+    let k = ctx.s;
+    let mut items = Vec::new();
+    // The paper and the chevron are one shape: one outline, one paper fill.
+    let points = match tail {
+        Tail::Vertical { tip_x, below } => paper_with_tail(ctx.skin(), rect, tip_x, below, k),
+        // The chevron of a bubble above, on the paper with x and y swapped: its right side.
+        Tail::Right { tip_y } => paper_with_tail(ctx.skin(), swapped(rect), tip_y, false, k)
+            .into_iter()
+            .map(|point| PointF::new(point.y, point.x))
+            .collect(),
+        Tail::None => paper_outline(ctx.skin(), rect),
+    };
+    let cover = bounds_of(&points);
+    let torn = Shape::Polygon(points);
+    items.push(shadow(
+        0x4D41_5200,
+        torn.clone(),
+        6.0 * k,
+        20.0 * k,
+        rgba(0, 0, 0, 0.4),
+    ));
+    items.push(DrawItem::Stroke {
+        shape: torn.clone(),
+        stroke: Stroke::new(2.0 * k, Paint::Solid(ink::INK)),
+    });
+    paper_fill_cover(&mut items, &torn, rect, cover, k);
+    items
+}
+
+/// The card of light of the data holocron on `rect`, with the light from the place to it. It
+/// is almost opaque: the picture of the page has no blur for the map behind the card.
+fn card(rect: RectF, tail: Tail, k: f32) -> Vec<DrawItem> {
+    /// A half of the width of the light at the place and at the card, in CSS px.
+    const ENDS: (f32, f32) = (5.0, 70.0);
+    let mut items = Vec::new();
+    let tip = TIP * k;
+    let ends = |narrow: bool| (if narrow { ENDS.0 } else { ENDS.1 }) * k;
+    match tail {
+        Tail::Vertical { tip_x, below } => {
+            let x = rect.x + tip_x;
+            let (base, end) = if below {
+                (rect.y, rect.y - tip)
+            } else {
+                (rect.y + rect.height, rect.y + rect.height + tip)
+            };
+            let across = |half: f32, y: f32| {
+                [x - half, x + half].map(|x| {
+                    PointF::new(x.clamp(rect.x + 8.0 * k, rect.x + rect.width - 8.0 * k), y)
+                })
+            };
+            items.push(beam(
+                across(ends(true), end),
+                across(ends(false), base),
+                false,
+            ));
+        }
+        Tail::Right { tip_y } => {
+            let y = rect.y + tip_y;
+            let right = rect.x + rect.width;
+            let across = |half: f32, x: f32| {
+                [y - half, y + half].map(|y| {
+                    PointF::new(x, y.clamp(rect.y + 8.0 * k, rect.y + rect.height - 8.0 * k))
+                })
+            };
+            items.push(beam(
+                across(ends(true), right + tip),
+                across(ends(false), right),
+                false,
+            ));
+        }
+        Tail::None => {}
+    }
+    let light = Light {
+        fill: [rgba(8, 44, 98, 0.95), rgba(10, 58, 124, 0.96)],
+        ..crate::hud::hologram::light()
+    };
+    window(&mut items, rect, &light, k);
+    items
 }
 
 /// The space between the button and the Close prompt on one row.
@@ -530,9 +659,19 @@ fn prompt_width(ctx: &Ctx<'_>, symbols: &[Symbol]) -> f32 {
 }
 
 /// The Close prompt from `x`, centered on `mid`.
-fn close_prompt_at(items: &mut Vec<DrawItem>, ctx: &Ctx<'_>, symbols: &[Symbol], x: f32, mid: f32) {
+fn close_prompt_at(
+    items: &mut Vec<DrawItem>,
+    ctx: &Ctx<'_>,
+    (symbols, look): (&[Symbol], &Look),
+    x: f32,
+    mid: f32,
+) {
     let x = ctx.symbols(items, symbols, x, mid, 3.0) + 6.0 * ctx.s;
-    items.push(ctx.text(x, mid, close_words(ctx)));
+    let mut words = close_words(ctx);
+    if look.hologram {
+        words.color = look.body;
+    }
+    items.push(ctx.text(x, mid, words));
 }
 
 /// The item tile `tile` of the [`TextureId::Tiles`] atlas in `rect`.
@@ -573,6 +712,7 @@ mod tests {
             line,
             caps: line,
             line_height: 13.5,
+            look: Look::paper(crate::journal::Form::Book),
         }
     }
 

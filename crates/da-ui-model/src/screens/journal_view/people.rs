@@ -13,39 +13,21 @@ use crate::a11y::{A11yNode, A11yRole};
 use crate::hud::draw::{Ctx, LINE_HEIGHT_EM, Text, boxed, focus_ring, hit};
 use crate::hud::tile_source;
 use crate::journal::{
-    ENTRY_GAP, EntryItem, Form, PeopleMetrics, PersonEntry, entry_items, head_subtitle,
-    page_of_entry, page_people, people_entries, text_runs, wrap_text,
+    ENTRY_GAP, EntryItem, Form, PeopleMetrics, PeopleSizes, PersonEntry, entry_items,
+    head_subtitle, page_of_entry, page_people, people_entries, text_runs, wrap_text,
 };
 use crate::map::{CellView, SIDE, cell_view};
-use crate::mention::TextInk;
-use crate::theme::{FontRole, gold, ink, paper, rgba};
+use crate::mention::Mention;
+use crate::theme::{FontRole, faded, gold, ink, paper, rgba};
 use crate::{
     DrawItem, FontFamily, Image, IntRect, Layer, LinePattern, Paint, PointF, Radii, RectF, Rgba,
-    Shape, Stroke, TextBand, TextLine, TextSpan, TextStyle, TextureId, WidgetId,
+    Shape, Stroke, TextLine, TextSpan, TextStyle, TextureId, WidgetId,
 };
 
 use super::book::Frame;
+use super::holo::Kind;
+use super::look::Look;
 use super::{JournalView, SectionOut, ids, in_open_wrappers};
-
-/// The color of the "Talk N" labels (`.jr-talk`).
-const TALK: Rgba = Rgba::rgb(0x8A, 0x72, 0x55);
-
-/// The gold band under words in capitals in the journal (`.jr-caps`: the lower 0.45 em of
-/// the text box).
-const JOURNAL_BAND: TextBand = TextBand {
-    color: gold::BAND,
-    top_em: 0.78,
-    bottom_em: 1.2,
-};
-
-/// The side of the mini map (`miniSize`), in journal px.
-#[must_use]
-pub const fn mini_size(form: Form) -> f32 {
-    match form {
-        Form::Book => 84.0,
-        Form::Page => 60.0,
-    }
-}
 
 /// What [`build`] needs.
 pub struct PeopleView<'a> {
@@ -74,6 +56,7 @@ pub struct MiniMaps {
     map: Option<MapOverview>,
     views: Vec<CellView>,
     has_map: bool,
+    look: Look,
 }
 
 impl MiniMaps {
@@ -84,6 +67,7 @@ impl MiniMaps {
         map: Option<&MapOverview>,
         has_map: bool,
         terrains: &BTreeMap<u16, Option<Terrain>>,
+        look: &Look,
     ) -> Self {
         let map = map.filter(|_| has_map).map(|map| {
             let mut map = map.clone();
@@ -106,6 +90,7 @@ impl MiniMaps {
             map,
             views,
             has_map,
+            look: *look,
         }
     }
 }
@@ -126,20 +111,27 @@ pub(super) fn mini_map(
     rect: RectF,
     who: &str,
 ) -> String {
+    let look = &data.look;
     let k = ctx.s;
     let size = rect.width / k;
+    let line_color = look.line;
+    if look.hologram {
+        super::holo_chart::field(items, rect, look.unit * k);
+    }
     let shown = data
         .map
         .as_ref()
         .zip(cell)
         .filter(|(map, cell)| data.has_map && *cell < map.cells.len());
     let name = if let Some((map, cell)) = shown {
-        items.extend(boxed(
-            rect,
-            4.0 * k,
-            Paint::Solid(Rgba::rgb(0xE6, 0xD3, 0xA8)),
-            Some((1.5 * k, rgba(74, 53, 32, 0.7))),
-        ));
+        if !look.hologram {
+            items.extend(boxed(
+                rect,
+                4.0 * k,
+                Paint::Solid(Rgba::rgb(0xE6, 0xD3, 0xA8)),
+                Some((1.5 * k, rgba(74, 53, 32, 0.7))),
+            ));
+        }
         let cell_css = ((size - 4.0) / 10.0).floor().max(2.0);
         let grid_side = cell_css * 10.0 * k;
         let origin = PointF::new(
@@ -166,32 +158,11 @@ pub(super) fn mini_map(
             here.width + 4.0 * k,
             here.height + 4.0 * k,
         );
-        items.push(DrawItem::Shadow(crate::Shadow {
-            cache: crate::CacheKey(0x4A52_0000_1000),
-            shape: Shape::RoundRect {
-                rect: here,
-                radii: Radii::all(2.0 * k),
-            },
-            offset: PointF::new(0.0, 0.0),
-            blur_px: 6.0 * k,
-            spread_px: 2.0 * k,
-            color: rgba(217, 164, 65, 0.7),
-            inset: false,
-        }));
-        items.push(DrawItem::Stroke {
-            shape: Shape::RoundRect {
-                rect: inset(here, -0.5 * k),
-                radii: Radii::all(2.5 * k),
-            },
-            stroke: Stroke::new(k, Paint::Solid(ink::INK)),
-        });
-        items.push(DrawItem::Stroke {
-            shape: Shape::RoundRect {
-                rect: inset(here, k),
-                radii: Radii::all(k),
-            },
-            stroke: Stroke::new(2.0 * k, Paint::Solid(gold::GOLD)),
-        });
+        if look.hologram {
+            super::holo_chart::selection(items, inset(here, 2.0 * k), 2.0 * look.unit * k);
+        } else {
+            here_ring(items, here, k);
+        }
         da_i18n::text_with("journal-talk-map", &[("who", who.into())])
     } else {
         let shape = Shape::RoundRect {
@@ -204,11 +175,11 @@ pub(super) fn mini_map(
                 angle_deg: 135.0,
                 period_px: 8.0 * k,
                 line_px: 4.0 * k,
-                color: rgba(74, 53, 32, 0.08),
+                color: faded(line_color, 0.08),
                 background: None,
             }),
         });
-        let mut dashed = Stroke::new(1.5 * k, Paint::Solid(rgba(74, 53, 32, 0.6)));
+        let mut dashed = Stroke::new(1.5 * k, Paint::Solid(faded(line_color, 0.6)));
         dashed.dash = Some(crate::Dash {
             on: 4.5 * k,
             off: 3.0 * k,
@@ -251,7 +222,7 @@ pub(super) fn mini_map(
                 spans: vec![TextSpan {
                     text: part.to_owned(),
                     style,
-                    color: rgba(74, 53, 32, 0.75),
+                    color: faded(line_color, 0.75),
                     band: None,
                 }],
                 max_width: None,
@@ -260,6 +231,12 @@ pub(super) fn mini_map(
         }
         da_i18n::text_with("journal-talk-no-map", &[("who", who.into())])
     };
+    if look.hologram {
+        super::holo_chart::badge(items, rect, look.unit * k, |items, inner| {
+            face(items, ctx, face_tile, inner, false, look);
+        });
+        return name;
+    }
     let badge = (size * 0.5).round() * k;
     let badge_rect = RectF::new(
         rect.x + rect.width + 0.22 * badge - badge,
@@ -285,8 +262,45 @@ pub(super) fn mini_map(
         Paint::Solid(paper::JOURNAL),
         Some((1.5 * k, ink::INK)),
     ));
-    face(items, ctx, face_tile, inset(badge_rect, 3.0 * k), false);
+    face(
+        items,
+        ctx,
+        face_tile,
+        inset(badge_rect, 3.0 * k),
+        false,
+        look,
+    );
     name
+}
+
+/// The gold frame `here` of the place of the talk in the mini map.
+fn here_ring(items: &mut Vec<DrawItem>, here: RectF, k: f32) {
+    items.push(DrawItem::Shadow(crate::Shadow {
+        cache: crate::CacheKey(0x4A52_0000_1000),
+        shape: Shape::RoundRect {
+            rect: here,
+            radii: Radii::all(2.0 * k),
+        },
+        offset: PointF::new(0.0, 0.0),
+        blur_px: 6.0 * k,
+        spread_px: 2.0 * k,
+        color: rgba(217, 164, 65, 0.7),
+        inset: false,
+    }));
+    items.push(DrawItem::Stroke {
+        shape: Shape::RoundRect {
+            rect: inset(here, -0.5 * k),
+            radii: Radii::all(2.5 * k),
+        },
+        stroke: Stroke::new(k, Paint::Solid(ink::INK)),
+    });
+    items.push(DrawItem::Stroke {
+        shape: Shape::RoundRect {
+            rect: inset(here, k),
+            radii: Radii::all(k),
+        },
+        stroke: Stroke::new(2.0 * k, Paint::Solid(gold::GOLD)),
+    });
 }
 
 /// The face of a person in `rect` (device px): the item tile at a whole scale when it can
@@ -298,6 +312,7 @@ pub(super) fn face(
     tile: Option<u16>,
     rect: RectF,
     framed: bool,
+    look: &Look,
 ) {
     let k = ctx.s;
     let rect = if framed {
@@ -330,7 +345,7 @@ pub(super) fn face(
             spans: vec![TextSpan {
                 text: "?".to_owned(),
                 style,
-                color: rgba(74, 53, 32, 0.7),
+                color: faded(look.line, 0.7),
                 band: None,
             }],
             max_width: None,
@@ -344,14 +359,16 @@ pub(super) struct RichLines {
     pub line: TextStyle,
     pub caps: TextStyle,
     pub line_height: f32,
+    pub look: Look,
 }
 
 impl RichLines {
-    pub(super) fn of(metrics: &PeopleMetrics) -> Self {
+    pub(super) fn of(metrics: &PeopleMetrics, look: &Look) -> Self {
         Self {
             line: metrics.line,
             caps: metrics.line_caps,
             line_height: metrics.line_height,
+            look: *look,
         }
     }
 
@@ -405,6 +422,7 @@ fn rich_rows(
     };
     let mut y = top;
     let offset = (metrics.line_height - metrics.line.size_px * LINE_HEIGHT_EM) / 2.0;
+    let look = &metrics.look;
     for line in lines {
         let text_y = y + offset;
         let mut x = left;
@@ -432,14 +450,35 @@ fn rich_rows(
             }
             if let Some(mention) = &run.mention {
                 flush(items, &mut spans, &mut x);
-                x += mention.draw(items, x, text_y, (&metrics.line, TextInk::PAPER), measure);
+                let ink = look.mention;
+                let width = mention.draw(items, x, text_y, (&metrics.line, ink), measure);
+                if look.hologram {
+                    // The line under the name also goes under the picture.
+                    let em = metrics.line.size_px;
+                    let picture =
+                        width - measure.width(&mention.name, &Mention::name_style(&metrics.line));
+                    items.push(DrawItem::Fill {
+                        shape: Shape::Rect(RectF::new(
+                            x,
+                            text_y + ink.band.top_em * em,
+                            picture,
+                            (ink.band.bottom_em - ink.band.top_em) * em,
+                        )),
+                        paint: Paint::Solid(ink.band.color),
+                    });
+                }
+                x += width;
                 continue;
             }
             spans.push(TextSpan {
                 text: text[start..end].to_owned(),
                 style: if run.caps { metrics.caps } else { metrics.line },
-                color: ink::INK,
-                band: run.caps.then_some(JOURNAL_BAND),
+                color: if run.caps {
+                    look.mention.letters
+                } else {
+                    look.body
+                },
+                band: run.caps.then_some(look.band),
             });
         }
         flush(items, &mut spans, &mut x);
@@ -459,11 +498,11 @@ fn inset(rect: RectF, by: f32) -> RectF {
     )
 }
 
-/// The People metrics of `form` for a content `width` journal px wide, in device px for
+/// The People metrics of `sizes` for a content `width` journal px wide, in device px for
 /// `k` device px for each journal px.
 #[must_use]
-pub fn device_metrics(form: Form, width: f32, k: f32) -> PeopleMetrics {
-    let metrics = PeopleMetrics::new(form, width);
+pub fn device_metrics(sizes: &PeopleSizes, width: f32, k: f32) -> PeopleMetrics {
+    let metrics = PeopleMetrics::new(sizes, width);
     let style = |style: TextStyle| TextStyle {
         size_px: style.size_px * k,
         ..style
@@ -535,13 +574,14 @@ pub fn build(view: &PeopleView<'_>) -> PeopleOut {
     let frame = view.frame;
     let ctx = view.ctx;
     let k = frame.k;
+    let look = Look::of(frame);
     let entries = people_entries(journal.lines);
     let mut out = SectionOut::default();
     let page_count_shown = if frame.form == Form::Book { 2 } else { 1 };
     out.pages = vec![Vec::new(); page_count_shown];
     if entries.is_empty() {
         let content = frame.content(false)[0];
-        empty(&mut out, ctx, frame.rect(content));
+        empty(&mut out, ctx, frame.rect(content), &look);
         da_i18n::text("journal-people").clone_into(&mut out.caption);
         return PeopleOut {
             out,
@@ -550,7 +590,7 @@ pub fn build(view: &PeopleView<'_>) -> PeopleOut {
         };
     }
     let contents = frame.content(true);
-    let metrics = device_metrics(frame.content_form(), contents[0].width, k);
+    let metrics = device_metrics(&look.sizes, contents[0].width, k);
     let pages = page_people(&entries, &metrics, ctx.painter, contents[0].height * k);
     let last = pages.len().saturating_sub(1);
     let mut page = view.page;
@@ -564,7 +604,7 @@ pub fn build(view: &PeopleView<'_>) -> PeopleOut {
         Form::Book => (page - page % 2).min(last - last % 2),
         Form::Page => page.min(last),
     };
-    let minis = MiniMaps::new(journal.map, journal.has_map, view.terrains);
+    let minis = MiniMaps::new(journal.map, journal.has_map, view.terrains, &look);
     for slot in 0..page_count_shown {
         let Some(parts) = pages.get(page + slot) else {
             continue;
@@ -577,7 +617,7 @@ pub fn build(view: &PeopleView<'_>) -> PeopleOut {
                 let rule = RectF::new(content.x, y + 14.0 * k, content.width, k);
                 out.items.push(DrawItem::Fill {
                     shape: Shape::Rect(rule),
-                    paint: Paint::Solid(rgba(74, 53, 32, 0.25)),
+                    paint: Paint::Solid(look.rule),
                 });
                 y += ENTRY_GAP * k;
             }
@@ -596,14 +636,14 @@ pub fn build(view: &PeopleView<'_>) -> PeopleOut {
                 (part.continued, continues),
                 PointF::new(content.x, y),
                 &mut ids,
-                frame.content_form(),
+                &look,
             );
             out.tiles.extend(tiles);
             out.pages[slot].push(node);
             y += height;
         }
     }
-    footers(&mut out, view, page, pages.len());
+    footers(&mut out, view, &look, page, pages.len());
     let shown_last = (page + page_count_shown).min(pages.len());
     out.caption = page_caption(page, shown_last, pages.len());
     PeopleOut {
@@ -614,7 +654,11 @@ pub fn build(view: &PeopleView<'_>) -> PeopleOut {
 }
 
 /// "No talks yet" (`emptyPeople`).
-fn empty(out: &mut SectionOut, ctx: &Ctx<'_>, content: RectF) {
+fn empty(out: &mut SectionOut, ctx: &Ctx<'_>, content: RectF, look: &Look) {
+    let ctx = &Ctx {
+        s: ctx.s * look.unit,
+        ..*ctx
+    };
     let k = ctx.s;
     let mut title_style = ctx.style(FontRole::UiBold, 15.0);
     title_style.letter_spacing_em = crate::theme::tracking::LABEL;
@@ -622,7 +666,7 @@ fn empty(out: &mut SectionOut, ctx: &Ctx<'_>, content: RectF) {
         words: da_i18n::text("journal-people"),
         role: FontRole::UiBold,
         style: title_style,
-        color: ink::RUST,
+        color: look.head,
         max_width: None,
     };
     let mut y = content.y;
@@ -633,7 +677,7 @@ fn empty(out: &mut SectionOut, ctx: &Ctx<'_>, content: RectF) {
         da_i18n::text("journal-no-talks"),
         FontRole::Ui,
         14.0,
-        ink::TEXT,
+        look.note,
     );
     out.items.push(ctx.text(content.x, y + 8.5 * k, sub));
     y += 17.0 * k + 14.0 * k;
@@ -649,7 +693,7 @@ fn empty(out: &mut SectionOut, ctx: &Ctx<'_>, content: RectF) {
             spans: vec![TextSpan {
                 text: words[line].to_owned(),
                 style,
-                color: ink::TEXT,
+                color: look.note,
                 band: None,
             }],
             max_width: None,
@@ -706,11 +750,10 @@ fn draw_entry(
     (after_break, goes_on): (bool, bool),
     at: PointF,
     ids: &mut NodeIds,
-    form: Form,
+    look: &Look,
 ) -> (f32, A11yNode, Vec<u16>) {
     let k = ctx.s;
-    let form_mini = mini_size(form);
-    let gap = if form == Form::Book { 18.0 } else { 14.0 };
+    let (form_mini, gap) = (look.sizes.mini_map, look.sizes.map_gap);
     let mini = RectF::new(at.x, at.y + 4.0 * k, form_mini * k, form_mini * k);
     let tile = (journal.face)(entry.key);
     let name = entry.label.name.to_uppercase();
@@ -729,7 +772,7 @@ fn draw_entry(
     items.push(line(
         name.clone(),
         metrics.name,
-        ink::RUST,
+        look.head,
         left,
         y,
         metrics.name_line_height,
@@ -742,7 +785,7 @@ fn draw_entry(
         items.push(line(
             subtitle.to_owned(),
             metrics.subtitle,
-            ink::TEXT,
+            look.note,
             left,
             y,
             metrics.subtitle_line_height,
@@ -768,7 +811,7 @@ fn draw_entry(
                 items.push(line(
                     label.to_uppercase(),
                     metrics.talk,
-                    TALK,
+                    look.label,
                     left,
                     y,
                     metrics.talk_line_height,
@@ -780,8 +823,14 @@ fn draw_entry(
                     .push(A11yNode::new(ids.take(), A11yRole::Heading).with_name(label));
             }
             EntryItem::Row { .. } => {
-                let (count, height, label, ends) =
-                    paragraph(items, ctx, metrics, &shown[index..], (left, y), width);
+                let (count, height, label, ends) = paragraph(
+                    items,
+                    ctx,
+                    (metrics, look),
+                    &shown[index..],
+                    (left, y),
+                    width,
+                );
                 index += count;
                 y += height;
                 group
@@ -796,7 +845,7 @@ fn draw_entry(
         y += k;
     }
     if goes_on {
-        y += continues_line(items, metrics, left, y, width);
+        y += continues_line(items, (metrics, look), left, y, width);
     }
     let height = (y - at.y).max(metrics.mini_map_height);
     group.bounds = Some(RectF::new(at.x, at.y, left - at.x + width, height).round_out());
@@ -807,7 +856,7 @@ fn draw_entry(
 /// ([`crate::journal::tail_height`]).
 fn continues_line(
     items: &mut Vec<DrawItem>,
-    metrics: &PeopleMetrics,
+    (metrics, look): (&PeopleMetrics, &Look),
     left: f32,
     top: f32,
     width: f32,
@@ -815,7 +864,7 @@ fn continues_line(
     items.push(line(
         da_i18n::text("journal-continues").to_owned(),
         metrics.subtitle,
-        ink::TEXT,
+        look.note,
         left,
         top + metrics.head_gap,
         metrics.subtitle_line_height,
@@ -830,7 +879,7 @@ fn continues_line(
 fn paragraph(
     items: &mut Vec<DrawItem>,
     ctx: &Ctx<'_>,
-    metrics: &PeopleMetrics,
+    (metrics, look): (&PeopleMetrics, &Look),
     rest: &[EntryItem<'_>],
     at: (f32, f32),
     width: f32,
@@ -851,7 +900,7 @@ fn paragraph(
         text,
         at,
         width,
-        &RichLines::of(metrics),
+        &RichLines::of(metrics, look),
         ctx.painter,
         row..row + count,
     );
@@ -863,16 +912,30 @@ fn paragraph(
     )
 }
 
+/// A page number in the footer (`.jr-foot`).
+fn number_text<'a>(ctx: &Ctx<'_>, words: &'a str, look: &Look) -> Text<'a> {
+    Text::new(ctx, words, FontRole::Ui, 14.0 * look.unit, look.number)
+}
+
 /// The footers of the People pages: Newer, the page numbers and Older.
 #[expect(clippy::too_many_lines, reason = "the two forms of the footers")]
-fn footers(out: &mut SectionOut, view: &PeopleView<'_>, page: usize, count: usize) {
+fn footers(out: &mut SectionOut, view: &PeopleView<'_>, colors: &Look, page: usize, count: usize) {
     let frame = view.frame;
     let ctx = view.ctx;
     let k = frame.k;
     let prompts = view.journal.prompts;
     let rows = frame.footers();
     let last = count.saturating_sub(1);
-    let number = |words| number_text(ctx, words);
+    let radius = if colors.hologram {
+        crate::hologram::RADIUS * colors.unit
+    } else {
+        8.0
+    };
+    let sides = if colors.hologram {
+        14.0 * colors.unit
+    } else {
+        10.0
+    };
     let height = frame.footer_height();
     let button = |out: &mut SectionOut,
                   id: WidgetId,
@@ -890,32 +953,31 @@ fn footers(out: &mut SectionOut, view: &PeopleView<'_>, page: usize, count: usiz
         };
         let symbols: Vec<crate::hud::Symbol> =
             prompt.as_ref().map_or_else(Vec::new, Ctx::prompt_symbols);
-        let mut style = ctx.style(FontRole::Button, 14.0);
+        let mut style = ctx.style(FontRole::Button, 14.0 * colors.unit);
         style.weight = 700;
-        let color = if enabled {
-            rgba(74, 53, 32, 0.95)
+        let button = if enabled {
+            colors.button
         } else {
-            rgba(74, 53, 32, 0.4)
+            colors.button_off
         };
         let text = Text {
             words: label,
             role: FontRole::Button,
             style,
-            color,
+            color: button.label,
             max_width: None,
         };
         let label_w = ctx.text_width(&text) / k;
         let symbols_w = ctx.symbols_width(&symbols, 4.0) / k;
         let gap = if symbols.is_empty() { 0.0 } else { 8.0 };
-        let width = 10.0 + label_w + gap + symbols_w + 8.0;
+        let width = if colors.hologram {
+            2.0 * sides + label_w + gap + symbols_w
+        } else {
+            10.0 + label_w + gap + symbols_w + 8.0
+        };
         let left = if from_right { x - width } else { x };
         let rect = RectF::new(left, mid - height / 2.0, width, height);
         let device = frame.rect(rect);
-        let border = if enabled {
-            rgba(74, 53, 32, 0.45)
-        } else {
-            rgba(74, 53, 32, 0.2)
-        };
         let focused = view.focus == Some(id);
         let look = view.journal.focus_look.filter(|_| focused);
         let middle = device.y + device.height / 2.0;
@@ -938,20 +1000,18 @@ fn footers(out: &mut SectionOut, view: &PeopleView<'_>, page: usize, count: usiz
         let draw = |items: &mut Vec<DrawItem>, focused: bool| {
             items.extend(boxed(
                 device,
-                8.0 * k,
+                radius * k,
                 // A lifted button covers the page under it.
-                Paint::Solid(Rgba {
-                    a: if focused && look.is_some() {
-                        u8::MAX
-                    } else {
-                        0
-                    },
-                    ..paper::JOURNAL
+                Paint::Solid(if focused && look.is_some() {
+                    colors.page
+                } else {
+                    button.fill
                 }),
-                Some((k, if focused { ink::RUST } else { border })),
+                Some((k, if focused { colors.head } else { button.border })),
             ));
-            let mut cursor = device.x + 10.0 * k;
-            if newer {
+            let mut cursor = device.x + sides * k;
+            // On a computer the data holocron has the key first in both buttons.
+            if newer || frame.hologram == Some(Kind::Wide) {
                 cursor = draw_symbols(items, cursor) + gap * k;
                 items.push(ctx.text(cursor, middle, text));
             } else {
@@ -967,18 +1027,18 @@ fn footers(out: &mut SectionOut, view: &PeopleView<'_>, page: usize, count: usiz
             let mut button = Vec::new();
             draw(&mut button, true);
             if look.is_some() {
-                crate::focus_look::mark(&mut button, 0, device, 8.0 * k, look, k);
+                crate::focus_look::mark(&mut button, 0, device, radius * k, look, k);
                 // The lift moves with the thumb: the button of the page under it must not
                 // show at its edge (the user, 2026-12-22).
                 button.insert(
                     0,
                     DrawItem::Fill {
-                        shape: crate::hud::draw::round_rect(inset(device, -k), 9.0 * k),
-                        paint: Paint::Solid(paper::JOURNAL),
+                        shape: crate::hud::draw::round_rect(inset(device, -k), (radius + 1.0) * k),
+                        paint: Paint::Solid(colors.page),
                     },
                 );
             } else {
-                button.push(focus_ring(ctx, device, 8.0 * k));
+                button.push(focus_ring(ctx, device, radius * k));
             }
             out.focus_mark = in_open_wrappers(&out.items, |mark| mark.extend(button));
         }
@@ -1009,9 +1069,13 @@ fn footers(out: &mut SectionOut, view: &PeopleView<'_>, page: usize, count: usiz
                 false,
                 mid,
             );
-            let words = (page + 1).to_string();
-            let at = frame.pt(left.x + width + 12.0, mid);
-            out.items.push(ctx.text(at.x, at.y, number(&words)));
+            // The data holocron has the name of the section in the middle and no numbers.
+            if !colors.hologram {
+                let words = (page + 1).to_string();
+                let at = frame.pt(left.x + width + 12.0, mid);
+                out.items
+                    .push(ctx.text(at.x, at.y, number_text(ctx, &words, colors)));
+            }
             let right_end = right.x + right.width;
             let width = button(
                 out,
@@ -1023,9 +1087,9 @@ fn footers(out: &mut SectionOut, view: &PeopleView<'_>, page: usize, count: usiz
                 true,
                 mid,
             );
-            if page < last {
+            if page < last && !colors.hologram {
                 let words = (page + 2).to_string();
-                let text = number(&words);
+                let text = number_text(ctx, &words, colors);
                 let text_w = ctx.text_width(&text);
                 let at = frame.pt(right_end - width - 12.0, mid);
                 out.items.push(ctx.text(at.x - text_w, at.y, text));
@@ -1055,17 +1119,12 @@ fn footers(out: &mut SectionOut, view: &PeopleView<'_>, page: usize, count: usiz
                 mid,
             );
             let words = format!("{} / {}", page + 1, count);
-            let text = number(&words);
+            let text = number_text(ctx, &words, colors);
             let text_w = ctx.text_width(&text);
             let at = frame.pt(row.x + row.width / 2.0, mid);
             out.items.push(ctx.text(at.x - text_w / 2.0, at.y, text));
         }
     }
-}
-
-/// A page number in the footer (`.jr-foot`).
-fn number_text<'a>(ctx: &Ctx<'_>, words: &'a str) -> Text<'a> {
-    Text::new(ctx, words, FontRole::Ui, 14.0, rgba(74, 53, 32, 0.8))
 }
 
 /// An item tile of `css` journal px centered on `center`, at a whole scale of the 32 px

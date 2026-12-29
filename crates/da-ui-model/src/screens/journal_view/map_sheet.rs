@@ -20,7 +20,9 @@ use da_input::{Control, GamepadButton, KeyCode};
 
 use super::bubble::{self, BubbleInput, BubblePerson};
 use super::chart::{Chart, draw_chart, draw_sample, focus_mark};
-use super::hints::{PAGE_FORM_BOTTOM, PAGE_GAP, PageScroll, clip, head_height, page_head};
+use super::hints::{PAGE_GAP, PageScroll, clip, head_height, page_head};
+use super::holo::Kind;
+use super::look::Look;
 use super::map_input::{MapPrompts, arrow, four_way, pad_direction, place_name as cell_name};
 use super::{
     Form, JournalInput, JournalView, SectionBody, SectionOut, SectionView, ids, in_open_wrappers,
@@ -38,7 +40,7 @@ use crate::map::{
     move_focus,
 };
 use crate::screens::ScreenKey;
-use crate::theme::{FontRole, ink, rgba};
+use crate::theme::{FontRole, faded, rgba};
 use crate::{
     Dash, DrawItem, Layer, LayerTransform, LinePattern, Paint, PointF, RectF, Rgba, Shape, Stroke,
     WidgetId,
@@ -95,6 +97,7 @@ pub(super) const PAGE_SHEET_ROOM: f32 = 270.0 + 2.0 * 11.0 + SHEET_SLACK;
 const SHEET_PAPER: Rgba = Rgba::rgb(0xE9, 0xD8, 0xAE);
 
 /// The sizes of one form, in journal px (`journal.css`, `renderMapBook`, `renderMapPage`).
+#[derive(Clone, Copy)]
 struct Metrics {
     /// The side of the map in the sheet (`mapSheet(470)` or `mapSheet(278)`).
     sheet: f32,
@@ -105,24 +108,63 @@ struct Metrics {
     /// The size of the key labels: the People text size in the book form (the user,
     /// 2026-12-26), a bit smaller in the page form so that two columns fit a phone.
     key_size: f32,
+    /// The side of the samples of the key, and the space between its rows.
+    key_sample: f32,
+    key_gap: f32,
+    /// The room at the sides of the sheet.
+    slack: f32,
 }
 
 impl Metrics {
-    const fn new(form: Form) -> Self {
+    fn new(form: Form, look: &Look, kind: Option<Kind>) -> Self {
+        if let Some(kind) = kind {
+            return Self::hologram(kind, look.unit);
+        }
         match form {
             Form::Book => Self {
                 sheet: 470.0,
                 pad: 18.0,
                 tilt: 0.8,
                 key_size: 19.0,
+                key_sample: 18.0,
+                key_gap: 8.0,
+                slack: SHEET_SLACK,
             },
             Form::Page => Self {
                 sheet: 278.0,
                 pad: 11.0,
                 tilt: 0.6,
                 key_size: 15.0,
+                key_sample: 18.0,
+                key_gap: 8.0,
+                slack: SHEET_SLACK,
             },
         }
+    }
+
+    /// The map of the data holocron has no paper: the grid is on the window of light.
+    fn hologram(kind: Kind, unit: f32) -> Self {
+        let (sheet, key_size) = match kind {
+            Kind::Wide => (505.0, 16.5 * unit),
+            Kind::Tv => (288.0, 15.0 * unit),
+            // As high as the window.
+            Kind::Short => (f32::INFINITY, 13.5),
+            Kind::Tall => (290.0, 15.0),
+        };
+        Self {
+            sheet,
+            pad: 0.0,
+            tilt: 0.0,
+            key_size,
+            key_sample: 22.0 * unit,
+            key_gap: 11.0 * unit,
+            slack: 0.0,
+        }
+    }
+
+    /// The height of a row of the key.
+    fn key_row(&self) -> f32 {
+        self.key_sample.max(self.key_size * LINE_HEIGHT_EM)
     }
 }
 
@@ -314,6 +356,49 @@ fn hint_height(k: f32) -> f32 {
     22.0_f32.max(14.0 * LINE_HEIGHT_EM) * k
 }
 
+/// The width of one prompt: its symbols and its words.
+fn hint_width(ctx: &Ctx<'_>, symbols: &[Symbol], words: &str, look: &Look) -> f32 {
+    let symbols_width = if symbols.is_empty() {
+        0.0
+    } else {
+        ctx.symbols_width(symbols, 4.0) + 6.0 * ctx.s
+    };
+    symbols_width + ctx.icon_text_width(&hint_text(ctx, words, look))
+}
+
+fn hint_text<'a>(ctx: &Ctx<'_>, words: &'a str, look: &Look) -> Text<'a> {
+    let color = if look.hologram { look.body } else { look.note };
+    Text::new(ctx, words, FontRole::Ui, 14.0, color)
+}
+
+/// Draws the prompts in the middle or at the end of `row`, on one line.
+fn draw_hint_row(
+    out: &mut Vec<DrawItem>,
+    ctx: &Ctx<'_>,
+    entries: &[(Vec<Symbol>, &'static str)],
+    row: RectF,
+    look: &Look,
+    at_end: bool,
+) {
+    let ctx = &Ctx {
+        s: ctx.s * look.unit,
+        ..*ctx
+    };
+    let widths = entries
+        .iter()
+        .map(|(symbols, words)| hint_width(ctx, symbols, words, look));
+    #[expect(clippy::cast_precision_loss, reason = "a few prompts")]
+    let gaps = entries.len().saturating_sub(1) as f32 * 16.0 * ctx.s;
+    let width = widths.sum::<f32>() + gaps;
+    let height = hint_height(ctx.s);
+    let at = PointF::new(
+        row.x + ((row.width - width) * if at_end { 1.0 } else { 0.5 }).max(0.0),
+        row.y + (row.height - height) / 2.0,
+    );
+    // A px of room: the sum of the widths can be a little above the width of the line.
+    draw_hint(out, ctx, entries, at, width + ctx.s, look);
+}
+
 /// Draws the prompt row from `at` in `width`; the items go to a new line when the row is
 /// full (`flex-wrap`). Gives the height.
 fn draw_hint(
@@ -322,13 +407,14 @@ fn draw_hint(
     entries: &[(Vec<Symbol>, &'static str)],
     at: PointF,
     width: f32,
+    look: &Look,
 ) -> f32 {
     let k = ctx.s;
     let row = hint_height(k);
     let mut x = at.x;
     let mut y = at.y;
     for (symbols, words) in entries {
-        let text = Text::new(ctx, words, FontRole::Ui, 14.0, ink::TEXT).max(width);
+        let text = hint_text(ctx, words, look).max(width);
         let symbols_width = if symbols.is_empty() {
             0.0
         } else {
@@ -350,18 +436,23 @@ fn draw_hint(
 }
 
 /// The height of the prompt row in `width` (as [`draw_hint`] draws it).
-fn hint_rows_height(ctx: &Ctx<'_>, entries: &[(Vec<Symbol>, &'static str)], width: f32) -> f32 {
+fn hint_rows_height(
+    ctx: &Ctx<'_>,
+    entries: &[(Vec<Symbol>, &'static str)],
+    width: f32,
+    look: &Look,
+) -> f32 {
     let mut scratch = Vec::new();
-    draw_hint(&mut scratch, ctx, entries, PointF::new(0.0, 0.0), width)
+    let at = PointF::new(0.0, 0.0);
+    draw_hint(&mut scratch, ctx, entries, at, width, look)
 }
 
 /// The rows of the map key: two columns (`.jr-key`).
-fn key_height(k: f32, size: f32) -> f32 {
+fn key_height(k: f32, metrics: &Metrics) -> f32 {
     let rows = map_key().iter().map(Vec::len).sum::<usize>().div_ceil(2);
     #[expect(clippy::cast_precision_loss, reason = "a few rows")]
     let rows = rows as f32;
-    let row = 18.0_f32.max(size * LINE_HEIGHT_EM);
-    (rows * row + (rows - 1.0).max(0.0) * 8.0) * k
+    (rows * metrics.key_row() + (rows - 1.0).max(0.0) * metrics.key_gap) * k
 }
 
 /// Draws the map key from `at` in `width`; gives the nodes of the entries.
@@ -370,24 +461,38 @@ fn draw_key(
     ctx: &Ctx<'_>,
     at: PointF,
     width: f32,
-    size: f32,
+    (metrics, look): (&Metrics, &Look),
 ) -> Vec<A11yNode> {
     let k = ctx.s;
-    let row = 18.0_f32.max(size * LINE_HEIGHT_EM) * k;
+    let row = metrics.key_row() * k;
+    let side = metrics.key_sample * k;
+    let text_x = side + 8.0 * look.unit * k;
     let column = (width - 14.0 * k) / 2.0;
+    let label = |words| {
+        let color = if look.hologram { look.body } else { look.note };
+        Text::new(ctx, words, FontRole::Ui, metrics.key_size, color)
+    };
+    // The data holocron makes all words smaller for a long one, before a "…".
+    let fit = if look.hologram {
+        let widths = map_key()
+            .into_iter()
+            .flatten()
+            .map(|entry| ctx.text_width(&label(entry.label)));
+        ((column - text_x) / widths.fold(1.0, f32::max)).clamp(0.85, 1.0)
+    } else {
+        1.0
+    };
     let mut nodes = Vec::new();
     for (index, entry) in map_key().iter().flatten().enumerate() {
         #[expect(clippy::cast_precision_loss, reason = "a few entries")]
         let (col, line) = ((index % 2) as f32, (index / 2) as f32);
         let x = at.x + col * (column + 14.0 * k);
-        let y = at.y + line * (row + 8.0 * k);
-        let sample = RectF::new(x, y + (row - 18.0 * k) / 2.0, 18.0 * k, 18.0 * k);
+        let y = at.y + line * (row + metrics.key_gap * k);
+        let sample = RectF::new(x, y + (row - side) / 2.0, side, side);
         draw_sample(out, &entry.sample, sample, ctx);
-        out.push(ctx.text(
-            x + 26.0 * k,
-            y + row / 2.0,
-            Text::new(ctx, entry.label, FontRole::Ui, size, ink::TEXT).max(column - 26.0 * k),
-        ));
+        let mut words = label(entry.label).max(column - text_x);
+        words.style.size_px *= fit;
+        out.push(ctx.text(x + text_x, y + row / 2.0, words));
         nodes.push(
             A11yNode::new(
                 WidgetId(sheet_ids::KEY_ITEM + u64::try_from(index).unwrap_or(0)),
@@ -401,7 +506,7 @@ fn draw_key(
 }
 
 /// The box "No map yet" of `side` device px (`noMapYet`).
-fn draw_no_map(out: &mut Vec<DrawItem>, ctx: &Ctx<'_>, rect: RectF) {
+fn draw_no_map(out: &mut Vec<DrawItem>, ctx: &Ctx<'_>, rect: RectF, look: &Look) {
     let k = ctx.s;
     out.push(DrawItem::Fill {
         shape: round_rect(rect, 6.0 * k),
@@ -409,11 +514,11 @@ fn draw_no_map(out: &mut Vec<DrawItem>, ctx: &Ctx<'_>, rect: RectF) {
             angle_deg: 135.0,
             period_px: 10.0 * k,
             line_px: 5.0 * k,
-            color: rgba(74, 53, 32, 0.08),
+            color: faded(look.line, 0.08),
             background: None,
         }),
     });
-    let mut stroke = Stroke::new(2.0 * k, Paint::Solid(rgba(74, 53, 32, 0.55)));
+    let mut stroke = Stroke::new(2.0 * k, Paint::Solid(faded(look.line, 0.55)));
     stroke.dash = Some(Dash {
         on: 6.0 * k,
         off: 4.0 * k,
@@ -423,8 +528,8 @@ fn draw_no_map(out: &mut Vec<DrawItem>, ctx: &Ctx<'_>, rect: RectF) {
         shape: round_rect(inset(rect, k), 5.0 * k),
         stroke,
     });
-    let color = rgba(74, 53, 32, 0.8);
-    let mut mark = Text::new(ctx, "?", FontRole::Paper, 48.0, rgba(74, 53, 32, 0.45));
+    let color = faded(look.line, 0.8);
+    let mut mark = Text::new(ctx, "?", FontRole::Paper, 48.0, faded(look.line, 0.45));
     mark.style.weight = 700;
     let mut title = Text::new(
         ctx,
@@ -478,7 +583,9 @@ impl SectionBody for MapSheet {
         let ctx = view.ctx;
         let k = ctx.s;
         let journal = view.journal;
-        let metrics = Metrics::new(view.content_form);
+        let look = view.look;
+        let kind = view.hologram;
+        let metrics = Metrics::new(view.content_form, look, kind);
         let gap = PAGE_GAP * k;
         let mut out = SectionOut {
             pages: vec![Vec::new(); view.pages.len()],
@@ -521,23 +628,25 @@ impl SectionBody for MapSheet {
         let other_hint = hint_items(journal.prompts, journal.input, !self.details);
         // The row has room for both texts of the details prompt, and the decorations keep
         // clear of both: the open or close of the details moves no other part.
-        let hint_h = if map.is_some() {
-            hint_rows_height(ctx, &hint, sheet_rect_page.width).max(hint_rows_height(
-                ctx,
-                &other_hint,
-                sheet_rect_page.width,
-            ))
+        // The data holocron has the prompts under its two columns (`SectionView::prompt_row`).
+        let hint_in_page = !(look.hologram && view.form == Form::Book);
+        let hint_h = if map.is_some() && hint_in_page {
+            let height = |entries| hint_rows_height(ctx, entries, sheet_rect_page.width, look);
+            height(&hint).max(height(&other_hint))
         } else {
             0.0
         };
 
         // The sheet size: the map side of the form, made smaller to fit the page.
         let pad = metrics.pad * k;
-        let room_w = sheet_rect_page.width - 2.0 * pad - SHEET_SLACK * k;
+        let room_w = sheet_rect_page.width - 2.0 * pad - metrics.slack * k;
+        // A phone on its side has no room for the head of the map.
+        let map_head = kind != Some(Kind::Short);
+        let head_h = head_height(k, false, look);
         let room_h = match view.form {
-            Form::Book => {
-                sheet_rect_page.height - head_height(k, false) - 2.0 * gap - hint_h - 2.0 * pad
-            }
+            Form::Book if !map_head => sheet_rect_page.height,
+            Form::Book if !hint_in_page => sheet_rect_page.height - head_h - gap,
+            Form::Book => sheet_rect_page.height - head_h - 2.0 * gap - hint_h - 2.0 * pad,
             Form::Page => f32::INFINITY,
         };
         #[expect(clippy::cast_precision_loss, reason = "the map has 10 cells on a side")]
@@ -554,12 +663,14 @@ impl SectionBody for MapSheet {
         match view.form {
             Form::Book => {
                 if has_map {
-                    layout[places_page].push((Part::KeyHead, head_height(k, false)));
-                    layout[places_page].push((Part::Key, key_height(k, metrics.key_size)));
+                    layout[places_page].push((Part::KeyHead, head_h));
+                    layout[places_page].push((Part::Key, key_height(k, &metrics)));
                 }
-                layout[sheet_page].push((Part::MapHead, head_height(k, false)));
+                if map_head {
+                    layout[sheet_page].push((Part::MapHead, head_h));
+                }
                 layout[sheet_page].push((Part::Sheet, if has_map { sheet_side } else { map_side }));
-                if has_map {
+                if has_map && hint_in_page {
                     layout[sheet_page].push((Part::Hint, hint_h));
                 }
             }
@@ -568,10 +679,12 @@ impl SectionBody for MapSheet {
                 page.push((Part::Sheet, if has_map { sheet_side } else { map_side }));
                 if has_map {
                     page.push((Part::Hint, hint_h));
-                }
-                if has_map {
-                    page.push((Part::KeyHead, head_height(k, false)));
-                    page.push((Part::Key, key_height(k, metrics.key_size)));
+                    page.push((Part::KeyHead, head_h));
+                    page.push((Part::Key, key_height(k, &metrics)));
+                    if look.hologram {
+                        // The prompt goes under the key.
+                        page[1..].rotate_left(1);
+                    }
                 }
             }
         }
@@ -585,7 +698,7 @@ impl SectionBody for MapSheet {
             let natural = parts.iter().map(|(_, h)| h).sum::<f32>() + gaps;
             let bottom = match view.form {
                 Form::Book => 0.0,
-                Form::Page => PAGE_FORM_BOTTOM * k,
+                Form::Page => look.page_bottom * k,
             };
             let content = natural + bottom;
             let offset = self.scroll.fit(page, rect, content, k);
@@ -593,7 +706,9 @@ impl SectionBody for MapSheet {
             // page has room.
             let free = (rect.height - natural).max(0.0);
             let fade = self.scroll.fade_layer(page, rect);
-            let mut items = vec![DrawItem::PushClip(Shape::Rect(rect))];
+            // The glow and the frame of a cell at the edge of the map of light.
+            let over = if look.hologram { 10.0 * k } else { 0.0 };
+            let mut items = vec![DrawItem::PushClip(Shape::Rect(inset(rect, -over)))];
             items.extend(fade.map(DrawItem::PushLayer));
             let mut nodes = Vec::new();
             let mut y = 0.0;
@@ -604,14 +719,15 @@ impl SectionBody for MapSheet {
                 let at = PointF::new(rect.x, rect.y + y - offset);
                 match part {
                     Part::KeyHead => {
-                        page_head(&mut items, ctx, at, da_i18n::text("map-key"), None);
+                        page_head(&mut items, ctx, at, da_i18n::text("map-key"), None, look);
                         nodes.push(
                             A11yNode::new(sheet_ids::KEY_HEAD, A11yRole::Heading)
                                 .with_name(da_i18n::text("map-key")),
                         );
                     }
                     Part::Key => {
-                        let entries = draw_key(&mut items, ctx, at, rect.width, metrics.key_size);
+                        let sizes = (&metrics, look);
+                        let entries = draw_key(&mut items, ctx, at, rect.width, sizes);
                         nodes.push(
                             A11yNode::new(sheet_ids::KEY, A11yRole::List)
                                 .with_name(da_i18n::text("map-key-list"))
@@ -619,7 +735,14 @@ impl SectionBody for MapSheet {
                         );
                     }
                     Part::MapHead => {
-                        page_head(&mut items, ctx, at, da_i18n::text("journal-map"), None);
+                        page_head(
+                            &mut items,
+                            ctx,
+                            at,
+                            da_i18n::text("journal-map"),
+                            None,
+                            look,
+                        );
                         nodes.push(
                             A11yNode::new(sheet_ids::MAP_HEAD, A11yRole::Heading)
                                 .with_name(da_i18n::text("journal-map")),
@@ -627,11 +750,13 @@ impl SectionBody for MapSheet {
                     }
                     Part::Sheet => {
                         self.sheet_range = Some((page, y, y + height));
+                        // The wide data holocron has the map under the start of its head.
+                        let part = if kind == Some(Kind::Wide) { 0.0 } else { 0.5 };
+                        let left = |side: f32| at.x + (rect.width - side) * part;
                         let Some(map) = map else {
                             let side = map_side;
-                            let boxed_rect =
-                                RectF::new(at.x + (rect.width - side) / 2.0, at.y, side, side);
-                            draw_no_map(&mut items, ctx, boxed_rect);
+                            let boxed_rect = RectF::new(left(side), at.y, side, side);
+                            draw_no_map(&mut items, ctx, boxed_rect, look);
                             nodes.push(
                                 A11yNode::new(sheet_ids::NO_MAP, A11yRole::Label)
                                     .with_name(da_i18n::text("map-no-map-full"))
@@ -641,36 +766,14 @@ impl SectionBody for MapSheet {
                             continue;
                         };
                         let paper_rect = RectF::new(
-                            (at.x + (rect.width - sheet_side) / 2.0).round(),
+                            left(sheet_side).round(),
                             at.y.round(),
                             sheet_side,
                             sheet_side,
                         );
-                        items.push(DrawItem::PushLayer(Layer {
-                            opacity: 255,
-                            filter: None,
-                            cache: None,
-                            transform: Some(LayerTransform {
-                                center: PointF::new(
-                                    paper_rect.x + sheet_side / 2.0,
-                                    paper_rect.y + sheet_side / 2.0,
-                                ),
-                                degrees: metrics.tilt,
-                                ..LayerTransform::NONE
-                            }),
-                            fade: None,
-                        }));
-                        items.push(shadow(
-                            0x4A53_4854_0000_0000 ^ u64::from(sheet_side.to_bits()),
-                            Shape::Rect(paper_rect),
-                            4.0 * k,
-                            5.0 * k,
-                            rgba(42, 29, 16, 0.35),
-                        ));
-                        items.push(DrawItem::Fill {
-                            shape: Shape::Rect(paper_rect),
-                            paint: Paint::Solid(SHEET_PAPER),
-                        });
+                        if !look.hologram {
+                            paper(&mut items, paper_rect, metrics.tilt, k);
+                        }
                         let origin = PointF::new(paper_rect.x + pad, paper_rect.y + pad);
                         let ring = self
                             .focus
@@ -687,7 +790,9 @@ impl SectionBody for MapSheet {
                             marks: true,
                         };
                         draw_chart(&mut items, &chart, ctx);
-                        creases(&mut items, paper_rect);
+                        if !look.hologram {
+                            creases(&mut items, paper_rect);
+                        }
                         if let Some(focus) = mark {
                             out.focus_mark = in_open_wrappers(&items, |mark| {
                                 focus_mark(mark, &chart, focus, ctx, |over| {
@@ -695,7 +800,9 @@ impl SectionBody for MapSheet {
                                 });
                             });
                         }
-                        items.push(DrawItem::PopLayer);
+                        if !look.hologram {
+                            items.push(DrawItem::PopLayer);
+                        }
                         if let Some(visible) = clip(paper_rect, rect) {
                             out.hits.push(hit(sheet_ids::SHEET, visible, 2, None));
                         }
@@ -742,19 +849,10 @@ impl SectionBody for MapSheet {
                         }
                     }
                     Part::Hint => {
-                        draw_hint(&mut items, ctx, &hint, at, rect.width);
-                        draw_hint(&mut out.keep_clear, ctx, &other_hint, at, rect.width);
-                        let words: Vec<String> = hint
-                            .iter()
-                            .map(|(_, words)| words.replace(CLOSE_ICON, close_icon_name()))
-                            .collect();
-                        nodes.push(
-                            A11yNode::new(sheet_ids::PROMPTS, A11yRole::Label)
-                                .with_name(words.join(". "))
-                                .with_bounds(
-                                    RectF::new(at.x, at.y, rect.width, *height).round_out(),
-                                ),
-                        );
+                        draw_hint(&mut items, ctx, &hint, at, rect.width, look);
+                        draw_hint(&mut out.keep_clear, ctx, &other_hint, at, rect.width, look);
+                        let row = RectF::new(at.x, at.y, rect.width, *height);
+                        nodes.push(hint_node(&hint, row));
                     }
                 }
                 y += height + gap;
@@ -766,6 +864,19 @@ impl SectionBody for MapSheet {
             out.items.extend(items);
             if let Some(slot) = out.pages.get_mut(page) {
                 slot.extend(nodes);
+            }
+        }
+        if let Some(row) = view.prompt_row.filter(|_| has_map) {
+            draw_hint_row(
+                &mut out.items,
+                ctx,
+                &hint,
+                row,
+                look,
+                kind == Some(Kind::Tv),
+            );
+            if let Some(slot) = out.pages.last_mut() {
+                slot.push(hint_node(&hint, row));
             }
         }
         self.scroll.keep_pages(view.pages.len().min(2));
@@ -789,8 +900,17 @@ impl SectionBody for MapSheet {
                     (left.y + left.height).max(bounds.y + bounds.height) - left.y.min(bounds.y),
                 )
             });
+            // The card of light has the same size on each form of the data holocron.
+            let (unit, text_size) = if look.hologram {
+                (look.unit, bubble::HOLOGRAM_TEXT)
+            } else {
+                (1.0, look.sizes.text)
+            };
             let built = bubble::build(
-                ctx,
+                &Ctx {
+                    s: k * unit,
+                    ..*ctx
+                },
                 &BubbleInput {
                     info: &info,
                     item_name: name.as_deref(),
@@ -801,10 +921,9 @@ impl SectionBody for MapSheet {
                     anchor,
                     bounds,
                     spread,
-                    room_css: bounds.width / k,
-                    text_size: crate::journal::PeopleMetrics::new(view.content_form, 0.0)
-                        .line
-                        .size_px,
+                    room_css: bounds.width / (k * unit),
+                    text_size,
+                    look,
                 },
             );
             out.over.extend(built.items);
@@ -968,6 +1087,43 @@ impl SectionBody for MapSheet {
             | A11yAction::SetValue { .. } => JournalInput::Unused,
         }
     }
+}
+
+/// The accessibility node of the prompts `hint` in `row`.
+fn hint_node(hint: &[(Vec<Symbol>, &'static str)], row: RectF) -> A11yNode {
+    let words: Vec<String> = hint
+        .iter()
+        .map(|(_, words)| words.replace(CLOSE_ICON, close_icon_name()))
+        .collect();
+    A11yNode::new(sheet_ids::PROMPTS, A11yRole::Label)
+        .with_name(words.join(". "))
+        .with_bounds(row.round_out())
+}
+
+/// The turned sheet of paper at `rect` with its shadow. The layer of the sheet stays open.
+fn paper(items: &mut Vec<DrawItem>, rect: RectF, tilt: f32, k: f32) {
+    items.push(DrawItem::PushLayer(Layer {
+        opacity: 255,
+        filter: None,
+        cache: None,
+        transform: Some(LayerTransform {
+            center: rect.center(),
+            degrees: tilt,
+            ..LayerTransform::NONE
+        }),
+        fade: None,
+    }));
+    items.push(shadow(
+        0x4A53_4854_0000_0000 ^ u64::from(rect.width.to_bits()),
+        Shape::Rect(rect),
+        4.0 * k,
+        5.0 * k,
+        rgba(42, 29, 16, 0.35),
+    ));
+    items.push(DrawItem::Fill {
+        shape: Shape::Rect(rect),
+        paint: Paint::Solid(SHEET_PAPER),
+    });
 }
 
 /// The folds of the sheet (`.jr-creases`): a dark and a light line across the middle, in

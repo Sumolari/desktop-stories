@@ -42,7 +42,7 @@ mod corner;
 pub(crate) mod draw;
 pub mod frame_graph;
 mod health;
-mod hologram;
+pub(crate) mod hologram;
 pub(crate) mod inventory;
 mod legend;
 pub(crate) mod paused;

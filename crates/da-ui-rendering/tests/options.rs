@@ -10,12 +10,11 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use da_frontend::{BindingTable, KeyStyle, Language, LanguageChoice, Synthesizer, Toggles};
-use da_ui_model::dialogs::{DialogPlacement, dialog_placement};
+use da_ui_model::dialogs::dialog_placement;
 use da_ui_model::layout::{Viewport, compute_layout};
 use da_ui_model::options::OptionsTab;
 use da_ui_model::screens::options_view::{OptionsPage, OptionsValues, OptionsView};
 use da_ui_model::screens::sheet::{self, SheetCtx};
-use da_ui_model::skin::Skin;
 use da_ui_model::theme::PAGE;
 use da_ui_model::{
     Damage, DrawItem, IntRect, Paint, Part, PartId, RectF, Rgba, Scene, Shape, TextureId,
@@ -85,7 +84,7 @@ fn draw_values(
     let painter = Painter::new(Rc::clone(&text));
     let placement = dialog_placement(Some(layout.options_popup));
     let yoda = values.invincible.is_some();
-    let hologram = yoda && placement == DialogPlacement::Popup;
+
     let ctx = SheetCtx {
         layout: &layout,
         painter: &painter,
@@ -96,7 +95,7 @@ fn draw_values(
         back_prompt: None,
         second_prompt: None,
         focus_look: None,
-        hologram,
+        hologram: yoda,
     };
     let table = BindingTable::default();
     let mut page = OptionsPage::new();
@@ -120,10 +119,8 @@ fn draw_values(
         minimize: desktop,
         opener,
     });
-    if hologram {
+    if yoda {
         da_ui_model::hologram::paint_dialog(&mut out.part.items, sheet::unit(&layout));
-    } else if yoda {
-        Skin::DeepSpace.paint(std::slice::from_mut(&mut out.part));
     }
     #[expect(
         clippy::cast_possible_truncation,
@@ -327,4 +324,9 @@ fn the_game_tab_of_yoda_stories_has_the_cheats() {
         None,
     );
     check_golden("options-game-cheats-1000x1300", &pixels);
+    for (name, width, height) in [("phone", 390.0, 844.0), ("wide-phone", 844.0, 390.0)] {
+        let phone = Viewport::new(width, height, 1.0);
+        let pixels = draw_values(phone, OptionsTab::Game, &values, false, None);
+        check_golden(&format!("options-yoda-{name}"), &pixels);
+    }
 }

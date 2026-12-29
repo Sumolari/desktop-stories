@@ -111,6 +111,22 @@ thread_local! {
     /// The language of the texts now, for each thread: the UI runs on one thread, and
     /// tests that run at the same time keep their own language.
     static CURRENT: Cell<Language> = const { Cell::new(Language::English) };
+    /// The words of the texts now, for each thread, as [`CURRENT`].
+    static WORDS: Cell<Words> = const { Cell::new(Words::Usual) };
+}
+
+/// The words that depend on the game: *Yoda Stories* has a data holocron in place of a journal.
+/// A message has them in its attribute `yoda`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Words {
+    #[default]
+    Usual,
+    Yoda,
+}
+
+/// Sets the words of [`text`] on this thread. The texts with values have no other words.
+pub fn set_words(words: Words) {
+    WORDS.set(words);
 }
 
 /// The language of [`text`] and [`text_with`] on this thread.
@@ -127,6 +143,8 @@ pub fn set_current(language: Language) {
 struct Texts {
     bundle: FluentBundle<FluentResource>,
     plain: HashMap<String, String>,
+    /// The messages with the attribute `yoda`, by id (see [`Words`]).
+    yoda: HashMap<String, String>,
 }
 
 impl Texts {
@@ -146,12 +164,36 @@ impl Texts {
             .collect();
         let _ = bundle.add_resource(resource);
         let mut plain = HashMap::new();
+        let mut yoda = HashMap::new();
         for id in ids {
+            let other = bundle
+                .get_message(&id)
+                .and_then(|message| message.get_attribute("yoda"))
+                .map(|attribute| {
+                    bundle
+                        .format_pattern(attribute.value(), None, &mut Vec::new())
+                        .into_owned()
+                });
+            if let Some(text) = other {
+                yoda.insert(id.clone(), text);
+            }
             if let Some(text) = format(&bundle, &id, None) {
                 plain.insert(id, text);
             }
         }
-        Self { bundle, plain }
+        Self {
+            bundle,
+            plain,
+            yoda,
+        }
+    }
+
+    fn text(&self, id: &str) -> Option<&String> {
+        let other = match WORDS.get() {
+            Words::Usual => None,
+            Words::Yoda => self.yoda.get(id),
+        };
+        other.or_else(|| self.plain.get(id))
     }
 
     fn of(language: Language) -> &'static Self {
@@ -202,7 +244,7 @@ pub fn text(id: &'static str) -> &'static str {
 pub fn text_in(language: Language, id: &'static str) -> &'static str {
     [language, Language::English]
         .into_iter()
-        .find_map(|language| Texts::of(language).plain.get(id))
+        .find_map(|language| Texts::of(language).text(id))
         .map_or(id, String::as_str)
 }
 

@@ -138,7 +138,7 @@ pub fn window(items: &mut Vec<DrawItem>, rect: RectF, light: &Light, px: f32) {
 /// The glow round the window. The window is not opaque, so the glow is clipped to the outside.
 fn outer_glow(items: &mut Vec<DrawItem>, rect: RectF, shape: &Shape, light: &Light, px: f32) {
     let outer = RectF::from(outset(rect, 2.0 * light.glow_blur * px));
-    items.push(DrawItem::PushClip(Shape::Path(frame(outer, rect))));
+    items.push(DrawItem::PushClip(around(outer, rect)));
     items.push(shadow(
         light.keys[0],
         shape.clone(),
@@ -150,7 +150,7 @@ fn outer_glow(items: &mut Vec<DrawItem>, rect: RectF, shape: &Shape, light: &Lig
 }
 
 /// The room between two rects: the inner one turns the other way, so it is a hole.
-fn frame(outer: RectF, inner: RectF) -> Vec<PathCmd> {
+pub(crate) fn around(outer: RectF, inner: RectF) -> Shape {
     let corners = |rect: RectF| {
         let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
         [
@@ -162,18 +162,19 @@ fn frame(outer: RectF, inner: RectF) -> Vec<PathCmd> {
     };
     let mut hole = corners(inner);
     hole.reverse();
-    [corners(outer), hole]
+    let path = [corners(outer), hole]
         .into_iter()
         .flat_map(|[first, rest @ ..]| {
             std::iter::once(PathCmd::MoveTo(first))
                 .chain(rest.map(PathCmd::LineTo))
                 .chain(std::iter::once(PathCmd::Close))
         })
-        .collect()
+        .collect();
+    Shape::Path(path)
 }
 
 /// The lines of a hologram: 1 CSS px of `color` in each 3.
-fn lines(color: Rgba, background: Option<Rgba>, px: f32) -> Paint {
+pub(crate) fn lines(color: Rgba, background: Option<Rgba>, px: f32) -> Paint {
     Paint::Lines(LinePattern {
         angle_deg: 0.0,
         period_px: 3.0 * px,
@@ -203,52 +204,67 @@ pub(crate) fn chevron_color() -> Rgba {
     dialog_light(false).edge
 }
 
-/// The holocron in the middle below `panel` and its light, or nothing when it does not fit.
+/// The picture of the holocron with its top middle at `top`. Each pixel of the picture is
+/// `pixel` device px, as a whole number.
 #[expect(clippy::cast_possible_truncation, reason = "a few device px")]
+pub(crate) fn cube(top: PointF, pixel: f32) -> Image {
+    let pixel = (pixel.round() as i32).max(1);
+    Image {
+        texture: TextureId::Holocron,
+        source: IntRect::new(0, 0, CUBE.0.unsigned_abs(), CUBE.1.unsigned_abs()),
+        dest: IntRect::new(
+            top.x.round() as i32 - CUBE.0 * pixel / 2,
+            top.y.round() as i32,
+            (CUBE.0 * pixel).unsigned_abs(),
+            (CUBE.1 * pixel).unsigned_abs(),
+        ),
+        rotation_deg: 0.0,
+        opacity: u8::MAX,
+    }
+}
+
+/// The light of the holocron, from its narrow end `tip` (two points) to its wide end `base`.
+pub(crate) fn beam(tip: [PointF; 2], base: [PointF; 2], red: bool) -> DrawItem {
+    let (near, far) = if red {
+        (Rgba::rgb(255, 225, 220), Rgba::rgb(255, 106, 92))
+    } else {
+        (Rgba::rgb(214, 241, 255), Rgba::rgb(79, 180, 255))
+    };
+    let middle =
+        |[a, b]: [PointF; 2]| PointF::new(f32::midpoint(a.x, b.x), f32::midpoint(a.y, b.y));
+    let (start, end) = (middle(tip), middle(base));
+    // The light goes straight to a side that is upright or level.
+    let end = if (base[0].y - base[1].y).abs() < 0.5 {
+        PointF::new(start.x, end.y)
+    } else {
+        PointF::new(end.x, start.y)
+    };
+    DrawItem::Fill {
+        shape: Shape::Polygon(vec![tip[0], base[0], base[1], tip[1]]),
+        paint: Paint::Linear {
+            start,
+            end,
+            stops: stops(&[(0.0, with_alpha(near, 0.9)), (1.0, with_alpha(far, 0.22))]),
+        },
+    }
+}
+
+/// The holocron in the middle below `panel` and its light, or nothing when it does not fit.
 fn holocron(panel: RectF, bottom: f32, red: bool, px: f32) -> Vec<DrawItem> {
-    // Whole device px for each pixel of the picture.
-    let pixel = ((CUBE_PIXEL * px).round() as i32).max(1);
     let base = panel.y + panel.height;
     let middle = panel.x + panel.width / 2.0;
-    let dest = IntRect::new(
-        middle.round() as i32 - CUBE.0 * pixel / 2,
-        (base + CUBE_TOP * px).round() as i32,
-        (CUBE.0 * pixel).unsigned_abs(),
-        (CUBE.1 * pixel).unsigned_abs(),
-    );
-    let end = RectF::from(dest);
+    let cube = cube(PointF::new(middle, base + CUBE_TOP * px), CUBE_PIXEL * px);
+    let end = RectF::from(cube.dest);
     if end.y + end.height + CUBE_MARGIN * px > bottom {
         return Vec::new();
     }
     let half = (panel.width * BEAM_PART).min(BEAM_MOST * px) / 2.0;
     let narrow = half * BEAM_END;
     let tip = base + BEAM_HEIGHT * px;
-    let (near, far) = if red {
-        (Rgba::rgb(255, 225, 220), Rgba::rgb(255, 106, 92))
-    } else {
-        (Rgba::rgb(214, 241, 255), Rgba::rgb(79, 180, 255))
-    };
+    let across = |half: f32, y: f32| [PointF::new(middle - half, y), PointF::new(middle + half, y)];
     vec![
-        DrawItem::Image(Image {
-            texture: TextureId::Holocron,
-            source: IntRect::new(0, 0, CUBE.0.unsigned_abs(), CUBE.1.unsigned_abs()),
-            dest,
-            rotation_deg: 0.0,
-            opacity: u8::MAX,
-        }),
-        DrawItem::Fill {
-            shape: Shape::Polygon(vec![
-                PointF::new(middle - narrow, tip),
-                PointF::new(middle - half, base),
-                PointF::new(middle + half, base),
-                PointF::new(middle + narrow, tip),
-            ]),
-            paint: Paint::Linear {
-                start: PointF::new(middle, tip),
-                end: PointF::new(middle, base),
-                stops: stops(&[(0.0, with_alpha(near, 0.9)), (1.0, with_alpha(far, 0.22))]),
-            },
-        },
+        DrawItem::Image(cube),
+        beam(across(narrow, tip), across(half, base), red),
     ]
 }
 
@@ -330,7 +346,7 @@ pub fn paint_content(items: &mut [DrawItem], px: f32) {
             DrawItem::Lift(lift) => {
                 paint_content(&mut lift.items, px);
                 lift.radius = lift.radius.min(RADIUS * px);
-                light_up(&mut lift.items, px);
+                light_up(&mut lift.items, lift.joined, px);
             }
             DrawItem::Fill { shape, paint } => {
                 let used = if is_thin(shape, px) {
@@ -403,7 +419,7 @@ fn small_corners(shape: &mut Shape, px: f32) {
 
 /// The focused control on the Apple TV: brighter, with a glow, and with the lines of the
 /// hologram on it.
-fn light_up(items: &mut Vec<DrawItem>, px: f32) {
+fn light_up(items: &mut Vec<DrawItem>, joined: Option<f32>, px: f32) {
     let Some(at) = items
         .iter()
         .position(|item| matches!(item, DrawItem::Fill { .. }))
@@ -414,9 +430,24 @@ fn light_up(items: &mut Vec<DrawItem>, px: f32) {
         return;
     };
     let shape = shape.clone();
+    let joined = joined.and(match shape {
+        Shape::Rect(rect) => Some(rect),
+        _ => None,
+    });
     let warning = Rgba::rgb(0xFF, 0xD0, 0xC8);
+    if let Some(rect) = joined {
+        // The light goes on into the window at the right of the tab.
+        *paint = Paint::Linear {
+            start: PointF::new(rect.x, rect.y),
+            end: PointF::new(rect.x + rect.width, rect.y),
+            stops: stops(&[
+                (0.15, Rgba::rgb(0x14, 0x50, 0x8F)),
+                (1.0, Rgba::rgb(0x58, 0xA2, 0xDA)),
+            ]),
+        };
+    }
     // A button in the accent color keeps it.
-    if !matches!(paint, Paint::Solid(fill) if fill.a == u8::MAX) {
+    else if !matches!(paint, Paint::Solid(fill) if fill.a == u8::MAX) {
         *paint = Paint::Solid(Rgba::rgb(0x14, 0x50, 0x8F));
     }
     if let Some(DrawItem::Stroke { stroke, .. }) = items.get_mut(at + 1) {

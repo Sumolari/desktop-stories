@@ -16,7 +16,7 @@ use da_frontend::{BindingTable, ItemKind, KeyStyle, UiAction};
 use da_ui_model::fog::{
     BlockedTiles, Edge, Picture, PlayAreaRing, PlayCanvas, RingEdges, RingStyle, RingZone,
 };
-use da_ui_model::hud::{self, BubbleState, HudItem, HudState, TILES_PER_ROW};
+use da_ui_model::hud::{self, BubbleState, HudItem, HudState};
 use da_ui_model::input::detect::InputKind;
 use da_ui_model::input::gamepad_ids::PadFamily;
 use da_ui_model::input::prompts::{action_prompt, legend_items};
@@ -83,36 +83,7 @@ fn ring() -> PlayAreaRing {
 
 /// The tile atlas: each tile is a colored diamond on a clear ground.
 fn tiles() -> Texture {
-    let columns = TILES_PER_ROW as usize;
-    let rows = 9;
-    let (width, height) = (columns * TILE, rows * TILE);
-    let mut rgba = vec![0; width * height * 4];
-    for tile in 0..columns * rows {
-        #[expect(clippy::cast_possible_truncation, reason = "tile numbers are small")]
-        let shade = (tile * 37 % 200) as u8;
-        let (left, top) = ((tile % columns) * TILE, (tile / columns) * TILE);
-        for y in 0..TILE {
-            for x in 0..TILE {
-                if x.abs_diff(16) + y.abs_diff(16) > 13 {
-                    continue;
-                }
-                let at = ((top + y) * width + left + x) * 4;
-                let edge = x.abs_diff(16) + y.abs_diff(16) > 11;
-                let pixel = if edge {
-                    [0x2A, 0x1D, 0x10, 255]
-                } else {
-                    [255 - shade, 80 + shade / 2, shade, 255]
-                };
-                rgba[at..at + 4].copy_from_slice(&pixel);
-            }
-        }
-    }
-    Texture::new(
-        u32::try_from(width).unwrap(),
-        u32::try_from(height).unwrap(),
-        rgba,
-    )
-    .expect("the atlas size")
+    common::tiles(9)
 }
 
 fn texture_of(pixmap: &Pixmap) -> Texture {

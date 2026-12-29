@@ -55,7 +55,7 @@ pub fn card(out: &mut HudOut, ctx: &Ctx<'_>, rect: RectF, tip: PointF) -> Vec<Dr
     items
 }
 
-fn light() -> Light {
+pub(crate) fn light() -> Light {
     Light {
         fill: [rgba(8, 44, 98, 0.74), rgba(10, 58, 124, 0.82)],
         sides: Some((rgba(90, 190, 255, 0.35), 0.09)),

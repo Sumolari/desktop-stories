@@ -94,6 +94,9 @@ pub mod bubble;
 pub mod chart;
 pub mod decor;
 pub mod hints;
+pub mod holo;
+mod holo_chart;
+pub mod look;
 pub mod map_input;
 pub mod map_sheet;
 pub mod people;
@@ -350,6 +353,12 @@ pub struct SectionView<'a> {
     pub form: Form,
     /// The form of the sizes of the content: [`book::Frame::content_form`].
     pub content_form: Form,
+    pub look: &'a look::Look,
+    /// The row for the prompts across the two columns of the data holocron, in device px. The
+    /// short data holocron has none, and shows no prompts.
+    pub prompt_row: Option<RectF>,
+    /// The form of the data holocron.
+    pub hologram: Option<holo::Kind>,
     /// The content rect of each page, in device px: book form, the left page and the
     /// right page; page form, the one page (down to the bottom of the page).
     pub pages: &'a [RectF],
@@ -1182,7 +1191,7 @@ impl JournalScreen {
         let mut built = book::begin(&frame, &state, view);
 
         let ctx = frame.ctx(view);
-        let pages = frame.content_rects(self.section == Section::People);
+        let pages = frame.content_rects(self.section);
         let mut body = match self.section {
             Section::People => {
                 let people = people::build(&people::PeopleView {
@@ -1204,6 +1213,9 @@ impl JournalScreen {
                     ctx: &ctx,
                     form: frame.form,
                     content_form: frame.content_form(),
+                    look: &look::Look::of(&frame),
+                    prompt_row: frame.prompt_row(self.section),
+                    hologram: frame.hologram,
                     pages: &pages,
                     focus: ring,
                     tabs_focused: self.on_tabs,

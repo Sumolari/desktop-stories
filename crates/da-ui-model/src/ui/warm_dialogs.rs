@@ -209,7 +209,7 @@ impl Ui {
             back_prompt,
             second_prompt,
             focus_look: None,
-            hologram: self.is_hologram(ScreenId::Options, layout),
+            hologram: self.is_hologram(ScreenId::Options),
         };
         let mut page = self.modal.options.clone();
         let mut options = self.options_out(play, &mut page, &ctx, Some(state)).part;
@@ -300,7 +300,7 @@ impl Ui {
             back_prompt,
             second_prompt,
             focus_look: self.look_to_warm(layout),
-            hologram: self.is_hologram(screen, layout),
+            hologram: self.is_hologram(screen),
         };
         let dialog = match screen {
             ScreenId::Dialog(DialogId::About) => {

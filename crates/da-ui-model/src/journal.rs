@@ -576,6 +576,42 @@ const PAPER_LINE_HEIGHT: f32 = 1.45;
 /// the font; 1.2 is not checked against Josefin Sans.
 const NORMAL_LINE_HEIGHT: f32 = 1.2;
 
+/// The sizes of the content of a page, in the design px of the journal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PeopleSizes {
+    pub text: f32,
+    /// The line height, as a factor of the font size.
+    pub text_line: f32,
+    pub name: f32,
+    /// "Talk N", and the subtitle of a head.
+    pub label: f32,
+    /// The side of the mini map.
+    pub mini_map: f32,
+    /// The space between the mini map and the text.
+    pub map_gap: f32,
+    pub map_padding_bottom: f32,
+}
+
+impl PeopleSizes {
+    /// The sizes of the paper journal (`journal.css`).
+    #[must_use]
+    pub const fn paper(form: Form) -> Self {
+        let (text, name, mini_map, map_gap, map_padding_bottom) = match form {
+            Form::Book => (19.0, 16.0, 84.0, 18.0, 13.0),
+            Form::Page => (16.0, 15.0, 60.0, 14.0, 9.0),
+        };
+        Self {
+            text,
+            text_line: PAPER_LINE_HEIGHT,
+            name,
+            label: 13.0,
+            mini_map,
+            map_gap,
+            map_padding_bottom,
+        }
+    }
+}
+
 /// The text styles and spaces of a People entry, in device px.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PeopleMetrics {
@@ -604,15 +640,19 @@ pub struct PeopleMetrics {
 }
 
 impl PeopleMetrics {
-    /// The metrics of `form` for a page content `content_width` px wide, in the design px
-    /// of the JS journal (`journal.css`). Multiply the sizes by the scale of the journal
-    /// for device px.
+    /// The metrics of `sizes` for a page content `content_width` px wide. Multiply the sizes by
+    /// the scale of the journal for device px.
     #[must_use]
-    pub fn new(form: Form, content_width: f32) -> Self {
-        let (paper_size, name_size, mini_map, map_gap, map_padding_bottom) = match form {
-            Form::Book => (19.0, 16.0, 84.0, 18.0, 13.0),
-            Form::Page => (16.0, 15.0, 60.0, 14.0, 9.0),
-        };
+    pub fn new(sizes: &PeopleSizes, content_width: f32) -> Self {
+        let PeopleSizes {
+            text,
+            text_line,
+            name,
+            label,
+            mini_map,
+            map_gap,
+            map_padding_bottom,
+        } = *sizes;
         let ui = |weight, size_px, letter_spacing_em| TextStyle {
             family: FontFamily::JosefinSans,
             weight,
@@ -622,7 +662,7 @@ impl PeopleMetrics {
         let line = TextStyle {
             family: FontFamily::Alegreya,
             weight: 400,
-            size_px: paper_size,
+            size_px: text,
             letter_spacing_em: 0.0,
         };
         Self {
@@ -630,23 +670,23 @@ impl PeopleMetrics {
             name: TextStyle {
                 family: FontFamily::Spectral,
                 weight: 500,
-                size_px: name_size,
+                size_px: name,
                 letter_spacing_em: 0.08,
             },
-            name_line_height: name_size * PAPER_LINE_HEIGHT,
-            subtitle: ui(400, 13.0, 0.0),
-            subtitle_line_height: 13.0 * NORMAL_LINE_HEIGHT,
+            name_line_height: name * text_line,
+            subtitle: ui(400, label, 0.0),
+            subtitle_line_height: label * NORMAL_LINE_HEIGHT,
             head_gap: 2.0,
             head_padding_bottom: 6.0,
-            talk: ui(400, 13.0, 0.1),
-            talk_line_height: 13.0 * NORMAL_LINE_HEIGHT,
+            talk: ui(400, label, 0.1),
+            talk_line_height: label * NORMAL_LINE_HEIGHT,
             talk_padding_top: 6.0,
             line,
             line_caps: TextStyle {
                 weight: 700,
                 ..line
             },
-            line_height: paper_size * PAPER_LINE_HEIGHT,
+            line_height: text * text_line,
             line_padding_bottom: 6.0,
             mini_map_height: 4.0 + mini_map + map_padding_bottom,
         }
@@ -1447,7 +1487,7 @@ mod tests {
             line(2, 2, BONIFACIO, "dos tres cuatro cinco seis siete ocho"),
         ];
         let entries = people_entries(&lines);
-        let metrics = PeopleMetrics::new(Form::Book, 84.0 + 18.0 + 100.0);
+        let metrics = PeopleMetrics::new(&PeopleSizes::paper(Form::Book), 84.0 + 18.0 + 100.0);
         assert!((metrics.body_width - 100.0).abs() < 1e-4);
         let blocks = people_blocks(&entries, &metrics, &FixedWidth);
 
