@@ -9,8 +9,12 @@ mod common;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use da_frontend::{BindingTable, KeyStyle, Language, LanguageChoice, Synthesizer, Toggles};
+use da_frontend::{
+    BindingTable, Chord, KeyStyle, Language, LanguageChoice, Synthesizer, Toggles, UiAction,
+};
+use da_input::{Control, Direction8, KeyCode};
 use da_ui_model::dialogs::dialog_placement;
+use da_ui_model::focus_look::FocusLook;
 use da_ui_model::layout::{Viewport, compute_layout};
 use da_ui_model::options::OptionsTab;
 use da_ui_model::screens::options_view::{OptionsPage, OptionsValues, OptionsView};
@@ -73,6 +77,28 @@ fn draw_values(
     copied: bool,
     opener: Option<(RectF, &[DrawItem])>,
 ) -> Pixmap {
+    let look = Look {
+        copied,
+        opener,
+        ..Look::default()
+    };
+    draw_look(viewport, tab, values, &look)
+}
+
+/// What a picture shows more than the values.
+#[derive(Default)]
+struct Look<'a> {
+    copied: bool,
+    opener: Option<(RectF, &'a [DrawItem])>,
+    table: BindingTable,
+}
+
+fn draw_look(
+    viewport: Viewport,
+    tab: OptionsTab,
+    values: &OptionsValues,
+    look: &Look<'_>,
+) -> Pixmap {
     // The 1440 × 900 window stands for a desktop system (Quit and Minimize show), the
     // 390 × 844 sheet for a phone (they do not).
     let desktop = viewport.width >= 1000.0;
@@ -94,17 +120,19 @@ fn draw_values(
         continue_prompt: None,
         back_prompt: None,
         second_prompt: None,
-        focus_look: None,
+        focus_look: viewport.tv.then_some(FocusLook {
+            pull: (0.0, 0.0),
+            rise: 1.0,
+        }),
         hologram: yoda,
     };
-    let table = BindingTable::default();
     let mut page = OptionsPage::new();
     page.set_tab(tab);
     page.reset();
     let mut out = page.build(&OptionsView {
         sheet: &ctx,
         values,
-        table: &table,
+        table: &look.table,
         key_style: KeyStyle::Names,
         connected: None,
         sound_font_note: None,
@@ -112,12 +140,12 @@ fn draw_values(
         seed: Some(SEED),
         jedi_items: "The Force, Blaster, Blaster Rifle, Thermal Detonator × 5",
         copy: true,
-        copied,
+        copied: look.copied,
         files: desktop,
         share: false,
         quit: desktop,
         minimize: desktop,
-        opener,
+        opener: look.opener,
     });
     if yoda {
         da_ui_model::hologram::paint_dialog(&mut out.part.items, sheet::unit(&layout));
@@ -139,10 +167,12 @@ fn draw_values(
             color: PAGE,
         }],
     };
+    let mut parts = vec![background, out.part];
+    da_ui_model::focus_look::resolve(&mut parts, ctx.focus_look);
     let scene = Scene {
         width,
         height,
-        parts: vec![background, out.part],
+        parts,
     };
     let mut renderer = CpuRenderer::new();
     renderer.set_device_pixel_ratio(dpr);
@@ -337,4 +367,72 @@ fn the_game_tab_on_a_phone_in_spanish() {
     let phone = Viewport::new(390.0, 844.0, 1.0);
     let pixels = draw(phone, OptionsTab::Game, false);
     check_golden("options-game-phone-es", &pixels);
+}
+
+/// The gamepad icons on a hologram: in one row, and in rows of four on a phone.
+#[test]
+fn the_gamepad_icons_of_yoda_stories() {
+    let values = OptionsValues {
+        invincible: Some(false),
+        ..values(false)
+    };
+    for (name, viewport) in [
+        ("1440x900", desk()),
+        ("phone", Viewport::new(390.0, 844.0, 2.0)),
+        ("small-phone", Viewport::new(320.0, 568.0, 2.0)),
+    ] {
+        let pixels = draw_values(viewport, OptionsTab::Controls, &values, false, None);
+        check_golden(&format!("options-yoda-controls-{name}"), &pixels);
+    }
+}
+
+/// The focus on the open tab of a hologram lifts it on the Apple TV.
+#[test]
+fn the_focus_on_a_tab_of_yoda_stories_on_a_tv() {
+    let values = OptionsValues {
+        invincible: Some(false),
+        ..values(false)
+    };
+    let tv = Viewport::new(1920.0, 1080.0, 1.0).with_tv(true);
+    let pixels = draw_values(tv, OptionsTab::Game, &values, false, None);
+    check_golden("options-yoda-tab-focus-tv", &pixels);
+}
+
+/// An action with a key of the player has a button that gives it its first key again.
+#[test]
+fn a_changed_action_has_a_reset_button() {
+    let mut table = BindingTable::default();
+    let key = Chord::new(Control::Key(KeyCode::KeyK));
+    table.set(UiAction::Walk(Direction8::Down), &[key]);
+    let look = Look {
+        table,
+        ..Look::default()
+    };
+    for (name, viewport) in [
+        ("1440x900", desk()),
+        ("phone", Viewport::new(390.0, 844.0, 2.0)),
+    ] {
+        let pixels = draw_look(viewport, OptionsTab::Controls, &values(false), &look);
+        check_golden(&format!("options-changed-action-{name}"), &pixels);
+    }
+}
+
+/// The smallest phone with the longest texts.
+#[test]
+fn the_settings_on_a_small_phone_in_spanish() {
+    da_i18n::set_current(da_i18n::Language::Spanish);
+    let phone = Viewport::new(320.0, 780.0, 2.0);
+    for (game, invincible) in [("indy", None), ("yoda", Some(false))] {
+        let values = OptionsValues {
+            invincible,
+            ..values(false)
+        };
+        for (name, tab) in [
+            ("game", OptionsTab::Game),
+            ("controls", OptionsTab::Controls),
+        ] {
+            let pixels = draw_values(phone, tab, &values, false, None);
+            check_golden(&format!("options-small-phone-{name}-{game}-es"), &pixels);
+        }
+    }
 }

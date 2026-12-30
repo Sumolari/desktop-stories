@@ -756,6 +756,55 @@ fn decorations_come_from_the_seed() {
     assert_eq!(fixture.build(&mut screen).part.items, first);
 }
 
+/// The user (2026-12-30): only its fastener lies on the open tab of a phone, no decoration.
+#[test]
+fn no_ticket_lies_on_the_open_tab_of_a_phone() {
+    let fixtures = [320.0, 390.0].map(|width| Fixture::new(width, 780.0, many_talks(3)));
+    let mut tickets = 0;
+    for seed in 0..200 {
+        for (fixture, section) in fixtures
+            .iter()
+            .flat_map(|each| Section::ALL.map(|s| (each, s)))
+        {
+            let mut screen = JournalScreen::new();
+            screen.set_seed(seed);
+            screen.set_section(section);
+            let out = fixture.build(&mut screen);
+            let tab = find(&out.node, tab_id(section)).unwrap();
+            let tab = tab.bounds.unwrap();
+            #[expect(clippy::cast_precision_loss, reason = "screen coordinates")]
+            let (left, right, bottom) = (
+                tab.x as f32,
+                (tab.x + tab.width.cast_signed()) as f32,
+                (tab.y + tab.height.cast_signed()) as f32 + 20.0,
+            );
+            let mut layers = Vec::new();
+            for item in &out.part.items {
+                match item {
+                    DrawItem::PushLayer(layer) => layers.push(layer.transform),
+                    DrawItem::PopLayer => {
+                        layers.pop();
+                    }
+                    DrawItem::Text(line) if line.spans.iter().any(|s| s.text.contains('º')) => {
+                        let at = layers
+                            .iter()
+                            .rev()
+                            .find_map(|each| *each)
+                            .map_or(line.origin, |transform| transform.center);
+                        tickets += 1;
+                        assert!(
+                            at.x < left || at.x > right || at.y > bottom,
+                            "seed {seed}: a ticket at {at:?} on {tab:?}"
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert!(tickets > 50, "the seeds show tickets: {tickets}");
+}
+
 /// Each page (a section and its first page that shows) has its own decorations; the first
 /// People page keeps the seed of the game (journal review 2).
 #[test]

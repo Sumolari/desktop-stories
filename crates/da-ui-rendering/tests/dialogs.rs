@@ -1103,6 +1103,15 @@ fn the_dialogs_of_yoda_stories_are_holograms() {
         widget_id::SAVE_DELETE,
         &state,
     );
+    for (name, viewport) in [("desktop", desktop), ("phone", phone), ("tv", tv())] {
+        check_yoda(
+            &format!("open-game-focus-tab-{name}"),
+            viewport,
+            DialogId::OpenGame,
+            widget_id::GAME_YODA,
+            &state,
+        );
+    }
 }
 
 fn check_yoda(name: &str, viewport: Viewport, dialog: DialogId, focus: WidgetId, state: &Dialogs) {

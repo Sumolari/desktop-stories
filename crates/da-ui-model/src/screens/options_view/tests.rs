@@ -662,8 +662,8 @@ fn a_small_viewport_gets_the_bottom_sheet() {
         bounds.y + i32::try_from(bounds.height).expect("a height"),
         844
     );
-    // The side borders are just out of the screen.
-    assert!(bounds.x < 0 && bounds.x + i32::try_from(bounds.width).expect("a width") > 390);
+    // The round top corners are in the screen.
+    assert_eq!((bounds.x, bounds.width), (0, 390));
 }
 
 /// The user (2026-12-22): up and down go to the control above or below, as the screen

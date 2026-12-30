@@ -5,13 +5,13 @@
 //! A dialog draws its content in the colors of [`crate::theme`], as in all skins, and
 //! [`paint_dialog`] gives it the colors, the small corners and the lines of the hologram.
 
-use crate::hud::draw::{outset, round_rect, shadow};
+use crate::hud::draw::{inset, outset, round_rect, shadow};
 use crate::layout::Layout;
 use crate::skin::Skin;
 use crate::theme::{danger, gold, ink, panel, rgba, text};
 use crate::{
     CacheKey, DrawItem, GradientStop, Image, IntRect, LinePattern, Paint, PathCmd, PointF, Radii,
-    RectF, Rgba, Shadow, Shape, TextureId,
+    RectF, Rgba, Shadow, Shape, Stroke, TextureId,
 };
 
 /// The corners of the boxes in a hologram, in CSS px.
@@ -19,6 +19,15 @@ pub const RADIUS: f32 = 3.0;
 
 /// The dark color on the pale controls.
 pub const DARK: Rgba = Rgba::rgb(0x06, 0x26, 0x4A);
+
+/// The cut corners of the plate of the open tab, and its space in the place of the tab, in CSS px.
+const PLATE_CUT: f32 = 10.0;
+const PLATE_SIDE: f32 = 2.0;
+const PLATE_TOP: f32 = 4.0;
+/// The middle of the focus line round a plate, in CSS px from the plate.
+const PLATE_RING: f32 = 4.0;
+/// The growth of a cut at an angle of 45 degrees, for each px that its box grows on each side.
+const CUT_GROWTH: f32 = 2.0 - std::f32::consts::SQRT_2;
 
 /// The width and height of the picture of [`TextureId::Holocron`].
 const CUBE: (i32, i32) = (20, 19);
@@ -456,8 +465,10 @@ fn light_up(items: &mut Vec<DrawItem>, joined: Option<f32>, px: f32) {
             stops: stops(&[(0.15, Rgba::rgb(0x12, 0x4B, 0x88)), (1.0, JOINED_LIGHT.0)]),
         };
     }
-    // A button in the accent color keeps it.
-    else if !matches!(paint, Paint::Solid(fill) if fill.a == u8::MAX) {
+    // A button in the accent color and the plate of an open tab keep it.
+    else if !matches!(paint, Paint::Solid(fill) if fill.a == u8::MAX)
+        && !matches!(shape, Shape::Polygon(_))
+    {
         *paint = Paint::Solid(Rgba::rgb(0x14, 0x50, 0x8F));
     }
     if let Some(DrawItem::Stroke { stroke, .. }) = items.get_mut(at + 1) {
@@ -474,18 +485,95 @@ fn light_up(items: &mut Vec<DrawItem>, joined: Option<f32>, px: f32) {
             }
         }
     }
-    let between = joined.is_none().then_some(rgba(6, 40, 90, 0.13));
-    items.insert(
-        at + 1,
-        DrawItem::Fill {
-            shape: shape.clone(),
-            paint: lines(JOINED_LIGHT.1, between, px),
-        },
-    );
+    // The lines would make a pale plate darker.
+    if !matches!(shape, Shape::Polygon(_)) {
+        let between = joined.is_none().then_some(rgba(6, 40, 90, 0.13));
+        items.insert(
+            at + 1,
+            DrawItem::Fill {
+                shape: shape.clone(),
+                paint: lines(JOINED_LIGHT.1, between, px),
+            },
+        );
+    }
     items.insert(
         at,
         shadow(0x1A_F0_C6, shape, 0.0, 22.0 * px, rgba(130, 210, 255, 0.85)),
     );
+}
+
+/// The place of the plate of a tab in `place`, the place of the tab.
+pub(crate) fn plate_rect(place: RectF, px: f32) -> RectF {
+    RectF::new(
+        place.x + PLATE_SIDE * px,
+        place.y + PLATE_TOP * px,
+        (place.width - 2.0 * PLATE_SIDE * px).max(0.0),
+        (place.height - 2.0 * PLATE_TOP * px).max(0.0),
+    )
+}
+
+/// The box of a plate with its two cut corners, `by` CSS px out of the plate.
+fn plate_shape(plate: RectF, by: f32, px: f32) -> Shape {
+    let rect = inset(plate, -by * px);
+    let cut = ((PLATE_CUT + by * CUT_GROWTH) * px).min(rect.width.min(rect.height) / 2.0);
+    let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
+    Shape::Polygon(vec![
+        PointF::new(rect.x + cut, rect.y),
+        PointF::new(right, rect.y),
+        PointF::new(right, bottom - cut),
+        PointF::new(right - cut, bottom),
+        PointF::new(rect.x, bottom),
+        PointF::new(rect.x, rect.y + cut),
+    ])
+}
+
+/// The pale plate of the open tab of a dialog. Its words are [`DARK`].
+pub(crate) fn plate(plate: RectF, px: f32) -> [DrawItem; 2] {
+    let shape = plate_shape(plate, 0.0, px);
+    let glow = rgba(130, 210, 255, 0.75);
+    [
+        shadow(0x5EE7_4012, shape.clone(), 0.0, 14.0 * px, glow),
+        DrawItem::Fill {
+            shape,
+            paint: Paint::Linear {
+                start: PointF::new(plate.x, plate.y),
+                end: PointF::new(plate.x, plate.y + plate.height),
+                stops: stops(&[
+                    (0.0, Rgba::rgb(0xDD, 0xF4, 0xFF)),
+                    (1.0, Rgba::rgb(0xA9, 0xDD, 0xFB)),
+                ]),
+            },
+        },
+    ]
+}
+
+/// The focus line round a plate, and the dark space between them. It goes under the plate.
+pub(crate) fn plate_ring(plate: RectF, px: f32) -> [DrawItem; 2] {
+    let shape = plate_shape(plate, PLATE_RING, px);
+    [
+        DrawItem::Fill {
+            shape: shape.clone(),
+            paint: Paint::Solid(Rgba::rgb(0x0B, 0x3A, 0x79)),
+        },
+        DrawItem::Stroke {
+            shape,
+            stroke: Stroke::new(2.0 * px, Paint::Solid(Rgba::rgb(0xF2, 0xFB, 0xFF))),
+        },
+    ]
+}
+
+/// A tab with the pointer on it.
+pub(crate) fn plate_hover(plate: RectF, px: f32) -> [DrawItem; 2] {
+    [
+        DrawItem::Fill {
+            shape: plate_shape(plate, 0.0, px),
+            paint: Paint::Solid(rgba(191, 235, 255, 0.1)),
+        },
+        DrawItem::Stroke {
+            shape: plate_shape(plate, -0.5, px),
+            stroke: Stroke::new(px, Paint::Solid(rgba(191, 235, 255, 0.67))),
+        },
+    ]
 }
 
 /// The lowest place for the holocron of a dialog in `layout`, in device px.
@@ -502,7 +590,6 @@ pub fn lowest(layout: &Layout) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Stroke;
 
     const PANEL: RectF = RectF {
         x: 100.0,

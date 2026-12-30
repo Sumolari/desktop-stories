@@ -134,15 +134,20 @@ const TABS_SLOT: u32 = 1;
 const BODY_SLOT: u32 = 2;
 /// The height of the fade at a scroll edge of a tab (CSS px).
 const EDGE_FADE: f32 = 24.0;
+/// The least space at the sides of the name of a tab (CSS px).
+const TAB_NAME_SIDE: f32 = 5.0;
+/// The least space at the sides of the name of a tab of a hologram (CSS px).
+const PLATE_NAME_SIDE: f32 = 8.0;
 
 /// The button symbols of the Controls tab, with their names (a brand, or a text id).
-const FAMILIES: [(PadFamily, &str); 7] = [
+const FAMILIES: [(PadFamily, &str); 8] = [
     (PadFamily::Xbox, "Xbox"),
     (PadFamily::DualSense, "PlayStation 5"),
     (PadFamily::DualShock, "PlayStation 4"),
     (PadFamily::Nintendo, "Nintendo"),
     (PadFamily::SteamDeck, "Steam Deck"),
     (PadFamily::SteamController, "Steam Controller"),
+    (PadFamily::SteamController2015, "Steam Controller (2015)"),
     (PadFamily::Generic, "options-generic-gamepad"),
 ];
 
@@ -657,75 +662,86 @@ impl OptionsPage {
         let k = draw.s;
         let mut items = Vec::new();
         let mut hits = Vec::new();
-        // The tabs of a hologram are on a line, and the open one has a bright line under it.
+        // The open tab of a hologram is a plate, and the tabs have no box round them.
         let hologram = view.sheet.hologram;
-        items.push(if hologram {
-            DrawItem::Fill {
-                shape: Shape::Rect(RectF::new(
-                    strip.x,
-                    strip.y + strip.height - k,
-                    strip.width,
-                    k,
-                )),
-                paint: Paint::Solid(panel::LINE),
-            }
-        } else {
-            DrawItem::Fill {
+        if !hologram {
+            items.push(DrawItem::Fill {
                 shape: round_rect(strip, 12.0 * k),
                 paint: Paint::Solid(panel::P0),
-            }
-        });
+            });
+        }
         let names = tabs(debug);
         let pad = if hologram { 0.0 } else { 4.0 * k };
-        let width = (strip.width - 2.0 * pad - pad * count(names.len() - 1)) / count(names.len());
+        let equal = (strip.width - 2.0 * pad - pad * count(names.len() - 1)) / count(names.len());
+        let label = |name: OptionsTab, color| {
+            let mut text = Text::new(draw, name.label(), FontRole::Button, 15.0, color);
+            text.style.weight = 700;
+            text
+        };
+        // All names get smaller for a long one, as on a narrow phone.
+        let name_widths: Vec<f32> = names
+            .iter()
+            .map(|&name| draw.text_width(&label(name, text_color::LIGHT)))
+            .collect();
+        // In a hologram each tab gets the width of its name and an equal part of the spare.
+        let all_sides = 2.0 * PLATE_NAME_SIDE * k * count(names.len());
+        let all_names = name_widths.iter().sum::<f32>().max(1.0);
+        let fit = if hologram {
+            (strip.width - all_sides) / all_names
+        } else {
+            (equal - 2.0 * TAB_NAME_SIDE * k) / name_widths.iter().copied().fold(1.0, f32::max)
+        }
+        .min(1.0);
+        let spare = (strip.width - all_sides - all_names * fit) / count(names.len());
+        let mut x = strip.x + pad;
         let mut list = A11yNode::new(ids::TAB_LIST, A11yRole::TabList)
             .with_name(da_i18n::text("options-title"))
             .with_bounds(strip.round_out());
-        for (index, &name) in names.iter().enumerate() {
+        for (index, (&name, name_width)) in names.iter().zip(name_widths).enumerate() {
             let id = WidgetId(ids::TAB_FIRST + index as u64);
-            let rect = RectF::new(
-                strip.x + pad + count(index) * (width + pad),
-                strip.y + pad,
-                width,
-                strip.height - 2.0 * pad,
-            );
+            let width = if hologram {
+                name_width * fit + 2.0 * PLATE_NAME_SIDE * k + spare
+            } else {
+                equal
+            };
+            let rect = RectF::new(x, strip.y + pad, width, strip.height - 2.0 * pad);
+            x += width + pad;
+            let plate = crate::hologram::plate_rect(rect, k);
             let selected = name == tab;
             let focused = self.focus == Some(id);
             let look = view.sheet.focus_look.filter(|_| focused);
             let start = items.len();
-            if selected || look.is_some() {
+            if hologram && focused && look.is_none() {
+                items.extend(crate::hologram::plate_ring(plate, k));
+            }
+            if hologram && selected {
+                items.extend(crate::hologram::plate(plate, k));
+            } else if selected || look.is_some() {
                 items.push(DrawItem::Fill {
                     shape: round_rect(rect, 9.0 * k),
                     paint: Paint::Solid(if selected { panel::LINE } else { panel::P3 }),
                 });
-                if selected && hologram {
-                    let line = 3.0 * k;
-                    items.push(DrawItem::Fill {
-                        shape: Shape::Rect(RectF::new(
-                            rect.x,
-                            rect.y + rect.height - line,
-                            rect.width,
-                            line,
-                        )),
-                        paint: Paint::Solid(text_color::LIGHT),
-                    });
-                }
             }
-            let color = if selected {
-                text_color::LIGHT
-            } else {
-                text_color::MUTED
+            let color = match (selected, hologram) {
+                (true, true) => crate::hologram::DARK,
+                (true, false) => text_color::LIGHT,
+                (false, _) => text_color::MUTED,
             };
-            let mut text = Text::new(draw, name.label(), FontRole::Button, 15.0, color);
-            text.style.weight = 700;
+            let mut text = label(name, color);
+            text.style.size_px *= fit;
             let text_w = draw.text_width(&text);
             items.push(draw.text(rect.x + (rect.width - text_w) / 2.0, rect.center().y, text));
             if look.is_some() {
-                crate::focus_look::mark(&mut items, start, rect, 9.0 * k, look, k);
-            } else if focused {
+                let lifted = if hologram { plate } else { rect };
+                crate::focus_look::mark(&mut items, start, lifted, 9.0 * k, look, k);
+            } else if focused && !hologram {
                 items.push(focus_ring(draw, rect, 9.0 * k));
-            } else if view.sheet.hover == Some(id) {
-                items.extend(crate::focus_look::hover(rect, 9.0 * k, k));
+            } else if view.sheet.hover == Some(id) && !focused {
+                items.extend(if hologram {
+                    crate::hologram::plate_hover(plate, k)
+                } else {
+                    crate::focus_look::hover(rect, 9.0 * k, k)
+                });
             }
             hits.push(hit(id, rect, 1002, selected.then_some(1)));
             let mut node = A11yNode::new(id, A11yRole::Tab)
@@ -805,30 +821,30 @@ impl OptionsPage {
             .enumerate()
             .map(|(index, &(value, label))| ButtonSpec {
                 pressed: Some(value == family),
+                icon: Some(value),
                 ..ButtonSpec::new(
                     WidgetId(ids::FAMILY_FIRST + index as u64),
                     family_name(label),
                 )
             })
             .collect();
+        let columns = body.icon_columns(&families, FAMILY);
         body.choices(
             da_i18n::text("options-button-symbols"),
             &families,
             FAMILY,
-            None,
+            Some(columns),
         );
         let columns = if in_sheet {
             Columns {
                 keyboard: 120.0,
                 gamepad: 76.0,
-                reset: 28.0,
                 gap: 6.0,
             }
         } else {
             Columns {
                 keyboard: 150.0,
                 gamepad: 96.0,
-                reset: 28.0,
                 gap: 8.0,
             }
         };

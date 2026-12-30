@@ -614,6 +614,7 @@ pub fn finish(
             begun,
             content_at,
             [&under, &body.keep_clear],
+            &tabs,
         );
     }
     items.extend(body.over);
@@ -851,7 +852,11 @@ fn top_bar(
     let mut title = Text::new(&big, journal, FontRole::Title, size, text::LIGHT).max(room);
     if frame.hologram.is_some() {
         // "Holocrón de datos" is long for a phone.
-        title.style.size_px *= (room / big.text_width(&title).max(1.0)).clamp(0.6, 1.0);
+        let fit = |title: &Text<'_>| (room - d) / big.text_width(title).max(1.0);
+        if fit(&title) < 0.7 {
+            title.style.letter_spacing_em = 0.03;
+        }
+        title.style.size_px *= fit(&title).clamp(0.6, 1.0);
     }
     items.push(big.text(bar.x * d, mid * d, title));
 
@@ -1335,7 +1340,9 @@ fn clip(items: &mut Vec<DrawItem>, frame: &Frame, clip: Clip) {
 /// Places and draws the decorations of the spread ([`super::decor`]) around what
 /// `items` from `content_at`, the closed tabs and the keep-clear items draw: the liquid marks under the page
 /// shading, the edge items on top. The page form keeps them clear of its whole content
-/// rect: its content scrolls, and the decorations must not move with it.
+/// rect: its content scrolls, and the decorations must not move with it. For the same reason
+/// it keeps them clear of the box of the open tab, not of its focus ring.
+#[expect(clippy::too_many_arguments, reason = "the parts of one page")]
 fn decorate(
     items: &mut Vec<DrawItem>,
     frame: &Frame,
@@ -1344,6 +1351,7 @@ fn decorate(
     begun: &Begun,
     content_at: usize,
     [closed_tabs, keep_clear]: [&[DrawItem]; 2],
+    tabs: &[A11yNode],
 ) {
     let (content, keep_clear) = match frame.form {
         Form::Book => (&items[content_at..], keep_clear),
@@ -1357,7 +1365,9 @@ fn decorate(
         .map(|rect| frame.journal_rect(rect))
         .chain(corner_rects(frame))
         .chain(if frame.form == Form::Page {
-            frame.content(false)
+            let mut clear = frame.content(false);
+            clear.extend(open_tab_room(frame, state.section, tabs));
+            clear
         } else {
             Vec::new()
         })
@@ -1745,10 +1755,10 @@ fn draw_tabs(
     };
     let mut label_style = ctx.style(FontRole::UiBold, label_size);
     label_style.letter_spacing_em = 0.08;
-    let label_of = |section: Section| Text {
+    let label_of = |section: Section, style| Text {
         words: section.title(),
         role: FontRole::UiBold,
-        style: label_style,
+        style,
         color: ink::INK,
         max_width: None,
     };
@@ -1764,14 +1774,14 @@ fn draw_tabs(
                 4.0 + small.symbols_width(&symbols, 4.0) / k
             };
             (
-                name.max(ctx.text_width(&label_of(section)) / k),
+                name.max(ctx.text_width(&label_of(section, label_style)) / k),
                 keys.max(symbols_w),
             )
         },
     );
     // Each tab keeps room for the widest key or button, also when it shows none (the open
     // tab), so that its name does not move (journal review 2).
-    let keys_room = top_width.1;
+    let (widest_name, keys_room) = top_width;
     let side_keys_room = Section::ALL
         .iter()
         .enumerate()
@@ -1800,6 +1810,12 @@ fn draw_tabs(
             (((room - (count - 1.0) * gap) / count).min(width), gap)
         }
     };
+    if !side {
+        // The names get smaller for a long one on a narrow phone.
+        let fit = (top_width - 8.0 - keys_room) / widest_name.max(1.0);
+        label_style.size_px *= fit.clamp(0.7, 1.0);
+    }
+    let label_of = |section| label_of(section, label_style);
     for (index, &section) in Section::ALL.iter().enumerate() {
         let on = section == state.section;
         let symbols = tab_symbols(state, section, index);
@@ -2017,6 +2033,26 @@ const fn tab_reach(section: Section, side: bool) -> f32 {
         Section::Hints => 15.0,
         Section::People | Section::Map => 30.0,
     }
+}
+
+/// The room of the open tab of the page form with its fastener, in journal px.
+fn open_tab_room(frame: &Frame, section: Section, tabs: &[A11yNode]) -> Option<RectF> {
+    const FASTENER: f32 = 12.0;
+    let open = Section::ALL.iter().position(|&each| each == section)?;
+    let bounds = tabs.get(open)?.bounds?;
+    #[expect(clippy::cast_precision_loss, reason = "screen sizes fit in f32")]
+    let tab = frame.journal_rect(RectF::new(
+        bounds.x as f32,
+        bounds.y as f32,
+        bounds.width as f32,
+        bounds.height as f32,
+    ));
+    Some(RectF::new(
+        tab.x - FASTENER,
+        tab.y,
+        tab.width + 2.0 * FASTENER,
+        tab.height + tab_reach(section, false) + FASTENER,
+    ))
 }
 
 /// The fastener of a tab (`tabFastener`): a clip on People, tape on Hints, red thread on

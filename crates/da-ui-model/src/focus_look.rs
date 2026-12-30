@@ -207,6 +207,7 @@ fn lift(control: Lift, look: FocusLook) -> (Vec<DrawItem>, RectF) {
     let (lit, lit_rect) = match control.get(background) {
         Some(DrawItem::Fill { shape, .. }) => match shape_rect(shape) {
             Some(area) => (shape.clone(), area),
+            None if matches!(shape, Shape::Polygon(_)) => (shape.clone(), rect),
             None => (round_rect(rect, radius), rect),
         },
         _ => (round_rect(rect, radius), rect),

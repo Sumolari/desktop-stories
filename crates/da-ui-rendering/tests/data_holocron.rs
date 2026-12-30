@@ -369,6 +369,11 @@ fn map_on_a_phone_in_spanish() {
         ..phone(Section::Map)
     };
     check("holocron-map-es-393x852", &shot);
+    let small = Shot {
+        viewport: Viewport::new(320.0, 568.0, 2.0),
+        ..shot
+    };
+    check("holocron-map-es-320x568", &small);
 }
 
 #[test]

@@ -190,7 +190,13 @@ impl AboutScreen {
             k,
             picture_scale: 1,
         };
-        let blocks = |notes_height: f32, notices_height: f32| {
+        let body = josefin(16.0, k);
+        let label = format!("{} ", da_i18n::text("about-license"));
+        let license_line = format!("{label}{LICENSE_NAME}.");
+        let license_lines = |width: f32| sheet::wrap_words(painter, &license_line, body, width);
+        let line_height = 16.0 * 1.5;
+        let mut license_height = line_height;
+        let blocks = |license_height: f32, notes_height: f32, notices_height: f32| {
             [
                 Block::Title {
                     text: da_i18n::text("dialog-about"),
@@ -200,7 +206,7 @@ impl AboutScreen {
                 sheet::text(summary()),
                 Block::Slot {
                     key: LICENSE_SLOT,
-                    height: 16.0 * 1.5,
+                    height: license_height,
                 },
                 Block::Slot {
                     key: NOTES_SLOT,
@@ -219,7 +225,16 @@ impl AboutScreen {
             builder.plain(note(), &note_style);
             13.0 + 8.0 + 4.0 + builder.finish().height / k
         };
-        let first = sheet::build(&ctx, &frame, &blocks(13.0 + 12.0 + 14.0 * 1.4, 120.0));
+        let first = sheet::build(
+            &ctx,
+            &frame,
+            &blocks(license_height, 13.0 + 12.0 + 14.0 * 1.4, 120.0),
+        );
+        if let Some(slot) = first.slot(LICENSE_SLOT) {
+            #[expect(clippy::cast_precision_loss, reason = "a few lines")]
+            let lines = license_lines(slot.width).len() as f32;
+            license_height = lines * line_height;
+        }
         let notes_width = first.slot(NOTES_SLOT).map_or(400.0 * k, |rect| rect.width);
         let notes = notes_height(notes_width);
         // The notices take up to 42 % of the window (360 sheet units at most), less when the
@@ -230,10 +245,11 @@ impl AboutScreen {
         )]
         let window = layout.viewport.height as f32 * layout.viewport.dpr as f32 / k;
         let mut notices = (0.42 * window).min(360.0);
-        while notices > 120.0 && !sheet::fits(&ctx, &frame, &blocks(notes, notices)) {
+        while notices > 120.0 && !sheet::fits(&ctx, &frame, &blocks(license_height, notes, notices))
+        {
             notices = (notices - 20.0).max(120.0);
         }
-        let mut out = sheet::build(&ctx, &frame, &blocks(notes, notices));
+        let mut out = sheet::build(&ctx, &frame, &blocks(license_height, notes, notices));
         let mut node = out
             .node
             .take()
@@ -245,31 +261,42 @@ impl AboutScreen {
 
         // License: <link>.
         let license = out.slot(LICENSE_SLOT).unwrap_or_default();
-        let body = josefin(16.0, k);
-        let label = format!("{} ", da_i18n::text("about-license"));
-        let label_w = painter.width(&label, &body);
-        let link_w = painter.width(LICENSE_NAME, &body);
-        let text_top = license.y + (license.height - body.size_px * 1.3) / 2.0;
-        items.push(DrawItem::Text(TextLine {
-            origin: PointF::new(license.x, text_top),
-            spans: vec![
-                span(&label, body, sheet::BODY),
-                span(LICENSE_NAME, body, gold::GOLD),
-                span(".", body, sheet::BODY),
-            ],
-            max_width: Some(license.width),
-        }));
-        let link = RectF::new(license.x + label_w, license.y, link_w, license.height);
-        let underline_y = (text_top + 0.95 * body.size_px + 2.0 * k).round();
-        items.push(DrawItem::Fill {
-            shape: Shape::Rect(RectF::new(
-                link.x,
-                underline_y,
-                link.width,
-                k.round().max(1.0),
-            )),
-            paint: Paint::Solid(gold::GOLD),
-        });
+        let line_h = line_height * k;
+        let mut link = RectF::default();
+        for (index, line) in license_lines(license.width).iter().enumerate() {
+            #[expect(clippy::cast_precision_loss, reason = "a few lines")]
+            let line_top = license.y + index as f32 * line_h;
+            let text_top = line_top + (line_h - body.size_px * 1.3) / 2.0;
+            let (before, name) = line
+                .strip_prefix(label.as_str())
+                .map_or(("", line.as_str()), |name| (label.as_str(), name));
+            let (name, end) = name
+                .strip_suffix('.')
+                .map_or((name, ""), |name| (name, "."));
+            let x = license.x + painter.width(before, &body);
+            let width = painter.width(name, &body);
+            items.push(DrawItem::Text(TextLine {
+                origin: PointF::new(license.x, text_top),
+                spans: vec![
+                    span(before, body, sheet::BODY),
+                    span(name, body, gold::GOLD),
+                    span(end, body, sheet::BODY),
+                ],
+                max_width: None,
+            }));
+            let underline_y = (text_top + 0.95 * body.size_px + 2.0 * k).round();
+            items.push(DrawItem::Fill {
+                shape: Shape::Rect(RectF::new(x, underline_y, width, k.round().max(1.0))),
+                paint: Paint::Solid(gold::GOLD),
+            });
+            link = if index == 0 {
+                RectF::new(x, line_top, width, line_h)
+            } else {
+                let right = (link.x + link.width).max(x + width);
+                let left = link.x.min(x);
+                RectF::new(left, link.y, right - left, link.height + line_h)
+            };
+        }
         let focus_index = u32::try_from(focus_order.len()).ok();
         hits.push(hit(ids::LICENSE, link, z + 1, focus_index));
         focus_order.push(ids::LICENSE);

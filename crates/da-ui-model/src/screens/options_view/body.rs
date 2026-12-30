@@ -13,6 +13,8 @@ use crate::hud::Symbol;
 use crate::hud::draw::{
     Ctx, LINE_HEIGHT_EM, Text, boxed, focus_ring, hit, inset, round_rect, shadow,
 };
+use crate::input::gamepad_ids::PadFamily;
+use crate::pad_icon;
 use crate::screens::sheet::BODY;
 use crate::theme::{FontRole, done, faded, gold, ink, panel, rgba, text as text_color};
 use crate::{
@@ -21,6 +23,12 @@ use crate::{
 };
 
 /// The opacity of a disabled control (`opacity: 0.45`).
+/// The side of the reset button of an action (CSS px).
+const RESET_SIDE: f32 = 28.0;
+
+/// The least width for the world seed and its Copy button in one row (CSS px).
+const SEED_ROW: f32 = 400.0;
+
 const DISABLED: f32 = 0.45;
 
 /// A widget that takes the focus, in content coordinates (device px).
@@ -113,6 +121,8 @@ pub const RESET_ALL: Look = Look {
 pub struct ButtonSpec<'a> {
     pub id: WidgetId,
     pub label: &'a str,
+    /// The icon of this gamepad shows in place of the label.
+    pub icon: Option<PadFamily>,
     /// `aria-pressed`: `None` for a plain button.
     pub pressed: Option<bool>,
     pub disabled: bool,
@@ -124,6 +134,7 @@ impl<'a> ButtonSpec<'a> {
         Self {
             id,
             label,
+            icon: None,
             pressed: None,
             disabled: false,
             description: None,
@@ -177,7 +188,6 @@ pub struct RowSpec {
 pub struct Columns {
     pub keyboard: f32,
     pub gamepad: f32,
-    pub reset: f32,
     pub gap: f32,
 }
 
@@ -620,6 +630,19 @@ impl<'c> Body<'c> {
         self.y = top - self.origin;
     }
 
+    /// The number of equal columns for `list`: one row, or rows of four when the buttons get too
+    /// narrow for a gamepad icon.
+    pub fn icon_columns(&self, list: &[ButtonSpec<'_>], look: Look) -> usize {
+        const LEAST_WIDTH: f32 = 56.0;
+        let gaps = Self::sized(look).gap * count(list.len().saturating_sub(1));
+        let one_row = LEAST_WIDTH * count(list.len()) + gaps;
+        if self.width >= self.px(one_row) {
+            list.len()
+        } else {
+            4
+        }
+    }
+
     /// One button at `rect`.
     pub fn button(&mut self, button: &ButtonSpec<'_>, rect: RectF, look: Look) {
         let look = Self::sized(look);
@@ -637,17 +660,24 @@ impl<'c> Body<'c> {
             Paint::Solid(faded(fill, alpha)),
             Some((self.px(1.0), faded(border, alpha))),
         ));
-        let width = self.text_width(button.label, look.role, look.font);
-        let x = rect.x + (rect.width - width).max(0.0) / 2.0;
-        let text = Text::new(
-            &self.ctx,
-            button.label,
-            look.role,
-            look.font,
-            faded(text_color::LIGHT, alpha),
-        )
-        .max(rect.width);
-        self.items.push(self.ctx.text(x, rect.center().y, text));
+        let color = faded(text_color::LIGHT, alpha);
+        if let Some(family) = button.icon {
+            let (width, height) = (self.px(pad_icon::WIDTH), self.px(pad_icon::HEIGHT));
+            let center = rect.center();
+            let place = RectF::new(
+                center.x - width / 2.0,
+                center.y - height / 2.0,
+                width,
+                height,
+            );
+            self.items.extend(pad_icon::items(family, place, color));
+        } else {
+            let width = self.text_width(button.label, look.role, look.font);
+            let x = rect.x + (rect.width - width).max(0.0) / 2.0;
+            let text =
+                Text::new(&self.ctx, button.label, look.role, look.font, color).max(rect.width);
+            self.items.push(self.ctx.text(x, rect.center().y, text));
+        }
         // A button with a pressed state is one choice of a set (A27).
         let role = if button.pressed.is_some() {
             A11yRole::Radio
@@ -704,6 +734,8 @@ impl<'c> Body<'c> {
         self.item();
         let height = self.px(DIALOG_BUTTON.height);
         let gap = self.px(CHOICE.gap * 2.0);
+        // In a narrow window the button has its own row below the field.
+        let stacked = copy.is_some() && self.width < self.px(SEED_ROW);
         // The button keeps the width of "✓ Seed copied" (a 20 px check and the words), its
         // label after a copy, so the row does not move.
         let button_w = copy.map_or(0.0, |button| {
@@ -715,7 +747,11 @@ impl<'c> Body<'c> {
             ) + self.px(20.0);
             (label.max(copied) + self.px(2.0 * 20.0 + 2.0)).min(self.width / 2.0)
         });
-        let field_w = self.width - button_w - if copy.is_some() { gap } else { 0.0 };
+        let field_w = if copy.is_none() || stacked {
+            self.width
+        } else {
+            self.width - button_w - gap
+        };
         let rect = RectF::new(self.left, self.abs(self.y), field_w, height);
         let half = self.px(0.5);
         self.items.push(DrawItem::Stroke {
@@ -757,14 +793,18 @@ impl<'c> Body<'c> {
             rect,
         );
         if let Some(button) = copy {
-            let at = RectF::new(rect.x + field_w + gap, rect.y, button_w, height);
+            let at = if stacked {
+                RectF::new(rect.x, rect.y + height + gap, self.width, height)
+            } else {
+                RectF::new(rect.x + field_w + gap, rect.y, button_w, height)
+            };
             if copied {
                 self.copied_button(button.id, at);
             } else {
                 self.button(button, at, CHOICE);
             }
         }
-        self.y += height;
+        self.y += if stacked { 2.0 * height + gap } else { height };
     }
 
     /// The Copy seed button after a copy: a check and "Seed copied" in green. Screen readers
@@ -846,9 +886,27 @@ impl<'c> Body<'c> {
         self.y += height + self.px(6.0);
     }
 
-    fn name_width(&self, columns: Columns) -> f32 {
-        let fixed = columns.keyboard + columns.gamepad + columns.reset + 3.0 * columns.gap;
-        (self.width - self.px(fixed)).max(self.px(40.0))
+    /// The columns for the width of the content, and the width of the names. In a narrow window
+    /// the names have no column (`None`): each name is over its controls, and the two columns
+    /// of controls grow equally to fill the row. The reset button is at the end of the name.
+    fn grid(&self, columns: Columns) -> (Columns, Option<f32>) {
+        const LEAST_NAME: f32 = 160.0;
+        let free = self.width / self.ctx.s - columns.keyboard - columns.gamepad - columns.gap;
+        let reset = RESET_SIDE + columns.gap;
+        let names = free - columns.gap - reset;
+        let (growth, names) = if names >= LEAST_NAME {
+            (reset / 3.0, Some(self.px(names + reset / 3.0)))
+        } else {
+            (free / 2.0, None)
+        };
+        (
+            Columns {
+                keyboard: columns.keyboard + growth,
+                gamepad: columns.gamepad + growth,
+                ..columns
+            },
+            names,
+        )
     }
 
     /// The head of the binding grid (`.options-grid-head`).
@@ -856,16 +914,19 @@ impl<'c> Body<'c> {
         self.item();
         let h = self.line(13.0);
         let mid = self.abs(self.y) + h / 2.0;
-        let name_w = self.name_width(columns);
-        self.text(
-            self.left,
-            mid,
-            da_i18n::text("options-column-action"),
-            FontRole::Label,
-            13.0,
-            text_color::MUTED,
-        );
-        let mut x = self.left + name_w + self.px(columns.gap);
+        let (columns, names) = self.grid(columns);
+        let mut x = self.left;
+        if let Some(names) = names {
+            self.text(
+                x,
+                mid,
+                da_i18n::text("options-column-action"),
+                FontRole::Label,
+                13.0,
+                text_color::MUTED,
+            );
+            x += names + self.px(columns.gap);
+        }
         for (words, column) in [
             (da_i18n::text("options-column-keyboard"), columns.keyboard),
             (da_i18n::text("options-column-gamepad"), columns.gamepad),
@@ -890,7 +951,9 @@ impl<'c> Body<'c> {
     pub fn binding_row(&mut self, row: &RowSpec, columns: Columns) {
         self.item();
         self.pending = Some(0.0);
-        let name_w = self.name_width(columns);
+        let (columns, names) = self.grid(columns);
+        let reset_w = row.reset.map_or(0.0, |_| self.px(RESET_SIDE + columns.gap));
+        let name_w = names.unwrap_or(self.width) - reset_w;
         let name_lines = self.wrap(&row.name, FontRole::Ui, 14.0, name_w);
         let conflict_lines = row.conflict.as_deref().map_or_else(Vec::new, |words| {
             self.wrap(words, FontRole::Ui, 12.0, name_w)
@@ -912,14 +975,22 @@ impl<'c> Body<'c> {
             .iter()
             .map(|(_, _, content)| (content + self.px(8.0)).max(self.px(36.0)))
             .collect();
-        let inner = self
-            .px(40.0)
-            .max(name_h)
-            .max(cell_h.iter().copied().fold(0.0, f32::max));
-        let pad = self.px(2.0);
+        let tallest_cell = cell_h.iter().copied().fold(0.0, f32::max);
         let top = self.abs(self.y);
-        let mid = top + pad + inner / 2.0;
-        let mut y = mid - name_h / 2.0 + name_line / 2.0;
+        let (inner, pad, name_top, mid) = if names.is_some() {
+            let inner = self.px(40.0).max(name_h).max(tallest_cell);
+            let pad = self.px(2.0);
+            let mid = top + pad + inner / 2.0;
+            (inner, pad, mid - name_h / 2.0, mid)
+        } else {
+            let name_room = name_h.max(row.reset.map_or(0.0, |_| self.px(RESET_SIDE)));
+            let under_name = name_room + self.px(6.0);
+            let pad = self.px(9.0);
+            let mid = top + pad + under_name + tallest_cell / 2.0;
+            let name_top = top + pad + (name_room - name_h) / 2.0;
+            (under_name + tallest_cell, pad, name_top, mid)
+        };
+        let mut y = name_top + name_line / 2.0;
         for line in &name_lines {
             self.text(self.left, y, line, FontRole::Ui, 14.0, text_color::LIGHT);
             y += name_line;
@@ -932,7 +1003,7 @@ impl<'c> Body<'c> {
         let mut group = A11yNode::new(row.id, A11yRole::Group).with_name(row.name.clone());
         group.description.clone_from(&row.conflict);
         let outer_nodes = std::mem::take(&mut self.nodes);
-        let mut x = self.left + name_w + self.px(columns.gap);
+        let mut x = self.left + names.map_or(0.0, |names| names + self.px(columns.gap));
         for (index, cell) in row.cells.iter().enumerate() {
             let rect = RectF::new(x, mid - cell_h[index] / 2.0, widths[index], cell_h[index]);
             let (lines, line_heights, content) = &cells[index];
@@ -940,30 +1011,13 @@ impl<'c> Body<'c> {
             x += widths[index] + self.px(columns.gap);
         }
         if let Some(reset) = row.reset {
-            let start = self.items.len();
-            let size = self.px(28.0);
-            let rect = RectF::new(x, mid - size / 2.0, size, size);
-            self.items.extend(boxed(
-                rect,
-                size / 2.0,
-                Paint::Solid(rgba(0, 0, 0, 0.0)),
-                Some((self.px(1.0), panel::LINE_STRONG)),
-            ));
-            let width = self.text_width("↺", FontRole::Ui, 15.0);
-            self.text(
-                rect.center().x - width / 2.0,
-                rect.center().y,
-                "↺",
-                FontRole::Ui,
-                15.0,
-                text_color::MUTED,
-            );
-            let mut node =
-                A11yNode::new(reset, A11yRole::Button).with_name(format!("{}: reset", row.name));
-            node.focusable = true;
-            node.clickable = true;
-            node.description = Some(da_i18n::text("options-reset-action").to_owned());
-            self.control(start, reset, rect, size / 2.0, node);
+            let right = self.left + names.unwrap_or(self.width);
+            let mid = if names.is_some() {
+                mid
+            } else {
+                name_top + name_h / 2.0
+            };
+            self.reset_button(reset, &row.name, PointF::new(right, mid));
         }
         group.children = std::mem::replace(&mut self.nodes, outer_nodes);
         let height = inner + 2.0 * pad;
@@ -980,6 +1034,27 @@ impl<'c> Body<'c> {
             paint: Paint::Solid(panel::LINE),
         });
         self.y += height;
+    }
+
+    /// The button that gives the action `name` its first controls, with the middle of its right
+    /// side at `right`.
+    fn reset_button(&mut self, id: WidgetId, name: &str, right: PointF) {
+        let start = self.items.len();
+        let size = self.px(RESET_SIDE);
+        let rect = RectF::new(right.x - size, right.y - size / 2.0, size, size);
+        self.items.extend(boxed(
+            rect,
+            size / 2.0,
+            Paint::Solid(rgba(0, 0, 0, 0.0)),
+            Some((self.px(1.0), panel::LINE_STRONG)),
+        ));
+        self.items
+            .extend(reset_arrow(rect.center(), self.px(1.0), text_color::MUTED));
+        let mut node = A11yNode::new(id, A11yRole::Button).with_name(format!("{name}: reset"));
+        node.focusable = true;
+        node.clickable = true;
+        node.description = Some(da_i18n::text("options-reset-action").to_owned());
+        self.control(start, id, rect, size / 2.0, node);
     }
 
     /// The pieces of a cell in lines of at most `width`: the pieces of each line, the
@@ -1179,6 +1254,42 @@ fn flow(widths: &[f32], width: f32, gap: f32, columns: Option<usize>) -> Vec<Vec
         }
     }
     rows
+}
+
+/// An arrow that turns to the left, around `center`: no font of the app has this character.
+/// `px` is one CSS px.
+fn reset_arrow(center: PointF, px: f32, color: Rgba) -> Vec<DrawItem> {
+    const RADIUS: f32 = 5.0;
+    const HEAD: f32 = 3.6;
+    let point = |x: f32, y: f32| PointF::new(center.x + x * px, center.y + y * px);
+    let turn = (0_u8..=21).map(|step| {
+        let angle = (180.0 - 15.0 * f32::from(step)).to_radians();
+        point(RADIUS * angle.cos(), RADIUS * angle.sin())
+    });
+    let tip = point(-4.6, -2.2);
+    let head = [
+        PointF::new(tip.x, tip.y - HEAD * px),
+        tip,
+        PointF::new(tip.x + HEAD * px, tip.y),
+    ];
+    let line = |points: Vec<PointF>| DrawItem::Stroke {
+        shape: Shape::Path(
+            points
+                .into_iter()
+                .enumerate()
+                .map(|(at, to)| match at {
+                    0 => PathCmd::MoveTo(to),
+                    _ => PathCmd::LineTo(to),
+                })
+                .collect(),
+        ),
+        stroke: Stroke {
+            cap: LineCap::Round,
+            join: LineJoin::Round,
+            ..Stroke::new(1.5 * px, Paint::Solid(color))
+        },
+    };
+    vec![line(turn.chain([tip]).collect()), line(head.into())]
 }
 
 /// Greedy word wrap of `words` in lines of at most `width`.

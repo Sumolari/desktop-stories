@@ -28,6 +28,7 @@ pub mod layout;
 pub mod map;
 pub mod mention;
 pub mod options;
+pub mod pad_icon;
 pub mod qr;
 pub mod saves;
 pub mod screens;

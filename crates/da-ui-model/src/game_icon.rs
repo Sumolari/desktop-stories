@@ -28,11 +28,13 @@ pub fn shapes(game: GameKind) -> &'static [IconShape] {
     }
 }
 
+/// The white parts of the colored icons.
+const PALE: Rgba = Rgba::rgb(0xF0, 0xEF, 0xEB);
+
 /// The shapes of the icon of `game` with their colors, from the back to the front. These are colors
 /// of real things: a skin does not change them.
 #[must_use]
 pub fn colored(game: GameKind) -> Vec<(IconShape, Rgba)> {
-    const PALE: Rgba = Rgba::rgb(0xF0, 0xEF, 0xEB);
     const WHIP: Rgba = Rgba::rgb(0xC9, 0x8A, 0x4B);
     // Not the gold of the theme: the skins keep it (`skin::KEPT`).
     const FELT: Rgba = Rgba::rgb(0xD8, 0xA4, 0x41);
@@ -68,6 +70,20 @@ pub fn items(game: GameKind, has_files: bool, rect: RectF) -> Vec<DrawItem> {
     }
     let one_color = shapes(game).iter().map(|&shape| (shape, text::MUTED));
     draw(one_color, rect)
+}
+
+/// [`items`] on a pale background: the white parts and the icon of one color are `dark`.
+#[must_use]
+pub fn items_on_pale(game: GameKind, has_files: bool, rect: RectF, dark: Rgba) -> Vec<DrawItem> {
+    let shapes = colored(game).into_iter().map(|(shape, color)| {
+        let color = if has_files && color != PALE {
+            color
+        } else {
+            dark
+        };
+        (shape, color)
+    });
+    draw(shapes, rect)
 }
 
 /// The colored icon of `game` in the square `rect` (device px).

@@ -135,22 +135,22 @@ fn renderer(text: &Rc<Text>) -> CpuRenderer {
     renderer
 }
 
-fn draw(renderer: &mut CpuRenderer, out: PageOut) -> Pixmap {
+fn draw(renderer: &mut CpuRenderer, (width, height): (u32, u32), out: PageOut) -> Pixmap {
     let background = Part {
         id: PartId(1),
-        bounds: IntRect::new(0, 0, WIDTH, HEIGHT),
+        bounds: IntRect::new(0, 0, width, height),
         items: vec![DrawItem::FillRect {
-            rect: IntRect::new(0, 0, WIDTH, HEIGHT),
+            rect: IntRect::new(0, 0, width, height),
             color: PAGE,
         }],
     };
     let scene = Scene {
-        width: WIDTH,
-        height: HEIGHT,
+        width,
+        height,
         parts: vec![background, out.part],
     };
     renderer
-        .render(&scene, &Damage::full(WIDTH, HEIGHT))
+        .render(&scene, &Damage::full(width, height))
         .expect("the scene is valid");
     renderer.frame().expect("a frame").clone()
 }
@@ -195,11 +195,15 @@ fn draw_help_note(help: &HelpFile, topic: usize, note: Option<usize>, hologram: 
             Texture::new(width, height, rgba).expect("the picture size"),
         );
     }
-    draw(&mut renderer, out)
+    draw(&mut renderer, (WIDTH, HEIGHT), out)
 }
 
-fn draw_about(hologram: bool) -> Pixmap {
-    let layout = compute_layout(Viewport::new(f64::from(WIDTH), f64::from(HEIGHT), 1.0));
+fn desk() -> Viewport {
+    Viewport::new(f64::from(WIDTH), f64::from(HEIGHT), 1.0)
+}
+
+fn draw_about(viewport: Viewport, hologram: bool) -> Pixmap {
+    let layout = compute_layout(viewport);
     let text = Rc::new(Text::new());
     text.set_device_pixel_ratio(1.0);
     let painter = Painter::new(Rc::clone(&text));
@@ -223,7 +227,13 @@ fn draw_about(hologram: bool) -> Pixmap {
     if hologram {
         paint_dialog(&mut out.part.items, 1.0);
     }
-    draw(&mut renderer(&text), out)
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a whole number of px"
+    )]
+    let size = (viewport.width as u32, viewport.height as u32);
+    draw(&mut renderer(&text), size, out)
 }
 
 /// With `DA_UI_SIDE_BY_SIDE=1`: the reference screenshot on the left, the Rust picture on the
@@ -295,7 +305,7 @@ fn help_topic_1440x900() {
 
 #[test]
 fn about_1440x900() {
-    let pixels = draw_about(false);
+    let pixels = draw_about(desk(), false);
     check_golden("about-1440x900", &pixels);
     side_by_side("about-1440x900", "about-1440x900.png", &pixels);
 }
@@ -307,7 +317,19 @@ fn the_pages_of_yoda_stories_are_holograms() {
     check_golden("help-topic-yoda-1440x900", &help);
     let note = draw_help_note(&fake_help(), 1, Some(0), true);
     check_golden("help-note-yoda-1440x900", &note);
-    check_golden("about-yoda-1440x900", &draw_about(true));
+    check_golden("about-yoda-1440x900", &draw_about(desk(), true));
+}
+
+#[test]
+fn about_on_a_small_phone_in_spanish() {
+    da_i18n::set_current(da_i18n::Language::Spanish);
+    let phone = Viewport::new(320.0, 780.0, 1.0);
+    for (game, hologram) in [("indy", false), ("yoda", true)] {
+        check_golden(
+            &format!("about-small-phone-{game}-es"),
+            &draw_about(phone, hologram),
+        );
+    }
 }
 
 #[test]

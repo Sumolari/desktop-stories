@@ -304,6 +304,7 @@ fn every_icon_draws_inside_its_rect_at_each_scale() {
         PadFamily::Nintendo,
         PadFamily::SteamDeck,
         PadFamily::SteamController,
+        PadFamily::SteamController2015,
         PadFamily::Generic,
     ] {
         icons.extend(pad_icons(family));
@@ -427,6 +428,7 @@ fn golden_pad_families() {
         ("nintendo", PadFamily::Nintendo),
         ("steam-deck", PadFamily::SteamDeck),
         ("steam-controller", PadFamily::SteamController),
+        ("steam-controller-2015", PadFamily::SteamController2015),
         ("generic", PadFamily::Generic),
     ] {
         golden(&format!("icons-pad-{name}-2x"), &pad_icons(family), 2.0);

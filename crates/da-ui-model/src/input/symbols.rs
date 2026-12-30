@@ -231,7 +231,7 @@ impl PadFamily {
                 view: center(CenterShape::Round, "−", "Minus"),
                 menu: center(CenterShape::Round, "+", "Plus"),
             },
-            Self::SteamDeck => one_two(
+            Self::SteamDeck | Self::SteamController => one_two(
                 ROUND_VIEW,
                 ROUND_MENU,
                 [
@@ -241,7 +241,7 @@ impl PadFamily {
                     face("Y", LIGHT, "Y"),
                 ],
             ),
-            Self::SteamController => FamilySymbols {
+            Self::SteamController2015 => FamilySymbols {
                 face: XBOX_FACE,
                 left_shoulder: "LB",
                 right_shoulder: "RB",

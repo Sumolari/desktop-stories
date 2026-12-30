@@ -937,6 +937,34 @@ fn footers(out: &mut SectionOut, view: &PeopleView<'_>, colors: &Look, page: usi
         10.0
     };
     let height = frame.footer_height();
+    // On a phone the names get a little smaller when they do not fit beside the page number.
+    let fit = if matches!(frame.form, Form::Page) {
+        let label_w = |id| {
+            let mut style = ctx.style(FontRole::Button, 14.0 * colors.unit);
+            style.weight = 700;
+            let text = Text {
+                words: da_i18n::text(id),
+                role: FontRole::Button,
+                style,
+                color: colors.button.label,
+                max_width: None,
+            };
+            ctx.text_width(&text) / k
+        };
+        let keys_w = |prompt: &Option<_>| {
+            prompt.as_ref().map_or(0.0, |prompt| {
+                ctx.symbols_width(&Ctx::prompt_symbols(prompt), 4.0) / k + 8.0
+            })
+        };
+        let number = format!("{} / {}", page + 1, count);
+        let number = ctx.text_width(&number_text(ctx, &number, colors)) / k + 2.0 * 10.0;
+        let room =
+            rows[0].width - number - 4.0 * sides - keys_w(&prompts.newer) - keys_w(&prompts.older);
+        let labels = label_w("journal-newer") + label_w("journal-older");
+        (room / labels).min(1.0)
+    } else {
+        1.0
+    };
     let button = |out: &mut SectionOut,
                   id: WidgetId,
                   label: &str,
@@ -953,7 +981,7 @@ fn footers(out: &mut SectionOut, view: &PeopleView<'_>, colors: &Look, page: usi
         };
         let symbols: Vec<crate::hud::Symbol> =
             prompt.as_ref().map_or_else(Vec::new, Ctx::prompt_symbols);
-        let mut style = ctx.style(FontRole::Button, 14.0 * colors.unit);
+        let mut style = ctx.style(FontRole::Button, 14.0 * colors.unit * fit);
         style.weight = 700;
         let button = if enabled {
             colors.button
@@ -1098,7 +1126,7 @@ fn footers(out: &mut SectionOut, view: &PeopleView<'_>, colors: &Look, page: usi
         Form::Page => {
             let row = rows[0];
             let mid = row.y + row.height / 2.0;
-            button(
+            let newer_w = button(
                 out,
                 ids::NEWER,
                 da_i18n::text("journal-newer"),
@@ -1108,7 +1136,7 @@ fn footers(out: &mut SectionOut, view: &PeopleView<'_>, colors: &Look, page: usi
                 false,
                 mid,
             );
-            button(
+            let older_w = button(
                 out,
                 ids::OLDER,
                 da_i18n::text("journal-older"),
@@ -1121,7 +1149,8 @@ fn footers(out: &mut SectionOut, view: &PeopleView<'_>, colors: &Look, page: usi
             let words = format!("{} / {}", page + 1, count);
             let text = number_text(ctx, &words, colors);
             let text_w = ctx.text_width(&text);
-            let at = frame.pt(row.x + row.width / 2.0, mid);
+            // The middle of the space between the buttons.
+            let at = frame.pt(row.x + (row.width + newer_w - older_w) / 2.0, mid);
             out.items.push(ctx.text(at.x - text_w / 2.0, at.y, text));
         }
     }

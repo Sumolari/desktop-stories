@@ -490,11 +490,8 @@ impl<'a> NewGameParts<'a> {
     fn low_buttons(&self, start: &'a str) -> Vec<Button<'a>> {
         let mut buttons = Self::buttons(start);
         buttons.extend(self.links.iter().map(|link| {
-            let label = match link.id {
-                widget_id::SAVE_LINK if self.short_links => da_i18n::text("options-link-save"),
-                widget_id::OPEN_LINK if self.short_links => da_i18n::text("options-link-open"),
-                _ => link.label,
-            };
+            let short = short_link(link.id).filter(|_| self.short_links);
+            let label = short.unwrap_or(link.label);
             Button::secondary(link.id, label).disabled(link.disabled)
         }));
         buttons
@@ -605,8 +602,30 @@ fn new_game_blocks<'a>(
     if form == NewGameForm::Low {
         parts.short_links = parts.low_row_is_too_wide(ctx, spec);
         parts.unnamed = parts.low_row_is_too_wide(ctx, spec);
+    } else {
+        let content = sheet::panel_width(ctx, spec) - 2.0 * spec.padding;
+        let two_columns = matches!(form, NewGameForm::TwoColumns | NewGameForm::LowTwoColumns);
+        let width = if two_columns {
+            (content - sheet::COLUMN_GAP) / 2.0
+        } else {
+            content
+        };
+        if !sheet::links_fit(ctx, &parts.links, width) {
+            for link in &mut parts.links {
+                link.label = short_link(link.id).unwrap_or(link.label);
+            }
+        }
     }
     parts.blocks(form, &words.picked)
+}
+
+/// The short name of a link of New game.
+fn short_link(id: WidgetId) -> Option<&'static str> {
+    match id {
+        widget_id::SAVE_LINK => Some(da_i18n::text("options-link-save")),
+        widget_id::OPEN_LINK => Some(da_i18n::text("options-link-open")),
+        _ => None,
+    }
 }
 
 /// Makes `spec` wide enough for its row of buttons, so that the two buttons of the end

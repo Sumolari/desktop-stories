@@ -151,15 +151,20 @@ impl Builder<'_, '_> {
     }
 
     fn switch_text<'w>(&self, game: &GameButton<'w>, size: f32) -> Text<'w> {
-        let color = if game.checked {
-            text_color::LIGHT
-        } else {
-            text_color::MUTED
+        let color = match (game.checked, self.ctx.hologram) {
+            (true, true) => crate::hologram::DARK,
+            (true, false) => text_color::LIGHT,
+            (false, _) => text_color::MUTED,
         };
         Text {
             style: self.ui(size, 700),
             ..Text::new(self.draw, game.name, FontRole::Ui, size, color)
         }
+    }
+
+    /// The space at the sides of the switch: a hologram has no box round it.
+    const fn switch_pad(&self) -> f32 {
+        if self.ctx.hologram { 0.0 } else { SWITCH_PAD }
     }
 
     /// The width of the icon and the name of `game` in the switch.
@@ -176,7 +181,7 @@ impl Builder<'_, '_> {
         content
             + 2.0 * SWITCH_SIDE * count_f32(games.len())
             + SWITCH_GAP * gaps(games.len())
-            + 2.0 * SWITCH_PAD
+            + 2.0 * self.switch_pad()
     }
 
     pub(super) const fn game_switch_height() -> f32 {
@@ -187,24 +192,29 @@ impl Builder<'_, '_> {
     pub(super) fn game_switch(&mut self, legend: &str, games: &[GameButton<'_>], rect: RectF) {
         let device = scale(rect, self.s());
         let border = Some((self.px(1.0), panel::LINE));
-        let shape = boxed(device, self.px(RADIUS), Paint::Solid(panel::P1), border);
-        self.out.items.extend(shape);
+        let pad = self.switch_pad();
+        if !self.ctx.hologram {
+            let shape = boxed(device, self.px(RADIUS), Paint::Solid(panel::P1), border);
+            self.out.items.extend(shape);
+        }
         let size = if self.switch_width(games, SWITCH_NAME) > rect.width {
             SWITCH_NAME_MIN
         } else {
             SWITCH_NAME
         };
-        let spare = (rect.width - self.switch_width(games, size)) / count_f32(games.len()).max(1.0);
+        let count = count_f32(games.len()).max(1.0);
+        let spare = (rect.width - self.switch_width(games, size)) / count;
+        let equal = (rect.width - 2.0 * pad - SWITCH_GAP * gaps(games.len())) / count;
         self.game_group(legend, rect, |b| {
-            let mut x = rect.x + SWITCH_PAD;
+            let mut x = rect.x + pad;
             for game in games {
-                let width = b.switch_content(game, size) + 2.0 * SWITCH_SIDE + spare;
-                let height = rect.height - 2.0 * SWITCH_PAD;
-                b.game_tab(
-                    game,
-                    size,
-                    RectF::new(x, rect.y + SWITCH_PAD, width, height),
-                );
+                let width = if spare < 0.0 {
+                    equal
+                } else {
+                    b.switch_content(game, size) + 2.0 * SWITCH_SIDE + spare
+                };
+                let height = rect.height - 2.0 * pad;
+                b.game_tab(game, size, RectF::new(x, rect.y + pad, width, height));
                 x += width + SWITCH_GAP;
             }
         });
@@ -212,9 +222,16 @@ impl Builder<'_, '_> {
 
     fn game_tab(&mut self, game: &GameButton<'_>, size: f32, tab: RectF) {
         let start = self.out.items.len();
-        let device = scale(tab, self.s());
+        let hologram = self.ctx.hologram;
+        let mut device = scale(tab, self.s());
         let radius = self.px(RADIUS - SWITCH_PAD);
-        if game.checked {
+        if hologram {
+            device = crate::hologram::plate_rect(device, self.px(1.0));
+        }
+        if game.checked && hologram {
+            let plate = crate::hologram::plate(device, self.px(1.0));
+            self.out.items.extend(plate);
+        } else if game.checked {
             let border = Some((self.px(2.0), gold::GOLD));
             let shape = boxed(device, radius, Paint::Solid(panel::LINE), border);
             self.out.items.extend(shape);
@@ -222,14 +239,29 @@ impl Builder<'_, '_> {
         let mid = tab.y + tab.height / 2.0;
         let x = tab.x + ((tab.width - self.switch_content(game, size)) / 2.0).max(4.0);
         let icon = RectF::new(x, mid - SWITCH_ICON / 2.0, SWITCH_ICON, SWITCH_ICON);
-        let icon = game_icon::items(game.game, game.has_files, scale(icon, self.s()));
+        let icon = scale(icon, self.s());
+        let icon = if game.checked && hologram {
+            game_icon::items_on_pale(game.game, game.has_files, icon, crate::hologram::DARK)
+        } else {
+            game_icon::items(game.game, game.has_files, icon)
+        };
         self.out.items.extend(icon);
         let words_x = x + SWITCH_ICON + SWITCH_ICON_GAP;
         let room = (tab.x + tab.width - 4.0 - words_x).max(0.0);
-        let text = self.switch_text(game, size).max(self.px(room));
-        let item = self.draw.text(self.px(words_x), self.px(mid), text);
-        self.out.items.push(item);
+        let text = self.switch_text(game, size);
+        // A long name takes two lines on a narrow phone.
+        let lines = wrap_words(self.ctx.painter, game.name, text.style, self.px(room));
+        let line = LINE_EM * size;
+        let mut y = mid - line * gaps(lines.len()) / 2.0;
+        for words in &lines {
+            let text = Text { words, ..text }.max(self.px(room));
+            let item = self.draw.text(self.px(words_x), self.px(y), text);
+            self.out.items.push(item);
+            y += line;
+        }
+        self.plate = hologram;
         self.game_control(start, game, device, radius);
+        self.plate = false;
     }
 
     fn game_control(&mut self, start: usize, game: &GameButton<'_>, rect: RectF, radius: f32) {

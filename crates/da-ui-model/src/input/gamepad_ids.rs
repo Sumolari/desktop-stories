@@ -15,6 +15,8 @@ pub enum PadFamily {
     Nintendo,
     SteamDeck,
     SteamController,
+    /// The first Steam Controller: two round trackpads and one stick.
+    SteamController2015,
     /// The Siri Remote of the 2nd generation and later: a clickpad, Back and Play/Pause.
     SiriRemote,
     /// The Siri Remote of the 1st generation: a touch surface, MENU and Play/Pause.
@@ -63,11 +65,13 @@ const SONY: u16 = 0x054c;
 const NINTENDO: u16 = 0x057e;
 const MICROSOFT: u16 = 0x045e;
 const VALVE: u16 = 0x28de;
-/// USB product numbers: `DualSense` and `DualSense` Edge; Steam Deck; Steam Controller (2015),
+/// USB product numbers: `DualSense` and `DualSense` Edge; Steam Deck; Steam Controller (2026),
+/// wired, Bluetooth and its two receivers, from `usb_ids.h` of SDL; Steam Controller (2015),
 /// wired and wireless. Not checked with real pads.
 const DUALSENSE_PRODUCTS: [u16; 2] = [0x0ce6, 0x0df2];
 const STEAM_DECK_PRODUCTS: [u16; 1] = [0x1205];
-const STEAM_CONTROLLER_PRODUCTS: [u16; 2] = [0x1102, 0x1142];
+const STEAM_CONTROLLER_PRODUCTS: [u16; 4] = [0x1302, 0x1303, 0x1304, 0x1305];
+const STEAM_CONTROLLER_2015_PRODUCTS: [u16; 2] = [0x1102, 0x1142];
 
 /// The USB vendor and product numbers of a gamepad.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -140,6 +144,8 @@ pub fn gamepad_family(id: &str) -> PadFamily {
         }
     } else if is(VALVE, &STEAM_DECK_PRODUCTS) || has(&["steam deck"]) {
         PadFamily::SteamDeck
+    } else if is(VALVE, &STEAM_CONTROLLER_2015_PRODUCTS) {
+        PadFamily::SteamController2015
     } else if is(VALVE, &STEAM_CONTROLLER_PRODUCTS) || has(&["steam controller"]) {
         PadFamily::SteamController
     } else if is(SONY, &DUALSENSE_PRODUCTS) || has(&["dualsense", "ps5"]) {
@@ -210,7 +216,9 @@ mod tests {
                 "Steam Deck (STANDARD GAMEPAD Vendor: 28de Product: 1205)",
                 PadFamily::SteamDeck,
             ),
-            ("28de-1142-Steam Controller", PadFamily::SteamController),
+            ("28de-1142-Steam Controller", PadFamily::SteamController2015),
+            ("28de-1302-Steam Controller", PadFamily::SteamController),
+            ("Steam Controller", PadFamily::SteamController),
             (
                 "USB Gamepad (STANDARD GAMEPAD Vendor: 0079 Product: 0011)",
                 PadFamily::Generic,

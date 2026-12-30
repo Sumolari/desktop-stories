@@ -394,3 +394,11 @@ fn journal_map_390x844() {
     check_golden("journal-map-390x844", &pixels);
     side_by_side("journal-map-390x844", "final-390x844-map.png", &pixels);
 }
+
+/// The key of the map is in one column, and the map keeps its place.
+#[test]
+fn journal_map_on_a_small_phone_in_spanish() {
+    da_i18n::set_current(da_i18n::Language::Spanish);
+    let pixels = draw(&shot(320.0, 568.0, 2.0, InputKind::Touch, Section::Map));
+    check_golden("journal-map-320x568-es", &pixels);
+}

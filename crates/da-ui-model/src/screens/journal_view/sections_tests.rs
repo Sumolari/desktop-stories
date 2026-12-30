@@ -554,6 +554,33 @@ fn the_phone_map_sheet_keeps_its_js_size() {
     }
 }
 
+/// The user (2026-12-30): on a phone the map stays in its place and only its key scrolls.
+#[test]
+fn only_the_key_of_the_phone_map_scrolls() {
+    let mut fixture = Fixture::new(320.0, 640.0, 2.0);
+    fixture.map = Some(fake_map());
+    let (mut screen, out) = fixture.open(Section::Map);
+    let chart = |out: &JournalOut| find(&out.node, sheet_ids::CHART).unwrap().bounds.unwrap();
+    let place = chart(&out);
+    #[expect(clippy::cast_precision_loss, reason = "screen coordinates")]
+    let below = |y: f32| crate::PointF::new(place.x as f32 + 40.0, place.y as f32 + y);
+    #[expect(clippy::cast_precision_loss, reason = "screen coordinates")]
+    let height = place.height as f32;
+    let on_map = below(height / 2.0);
+    assert_eq!(
+        screen.wheel(on_map, 40.0, WheelUnit::Pixels),
+        JournalInput::Unused
+    );
+    let on_key = below(height + 300.0);
+    assert_eq!(
+        screen.wheel(on_key, 40.0, WheelUnit::Pixels),
+        JournalInput::Used
+    );
+    let scrolled = fixture.build(&mut screen);
+    assert_eq!(chart(&scrolled), place);
+    assert_ne!(scrolled.part.items, out.part.items);
+}
+
 /// W34: during a teleport choice, the bubble of a teleport target has "Teleport here" in
 /// place of "Read in People", and the button asks for the teleport.
 #[test]

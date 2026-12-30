@@ -447,9 +447,66 @@ fn hint_rows_height(
     draw_hint(&mut scratch, ctx, entries, at, width, look)
 }
 
-/// The rows of the map key: two columns (`.jr-key`).
-fn key_height(k: f32, metrics: &Metrics) -> f32 {
-    let rows = map_key().iter().map(Vec::len).sum::<usize>().div_ceil(2);
+/// The layout of the map key (`.jr-key`), in device px.
+struct KeyGrid {
+    columns: usize,
+    /// The width of a column.
+    column: f32,
+    /// The place of the words in a column.
+    text_x: f32,
+    /// All words get smaller for a long one.
+    fit: f32,
+}
+
+fn key_label<'w>(ctx: &Ctx<'_>, words: &'w str, (metrics, look): (&Metrics, &Look)) -> Text<'w> {
+    let color = if look.hologram { look.body } else { look.note };
+    Text::new(ctx, words, FontRole::Ui, metrics.key_size, color)
+}
+
+/// The least room for the entries of the key below a map that does not scroll, in journal px.
+const LEAST_KEY_ROOM: f32 = 80.0;
+
+/// The smallest size of the words of the key in two columns.
+const LEAST_FIT: f32 = 0.84;
+
+/// Two columns, or one where the longest words do not fit in two.
+fn key_grid(ctx: &Ctx<'_>, width: f32, sizes: (&Metrics, &Look)) -> KeyGrid {
+    let (metrics, look) = sizes;
+    let k = ctx.s;
+    let text_x = (metrics.key_sample + 8.0 * look.unit) * k;
+    let widest = map_key()
+        .into_iter()
+        .flatten()
+        .map(|entry| ctx.text_width(&key_label(ctx, entry.label, sizes)))
+        .fold(1.0, f32::max);
+    let column = (width - 14.0 * k) / 2.0;
+    let fit = (column - text_x) / widest;
+    if fit >= LEAST_FIT {
+        let fit = fit.min(1.0);
+        KeyGrid {
+            columns: 2,
+            column,
+            text_x,
+            fit,
+        }
+    } else {
+        KeyGrid {
+            columns: 1,
+            column: width,
+            text_x,
+            fit: 1.0,
+        }
+    }
+}
+
+fn key_height(ctx: &Ctx<'_>, width: f32, sizes: (&Metrics, &Look)) -> f32 {
+    let (metrics, k) = (sizes.0, ctx.s);
+    let columns = key_grid(ctx, width, sizes).columns;
+    let rows = map_key()
+        .iter()
+        .map(Vec::len)
+        .sum::<usize>()
+        .div_ceil(columns);
     #[expect(clippy::cast_precision_loss, reason = "a few rows")]
     let rows = rows as f32;
     (rows * metrics.key_row() + (rows - 1.0).max(0.0) * metrics.key_gap) * k
@@ -466,31 +523,21 @@ fn draw_key(
     let k = ctx.s;
     let row = metrics.key_row() * k;
     let side = metrics.key_sample * k;
-    let text_x = side + 8.0 * look.unit * k;
-    let column = (width - 14.0 * k) / 2.0;
-    let label = |words| {
-        let color = if look.hologram { look.body } else { look.note };
-        Text::new(ctx, words, FontRole::Ui, metrics.key_size, color)
-    };
-    // The data holocron makes all words smaller for a long one, before a "…".
-    let fit = if look.hologram {
-        let widths = map_key()
-            .into_iter()
-            .flatten()
-            .map(|entry| ctx.text_width(&label(entry.label)));
-        ((column - text_x) / widths.fold(1.0, f32::max)).clamp(0.85, 1.0)
-    } else {
-        1.0
-    };
+    let KeyGrid {
+        columns,
+        column,
+        text_x,
+        fit,
+    } = key_grid(ctx, width, (metrics, look));
     let mut nodes = Vec::new();
     for (index, entry) in map_key().iter().flatten().enumerate() {
         #[expect(clippy::cast_precision_loss, reason = "a few entries")]
-        let (col, line) = ((index % 2) as f32, (index / 2) as f32);
+        let (col, line) = ((index % columns) as f32, (index / columns) as f32);
         let x = at.x + col * (column + 14.0 * k);
         let y = at.y + line * (row + metrics.key_gap * k);
         let sample = RectF::new(x, y + (row - side) / 2.0, side, side);
         draw_sample(out, &entry.sample, sample, ctx);
-        let mut words = label(entry.label).max(column - text_x);
+        let mut words = key_label(ctx, entry.label, (metrics, look)).max(column - text_x);
         words.style.size_px *= fit;
         out.push(ctx.text(x + text_x, y + row / 2.0, words));
         nodes.push(
@@ -670,7 +717,10 @@ impl SectionBody for MapSheet {
             Form::Book => {
                 if has_map {
                     layout[places_page].push((Part::KeyHead, head_h));
-                    layout[places_page].push((Part::Key, key_height(k, &metrics)));
+                    layout[places_page].push((
+                        Part::Key,
+                        key_height(ctx, view.pages[places_page].width, (&metrics, look)),
+                    ));
                 }
                 if map_head {
                     layout[sheet_page].push((Part::MapHead, head_h));
@@ -686,7 +736,10 @@ impl SectionBody for MapSheet {
                 if has_map {
                     page.push((Part::Hint, hint_h));
                     page.push((Part::KeyHead, head_h));
-                    page.push((Part::Key, key_height(k, &metrics)));
+                    page.push((
+                        Part::Key,
+                        key_height(ctx, view.pages[0].width, (&metrics, look)),
+                    ));
                     if look.hologram {
                         // The prompt goes under the key.
                         page[1..].rotate_left(1);
@@ -698,7 +751,35 @@ impl SectionBody for MapSheet {
         let focus_order = 0_u32;
         let mut bubble_out = None;
         self.sheet_range = None;
+        let mut blocks = Vec::new();
         for (page, (parts, &rect)) in layout.iter().zip(view.pages).enumerate() {
+            // Page form: the map stays in its place and only the entries of the key scroll.
+            let key = parts
+                .iter()
+                .position(|(part, _)| view.form == Form::Page && matches!(part, Part::Key));
+            let still = key.map_or(0.0, |key| {
+                parts[..key].iter().map(|(_, h)| h + gap).sum::<f32>()
+            });
+            match key.filter(|_| rect.height - still >= LEAST_KEY_ROOM * k) {
+                Some(key) => {
+                    let (top, scrolled) = parts.split_at(key);
+                    let height = rect.height - still;
+                    blocks.push((
+                        page,
+                        RectF {
+                            height: still,
+                            ..rect
+                        },
+                        top,
+                        false,
+                    ));
+                    let below = RectF::new(rect.x, rect.y + still, rect.width, height);
+                    blocks.push((page, below, scrolled, true));
+                }
+                None => blocks.push((page, rect, parts.as_slice(), true)),
+            }
+        }
+        for (page, rect, parts, scrolls) in blocks {
             #[expect(clippy::cast_precision_loss, reason = "a few parts")]
             let gaps = parts.len().saturating_sub(1) as f32 * gap;
             let natural = parts.iter().map(|(_, h)| h).sum::<f32>() + gaps;
@@ -707,11 +788,17 @@ impl SectionBody for MapSheet {
                 Form::Page => look.page_bottom * k,
             };
             let content = natural + bottom;
-            let offset = self.scroll.fit(page, rect, content, k);
+            let offset = if scrolls {
+                self.scroll.fit(page, rect, content, k)
+            } else {
+                0.0
+            };
             // Book form: the prompts go to the bottom of the page (margin-top auto) when the
             // page has room.
             let free = (rect.height - natural).max(0.0);
-            let fade = self.scroll.fade_layer(page, rect);
+            let fade = scrolls
+                .then(|| self.scroll.fade_layer(page, rect))
+                .flatten();
             // The glow and the frame of a cell at the edge of the map of light.
             let over = if look.hologram { 10.0 * k } else { 0.0 };
             let mut items = vec![DrawItem::PushClip(Shape::Rect(inset(rect, -over)))];
@@ -755,7 +842,7 @@ impl SectionBody for MapSheet {
                         );
                     }
                     Part::Sheet => {
-                        self.sheet_range = Some((page, y, y + height));
+                        self.sheet_range = scrolls.then_some((page, y, y + height));
                         // The wide data holocron has the map under the start of its head.
                         let part = if kind == Some(Kind::Wide) { 0.0 } else { 0.5 };
                         let left = |side: f32| at.x + (rect.width - side) * part;

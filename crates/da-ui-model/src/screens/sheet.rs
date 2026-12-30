@@ -87,7 +87,8 @@ const NORMAL_EM: f32 = 1.0;
 /// The first id of the nodes of [`Builder::text_id`].
 const TEXT_ID_BASE: u64 = 1 << 40;
 
-/// CSS px of a full-width sheet out of each side of the screen: more than the widest border.
+/// CSS px of a full-width sheet of a hologram out of each side of the screen: more than the
+/// widest border.
 const SHEET_BLEED: f32 = 3.0;
 
 /// What the sheet needs from the frame.
@@ -556,6 +557,7 @@ pub fn build(ctx: &SheetCtx<'_>, sheet: &Sheet<'_>, blocks: &[Block<'_>]) -> She
         children: Vec::new(),
         focus_index: 0,
         ring: gold::LIGHT,
+        plate: false,
         gap: sheet.gap,
         late: Vec::new(),
     };
@@ -575,6 +577,7 @@ pub fn buttons_width(ctx: &SheetCtx<'_>, sheet: &Sheet<'_>, buttons: &[Button<'_
         children: Vec::new(),
         focus_index: 0,
         ring: gold::LIGHT,
+        plate: false,
         gap: sheet.gap,
         late: Vec::new(),
     };
@@ -583,6 +586,22 @@ pub fn buttons_width(ctx: &SheetCtx<'_>, sheet: &Sheet<'_>, buttons: &[Button<'_
         .map(|button| b.button_width(button, BUTTON_LABEL))
         .sum::<f32>()
         + 10.0 * gaps(buttons.len())
+}
+
+/// Whether the names of `links` fit with their keys in one row of `width` CSS px.
+#[must_use]
+pub fn links_fit(ctx: &SheetCtx<'_>, links: &[Link<'_>], width: f32) -> bool {
+    let draw = ctx.draw();
+    let column = (width - 16.0 * gaps(links.len())) / count_f32(links.len()).max(1.0);
+    links.iter().all(|link| {
+        let keys = if link.keys.is_empty() {
+            0.0
+        } else {
+            draw.symbols_width(&link.keys, 4.0) / draw.s + 8.0
+        };
+        let label = Text::new(&draw, link.label, FontRole::Ui, 15.0, gold::GOLD);
+        draw.text_width(&label) / draw.s + keys <= column
+    })
 }
 
 /// The width of the panel of `sheet` in CSS px.
@@ -597,6 +616,7 @@ pub fn panel_width(ctx: &SheetCtx<'_>, sheet: &Sheet<'_>) -> f32 {
         children: Vec::new(),
         focus_index: 0,
         ring: gold::LIGHT,
+        plate: false,
         gap: sheet.gap,
         late: Vec::new(),
     };
@@ -615,6 +635,7 @@ pub fn fits(ctx: &SheetCtx<'_>, sheet: &Sheet<'_>, blocks: &[Block<'_>]) -> bool
         children: Vec::new(),
         focus_index: 0,
         ring: gold::LIGHT,
+        plate: false,
         gap: sheet.gap,
         late: Vec::new(),
     };
@@ -634,6 +655,9 @@ struct Builder<'c, 'a> {
     focus_index: u32,
     /// The color of the focus ring of the next control.
     ring: Rgba,
+    /// The next control is a tab of a hologram: its rect is that of the plate
+    /// ([`crate::hologram::plate`]).
+    plate: bool,
     /// The space between blocks of the placement, in CSS px.
     gap: f32,
     /// The items of a field in the spotlight: they show over a dark layer, after the panel.
@@ -700,10 +724,15 @@ impl Builder<'_, '_> {
                     vw.min(self.sheet.width.max(600.0))
                 };
                 let side = 20.0_f32.max(safe.left.max(safe.right) as f32 / z);
-                // A sheet as wide as the screen puts its side borders just out of the
-                // screen: they cannot go on under the bars of a browser, as the panel color
-                // does (the page color), so only the top edge shows a border.
-                let bleed = if width >= vw { SHEET_BLEED } else { 0.0 };
+                // A sheet as wide as the screen shows no side borders: they cannot go on under
+                // the bars of a browser, as the panel color does (the page color). A hologram
+                // puts them just out of the screen. The other sheets have round corners, which
+                // must show in full: they draw only the top of the border.
+                let bleed = if width >= vw && self.ctx.hologram {
+                    SHEET_BLEED
+                } else {
+                    0.0
+                };
                 Frame {
                     x: (vw - width) / 2.0 - bleed,
                     y: 12.0,
@@ -925,10 +954,21 @@ impl Builder<'_, '_> {
             },
             other => other,
         };
+        let only_top = sheet && panel.width >= window.width;
+        if only_top {
+            let top = RectF {
+                height: radius,
+                ..panel
+            };
+            self.out.items.push(DrawItem::PushClip(Shape::Rect(top)));
+        }
         self.out.items.push(DrawItem::Stroke {
             shape: border,
             stroke: Stroke::new(width, Paint::Solid(color)),
         });
+        if only_top {
+            self.out.items.push(DrawItem::PopClip);
+        }
     }
 
     /// The chevron of a popover on the top edge of `panel` (device px), with its tip at `x`
@@ -1450,7 +1490,16 @@ impl Builder<'_, '_> {
             self.out.focus_order.push(id);
             self.focus_index += 1;
         }
-        if self.ctx.focus == Some(id) && !disabled {
+        if self.plate && self.ctx.focus_look.is_none() {
+            let px = self.px(1.0);
+            if self.ctx.focus == Some(id) {
+                let ring = crate::hologram::plate_ring(rect, px);
+                self.out.items.splice(start..start, ring);
+            } else if self.ctx.hover == Some(id) {
+                let hover = crate::hologram::plate_hover(rect, px);
+                self.out.items.extend(hover);
+            }
+        } else if self.ctx.focus == Some(id) && !disabled {
             let (look, px) = (self.ctx.focus_look, self.px(1.0));
             let items = &mut self.out.items;
             crate::focus_look::mark_in(self.ring, items, start, (rect, radius), look, px);
@@ -1496,6 +1545,28 @@ impl Builder<'_, '_> {
         if row && widest > room { 14.0 } else { 17.0 }
     }
 
+    /// On a narrow phone the fill and the border alone show the choice.
+    fn has_choice_dots(&self, choices: &[Choice<'_>], name_size: f32, across: f32) -> bool {
+        let style = self.ui(name_size, 700);
+        let widths = choices
+            .iter()
+            .map(|choice| self.draw.width(choice.name, &style) / self.s());
+        widths.fold(0.0, f32::max) + 18.0 + 10.0 + 2.0 * 8.0 <= across
+    }
+
+    fn choice_dot(&mut self, dot: RectF, checked: bool) {
+        self.out.items.push(DrawItem::Stroke {
+            shape: Shape::Ellipse(inset(dot, self.px(1.0))),
+            stroke: Stroke::new(self.px(2.0), Paint::Solid(gold::GOLD)),
+        });
+        if checked {
+            self.out.items.push(DrawItem::Fill {
+                shape: Shape::Ellipse(inset(dot, self.px(5.0))),
+                paint: Paint::Solid(gold::GOLD),
+            });
+        }
+    }
+
     fn choices(&mut self, legend: &str, choices: &[Choice<'_>], row: bool, rect: RectF) {
         let legend_rect = RectF::new(rect.x, rect.y, rect.width, 13.0 * NORMAL_EM);
         self.line(
@@ -1511,6 +1582,8 @@ impl Builder<'_, '_> {
         let saved = std::mem::take(&mut self.children);
         let top = rect.y + legend_rect.height + 8.0;
         let name_size = self.choice_name_size(choices, row, rect.width);
+        let across = choice_rect(rect, top, row, 0, choices.len()).width;
+        let dots = !row || self.has_choice_dots(choices, name_size, across);
         for (index, choice) in choices.iter().enumerate() {
             let start = self.out.items.len();
             let box_rect = choice_rect(rect, top, row, index, choices.len());
@@ -1529,25 +1602,21 @@ impl Builder<'_, '_> {
             ));
             let mid = y + box_rect.height / 2.0;
             let name_style = self.ui(name_size, 700);
+            let name = self.draw.width(choice.name, &name_style) / self.s();
             let dot_x = if row {
-                let name = self.draw.width(choice.name, &name_style) / self.s();
                 x + ((box_rect.width - 18.0 - 10.0 - name) / 2.0).max(8.0)
             } else {
                 x + 15.0
             };
             let dot = RectF::new(dot_x, mid - 9.0, 18.0, 18.0);
-            let dot_d = scale(dot, self.s());
-            self.out.items.push(DrawItem::Stroke {
-                shape: Shape::Ellipse(inset(dot_d, self.px(1.0))),
-                stroke: Stroke::new(self.px(2.0), Paint::Solid(gold::GOLD)),
-            });
-            if choice.checked {
-                self.out.items.push(DrawItem::Fill {
-                    shape: Shape::Ellipse(inset(dot_d, self.px(5.0))),
-                    paint: Paint::Solid(gold::GOLD),
-                });
+            if dots {
+                self.choice_dot(scale(dot, self.s()), choice.checked);
             }
-            let words_x = dot_x + 18.0 + if row { 10.0 } else { 14.0 };
+            let words_x = if dots {
+                dot_x + 18.0 + if row { 10.0 } else { 14.0 }
+            } else {
+                x + (box_rect.width - name) / 2.0
+            };
             let words_w = box_rect.width - (words_x - x) - if row { 8.0 } else { 14.0 };
             let name_top = if row { mid - 8.5 } else { y + 13.0 };
             let name_rect = RectF::new(words_x, name_top, words_w, 17.0);
@@ -2023,17 +2092,12 @@ impl Builder<'_, '_> {
                     fade: None,
                 }));
             }
-            let item = self.draw.text(self.px(x), self.px(mid), t);
+            let item = self.draw.text(self.px(x + keys_w + gap), self.px(mid), t);
             self.out.items.push(item);
             if !link.keys.is_empty() {
                 let mut items = Vec::new();
-                self.draw.symbols(
-                    &mut items,
-                    &link.keys,
-                    self.px(x + label_w + gap),
-                    self.px(mid),
-                    4.0,
-                );
+                self.draw
+                    .symbols(&mut items, &link.keys, self.px(x), self.px(mid), 4.0);
                 self.out.items.extend(items);
             }
             if link.disabled {
