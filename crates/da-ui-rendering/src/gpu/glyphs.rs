@@ -233,6 +233,26 @@ impl<K: Copy + Eq + Hash> AtlasLayout<K> {
     }
 }
 
+/// The new `slots` that are side by side in a shelf, with the area of each such row: one
+/// copy for a row in place of one for each glyph. On the Apple TV HD the 65 glyphs of a
+/// lifted control in a new size took up to 25 ms of GPU time, one copy each.
+fn rows<K: Copy>(slots: impl Iterator<Item = (K, Slot)>) -> Vec<(Slot, Vec<(K, Slot)>)> {
+    let mut slots: Vec<(K, Slot)> = slots.collect();
+    slots.sort_by_key(|(_, slot)| (slot.y, slot.x));
+    let mut rows: Vec<(Slot, Vec<(K, Slot)>)> = Vec::new();
+    for (key, slot) in slots {
+        match rows.last_mut() {
+            Some((area, glyphs)) if area.y == slot.y && area.x + area.width == slot.x => {
+                area.width += slot.width;
+                area.height = area.height.max(slot.height);
+                glyphs.push((key, slot));
+            }
+            _ => rows.push((slot, vec![(key, slot)])),
+        }
+    }
+    rows
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
     Alpha = 0,
@@ -390,67 +410,66 @@ impl GlyphDraw {
     /// Writes all glyphs of the layout in one write of the whole atlas: one copy in place of
     /// one copy per glyph (thousands after a growth).
     fn write_all(&self, ctx: &GpuContext) {
+        let side = self.layout.side();
+        let atlas = Slot {
+            x: 0,
+            y: 0,
+            width: side,
+            height: side,
+        };
+        self.write(ctx, atlas, self.layout.slots());
+    }
+
+    /// Writes the pixels of `area` of the atlas, with the images of `glyphs` in it.
+    fn write(
+        &self,
+        ctx: &GpuContext,
+        area: Slot,
+        glyphs: impl IntoIterator<Item = (GlyphKey, Slot)>,
+    ) {
         let Some((texture, _)) = &self.texture else {
             return;
         };
-        let side = texture.width() as usize;
-        let mut atlas = vec![0; side * side * 4];
-        for (key, slot) in self.layout.slots() {
+        let stride = area.width as usize * 4;
+        let mut block = vec![0; stride * area.height as usize];
+        for (key, slot) in glyphs {
             let Some(image) = self.images.get(&key) else {
                 continue;
             };
             let pixels = rgba_pixels(image);
             let row = slot.width as usize * 4;
+            let first = (slot.y - area.y) as usize * stride + (slot.x - area.x) as usize * 4;
             for (y, source) in pixels
                 .chunks_exact(row)
                 .take(slot.height as usize)
                 .enumerate()
             {
-                let at = ((slot.y as usize + y) * side + slot.x as usize) * 4;
-                if let Some(out) = atlas.get_mut(at..at + row) {
+                let at = first + y * stride;
+                if let Some(out) = block.get_mut(at..at + row) {
                     out.copy_from_slice(source);
                 }
             }
         }
         ctx.write_texture(
-            texture.as_image_copy(),
-            &atlas,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(texture.width() * 4),
-                rows_per_image: Some(texture.height()),
-            },
-            texture.size(),
-        );
-    }
-
-    fn write_glyph(&self, ctx: &GpuContext, key: GlyphKey) {
-        let (Some((texture, _)), Some(slot), Some(image)) =
-            (&self.texture, self.layout.slot(key), self.images.get(&key))
-        else {
-            return;
-        };
-        let pixels = rgba_pixels(image);
-        ctx.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d {
-                    x: slot.x,
-                    y: slot.y,
+                    x: area.x,
+                    y: area.y,
                     z: 0,
                 },
                 aspect: wgpu::TextureAspect::All,
             },
-            &pixels,
+            &block,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(slot.width * 4),
-                rows_per_image: Some(slot.height),
+                bytes_per_row: Some(area.width * 4),
+                rows_per_image: Some(area.height),
             },
             wgpu::Extent3d {
-                width: slot.width,
-                height: slot.height,
+                width: area.width,
+                height: area.height,
                 depth_or_array_layers: 1,
             },
         );
@@ -537,8 +556,11 @@ impl GpuDraw for GlyphDraw {
         // A new texture is all zeros: only the new glyphs need a write. The atlas of all
         // glyphs (4 MiB at the first side) was 3 ms of the first game frame on the Apple TV HD.
         if let Placed::Added(keys) = placed {
-            for key in keys {
-                self.write_glyph(ctx, key);
+            let new = keys
+                .into_iter()
+                .filter_map(|key| Some((key, self.layout.slot(key)?)));
+            for (area, glyphs) in rows(new) {
+                self.write(ctx, area, glyphs);
             }
         } else {
             let layout = &self.layout;
@@ -694,6 +716,29 @@ mod tests {
         assert_eq!(layout.place(&[(1_u32, 20, 4), (2, 4, 4)]), Placed::Rebuilt);
         assert!(layout.slot(1).is_none());
         assert!(layout.slot(2).is_some());
+    }
+
+    #[test]
+    fn new_glyphs_of_a_shelf_are_one_row() {
+        let slot = |x, y, width, height| Slot {
+            x,
+            y,
+            width,
+            height,
+        };
+        let slots = [
+            ('a', slot(10, 0, 5, 8)),
+            ('b', slot(0, 12, 4, 4)),
+            ('c', slot(15, 0, 6, 12)),
+            ('d', slot(40, 0, 3, 9)),
+        ];
+        let rows = rows(slots.into_iter());
+        let areas: Vec<Slot> = rows.iter().map(|(area, _)| *area).collect();
+        assert_eq!(
+            areas,
+            [slot(10, 0, 11, 12), slot(40, 0, 3, 9), slot(0, 12, 4, 4)]
+        );
+        assert_eq!(rows[0].1, [slots[0], slots[2]]);
     }
 
     #[test]

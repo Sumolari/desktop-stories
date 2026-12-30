@@ -35,8 +35,10 @@ use da_ui_model::screens::{ScreenCore, ScreenStack};
 use da_ui_model::skin::Skin;
 use da_ui_model::ui::Platform;
 use da_ui_model::{
-    Damage, DrawItem, Image, IntRect, Part, PartId, Scene, TextureId, WidgetId, theme,
+    CacheKey, Damage, DrawItem, Image, IntRect, Layer, Part, PartId, Scene, TextureId, WidgetId,
+    theme,
 };
+use da_ui_rendering::gpu::{GpuContext, GpuRenderer, Headless, headless};
 use da_ui_rendering::hud::Painter;
 use da_ui_rendering::{CpuRenderer, Renderer, Text, Texture};
 use tiny_skia::{IntSize, Pixmap, PixmapPaint, Transform};
@@ -327,12 +329,8 @@ fn under_the_dialog(window: IntRect, over_the_hud: bool) -> DrawItem {
     }
 }
 
-/// `picture` of the dialogs in `state`.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the inputs of one picture, its context and its draw, in order"
-)]
-fn draw_picture(picture: &Picture, state: &Dialogs) -> Pixmap {
+/// `picture` of the dialogs in `state`, with the letters of `text`.
+fn picture_scene(picture: &Picture, state: &Dialogs, text: &Rc<Text>) -> Scene {
     let Picture {
         viewport,
         dialog,
@@ -351,9 +349,7 @@ fn draw_picture(picture: &Picture, state: &Dialogs) -> Pixmap {
             .map(PromptSymbol::Pad)
             .filter(|_| xbox)
     };
-    let text = Rc::new(Text::new());
-    text.set_device_pixel_ratio(1.0);
-    let painter = Painter::new(Rc::clone(&text));
+    let painter = Painter::new(Rc::clone(text));
     let game = match dialog {
         DialogId::OpenGame | DialogId::DeleteSave => state.saves().shown_game(),
         _ => state
@@ -433,9 +429,32 @@ fn draw_picture(picture: &Picture, state: &Dialogs) -> Pixmap {
         Skin::of(game).paint(&mut scene.parts[1..]);
     }
     focus_look::resolve(&mut scene.parts, ctx.focus_look);
+    scene
+}
+
+fn text() -> Rc<Text> {
+    let text = Rc::new(Text::new());
+    text.set_device_pixel_ratio(1.0);
+    text
+}
+
+fn draw_picture(picture: &Picture, state: &Dialogs) -> Pixmap {
+    let text = text();
+    let scene = picture_scene(picture, state, &text);
     let mut renderer = CpuRenderer::new();
     renderer.set_device_pixel_ratio(1.0);
     renderer.set_text(Rc::clone(&text));
+    set_textures(&mut renderer, state);
+    if picture.over_the_hud {
+        renderer.set_texture(TextureId::Art, hud_picture());
+    }
+    renderer
+        .render(&scene, &Damage::full(scene.width, scene.height))
+        .expect("the scene is valid");
+    renderer.frame().expect("a frame").clone()
+}
+
+fn set_textures(renderer: &mut impl Renderer, state: &Dialogs) {
     renderer.set_texture(TextureId::Tiles, tiles());
     renderer.set_texture(TextureId::Holocron, common::holocron());
     for index in 0..state.saves().rows().len() {
@@ -447,13 +466,6 @@ fn draw_picture(picture: &Picture, state: &Dialogs) -> Pixmap {
             Texture::new(picture.width, picture.height, picture.rgba).expect("a thumbnail size");
         renderer.set_texture(picture.texture, texture);
     }
-    if over_the_hud {
-        renderer.set_texture(TextureId::Art, hud_picture());
-    }
-    renderer
-        .render(&scene, &Damage::full(width, height))
-        .expect("the scene is valid");
-    renderer.frame().expect("a frame").clone()
 }
 
 /// With `DA_UI_SIDE_BY_SIDE=1`: the reference screenshot on the left, the Rust picture on the
@@ -1133,4 +1145,129 @@ fn gamepad_prompts_on_the_buttons() {
             &draw_on(viewport, dialog, true, 5, widget_id::CONTINUE, true, false),
         );
     }
+}
+
+const EDGE_PIXELS: usize = 16;
+
+/// While the focus moves in a dialog of the Apple TV, the GPU draws only the area of the
+/// changed controls: each frame has the pixels of a whole draw, also after the first one, a kept
+/// picture of the dialog. As in `remote_menus.rs`, a kept picture rounds a color by up to 2, and
+/// [`EDGE_PIXELS`] can differ more.
+#[test]
+fn a_move_of_the_focus_leaves_no_old_pixels() {
+    use dialog_view::save_list::row_id;
+    let text = text();
+    let gpu = || {
+        let Headless { device, queue, .. } =
+            pollster::block_on(headless()).expect("the adapter gives a device")?;
+        let mut gpu = GpuRenderer::new(GpuContext::new(device, queue));
+        gpu.set_device_pixel_ratio(1.0);
+        gpu.set_text(Rc::clone(&text));
+        Some(gpu)
+    };
+    let (Some(mut kept), Some(mut whole)) = (gpu(), gpu()) else {
+        println!("no wgpu adapter: GPU compare skipped");
+        return;
+    };
+    let mut key = 0;
+    let new_game = [
+        widget_id::CONTINUE,
+        widget_id::SEED,
+        widget_id::WORLD_SIZE_FIRST,
+        widget_id::CLOSE,
+        widget_id::CONTINUE,
+    ];
+    let rows = [
+        row_id(0),
+        row_id(1),
+        widget_id::CONTINUE,
+        widget_id::CLOSE,
+        row_id(1),
+    ];
+    for (dialog, moves) in [
+        (DialogId::NewGame, new_game),
+        (DialogId::OpenGame, rows),
+        (DialogId::SaveGame, rows),
+    ] {
+        for game in [GameKind::Yoda, GameKind::Indy] {
+            let state = dialogs(dialog, true);
+            set_textures(&mut kept, &state);
+            set_textures(&mut whole, &state);
+            key += 1;
+            let mut last: Option<Scene> = None;
+            for (step, focus) in moves.into_iter().enumerate() {
+                let picture = Picture {
+                    viewport: tv(),
+                    dialog,
+                    can_save: true,
+                    count: 5,
+                    focus,
+                    xbox: true,
+                    over_the_hud: false,
+                    seed_spotlight: false,
+                    lifted: true,
+                    game,
+                };
+                let mut scene = picture_scene(&picture, &state, &text);
+                split_blur(&mut scene);
+                if step == 0 {
+                    keep_picture(&mut scene.parts[2].items, CacheKey(key));
+                }
+                let full = Damage::full(scene.width, scene.height);
+                let damage = last
+                    .as_ref()
+                    .map_or_else(|| full.clone(), |last| scene.damage_since(last));
+                kept.render(&scene, &damage).expect("a frame");
+                whole
+                    .render(&Scene::new(8, 8), &Damage::full(8, 8))
+                    .expect("an empty frame");
+                whole.render(&scene, &full).expect("a whole frame");
+                let (got, want) = (kept.read_pixels().unwrap(), whole.read_pixels().unwrap());
+                let other = got
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(want.as_chunks::<4>().0)
+                    .filter(|(a, b)| a.iter().zip(b.iter()).any(|(a, b)| a.abs_diff(*b) > 2))
+                    .count();
+                assert!(
+                    other <= EDGE_PIXELS,
+                    "{dialog:?} {game:?} step {step}: {other} pixels differ"
+                );
+                last = Some(scene);
+            }
+        }
+    }
+}
+
+/// Puts the blur under the dialog in a part of its own, as `Ui` does.
+fn split_blur(scene: &mut Scene) {
+    let dialog = &mut scene.parts[1];
+    let after = dialog
+        .items
+        .iter()
+        .position(|item| matches!(item, DrawItem::Backdrop(_)))
+        .expect("the blur of the game under the dialog")
+        + 1;
+    let blur = Part {
+        id: PartId(10_000),
+        bounds: dialog.bounds,
+        items: dialog.items.drain(..after).collect(),
+    };
+    scene.parts.insert(1, blur);
+}
+
+/// Puts `items` in a layer that the renderer keeps.
+fn keep_picture(items: &mut Vec<DrawItem>, key: CacheKey) {
+    items.insert(
+        0,
+        DrawItem::PushLayer(Layer {
+            opacity: u8::MAX,
+            filter: None,
+            cache: Some(key),
+            transform: None,
+            fade: None,
+        }),
+    );
+    items.push(DrawItem::PopLayer);
 }

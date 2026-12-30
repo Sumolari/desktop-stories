@@ -147,6 +147,74 @@ pub fn items_area(items: &[DrawItem], text: Option<&Text>) -> Option<IntRect> {
     Some(area)
 }
 
+/// The pixels where `old` and `new`, the items of one part, can differ: those of the items
+/// between their equal first and last items. `None` when an equal item can draw other pixels
+/// too (the changed items open or close a clip or a layer for it), when an open layer moves
+/// or filters the changed items, or when an item has no known bounds. A dialog opens as one
+/// kept picture and has plain items after the first move of its focus: the same pixels.
+pub fn changed_area(old: &[DrawItem], new: &[DrawItem], text: Option<&Text>) -> Option<IntRect> {
+    let (old, new) = (in_kept_layer(old), in_kept_layer(new));
+    let first = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let last = old[first..]
+        .iter()
+        .rev()
+        .zip(new[first..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut open = Vec::new();
+    for item in &new[..first] {
+        match item {
+            DrawItem::PushLayer(layer) => {
+                open.push(layer.transform.is_none() && layer.filter.is_none());
+            }
+            DrawItem::PopLayer => {
+                open.pop();
+            }
+            _ => {}
+        }
+    }
+    let old = &old[first..old.len() - last];
+    let new = &new[first..new.len() - last];
+    if open.contains(&false) || !balanced(old) || !balanced(new) {
+        return None;
+    }
+    Some(items_area(old, text)?.union(&items_area(new, text)?))
+}
+
+/// The items in the kept layer that is all of `items`, when the layer does not change their
+/// pixels; else `items`.
+fn in_kept_layer(items: &[DrawItem]) -> &[DrawItem] {
+    match items {
+        [DrawItem::PushLayer(layer), inside @ .., DrawItem::PopLayer]
+            if layer.cache.is_some()
+                && layer.opacity == u8::MAX
+                && layer.filter.is_none()
+                && layer.transform.is_none()
+                && layer.fade.is_none()
+                && layer_end(items) == items.len() - 1 =>
+        {
+            inside
+        }
+        _ => items,
+    }
+}
+
+/// Whether `items` close all the clips and layers that they open, and no others.
+fn balanced(items: &[DrawItem]) -> bool {
+    let mut depth = 0_usize;
+    items.iter().all(|item| {
+        match item {
+            DrawItem::PushClip(_) | DrawItem::PushLayer(_) => depth += 1,
+            DrawItem::PopClip | DrawItem::PopLayer => match depth.checked_sub(1) {
+                Some(less) => depth = less,
+                None => return false,
+            },
+            _ => {}
+        }
+        true
+    }) && depth == 0
+}
+
 /// The pixels of the glyphs and the bands of `line`.
 fn line_area(text: &Text, line: &da_ui_model::TextLine) -> IntRect {
     let layout = text.layout_line(line);
@@ -420,5 +488,49 @@ mod tests {
             layer_items_area(&[open, path, DrawItem::PopLayer], None),
             Some(IntRect::new(8, 18, 44, 44))
         );
+    }
+
+    #[test]
+    fn a_changed_clip_or_moved_layer_has_no_changed_area() {
+        let rect = |y| DrawItem::FillRect {
+            rect: IntRect::new(0, y, 10, 10),
+            color: Rgba::rgb(1, 2, 3),
+        };
+        let clip =
+            |y: f32| DrawItem::PushClip(Shape::Rect(da_ui_model::RectF::new(0.0, y, 10.0, 10.0)));
+        let turned = DrawItem::PushLayer(Layer {
+            opacity: 255,
+            filter: None,
+            cache: None,
+            transform: Some(LayerTransform::NONE),
+            fade: None,
+        });
+        let plain = [rect(0), rect(20), rect(40), rect(60)];
+        let moved = [rect(0), rect(24), rect(40), rect(60)];
+        assert_eq!(
+            changed_area(&plain, &moved, None),
+            Some(IntRect::new(0, 20, 10, 14))
+        );
+        let mut kept = moved.to_vec();
+        kept.insert(
+            0,
+            DrawItem::PushLayer(Layer {
+                opacity: 255,
+                filter: None,
+                cache: Some(da_ui_model::CacheKey(1)),
+                transform: None,
+                fade: None,
+            }),
+        );
+        kept.push(DrawItem::PopLayer);
+        assert_eq!(
+            changed_area(&kept, &plain, None),
+            Some(IntRect::new(0, 20, 10, 14)),
+            "a kept picture has the pixels of its items"
+        );
+        let clipped = |y| [rect(0), clip(y), rect(20), DrawItem::PopClip];
+        assert_eq!(changed_area(&clipped(0.0), &clipped(5.0), None), None);
+        let layer = |y| [turned.clone(), rect(y), DrawItem::PopLayer];
+        assert_eq!(changed_area(&layer(0), &layer(5), None), None);
     }
 }

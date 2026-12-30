@@ -25,7 +25,9 @@ use super::context::{GpuContext, GpuDraw, SAMPLE_COUNT, STENCIL_FORMAT, TARGET_F
 use super::fog::FogDraw;
 use super::glyphs::GlyphDraw;
 use super::images::{ImageDraw, premultiplied, target_texture};
-use super::item_area::{band_items, items_area, layer_end, layer_items_area, shape_bounds};
+use super::item_area::{
+    band_items, changed_area, items_area, layer_end, layer_items_area, shape_bounds,
+};
 use super::layers::LayerDraw;
 use super::paint::{ClipOp, PathDraw};
 use super::shadow::ShadowDraw;
@@ -295,6 +297,8 @@ pub struct GpuRenderer {
     previous: (Rc<[Part]>, u32, u32),
     /// The parts and size of the scene that the frame shows (the last scene, whole or not).
     shown: (Rc<[Part]>, u32, u32),
+    /// A texture changed since the last render: equal items can show other pixels.
+    new_texture: bool,
     /// A spare texture that takes the place of the texture of the frame in this frame: that
     /// texture became a level (`GpuRenderer::start_from_prefix`).
     new_frame: Option<wgpu::TextureView>,
@@ -528,6 +532,7 @@ impl GpuRenderer {
             level_under: None,
             previous: (Rc::new([]), 0, 0),
             shown: (Rc::new([]), 0, 0),
+            new_texture: false,
             new_frame: None,
             pass_clock: None,
             pass_times: Vec::new(),
@@ -902,6 +907,7 @@ impl GpuRenderer {
             .copied()
             .reduce(|a, b| a.union(&b))?
             .intersection(&scene.rect())?;
+        let area = self.changed_items_area(scene, area).unwrap_or(area);
         let pixels = |rect: IntRect| u64::from(rect.width) * u64::from(rect.height);
         if pixels(area) * 10 > pixels(scene.rect()) * 6 {
             return None;
@@ -917,6 +923,38 @@ impl GpuRenderer {
             })
             .map_or(0, |prefix| prefix.parts.len());
         self.parts_fit(scene, first, area).then_some((area, first))
+    }
+
+    /// The rect of the items that changed since the frame, in `damaged`, the bounds of the
+    /// changed parts. The panel of a dialog has the bounds of the window, and a move of the
+    /// focus changes two of its controls: on the Apple TV HD the draw of all the panel took
+    /// up to 30 ms of GPU time. `None` when the items do not tell it.
+    fn changed_items_area(&self, scene: &Scene, damaged: IntRect) -> Option<IntRect> {
+        let (shown, ..) = &self.shown;
+        if self.new_texture || shown.len() != scene.parts.len() {
+            return None;
+        }
+        let empty = IntRect::new(0, 0, 0, 0);
+        let (mut bounds, mut area) = (empty, empty);
+        for (old, new) in shown.iter().zip(&scene.parts) {
+            if old.id != new.id {
+                return None;
+            }
+            if old == new {
+                continue;
+            }
+            let both = old.bounds.union(&new.bounds);
+            bounds = bounds.union(&both);
+            let changed = (old.bounds == new.bounds)
+                .then(|| changed_area(&old.items, &new.items, self.text.as_deref()))
+                .flatten()
+                .map_or(Some(both), |changed| changed.intersection(&both));
+            area = area.union(&changed.unwrap_or(empty));
+        }
+        // Another damage has a cause that the items do not show.
+        (bounds.intersection(&scene.rect()) == Some(damaged))
+            .then(|| area.intersection(&damaged))
+            .flatten()
     }
 
     /// Whether the parts of `scene` from `first` can draw in a target of `area` only: no
@@ -1697,11 +1735,13 @@ impl GpuRenderer {
 
 impl Renderer for GpuRenderer {
     fn set_texture(&mut self, id: TextureId, texture: Texture) {
+        self.new_texture = true;
         self.images.set_texture(&self.ctx, id, &texture);
         self.shadows.set_texture(TextureSlot::from(id), &texture);
     }
 
     fn set_texture_part(&mut self, id: TextureId, origin: (u32, u32), texture: Texture) {
+        self.new_texture = true;
         self.images
             .set_texture_part(&self.ctx, id, origin, &texture);
         self.shadows
@@ -1723,6 +1763,7 @@ impl Renderer for GpuRenderer {
             });
         }
         let area = self.damaged_area(scene, damage);
+        self.new_texture = false;
         let mut frame = match self.frame.take() {
             Some(frame) if (frame.width, frame.height) == (scene.width, scene.height) => frame,
             _ => self.make_frame(scene.width, scene.height),
@@ -2900,7 +2941,7 @@ mod tests {
                 }));
             }
             items.push(DrawItem::FillRect {
-                rect: IntRect::new(4, 4, 8, 8),
+                rect: IntRect::new(2, 2, 28, 20),
                 color,
             });
             Part {
@@ -3366,6 +3407,85 @@ mod tests {
     #[test]
     fn rects_images_clips_and_layers_match_the_cpu() {
         compare_with_cpu(&scene(0.0), true);
+    }
+
+    /// A move of the focus in a dialog changes two of the items of a panel with the bounds of
+    /// the window: only their area draws again, with the pixels of a whole draw. A new
+    /// texture makes all of the panel draw.
+    #[test]
+    fn a_changed_item_of_a_panel_draws_only_its_area() {
+        let Some(mut kept) = gpu() else {
+            return;
+        };
+        let (width, height) = (128, 96);
+        let rect = IntRect::new(0, 0, width, height);
+        let fill = |x, y, color| DrawItem::FillRect {
+            rect: IntRect::new(x, y, 20, 10),
+            color,
+        };
+        let part = |id, items| Part {
+            id: PartId(id),
+            bounds: rect,
+            items,
+        };
+        let row = |y, on: bool| {
+            fill(
+                20,
+                y,
+                if on {
+                    Rgba::rgb(240, 200, 60)
+                } else {
+                    Rgba::rgb(20, 60, 140)
+                },
+            )
+        };
+        let dialog = |focus: usize| {
+            let mut rows = vec![fill(4, 4, Rgba::rgb(200, 30, 40))];
+            rows.extend((0..4).map(|index| {
+                let y = [20, 36, 52, 68][index];
+                row(y, index == focus)
+            }));
+            Scene {
+                parts: vec![
+                    part(1, vec![fill(60, 30, Rgba::rgb(20, 160, 40))]),
+                    part(
+                        10,
+                        vec![DrawItem::Backdrop(da_ui_model::Backdrop {
+                            rect,
+                            sigma: 3.0,
+                            tint: Rgba {
+                                a: 40,
+                                ..Rgba::rgb(0, 0, 0)
+                            },
+                        })],
+                    ),
+                    part(3, rows),
+                ],
+                ..Scene::new(width, height)
+            }
+        };
+        kept.render(&dialog(0), &Damage::full(width, height))
+            .expect("a frame");
+        let moved = dialog(1);
+        let damage = moved.damage_since(&dialog(0));
+        assert_eq!(
+            damage,
+            Damage::full(width, height),
+            "the panel has the window bounds"
+        );
+        let area = kept.damaged_area(&moved, &damage).map(|(area, _)| area);
+        assert_eq!(area, Some(IntRect::new(20, 20, 20, 26)));
+        kept.render(&moved, &damage).expect("a frame of a part");
+        let mut whole = gpu().expect("a second renderer");
+        whole
+            .render(&moved, &Damage::full(width, height))
+            .expect("a frame");
+        assert_eq!(kept.read_pixels().unwrap(), whole.read_pixels().unwrap());
+
+        let next = dialog(2);
+        let damage = next.damage_since(&moved);
+        kept.new_texture = true;
+        assert_eq!(kept.damaged_area(&next, &damage), None);
     }
 
     /// Known gap, checked only with `DA_UI_GPU_STRICT=1`: the GPU fades the edges of a rotated
