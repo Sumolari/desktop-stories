@@ -14,7 +14,7 @@ use std::time::Duration;
 use da_engine::GameEnd;
 use da_formats::GameKind;
 use da_formats::help::Help;
-use da_frontend::{ItemKind, WorldSummary};
+use da_frontend::{ItemKind, Statistics, WorldSummary};
 use da_input::{Control, GamepadButton};
 use da_ui_model::dialogs::{
     DialogButton, DialogCore, DialogId, Dialogs, GameView, SeedKey, SeedPad, ShareForm, ShareState,
@@ -310,6 +310,13 @@ struct Picture {
     game: GameKind,
 }
 
+const STATISTICS: Statistics = Statistics {
+    high_score: 812,
+    last_score: 640,
+    games_won: 7,
+    games_lost: 3,
+};
+
 /// The focus look with the thumb a little to the right of the place of the last focus step.
 const THUMB_RIGHT: FocusLook = FocusLook {
     pull: (0.4, 0.0),
@@ -395,7 +402,7 @@ fn picture_scene(picture: &Picture, state: &Dialogs, text: &Rc<Text>) -> Scene {
         selected: (dialog == DialogId::Items).then_some(2),
         items_scroll: None,
         seed_spotlight,
-        statistics: None,
+        statistics: STATISTICS,
         files: files(),
         save_export: if viewport.tv {
             None
@@ -816,11 +823,28 @@ fn new_game_with_two_games() {
     check_two_games(&cases);
 }
 
+/// The narrowest phone in Spanish: the names of the statistics stay whole.
+#[test]
+fn game_over_on_the_narrowest_phone_in_spanish() {
+    da_i18n::set_current(da_i18n::Language::Spanish);
+    let pixels = draw_on(
+        Viewport::new(320.0, 568.0, 1.0),
+        DialogId::GameOver,
+        true,
+        5,
+        widget_id::CONTINUE,
+        false,
+        false,
+    );
+    check_golden("dialog-game-over-narrow-phone-es", &pixels);
+}
+
 /// The small forms of New game in Spanish: its texts are longer.
 #[test]
 fn new_game_with_two_games_in_spanish() {
     da_i18n::set_current(da_i18n::Language::Spanish);
     check_two_games(&[
+        ("phone-es", Viewport::new(390.0, 844.0, 1.0)),
         ("small-phone-es", Viewport::new(375.0, 667.0, 1.0)),
         ("phone-on-its-side-es", Viewport::new(844.0, 390.0, 1.0)),
     ]);

@@ -17,12 +17,13 @@ mod ring;
 mod save_reader;
 mod selection;
 mod speakers;
+mod statistics;
 pub mod toggles;
 mod ui_bindings;
 mod walk_frames;
 mod walk_to;
 mod world_map;
-mod yoda_record;
+mod yoda_planet;
 
 use std::time::Duration;
 
@@ -61,14 +62,13 @@ pub use crate::ring::{PlayAreaRing, PlayAreaTiles};
 pub use crate::save_reader::{SaveReader, WorldSummary};
 pub use crate::selection::{ItemKind, SelectedItem};
 pub use crate::speakers::speaker_name;
+pub use crate::statistics::Statistics;
 pub use crate::toggles::{TOGGLES, Toggle, ToggleInfo, Toggles};
 pub use crate::ui_bindings::{
     BindingTable, Chord, Conflict, DEBUG_KEY_MODIFIERS, DebugTool, KeyModifiers, KeyStyle,
     UiAction, UiContext,
 };
 pub use crate::world_map::Terrain;
-pub use crate::yoda_record::Statistics;
-use crate::yoda_record::{YodaRecord, planet_of_seed};
 pub use da_audio::soundfont::FLUID_FILE_NAME as SOUND_FONT_FILE;
 pub use da_engine::map_overview::{CellMark, MapCell, MapOverview};
 pub use da_enhancements::{ITEM_PLACEHOLDER, WrittenNames};
@@ -156,7 +156,7 @@ pub fn random_world_seed(entropy: u64) -> i32 {
 fn seeded_world_options(world_size: u16, seed: i32) -> generator::Options {
     generator::Options {
         world_size,
-        planet: planet_of_seed(seed),
+        planet: yoda_planet::of_seed(seed),
         ..generator::Options::default()
     }
 }
@@ -339,7 +339,9 @@ pub struct Play {
     d_pad: DPadDiagonals,
     /// The zone changes of the generator in the current world.
     world_options: generator::Options,
-    yoda_record: YodaRecord,
+    statistics: Statistics,
+    /// The planet of the last new world of *Yoda Stories*.
+    last_planet: u16,
     zone_memory: generator::ZoneMemory,
     /// `DESKADV.INI`: the options and the history of the generator.
     profile: Profile,
@@ -498,7 +500,8 @@ impl Play {
                 world_size: WORLD_SIZE,
                 ..generator::Options::default()
             },
-            yoda_record: YodaRecord::read(&Profile::default()),
+            statistics: Statistics::default(),
+            last_planet: yoda_planet::read(&Profile::default()),
             zone_memory,
             profile: Profile::default(),
             profile_changes: 0,
@@ -850,9 +853,10 @@ impl Play {
         self.difficulty = word(DIFFICULTY, DEFAULT_DIFFICULTY);
         self.world_options.world_size = word(WORLD_SIZE_KEY, WORLD_SIZE);
         self.world_options.games_won = word(COUNT, 0);
-        self.yoda_record = YodaRecord::read(&profile);
+        self.statistics = Statistics::read(&profile, self.game.kind);
+        self.last_planet = yoda_planet::read(&profile);
         if self.game.kind == GameKind::Yoda {
-            self.world_options.games_won = self.yoda_record.statistics.games_won;
+            self.world_options.games_won = self.statistics.games_won;
         }
         self.audio.play_sound = profile.int(OPTIONS, PLAY_SOUND, 1) != 0;
         self.audio
@@ -914,8 +918,9 @@ impl Play {
                 COUNT,
                 i32::from(self.world_options.games_won.cast_signed()),
             ),
-            GameKind::Yoda => self.yoda_record.write(&mut profile),
+            GameKind::Yoda => yoda_planet::write(self.last_planet, &mut profile),
         }
+        self.statistics.write(&mut profile, self.game.kind);
         profile.text()
     }
 
@@ -1055,7 +1060,7 @@ impl Play {
         generator::History::write(&mut self.profile, &world);
         self.world_options.history = generator::History::read(&self.profile);
         if let Some(yoda) = &world.yoda {
-            self.yoda_record.planet = yoda.planet;
+            self.last_planet = yoda.planet;
         }
         self.profile_changes += 1;
         self.next_world_seed = world.seed.wrapping_add(1);
@@ -1067,7 +1072,7 @@ impl Play {
 
     /// The planet of the next world and its history. A replay stays on the last planet.
     fn choose_planet(&mut self, replay: bool) {
-        let last = self.yoda_record.planet;
+        let last = self.last_planet;
         self.world_options.planet = if replay {
             last
         } else {
@@ -1498,9 +1503,7 @@ impl Play {
         } else {
             let history = match self.game.kind {
                 GameKind::Indy => generator::History::read(&self.profile),
-                GameKind::Yoda => {
-                    generator::History::read_planet(&self.profile, self.yoda_record.planet)
-                }
+                GameKind::Yoda => generator::History::read_planet(&self.profile, self.last_planet),
             };
             history.recent_goals.last().copied()
         };
@@ -2445,7 +2448,7 @@ impl Play {
                         .controls
                         .end_screen
                         .and_then(|screen| screen.score);
-                    self.yoda_record.game_ended(end, *games_won, score);
+                    self.statistics.game_ended(end, score);
                     self.profile_changes += 1;
                     if end == GameEnd::Won {
                         self.games.won();
@@ -2487,10 +2490,13 @@ impl Play {
             .weapon_charge(&self.game)
     }
 
-    /// The numbers of the "Statistics" dialog, which only Yoda Stories has.
     #[must_use]
-    pub fn statistics(&self) -> Option<Statistics> {
-        (self.game.kind == GameKind::Yoda).then_some(self.yoda_record.statistics)
+    pub fn statistics(&self, game: GameKind) -> Statistics {
+        if game == self.game.kind {
+            self.statistics
+        } else {
+            Statistics::read(&self.profile, game)
+        }
     }
 }
 
@@ -3045,6 +3051,28 @@ mod tests {
         assert!(play.dialog.is_none());
         play.answer_dialog(true, Duration::ZERO);
         assert!(play.dialog.is_none(), "no dialog, no change");
+    }
+
+    #[test]
+    fn the_profile_gives_the_statistics_of_the_two_games() {
+        let mut play = Play::new(test_game::game(), 0);
+        play.load_profile(
+            "[Desktop Adventures]\r\nCount=12\r\nLCount=3\r\nHScore=812\r\nLScore=640\r\n\
+             [Yoda Stories]\r\nCount=5\r\n",
+        );
+        let indy = play.statistics(GameKind::Indy);
+        assert_eq!((indy.games_won, indy.games_lost), (12, 3));
+        assert_eq!((indy.high_score, indy.last_score), (812, 640));
+        assert_eq!(play.statistics(GameKind::Yoda).games_won, 5);
+        assert_eq!(
+            play.games_won(),
+            0,
+            "the worlds use the count of the original"
+        );
+        let mut again = Play::new(test_game::game(), 0);
+        again.load_profile(&play.profile_text());
+        assert_eq!(again.statistics(GameKind::Indy), indy);
+        assert_eq!(again.statistics(GameKind::Yoda).games_won, 5);
     }
 
     #[test]

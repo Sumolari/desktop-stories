@@ -12,8 +12,8 @@
 //! (their own screen code draws them).
 
 use super::sheet::{
-    self, Block, Button, Choice, Close, Field, GameButton, Link, ListScroll, PadKey, Sheet,
-    SheetCtx, SheetOut,
+    self, Block, Button, Choice, Close, Field, GameButton, Link, ListScroll, Number, NumberGroup,
+    PadKey, Sheet, SheetCtx, SheetOut,
 };
 use crate::a11y::{A11yNode, A11yRole};
 use crate::dialogs::{
@@ -216,9 +216,8 @@ pub struct DialogExtras {
     /// New game: the seed field is in the spotlight (it has the focus of the keyboard, or
     /// its pad shows).
     pub seed_spotlight: bool,
-    /// The numbers of the "Statistics" dialog of *Yoda Stories*, in New game and at the end
-    /// of a game.
-    pub statistics: Option<Statistics>,
+    /// In New game those of the picked game, and at the end of a game those of that game.
+    pub statistics: Statistics,
     /// Game files: the files that the game uses.
     pub files: Given,
     /// The save picker: the button that gives a save to the player (`Platform::save_export`),
@@ -261,13 +260,9 @@ struct NewGameText {
 }
 
 impl NewGameWords {
-    fn new(dialogs: &Dialogs, statistics: Option<&str>) -> Self {
-        let stays = match statistics {
-            Some(words) => format!("{} {words}", text::new_game_body()),
-            None => text::new_game_body().to_owned(),
-        };
+    fn new(dialogs: &Dialogs) -> Self {
         let stays = NewGameText {
-            body: stays,
+            body: text::new_game_body().to_owned(),
             start: text::start_new_game().to_owned(),
         };
         let Some(choice) = dialogs.game_choice() else {
@@ -365,6 +360,8 @@ impl NewGameForm {
 struct NewGameParts<'a> {
     games: Option<[GameButton<'a>; 2]>,
     words: &'a NewGameWords,
+    /// `None`: there is no room for them.
+    statistics: Option<Statistics>,
     sizes: Vec<Choice<'a>>,
     seed: Field<'a>,
     links: Vec<Link<'a>>,
@@ -380,6 +377,7 @@ impl<'a> NewGameParts<'a> {
         Self {
             games: choice.map(game_buttons),
             words,
+            statistics: Some(extras.statistics),
             sizes: WORLD_SIZES
                 .iter()
                 .map(|size| Choice {
@@ -460,25 +458,32 @@ impl<'a> NewGameParts<'a> {
             buttons,
             Block::Links(self.links.clone()),
         ];
-        let first = [title, sheet::text(&words.body)];
+        let body = sheet::text(&words.body);
+        let numbers = self.statistics.map(statistics_block);
         match (form, self.games) {
             (NewGameForm::Switch | NewGameForm::ShortSwitch, Some(games)) => {
-                let [title, body] = first;
                 let legend = text::game();
                 let switch = Block::GameSwitch { legend, games };
-                [title, switch, body, sizes(true)]
+                [title, switch, body]
                     .into_iter()
+                    .chain(numbers)
+                    .chain([sizes(true)])
                     .chain(end)
                     .collect()
             }
-            (NewGameForm::Low, Some(games)) => self.low_blocks(games, &words.body, sizes(true)),
+            (NewGameForm::Low, Some(games)) => self.low_blocks(games, body, numbers, sizes(true)),
             (NewGameForm::TwoColumns | NewGameForm::LowTwoColumns, _) => {
                 let row = cards.is_some() || form == NewGameForm::LowTwoColumns;
-                let left = first.into_iter().chain(cards).chain([sizes(row)]);
+                let left = [title, body]
+                    .into_iter()
+                    .chain(numbers)
+                    .chain(cards)
+                    .chain([sizes(row)]);
                 vec![Block::Columns(left.collect(), end.into())]
             }
-            _ => first
+            _ => [title, body]
                 .into_iter()
+                .chain(numbers)
                 .chain(cards)
                 .chain([sizes(true)])
                 .chain(end)
@@ -509,7 +514,8 @@ impl<'a> NewGameParts<'a> {
     fn low_blocks(
         &self,
         games: [GameButton<'a>; 2],
-        body: &'a str,
+        body: Block<'a>,
+        numbers: Option<Block<'a>>,
         sizes: Block<'a>,
     ) -> Vec<Block<'a>> {
         let start = if self.unnamed {
@@ -522,21 +528,25 @@ impl<'a> NewGameParts<'a> {
             note: "",
             ..self.seed
         };
-        vec![
-            Block::TitleSwitch {
-                text: text::new_game_title(),
-                size: 20.0,
-                legend: text::game(),
-                games,
-            },
-            sheet::text(body),
-            Block::Columns(vec![sizes], vec![Block::Field(seed)]),
-            Block::Buttons(buttons),
-        ]
+        let title = Block::TitleSwitch {
+            text: text::new_game_title(),
+            size: 20.0,
+            legend: text::game(),
+            games,
+        };
+        [title, body]
+            .into_iter()
+            .chain(numbers)
+            .chain([
+                Block::Columns(vec![sizes], vec![Block::Field(seed)]),
+                Block::Buttons(buttons),
+            ])
+            .collect()
     }
 }
 
-/// The blocks of New game in the first of its forms that fits the window with no scroll. With
+/// The blocks of New game in the first of its forms that fits the window with no scroll. A
+/// window with no room for the statistics in any form gets a form with no statistics. With
 /// no fit, the last form that is not too narrow (its end is cut). One column is wide enough for
 /// Start and Cancel in one row. The fit is measured with the menu keys under the links, gamepad
 /// glyphs on the buttons (the tallest form of each input) and the texts of both games, so that a
@@ -569,7 +579,13 @@ fn new_game_blocks<'a>(
     let words = parts.words;
     let states = || std::iter::once(&words.picked).chain(&words.other);
     let mut last = (NewGameForm::Column, NEW_GAME_COLUMN);
-    for &form in parts.forms() {
+    let statistics = parts.statistics;
+    let forms = parts.forms();
+    let tries = [statistics, None]
+        .into_iter()
+        .flat_map(|statistics| forms.iter().map(move |&form| (statistics, form)));
+    for (statistics, form) in tries {
+        parts.statistics = statistics;
         spec.width = form.width();
         if form.width() == NEW_GAME_COLUMN {
             // Start and Cancel stay in one row, with the prompts of each input.
@@ -642,16 +658,24 @@ fn widen_for_buttons(ctx: &SheetCtx<'_>, spec: &mut Sheet<'_>, blocks: &[Block<'
     }
 }
 
-fn statistics_words(statistics: Statistics) -> String {
-    da_i18n::text_with(
-        "dialog-statistics",
-        &[
-            ("won", u32::from(statistics.games_won).into()),
-            ("lost", u32::from(statistics.games_lost).into()),
-            ("high", u32::from(statistics.high_score).into()),
-            ("last", u32::from(statistics.last_score).into()),
-        ],
-    )
+fn statistics_block(statistics: Statistics) -> Block<'static> {
+    let number = |value, name| Number { value, name };
+    Block::Numbers([
+        NumberGroup {
+            legend: text::your_games(),
+            numbers: [
+                number(statistics.games_won, text::games_won()),
+                number(statistics.games_lost, text::games_lost()),
+            ],
+        },
+        NumberGroup {
+            legend: text::score(),
+            numbers: [
+                number(statistics.high_score, text::high_score()),
+                number(statistics.last_score, text::last_score()),
+            ],
+        },
+    ])
 }
 
 /// The sheet of `dialog`, or `None` for Help and About.
@@ -678,9 +702,9 @@ pub fn build(
     };
     let cancel = Button::secondary(widget_id::CLOSE, text::cancel()).pad(PadKey::Back);
     let score = dialogs.score().map(|score| score.to_string());
-    let statistics = extras.statistics.map(statistics_words);
+    let statistics = statistics_block(extras.statistics);
     let new_game_words = if dialog == DialogId::NewGame {
-        NewGameWords::new(dialogs, statistics.as_deref())
+        NewGameWords::new(dialogs)
     } else {
         NewGameWords::default()
     };
@@ -734,7 +758,7 @@ pub fn build(
                     note: text::score_note(),
                 });
             }
-            blocks.extend(statistics.as_deref().map(sheet::text));
+            blocks.push(statistics);
             blocks.push(Block::Buttons(vec![
                 Button::primary(widget_id::CONTINUE, text::new_game()),
                 Button::secondary(widget_id::REPLAY_STORY, text::replay_story())
@@ -753,7 +777,7 @@ pub fn build(
                 },
                 sheet::text(text::game_over_body()),
             ];
-            blocks.extend(statistics.as_deref().map(sheet::text));
+            blocks.push(statistics);
             blocks.push(Block::Buttons(vec![
                 Button::primary(widget_id::CONTINUE, text::replay_story()),
                 Button::secondary(widget_id::NEW_GAME, text::new_game())

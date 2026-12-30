@@ -1338,6 +1338,9 @@ impl Ui {
         };
         let back_prompt = prompt(UiAction::CloseDialog);
         let second_prompt = prompt(SECOND_ACTION);
+        let choosing = self.stack.is_open(ScreenId::Dialog(DialogId::NewGame));
+        let choice = self.modal.dialogs.game_choice().filter(|_| choosing);
+        let statistics_game = choice.map_or(play.game_kind(), |choice| choice.picked);
         // One HUD: each builds the scene of the game.
         let hud = play.hud();
         let extras = DialogExtras {
@@ -1360,7 +1363,7 @@ impl Ui {
             selected: hud.selected.map(|selected| selected.index),
             items_scroll: self.modal.items_scroll,
             seed_spotlight: self.seed_spotlight(),
-            statistics: play.statistics(),
+            statistics: play.statistics(statistics_game),
             files: self.game_files.clone().unwrap_or_default(),
             save_export: self.platform.save_export(),
             file_server: self.platform.needs_file_server(),

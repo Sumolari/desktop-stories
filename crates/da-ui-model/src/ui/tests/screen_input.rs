@@ -470,6 +470,16 @@ fn the_end_dialogs_take_a_and_x_but_not_b() {
             assert!(time < 60_000, "{tool}: no end screen");
         }
         assert_eq!(ui.screens(), [ScreenId::Dialog(screen)]);
+        let statistics = play.statistics(play.game_kind());
+        let won = screen == DialogId::StoryComplete;
+        let ended = (statistics.games_won, statistics.games_lost);
+        assert_eq!(ended, (u16::from(won), u16::from(!won)));
+        assert_eq!(
+            statistics.last_score > 0,
+            won,
+            "only a won game has a score"
+        );
+        assert_eq!(statistics.high_score, statistics.last_score);
         pad(&mut ui, &mut play, B, time);
         assert_eq!(ui.screens(), [ScreenId::Dialog(screen)], "B does nothing");
         pad(&mut ui, &mut play, button, time + 20);

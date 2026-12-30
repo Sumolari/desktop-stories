@@ -13,8 +13,8 @@
 //!    its row), [`Block::Kicker`], [`Block::Text`] (wrapped [`Run`]s, see [`text`]),
 //!    [`Block::Lines`], [`Block::Note`], [`Block::Choices`] (radio buttons),
 //!    [`Block::Buttons`] (a row that wraps, primary or secondary [`Button`]s),
-//!    [`Block::Links`], [`Block::Score`], [`Block::Slot`] (a fixed height that the caller
-//!    fills) and [`Block::Fill`] (the rest of the height of a sheet with a fixed height).
+//!    [`Block::Links`], [`Block::Score`], [`Block::Numbers`], [`Block::Slot`] (a fixed
+//!    height that the caller fills) and [`Block::Fill`] (the rest of the height of a sheet with a fixed height).
 //! 4. [`build`] gives a [`SheetOut`]: `items` (layer, shadow, panel and blocks; put them in
 //!    one scene part), `hits` (one region for each enabled control, and one region that
 //!    covers the window, so that a click out of the panel does nothing), `node` (role
@@ -45,8 +45,10 @@ use crate::{
 };
 
 mod games;
+mod numbers;
 mod toggle;
 pub use games::GameButton;
+pub use numbers::{Number, NumberGroup};
 pub use toggle::{ButtonIcon, Toggle};
 
 /// The dark layer over the blurred game behind a dialog: the `--backdrop` color of the JS
@@ -465,6 +467,7 @@ pub enum Block<'a> {
         value: &'a str,
         note: &'a str,
     },
+    Numbers([NumberGroup<'a>; 2]),
     /// A space of `height` CSS px for the caller.
     Slot {
         key: u32,
@@ -1087,6 +1090,7 @@ impl Builder<'_, '_> {
             Block::Toggle(toggle) => self.toggle_height(toggle, width),
             Block::Links(links) => 1.0 + 16.0 + self.link_row(links) + 2.0 * 8.0,
             Block::Score { .. } => 64.0 + 2.0 + 14.0 * NORMAL_EM,
+            Block::Numbers(_) => numbers::HEIGHT,
             Block::Slot { height, .. } => *height,
             Block::Fill { .. } => 0.0,
         }
@@ -1308,6 +1312,7 @@ impl Builder<'_, '_> {
                 self.line(note, FontRole::Ui, 14.0, text_color::MUTED, small);
                 self.label_node(A11yRole::Label, &format!("{note}: {value}"), rect);
             }
+            Block::Numbers(groups) => self.numbers(groups, rect),
             Block::Slot { key, .. } | Block::Fill { key } => {
                 self.out.slots.push((*key, scale(rect, self.s())));
             }
