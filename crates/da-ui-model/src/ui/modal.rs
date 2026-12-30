@@ -260,11 +260,14 @@ pub(super) enum Preview {
 
 impl Preview {
     /// Puts `journal` in the state of the preview.
-    fn apply(self, journal: &mut JournalScreen, play: &Play, time: Duration) {
+    fn apply(self, journal: &mut JournalScreen, play: &Play, remote: bool, time: Duration) {
         match self {
             Self::Closed(section) => {
                 journal.reset();
                 let _ = journal.set_section(section);
+                if remote {
+                    journal.focus_open_tab();
+                }
             }
             Self::Settle => {}
             Self::Tab(section) => journal.preview_section(section),
@@ -1126,6 +1129,7 @@ impl Ui {
             return None;
         }
         self.modal.warmed = Some((key, done + 1));
+        let remote = self.remote_in_use();
         let journal = &mut self.modal.journal;
         let saved = journal.clone();
         let view = |journal: &JournalScreen| {
@@ -1139,7 +1143,7 @@ impl Ui {
         let shown = view(journal);
         match settle {
             Some(state) => *journal = state,
-            None => preview.apply(journal, play, time),
+            None => preview.apply(journal, play, remote, time),
         }
         // A tap in a section body (a move over the places of the map sheet) shows the
         // pictures of the page: only its build is of use (`Self::journal_out_of`).
@@ -1188,7 +1192,8 @@ impl Ui {
         }
         self.modal.tap_prepared = Some(warm);
         let saved = self.modal.journal.clone();
-        preview.apply(&mut self.modal.journal, play, time);
+        let remote = self.remote_in_use();
+        preview.apply(&mut self.modal.journal, play, remote, time);
         let keys = (
             self.pad_family(self.tracker.gamepad_id()),
             self.platform.key_style(),
@@ -1568,6 +1573,10 @@ impl Ui {
                     self.modal.journal.reset();
                     if std::mem::take(&mut self.modal.open_map) {
                         self.modal.journal.set_section(Section::Map);
+                    }
+                    // A teleporter asks for a place: the focus is on the places of the map.
+                    if self.remote_in_use() && !play.teleport_choice() {
+                        self.modal.journal.focus_open_tab();
                     }
                 }
                 _ => {}

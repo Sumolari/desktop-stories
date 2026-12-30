@@ -183,6 +183,7 @@ struct Shot {
     /// The state of the lift on the Apple TV.
     look: FocusLook,
     language: Language,
+    has_map: bool,
 }
 
 /// Draws the data holocron as `shot` says, with the colors and the lifts that the UI gives.
@@ -207,8 +208,8 @@ fn draw(shot: &Shot) -> Pixmap {
         prompts: &prompts,
         lines: &lines,
         requests: &requests,
-        map: Some(&map),
-        has_map: true,
+        map: shot.has_map.then_some(&map),
+        has_map: shot.has_map,
         terrain: &fake_terrain,
         item_name: &|_| "ID Card".to_owned(),
         teleports: &[42],
@@ -276,6 +277,7 @@ fn computer(section: Section) -> Shot {
             rise: 1.0,
         },
         language: Language::English,
+        has_map: true,
     }
 }
 
@@ -410,6 +412,34 @@ fn hints_on_a_tv_with_the_focus_on_the_tabs() {
 #[test]
 fn map_on_a_tv() {
     check("holocron-map-tv-1920x1080", &tv(Section::Map));
+}
+
+#[test]
+fn before_the_locator_in_spanish() {
+    for (name, section) in [
+        (
+            "holocron-people-no-locator-es-tv-1920x1080",
+            Section::People,
+        ),
+        ("holocron-map-no-locator-es-tv-1920x1080", Section::Map),
+    ] {
+        let shot = Shot {
+            has_map: false,
+            on_tabs: true,
+            language: Language::Spanish,
+            ..tv(section)
+        };
+        check(name, &shot);
+    }
+}
+
+#[test]
+fn before_the_locator_on_a_phone() {
+    let shot = Shot {
+        has_map: false,
+        ..phone(Section::People)
+    };
+    check("holocron-people-no-locator-393x852", &shot);
 }
 
 /// The open tab and the window are one surface: the pixels at the two sides of their join are

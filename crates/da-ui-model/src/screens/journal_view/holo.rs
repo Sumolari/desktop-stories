@@ -630,23 +630,44 @@ struct Labels {
     style: TextStyle,
     /// The widest key or button, with the space before the name.
     keys: f32,
+    /// The space at the sides of a tab, in device px.
+    side: f32,
 }
 
-fn labels(ctx: &Ctx<'_>, small: &Ctx<'_>, state: &FrameState<'_>, room: f32, size: f32) -> Labels {
-    let mut style = ctx.style(FontRole::Button, size);
+/// The names get this small, then the spaces of the tab get smaller too.
+const TIGHT_NAMES: f32 = 0.75;
+
+/// The names, keys and spaces of the tabs of `width` device px, with the space `margin` at the
+/// sides and names of `name_px`.
+fn labels(
+    ctx: &Ctx<'_>,
+    small: &Ctx<'_>,
+    state: &FrameState<'_>,
+    (width, margin, name_px): (f32, f32, f32),
+) -> Labels {
+    let mut style = ctx.style(FontRole::Button, name_px);
     style.letter_spacing_em = 0.08;
     let mut keys = 0.0_f32;
     let mut widest = 0.0_f32;
     for (index, &section) in Section::ALL.iter().enumerate() {
         let symbols = tab_symbols(state, section, index);
         if !symbols.is_empty() {
-            keys = keys.max(small.symbols_width(&symbols, 4.0) + 9.0 * ctx.s);
+            keys = keys.max(small.symbols_width(&symbols, 4.0));
         }
         widest = widest.max(ctx.width(&section.title().to_uppercase(), &style));
     }
-    let fit = ((room - keys) / widest.max(1.0)).clamp(0.6, 1.0);
-    style.size_px *= fit;
-    Labels { style, keys }
+    let spaced = |side: f32, gap: f32| {
+        let keys = if keys > 0.0 { keys + gap * ctx.s } else { 0.0 };
+        let fit = (width - 2.0 * side * ctx.s - keys) / widest.max(1.0);
+        (fit, keys, side * ctx.s)
+    };
+    let mut found = spaced(margin, 9.0);
+    if found.0 < TIGHT_NAMES {
+        found = spaced(7.0, 5.0);
+    }
+    let (fit, keys, side) = found;
+    style.size_px *= fit.clamp(0.6, 1.0);
+    Labels { style, keys, side }
 }
 
 /// The tabs, the light that belongs to them and the line between the columns. All of it goes
@@ -680,13 +701,7 @@ pub fn tabs(
         Kind::Tv | Kind::Short | Kind::Tall => (14.0, 12.0),
     };
     let closed_width = tab_rect(frame, kind, 0, false).width * frame.k;
-    let labels = labels(
-        &unit,
-        &small,
-        state,
-        closed_width - 2.0 * space * unit.s,
-        size,
-    );
+    let labels = labels(&unit, &small, state, (closed_width, space, size));
     let mut nodes = Vec::new();
     for (index, &section) in Section::ALL.iter().enumerate() {
         let on = section == state.section;
@@ -700,7 +715,6 @@ pub fn tabs(
             index,
             on,
             tab,
-            side: space * unit.s,
             labels: &labels,
         };
         if on {
@@ -741,8 +755,6 @@ struct Face<'a> {
     on: bool,
     /// The box of the tab, in device px.
     tab: RectF,
-    /// The space at the sides, in device px.
-    side: f32,
     labels: &'a Labels,
 }
 
@@ -770,7 +782,7 @@ impl Face<'_> {
         // The digits of a keyboard are before the name, the buttons of a gamepad after it.
         let digit = matches!(symbols.first(), Some(Symbol::KeyCap(_)));
         let middle = self.tab.y + self.tab.height / 2.0;
-        let start = self.tab.x + self.side;
+        let start = self.tab.x + self.labels.side;
         if kind == Kind::Tall {
             let keys = if symbols.is_empty() {
                 0.0
@@ -797,7 +809,7 @@ impl Face<'_> {
             items.push(ctx.text(start + self.labels.keys, middle, name));
         } else {
             items.push(ctx.text(start, middle, name));
-            let end = self.tab.x + self.tab.width - self.side;
+            let end = self.tab.x + self.tab.width - self.labels.side;
             small.symbols(
                 items,
                 &symbols,

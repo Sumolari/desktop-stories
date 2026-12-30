@@ -431,6 +431,10 @@ pub trait SectionBody {
     fn tick(&mut self, _now: Duration) -> JournalInput {
         JournalInput::Unused
     }
+    /// Siri Remote: the focus can go from the tabs to the section.
+    fn takes_focus(&self) -> bool {
+        true
+    }
     /// A mouse move to `point` (device px).
     fn pointer_move(&mut self, _point: PointF) -> JournalInput {
         JournalInput::Unused
@@ -926,8 +930,8 @@ impl JournalScreen {
 
     /// A control of a Siri Remote went down at `now` (J2, decisions/input-siri-remote.md).
     /// Up from the top of the content, or left from its left side, moves the focus to the
-    /// tabs. On the tabs, up and down choose a tab, and right or the press go back to the
-    /// page. In People, the other moves go over the page buttons and the press turns the
+    /// tabs. On the tabs, up and down choose a tab, and right or the press go to the page
+    /// ([`Self::leave_tabs`]). In People, the other moves go over the page buttons and the press turns the
     /// page (a swipe turned it, and the user found a page change with no press odd,
     /// 2026-12-22). Other controls go to [`Self::pad_down`].
     pub fn remote_pad_down(
@@ -943,12 +947,11 @@ impl JournalScreen {
                 (Some(Direction::Up), _) => self.choose_tab(-1),
                 (Some(Direction::Down), _) => self.choose_tab(1),
                 (Some(Direction::Right), _) | (_, Control::Gamepad(GamepadButton::South)) => {
-                    self.on_tabs = false;
-                    self.focus = None;
+                    self.leave_tabs();
                     JournalInput::Used
                 }
                 (Some(Direction::Left), _) => JournalInput::Used,
-                _ => self.pad_down(control, table, now),
+                _ => self.remote_button(control, table, now),
             };
         }
         if control == Control::Gamepad(GamepadButton::South)
@@ -959,7 +962,7 @@ impl JournalScreen {
             return self.press_page_button(id);
         }
         let Some(direction) = direction else {
-            return self.pad_down(control, table, now);
+            return self.remote_button(control, table, now);
         };
         match self.section {
             Section::People => return self.move_on_page_buttons(direction),
@@ -970,8 +973,7 @@ impl JournalScreen {
                     Direction::Up => self.scroll(SCROLL_STEP),
                     Direction::Down => self.scroll(-SCROLL_STEP),
                     Direction::Left => {
-                        self.on_tabs = true;
-                        self.focus = Some(tab_id(self.section));
+                        self.focus_open_tab();
                         JournalInput::Used
                     }
                     Direction::Right => JournalInput::Used,
@@ -980,17 +982,49 @@ impl JournalScreen {
             Section::Map => {}
         }
         if matches!(direction, Direction::Up | Direction::Left) && self.leaves_at(direction) {
-            self.on_tabs = true;
-            self.focus = Some(tab_id(self.section));
+            self.focus_open_tab();
             return JournalInput::Used;
         }
         self.pad_down(control, table, now)
+    }
+
+    /// A button of a Siri Remote that is not a direction. "Read in People" opens another
+    /// section: the focus goes to its tab.
+    fn remote_button(
+        &mut self,
+        control: Control,
+        table: &BindingTable,
+        now: Duration,
+    ) -> JournalInput {
+        let section = self.section;
+        let used = self.pad_down(control, table, now);
+        if self.section != section {
+            self.focus_open_tab();
+        }
+        used
     }
 
     /// Siri Remote (J2): the focus is on the tabs.
     #[must_use]
     pub const fn on_tabs(&self) -> bool {
         self.on_tabs
+    }
+
+    /// Siri Remote: the focus goes to the tab of the open section. The journal opens so,
+    /// because on tvOS a screen always shows its focus (the user, 2026-12-30).
+    pub fn focus_open_tab(&mut self) {
+        self.on_tabs = true;
+        self.focus = Some(tab_id(self.section));
+    }
+
+    /// Siri Remote: the focus goes from the tabs to the page. In People it goes to the first
+    /// page button. It stays on the tab when nothing on the page takes it.
+    fn leave_tabs(&mut self) {
+        let button = self.page_buttons().first().copied();
+        if button.is_some() || self.body().is_some_and(|body| body.takes_focus()) {
+            self.on_tabs = false;
+            self.focus = button;
+        }
     }
 
     /// The page buttons of People that turn a page now, from left to right.
@@ -1018,10 +1052,7 @@ impl JournalScreen {
             .focus
             .and_then(|focus| buttons.iter().position(|&id| id == focus));
         match (direction, at) {
-            (Direction::Up, _) | (Direction::Left, None | Some(0)) => {
-                self.on_tabs = true;
-                self.focus = Some(tab_id(self.section));
-            }
+            (Direction::Up, _) | (Direction::Left, None | Some(0)) => self.focus_open_tab(),
             (Direction::Left, Some(index)) => self.focus = Some(buttons[index - 1]),
             (Direction::Right | Direction::Down, None) => self.focus = buttons.first().copied(),
             (Direction::Right, Some(index)) => {
@@ -1054,8 +1085,7 @@ impl JournalScreen {
     /// for the warm-up of the sections of an open journal.
     pub fn preview_section(&mut self, section: Section) {
         let _ = self.set_section(section);
-        self.on_tabs = true;
-        self.focus = Some(tab_id(section));
+        self.focus_open_tab();
     }
 
     fn choose_tab(&mut self, delta: i32) -> JournalInput {

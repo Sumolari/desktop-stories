@@ -124,7 +124,7 @@ pub enum Words {
     Yoda,
 }
 
-/// Sets the words of [`text`] on this thread. The texts with values have no other words.
+/// Sets the words of the texts on this thread.
 pub fn set_words(words: Words) {
     WORDS.set(words);
 }
@@ -143,7 +143,7 @@ pub fn set_current(language: Language) {
 struct Texts {
     bundle: FluentBundle<FluentResource>,
     plain: HashMap<String, String>,
-    /// The messages with the attribute `yoda`, by id (see [`Words`]).
+    /// The same messages with the words of *Yoda Stories* (see [`Words`]).
     yoda: HashMap<String, String>,
 }
 
@@ -166,18 +166,10 @@ impl Texts {
         let mut plain = HashMap::new();
         let mut yoda = HashMap::new();
         for id in ids {
-            let other = bundle
-                .get_message(&id)
-                .and_then(|message| message.get_attribute("yoda"))
-                .map(|attribute| {
-                    bundle
-                        .format_pattern(attribute.value(), None, &mut Vec::new())
-                        .into_owned()
-                });
-            if let Some(text) = other {
+            if let Some(text) = format(&bundle, &id, Words::Yoda, None) {
                 yoda.insert(id.clone(), text);
             }
-            if let Some(text) = format(&bundle, &id, None) {
+            if let Some(text) = format(&bundle, &id, Words::Usual, None) {
                 plain.insert(id, text);
             }
         }
@@ -189,11 +181,10 @@ impl Texts {
     }
 
     fn text(&self, id: &str) -> Option<&String> {
-        let other = match WORDS.get() {
-            Words::Usual => None,
+        match WORDS.get() {
+            Words::Usual => self.plain.get(id),
             Words::Yoda => self.yoda.get(id),
-        };
-        other.or_else(|| self.plain.get(id))
+        }
     }
 
     fn of(language: Language) -> &'static Self {
@@ -222,9 +213,18 @@ pub fn load_later() {
 fn format(
     bundle: &FluentBundle<FluentResource>,
     id: &str,
+    words: Words,
     args: Option<&FluentArgs<'_>>,
 ) -> Option<String> {
-    let pattern = bundle.get_message(id)?.value()?;
+    let message = bundle.get_message(id)?;
+    let own = match words {
+        Words::Usual => None,
+        Words::Yoda => message.get_attribute("yoda"),
+    };
+    let pattern = match own {
+        Some(own) => own.value(),
+        None => message.value()?,
+    };
     let mut errors = Vec::new();
     Some(
         bundle
@@ -298,7 +298,7 @@ pub fn text_in_with(language: Language, id: &str, values: &[(&str, Value<'_>)]) 
     }
     [language, Language::English]
         .into_iter()
-        .find_map(|language| format(&Texts::of(language).bundle, id, Some(&args)))
+        .find_map(|language| format(&Texts::of(language).bundle, id, WORDS.get(), Some(&args)))
         .unwrap_or_else(|| id.to_owned())
 }
 

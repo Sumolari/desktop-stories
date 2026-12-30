@@ -3536,7 +3536,6 @@ mod siri_remote {
 
     fn lift_a_journal_tab(mut ui: Ui, mut play: Play, frame_graph: bool) -> (Ui, Play) {
         use crate::input::gamepad_ids::RemoteKind;
-        const UP: usize = 12;
         play.set_debug_mode(frame_graph);
         play.set_toggle(da_frontend::Toggle::FrameStats, frame_graph);
         ui.set_tv_stand_in(Some(RemoteKind::Clickpad));
@@ -3545,7 +3544,6 @@ mod siri_remote {
         press(&mut ui, &mut play, DOWN, 30);
         press(&mut ui, &mut play, PRESS, 50);
         assert_eq!(ui.screens(), [ScreenId::Journal]);
-        press(&mut ui, &mut play, UP, 60);
         assert!(ui.focus_look.is_some(), "the focus look is on");
         (ui, play)
     }
@@ -3669,6 +3667,11 @@ mod siri_remote {
             crate::screens::journal_view::Section::People
         };
         assert_eq!(ui.journal_section(), section);
+        assert_eq!(
+            ui.focus,
+            Some(crate::screens::journal_view::tab_id(section)),
+            "the journal opens with the focus on its open tab"
+        );
         let start = ui
             .modal
             .kept_builds
@@ -3781,7 +3784,8 @@ mod siri_remote {
         const LEFT: usize = 14;
         const RIGHT: usize = 15;
         let (mut ui, mut play) = journal_of_a_world_on_a_lifted_tab();
-        press(&mut ui, &mut play, RIGHT, 400);
+        press(&mut ui, &mut play, DOWN, 400);
+        press(&mut ui, &mut play, RIGHT, 410);
         assert!(!ui.modal.journal.on_tabs(), "the focus is on the page");
         let mut warmed = Vec::new();
         for time in (420..2400).step_by(20) {

@@ -555,7 +555,7 @@ fn a_move_between_page_buttons_changes_only_the_focus_mark() {
 }
 
 /// J2: on a Siri Remote, up from the top of a page moves the focus to the tabs; up and down
-/// choose a tab there, and right goes back to the page.
+/// choose a tab there, and right goes to the page.
 #[test]
 fn a_remote_moves_the_focus_to_the_tabs_and_back() {
     let fixture = Fixture::new(1920.0, 1080.0, many_talks(3));
@@ -580,6 +580,10 @@ fn a_remote_moves_the_focus_to_the_tabs_and_back() {
     press(&mut screen, GamepadButton::DPadDown);
     assert_eq!(screen.section(), Section::Hints);
     assert_eq!(screen.focus(), Some(tab_id(Section::Hints)));
+    press(&mut screen, GamepadButton::DPadRight);
+    assert!(!screen.on_tabs(), "right goes to the page");
+    press(&mut screen, GamepadButton::DPadLeft);
+    assert!(screen.on_tabs(), "left goes back to the tabs");
     press(&mut screen, GamepadButton::DPadDown);
     assert_eq!(screen.section(), Section::Map);
     assert_eq!(
@@ -587,9 +591,6 @@ fn a_remote_moves_the_focus_to_the_tabs_and_back() {
         Some(tab_id(Section::Map)),
         "one focus: the tab, not a place of the map"
     );
-    press(&mut screen, GamepadButton::DPadRight);
-    assert!(!screen.on_tabs(), "right goes back to the page");
-    press(&mut screen, GamepadButton::DPadUp);
     press(&mut screen, GamepadButton::DPadUp);
     assert_eq!(
         screen.section(),
@@ -601,6 +602,40 @@ fn a_remote_moves_the_focus_to_the_tabs_and_back() {
         JournalInput::Close,
         "Back on the tabs closes the journal"
     );
+}
+
+/// On tvOS the focus always shows (the user, 2026-12-30): from the tab of People it goes to
+/// the first page button, and it stays on the tab when no button turns a page. The same on the
+/// Map section before the hero has the map.
+#[test]
+fn a_remote_leaves_the_tabs_only_for_something_that_takes_the_focus() {
+    let table = BindingTable::default();
+    for (talks, focus) in [
+        (many_talks(40), ids::OLDER),
+        (many_talks(1), tab_id(Section::People)),
+    ] {
+        let fixture = Fixture::new(1920.0, 1080.0, talks);
+        for button in [GamepadButton::DPadRight, GamepadButton::South] {
+            let mut screen = JournalScreen::new();
+            screen.focus_open_tab();
+            assert_eq!(
+                fixture.build(&mut screen).focus,
+                Some(tab_id(Section::People))
+            );
+            screen.remote_pad_down(Control::Gamepad(button), &table, Duration::ZERO);
+            assert_eq!(fixture.build(&mut screen).focus, Some(focus), "{button:?}");
+        }
+    }
+    let fixture = Fixture::new(1920.0, 1080.0, many_talks(1));
+    let mut screen = JournalScreen::new();
+    screen.preview_section(Section::Map);
+    fixture.build(&mut screen);
+    screen.remote_pad_down(
+        Control::Gamepad(GamepadButton::DPadRight),
+        &table,
+        Duration::ZERO,
+    );
+    assert!(screen.on_tabs(), "no map: the focus stays on the tab");
 }
 
 #[test]

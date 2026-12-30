@@ -51,6 +51,11 @@ fn yoda_stories_has_its_own_words_in_both_languages() {
     set_words(Words::Yoda);
     assert_eq!(text("journal-title"), "Data holocron");
     assert_eq!(text("journal-people"), "People");
+    assert_eq!(text("journal-map"), "Locator");
+    assert_eq!(
+        text_with("journal-talk-map", &[("who", "Ben".into())]),
+        "Locator: where you talked to Ben"
+    );
     set_words(Words::Usual);
 }
 

@@ -34,7 +34,7 @@ use crate::hud::draw::{
 };
 use crate::input::WheelUnit;
 use crate::input::detect::InputKind;
-use crate::journal::{Place, places_with_people};
+use crate::journal::{Place, places_with_people, wrap_text};
 use crate::map::{
     CellView, Direction, Ground, KeyRepeat, SIDE, bubble_info, cell_view, hero_cell, map_key,
     move_focus,
@@ -539,25 +539,31 @@ fn draw_no_map(out: &mut Vec<DrawItem>, ctx: &Ctx<'_>, rect: RectF, look: &Look)
         color,
     );
     title.style.weight = 700;
-    let sub = Text::new(
-        ctx,
-        da_i18n::text("map-find-map"),
-        FontRole::Ui,
-        14.0,
-        color,
-    )
-    .max(rect.width - 32.0 * k);
-    let heights = [
-        48.0 * k,
-        16.0 * LINE_HEIGHT_EM * k,
-        14.0 * LINE_HEIGHT_EM * k,
-    ];
-    let total = heights.iter().sum::<f32>() + 12.0 * k;
+    let room = rect.width - 32.0 * k;
+    title.style.size_px *= (room / ctx.text_width(&title).max(1.0)).min(1.0);
+    let words = da_i18n::text("map-find-map");
+    let style = Text::new(ctx, words, FontRole::Ui, 14.0, color).style;
+    let sub: Vec<Text<'_>> = wrap_text(words, room, &style, &style, ctx.painter)
+        .into_iter()
+        .map(|line| Text::new(ctx, &words[line], FontRole::Ui, 14.0, color).max(room))
+        .collect();
+    let gap = 6.0 * k;
+    let sub_line = 14.0 * LINE_HEIGHT_EM * k;
+    let heads = [(mark, 48.0 * k), (title, 16.0 * LINE_HEIGHT_EM * k)];
+    #[expect(clippy::cast_precision_loss, reason = "a few lines")]
+    let sub_height = sub.len() as f32 * sub_line;
+    let total = heads.iter().map(|(_, height)| height + gap).sum::<f32>() + sub_height;
     let mut y = rect.y + (rect.height - total) / 2.0;
-    for (text, height) in [mark, title, sub].into_iter().zip(heights) {
-        let width = ctx.text_width(&text).min(rect.width - 32.0 * k);
+    let mut line = |text: Text<'_>, height: f32, gap: f32| {
+        let width = ctx.text_width(&text).min(room);
         out.push(ctx.text(rect.x + (rect.width - width) / 2.0, y + height / 2.0, text));
-        y += height + 6.0 * k;
+        y += height + gap;
+    };
+    for (text, height) in heads {
+        line(text, height, gap);
+    }
+    for text in sub {
+        line(text, sub_line, 0.0);
     }
 }
 
@@ -1007,6 +1013,11 @@ impl SectionBody for MapSheet {
             Control::Gamepad(GamepadButton::West) => self.read(),
             _ => JournalInput::Unused,
         }
+    }
+
+    /// Without the map the page has no places.
+    fn takes_focus(&self) -> bool {
+        self.has_map()
     }
 
     fn leaves_at(&self, direction: Direction) -> bool {

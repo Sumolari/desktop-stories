@@ -877,11 +877,7 @@ impl Ui {
         if self.focus_moved.0 != self.focus {
             self.focus_moved = (self.focus, time);
         }
-        let remote = input == InputKind::Gamepad
-            && self
-                .pad_family(self.tracker.gamepad_id())
-                .remote()
-                .is_some();
+        let remote = input == InputKind::Gamepad && self.has_remote();
         self.focus_look =
             (layout.kind == crate::layout::LayoutKind::TvRails && remote).then(|| {
                 crate::focus_look::FocusLook {
@@ -891,6 +887,18 @@ impl Ui {
                     ),
                 }
             });
+    }
+
+    /// The gamepad of the player is a Siri Remote.
+    fn has_remote(&self) -> bool {
+        self.pad_family(self.tracker.gamepad_id())
+            .remote()
+            .is_some()
+    }
+
+    /// The player uses a Siri Remote now.
+    fn remote_in_use(&self) -> bool {
+        self.input() == InputKind::Gamepad && self.has_remote()
     }
 
     /// Whether push mode of the Siri Remote is on.
