@@ -10,7 +10,7 @@ use crate::a11y::{A11yNode, A11yRole};
 use da_formats::GameKind;
 use da_frontend::WorldSummary;
 
-use crate::dialogs::{Dialogs, game_name, text};
+use crate::dialogs::{DialogPlacement, Dialogs, game_name, text};
 use crate::game_icon;
 use crate::hud::draw::{Ctx, Text, hit};
 use crate::hud::inventory::{GLOW_ROOM, LIST_BAR_ROOM, ListPlan, item_box, list_clip};
@@ -43,6 +43,11 @@ const LIST_SLOT: u32 = 3;
 const DELETE_SLOT: u32 = 5;
 /// The list takes up to this part of the window height.
 const LIST_MOST: f32 = 0.62;
+/// The width of the picker.
+const WIDTH: f32 = 640.0;
+/// The width in a sheet of a window up to [`LOW_WINDOW`] high (a phone on its side), as New game.
+const LOW_WIDTH: f32 = super::NEW_GAME_WIDE;
+const LOW_WINDOW: f32 = 480.0;
 
 /// The id of row `index` of the picker.
 #[must_use]
@@ -257,18 +262,19 @@ pub(super) fn picker(
     spec: &mut Sheet<'_>,
     saving: bool,
 ) -> SheetOut {
-    spec.width = 640.0;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a window height fits in f32"
+    )]
+    let window = ctx.layout.viewport.height as f32 / ctx.units();
+    let low_sheet = ctx.placement == DialogPlacement::Sheet && window <= LOW_WINDOW;
+    spec.width = if low_sheet { LOW_WIDTH } else { WIDTH };
     let inner = sheet::panel_width(ctx, spec) - 2.0 * spec.padding;
     let mut picker = Picker::new(dialogs, extras, saving);
     picker.wide_buttons = sheet::buttons_width(ctx, spec, &picker.buttons()) > inner;
     let row = row_height(ctx, inner);
     let count = count_f32(dialogs.saves().row_count(saving));
     let content = count * row + (count - 1.0).max(0.0) * ROW_GAP;
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "a window height fits in f32"
-    )]
-    let window = ctx.layout.viewport.height as f32 / ctx.units();
     let most = content.min(window * LIST_MOST);
     let title_row = inner >= TITLE_ROW_LEAST;
     let mut fitting = None;
