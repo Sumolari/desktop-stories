@@ -43,10 +43,4 @@ impl Play {
     pub const fn take_left_game(&mut self) -> Option<Vec<u8>> {
         self.games.left.take()
     }
-
-    /// A random number of the seed source ([`Play::set_seed_source`]).
-    #[must_use]
-    pub fn random_number(&self) -> Option<u64> {
-        self.seed_source.map(|source| source())
-    }
 }

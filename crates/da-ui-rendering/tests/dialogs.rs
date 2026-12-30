@@ -27,6 +27,7 @@ use da_ui_model::input::gamepad_ids::PadFamily;
 use da_ui_model::input::prompts::PromptSymbol;
 use da_ui_model::input::symbols::{KeyCap, gamepad_glyph};
 use da_ui_model::layout::{Insets, Viewport, compute_layout};
+use da_ui_model::save_name::NameClock;
 use da_ui_model::saves::{PICTURE_SIDE, SaveFile, SavePicture};
 use da_ui_model::screens::dialog_view::{self, DialogExtras, widget_id};
 use da_ui_model::screens::files::Given;
@@ -112,6 +113,10 @@ fn dialogs(dialog: DialogId, can_save: bool) -> Dialogs {
             dialogs.follow_game(&mut core, &mut stack, time);
         }
         DialogId::SaveGame | DialogId::OpenGame => {
+            dialogs.saves_mut().set_clock(NameClock {
+                now_ms: || 1_798_648_925_000,
+                utc_offset_minutes: 60,
+            });
             dialogs.saves_mut().set(saves(), 60);
             let summaries = [
                 Some(WorldSummary {
@@ -173,7 +178,7 @@ fn saves() -> Vec<SaveFile> {
     };
     vec![
         file(
-            "SAVE0003.WLD",
+            "Desktop Adventures 2026-12-23 00.30.00.WLD",
             1_797_982_200_000,
             thumb([180, 140, 60], [70, 110, 40]),
         ),
@@ -873,10 +878,13 @@ fn load_game(both_files: bool, hidden: bool, tab: GameKind) -> Dialogs {
     state.set_both_games(both_files);
     let mut files = saves();
     files.truncate(2);
-    "AUTO0000000A.WLD".clone_into(&mut files[0].name);
+    "Desktop Adventures autosave 2026-12-22 21.10.33.WLD".clone_into(&mut files[0].name);
     let mut yoda = saves();
     yoda.truncate(2);
-    for (file, name) in yoda.iter_mut().zip(["AUTO0000000B.WLD", "SAVE0009.WLD"]) {
+    for (file, name) in yoda.iter_mut().zip([
+        "Yoda Stories autosave 2026-12-21 20.05.10.WLD",
+        "SAVE0009.WLD",
+    ]) {
         name.clone_into(&mut file.name);
         file.bytes = b"YODASAV44".to_vec();
         file.modified_ms -= 90_000_000;
@@ -944,6 +952,9 @@ fn open_game_with_the_saves_of_two_games_in_spanish() {
     for (name, viewport) in load_game_windows() {
         check_load_game(&format!("no-files-{name}-es"), viewport, &state);
     }
+    let small = Viewport::new(320.0, 568.0, 1.0);
+    let state = load_game(true, false, GameKind::Indy);
+    check_load_game("tabs-indy-small-phone-es", small, &state);
 }
 
 fn load_game_windows() -> [(&'static str, Viewport); 4] {

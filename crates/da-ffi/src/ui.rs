@@ -1611,8 +1611,9 @@ mod tests {
             game.ui_frame(5030.0);
             game.ui_take_requests();
             game.ui_leave(5040.0);
-            assert!(root.join("Saves/SAVE0001.WLD").is_file());
-            std::fs::remove_file(root.join("Saves/SAVE0001.WLD")).expect("the save");
+            let mut saves = std::fs::read_dir(root.join("Saves")).expect("the saves");
+            let save = saves.next().expect("a save").expect("its entry");
+            std::fs::remove_file(save.path()).expect("the save");
         }
         game.with_ui(|host, inner| {
             host.open_dialog(&mut inner.play, DialogId::ShareFiles, duration(6000.0));

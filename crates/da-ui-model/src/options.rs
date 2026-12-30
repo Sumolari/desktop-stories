@@ -1,6 +1,6 @@
 //! The logic of the Options screen: the tabs, the steps of the speed slider, the
-//! difficulty range, the change of one chord of a binding, the capture of a key or a
-//! gamepad control, the conflicts, and the keys while Options is on top.
+//! difficulty range, the change of the controls of an action ([`OptionsScreen`]), the capture
+//! of a key or a gamepad control, the conflicts, and the keys while Options is on top.
 //!
 //! Port of `web/ui/screens/options/logic.js` and of the state parts of
 //! `web/ui/screens/options/options.js` (commit `43f7f98`). The capture follows rule R2 of
@@ -107,24 +107,6 @@ pub fn current_speed_step(play: &Play) -> usize {
     speed_step(play.tick_length())
 }
 
-/// The chords of an action after the player gives it `chord` for the device family
-/// `kind`. The new chord replaces the first chord of that family (the chord that the
-/// prompts show); the other chords stay, in their order, and no chord is there twice.
-#[must_use]
-pub fn replace_chord(chords: &[Chord], kind: ControlKind, chord: Chord) -> Vec<Chord> {
-    let mut list = chords.to_vec();
-    match list.iter().position(|other| other.control.kind() == kind) {
-        Some(index) => list[index] = chord,
-        None => list.push(chord),
-    }
-    let first = list.iter().position(|&other| other == chord);
-    list.into_iter()
-        .enumerate()
-        .filter(|&(index, other)| other != chord || Some(index) == first)
-        .map(|(_, other)| other)
-        .collect()
-}
-
 const fn is_shift(code: KeyCode) -> bool {
     matches!(code, KeyCode::ShiftLeft | KeyCode::ShiftRight)
 }
@@ -133,13 +115,18 @@ const fn is_ctrl(code: KeyCode) -> bool {
     matches!(code, KeyCode::ControlLeft | KeyCode::ControlRight)
 }
 
-/// The chord of a key with the state of Ctrl and Shift. A Shift or Ctrl key is the control
-/// of the chord, not its modifier (Push is Shift).
+const fn is_alt(code: KeyCode) -> bool {
+    matches!(code, KeyCode::AltLeft | KeyCode::AltRight)
+}
+
+/// The chord of a key with the state of Ctrl, Alt and Shift. A key of these is the control of
+/// the chord, not its modifier (Push is Shift).
 #[must_use]
 pub fn key_chord(code: KeyCode, modifiers: KeyModifiers) -> Chord {
     Chord {
         modifiers: KeyModifiers {
             ctrl: modifiers.ctrl && !is_ctrl(code),
+            alt: modifiers.alt && !is_alt(code),
             shift: modifiers.shift && !is_shift(code),
         },
         control: Control::Key(code),
@@ -158,8 +145,8 @@ pub enum KeyCaptureResult {
     Unknown,
 }
 
-/// One step of the capture of a key. `held` is the Shift or Ctrl key that is down with no
-/// other key after it. Gives the new `held` and the result. A Shift or Ctrl key alone is a
+/// One step of the capture of a key. `held` is the Shift, Ctrl or Alt key that is down with
+/// no other key after it. Gives the new `held` and the result. A key of these alone is a
 /// chord when it goes up with no other key; with another key it is the modifier of that
 /// key.
 #[must_use]
@@ -167,7 +154,9 @@ pub fn capture_key(held: Option<KeyCode>, key: &ScreenKey) -> (Option<KeyCode>, 
     if key.down {
         return match key.code {
             Some(KeyCode::Escape) => (None, KeyCaptureResult::Cancel),
-            Some(code) if is_shift(code) || is_ctrl(code) => (Some(code), KeyCaptureResult::Wait),
+            Some(code) if is_shift(code) || is_ctrl(code) || is_alt(code) => {
+                (Some(code), KeyCaptureResult::Wait)
+            }
             Some(code) => (
                 None,
                 KeyCaptureResult::Chord(key_chord(code, key.modifiers)),
@@ -352,8 +341,14 @@ impl BindingCore for Play {
     }
 }
 
-/// The message id of the Controls tab after a key that the game does not know.
+/// The message id of the wait after a key that the game does not know.
 const UNKNOWN_KEY_MESSAGE: &str = "options-unknown-key";
+
+/// A wait for a gamepad button stops alone after this time: with no keyboard and no pointer,
+/// a player with a broken Menu button has no other way out.
+pub const PAD_WAIT: Duration = Duration::from_secs(5);
+/// The time between two pictures of the line that shows the rest of [`PAD_WAIT`].
+const PAD_WAIT_STEP: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, PartialEq)]
 struct Target {
@@ -363,6 +358,9 @@ struct Target {
     /// The last poll of each gamepad, by its index: a control held at the start does not
     /// count.
     pads: Vec<(u32, PadState)>,
+    /// The end of the wait, from its first [`BindingCapture::tick`]. None for a key.
+    end: Option<Duration>,
+    left: Duration,
 }
 
 /// The capture of a key or a gamepad control for one action (Controls tab). Rule R2: the
@@ -372,6 +370,7 @@ struct Target {
 pub struct BindingCapture {
     target: Option<Target>,
     message: Option<&'static str>,
+    taken: Option<(UiAction, Chord)>,
     /// Keys whose down the capture took.
     eaten_keys: Vec<KeyCode>,
     /// Gamepad controls that the capture took, by gamepad index, until their release.
@@ -388,11 +387,14 @@ impl BindingCapture {
         pads: impl IntoIterator<Item = (u32, PadState)>,
     ) {
         self.message = None;
+        self.taken = None;
         self.target = Some(Target {
             action,
             kind,
             held: None,
             pads: pads.into_iter().collect(),
+            end: None,
+            left: PAD_WAIT,
         });
     }
 
@@ -400,6 +402,7 @@ impl BindingCapture {
     /// their release.
     pub fn stop(&mut self) {
         self.target = None;
+        self.message = None;
     }
 
     /// The action and the family that the capture waits for.
@@ -415,32 +418,54 @@ impl BindingCapture {
         self.target.is_some()
     }
 
-    /// The message for the player after the last capture, if any.
+    /// Why the wait goes on after a key, if any.
     #[must_use]
     pub fn message(&self) -> Option<&'static str> {
         self.message.map(da_i18n::text)
     }
 
-    pub fn clear_message(&mut self) {
-        self.message = None;
+    /// The rest of the wait for a gamepad button; all of [`PAD_WAIT`] for a key.
+    #[must_use]
+    pub fn left(&self) -> Duration {
+        self.target.as_ref().map_or(PAD_WAIT, |target| target.left)
     }
 
-    fn give<C: BindingCore + ?Sized>(&mut self, core: &mut C, chord: Chord) {
-        let Some(target) = self.target.take() else {
-            return;
+    /// The control that the player chose, once.
+    pub fn take(&mut self) -> Option<(UiAction, Chord)> {
+        self.taken.take()
+    }
+
+    /// The time goes on. True when the wait shows a new rest of its time, or stopped.
+    pub fn tick(&mut self, time: Duration) -> bool {
+        let Some(target) = &mut self.target else {
+            return false;
         };
-        let chords = replace_chord(
-            core.binding_table().chords(target.action),
-            target.kind,
-            chord,
-        );
-        core.set_ui_binding(target.action, &chords);
+        if target.kind != ControlKind::Gamepad {
+            return false;
+        }
+        let end = *target.end.get_or_insert(time + PAD_WAIT);
+        let left = end.saturating_sub(time);
+        if left.is_zero() {
+            self.stop();
+            return true;
+        }
+        let shown = target.left.saturating_sub(left) >= PAD_WAIT_STEP;
+        if shown {
+            target.left = left;
+        }
+        shown
+    }
+
+    fn give(&mut self, chord: Chord) {
+        if let Some(target) = self.target.take() {
+            self.taken = Some((target.action, chord));
+        }
         self.message = None;
     }
 
     /// Gives a key event to the capture. True when the capture eats it: the game and the
     /// screens must not get it.
-    pub fn key<C: BindingCore + ?Sized>(&mut self, core: &mut C, key: &ScreenKey) -> bool {
+    pub fn key(&mut self, key: &ScreenKey) -> bool {
         let eaten = key.code.is_some_and(|code| self.eaten_keys.contains(&code));
         if !key.down
             && let Some(code) = key.code
@@ -472,7 +497,7 @@ impl BindingCapture {
         match result {
             KeyCaptureResult::Wait => {}
             KeyCaptureResult::Cancel => self.stop(),
-            KeyCaptureResult::Chord(chord) => self.give(core, chord),
+            KeyCaptureResult::Chord(chord) => self.give(chord),
             KeyCaptureResult::Unknown => self.message = Some(UNKNOWN_KEY_MESSAGE),
         }
         true
@@ -488,13 +513,9 @@ impl BindingCapture {
 
     /// Gives one poll of the gamepad `index` to the capture. Gives the controls of this
     /// gamepad that the game must not get in this poll: the control that the capture took,
-    /// until its release.
-    pub fn gamepad<C: BindingCore + ?Sized>(
-        &mut self,
-        core: &mut C,
-        index: u32,
-        state: &PadState,
-    ) -> Vec<PadControl> {
+    /// until its release. The Menu button and each button of a Siri Remote (`fixed`) only
+    /// stop the wait: they cannot get another use.
+    pub fn gamepad(&mut self, index: u32, state: &PadState, fixed: bool) -> Vec<PadControl> {
         self.eaten_pad
             .retain(|&(pad, control)| pad != index || control.is_down(state));
         if let Some(target) = &mut self.target
@@ -507,11 +528,18 @@ impl BindingCapture {
                 target.pads.push((index, state.clone()));
                 PadState::default()
             };
-            if let Some(control) = new_gamepad_control(&before, state)
+            // The thumb on the touch surface of a Siri Remote is a stick.
+            let control = new_gamepad_control(&before, state)
+                .filter(|control| !fixed || matches!(control, PadControl::Button(_)));
+            if let Some(control) = control
                 && let Some(chord) = control.chord()
             {
                 self.eaten_pad.push((index, control));
-                self.give(core, chord);
+                if fixed || UiAction::Options.fixed_chords().contains(&chord) {
+                    self.stop();
+                } else {
+                    self.give(chord);
+                }
             }
         }
         self.eaten_pad
@@ -534,11 +562,40 @@ pub enum OptionsKey {
     FocusPrevious,
 }
 
+/// A question over Options. Its red answer is [`OptionsScreen::agree`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Question {
+    /// The new control of an action has another use: move it to the action?
+    Move { action: UiAction, chord: Chord },
+    /// Give the action its original controls again?
+    Reset(UiAction),
+    /// Give all actions their original controls again?
+    ResetAll,
+    /// Options closes and actions have no controls: give all actions their original ones?
+    NoControls,
+}
+
+/// The last move of a control from an action to another one, which the player can take back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Moved {
+    pub action: UiAction,
+    pub chord: Chord,
+    /// The chords of the actions of the move before it.
+    before: Vec<(UiAction, Vec<Chord>)>,
+}
+
 /// The state of the Options screen.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct OptionsScreen {
     pub tab: OptionsTab,
     pub capture: BindingCapture,
+    editing: Option<UiAction>,
+    question: Option<Question>,
+    moved: Option<Moved>,
+    /// The player changed a control since Options opened.
+    changed: bool,
+    /// The last wait gave the action its control.
+    given: bool,
 }
 
 impl OptionsScreen {
@@ -553,48 +610,228 @@ impl OptionsScreen {
     }
 
     pub fn set_tab(&mut self, tab: OptionsTab) {
-        self.capture.stop();
+        self.leave_editor();
+        self.moved = None;
         self.tab = tab;
     }
 
-    /// Options went away: the capture stops and the message goes.
+    /// Options went away: nothing waits for an answer or a control.
     pub fn hidden(&mut self) {
-        self.capture.stop();
-        self.capture.clear_message();
+        self.set_tab(self.tab);
+        self.changed = false;
     }
 
-    /// Starts the capture for one cell of the Controls tab, or stops it when the cell
-    /// waits already.
-    pub fn press_cell(
-        &mut self,
-        action: UiAction,
-        kind: ControlKind,
-        pads: impl IntoIterator<Item = (u32, PadState)>,
-    ) {
-        if self.capture.waiting() == Some((action, kind)) {
-            self.capture.stop();
-        } else {
+    /// The action whose page shows in place of the tabs.
+    #[must_use]
+    pub const fn editing(&self) -> Option<UiAction> {
+        self.editing
+    }
+
+    #[must_use]
+    pub const fn question(&self) -> Option<Question> {
+        self.question
+    }
+
+    /// The move that [`Self::undo`] takes back.
+    #[must_use]
+    pub const fn moved(&self) -> Option<&Moved> {
+        self.moved.as_ref()
+    }
+
+    /// The last wait of the page gave the action its control.
+    #[must_use]
+    pub const fn given(&self) -> bool {
+        self.given
+    }
+
+    /// Opens the page of `action`.
+    pub fn edit(&mut self, action: UiAction) {
+        self.leave_editor();
+        self.moved = None;
+        self.editing = Some(action);
+    }
+
+    pub fn leave_editor(&mut self) {
+        self.capture.stop();
+        self.question = None;
+        self.editing = None;
+    }
+
+    /// Waits for a new control of the family `kind` for the action of the page.
+    pub fn add(&mut self, kind: ControlKind, pads: impl IntoIterator<Item = (u32, PadState)>) {
+        self.given = false;
+        if let Some(action) = self.editing {
             self.capture.start(action, kind, pads);
         }
     }
 
-    pub fn reset_binding<C: BindingCore + ?Sized>(&mut self, core: &mut C, action: UiAction) {
-        self.capture.stop();
-        core.reset_ui_binding(action);
-    }
-
-    pub fn reset_all_bindings<C: BindingCore + ?Sized>(&mut self, core: &mut C) {
-        self.capture.stop();
-        core.reset_ui_bindings();
-    }
-
-    /// A key while Options is on top. Esc stops a capture, else it closes Options; a chord
-    /// of the action [`UiAction::Options`] closes it too.
-    pub fn key<C: BindingCore + ?Sized>(&mut self, core: &mut C, key: &ScreenKey) -> OptionsKey {
-        if self.capture.key(core, key) || !key.down {
-            return OptionsKey::Used;
+    /// Gives the control of the capture to its action, or asks when it has another use.
+    fn settle<C: BindingCore + ?Sized>(&mut self, core: &mut C) {
+        let Some((action, chord)) = self.capture.take() else {
+            return;
+        };
+        if core.binding_table().rivals(action, chord).is_empty() {
+            self.give(core, action, chord);
+        } else {
+            self.question = Some(Question::Move { action, chord });
         }
-        let Some(key_code) = key.code else {
+    }
+
+    fn set<C: BindingCore + ?Sized>(&mut self, core: &mut C, action: UiAction, chords: &[Chord]) {
+        core.set_ui_binding(action, chords);
+        self.changed = true;
+        self.moved = None;
+    }
+
+    fn give<C: BindingCore + ?Sized>(&mut self, core: &mut C, action: UiAction, chord: Chord) {
+        let mut chords = core.binding_table().chords(action).to_vec();
+        if !chords.contains(&chord) {
+            chords.push(chord);
+            self.set(core, action, &chords);
+        }
+        self.given = true;
+    }
+
+    /// Takes `chord` from the action of the page.
+    pub fn remove<C: BindingCore + ?Sized>(&mut self, core: &mut C, chord: Chord) {
+        if let Some(action) = self.editing {
+            self.take_from(core, action, chord);
+        }
+    }
+
+    fn take_from<C: BindingCore + ?Sized>(&mut self, core: &mut C, action: UiAction, chord: Chord) {
+        let mut chords = core.binding_table().chords(action).to_vec();
+        chords.retain(|&other| other != chord);
+        self.set(core, action, &chords);
+    }
+
+    /// Takes `chord` from the other actions in the places of `action`.
+    fn free<C: BindingCore + ?Sized>(&mut self, core: &mut C, action: UiAction, chord: Chord) {
+        for rival in core.binding_table().rivals(action, chord) {
+            self.take_from(core, rival, chord);
+        }
+    }
+
+    pub fn ask(&mut self, question: Question) {
+        self.capture.stop();
+        self.question = Some(question);
+    }
+
+    /// The red answer of the question. True when Options closes.
+    pub fn agree<C: BindingCore + ?Sized>(&mut self, core: &mut C) -> bool {
+        match self.question.take() {
+            Some(Question::Move { action, chord }) => {
+                let table = core.binding_table();
+                let mut before = table.rivals(action, chord);
+                before.push(action);
+                let before = before
+                    .into_iter()
+                    .map(|action| (action, table.chords(action).to_vec()))
+                    .collect();
+                self.free(core, action, chord);
+                self.give(core, action, chord);
+                self.moved = Some(Moved {
+                    action,
+                    chord,
+                    before,
+                });
+            }
+            Some(Question::Reset(action)) => {
+                for chord in action.default_chords() {
+                    self.free(core, action, chord);
+                }
+                core.reset_ui_binding(action);
+                self.changed = true;
+                self.moved = None;
+            }
+            Some(Question::ResetAll) => self.reset_all(core),
+            Some(Question::NoControls) => {
+                self.reset_all(core);
+                return true;
+            }
+            None => {}
+        }
+        false
+    }
+
+    fn reset_all<C: BindingCore + ?Sized>(&mut self, core: &mut C) {
+        core.reset_ui_bindings();
+        self.moved = None;
+    }
+
+    /// The question goes away with no change.
+    pub fn dismiss(&mut self) {
+        self.question = None;
+    }
+
+    /// Takes back the last move of a control.
+    pub fn undo<C: BindingCore + ?Sized>(&mut self, core: &mut C) {
+        if let Some(moved) = self.moved.take() {
+            for (action, chords) in moved.before {
+                core.set_ui_binding(action, &chords);
+            }
+        }
+    }
+
+    /// The player wants to close Options. False when Options asks about actions with no
+    /// controls first, which only a change of the player can make.
+    pub fn close<C: BindingCore + ?Sized>(&mut self, core: &C) -> bool {
+        self.capture.stop();
+        if self.changed && without_controls(core.binding_table()) > 0 {
+            self.question = Some(Question::NoControls);
+            return false;
+        }
+        true
+    }
+
+    /// One step back: stops the wait, takes the question away, leaves the page of the
+    /// action, or closes Options.
+    pub fn back<C: BindingCore + ?Sized>(&mut self, core: &C) -> OptionsKey {
+        if self.capture.is_capturing() {
+            self.capture.stop();
+        } else if self.question.is_some() {
+            self.dismiss();
+        } else if self.editing.is_some() {
+            self.leave_editor();
+        } else if self.close(core) {
+            return OptionsKey::Close;
+        }
+        OptionsKey::Used
+    }
+
+    /// A press of a control of [`UiAction::Options`]: closes Options also from the page of an
+    /// action. A wait or a question only goes away.
+    pub fn toggle<C: BindingCore + ?Sized>(&mut self, core: &C) -> OptionsKey {
+        if !self.capture.is_capturing() && self.question.is_none() {
+            self.leave_editor();
+        }
+        self.back(core)
+    }
+
+    /// Gives a key to the capture. True when the capture eats it.
+    pub fn capture_key<C: BindingCore + ?Sized>(&mut self, core: &mut C, key: &ScreenKey) -> bool {
+        let eaten = self.capture.key(key);
+        self.settle(core);
+        eaten
+    }
+
+    /// Gives a poll of a gamepad to the capture. See [`BindingCapture::gamepad`].
+    pub fn capture_pad<C: BindingCore + ?Sized>(
+        &mut self,
+        core: &mut C,
+        index: u32,
+        state: &PadState,
+        fixed: bool,
+    ) -> Vec<PadControl> {
+        let eaten = self.capture.gamepad(index, state, fixed);
+        self.settle(core);
+        eaten
+    }
+
+    /// A key while Options is on top, after [`Self::capture_key`]. Esc is
+    /// [`Self::back`]; another chord of [`UiAction::Options`] is [`Self::toggle`].
+    pub fn key<C: BindingCore + ?Sized>(&mut self, core: &C, key: &ScreenKey) -> OptionsKey {
+        let Some(key_code) = key.code.filter(|_| key.down) else {
             return OptionsKey::Used;
         };
         let options_key = !key.repeat
@@ -602,18 +839,29 @@ impl OptionsScreen {
                 .binding_table()
                 .chords(UiAction::Options)
                 .contains(&key_chord(key_code, key.modifiers));
-        if key_code == KeyCode::Escape || options_key {
-            OptionsKey::Close
-        } else if key_code == KeyCode::Tab {
-            if key.modifiers.shift {
-                OptionsKey::FocusPrevious
-            } else {
-                OptionsKey::FocusNext
-            }
-        } else {
-            OptionsKey::Used
+        match key_code {
+            KeyCode::Escape if key.repeat => OptionsKey::Used,
+            KeyCode::Escape => self.back(core),
+            _ if options_key => self.toggle(core),
+            KeyCode::Tab if key.modifiers.shift => OptionsKey::FocusPrevious,
+            KeyCode::Tab => OptionsKey::FocusNext,
+            _ => OptionsKey::Used,
         }
     }
+}
+
+/// The number of actions with no key and no button.
+#[must_use]
+pub fn without_controls(table: &BindingTable) -> usize {
+    let empty = |(_, chords): &(UiAction, &[Chord])| chords.is_empty();
+    table.entries().filter(empty).count()
+}
+
+/// The number of actions whose controls are not the original ones.
+#[must_use]
+pub fn changed_actions(table: &BindingTable) -> usize {
+    let changed = |(action, _): &(UiAction, &[Chord])| !table.is_default(*action);
+    table.entries().filter(changed).count()
 }
 
 #[cfg(test)]
@@ -624,9 +872,10 @@ mod tests {
     use da_input::{Control, ControlKind, Direction8, GamepadButton, KeyCode, Stick};
 
     use super::{
-        BindingCapture, BindingCore, ConflictMap, KeyCaptureResult, OptionsKey, OptionsScreen,
-        OptionsTab, PadControl, PadState, SPEED_STEPS, action_label, capture_key, key_chord,
-        new_gamepad_control, replace_chord, speed_shown, speed_step, speed_tick, tabs,
+        BindingCore, ConflictMap, KeyCaptureResult, OptionsKey, OptionsScreen, OptionsTab,
+        PAD_WAIT, PadControl, PadState, Question, SPEED_STEPS, action_label, capture_key,
+        changed_actions, key_chord, new_gamepad_control, speed_shown, speed_step, speed_tick, tabs,
+        without_controls,
     };
     use crate::screens::ScreenKey;
 
@@ -684,37 +933,13 @@ mod tests {
     }
 
     #[test]
-    fn a_new_chord_replaces_the_first_chord_of_its_device_and_keeps_the_others() {
-        let up = key(KeyCode::ArrowUp);
-        let w = key(KeyCode::KeyW);
-        let stick = Chord::new(Control::Stick(Stick::Left, Direction8::Up));
-        let chords = [up, w, stick];
-        let i = key(KeyCode::KeyI);
-        let d_pad = pad(GamepadButton::DPadUp);
-        let north = pad(GamepadButton::North);
-        assert_eq!(
-            replace_chord(&chords, ControlKind::Keyboard, i),
-            [i, w, stick]
-        );
-        assert_eq!(
-            replace_chord(&chords, ControlKind::Gamepad, d_pad),
-            [up, w, d_pad]
-        );
-        assert_eq!(
-            replace_chord(&chords[..2], ControlKind::Gamepad, north),
-            [up, w, north]
-        );
-        assert_eq!(
-            replace_chord(&chords, ControlKind::Keyboard, w),
-            [w, stick],
-            "no chord twice"
-        );
-    }
-
-    #[test]
     fn the_capture_of_a_key_gives_its_chord_esc_stops_and_shift_alone_counts_at_its_release() {
         let down = |code, ctrl, shift| ScreenKey {
-            modifiers: KeyModifiers { ctrl, shift },
+            modifiers: KeyModifiers {
+                ctrl,
+                shift,
+                ..KeyModifiers::NONE
+            },
             ..ScreenKey::down(code)
         };
         assert_eq!(
@@ -756,14 +981,16 @@ mod tests {
     }
 
     #[test]
-    fn a_shift_or_ctrl_key_is_the_control_of_its_chord_not_its_modifier() {
-        let both = KeyModifiers {
+    fn a_modifier_key_is_the_control_of_its_chord_not_its_modifier() {
+        let all = KeyModifiers {
             ctrl: true,
+            alt: true,
             shift: true,
         };
-        let chord = key_chord(KeyCode::ShiftLeft, both);
+        let chord = key_chord(KeyCode::ShiftLeft, all);
         assert!(!chord.modifiers.shift);
-        assert!(chord.modifiers.ctrl);
+        assert!(chord.modifiers.ctrl && chord.modifiers.alt);
+        assert!(!key_chord(KeyCode::AltRight, all).modifiers.alt);
     }
 
     #[test]
@@ -849,115 +1076,196 @@ mod tests {
         assert_eq!(screen.shown_tab(true), OptionsTab::Debug);
     }
 
+    /// The page of `action` waits for a control of the family `kind`.
+    fn waits(action: UiAction, kind: ControlKind) -> (FakeCore, OptionsScreen) {
+        let mut screen = OptionsScreen::default();
+        screen.edit(action);
+        screen.add(kind, []);
+        assert_eq!(screen.capture.waiting(), Some((action, kind)));
+        (FakeCore::default(), screen)
+    }
+
+    fn press(screen: &mut OptionsScreen, core: &mut FakeCore, key: KeyCode) {
+        assert!(screen.capture_key(core, &ScreenKey::down(key)));
+        assert!(screen.capture_key(core, &ScreenKey::up(key)));
+    }
+
+    /// The buttons of a gamepad with those of `pressed` down.
+    fn buttons(pressed: &[usize]) -> PadState {
+        PadState {
+            buttons: (0..10).map(|index| pressed.contains(&index)).collect(),
+            axes: Vec::new(),
+        }
+    }
+
     #[test]
-    fn a_key_capture_sets_the_binding_and_eats_the_down_the_repeat_and_the_up() {
-        let mut core = FakeCore::default();
-        let mut capture = BindingCapture::default();
-        capture.start(UiAction::Map, ControlKind::Keyboard, []);
-        assert!(capture.key(&mut core, &ScreenKey::down(KeyCode::KeyK)));
-        assert!(!capture.is_capturing());
-        assert_eq!(
-            core.table.chords(UiAction::Map),
-            [key(KeyCode::KeyK), pad(GamepadButton::Back)]
-        );
+    fn a_new_key_goes_after_the_others_and_the_game_gets_no_part_of_its_press() {
+        let (mut core, mut screen) = waits(UiAction::Map, ControlKind::Keyboard);
+        let down = ScreenKey::down(KeyCode::KeyK);
+        assert!(screen.capture_key(&mut core, &down));
+        assert!(!screen.capture.is_capturing());
+        let expected = [
+            key(KeyCode::KeyM),
+            pad(GamepadButton::Back),
+            key(KeyCode::KeyK),
+        ];
+        assert_eq!(core.table.chords(UiAction::Map), expected);
         let repeat = ScreenKey {
             repeat: true,
-            ..ScreenKey::down(KeyCode::KeyK)
+            ..down
         };
-        assert!(
-            capture.key(&mut core, &repeat),
-            "the repeat stays out of the game"
-        );
-        assert!(capture.key(&mut core, &ScreenKey::up(KeyCode::KeyK)));
-        assert!(!capture.key(&mut core, &ScreenKey::down(KeyCode::KeyK)));
+        assert!(screen.capture_key(&mut core, &repeat));
+        assert!(screen.capture_key(&mut core, &ScreenKey::up(KeyCode::KeyK)));
+        assert!(!screen.capture_key(&mut core, &down));
+
+        screen.add(ControlKind::Keyboard, []);
+        press(&mut screen, &mut core, KeyCode::KeyM);
+        assert_eq!(core.table.chords(UiAction::Map), expected, "no key twice");
+        assert_eq!(screen.question(), None);
     }
 
     #[test]
     fn shift_alone_becomes_a_chord_at_its_release_and_esc_stops_without_a_change() {
-        let mut core = FakeCore::default();
-        let mut capture = BindingCapture::default();
-        capture.start(UiAction::Attack, ControlKind::Keyboard, []);
-        let shift = ScreenKey::down(KeyCode::ShiftLeft).with_shift();
-        assert!(capture.key(&mut core, &shift));
-        assert!(capture.is_capturing());
-        assert!(capture.key(&mut core, &ScreenKey::up(KeyCode::ShiftLeft)));
-        assert_eq!(
-            core.table.chords(UiAction::Attack),
-            [key(KeyCode::ShiftLeft), pad(GamepadButton::West)]
-        );
+        let (mut core, mut screen) = waits(UiAction::NewGame, ControlKind::Keyboard);
+        let control = ScreenKey::down(KeyCode::ControlLeft);
+        assert!(screen.capture_key(&mut core, &control));
+        assert!(screen.capture.is_capturing());
+        assert!(screen.capture_key(&mut core, &ScreenKey::up(KeyCode::ControlLeft)));
+        let chords = core.table.chords(UiAction::NewGame).to_vec();
+        assert_eq!(chords.last(), Some(&key(KeyCode::ControlLeft)));
 
-        capture.start(UiAction::Attack, ControlKind::Keyboard, []);
-        assert!(capture.key(&mut core, &ScreenKey::down(KeyCode::Escape)));
-        assert!(!capture.is_capturing());
-        assert!(capture.key(&mut core, &ScreenKey::up(KeyCode::Escape)));
-        assert_eq!(
-            core.table.chords(UiAction::Attack)[0],
-            key(KeyCode::ShiftLeft)
-        );
+        screen.add(ControlKind::Keyboard, []);
+        press(&mut screen, &mut core, KeyCode::Escape);
+        assert!(!screen.capture.is_capturing());
+        assert_eq!(core.table.chords(UiAction::NewGame), chords);
 
-        capture.start(UiAction::Attack, ControlKind::Keyboard, []);
+        screen.add(ControlKind::Keyboard, []);
         let unknown = ScreenKey {
             code: None,
             ..ScreenKey::down(KeyCode::KeyQ)
         };
-        assert!(capture.key(&mut core, &unknown));
-        assert!(capture.is_capturing());
-        assert!(capture.message().is_some());
+        assert!(screen.capture_key(&mut core, &unknown));
+        assert!(screen.capture.is_capturing());
+        assert!(screen.capture.message().is_some());
+        press(&mut screen, &mut core, KeyCode::Escape);
+        assert_eq!(screen.capture.message(), None);
     }
 
     #[test]
     fn a_gamepad_capture_holds_its_control_from_the_game_until_its_release() {
-        let mut core = FakeCore::default();
-        let mut capture = BindingCapture::default();
-        let held_a = PadState {
-            buttons: vec![true, false],
-            axes: Vec::new(),
+        let (mut core, mut screen) = waits(UiAction::Help, ControlKind::Gamepad);
+        screen.add(ControlKind::Gamepad, [(0, buttons(&[0]))]);
+        let mut poll = |screen: &mut OptionsScreen, pressed: &[usize]| {
+            screen.capture_pad(&mut core, 0, &buttons(pressed), false)
         };
-        capture.start(
-            UiAction::Journal,
-            ControlKind::Gamepad,
-            [(0, held_a.clone())],
-        );
+        assert_eq!(poll(&mut screen, &[0]), [], "held at the start");
+        let stick_press = [PadControl::Button(8)];
+        assert_eq!(poll(&mut screen, &[0, 8]), stick_press);
+        assert!(!screen.capture.is_capturing());
+        assert_eq!(poll(&mut screen, &[0, 8]), stick_press, "still held");
+        assert_eq!(poll(&mut screen, &[0]), []);
+        assert_eq!(poll(&mut screen, &[0, 8]), []);
         assert_eq!(
-            capture.gamepad(&mut core, 0, &held_a),
-            [],
-            "a button held at the start does not count"
+            screen.question(),
+            Some(Question::Move {
+                action: UiAction::Help,
+                chord: pad(GamepadButton::Back)
+            })
         );
-        let a_and_b = PadState {
-            buttons: vec![true, true],
-            axes: Vec::new(),
-        };
-        assert_eq!(
-            capture.gamepad(&mut core, 0, &a_and_b),
-            [PadControl::Button(1)]
-        );
-        assert!(!capture.is_capturing());
-        assert_eq!(
-            core.table.chords(UiAction::Journal),
-            [
-                key(KeyCode::Tab),
-                key(KeyCode::KeyJ),
-                pad(GamepadButton::East)
-            ]
-        );
-        assert_eq!(
-            capture.gamepad(&mut core, 0, &a_and_b),
-            [PadControl::Button(1)],
-            "the press stays out of the game while it is held"
-        );
-        assert_eq!(capture.gamepad(&mut core, 0, &held_a), []);
-        assert_eq!(capture.gamepad(&mut core, 0, &a_and_b), []);
     }
 
     #[test]
-    fn esc_stops_a_gamepad_capture() {
+    fn esc_the_menu_button_a_siri_remote_and_the_time_stop_the_wait_for_a_button() {
+        let start = || waits(UiAction::Help, ControlKind::Gamepad);
+        let (mut core, mut screen) = start();
+        assert!(!screen.capture_key(&mut core, &ScreenKey::down(KeyCode::KeyW)));
+        assert!(screen.capture.is_capturing());
+        assert!(screen.capture_key(&mut core, &ScreenKey::down(KeyCode::Escape)));
+        assert!(!screen.capture.is_capturing());
+
+        for (pressed, fixed) in [(9, false), (0, true)] {
+            let (mut core, mut screen) = start();
+            let eaten = screen.capture_pad(&mut core, 0, &buttons(&[pressed]), fixed);
+            assert_eq!(eaten, [PadControl::Button(pressed)]);
+            assert!(!screen.capture.is_capturing());
+            assert_eq!(changed_actions(&core.table), 0);
+            assert_eq!(screen.question(), None);
+        }
+
+        let (_, mut screen) = start();
+        assert!(!screen.capture.tick(ms(1000)));
+        assert!(!screen.capture.tick(ms(1050)));
+        assert!(screen.capture.tick(ms(3000)));
+        assert_eq!(screen.capture.left(), ms(3000));
+        assert!(screen.capture.tick(ms(1000) + PAD_WAIT));
+        assert!(!screen.capture.is_capturing());
+        let (_, mut screen) = waits(UiAction::Help, ControlKind::Keyboard);
+        assert!(!screen.capture.tick(ms(0)) && !screen.capture.tick(ms(60_000)));
+        assert!(screen.capture.is_capturing(), "a wait for a key has no end");
+    }
+
+    #[test]
+    fn a_key_with_another_use_moves_only_after_the_answer_and_undo_brings_it_back() {
+        let (mut core, mut screen) = waits(UiAction::Attack, ControlKind::Keyboard);
+        let f = key(KeyCode::KeyF);
+        let first = core.table.clone();
+        press(&mut screen, &mut core, KeyCode::KeyF);
+        let question = Question::Move {
+            action: UiAction::Attack,
+            chord: f,
+        };
+        assert_eq!(screen.question(), Some(question));
+        assert_eq!(core.table, first);
+        assert_eq!(screen.back(&core), OptionsKey::Used);
+        assert_eq!((screen.question(), &core.table), (None, &first));
+
+        screen.ask(question);
+        assert!(!screen.agree(&mut core));
+        assert!(core.table.chords(UiAction::Attack).contains(&f));
+        assert!(!core.table.chords(UiAction::UseItem).contains(&f));
+        assert_eq!(core.table.conflicts(), []);
+        screen.leave_editor();
+        assert_eq!(screen.moved().map(|moved| moved.chord), Some(f));
+        screen.undo(&mut core);
+        assert_eq!((&core.table, screen.moved()), (&first, None));
+    }
+
+    #[test]
+    fn a_reset_takes_the_original_controls_back_from_the_other_actions() {
+        let (mut core, mut screen) = waits(UiAction::Map, ControlKind::Keyboard);
+        press(&mut screen, &mut core, KeyCode::Space);
+        screen.agree(&mut core);
+        assert_eq!(changed_actions(&core.table), 2);
+        screen.edit(UiAction::Attack);
+        screen.ask(Question::Reset(UiAction::Attack));
+        assert!(!screen.agree(&mut core));
+        assert_eq!(changed_actions(&core.table), 0);
+        assert_eq!(core.table.conflicts(), []);
+
+        core.table.set(UiAction::Pause, &[]);
+        screen.ask(Question::ResetAll);
+        screen.agree(&mut core);
+        assert_eq!(changed_actions(&core.table), 0);
+    }
+
+    #[test]
+    fn options_asks_before_it_closes_with_an_action_that_lost_all_its_controls() {
         let mut core = FakeCore::default();
-        let mut capture = BindingCapture::default();
-        capture.start(UiAction::Journal, ControlKind::Gamepad, []);
-        assert!(!capture.key(&mut core, &ScreenKey::down(KeyCode::KeyW)));
-        assert!(capture.is_capturing());
-        assert!(capture.key(&mut core, &ScreenKey::down(KeyCode::Escape)));
-        assert!(!capture.is_capturing());
+        core.table.set(UiAction::Help, &[]);
+        let mut screen = OptionsScreen::default();
+        assert!(screen.close(&core), "the player did not change it now");
+        screen.edit(UiAction::Pause);
+        screen.remove(&mut core, key(KeyCode::KeyP));
+        assert_eq!(without_controls(&core.table), 2);
+        assert_eq!(screen.back(&core), OptionsKey::Used, "back to the list");
+        assert_eq!(screen.back(&core), OptionsKey::Used);
+        assert_eq!(screen.question(), Some(Question::NoControls));
+        assert_eq!(screen.back(&core), OptionsKey::Used, "back to the list");
+        assert_eq!(screen.question(), None);
+        assert!(!screen.close(&core));
+        assert!(screen.agree(&mut core), "Options closes");
+        assert_eq!(without_controls(&core.table), 0);
+        assert!(screen.close(&core));
     }
 
     #[test]
@@ -965,45 +1273,20 @@ mod tests {
         let mut core = FakeCore::default();
         let mut screen = OptionsScreen::default();
         let escape = ScreenKey::down(KeyCode::Escape);
-        assert_eq!(screen.key(&mut core, &escape), OptionsKey::Close);
+        assert_eq!(screen.key(&core, &escape), OptionsKey::Close);
         assert_eq!(
-            screen.key(&mut core, &ScreenKey::down(KeyCode::KeyW)),
+            screen.key(&core, &ScreenKey::down(KeyCode::KeyW)),
             OptionsKey::Used
         );
         let shift_tab = ScreenKey::down(KeyCode::Tab).with_shift();
-        assert_eq!(screen.key(&mut core, &shift_tab), OptionsKey::FocusPrevious);
+        assert_eq!(screen.key(&core, &shift_tab), OptionsKey::FocusPrevious);
         core.table.set(UiAction::Options, &[key(KeyCode::KeyO)]);
-        assert_eq!(
-            screen.key(&mut core, &ScreenKey::down(KeyCode::KeyO)),
-            OptionsKey::Close
-        );
-        screen.press_cell(UiAction::Map, ControlKind::Keyboard, []);
-        assert_eq!(
-            screen.key(&mut core, &escape),
-            OptionsKey::Used,
-            "Esc stops the capture first"
-        );
-        assert!(!screen.capture.is_capturing());
-        screen.press_cell(UiAction::Map, ControlKind::Keyboard, []);
-        screen.press_cell(UiAction::Map, ControlKind::Keyboard, []);
-        assert!(
-            !screen.capture.is_capturing(),
-            "a second press on the cell stops the wait"
-        );
-    }
-
-    #[test]
-    fn reset_stops_the_capture_and_gives_the_defaults_again() {
-        let mut core = FakeCore::default();
-        let mut screen = OptionsScreen::default();
-        core.table.set(UiAction::Map, &[key(KeyCode::KeyK)]);
-        core.table.set(UiAction::Pause, &[]);
-        screen.press_cell(UiAction::Map, ControlKind::Keyboard, []);
-        screen.reset_binding(&mut core, UiAction::Map);
-        assert!(!screen.capture.is_capturing());
-        assert!(core.table.is_default(UiAction::Map));
-        assert!(!core.table.is_default(UiAction::Pause));
-        screen.reset_all_bindings(&mut core);
-        assert!(core.table.is_default(UiAction::Pause));
+        let own = ScreenKey::down(KeyCode::KeyO);
+        assert_eq!(screen.key(&core, &own), OptionsKey::Close);
+        screen.edit(UiAction::Map);
+        assert_eq!(screen.key(&core, &escape), OptionsKey::Used);
+        assert_eq!(screen.editing(), None, "Esc leaves the page of the action");
+        screen.edit(UiAction::Map);
+        assert_eq!(screen.key(&core, &own), OptionsKey::Close);
     }
 }

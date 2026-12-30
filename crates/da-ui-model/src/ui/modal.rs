@@ -13,7 +13,7 @@
 //! - Gamepad: while Options is open, its capture sees each poll first and eats the control
 //!   that it took (rule R2). Then the top screen: Options (directions, A, B, LB, RB), the
 //!   journal (`JournalScreen::pad_down`, `pad_up`), a page (directions) and the dialogs (rule R1:
-//!   Continue is gamepad A, Close is gamepad B, [`dialog_answer_for_chord`]). The core does
+//!   Continue is gamepad A, Close is gamepad B, [`dialog_key`]). The core does
 //!   not get a press that a screen used, nor its release.
 //! - Pointer: while a screen is open, presses go to the top screen only.
 //! - Actions of `Play::take_ui_actions` go through [`ScreenStack::ui_action`] (rules R3 and
@@ -280,8 +280,7 @@ impl Preview {
 }
 use crate::a11y::A11yAction;
 use crate::dialogs::{
-    DialogAnswer, DialogButton, DialogEffect, DialogId, Dialogs, dialog_answer_for_chord,
-    dialog_placement,
+    DialogAnswer, DialogButton, DialogEffect, DialogId, Dialogs, dialog_key, dialog_placement,
 };
 use crate::hit::FocusDirection;
 use crate::hud::{HudOut, HudPainter, HudState, Symbol};
@@ -290,7 +289,7 @@ use crate::input::fling::{Fling, Glide};
 use crate::input::gamepad::{BUTTON_DOWN, GamepadPoll};
 use crate::input::gamepad_ids::PadFamily;
 use crate::input::key_style::KeyStyle;
-use crate::input::prompts::PromptSymbol;
+use crate::input::prompts::{PromptSymbol, menu_prompt};
 use crate::input::to_core::PointerSample;
 use crate::input::{PointerButton, PointerKind, PointerPhase, WheelUnit};
 use crate::layout::Layout;
@@ -857,6 +856,7 @@ impl Ui {
             use crate::screens::journal_view;
             let id = match part.id {
                 help::FOCUS_PART => help::PART,
+                options_view::QUESTION_PART => options_view::PART,
                 journal_view::CHROME_PART | journal_view::FOCUS_PART => journal_view::PART,
                 id => id,
             };
@@ -1331,22 +1331,13 @@ impl Ui {
         let table = play.binding_table();
         let family = self.pad_family(self.tracker.gamepad_id());
         let key_style = self.platform.key_style();
-        let back_prompt = (input == InputKind::Gamepad)
-            .then(|| {
-                crate::input::prompts::action_prompt(
-                    table,
-                    UiAction::CloseDialog,
-                    input,
-                    family,
-                    key_style,
-                )
-            })
-            .flatten();
-        let second_prompt = (input == InputKind::Gamepad)
-            .then(|| {
-                crate::input::prompts::action_prompt(table, SECOND_ACTION, input, family, key_style)
-            })
-            .flatten();
+        let prompt = |action| {
+            (input == InputKind::Gamepad)
+                .then(|| menu_prompt(action, input, family, key_style))
+                .flatten()
+        };
+        let back_prompt = prompt(UiAction::CloseDialog);
+        let second_prompt = prompt(SECOND_ACTION);
         // One HUD: each builds the scene of the game.
         let hud = play.hud();
         let extras = DialogExtras {
@@ -1632,6 +1623,13 @@ impl Ui {
         }
     }
 
+    /// The wait for a gamepad button in Options ends at its time.
+    pub(super) fn tick_options(&mut self, time: Duration) {
+        if self.modal.options.tick(time) {
+            self.modal.pages += 1;
+        }
+    }
+
     pub(super) fn end_seed_copied(&mut self, time: Duration) {
         if self.modal.seed_copied_until.is_some_and(|end| time >= end) {
             self.modal.seed_copied_until = None;
@@ -1708,6 +1706,7 @@ impl Ui {
             values: &values,
             table: play.binding_table(),
             key_style: self.platform.key_style(),
+            input: state.map_or_else(|| self.input(), |state| state.input),
             connected: (!pad_id.is_empty()).then(|| self.pad_family(pad_id)),
             sound_font_note: sound_font_note.as_deref(),
             automatic_language: self.automatic_language(play),
@@ -1751,6 +1750,7 @@ impl Ui {
         let mut nodes = Vec::new();
         let mut own_focus = None;
         let mut focus_mark = None;
+        let mut question = None;
         for (index, &screen) in screens.iter().enumerate() {
             let top = index == top_index;
             let ctx = SheetCtx {
@@ -1763,7 +1763,7 @@ impl Ui {
                 continue_prompt: if self.focus_look.is_some() {
                     None
                 } else {
-                    state.continue_prompt.clone()
+                    menu_prompt(UiAction::Interact, input, family, key_style)
                 },
                 back_prompt: back_prompt.clone(),
                 second_prompt: second_prompt.clone(),
@@ -1799,6 +1799,7 @@ impl Ui {
                     let mut page = std::mem::take(&mut self.modal.options);
                     let built = self.options_out(play, &mut page, &ctx, Some(state));
                     self.modal.options = page;
+                    question = built.question;
                     (built.part, built.hits, built.node, built.focus)
                 }
                 ScreenId::Dialog(DialogId::Help) => {
@@ -1848,6 +1849,7 @@ impl Ui {
             let (part, hits, node, focus) = page;
             out.parts.push(part);
             out.parts.extend(focus_mark.take());
+            out.parts.extend(question.take());
             if top {
                 out.hits.extend(hits);
                 nodes = vec![node];
@@ -2546,6 +2548,7 @@ impl Ui {
         mut poll: GamepadPoll,
         buttons: &[f32],
         axes: &[f32],
+        remote: bool,
         time: Duration,
     ) -> GamepadPoll {
         if self.stack.is_open(ScreenId::Options) {
@@ -2553,16 +2556,20 @@ impl Ui {
                 buttons: buttons.iter().map(|&value| value >= BUTTON_DOWN).collect(),
                 axes: axes.to_vec(),
             };
+            let waited = self.modal.options.capturing_gamepad();
             let eaten: Vec<Control> = self
                 .modal
                 .options
-                .gamepad(play, poll.index, &state)
+                .gamepad(play, poll.index, &state, remote)
                 .into_iter()
                 .filter_map(|control| control.chord().map(|chord| chord.control))
                 .collect();
             poll.events.retain(|event| !eaten.contains(&event.control));
             if self.modal.options.capturing_gamepad() {
                 return poll;
+            }
+            if waited {
+                self.modal.pages += 1;
             }
         }
         let mut rest = Vec::with_capacity(poll.events.len());
@@ -2663,7 +2670,7 @@ impl Ui {
         let Some(top) = self.top() else {
             return false;
         };
-        let answer = dialog_answer_for_chord(play.binding_table(), Chord::new(control));
+        let answer = dialog_key(control);
         match top {
             Top::Options => {
                 let input = if let Some(direction) = pad_direction(control) {
@@ -2673,12 +2680,17 @@ impl Ui {
                 } else if answer == Some(DialogAnswer::Ok) {
                     self.modal.options.activate_focus(play)
                 } else if answer == Some(DialogAnswer::Close) {
-                    OptionsInput::Close
+                    self.modal.options.back(play)
+                } else if play
+                    .binding_table()
+                    .chords(UiAction::Options)
+                    .contains(&Chord::new(control))
+                {
+                    self.modal.options.toggle(play)
                 } else {
                     OptionsInput::Unused
                 };
                 self.options_input(play, input, time)
-                    || self.screen_action(play, Chord::new(control), time)
             }
             Top::Help | Top::About => {
                 if let Some(direction) = pad_direction(control).map(|d| self.follow_thumb(top, d)) {
@@ -2711,11 +2723,7 @@ impl Ui {
             Top::Dialog(dialog @ (DialogId::StoryComplete | DialogId::GameOver)) => {
                 // Answer D3: two buttons and no Cancel. A is the first, X (Play/Pause on
                 // the Siri Remote) the second; B does nothing.
-                let second = play
-                    .binding_table()
-                    .actions(Chord::new(control))
-                    .any(|action| action == SECOND_ACTION);
-                if second {
+                if control == Control::Gamepad(GamepadButton::West) {
                     let id = if dialog == DialogId::StoryComplete {
                         dialog_view::widget_id::REPLAY_STORY
                     } else {

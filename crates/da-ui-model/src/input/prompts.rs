@@ -3,6 +3,8 @@
 //! prompt chord of each action), so they follow the player's own controls. Mouse and touch
 //! have fixed prompts (`input-prompts.js` `mouseGame`, `touchGame`).
 
+use std::sync::LazyLock;
+
 use da_frontend::{BindingTable, KeyStyle, UiAction};
 use da_input::{ControlKind, Direction8, GamepadStyle};
 
@@ -184,6 +186,19 @@ pub fn action_prompt(
         InputKind::Gamepad => pad_prompt(table, action, family).map(PromptSymbol::Pad),
         InputKind::Mouse | InputKind::Touch => None,
     }
+}
+
+/// [`action_prompt`] for a dialog or a menu, whose controls are always the original ones
+/// ([`crate::dialogs::dialog_key`]).
+#[must_use]
+pub fn menu_prompt(
+    action: UiAction,
+    input: InputKind,
+    family: PadFamily,
+    key_style: KeyStyle,
+) -> Option<PromptSymbol> {
+    static ORIGINAL: LazyLock<BindingTable> = LazyLock::new(BindingTable::default);
+    action_prompt(&ORIGINAL, action, input, family, key_style)
 }
 
 /// One part of the walk hint.

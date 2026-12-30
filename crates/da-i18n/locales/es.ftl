@@ -126,19 +126,67 @@ options-same-control = El mismo control que: { $actions }
 options-reset-all = Restablecer todo
 options-soundfont-loading = Cargando la SoundFont…
 options-soundfont-failed = No se puede cargar la SoundFont: { $error }
-options-capture-hint = Haz clic en una tecla o un botón para cambiarlo. Esc cancela la espera.
 options-unknown-key = El juego no puede usar esta tecla. Pulsa otra tecla.
-options-press-key = Pulsa una tecla
-options-press-button = Pulsa un botón
+options-press-key = Pulsa una tecla…
+options-press-button = Pulsa un botón…
+options-wait-stop = Pulsa { $key } para parar.
+options-wait-time = { $seconds ->
+    [one] También se para sola en 1 segundo.
+   *[other] También se para sola en { $seconds } segundos.
+}
+options-wait-keyboard = Usa un teclado conectado a este dispositivo.
+options-wait-gamepad = Usa un mando conectado a este dispositivo.
+options-add-key = Añadir una tecla
+options-add-button = Añadir un botón
+options-no-key = Sin tecla
+options-no-button = Sin botón
+options-lost-key = Sin tecla. Elige una aquí.
+options-lost-button = Sin botón. Elige uno aquí.
+options-lost-both = Sin tecla ni botón. Elígelos aquí.
+options-still-gamepad = Todavía puedes { $purpose } con el mando.
+options-still-keyboard = Todavía puedes { $purpose } con el teclado.
+options-always = siempre
+options-always-note = En los ajustes y en todos los menús, las flechas, { $enter }, { $escape }, la cruceta, { $ok } y { $back } funcionan siempre, aunque los cambies para el juego.
+options-remove-control = Quitar { $control }
+options-reset = Restablecer
+options-done = Hecho
+options-undo = Deshacer
+options-other-use = { $control } ya tiene otro uso
+options-other-use-key = También es la tecla para { $purpose }.
+options-other-use-button = También es el botón para { $purpose }.
+options-move-here = Mover aquí
+options-another-key = Usar otra tecla
+options-another-button = Usar otro botón
+options-moved-key = { $control } es ahora la tecla para { $purpose }.
+options-moved-button = { $control } es ahora el botón para { $purpose }.
+options-reset-question = ¿Restablecer esta acción?
+options-reset-controls = { $count ->
+    [one] Su control original es { $controls }.
+   *[other] Sus controles originales son { $controls }.
+}
+options-controls-and = { $first } y { $second }
+options-reset-all-question = ¿Restablecer todos los controles?
+options-reset-all-note = { $count ->
+    [one] 1 acción recupera sus teclas y botones originales.
+   *[other] { $count } acciones recuperan sus teclas y botones originales.
+}
+options-no-controls = { $count ->
+    [one] 1 acción no tiene controles
+   *[other] { $count } acciones no tienen controles
+}
+options-no-controls-note = { $count ->
+    [one] No tiene tecla ni botón, así que no puedes hacerla en el juego.
+   *[other] No tienen tecla ni botón, así que no puedes hacerlas en el juego.
+}
+options-keep-controls = { $count ->
+    [one] Dejarla así
+   *[other] Dejarlas así
+}
+options-remote-note = Los botones del Siri Remote no se pueden cambiar. Conecta un mando para elegir sus botones.
 options-column-action = Acción
 options-column-keyboard = Teclado
 options-column-gamepad = Mando
-options-reset-action = Restablecer esta acción
 options-binding-none = ninguno
-options-binding-or = { $first } o { $second }
-options-binding-keyboard = teclado
-options-binding-gamepad = mando
-options-binding-cell = { $action }, { $device }: { $controls }. Cambiar
 common-back = Atrás
 
 ## The actions of the controls
@@ -163,7 +211,7 @@ action-journal = abrir el diario
     .yoda = abrir el holocrón de datos
 action-map = abrir el mapa del diario
     .yoda = abrir el localizador del holocrón de datos
-action-options = abrir las opciones
+action-options = abrir los ajustes
 action-help = abrir la ayuda
 action-pause = pausar o seguir
 action-previous-item = elegir el objeto anterior
@@ -191,6 +239,21 @@ action-world-size = elegir el tamaño del mundo de una partida nueva
 action-about = mostrar Acerca de
 action-minimize = minimizar la ventana
 action-quit = salir del juego
+
+## What a control does, in the middle of a sentence: "It is also the key to attack."
+
+purpose-interact = hablar o usar algo
+purpose-attack = atacar
+purpose-push = empujar y tirar
+purpose-pause = pausar
+purpose-previous-section = ir a la sección anterior del diario
+    .yoda = ir a la sección anterior del holocrón de datos
+purpose-next-section = ir a la sección siguiente del diario
+    .yoda = ir a la sección siguiente del holocrón de datos
+purpose-previous-page = ir a la página anterior del diario
+    .yoda = ir a la página anterior del holocrón de datos
+purpose-next-page = ir a la página siguiente del diario
+    .yoda = ir a la página siguiente del holocrón de datos
 
 ## HUD
 
@@ -526,7 +589,8 @@ web-files-error = El juego no puede usar estos archivos: { $error }
 saves-new = Partida nueva
 saves-new-file = Un archivo nuevo: { $file }
 saves-when = { $day }/{ $month }/{ $year } { $hour }:{ $minute }
-saves-autosave = Autoguardado · { $label }
+saves-autosave = Autoguardado
+saves-autosave-when = Autoguardado · { $when }
 saves-puzzles = { $solved } de { $puzzles } puzles
 saves-world-small = Mundo pequeño
 saves-world-middle = Mundo mediano

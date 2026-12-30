@@ -60,7 +60,11 @@ fn a_game_saves_from_the_app_menu_and_opens_in_a_new_game() {
     game.ui_take_requests();
     game.ui_leave(5110.0);
     assert_eq!(game.take_requests(), []);
-    let bytes = std::fs::read(root.join("Saves/SAVE0001.WLD")).expect("the new save");
+    let mut saves = std::fs::read_dir(root.join("Saves")).expect("the saves");
+    let save = saves.next().expect("a save").expect("its entry");
+    let name = save.file_name().into_string().expect("a name");
+    assert!(name.starts_with("Desktop Adventures 20"), "{name}");
+    let bytes = std::fs::read(save.path()).expect("the new save");
     assert!(bytes.starts_with(b"INDYSAV44"));
     let thumbnails = std::fs::read_dir(root.join("Thumbnails")).expect("the thumbnails");
     assert_eq!(thumbnails.count(), 1);

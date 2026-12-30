@@ -16,19 +16,27 @@ use crate::hud::draw::{
 use crate::input::gamepad_ids::PadFamily;
 use crate::pad_icon;
 use crate::screens::sheet::BODY;
-use crate::theme::{FontRole, done, faded, gold, ink, panel, rgba, text as text_color};
+use crate::theme::{FontRole, danger, done, faded, gold, ink, panel, rgba, text as text_color};
 use crate::{
     Dash, DrawItem, FontFamily, LineCap, LineJoin, Paint, PathCmd, PointF, RectF, Rgba, Shape,
     Stroke, TextStyle, WidgetId,
 };
 
-/// The opacity of a disabled control (`opacity: 0.45`).
-/// The side of the reset button of an action (CSS px).
-const RESET_SIDE: f32 = 28.0;
+/// The space at the left and right sides of the content of a binding row (CSS px).
+const ROW_SIDE: f32 = 10.0;
+/// The width of the arrow at the end of a binding row (CSS px).
+const CHEVRON: f32 = 9.0;
+/// The space between two chips of a control (CSS px).
+const CHIP_GAP: f32 = 10.0;
+/// The width of the cross of a chip (CSS px).
+const CROSS_WIDTH: f32 = 38.0;
+/// The first of the characters that stand for the controls in a text of [`Body::rich`].
+const FIRST_MARK: u32 = 0xE000;
 
 /// The least width for the world seed and its Copy button in one row (CSS px).
 const SEED_ROW: f32 = 400.0;
 
+/// The opacity of a disabled control (`opacity: 0.45`).
 const DISABLED: f32 = 0.45;
 
 /// A widget that takes the focus, in content coordinates (device px).
@@ -108,13 +116,16 @@ pub const LINK: Look = Look {
     grow: true,
 };
 
-/// `.button.options-reset-all`: 14 px, padding 8 12.
-pub const RESET_ALL: Look = Look {
-    font: 14.0,
-    height: 34.0,
-    pad_x: 12.0,
-    ..LINK
-};
+/// What a button does for the player.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tone {
+    #[default]
+    Plain,
+    /// The usual next step: gold.
+    Main,
+    /// A change that the player can regret: red.
+    Danger,
+}
 
 /// One button of a row.
 #[derive(Clone, Copy, Debug)]
@@ -127,6 +138,7 @@ pub struct ButtonSpec<'a> {
     pub pressed: Option<bool>,
     pub disabled: bool,
     pub description: Option<&'a str>,
+    pub tone: Tone,
 }
 
 impl<'a> ButtonSpec<'a> {
@@ -138,7 +150,12 @@ impl<'a> ButtonSpec<'a> {
             pressed: None,
             disabled: false,
             description: None,
+            tone: Tone::Plain,
         }
+    }
+
+    pub const fn tone(self, tone: Tone) -> Self {
+        Self { tone, ..self }
     }
 }
 
@@ -162,25 +179,86 @@ pub enum Piece {
     Word(String, Rgba),
 }
 
-/// One binding cell (`.options-bind`).
+/// A control in a text: its symbols, and its name for the accessibility tree.
 #[derive(Clone, Debug)]
-pub struct CellSpec {
-    pub id: WidgetId,
+pub struct Mark {
     pub pieces: Vec<Piece>,
-    pub waiting: bool,
-    pub conflict: bool,
-    pub label: String,
+    pub name: String,
 }
 
-/// One row of the binding grid.
+/// The character that stands for the control `index` of the list of marks in a text of
+/// [`Body::rich`]. No font of the app uses it.
+pub fn mark_letter(index: usize) -> String {
+    u32::try_from(index)
+        .ok()
+        .and_then(|index| char::from_u32(FIRST_MARK + index))
+        .map_or_else(String::new, String::from)
+}
+
+/// The mark of the character `letter` ([`mark_letter`]).
+fn mark_of(marks: &[Mark], letter: char) -> Option<&Mark> {
+    let index = u32::from(letter).checked_sub(FIRST_MARK)?;
+    marks.get(usize::try_from(index).ok()?)
+}
+
+/// The look of a text of [`Body::rich`].
+#[derive(Clone, Copy, Debug)]
+pub struct Ink {
+    pub role: FontRole,
+    pub css: f32,
+    pub color: Rgba,
+}
+
+/// One control of an action on its page, or what comes after its controls.
+#[derive(Clone, Debug)]
+pub enum Chip<'a> {
+    Control {
+        id: WidgetId,
+        mark: Mark,
+        state: ChipState,
+    },
+    /// The dashed button that waits for a new control.
+    Add { id: WidgetId, label: &'a str },
+    /// The game waits for a control: the part of its time that is left, 0 to 1.
+    Wait { label: &'a str, left: f32 },
+    /// The action has no control.
+    Empty(&'a str),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChipState {
+    /// With a cross that takes the control from the action.
+    Own,
+    /// With no cross now: the game waits for a control.
+    Still,
+    /// The control always stays.
+    Fixed,
+    /// The new control, which has another use.
+    Asked,
+}
+
+/// The two boxes of controls of a binding row.
+#[derive(Clone, Debug)]
+pub struct CellSpec {
+    pub pieces: Vec<Piece>,
+    pub conflict: bool,
+}
+
+/// One row of the binding grid: a button that opens the page of the action.
 #[derive(Clone, Debug)]
 pub struct RowSpec {
     pub id: WidgetId,
     pub name: String,
-    pub conflict: Option<String>,
+    /// What is wrong with the controls of the action.
+    pub warning: Option<String>,
     pub cells: [CellSpec; 2],
-    /// The reset button; `None` when the binding is the default (`hidden`).
-    pub reset: Option<WidgetId>,
+}
+
+/// The lines of the pieces of a cell.
+struct CellLines {
+    lines: Vec<Vec<usize>>,
+    heights: Vec<f32>,
+    height: f32,
 }
 
 /// The widths of the binding grid columns after the name, and the gap (CSS px).
@@ -206,6 +284,9 @@ pub struct Body<'c> {
     pub hologram: bool,
     /// The focus look of tvOS in place of the focus ring.
     pub look: Option<crate::focus_look::FocusLook>,
+    /// The color of the focus ring round the next control, when it has a fill of its own: the
+    /// ring then has a gap.
+    ring: Option<Rgba>,
     pub focus_base: u32,
     pub items: Vec<DrawItem>,
     pub hits: Vec<HitRegion>,
@@ -234,6 +315,7 @@ impl<'c> Body<'c> {
             hover: None,
             hologram: false,
             look: None,
+            ring: None,
             focus_base: 0,
             items: Vec::new(),
             hits: Vec::new(),
@@ -326,7 +408,6 @@ impl<'c> Body<'c> {
         );
     }
 
-    /// The hit region, the focus place, the focus ring and the node of a control.
     /// The hit region, the focus and the node of a control whose items start at `start`.
     pub fn control(
         &mut self,
@@ -351,6 +432,9 @@ impl<'c> Body<'c> {
             if self.look.is_some() {
                 let (scale, px) = (crate::focus_look::LIFT_SCALE, self.px(1.0));
                 crate::focus_look::wrap(&mut self.items, start, rect, radius, scale, px);
+            } else if let Some(ring) = self.ring {
+                let px = self.px(1.0);
+                crate::focus_look::mark_in(ring, &mut self.items, start, (rect, radius), None, px);
             } else {
                 self.items.push(focus_ring(&self.ctx, rect, radius));
             }
@@ -649,10 +733,11 @@ impl<'c> Body<'c> {
         let start = self.items.len();
         let alpha = if button.disabled { DISABLED } else { 1.0 };
         let pressed = button.pressed == Some(true);
-        let (fill, border) = if pressed {
-            (panel::LINE, gold::GOLD)
-        } else {
-            (panel::P1, look.border)
+        let (fill, border, ink) = match button.tone {
+            Tone::Main => (gold::GOLD, gold::GOLD, panel::P0),
+            Tone::Danger => (danger::FILL, danger::LINE, text_color::LIGHT),
+            Tone::Plain if pressed => (panel::LINE, gold::GOLD, text_color::LIGHT),
+            Tone::Plain => (panel::P1, look.border, text_color::LIGHT),
         };
         self.items.extend(boxed(
             rect,
@@ -660,7 +745,7 @@ impl<'c> Body<'c> {
             Paint::Solid(faded(fill, alpha)),
             Some((self.px(1.0), faded(border, alpha))),
         ));
-        let color = faded(text_color::LIGHT, alpha);
+        let color = faded(ink, alpha);
         if let Some(family) = button.icon {
             let (width, height) = (self.px(pad_icon::WIDTH), self.px(pad_icon::HEIGHT));
             let center = rect.center();
@@ -693,7 +778,13 @@ impl<'c> Body<'c> {
         if button.disabled {
             self.nodes.push(node.with_bounds(rect.round_out()));
         } else {
+            self.ring = match button.tone {
+                Tone::Plain => None,
+                Tone::Main => Some(gold::LIGHT),
+                Tone::Danger => Some(danger::RING),
+            };
             self.control(start, button.id, rect, self.px(look.radius), node);
+            self.ring = None;
         }
     }
 
@@ -888,25 +979,30 @@ impl<'c> Body<'c> {
 
     /// The columns for the width of the content, and the width of the names. In a narrow window
     /// the names have no column (`None`): each name is over its controls, and the two columns
-    /// of controls grow equally to fill the row. The reset button is at the end of the name.
+    /// of controls grow equally to fill the row.
     fn grid(&self, columns: Columns) -> (Columns, Option<f32>) {
-        const LEAST_NAME: f32 = 160.0;
-        let free = self.width / self.ctx.s - columns.keyboard - columns.gamepad - columns.gap;
-        let reset = RESET_SIDE + columns.gap;
-        let names = free - columns.gap - reset;
-        let (growth, names) = if names >= LEAST_NAME {
-            (reset / 3.0, Some(self.px(names + reset / 3.0)))
-        } else {
-            (free / 2.0, None)
+        const LEAST_NAME: f32 = 150.0;
+        let free = self.width / self.ctx.s
+            - 2.0 * ROW_SIDE
+            - CHEVRON
+            - columns.keyboard
+            - columns.gamepad
+            - 2.0 * columns.gap;
+        let names = free - columns.gap;
+        if names >= LEAST_NAME {
+            return (columns, Some(self.px(names)));
+        }
+        let wide = Columns {
+            keyboard: columns.keyboard + free / 2.0,
+            gamepad: columns.gamepad + free / 2.0,
+            ..columns
         };
-        (
-            Columns {
-                keyboard: columns.keyboard + growth,
-                gamepad: columns.gamepad + growth,
-                ..columns
-            },
-            names,
-        )
+        (wide, None)
+    }
+
+    /// The names of the actions are over their controls.
+    pub fn is_narrow(&self, columns: Columns) -> bool {
+        self.grid(columns).1.is_none()
     }
 
     /// The head of the binding grid (`.options-grid-head`).
@@ -915,7 +1011,7 @@ impl<'c> Body<'c> {
         let h = self.line(13.0);
         let mid = self.abs(self.y) + h / 2.0;
         let (columns, names) = self.grid(columns);
-        let mut x = self.left;
+        let mut x = self.left + self.px(ROW_SIDE);
         if let Some(names) = names {
             self.text(
                 x,
@@ -947,119 +1043,520 @@ impl<'c> Body<'c> {
         self.pending = Some(0.0);
     }
 
-    /// One row of the binding grid (`.options-grid-row`).
+    /// One row of the binding grid: the name of the action, its keys, its buttons and an arrow.
     pub fn binding_row(&mut self, row: &RowSpec, columns: Columns) {
         self.item();
         self.pending = Some(0.0);
+        let start = self.items.len();
         let (columns, names) = self.grid(columns);
-        let reset_w = row.reset.map_or(0.0, |_| self.px(RESET_SIDE + columns.gap));
-        let name_w = names.unwrap_or(self.width) - reset_w;
-        let name_lines = self.wrap(&row.name, FontRole::Ui, 14.0, name_w);
-        let conflict_lines = row.conflict.as_deref().map_or_else(Vec::new, |words| {
-            self.wrap(words, FontRole::Ui, 12.0, name_w)
-        });
-        let name_line = self.px(14.0 * 1.25);
-        let conflict_line = self.px(12.0 * 1.25);
-        let mut name_h = name_line * count(name_lines.len());
-        if !conflict_lines.is_empty() {
-            name_h += self.px(2.0) + conflict_line * count(conflict_lines.len());
-        }
         let widths = [self.px(columns.keyboard), self.px(columns.gamepad)];
-        let cells: Vec<(Vec<Vec<usize>>, Vec<f32>, f32)> = row
+        let gap = self.px(columns.gap);
+        let left = self.left + self.px(ROW_SIDE);
+        let name_w = names.unwrap_or(widths[0] + gap + widths[1]);
+        let name_lines = self.wrap(&row.name, FontRole::Ui, 15.0, name_w);
+        let warning_lines = row.warning.as_deref().map_or_else(Vec::new, |words| {
+            self.wrap(words, FontRole::Ui, 13.0, name_w)
+        });
+        let (name_line, warning_line) = (self.px(15.0 * 1.25), self.px(13.0 * 1.25));
+        let mut name_h = name_line * count(name_lines.len());
+        if !warning_lines.is_empty() {
+            name_h += self.px(2.0) + warning_line * count(warning_lines.len());
+        }
+        let layouts: Vec<CellLines> = row
             .cells
             .iter()
             .zip(widths)
             .map(|(cell, width)| self.cell_layout(&cell.pieces, width - self.px(14.0)))
             .collect();
-        let cell_h: Vec<f32> = cells
+        let cell_h: Vec<f32> = layouts
             .iter()
-            .map(|(_, _, content)| (content + self.px(8.0)).max(self.px(36.0)))
+            .map(|lines| (lines.height + self.px(8.0)).max(self.px(38.0)))
             .collect();
         let tallest_cell = cell_h.iter().copied().fold(0.0, f32::max);
         let top = self.abs(self.y);
-        let (inner, pad, name_top, mid) = if names.is_some() {
-            let inner = self.px(40.0).max(name_h).max(tallest_cell);
-            let pad = self.px(2.0);
+        let pad = self.px(8.0);
+        let (inner, name_top, mid) = if names.is_some() {
+            let inner = name_h.max(tallest_cell);
             let mid = top + pad + inner / 2.0;
-            (inner, pad, mid - name_h / 2.0, mid)
+            (inner, mid - name_h / 2.0, mid)
         } else {
-            let name_room = name_h.max(row.reset.map_or(0.0, |_| self.px(RESET_SIDE)));
-            let under_name = name_room + self.px(6.0);
-            let pad = self.px(9.0);
+            let under_name = name_h + self.px(6.0);
             let mid = top + pad + under_name + tallest_cell / 2.0;
-            let name_top = top + pad + (name_room - name_h) / 2.0;
-            (under_name + tallest_cell, pad, name_top, mid)
+            (under_name + tallest_cell, top + pad, mid)
         };
+        let height = inner + 2.0 * pad;
+        let rect = RectF::new(self.left, top, self.width, height);
+        if self.focus == Some(row.id) {
+            self.items.push(DrawItem::Fill {
+                shape: round_rect(rect, self.px(CHOICE.radius)),
+                paint: Paint::Solid(panel::LINE),
+            });
+        }
         let mut y = name_top + name_line / 2.0;
         for line in &name_lines {
-            self.text(self.left, y, line, FontRole::Ui, 14.0, text_color::LIGHT);
+            self.text(left, y, line, FontRole::Ui, 15.0, text_color::LIGHT);
             y += name_line;
         }
-        y += self.px(2.0) - name_line / 2.0 + conflict_line / 2.0;
-        for line in &conflict_lines {
-            self.text(self.left, y, line, FontRole::Ui, 12.0, ink::NO_ENTRY);
-            y += conflict_line;
+        y += self.px(2.0) - name_line / 2.0 + warning_line / 2.0;
+        for line in &warning_lines {
+            self.text(left, y, line, FontRole::Ui, 13.0, ink::NO_ENTRY);
+            y += warning_line;
         }
-        let mut group = A11yNode::new(row.id, A11yRole::Group).with_name(row.name.clone());
-        group.description.clone_from(&row.conflict);
-        let outer_nodes = std::mem::take(&mut self.nodes);
-        let mut x = self.left + names.map_or(0.0, |names| names + self.px(columns.gap));
+        let mut x = left + names.map_or(0.0, |names| names + gap);
         for (index, cell) in row.cells.iter().enumerate() {
             let rect = RectF::new(x, mid - cell_h[index] / 2.0, widths[index], cell_h[index]);
-            let (lines, line_heights, content) = &cells[index];
-            self.cell(cell, rect, lines, line_heights, *content);
-            x += widths[index] + self.px(columns.gap);
+            self.cell(cell, rect, &layouts[index]);
+            x += widths[index] + gap;
         }
-        if let Some(reset) = row.reset {
-            let right = self.left + names.unwrap_or(self.width);
-            let mid = if names.is_some() {
-                mid
-            } else {
-                name_top + name_h / 2.0
-            };
-            self.reset_button(reset, &row.name, PointF::new(right, mid));
-        }
-        group.children = std::mem::replace(&mut self.nodes, outer_nodes);
-        let height = inner + 2.0 * pad;
-        self.nodes
-            .push(group.with_bounds(RectF::new(self.left, top, self.width, height).round_out()));
+        let half = self.px(CHEVRON / 2.0);
+        let arrow = PointF::new(
+            rect.x + rect.width - self.px(ROW_SIDE) - half,
+            rect.center().y,
+        );
+        self.chevron(arrow, half, text_color::MUTED);
         let line = RectF::new(
             self.left,
             top + height - self.px(1.0),
             self.width,
             self.px(1.0),
         );
-        self.items.push(DrawItem::Fill {
-            shape: Shape::Rect(line),
-            paint: Paint::Solid(panel::LINE),
-        });
+        let mut node = A11yNode::new(row.id, A11yRole::Button).with_name(row.name.clone());
+        node.focusable = true;
+        node.clickable = true;
+        node.description.clone_from(&row.warning);
+        self.control(start, row.id, rect, self.px(CHOICE.radius), node);
+        if self.focus != Some(row.id) {
+            self.items.push(DrawItem::Fill {
+                shape: Shape::Rect(line),
+                paint: Paint::Solid(panel::LINE),
+            });
+        }
         self.y += height;
     }
 
-    /// The button that gives the action `name` its first controls, with the middle of its right
-    /// side at `right`.
-    fn reset_button(&mut self, id: WidgetId, name: &str, right: PointF) {
+    /// An arrow to the right, or to the left with a negative `half` width, around `center`.
+    fn chevron(&mut self, center: PointF, half: f32, color: Rgba) {
+        let (x, y) = (half * 0.6, half.abs() * 1.3);
+        let points = [
+            PathCmd::MoveTo(PointF::new(center.x - x, center.y - y)),
+            PathCmd::LineTo(PointF::new(center.x + x, center.y)),
+            PathCmd::LineTo(PointF::new(center.x - x, center.y + y)),
+        ];
+        self.line_drawing(points.into(), color);
+    }
+
+    fn line_drawing(&mut self, path: Vec<PathCmd>, color: Rgba) {
+        self.items.push(DrawItem::Stroke {
+            shape: Shape::Path(path),
+            stroke: Stroke {
+                cap: LineCap::Round,
+                join: LineJoin::Round,
+                ..Stroke::new(self.px(1.8), Paint::Solid(color))
+            },
+        });
+    }
+
+    /// The head of the page of an action: the button that goes back to the list, and the name.
+    pub fn page_head(&mut self, back: WidgetId, name: &str) {
         let start = self.items.len();
-        let size = self.px(RESET_SIDE);
-        let rect = RectF::new(right.x - size, right.y - size / 2.0, size, size);
-        self.items.extend(boxed(
-            rect,
-            size / 2.0,
-            Paint::Solid(rgba(0, 0, 0, 0.0)),
-            Some((self.px(1.0), panel::LINE_STRONG)),
-        ));
+        let side = self.px(42.0);
+        let top = self.abs(self.y);
+        let rect = RectF::new(self.left, top, side, side);
+        let radius = if self.hologram {
+            self.px(crate::hologram::RADIUS)
+        } else {
+            side / 2.0
+        };
+        let border = Some((self.px(1.0), panel::LINE_STRONG));
         self.items
-            .extend(reset_arrow(rect.center(), self.px(1.0), text_color::MUTED));
-        let mut node = A11yNode::new(id, A11yRole::Button).with_name(format!("{name}: reset"));
+            .extend(boxed(rect, radius, Paint::Solid(panel::P3), border));
+        let half = -self.px(6.0);
+        self.chevron(rect.center(), half, text_color::LIGHT);
+        let mut node =
+            A11yNode::new(back, A11yRole::Button).with_name(da_i18n::text("common-back"));
         node.focusable = true;
         node.clickable = true;
-        node.description = Some(da_i18n::text("options-reset-action").to_owned());
-        self.control(start, id, rect, size / 2.0, node);
+        self.control(start, back, rect, radius, node);
+        let x = rect.x + side + self.px(14.0);
+        let ink = Ink {
+            role: FontRole::UiStrong,
+            css: 20.0,
+            color: text_color::LIGHT,
+        };
+        let width = self.right() - x;
+        let height = self.rich_height(name, &[], ink, width);
+        self.y += (side - height).max(0.0) / 2.0;
+        self.rich_at(name, &[], ink, x, width);
+        self.y = self.y.max(top - self.origin + side);
+    }
+
+    /// The controls of an action, in rows that wrap.
+    pub fn chips(&mut self, list: &[Chip<'_>]) {
+        self.item();
+        let gap = self.px(CHIP_GAP);
+        let height = self.px(DIALOG_BUTTON.height);
+        let widths: Vec<f32> = list
+            .iter()
+            .map(|chip| self.chip_width(chip).min(self.width))
+            .collect();
+        let mut top = self.abs(self.y);
+        for (index, row) in flow(&widths, self.width, gap, None).iter().enumerate() {
+            if index > 0 {
+                top += height + gap;
+            }
+            let mut x = self.left;
+            for &at in row {
+                self.chip(&list[at], RectF::new(x, top, widths[at], height));
+                x += widths[at] + gap;
+            }
+        }
+        self.y = top + height - self.origin;
+    }
+
+    fn pieces_width(&self, pieces: &[Piece]) -> f32 {
+        let widths = pieces.iter().map(|piece| self.piece_size(piece).0);
+        widths.sum::<f32>() + self.px(3.0) * count(pieces.len().saturating_sub(1))
+    }
+
+    fn chip_width(&self, chip: &Chip<'_>) -> f32 {
+        let words = |label: &str, side: f32| {
+            self.text_width(label, FontRole::Ui, 16.0) + self.px(2.0 * side)
+        };
+        match chip {
+            Chip::Control { mark, state, .. } => {
+                let pieces = self.pieces_width(&mark.pieces);
+                let end = match state {
+                    ChipState::Own | ChipState::Still | ChipState::Asked => {
+                        self.px(4.0 + CROSS_WIDTH)
+                    }
+                    ChipState::Fixed => {
+                        let always = da_i18n::text("options-always");
+                        self.text_width(always, FontRole::Ui, 14.0) + self.px(10.0 + 14.0)
+                    }
+                };
+                self.px(14.0) + pieces + end
+            }
+            Chip::Add { label, .. } => words(label, 16.0) + self.px(20.0),
+            Chip::Wait { label, .. } => words(label, 18.0),
+            Chip::Empty(label) => words(label, 4.0),
+        }
+    }
+
+    fn chip(&mut self, chip: &Chip<'_>, rect: RectF) {
+        let start = self.items.len();
+        let radius = self.px(CHOICE.radius);
+        let mid = rect.center().y;
+        match chip {
+            Chip::Control { id, mark, state } => self.control_chip(*id, mark, *state, rect),
+            Chip::Add { id, label } => {
+                let half = self.px(0.5);
+                self.items.push(DrawItem::Fill {
+                    shape: round_rect(rect, radius),
+                    paint: Paint::Solid(Rgba { a: 0, ..panel::P2 }),
+                });
+                self.items.push(DrawItem::Stroke {
+                    shape: round_rect(inset(rect, half), radius - half),
+                    stroke: Stroke {
+                        dash: Some(Dash {
+                            on: self.px(4.0),
+                            off: self.px(3.0),
+                            offset: 0.0,
+                        }),
+                        ..Stroke::new(self.px(1.0), Paint::Solid(panel::LINE_DASHED))
+                    },
+                });
+                let (x, arm) = (rect.x + self.px(16.0 + 6.0), self.px(5.0));
+                let plus = vec![
+                    PathCmd::MoveTo(PointF::new(x - arm, mid)),
+                    PathCmd::LineTo(PointF::new(x + arm, mid)),
+                    PathCmd::MoveTo(PointF::new(x, mid - arm)),
+                    PathCmd::LineTo(PointF::new(x, mid + arm)),
+                ];
+                self.line_drawing(plus, text_color::LIGHT);
+                let x = x + self.px(14.0);
+                self.label(x, mid, label, 16.0, text_color::LIGHT);
+                let mut node = A11yNode::new(*id, A11yRole::Button).with_name(*label);
+                node.focusable = true;
+                node.clickable = true;
+                self.control(start, *id, rect, radius, node);
+            }
+            Chip::Wait { label, left } => {
+                let border = Some((self.px(2.0), gold::GOLD));
+                let fill = Paint::Solid(panel::LINE);
+                self.items.extend(boxed(rect, radius, fill, border));
+                self.items
+                    .push(DrawItem::PushClip(round_rect(rect, radius)));
+                let high = self.px(4.0);
+                let line = RectF::new(rect.x, rect.y + rect.height - high, rect.width * left, high);
+                self.items.push(DrawItem::Fill {
+                    shape: Shape::Rect(line),
+                    paint: Paint::Solid(gold::GOLD),
+                });
+                self.items.push(DrawItem::PopClip);
+                self.label(rect.x + self.px(18.0), mid, label, 16.0, gold::LIGHT);
+                self.label_node(label, rect);
+            }
+            Chip::Empty(label) => {
+                self.label(rect.x + self.px(4.0), mid, label, 16.0, ink::NO_ENTRY);
+                self.label_node(label, rect);
+            }
+        }
+    }
+
+    /// The box of one control: a press on its cross takes it from the action.
+    fn control_chip(&mut self, id: WidgetId, mark: &Mark, state: ChipState, rect: RectF) {
+        let start = self.items.len();
+        let radius = self.px(CHOICE.radius);
+        let mid = rect.center().y;
+        let color = match state {
+            ChipState::Asked => ink::NO_ENTRY,
+            ChipState::Fixed => panel::LINE,
+            ChipState::Own | ChipState::Still => panel::LINE_STRONG,
+        };
+        let border = Some((self.px(1.0), color));
+        let fill = Paint::Solid(panel::P1);
+        self.items.extend(boxed(rect, radius, fill, border));
+        let end = self.pieces(&mark.pieces, rect.x + self.px(14.0), mid);
+        if state == ChipState::Fixed {
+            let always = da_i18n::text("options-always");
+            self.label(end + self.px(10.0), mid, always, 14.0, text_color::MUTED);
+            self.label_node(&format!("{}: {always}", mark.name), rect);
+            return;
+        }
+        let cross_w = self.px(CROSS_WIDTH);
+        let x = rect.x + rect.width - cross_w / 2.0;
+        let arm = self.px(4.5);
+        let cross = vec![
+            PathCmd::MoveTo(PointF::new(x - arm, mid - arm)),
+            PathCmd::LineTo(PointF::new(x + arm, mid + arm)),
+            PathCmd::MoveTo(PointF::new(x + arm, mid - arm)),
+            PathCmd::LineTo(PointF::new(x - arm, mid + arm)),
+        ];
+        self.line_drawing(cross, text_color::MUTED);
+        if state != ChipState::Own {
+            self.label_node(&mark.name, rect);
+            return;
+        }
+        let name = da_i18n::text_with(
+            "options-remove-control",
+            &[("control", mark.name.as_str().into())],
+        );
+        let mut node = A11yNode::new(id, A11yRole::Button).with_name(name);
+        node.focusable = true;
+        node.clickable = true;
+        let hits = self.hits.len();
+        self.control(start, id, rect, radius, node);
+        // Only the cross takes a click: a click on the key itself changes nothing.
+        let cross = RectF::new(rect.x + rect.width - cross_w, rect.y, cross_w, rect.height);
+        if let Some(region) = self.hits.get_mut(hits)
+            && let Some(visible) = intersect(cross, self.view)
+        {
+            *region = hit(id, visible, self.z, None);
+        }
+    }
+
+    /// Words with the middle of their capitals at `mid`.
+    fn label(&mut self, x: f32, mid: f32, words: &str, css: f32, color: Rgba) {
+        let text = Text::new(&self.ctx, words, FontRole::Ui, css, color);
+        self.items.push(self.ctx.caps_text(x, mid, text));
+    }
+
+    /// Draws `pieces` from `x` in one line; gives their end.
+    fn pieces(&mut self, pieces: &[Piece], x: f32, mid: f32) -> f32 {
+        let gap = self.px(3.0);
+        let mut x = x;
+        for piece in pieces {
+            let (w, h) = self.piece_size(piece);
+            match piece {
+                Piece::Symbol(symbol) => {
+                    let items = self.ctx.symbol(symbol, RectF::new(x, mid - h / 2.0, w, h));
+                    self.items.extend(items);
+                }
+                Piece::Word(words, color) => {
+                    self.text(x + self.px(2.0), mid, words, FontRole::Ui, 13.0, *color);
+                }
+            }
+            x += w + gap;
+        }
+        x - gap
+    }
+
+    /// A text with the symbols of `marks` in the places of their characters
+    /// ([`mark_letter`]), wrapped.
+    pub fn rich(&mut self, words: &str, marks: &[Mark], ink: Ink) {
+        self.item();
+        self.rich_at(words, marks, ink, self.left, self.width);
+    }
+
+    /// The words of `words` in lines, each word with its width and the marks in it.
+    fn rich_lines<'w>(
+        &self,
+        words: &'w str,
+        marks: &[Mark],
+        ink: Ink,
+        width: f32,
+    ) -> Vec<Vec<(&'w str, f32)>> {
+        let words: Vec<(&str, f32)> = words
+            .split_whitespace()
+            .map(|word| (word, self.rich_width(word, marks, ink)))
+            .collect();
+        let widths: Vec<f32> = words.iter().map(|&(_, width)| width).collect();
+        flow(&widths, width, self.space_width(ink), None)
+            .into_iter()
+            .map(|line| line.into_iter().map(|at| words[at]).collect())
+            .collect()
+    }
+
+    fn space_width(&self, ink: Ink) -> f32 {
+        self.text_width("n n", ink.role, ink.css) - self.text_width("nn", ink.role, ink.css)
+    }
+
+    fn rich_width(&self, word: &str, marks: &[Mark], ink: Ink) -> f32 {
+        rich_parts(word, marks)
+            .map(|part| match part {
+                Ok(mark) => self.pieces_width(&mark.pieces),
+                Err(text) => self.text_width(text, ink.role, ink.css),
+            })
+            .sum()
+    }
+
+    fn rich_line_height(&self, line: &[(&str, f32)], marks: &[Mark], ink: Ink) -> f32 {
+        let symbols = line
+            .iter()
+            .flat_map(|(word, _)| rich_parts(word, marks))
+            .filter_map(Result::ok)
+            .flat_map(|mark| &mark.pieces)
+            .map(|piece| self.piece_size(piece).1 + self.px(6.0));
+        symbols.fold(self.px(ink.css * 1.4), f32::max)
+    }
+
+    pub fn rich_height(&self, words: &str, marks: &[Mark], ink: Ink, width: f32) -> f32 {
+        self.rich_lines(words, marks, ink, width)
+            .iter()
+            .map(|line| self.rich_line_height(line, marks, ink))
+            .sum()
+    }
+
+    fn rich_at(&mut self, words: &str, marks: &[Mark], ink: Ink, left: f32, width: f32) {
+        let space = self.space_width(ink);
+        let first = self.y;
+        for line in self.rich_lines(words, marks, ink, width) {
+            let height = self.rich_line_height(&line, marks, ink);
+            let mid = self.abs(self.y) + height / 2.0;
+            let mut x = left;
+            // The words between two symbols are one text, as in a line with no symbol.
+            let mut run = String::new();
+            let mut run_x = x;
+            for (index, (word, word_w)) in line.iter().enumerate() {
+                if index > 0 {
+                    x += space;
+                    run.push(' ');
+                }
+                let mut at = x;
+                for part in rich_parts(word, marks) {
+                    match part {
+                        Ok(mark) => {
+                            self.run(&mut run, run_x, mid, ink);
+                            at = self.pieces(&mark.pieces, at, mid);
+                            run_x = at;
+                        }
+                        Err(text) => {
+                            run.push_str(text);
+                            at += self.text_width(text, ink.role, ink.css);
+                        }
+                    }
+                }
+                x += word_w;
+            }
+            self.run(&mut run, run_x, mid, ink);
+            self.y += height;
+        }
+        let spoken: String = words
+            .chars()
+            .map(|letter| {
+                mark_of(marks, letter).map_or_else(|| letter.to_string(), |mark| mark.name.clone())
+            })
+            .collect();
+        let rect = RectF::new(left, self.abs(first), width, self.y - first);
+        self.label_node(&spoken, rect);
+    }
+
+    /// Draws the words of `run` from `x` and makes it empty. Its first space only moves it.
+    fn run(&mut self, run: &mut String, x: f32, mid: f32, ink: Ink) {
+        let words = run.trim_start();
+        if !words.is_empty() {
+            let moved = if words.len() < run.len() {
+                self.space_width(ink)
+            } else {
+                0.0
+            };
+            let text = Text::new(&self.ctx, words, ink.role, ink.css, ink.color);
+            self.items.push(self.ctx.caps_text(x + moved, mid, text));
+        }
+        run.clear();
+    }
+
+    /// A text in a box with a line all round it: it tells why something here cannot be done.
+    pub fn boxed_text(&mut self, words: &str) {
+        self.item();
+        let (pad_x, pad_y) = (self.px(16.0), self.px(12.0));
+        let ink = Ink {
+            role: FontRole::Ui,
+            css: 15.0,
+            color: text_color::LIGHT,
+        };
+        let width = self.width - 2.0 * pad_x;
+        let height = self.rich_height(words, &[], ink, width) + 2.0 * pad_y;
+        let rect = RectF::new(self.left, self.abs(self.y), self.width, height);
+        self.items.extend(boxed(
+            rect,
+            self.px(CHOICE.radius),
+            Paint::Solid(panel::P1),
+            Some((self.px(1.0), panel::LINE_STRONG)),
+        ));
+        self.y += pad_y;
+        self.rich_at(words, &[], ink, rect.x + pad_x, width);
+        self.y += pad_y;
+    }
+
+    /// A bar that tells what changed, with a button at its end.
+    pub fn result_bar(&mut self, words: &str, marks: &[Mark], button: &ButtonSpec<'_>) {
+        let pad = self.px(8.0);
+        let look = Self::sized(CHOICE);
+        let button_h = self.px(look.height);
+        let button_w = self.text_width(button.label, look.role, look.font) + self.px(2.0 * 18.0);
+        let ink = Ink {
+            role: FontRole::Ui,
+            css: 15.0,
+            color: text_color::LIGHT,
+        };
+        let left = self.left + self.px(16.0);
+        let width = self.right() - pad - button_w - self.px(12.0) - left;
+        let text_h = self.rich_height(words, marks, ink, width);
+        let height = text_h.max(button_h) + 2.0 * pad;
+        let rect = RectF::new(self.left, self.abs(self.y), self.width, height);
+        self.items.extend(boxed(
+            rect,
+            self.px(CHOICE.radius),
+            Paint::Solid(panel::P1),
+            Some((self.px(1.0), panel::LINE_STRONG)),
+        ));
+        let mid = rect.center().y;
+        self.y += (height - text_h) / 2.0;
+        self.rich_at(words, marks, ink, left, width);
+        let place = RectF::new(
+            self.right() - pad - button_w,
+            mid - button_h / 2.0,
+            button_w,
+            button_h,
+        );
+        self.button(button, place, CHOICE);
+        self.y = rect.y - self.origin + height;
     }
 
     /// The pieces of a cell in lines of at most `width`: the pieces of each line, the
     /// height of each line, and the whole height (gap 3 px).
-    fn cell_layout(&self, pieces: &[Piece], width: f32) -> (Vec<Vec<usize>>, Vec<f32>, f32) {
+    fn cell_layout(&self, pieces: &[Piece], width: f32) -> CellLines {
         let sizes: Vec<(f32, f32)> = pieces.iter().map(|piece| self.piece_size(piece)).collect();
         let widths: Vec<f32> = sizes.iter().map(|&(w, _)| w).collect();
         let lines = flow(&widths, width, self.px(3.0), None);
@@ -1067,9 +1564,13 @@ impl<'c> Body<'c> {
             .iter()
             .map(|line| line.iter().map(|&at| sizes[at].1).fold(0.0, f32::max))
             .collect();
-        let total =
+        let height =
             heights.iter().sum::<f32>() + self.px(3.0) * count(lines.len().saturating_sub(1));
-        (lines, heights, total)
+        CellLines {
+            lines,
+            heights,
+            height,
+        }
     }
 
     fn piece_size(&self, piece: &Piece) -> (f32, f32) {
@@ -1082,88 +1583,30 @@ impl<'c> Body<'c> {
         }
     }
 
-    fn cell(
-        &mut self,
-        cell: &CellSpec,
-        rect: RectF,
-        lines: &[Vec<usize>],
-        heights: &[f32],
-        content: f32,
-    ) {
-        let start = self.items.len();
-        let border = if cell.waiting {
-            gold::GOLD
-        } else if cell.conflict {
+    fn cell(&mut self, cell: &CellSpec, rect: RectF, layout: &CellLines) {
+        let border = if cell.conflict {
             ink::NO_ENTRY
         } else {
             panel::LINE_STRONG
         };
-        let fill = if cell.waiting { panel::LINE } else { panel::P1 };
         self.items.extend(boxed(
             rect,
             self.px(8.0),
-            Paint::Solid(fill),
+            Paint::Solid(panel::P1),
             Some((self.px(1.0), border)),
         ));
-        let gap = self.px(3.0);
-        let mut top = rect.center().y - content / 2.0;
-        for (line, &line_h) in lines.iter().zip(heights) {
-            let sizes: Vec<(f32, f32)> = line
-                .iter()
-                .map(|&at| self.piece_size(&cell.pieces[at]))
-                .collect();
-            let width = sizes.iter().map(|&(w, _)| w).sum::<f32>()
-                + gap * count(line.len().saturating_sub(1));
-            let mut x = rect.center().x - width / 2.0;
-            let mid = top + line_h / 2.0;
-            for (&at, &(w, h)) in line.iter().zip(&sizes) {
-                match &cell.pieces[at] {
-                    Piece::Symbol(symbol) => {
-                        let items = self.ctx.symbol(symbol, RectF::new(x, mid - h / 2.0, w, h));
-                        self.items.extend(items);
-                    }
-                    Piece::Word(words, color) => {
-                        self.text(x + self.px(2.0), mid, words, FontRole::Ui, 13.0, *color);
-                    }
-                }
-                x += w + gap;
-            }
-            top += line_h + gap;
+        let mut top = rect.center().y - layout.height / 2.0;
+        for (line, &line_h) in layout.lines.iter().zip(&layout.heights) {
+            let pieces: Vec<Piece> = line.iter().map(|&at| cell.pieces[at].clone()).collect();
+            let x = rect.center().x - self.pieces_width(&pieces) / 2.0;
+            self.pieces(&pieces, x, top + line_h / 2.0);
+            top += line_h + self.px(3.0);
         }
-        let mut node = A11yNode::new(cell.id, A11yRole::Button).with_name(cell.label.clone());
-        node.focusable = true;
-        node.clickable = true;
-        node.toggled = Some(cell.waiting);
-        self.control(start, cell.id, rect, self.px(8.0), node);
     }
 
-    /// The foot of the Controls tab: a muted hint and the Reset all button.
-    pub fn foot(&mut self, hint: &str, reset: &ButtonSpec<'_>) {
-        self.item();
-        self.space(4.0);
-        let look = Self::sized(RESET_ALL);
-        let button_w =
-            self.text_width(reset.label, look.role, look.font) + self.px(2.0 * look.pad_x + 2.0);
-        let room = (self.width - button_w - self.px(12.0)).max(1.0);
-        let lines = self.wrap(hint, FontRole::Ui, 13.0, room);
-        let line_h = self.line(13.0);
-        let button_h = self.px(look.height);
-        let height = button_h.max(line_h * count(lines.len()));
-        let top = self.abs(self.y);
-        let mut mid = top + (height - line_h * count(lines.len())) / 2.0 + line_h / 2.0;
-        for line in &lines {
-            self.text(self.left, mid, line, FontRole::Ui, 13.0, text_color::MUTED);
-            mid += line_h;
-        }
-        self.label_node(hint, RectF::new(self.left, top, room, height));
-        let rect = RectF::new(
-            self.right() - button_w,
-            top + (height - button_h) / 2.0,
-            button_w,
-            button_h,
-        );
-        self.button(reset, rect, RESET_ALL);
-        self.y += height;
+    /// A button as wide as the content.
+    pub fn wide_button(&mut self, button: &ButtonSpec<'_>) {
+        self.buttons(&[*button], CHOICE, Some(1));
     }
 
     /// `.options-links`: 22 px under the tab, a line, then the buttons to the dialogs.
@@ -1256,40 +1699,25 @@ fn flow(widths: &[f32], width: f32, gap: f32, columns: Option<usize>) -> Vec<Vec
     rows
 }
 
-/// An arrow that turns to the left, around `center`: no font of the app has this character.
-/// `px` is one CSS px.
-fn reset_arrow(center: PointF, px: f32, color: Rgba) -> Vec<DrawItem> {
-    const RADIUS: f32 = 5.0;
-    const HEAD: f32 = 3.6;
-    let point = |x: f32, y: f32| PointF::new(center.x + x * px, center.y + y * px);
-    let turn = (0_u8..=21).map(|step| {
-        let angle = (180.0 - 15.0 * f32::from(step)).to_radians();
-        point(RADIUS * angle.cos(), RADIUS * angle.sin())
-    });
-    let tip = point(-4.6, -2.2);
-    let head = [
-        PointF::new(tip.x, tip.y - HEAD * px),
-        tip,
-        PointF::new(tip.x + HEAD * px, tip.y),
-    ];
-    let line = |points: Vec<PointF>| DrawItem::Stroke {
-        shape: Shape::Path(
-            points
-                .into_iter()
-                .enumerate()
-                .map(|(at, to)| match at {
-                    0 => PathCmd::MoveTo(to),
-                    _ => PathCmd::LineTo(to),
-                })
-                .collect(),
-        ),
-        stroke: Stroke {
-            cap: LineCap::Round,
-            join: LineJoin::Round,
-            ..Stroke::new(1.5 * px, Paint::Solid(color))
-        },
-    };
-    vec![line(turn.chain([tip]).collect()), line(head.into())]
+/// The parts of a word of [`Body::rich`]: a mark, or the letters up to the next one.
+fn rich_parts<'w, 'm>(
+    word: &'w str,
+    marks: &'m [Mark],
+) -> impl Iterator<Item = Result<&'m Mark, &'w str>> {
+    let mut rest = word;
+    std::iter::from_fn(move || {
+        let first = rest.chars().next()?;
+        if let Some(mark) = mark_of(marks, first) {
+            rest = &rest[first.len_utf8()..];
+            return Some(Ok(mark));
+        }
+        let end = rest
+            .find(|letter| mark_of(marks, letter).is_some())
+            .unwrap_or(rest.len());
+        let (text, after) = rest.split_at(end);
+        rest = after;
+        Some(Err(text))
+    })
 }
 
 /// Greedy word wrap of `words` in lines of at most `width`.

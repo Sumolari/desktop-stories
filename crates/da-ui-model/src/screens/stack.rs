@@ -191,7 +191,7 @@ impl ScreenStack {
     ///   moves the focus); scroll, page and section actions go to it.
     /// - Options: Options closes it.
     /// - Text, Dialog and Capture: no action. The dialogs take gamepad Continue and Close
-    ///   themselves (rule R1, [`crate::dialogs::dialog_answer_for_chord`]).
+    ///   themselves (rule R1, [`crate::dialogs::dialog_key`]).
     pub fn ui_action<C: ScreenCore + ?Sized>(
         &mut self,
         core: &mut C,

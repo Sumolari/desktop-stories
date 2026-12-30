@@ -8,38 +8,17 @@
 
 use std::time::Duration;
 
+use da_formats::GameKind;
 use da_frontend::Play;
 
+use crate::save_name::{NameClock, SaveKind, save_name};
 use crate::ui::HostRequest;
-
-const PREFIX: &str = "AUTO";
-const EXTENSION: &str = ".WLD";
-const DIGITS: usize = 8;
 
 /// The time between two writes.
 const INTERVAL: Duration = Duration::from_secs(5);
 /// The world file takes about 3 ms on the Apple TV HD: a frame with nothing to draw makes it,
 /// unless the frames drew for this long.
 const LATEST: Duration = Duration::from_secs(15);
-
-/// The name of a save is that of an autosave.
-#[must_use]
-pub fn is_autosave(name: &str) -> bool {
-    let upper = name.to_ascii_uppercase();
-    upper
-        .strip_prefix(PREFIX)
-        .and_then(|rest| rest.strip_suffix(EXTENSION))
-        .is_some_and(|digits| {
-            digits.len() == DIGITS && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
-        })
-}
-
-/// The name of an autosave from a random number. Two devices with the same saves in iCloud
-/// must not take the same name, so the names do not count up.
-#[must_use]
-pub fn autosave_name(random: u64) -> String {
-    format!("{PREFIX}{:08X}{EXTENSION}", random & 0xFFFF_FFFF)
-}
 
 /// What the frame has to do besides the autosave.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,7 +36,7 @@ pub trait KeptGame {
     fn is_won(&self) -> bool;
     fn take_left(&mut self) -> Option<Vec<u8>>;
     fn file(&self) -> Option<Vec<u8>>;
-    fn random(&self) -> Option<u64>;
+    fn game(&self) -> GameKind;
 }
 
 impl KeptGame for Play {
@@ -77,8 +56,8 @@ impl KeptGame for Play {
         self.world_file_now()
     }
 
-    fn random(&self) -> Option<u64> {
-        self.random_number()
+    fn game(&self) -> GameKind {
+        self.game_kind()
     }
 }
 
@@ -98,13 +77,18 @@ pub struct Autosave {
     /// The bytes of the last write.
     kept: Vec<u8>,
     last: Duration,
-    names_made: u64,
+    clock: NameClock,
+    last_name: String,
 }
 
 impl Autosave {
     /// Autosaves are off until this call: tests and benchmarks leave no files.
     pub const fn turn_on(&mut self) {
         self.on = true;
+    }
+
+    pub const fn set_clock(&mut self, clock: NameClock) {
+        self.clock = clock;
     }
 
     /// Another program changed the file of the game in play (the same saves on two devices):
@@ -163,11 +147,15 @@ impl Autosave {
             return None;
         }
         self.kept.clone_from(&bytes);
-        let names_made = &mut self.names_made;
+        let (clock, last_name) = (self.clock, &mut self.last_name);
         let file = self.file.get_or_insert_with(|| {
-            *names_made += 1;
+            let now = clock.local_seconds();
+            let name = save_name(play.game(), SaveKind::Automatic, now, |name| {
+                name == last_name.as_str()
+            });
+            last_name.clone_from(&name);
             AutosaveFile {
-                name: autosave_name(play.random().unwrap_or(*names_made)),
+                name,
                 modified_ms: None,
             }
         });
@@ -189,7 +177,6 @@ mod tests {
         won: bool,
         left: Option<Vec<u8>>,
         file: Option<Vec<u8>>,
-        random: std::cell::Cell<u64>,
     }
 
     impl Fake {
@@ -217,14 +204,13 @@ mod tests {
             self.file.clone()
         }
 
-        fn random(&self) -> Option<u64> {
-            self.random.set(self.random.get() + 1);
-            Some(self.random.get())
+        fn game(&self) -> GameKind {
+            GameKind::Yoda
         }
     }
 
-    const FIRST: &str = "AUTO00000001.WLD";
-    const SECOND: &str = "AUTO00000002.WLD";
+    const FIRST: &str = "Yoda Stories autosave 1970-01-01 00.00.00.WLD";
+    const SECOND: &str = "Yoda Stories autosave 1970-01-01 00.00.01.WLD";
 
     fn started() -> (Autosave, Fake) {
         let (mut autosave, mut play) = (Autosave::default(), Fake::default());
@@ -248,16 +234,6 @@ mod tests {
             name: name.to_owned(),
             bytes: vec![byte],
             modified_ms: None,
-        }
-    }
-
-    #[test]
-    fn autosaves_have_their_own_names() {
-        assert!(is_autosave(&autosave_name(0)));
-        assert!(is_autosave(&autosave_name(u64::MAX)));
-        assert!(is_autosave("auto0000beef.wld"));
-        for name in ["SAVE0001.WLD", "AUTO1.WLD", "AUTO0000000G.WLD", "AUTO.WLD"] {
-            assert!(!is_autosave(name), "{name}");
         }
     }
 

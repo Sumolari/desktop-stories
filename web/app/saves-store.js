@@ -37,6 +37,9 @@ function then(work, log) {
   return queue;
 }
 
+/** The time zone of the browser, in minutes east of UTC. */
+export const utcOffsetMinutes = () => -new Date().getTimezoneOffset();
+
 /** All saves of the page, in no order. */
 export async function readSaves() {
   await queue;
@@ -80,7 +83,7 @@ export function serveSaveRequest(game, request, { log, done }) {
           const picture = save.pictureModified === save.modified && save.picture ? save.picture : new Uint8Array();
           game.ui_saves_add(save.name, save.modified, save.bytes, picture);
         }
-        game.ui_saves_end(-new Date().getTimezoneOffset());
+        game.ui_saves_end(utcOffsetMinutes());
         done();
       }, log);
       return true;

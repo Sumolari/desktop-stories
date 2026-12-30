@@ -400,6 +400,7 @@ pub enum Request {
 #[derive(Debug, Clone, Copy, Default)]
 struct Modifiers {
     ctrl: bool,
+    alt: bool,
     shift: bool,
 }
 
@@ -1164,6 +1165,10 @@ impl Play {
     /// [`da_engine::controls::Controls::inactive`]).
     pub fn set_window_active(&mut self, active: bool, time: Duration) {
         self.window_active = active;
+        if !active {
+            // The window that takes the focus, as with Alt+Tab, gets the up of these keys.
+            self.modifiers = Modifiers::default();
+        }
         if let Some(session) = &mut self.session {
             let outcomes = session.advance_to(&self.game, time);
             self.report(&outcomes);
@@ -1206,6 +1211,9 @@ impl Play {
         }
         if matches!(code, Some(KeyCode::ShiftLeft | KeyCode::ShiftRight)) {
             self.modifiers.shift = change == Change::Down;
+        }
+        if matches!(code, Some(KeyCode::AltLeft | KeyCode::AltRight)) {
+            self.modifiers.alt = change == Change::Down;
         }
         self.chord_key_change(device, code, character, change, time);
         if self.dialog.is_some() {

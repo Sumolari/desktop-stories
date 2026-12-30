@@ -172,6 +172,10 @@ pub struct Close<'a> {
 
 /// The frame of one dialog.
 #[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is one separate part of the look"
+)]
 pub struct Sheet<'a> {
     /// The id of the dialog node and of the layer hit region.
     pub id: WidgetId,
@@ -203,6 +207,8 @@ pub struct Sheet<'a> {
     pub anchor: Option<RectF>,
     /// Items over the blur and under the panel: the button of [`Sheet::anchor`].
     pub above_backdrop: &'a [DrawItem],
+    /// A popup only: it shows in the middle of the window, as a question over a sheet.
+    pub middle: bool,
 }
 
 /// The gap between the anchor button and its popover, in CSS px: the chevron takes most of
@@ -237,6 +243,7 @@ impl<'a> Sheet<'a> {
             z: 1000,
             anchor: None,
             above_backdrop: &[],
+            middle: false,
         }
     }
 }
@@ -820,7 +827,7 @@ impl Builder<'_, '_> {
             )]
             let vh = self.ctx.layout.viewport.height as f32 / self.ctx.units();
             vh - height
-        } else if self.ctx.on_tv() {
+        } else if self.ctx.on_tv() || self.sheet.middle {
             #[expect(
                 clippy::cast_possible_truncation,
                 reason = "screen coordinates fit in f32"

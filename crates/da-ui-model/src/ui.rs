@@ -102,6 +102,7 @@ use crate::input::remote::{RemoteCommand, RemoteContext, RemoteInput, Thumb};
 use crate::input::to_core::CoreInput;
 use crate::input::{InputEvent, Mods};
 use crate::layout::{Layout, Viewport, WindowLayout, window_layout};
+use crate::save_name::NameClock;
 use crate::saves::{ChosenSave, SavePicture};
 use crate::screens::dialog_view::SaveExport;
 use crate::screens::files::Given;
@@ -638,6 +639,12 @@ impl Ui {
         self.autosave.turn_on();
     }
 
+    /// The clock for the names of the files that the game writes. Call it before the first frame.
+    pub fn set_name_clock(&mut self, clock: NameClock) {
+        self.autosave.set_clock(clock);
+        self.modal.dialogs.saves_mut().set_clock(clock);
+    }
+
     /// The requests of the autosave: call it after each frame.
     pub fn autosave(
         &mut self,
@@ -851,7 +858,8 @@ impl Ui {
                 }
             }
         }
-        let poll = self.screen_pad(play, poll, buttons, axes, time);
+        let remote = self.pad_family(id).remote().is_some();
+        let poll = self.screen_pad(play, poll, buttons, axes, remote, time);
         self.core_input.gamepad_to_core(play, &poll);
     }
 
@@ -942,6 +950,7 @@ impl Ui {
             self.banner = None;
         }
         self.end_seed_copied(time);
+        self.tick_options(time);
     }
 
     /// Runs the game to `time` and makes the frame.
@@ -1606,6 +1615,7 @@ impl Ui {
             repeat,
             modifiers: da_frontend::KeyModifiers {
                 ctrl: mods.ctrl,
+                alt: mods.alt,
                 shift: mods.shift,
             },
         };

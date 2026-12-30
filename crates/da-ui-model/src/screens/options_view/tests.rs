@@ -6,7 +6,7 @@ use std::time::Duration;
 use da_frontend::{
     BindingTable, Chord, Language, LanguageChoice, Synthesizer, Toggle, Toggles, UiAction, Volume,
 };
-use da_input::{Control, ControlKind, GamepadButton, KeyCode};
+use da_input::{Control, ControlKind, KeyCode};
 
 use super::*;
 use crate::hud::{HudPainter, Symbol};
@@ -194,6 +194,7 @@ fn build_connected(
         values: &values,
         table: &core.table,
         key_style: KeyStyle::Names,
+        input: InputKind::Mouse,
         connected,
         sound_font_note: None,
         automatic_language: Language::English,
@@ -234,13 +235,6 @@ fn find_role<'a>(node: &'a A11yNode, role: A11yRole, out: &mut Vec<&'a A11yNode>
     for child in &node.children {
         find_role(child, role, out);
     }
-}
-
-fn action_index(action: UiAction) -> u64 {
-    UiAction::ALL
-        .iter()
-        .position(|&a| a == action)
-        .expect("an action") as u64
 }
 
 fn go_to_tab(page: &mut OptionsPage, core: &mut FakeCore, tab: OptionsTab) -> PageOut {
@@ -421,53 +415,60 @@ fn the_links_open_the_dialogs_and_close_closes() {
     );
 }
 
-#[test]
-fn a_key_capture_eats_its_press_down_repeat_and_up() {
+const NOWHERE: PointF = PointF::new(0.0, 0.0);
+
+/// The page of `action`, after a click on its row.
+fn page_of(action: UiAction) -> (FakeCore, OptionsPage) {
     let mut core = FakeCore::default();
     let (mut page, _) = open(&core);
     go_to_tab(&mut page, &mut core, OptionsTab::Controls);
-    let cell = WidgetId(ids::KEY_CELL_FIRST + action_index(UiAction::Interact));
-    page.click(&mut core, cell, PointF::new(0.0, 0.0));
+    page.click(&mut core, editor::row_id(action), NOWHERE);
+    assert_eq!(page.logic().editing(), Some(action));
+    build(&mut page, &core);
+    (core, page)
+}
+
+fn tap(page: &mut OptionsPage, core: &mut FakeCore, key: KeyCode) -> OptionsInput {
+    let input = page.key(core, &ScreenKey::down(key));
+    page.key(core, &ScreenKey::up(key));
+    build(page, core);
+    input
+}
+
+fn key_chord(code: KeyCode) -> Chord {
+    Chord::new(Control::Key(code))
+}
+
+#[test]
+fn a_key_capture_eats_its_press_down_repeat_and_up() {
+    let (mut core, mut page) = page_of(UiAction::Interact);
+    assert_eq!(page.focus(), Some(ids::ADD_KEY));
+    page.click(&mut core, ids::ADD_KEY, NOWHERE);
     assert_eq!(page.context(), ScreenContext::Capture);
     let out = build(&mut page, &core);
-    assert_eq!(
-        find(&out.node, cell).and_then(|node| node.toggled),
-        Some(true),
-        "the cell waits"
-    );
-    // Esc while Options is on top would close it; during the capture it is a key like
-    // the others, so use Q.
-    assert_eq!(
-        page.key(&mut core, &ScreenKey::down(KeyCode::KeyQ)),
-        OptionsInput::Used
-    );
-    let q = Chord::new(Control::Key(KeyCode::KeyQ));
-    assert_eq!(
-        core.table
-            .chords_of_kind(UiAction::Interact, ControlKind::Keyboard)
-            .next(),
-        Some(q)
-    );
+    assert_eq!(out.focus, None, "the next key is not for a button");
+    assert!(find(&out.node, ids::CANCEL_WAIT).is_some());
+    assert!(find(&out.node, ids::ADD_PAD).is_none());
+    page.key(&mut core, &ScreenKey::down(KeyCode::KeyK));
+    let k = key_chord(KeyCode::KeyK);
+    assert!(core.table.chords(UiAction::Interact).contains(&k));
     assert_eq!(page.context(), ScreenContext::Options);
+    assert_eq!(page.focus(), Some(ids::DONE));
     // The repeat and the release go nowhere, also after Options closed.
     let repeat = ScreenKey {
         repeat: true,
-        ..ScreenKey::down(KeyCode::KeyQ)
+        ..ScreenKey::down(KeyCode::KeyK)
     };
     assert_eq!(page.key(&mut core, &repeat), OptionsInput::Used);
     page.hidden();
     assert!(page.eats_key(&mut core, &repeat));
-    assert!(page.eats_key(&mut core, &ScreenKey::up(KeyCode::KeyQ)));
-    assert!(!page.eats_key(&mut core, &ScreenKey::down(KeyCode::KeyQ)));
+    assert!(page.eats_key(&mut core, &ScreenKey::up(KeyCode::KeyK)));
+    assert!(!page.eats_key(&mut core, &ScreenKey::down(KeyCode::KeyK)));
 }
 
 #[test]
 fn enter_that_starts_a_capture_does_not_end_it() {
-    let mut core = FakeCore::default();
-    let (mut page, _) = open(&core);
-    go_to_tab(&mut page, &mut core, OptionsTab::Controls);
-    let cell = WidgetId(ids::KEY_CELL_FIRST + action_index(UiAction::Attack));
-    page.a11y_action(&mut core, &A11yAction::Focus(cell));
+    let (mut core, mut page) = page_of(UiAction::Attack);
     page.key(&mut core, &ScreenKey::down(KeyCode::Enter));
     assert!(page.logic().capture.is_capturing());
     page.key(&mut core, &ScreenKey::up(KeyCode::Enter));
@@ -475,83 +476,197 @@ fn enter_that_starts_a_capture_does_not_end_it() {
         page.logic().capture.is_capturing(),
         "the release of Enter is not a chord"
     );
-    page.key(&mut core, &ScreenKey::down(KeyCode::KeyJ));
+    tap(&mut page, &mut core, KeyCode::Escape);
     assert!(!page.logic().capture.is_capturing());
-    assert!(
-        core.table
-            .chords(UiAction::Attack)
-            .contains(&Chord::new(Control::Key(KeyCode::KeyJ)))
-    );
+    assert_eq!(page.logic().editing(), Some(UiAction::Attack));
+    assert_eq!(page.focus(), Some(ids::ADD_KEY));
 }
 
 #[test]
 fn a_gamepad_capture_eats_its_button_until_the_release() {
-    let mut core = FakeCore::default();
-    let (mut page, _) = open(&core);
-    go_to_tab(&mut page, &mut core, OptionsTab::Controls);
+    let (mut core, mut page) = page_of(UiAction::Help);
     let rest = PadState {
         buttons: vec![false; 17],
         axes: vec![0.0; 4],
     };
-    assert_eq!(page.gamepad(&mut core, 0, &rest), Vec::<PadControl>::new());
-    let cell = WidgetId(ids::PAD_CELL_FIRST + action_index(UiAction::Attack));
-    page.click(&mut core, cell, PointF::new(0.0, 0.0));
+    assert_eq!(page.gamepad(&mut core, 0, &rest, false), []);
+    page.click(&mut core, ids::ADD_PAD, NOWHERE);
     assert!(page.capturing_gamepad());
     let mut pressed = rest.clone();
-    pressed.buttons[3] = true;
-    assert_eq!(
-        page.gamepad(&mut core, 0, &pressed),
-        [PadControl::Button(3)]
-    );
+    pressed.buttons[8] = true;
+    let eaten = [PadControl::Button(8)];
+    assert_eq!(page.gamepad(&mut core, 0, &pressed, false), eaten);
     assert!(!page.capturing_gamepad());
-    let north = Chord::new(Control::Gamepad(GamepadButton::North));
-    assert!(core.table.chords(UiAction::Attack).contains(&north));
-    assert_eq!(
-        page.gamepad(&mut core, 0, &pressed),
-        [PadControl::Button(3)],
-        "held"
+    let out = build(&mut page, &core);
+    assert_eq!(out.node.id, ids::QUESTION);
+    assert_eq!(page.gamepad(&mut core, 0, &pressed, false), eaten, "held");
+    assert_eq!(page.gamepad(&mut core, 0, &rest, false), []);
+}
+
+/// The question is the only thing that the player can use while it shows.
+#[test]
+fn a_key_with_another_use_asks_and_undo_is_beside_the_rows() {
+    let (mut core, mut page) = page_of(UiAction::Attack);
+    let first = core.table.clone();
+    page.click(&mut core, ids::ADD_KEY, NOWHERE);
+    tap(&mut page, &mut core, KeyCode::KeyF);
+    let out = build(&mut page, &core);
+    assert!(out.question.is_some());
+    assert_eq!(out.focus, Some(ids::QUESTION_CANCEL));
+    let answers = [ids::QUESTION_RED, ids::QUESTION_OTHER, ids::QUESTION_CANCEL];
+    assert_eq!(page.focus_order(), answers);
+    assert!(
+        out.hits
+            .iter()
+            .all(|hit| hit.id == ids::QUESTION || answers.contains(&hit.id))
     );
+    page.next_tab(&mut core, true);
+    assert_eq!(page.logic().tab, OptionsTab::Controls);
+    tap(&mut page, &mut core, KeyCode::ArrowUp);
+    assert_eq!(page.focus(), Some(ids::QUESTION_OTHER));
+    page.activate_focus(&mut core);
+    assert!(page.logic().capture.is_capturing(), "another key");
+    tap(&mut page, &mut core, KeyCode::KeyF);
+    tap(&mut page, &mut core, KeyCode::Escape);
+    assert_eq!(page.focus(), Some(ids::ADD_KEY));
+    assert_eq!(core.table, first);
+
+    page.click(&mut core, ids::ADD_KEY, NOWHERE);
+    tap(&mut page, &mut core, KeyCode::KeyF);
+    page.click(&mut core, ids::QUESTION_RED, NOWHERE);
+    build(&mut page, &core);
+    assert_eq!(page.focus(), Some(ids::DONE));
+    page.activate_focus(&mut core);
+    let out = build(&mut page, &core);
+    let row = editor::row_id(UiAction::Attack);
+    assert_eq!(out.focus, Some(row));
+    let shown = page.places.iter().find(|place| place.id == row);
+    let shown = shown.expect("the row");
+    assert!(shown.top >= page.scroll.offset());
+    assert!(shown.bottom <= page.scroll.offset() + page.area.height);
+    let lost = find(&out.node, editor::row_id(UiAction::UseItem)).expect("the other row");
     assert_eq!(
-        page.gamepad(&mut core, 0, &rest),
-        Vec::<PadControl>::new(),
-        "released"
+        lost.description.as_deref(),
+        Some("No key. Choose one here.")
     );
+    tap(&mut page, &mut core, KeyCode::ArrowRight);
+    assert_eq!(page.focus(), Some(ids::UNDO));
+    page.activate_focus(&mut core);
+    let out = build(&mut page, &core);
+    assert_eq!((out.focus, &core.table), (Some(row), &first));
+    assert!(find(&out.node, ids::UNDO).is_none());
 }
 
 #[test]
-fn a_conflict_shows_in_the_row_and_reset_clears_it() {
+fn the_page_of_an_action_goes_up_and_down_over_all_its_buttons() {
+    let (mut core, mut page) = page_of(UiAction::Attack);
+    page.click(&mut core, ids::ADD_KEY, NOWHERE);
+    tap(&mut page, &mut core, KeyCode::KeyK);
+    let mut down = Vec::new();
+    page.focus = Some(ids::BACK);
+    for _ in 0..4 {
+        down.push(page.focus().expect("a focus").0);
+        tap(&mut page, &mut core, KeyCode::ArrowDown);
+    }
+    let kinds = [
+        ids::BACK.0,
+        ids::KEY_CHIP_FIRST,
+        ids::PAD_CHIP_FIRST,
+        ids::RESET_ONE.0,
+    ];
+    assert_eq!(down, kinds);
+    for _ in 0..5 {
+        tap(&mut page, &mut core, KeyCode::ArrowUp);
+    }
+    assert_eq!(page.focus(), Some(ids::BACK));
+    assert_eq!(page.back(&core), OptionsInput::Used);
+    assert_eq!(page.focus(), Some(editor::row_id(UiAction::Attack)));
+    assert_eq!(page.back(&core), OptionsInput::Close);
+}
+
+#[test]
+fn the_last_key_can_go_and_a_reset_brings_the_first_ones() {
+    let (mut core, mut page) = page_of(UiAction::Attack);
+    let keys = core
+        .table
+        .chords_of_kind(UiAction::Attack, ControlKind::Keyboard)
+        .count();
+    for _ in 0..keys {
+        page.click(&mut core, WidgetId(ids::KEY_CHIP_FIRST), NOWHERE);
+        build(&mut page, &core);
+    }
+    assert_eq!(page.focus(), Some(ids::ADD_KEY));
+    let out = build(&mut page, &core);
+    let mut labels = Vec::new();
+    find_role(&out.node, A11yRole::Label, &mut labels);
+    let texts: Vec<_> = labels.iter().filter_map(|l| l.name.as_deref()).collect();
+    assert!(texts.contains(&"No key"), "{texts:?}");
+    assert!(texts.contains(&"You can still attack with the gamepad."));
+    page.click(&mut core, ids::RESET_ONE, NOWHERE);
+    build(&mut page, &core);
+    page.click(&mut core, ids::QUESTION_RED, NOWHERE);
+    let out = build(&mut page, &core);
+    assert_eq!(out.focus, Some(ids::DONE));
+    assert!(core.table.is_default(UiAction::Attack));
+    let reset = find(&out.node, ids::RESET_ONE).expect("the button");
+    assert!(reset.disabled, "nothing to reset");
+}
+
+/// Esc and the Menu button open Settings, whatever the player changes.
+#[test]
+fn the_fixed_controls_of_settings_have_no_cross() {
+    let (mut core, mut page) = page_of(UiAction::Options);
+    let escape = WidgetId(ids::KEY_CHIP_FIRST);
+    let out = build(&mut page, &core);
+    assert!(find(&out.node, escape).is_none());
+    page.click(&mut core, escape, NOWHERE);
+    let chords = core.table.chords(UiAction::Options);
+    assert!(chords.contains(&key_chord(KeyCode::Escape)));
+}
+
+#[test]
+fn close_asks_when_an_action_lost_all_its_controls() {
+    let (mut core, mut page) = page_of(UiAction::Help);
+    while !core.table.chords(UiAction::Help).is_empty() {
+        page.click(&mut core, WidgetId(ids::KEY_CHIP_FIRST), NOWHERE);
+        page.click(&mut core, WidgetId(ids::PAD_CHIP_FIRST), NOWHERE);
+    }
+    tap(&mut page, &mut core, KeyCode::Escape);
+    let close = page.click(&mut core, ids::CLOSE, NOWHERE);
+    assert_eq!(close, OptionsInput::Used);
+    let out = build(&mut page, &core);
+    assert_eq!(out.focus, Some(ids::QUESTION_CANCEL));
+    let escape = tap(&mut page, &mut core, KeyCode::Escape);
+    assert_eq!(escape, OptionsInput::Used, "back to the list");
+    page.click(&mut core, ids::CLOSE, NOWHERE);
+    let keep = page.click(&mut core, ids::QUESTION_CANCEL, NOWHERE);
+    assert_eq!(keep, OptionsInput::Close);
+    assert_eq!(core.table.chords(UiAction::Help), []);
+}
+
+#[test]
+fn a_conflict_shows_in_the_row_and_reset_all_clears_it_after_a_question() {
     let mut core = FakeCore::default();
     let (mut page, _) = open(&core);
-    let attack = core.table.chords(UiAction::Attack).to_vec();
-    let space = attack
-        .iter()
-        .copied()
-        .find(|chord| matches!(chord.control, Control::Key(_)))
-        .expect("a key of Attack");
     let mut interact = core.table.chords(UiAction::Interact).to_vec();
-    interact.push(space);
+    interact.push(key_chord(KeyCode::Space));
     core.table.set(UiAction::Interact, &interact);
     let out = go_to_tab(&mut page, &mut core, OptionsTab::Controls);
-    let row = WidgetId(ids::ROW_FIRST + action_index(UiAction::Interact));
+    let row = editor::row_id(UiAction::Interact);
     let node = find(&out.node, row).expect("the row");
     let description = node.description.clone().expect("a conflict");
     assert!(
         description.starts_with("Same control as: "),
         "{description}"
     );
-    let reset = WidgetId(ids::RESET_FIRST + action_index(UiAction::Interact));
-    assert!(
-        find(&out.node, reset).is_some(),
-        "a changed row has its reset button"
-    );
-    page.click(&mut core, reset, PointF::new(0.0, 0.0));
+    page.click(&mut core, ids::RESET_ALL, NOWHERE);
+    build(&mut page, &core);
+    assert!(!core.table.is_default(UiAction::Interact));
+    page.click(&mut core, ids::QUESTION_RED, NOWHERE);
     let out = build(&mut page, &core);
-    assert!(
-        find(&out.node, row)
-            .and_then(|n| n.description.clone())
-            .is_none()
-    );
-    assert!(find(&out.node, reset).is_none());
+    let node = find(&out.node, row).expect("the row");
+    assert_eq!(node.description, None);
+    assert!(core.table.is_default(UiAction::Interact));
 }
 
 /// The user (2026-12-22): Controls named a Siri Remote "unknown controller".
@@ -575,8 +690,8 @@ fn the_controls_tab_names_a_siri_remote() {
 #[test]
 fn all_buttons_have_one_size_that_grows_on_a_tv() {
     fn heights(node: &A11yNode, out: &mut Vec<u32>) {
-        // The cells of the table of controls are not free buttons: they keep the row size.
-        let cell = (ids::KEY_CELL_FIRST..ids::ROW_FIRST).contains(&node.id.0);
+        // The rows of the table of controls are as high as their content.
+        let cell = editor::is_row(node.id);
         if matches!(node.role, A11yRole::Button | A11yRole::Radio)
             && !cell
             && let Some(bounds) = node.bounds

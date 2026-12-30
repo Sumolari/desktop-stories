@@ -223,22 +223,46 @@ fn a_debug_tool_of_options_acts_and_can_close_options() {
     assert!(!ui.options_input(&mut play, OptionsInput::Unused, ms(10)));
 }
 
-/// A capture that waits for a gamepad button takes it: B is bound and closes nothing.
+/// The page of the first action, which waits for a gamepad button.
+fn waits_for_a_button() -> (Ui, Play) {
+    let (mut ui, mut play) = options(OptionsTab::Controls);
+    for id in [
+        WidgetId(options_view::ids::ROW_FIRST),
+        options_view::ids::ADD_PAD,
+    ] {
+        let button = center(&ui, id);
+        click(&mut ui, &mut play, button, ms(10));
+        ui.frame(&mut play, ms(11));
+    }
+    assert!(ui.capturing());
+    (ui, play)
+}
+
+/// A capture that waits for a gamepad button takes it: the shoulder changes no tab, and the
+/// question about its other use does not close Options.
 #[test]
 fn a_gamepad_capture_of_options_takes_the_button() {
-    let (mut ui, mut play) = options(OptionsTab::Controls);
-    let cell = center(&ui, WidgetId(options_view::ids::PAD_CELL_FIRST));
-    click(&mut ui, &mut play, cell, ms(10));
-    ui.frame(&mut play, ms(11));
-    assert!(ui.capturing());
+    let (mut ui, mut play) = waits_for_a_button();
     pad(&mut ui, &mut play, RIGHT_SHOULDER, 20);
     assert!(!ui.capturing());
     assert_eq!(ui.screens(), [ScreenId::Options]);
-    assert_eq!(
-        ui.modal.options.logic().tab,
-        OptionsTab::Controls,
-        "the shoulder changed no tab"
-    );
+    assert_eq!(ui.modal.options.logic().tab, OptionsTab::Controls);
+    assert!(ui.modal.options.logic().question().is_some());
+    ui.frame(&mut play, ms(30));
+    tap(&mut ui, &mut play, "Escape", 40);
+    assert!(ui.modal.options.logic().question().is_none());
+    assert_eq!(ui.screens(), [ScreenId::Options]);
+}
+
+/// With no other way out, the wait for a gamepad button ends after a time.
+#[test]
+fn the_wait_for_a_gamepad_button_ends() {
+    let (mut ui, mut play) = waits_for_a_button();
+    ui.frame(&mut play, ms(4000));
+    assert!(ui.capturing());
+    ui.frame(&mut play, ms(5100));
+    assert!(!ui.capturing());
+    assert!(ui.modal.options.logic().editing().is_some());
 }
 
 #[test]

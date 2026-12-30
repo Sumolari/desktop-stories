@@ -6,8 +6,7 @@
 //! [`ScreenStack`], so the game pauses while it shows.
 //!
 //! Continue (E, Enter, gamepad A) is OK; Close (Q, Esc, gamepad B) is cancel (answers 8,
-//! 9). The dialogs take the gamepad themselves (rule R1): see
-//! [`dialog_answer_for_chord`].
+//! 9). The dialogs take the gamepad themselves (rule R1): see [`dialog_key`].
 //!
 //! Port of `web/ui/screens/dialogs/model.js` and of the state parts of `dialogs.js` and
 //! `pages.js` (commit `43f7f98`).
@@ -18,8 +17,8 @@ use std::time::Duration;
 use da_engine::GameEnd;
 use da_formats::GameKind;
 use da_formats::help::{Help as HelpFile, Span, Topic};
-use da_frontend::{BindingTable, Chord, Play, UiAction};
-use da_input::KeyCode;
+use da_frontend::Play;
+use da_input::{Control, GamepadButton, KeyCode};
 
 use crate::hit::FocusDirection;
 use crate::layout::OptionsPopup;
@@ -518,43 +517,18 @@ pub enum DialogAnswer {
     Close,
 }
 
-/// An input that a dialog can take.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DialogInput {
-    /// A key down, by its code.
-    Key(KeyCode),
-    /// An action of a control, for example from a gamepad.
-    Action(UiAction),
-}
-
-/// What an input does in a dialog: Continue is [`UiAction::Interact`] or E, Enter and
-/// Num Enter; Close is [`UiAction::CloseDialog`] or Esc and Q.
+/// What an input does in a dialog, with fixed controls, so that a player who changed the
+/// controls of the game can always answer: Continue is E, Enter, Num Enter and gamepad A;
+/// Close is Esc, Q and gamepad B.
 #[must_use]
-pub const fn dialog_key(input: DialogInput) -> Option<DialogAnswer> {
-    match input {
-        DialogInput::Action(UiAction::Interact)
-        | DialogInput::Key(KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::KeyE) => {
-            Some(DialogAnswer::Ok)
+pub const fn dialog_key(control: Control) -> Option<DialogAnswer> {
+    match control {
+        Control::Key(KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::KeyE)
+        | Control::Gamepad(GamepadButton::South) => Some(DialogAnswer::Ok),
+        Control::Key(KeyCode::Escape | KeyCode::KeyQ) | Control::Gamepad(GamepadButton::East) => {
+            Some(DialogAnswer::Close)
         }
-        DialogInput::Action(UiAction::CloseDialog)
-        | DialogInput::Key(KeyCode::Escape | KeyCode::KeyQ) => Some(DialogAnswer::Close),
-        DialogInput::Key(_) | DialogInput::Action(_) => None,
-    }
-}
-
-/// What a press of a gamepad control (or of any chord) does in a dialog, through the
-/// actions that the player gave to it (rule R1): gamepad A is Continue and gamepad B is
-/// Close with the default bindings. Continue wins when the chord has both actions.
-#[must_use]
-pub fn dialog_answer_for_chord(table: &BindingTable, chord: Chord) -> Option<DialogAnswer> {
-    let answers: Vec<DialogAnswer> = table
-        .actions(chord)
-        .filter_map(|action| dialog_key(DialogInput::Action(action)))
-        .collect();
-    if answers.contains(&DialogAnswer::Ok) {
-        Some(DialogAnswer::Ok)
-    } else {
-        answers.first().copied()
+        _ => None,
     }
 }
 
@@ -1390,7 +1364,7 @@ impl Dialogs {
         {
             return result;
         }
-        match dialog_key(DialogInput::Key(key_code)) {
+        match dialog_key(Control::Key(key_code)) {
             Some(answer) => self.answer(core, stack, dialog, answer, time),
             None => DialogKeyResult::UNUSED,
         }
@@ -1715,14 +1689,12 @@ mod tests {
 
     use da_engine::GameEnd;
     use da_formats::help::{Help as HelpFile, Span, Topic};
-    use da_frontend::{BindingTable, Chord, UiAction};
     use da_input::{Control, GamepadButton, KeyCode};
 
     use super::{
-        DialogAnswer, DialogButton, DialogCore, DialogEffect, DialogId, DialogInput,
-        DialogPlacement, Dialogs, EndWatch, GameView, HelpNavigation, HelpPart,
-        LARGEST_RANDOM_SEED, NewWorld, PageScroll, SEED_DIGITS, about_notices,
-        dialog_answer_for_chord, dialog_key, dialog_placement, end_screen, help_paragraphs,
+        DialogAnswer, DialogButton, DialogCore, DialogEffect, DialogId, DialogPlacement, Dialogs,
+        EndWatch, GameView, HelpNavigation, HelpPart, LARGEST_RANDOM_SEED, NewWorld, PageScroll,
+        SEED_DIGITS, about_notices, dialog_key, dialog_placement, end_screen, help_paragraphs,
         message_lines, message_paragraphs, reflow_notices, shown_world_size,
     };
     use crate::layout::OptionsPopup;
@@ -1884,47 +1856,22 @@ mod tests {
 
     #[test]
     fn dialog_keys_continue_is_ok_and_close_is_cancel() {
-        let key = |code| dialog_key(DialogInput::Key(code));
-        assert_eq!(key(KeyCode::Enter), Some(DialogAnswer::Ok));
-        assert_eq!(key(KeyCode::KeyE), Some(DialogAnswer::Ok));
-        assert_eq!(key(KeyCode::Escape), Some(DialogAnswer::Close));
-        assert_eq!(key(KeyCode::KeyQ), Some(DialogAnswer::Close));
-        assert_eq!(
-            dialog_key(DialogInput::Action(UiAction::Interact)),
-            Some(DialogAnswer::Ok)
-        );
-        assert_eq!(
-            dialog_key(DialogInput::Action(UiAction::CloseDialog)),
-            Some(DialogAnswer::Close)
-        );
-        assert_eq!(key(KeyCode::Space), None);
-    }
-
-    #[test]
-    fn gamepad_a_is_continue_and_gamepad_b_is_close_through_the_bindings() {
-        let mut table = BindingTable::default();
-        let pad = |button| Chord::new(Control::Gamepad(button));
-        let south = pad(GamepadButton::South);
-        let east = pad(GamepadButton::East);
-        assert_eq!(
-            dialog_answer_for_chord(&table, south),
-            Some(DialogAnswer::Ok)
-        );
-        assert_eq!(
-            dialog_answer_for_chord(&table, east),
-            Some(DialogAnswer::Close),
-            "B is also Push, which does nothing in a dialog"
-        );
-        assert_eq!(
-            dialog_answer_for_chord(&table, pad(GamepadButton::West)),
-            None
-        );
-        table.set(UiAction::Interact, &[pad(GamepadButton::North)]);
-        assert_eq!(dialog_answer_for_chord(&table, south), None);
-        assert_eq!(
-            dialog_answer_for_chord(&table, pad(GamepadButton::North)),
-            Some(DialogAnswer::Ok)
-        );
+        for control in [
+            Control::Key(KeyCode::Enter),
+            Control::Key(KeyCode::KeyE),
+            Control::Gamepad(GamepadButton::South),
+        ] {
+            assert_eq!(dialog_key(control), Some(DialogAnswer::Ok));
+        }
+        for control in [
+            Control::Key(KeyCode::Escape),
+            Control::Key(KeyCode::KeyQ),
+            Control::Gamepad(GamepadButton::East),
+        ] {
+            assert_eq!(dialog_key(control), Some(DialogAnswer::Close));
+        }
+        assert_eq!(dialog_key(Control::Key(KeyCode::Space)), None);
+        assert_eq!(dialog_key(Control::Gamepad(GamepadButton::West)), None);
     }
 
     #[test]
@@ -2272,7 +2219,10 @@ mod tests {
         assert_eq!(stack.top(), Some(screen(DialogId::SaveGame)));
         dialogs.press(&mut core, &mut stack, DialogButton::Continue, T);
         assert_eq!(core.game_calls(), [Call::Save]);
-        assert_eq!(dialogs.saves_mut().take_target(), "SAVE0003.WLD");
+        assert_eq!(
+            dialogs.saves_mut().take_target(),
+            "Desktop Adventures 1970-01-01 00.00.00.WLD"
+        );
 
         dialogs.open(&mut core, &mut stack, DialogId::SaveGame, T);
         dialogs.press(&mut core, &mut stack, DialogButton::SaveRow(2), T);
@@ -2334,8 +2284,7 @@ mod tests {
         dialogs.press(&mut core, &mut stack, DialogButton::Continue, T);
         assert_eq!(core.game_calls(), [Call::Open(vec![1, 2])]);
         assert_eq!(stack.screens(), [ScreenId::Dialog(DialogId::NoJournal)]);
-        let b = Chord::new(Control::Gamepad(GamepadButton::East));
-        let answer = dialog_answer_for_chord(&BindingTable::default(), b);
+        let answer = dialog_key(Control::Gamepad(GamepadButton::East));
         assert_eq!(answer, Some(DialogAnswer::Close));
         dialogs.answer(
             &mut core,

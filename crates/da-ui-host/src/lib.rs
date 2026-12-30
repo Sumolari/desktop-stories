@@ -23,10 +23,11 @@ use std::rc::Rc;
 
 use accesskit::{ActionRequest, TreeUpdate};
 use da_frontend::Play;
-use da_ui_model::autosave::{AutosaveFile, Moment, is_autosave};
+use da_ui_model::autosave::{AutosaveFile, Moment};
 use da_ui_model::dialogs::NewWorld;
 use da_ui_model::input::InputEvent;
 use da_ui_model::layout::Viewport;
+use da_ui_model::save_name::{NameClock, is_autosave};
 use da_ui_model::saves::ChosenSave;
 use da_ui_model::skin::Skin;
 use da_ui_model::ui::{Cursor, GamePicture, GameRing, HostRequest, Platform, Ui};
@@ -226,6 +227,10 @@ impl UiHost {
             Err(error) => self.log.push(format!("saves: {error}")),
         }
         self.utc_offset_minutes = utc_offset_minutes;
+        self.ui.set_name_clock(NameClock {
+            now_ms: save_folder::now_ms,
+            utc_offset_minutes,
+        });
     }
 
     /// The saves folder of [`Self::set_save_folder`].

@@ -31,8 +31,10 @@
 //!   (rule R2: the control that a capture took does nothing until its release). While
 //!   [`OptionsPage::capturing_gamepad`] is true, give no gamepad action to the screen.
 //! - A gamepad direction: [`OptionsPage::pad`]. Gamepad A: [`OptionsPage::activate_focus`].
-//!   Gamepad B and the Options action: close Options. LB and RB:
-//!   [`OptionsPage::next_tab`].
+//!   Gamepad B: [`OptionsPage::back`]. The Options action: [`OptionsPage::toggle`]. LB and
+//!   RB: [`OptionsPage::next_tab`].
+//! - The time of each frame: [`OptionsPage::tick`] (the wait for a gamepad button has an
+//!   end).
 //! - A pointer press on a hit region: [`OptionsPage::click`] with the point; a move with
 //!   the pointer down on a slider: [`OptionsPage::drag`].
 //! - A wheel turn: [`OptionsPage::wheel`]. An action of the accessibility layer:
@@ -45,9 +47,11 @@
 //!
 //! # Ids
 //!
-//! Options uses the widget ids 7000 to 7999 ([`ids`]) and the part id [`PART`] (280).
+//! Options uses the widget ids 7000 to 7999 ([`ids`]) and the part ids [`PART`] (280) and
+//! [`QUESTION_PART`] (281).
 
 mod body;
+mod editor;
 #[cfg(test)]
 mod tests;
 
@@ -66,17 +70,19 @@ use crate::hit::FocusDirection;
 use crate::hud::Symbol;
 use crate::hud::draw::{Ctx, PAD_SYMBOL, Text, focus_ring, hit, round_rect};
 use crate::input::WheelUnit;
+use crate::input::detect::InputKind;
 use crate::input::gamepad_ids::PadFamily;
 use crate::input::symbols::{KeyCap, gamepad_glyph};
 use crate::options::{
     BindingCore, ConflictMap, DIFFICULTY, OptionsKey, OptionsScreen, OptionsTab, PadControl,
-    PadState, SPEED_STEPS, action_label, speed_shown, speed_step, speed_tick, tabs,
+    PadState, SPEED_STEPS, action_label, changed_actions, speed_shown, speed_step, speed_tick,
+    tabs,
 };
 use crate::screens::ScreenContext;
 use crate::screens::ScreenKey;
 use crate::screens::help::{PageOut, ScrollBox, dark_bar_colors, window_bounds};
 use crate::screens::sheet::{self, Block, Close, Sheet, SheetCtx};
-use crate::theme::{FontRole, panel, text as text_color};
+use crate::theme::{FontRole, ink, panel, text as text_color};
 use crate::{DrawItem, Paint, PartId, PointF, RectF, Shape, WidgetId};
 
 use body::{
@@ -86,6 +92,8 @@ use body::{
 
 /// The scene part of Options.
 pub const PART: PartId = PartId(280);
+/// The scene part of a question over Options.
+pub const QUESTION_PART: PartId = PartId(281);
 
 /// The CSS px of the focus ring outside its element (see [`focus_ring`]), and 1 more.
 const FOCUS_RING_ROOM: f32 = 4.0;
@@ -121,17 +129,36 @@ pub mod ids {
     pub const LANGUAGE_FIRST: u64 = 7090;
     /// The debug tools that are not toggles, in the order of `DebugTool::all`.
     pub const TOOL_FIRST: u64 = 7100;
-    /// The binding cells, the reset buttons and the rows: `+ index` in `UiAction::ALL`.
-    pub const KEY_CELL_FIRST: u64 = 7200;
-    pub const PAD_CELL_FIRST: u64 = 7300;
-    pub const RESET_FIRST: u64 = 7400;
+    /// The binding rows: `+ index` in `UiAction::ALL`.
     pub const ROW_FIRST: u64 = 7500;
     /// The static texts.
     pub const TEXT_FIRST: u64 = 7600;
+    /// The page of an action.
+    pub const BACK: WidgetId = WidgetId(7700);
+    pub const ADD_KEY: WidgetId = WidgetId(7701);
+    pub const ADD_PAD: WidgetId = WidgetId(7702);
+    pub const RESET_ONE: WidgetId = WidgetId(7703);
+    pub const DONE: WidgetId = WidgetId(7704);
+    pub const CANCEL_WAIT: WidgetId = WidgetId(7705);
+    /// Takes back the last move of a control (Controls tab).
+    pub const UNDO: WidgetId = WidgetId(7706);
+    /// The controls of the action, in their order.
+    pub const KEY_CHIP_FIRST: u64 = 7710;
+    pub const PAD_CHIP_FIRST: u64 = 7740;
+    pub const QUESTION_FIRST: u64 = 7770;
+    pub const QUESTION: WidgetId = WidgetId(QUESTION_FIRST);
+    pub const QUESTION_RED: WidgetId = WidgetId(QUESTION_FIRST + 1);
+    pub const QUESTION_OTHER: WidgetId = WidgetId(QUESTION_FIRST + 2);
+    pub const QUESTION_CANCEL: WidgetId = WidgetId(QUESTION_FIRST + 3);
 }
 
 const TABS_SLOT: u32 = 1;
 const BODY_SLOT: u32 = 2;
+const HEAD_SLOT: u32 = 3;
+const FOOT_SLOT: u32 = 4;
+/// The least height of the window of the page of an action (CSS px): it keeps its size from
+/// one step to the next.
+const EDITOR_LEAST: f32 = 480.0;
 /// The height of the fade at a scroll edge of a tab (CSS px).
 const EDGE_FADE: f32 = 24.0;
 /// The least space at the sides of the name of a tab (CSS px).
@@ -335,6 +362,8 @@ pub struct OptionsView<'a> {
     pub values: &'a OptionsValues,
     pub table: &'a BindingTable,
     pub key_style: KeyStyle,
+    /// The device in the hands of the player.
+    pub input: InputKind,
     /// The family of the connected standard gamepad, if any.
     pub connected: Option<PadFamily>,
     /// The state of the SoundFont of the modern synthesizer, for the Sound tab.
@@ -383,6 +412,15 @@ pub enum OptionsInput {
     Copy(String),
 }
 
+impl From<OptionsKey> for OptionsInput {
+    fn from(key: OptionsKey) -> Self {
+        match key {
+            OptionsKey::Close => Self::Close,
+            OptionsKey::Used | OptionsKey::FocusNext | OptionsKey::FocusPrevious => Self::Used,
+        }
+    }
+}
+
 /// A slider of Options.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SliderKind {
@@ -417,6 +455,23 @@ pub struct OptionsPage {
     tracks: Vec<(WidgetId, RectF)>,
     /// The world seed at the last build, for the Copy button.
     seed: Option<i32>,
+    /// The scroll of the tab while the page of an action shows.
+    list_scroll: ScrollBox,
+    /// The controls over and under the scroll area, in the coordinates of its content.
+    pinned: Vec<Focusable>,
+    /// The next build scrolls to the focused control.
+    reveal: bool,
+    /// The player used a gamepad at the last build.
+    with_pad: bool,
+    /// The page of an action shows the gamepad first.
+    pad_first: bool,
+}
+
+/// What Options shows under the question, if any.
+#[derive(Clone, Copy)]
+enum Page {
+    Tab(OptionsTab),
+    Action(UiAction),
 }
 
 impl OptionsPage {
@@ -430,6 +485,7 @@ impl OptionsPage {
     pub fn reset(&mut self) {
         self.focus = Some(tab_id(self.logic.tab, true));
         self.scroll = ScrollBox::default();
+        self.list_scroll = ScrollBox::default();
         self.order.clear();
     }
 
@@ -450,7 +506,7 @@ impl OptionsPage {
     /// Options closes: the capture stops. The keys and controls that it took stay out of the
     /// game until their release.
     pub fn hidden(&mut self) {
-        self.logic.hidden();
+        self.change(OptionsScreen::hidden);
     }
 
     /// The logic state: the tab and the capture.
@@ -499,6 +555,21 @@ impl OptionsPage {
         }
     }
 
+    /// The time goes on. True when Options needs a new frame.
+    pub fn tick(&mut self, time: Duration) -> bool {
+        self.change(|logic| logic.capture.tick(time))
+    }
+
+    /// Gamepad B: one step back ([`OptionsScreen::back`]).
+    pub fn back<C: OptionsCore + ?Sized>(&mut self, core: &C) -> OptionsInput {
+        self.change(|logic| logic.back(core)).into()
+    }
+
+    /// A gamepad control of [`UiAction::Options`] ([`OptionsScreen::toggle`]).
+    pub fn toggle<C: OptionsCore + ?Sized>(&mut self, core: &C) -> OptionsInput {
+        self.change(|logic| logic.toggle(core)).into()
+    }
+
     /// The popup or the sheet, the tabs, the selected tab and the accessibility nodes.
     #[must_use]
     #[expect(
@@ -511,14 +582,20 @@ impl OptionsPage {
         let k = view.sheet.draw().s;
         self.k = k;
         self.seed = view.seed;
+        self.with_pad = view.input == InputKind::Gamepad;
         let tab = self.logic.shown_tab(view.values.debug);
+        let page = self.logic.editing().map_or(Page::Tab(tab), Page::Action);
+        let undo = matches!(page, Page::Tab(OptionsTab::Controls)) && self.logic.moved().is_some();
+        // Under a question, nothing has the focus or the look of a control under the mouse.
+        let asks = self.logic.question().is_some();
+        let focus = self.focus.filter(|_| !asks);
         let in_sheet = view.sheet.placement == DialogPlacement::Sheet;
         let short = in_sheet && layout.viewport.height <= 480.0;
         let ctx = SheetCtx {
             layout,
             painter: view.sheet.painter,
             placement: view.sheet.placement,
-            focus: self.focus,
+            focus,
             hover: view.sheet.hover,
             continue_prompt: None,
             back_prompt: view.sheet.back_prompt.clone(),
@@ -532,7 +609,7 @@ impl OptionsPage {
             height: Some(height),
             padding: if in_sheet { 16.0 } else { 28.0 },
             gap: if in_sheet { 14.0 } else { 22.0 },
-            close: Some(Close {
+            close: matches!(page, Page::Tab(_)).then(|| Close {
                 id: ids::CLOSE,
                 label: da_i18n::text("options-close"),
             }),
@@ -540,38 +617,87 @@ impl OptionsPage {
             above_backdrop: view.opener.map_or(&[], |(_, items)| items),
             ..Sheet::new(ids::DIALOG, da_i18n::text("options-title"))
         };
-        let blocks = [
-            Block::Title {
-                text: da_i18n::text("options-title"),
-                size: if short { 19.0 } else { 23.0 },
-                color: text_color::LIGHT,
-            },
-            Block::Slot {
-                key: TABS_SLOT,
-                height: tab_h + 8.0,
-            },
-            Block::Fill { key: BODY_SLOT },
-        ];
         let draw = Ctx {
             layout,
             dpr: layout.viewport.dpr,
             s: k,
             painter: view.sheet.painter,
         };
-        let first = sheet::build(&ctx, &frame(10_000.0), &blocks);
+        // The parts over and under the scroll area have the height of their content, which
+        // needs their width.
+        let blocks = |head: f32, foot: f32| -> Vec<Block<'_>> {
+            let mut blocks = match page {
+                Page::Tab(_) => vec![
+                    Block::Title {
+                        text: da_i18n::text("options-title"),
+                        size: if short { 19.0 } else { 23.0 },
+                        color: text_color::LIGHT,
+                    },
+                    Block::Slot {
+                        key: TABS_SLOT,
+                        height: tab_h + 8.0,
+                    },
+                ],
+                Page::Action(_) => vec![Block::Slot {
+                    key: HEAD_SLOT,
+                    height: head,
+                }],
+            };
+            blocks.push(Block::Fill { key: BODY_SLOT });
+            if foot > 0.0 {
+                blocks.push(Block::Slot {
+                    key: FOOT_SLOT,
+                    height: foot,
+                });
+            }
+            blocks
+        };
+        let head = |body: &mut Body<'_>| {
+            if let Page::Action(action) = page {
+                editor::head(body, action);
+            }
+        };
+        let foot = |this: &Self, body: &mut Body<'_>| match page {
+            Page::Action(action) => this.editor_foot(body, view, action),
+            Page::Tab(_) if undo => this.undo_bar(body, view),
+            Page::Tab(_) => {}
+        };
+        let mut blocks_now = blocks(0.0, 0.0);
+        let mut first = sheet::build(&ctx, &frame(10_000.0), &blocks_now);
+        if undo || matches!(page, Page::Action(_)) {
+            let room = first.slot(BODY_SLOT).unwrap_or_default();
+            let mut over = Body::new(draw_ctx(&draw), room, 0.0, RectF::default());
+            head(&mut over);
+            let mut under = Body::new(draw_ctx(&draw), room, 0.0, RectF::default());
+            foot(self, &mut under);
+            blocks_now = blocks(over.y / k, under.y / k);
+            first = sheet::build(&ctx, &frame(10_000.0), &blocks_now);
+        }
         let room = first.slot(BODY_SLOT).unwrap_or_default();
         let mut measure = Body::new(draw_ctx(&draw), room, 0.0, RectF::default());
-        self.fill(&mut measure, view, tab, in_sheet);
+        self.fill(&mut measure, view, page, in_sheet);
         let content = measure.y;
         let mut out = if content < room.height {
-            let height = (first.panel.height - (room.height - content)) / k;
-            sheet::build(&ctx, &frame(height), &blocks)
+            let least = match page {
+                Page::Tab(_) => 0.0,
+                Page::Action(_) => EDITOR_LEAST * k,
+            };
+            let height = (first.panel.height - (room.height - content)).max(least);
+            sheet::build(
+                &ctx,
+                &frame(height.min(first.panel.height) / k),
+                &blocks_now,
+            )
         } else {
             first
         };
         let area = out.slot(BODY_SLOT).unwrap_or_default();
         self.area = area;
         self.scroll.set_sizes(area.height, content);
+        if std::mem::take(&mut self.reveal) {
+            self.places = std::mem::take(&mut measure.order);
+            self.show_focus();
+        }
         let mut dialog = out
             .node
             .take()
@@ -580,33 +706,53 @@ impl OptionsPage {
         let mut hits = std::mem::take(&mut out.hits);
         let mut order = std::mem::take(&mut out.focus_order);
 
-        let strip = out.slot(TABS_SLOT).unwrap_or_default();
-        let (tab_items, tab_hits, tab_node) = self.tabs(&draw, strip, tab, view);
-        items.extend(tab_items);
-        hits.extend(tab_hits);
-        dialog.children.push(tab_node);
-        order.push(tab_id(tab, view.values.debug));
+        let mut pinned = Vec::new();
+        let window = window_bounds(layout);
+        #[expect(clippy::cast_precision_loss, reason = "the size of a window")]
+        let window = RectF::new(0.0, 0.0, window.width as f32, window.height as f32);
+        let pin = |this: &Self, slot: RectF, order: &[WidgetId]| {
+            let mut body = Body::new(draw_ctx(&draw), slot, slot.y, window);
+            this.look(&mut body, view);
+            body.focus = focus;
+            body.focus_base = u32::try_from(order.len()).unwrap_or(0);
+            body
+        };
+        if let Some(strip) = out.slot(TABS_SLOT) {
+            let (tab_items, tab_hits, tab_node) = self.tabs(&draw, strip, tab, view);
+            items.extend(tab_items);
+            hits.extend(tab_hits);
+            dialog.children.push(tab_node);
+            order.push(tab_id(tab, view.values.debug));
+        }
+        if let Some(slot) = out.slot(HEAD_SLOT) {
+            let mut body = pin(self, slot, &order);
+            head(&mut body);
+            pinned.extend(editor::placed(&body, slot.y - area.y));
+            order.extend(body.order.iter().map(|place| place.id));
+            items.append(&mut body.items);
+            hits.append(&mut body.hits);
+            dialog.children.append(&mut body.nodes);
+        }
 
         let room = view.sheet.focus_look.map_or(8.0 * k, |_| {
             crate::focus_look::room(RectF::new(0.0, 0.0, area.width, 0.0), k)
         });
         let clip = RectF::new(area.x - room, area.y, area.width + 2.0 * room, area.height);
         let mut body = Body::new(draw_ctx(&draw), area, area.y - self.scroll.offset(), clip);
-        body.hologram = ctx.hologram;
-        body.focus = self.focus;
-        body.hover = view.sheet.hover;
-        body.look = view.sheet.focus_look;
+        self.look(&mut body, view);
+        body.focus = focus;
         body.focus_base = u32::try_from(order.len()).unwrap_or(0);
-        self.fill(&mut body, view, tab, in_sheet);
+        self.fill(&mut body, view, page, in_sheet);
         items.push(DrawItem::PushClip(Shape::Rect(clip)));
         items.append(&mut body.items);
         let fade = (EDGE_FADE * k).min(area.height / 4.0);
+        let faded = intersect(clip, out.panel).unwrap_or(clip);
         if self.scroll.offset() > 0.0 {
-            let top = RectF::new(clip.x, clip.y, clip.width, fade);
+            let top = RectF::new(faded.x, clip.y, faded.width, fade);
             items.push(sheet::edge_fade(top, true));
         }
         if self.scroll.offset() < self.scroll.max() {
-            let bottom = RectF::new(clip.x, clip.y + clip.height - fade, clip.width, fade);
+            let bottom = RectF::new(faded.x, clip.y + clip.height - fade, faded.width, fade);
             items.push(sheet::edge_fade(bottom, false));
         }
         items.push(DrawItem::PopClip);
@@ -626,14 +772,34 @@ impl OptionsPage {
         self.places = std::mem::take(&mut body.order);
         self.tracks = std::mem::take(&mut body.tracks);
         let mut panel_node = A11yNode::new(ids::PANEL, A11yRole::TabPanel)
-            .with_name(tab.label())
+            .with_name(match page {
+                Page::Tab(tab) => tab.label().to_owned(),
+                Page::Action(action) => action_label(&action.description()),
+            })
             .with_bounds(area.round_out())
             .with_children(std::mem::take(&mut body.nodes));
         panel_node.scrollable = true;
         dialog.children.push(panel_node);
-        if self.focus.is_none_or(|id| !order.contains(&id)) {
-            self.focus = Some(tab_id(tab, view.values.debug));
+        if let Some(slot) = out.slot(FOOT_SLOT) {
+            let mut body = pin(self, slot, &order);
+            foot(self, &mut body);
+            // Under the last control of the content, also when the content is taller.
+            let shift = content.max(area.height) + slot.y - (area.y + area.height);
+            pinned.extend(editor::placed(&body, shift));
+            order.extend(body.order.iter().map(|place| place.id));
+            items.append(&mut body.items);
+            hits.append(&mut body.hits);
+            dialog.children.append(&mut body.nodes);
         }
+        self.pinned = pinned;
+        let mut question = None;
+        if let Some(asked) = self.question(view, &draw) {
+            question = Some(asked.part);
+            hits = asked.hits;
+            dialog = asked.node;
+            order = asked.order;
+        }
+        self.keep_focus(&order, tab_id(tab, view.values.debug));
         self.order = order;
         PageOut {
             part: crate::Part {
@@ -646,6 +812,7 @@ impl OptionsPage {
             focus: self.focus,
             pictures: Vec::new(),
             focus_mark: None,
+            question,
         }
     }
 
@@ -758,7 +925,11 @@ impl OptionsPage {
     /// The rows of the selected tab and the links, into `body`. The content has room for
     /// the focus ring at its top and bottom: the body clip does not cut the ring of the
     /// first row or of the links.
-    fn fill(&self, body: &mut Body<'_>, view: &OptionsView<'_>, tab: OptionsTab, in_sheet: bool) {
+    fn fill(&self, body: &mut Body<'_>, view: &OptionsView<'_>, page: Page, in_sheet: bool) {
+        let tab = match page {
+            Page::Tab(tab) => tab,
+            Page::Action(action) => return self.editor(body, view, action),
+        };
         body.space(FOCUS_RING_ROOM);
         match tab {
             OptionsTab::Sound => sound_tab(body, view),
@@ -798,6 +969,12 @@ impl OptionsPage {
     fn controls_tab(&self, body: &mut Body<'_>, view: &OptionsView<'_>, in_sheet: bool) {
         body.list(12.0);
         let family = self.shown_family(view);
+        if view
+            .connected
+            .is_some_and(|connected| connected.remote().is_some())
+        {
+            body.boxed_text(da_i18n::text("options-remote-note"));
+        }
         let note = view.connected.map_or_else(
             || da_i18n::text("options-no-gamepad").to_owned(),
             |connected| {
@@ -850,8 +1027,8 @@ impl OptionsPage {
         };
         body.grid_head(columns);
         let conflicts = ConflictMap::new(&view.table.conflicts());
-        let waiting = self.logic.capture.waiting();
-        for (index, (action, _)) in view.table.entries().enumerate() {
+        let narrow = body.is_narrow(columns);
+        for (action, _) in view.table.entries() {
             let shown = match action {
                 UiAction::Quit => view.quit,
                 UiAction::Minimize => view.minimize,
@@ -862,7 +1039,7 @@ impl OptionsPage {
             }
             let name = action_label(&action.description());
             let others = conflicts.others(action);
-            let conflict = (!others.is_empty()).then(|| {
+            let same = (!others.is_empty()).then(|| {
                 let labels: Vec<String> = others
                     .iter()
                     .map(|other| action_label(&other.description()))
@@ -872,48 +1049,44 @@ impl OptionsPage {
                     &[("actions", labels.join(", ").as_str().into())],
                 )
             });
-            let cell = |kind: ControlKind, first: u64| {
+            let cell = |kind: ControlKind| {
                 let chords: Vec<Chord> = view.table.chords_of_kind(action, kind).collect();
-                binding_cell(
-                    &CellInput {
-                        id: WidgetId(first + index as u64),
-                        name: &name,
-                        kind,
-                        chords: &chords,
-                        waiting: waiting == Some((action, kind)),
-                        conflict: chords.iter().any(|&chord| conflicts.has_chord(chord)),
-                    },
-                    view.key_style,
-                    family,
-                )
+                let pieces = if editor::lost(view.table, action, kind) {
+                    let word = da_i18n::text("options-binding-none");
+                    vec![Piece::Word(word.to_owned(), ink::NO_ENTRY)]
+                } else {
+                    binding_pieces(&chords, view.key_style, family)
+                };
+                CellSpec {
+                    pieces,
+                    conflict: chords.iter().any(|&chord| conflicts.has_chord(chord)),
+                }
+            };
+            // In a narrow row, the word "none" is enough.
+            let lost = || {
+                let note = editor::lost_note(view.table, action).filter(|_| !narrow);
+                note.map(str::to_owned)
             };
             let row = RowSpec {
-                id: WidgetId(ids::ROW_FIRST + index as u64),
-                conflict,
-                cells: [
-                    cell(ControlKind::Keyboard, ids::KEY_CELL_FIRST),
-                    cell(ControlKind::Gamepad, ids::PAD_CELL_FIRST),
-                ],
-                reset: (!view.table.is_default(action))
-                    .then_some(WidgetId(ids::RESET_FIRST + index as u64)),
+                id: editor::row_id(action),
+                warning: same.or_else(lost),
+                cells: [cell(ControlKind::Keyboard), cell(ControlKind::Gamepad)],
                 name,
             };
             body.binding_row(&row, columns);
         }
-        let hint = self
-            .logic
-            .capture
-            .message()
-            .unwrap_or_else(|| da_i18n::text("options-capture-hint"));
-        body.foot(
-            hint,
-            &ButtonSpec::new(ids::RESET_ALL, da_i18n::text("options-reset-all")),
-        );
+        body.wide_button(&ButtonSpec {
+            disabled: changed_actions(view.table) == 0,
+            ..ButtonSpec::new(ids::RESET_ALL, da_i18n::text("options-reset-all"))
+        });
     }
 
     /// A key event while Options is on top. See the module doc.
     pub fn key<C: OptionsCore + ?Sized>(&mut self, core: &mut C, key: &ScreenKey) -> OptionsInput {
-        if self.logic.capture.key(core, key) || !key.down {
+        if self.change(|logic| logic.capture_key(core, key))
+            || !key.down
+            || self.logic.capture.is_capturing()
+        {
             return OptionsInput::Used;
         }
         let used = match key.code {
@@ -933,7 +1106,7 @@ impl OptionsPage {
         if let Some(used) = used {
             return used;
         }
-        match self.logic.key(core, key) {
+        match self.change(|logic| logic.key(core, key)) {
             OptionsKey::Used => OptionsInput::Used,
             OptionsKey::Close => OptionsInput::Close,
             OptionsKey::FocusNext => {
@@ -950,22 +1123,23 @@ impl OptionsPage {
     /// A key event while Options is not on top: true when a capture took this key, so the
     /// game must not get it (rule R2).
     pub fn eats_key<C: OptionsCore + ?Sized>(&mut self, core: &mut C, key: &ScreenKey) -> bool {
-        self.logic.capture.key(core, key)
+        self.change(|logic| logic.capture_key(core, key))
     }
 
-    /// One poll of the gamepad `index`. Gives the controls that the game and the screens
-    /// must not get in this poll (rule R2).
+    /// One poll of the gamepad `index`; `remote`: it is a Siri Remote. Gives the controls that
+    /// the game and the screens must not get in this poll (rule R2).
     pub fn gamepad<C: OptionsCore + ?Sized>(
         &mut self,
         core: &mut C,
         index: u32,
         state: &PadState,
+        remote: bool,
     ) -> Vec<PadControl> {
         match self.pads.iter_mut().find(|(pad, _)| *pad == index) {
             Some((_, last)) => last.clone_from(state),
             None => self.pads.push((index, state.clone())),
         }
-        self.logic.capture.gamepad(core, index, state)
+        self.change(|logic| logic.capture_pad(core, index, state, remote))
     }
 
     /// A direction of the arrow keys or the gamepad: on a slider, left and right change the
@@ -977,8 +1151,16 @@ impl OptionsPage {
         core: &mut C,
         direction: FocusDirection,
     ) -> OptionsInput {
+        if self.pad_answers(direction) {
+            return OptionsInput::Used;
+        }
         let forward = matches!(direction, FocusDirection::Right | FocusDirection::Down);
         let sideways = matches!(direction, FocusDirection::Left | FocusDirection::Right);
+        if let Some(focus) = self.focus_of_undo(direction) {
+            self.focus = Some(focus);
+            self.show_focus();
+            return OptionsInput::Used;
+        }
         if sideways && let Some(id) = self.focus {
             if let Some(kind) = slider_kind(id) {
                 step_slider(core, kind, if forward { 1.0 } else { -1.0 });
@@ -988,13 +1170,16 @@ impl OptionsPage {
                 return self.next_tab(core, forward);
             }
         }
-        let in_tab = self.places.iter().any(|p| Some(p.id) == self.focus);
+        let in_tab = self.all_places().any(|p| Some(p.id) == self.focus);
         if !sideways && in_tab {
             // Over the first row are the tabs; under the last row there is nothing.
             let tab = WidgetId(ids::TAB_FIRST + self.shown_tab_index(core) as u64);
-            self.focus =
-                self.control_beside(forward)
-                    .or(if forward { self.focus } else { Some(tab) });
+            let end = if forward || self.logic.editing().is_some() {
+                self.focus
+            } else {
+                Some(tab)
+            };
+            self.focus = self.control_beside(forward).or(end);
             self.show_focus();
             return OptionsInput::Used;
         }
@@ -1002,11 +1187,16 @@ impl OptionsPage {
         OptionsInput::Used
     }
 
+    /// The controls of the scroll area, and those over and under it.
+    fn all_places(&self) -> impl Iterator<Item = &Focusable> {
+        self.places.iter().chain(&self.pinned)
+    }
+
     /// The control in the nearest row under (`down`) or over the focused control of the tab,
     /// the one with the nearest center from left to right.
     fn control_beside(&self, down: bool) -> Option<WidgetId> {
         let center = |place: &Focusable| f32::midpoint(place.left, place.right);
-        let here = self.places.iter().find(|p| Some(p.id) == self.focus)?;
+        let here = self.all_places().find(|p| Some(p.id) == self.focus)?;
         let half = (here.bottom - here.top) / 2.0;
         let gap = |place: &Focusable| {
             if down {
@@ -1015,7 +1205,7 @@ impl OptionsPage {
                 here.top - place.bottom
             }
         };
-        let others = || self.places.iter().filter(|p| gap(p) > -half);
+        let others = || self.all_places().filter(|p| gap(p) > -half);
         let row = others().map(gap).fold(f32::INFINITY, f32::min);
         others()
             .filter(|p| gap(p) < row + half)
@@ -1041,6 +1231,9 @@ impl OptionsPage {
         core: &mut C,
         forward: bool,
     ) -> OptionsInput {
+        if self.covers_tabs() {
+            return OptionsInput::Used;
+        }
         let names = tabs(core.debug_mode());
         let debug = core.debug_mode();
         let at = names
@@ -1057,15 +1250,19 @@ impl OptionsPage {
     }
 
     fn select_tab(&mut self, tab: OptionsTab, index: usize) {
-        if self.logic.tab != tab {
+        let other = self.logic.tab != tab;
+        self.change(|logic| logic.set_tab(tab));
+        if other {
             self.scroll.scroll_to(0.0);
         }
-        self.logic.set_tab(tab);
         self.focus = Some(WidgetId(ids::TAB_FIRST + index as u64));
     }
 
     /// Presses the focused widget (Enter, Space, E, gamepad A).
     pub fn activate_focus<C: OptionsCore + ?Sized>(&mut self, core: &mut C) -> OptionsInput {
+        if self.logic.capture.is_capturing() {
+            return self.back(core);
+        }
         match self.focus {
             Some(id) => self.activate(core, id),
             None => OptionsInput::Unused,
@@ -1111,7 +1308,8 @@ impl OptionsPage {
     #[must_use]
     pub fn drag_start(&self, point: PointF, id: Option<WidgetId>) -> Option<f32> {
         let in_area = intersect(self.area, RectF::new(point.x, point.y, 1.0, 1.0)).is_some();
-        (in_area && id.and_then(slider_kind).is_none()).then_some(self.scroll.offset())
+        (in_area && self.logic.question().is_none() && id.and_then(slider_kind).is_none())
+            .then_some(self.scroll.offset())
     }
 
     /// A finger drag of the tab: the finger moved `moved` device px down since the drag
@@ -1139,6 +1337,9 @@ impl OptionsPage {
     /// A press at `point` (device px) on the scroll bar of the tab: the grab for
     /// [`OptionsPage::bar_drag`].
     pub fn bar_press(&mut self, point: PointF) -> Option<f32> {
+        if self.logic.question().is_some() {
+            return None;
+        }
         let grip = super::help::BAR_GRIP * self.k_or_one();
         self.scroll.bar_press(point, grip)
     }
@@ -1151,7 +1352,8 @@ impl OptionsPage {
     /// A wheel turn at `point` (device px): it scrolls the tab when the point is over it.
     pub fn wheel(&mut self, point: PointF, dy: f32, unit: WheelUnit) -> OptionsInput {
         let k = self.k_or_one();
-        if intersect(self.area, RectF::new(point.x, point.y, 1.0, 1.0)).is_some()
+        if self.logic.question().is_none()
+            && intersect(self.area, RectF::new(point.x, point.y, 1.0, 1.0)).is_some()
             && self.scroll.wheel(dy, unit, k)
         {
             OptionsInput::Used
@@ -1225,7 +1427,14 @@ impl OptionsPage {
 
     fn activate<C: OptionsCore + ?Sized>(&mut self, core: &mut C, id: WidgetId) -> OptionsInput {
         if id == ids::CLOSE {
-            return OptionsInput::Close;
+            return if self.change(|logic| logic.close(core)) {
+                OptionsInput::Close
+            } else {
+                OptionsInput::Used
+            };
+        }
+        if let Some(input) = self.press_control(core, id) {
+            return input;
         }
         if id == ids::COPY_SEED {
             return self.seed.map_or(OptionsInput::Used, |seed| {
@@ -1239,10 +1448,6 @@ impl OptionsPage {
         }
         if id == ids::JEDI_ITEMS {
             return OptionsInput::Cheat(Cheat::JediItems);
-        }
-        if id == ids::RESET_ALL {
-            self.logic.reset_all_bindings(core);
-            return OptionsInput::Used;
         }
         if let Some(index) = tab_index(id) {
             let names = tabs(core.debug_mode());
@@ -1265,14 +1470,6 @@ impl OptionsPage {
             core.set_toggle(toggle, !core.toggles().is_on(toggle));
         } else if let Some(at) = in_range(ids::FAMILY_FIRST, FAMILIES.len()) {
             self.family = Some(FAMILIES[at].0);
-        } else if let Some(at) = in_range(ids::KEY_CELL_FIRST, UiAction::ALL.len()) {
-            self.logic
-                .press_cell(UiAction::ALL[at], ControlKind::Keyboard, self.pads.clone());
-        } else if let Some(at) = in_range(ids::PAD_CELL_FIRST, UiAction::ALL.len()) {
-            self.logic
-                .press_cell(UiAction::ALL[at], ControlKind::Gamepad, self.pads.clone());
-        } else if let Some(at) = in_range(ids::RESET_FIRST, UiAction::ALL.len()) {
-            self.logic.reset_binding(core, UiAction::ALL[at]);
         } else if let Some(at) = in_range(ids::SYNTH_FIRST, Synthesizer::ALL.len()) {
             core.set_synthesizer(Synthesizer::ALL[at]);
         } else if let Some(at) = in_range(ids::LANGUAGE_FIRST, LanguageChoice::ALL.len()) {
@@ -1302,6 +1499,9 @@ impl OptionsPage {
     }
 
     fn page(&mut self, step: PageScroll) -> OptionsInput {
+        if self.logic.question().is_some() {
+            return OptionsInput::Used;
+        }
         let k = self.k_or_one();
         self.scroll.step(step, k);
         OptionsInput::Used
@@ -1327,7 +1527,8 @@ impl OptionsPage {
     }
 
     fn show_focus(&mut self) {
-        let ring = 4.0 * self.k_or_one();
+        // Not under the fade at an edge of the scroll area.
+        let ring = EDGE_FADE * self.k_or_one();
         if let Some(place) = self.places.iter().find(|p| Some(p.id) == self.focus) {
             self.scroll.show(place.top - ring, place.bottom + ring);
         }
@@ -1653,95 +1854,17 @@ fn language_choices(body: &mut Body<'_>, view: &OptionsView<'_>) {
     body.choices(words, &choices, CHOICE, None);
 }
 
-/// What a binding cell needs.
-struct CellInput<'a> {
-    id: WidgetId,
-    name: &'a str,
-    kind: ControlKind,
-    chords: &'a [Chord],
-    waiting: bool,
-    conflict: bool,
-}
-
-/// A binding cell: the key caps or the gamepad symbols of the chords, "/" between them,
-/// "—" for none, or "Press a key" while it waits.
-fn binding_cell(input: &CellInput<'_>, key_style: KeyStyle, family: PadFamily) -> CellSpec {
-    let keyboard = input.kind == ControlKind::Keyboard;
+/// The key caps or the gamepad symbols of `chords` with "/" between them, "—" for none.
+fn binding_pieces(chords: &[Chord], key_style: KeyStyle, family: PadFamily) -> Vec<Piece> {
+    if chords.is_empty() {
+        return vec![Piece::Word("—".to_owned(), text_color::MUTED)];
+    }
     let mut pieces = Vec::new();
-    if input.waiting {
-        let words = da_i18n::text(if keyboard {
-            "options-press-key"
-        } else {
-            "options-press-button"
-        });
-        pieces.push(Piece::Word(words.to_owned(), crate::theme::gold::LIGHT));
-    } else if input.chords.is_empty() {
-        pieces.push(Piece::Word("—".to_owned(), text_color::MUTED));
-    } else {
-        for (index, chord) in input.chords.iter().enumerate() {
-            if index > 0 {
-                pieces.push(Piece::Word("/".to_owned(), text_color::MUTED));
-            }
-            if keyboard {
-                pieces.extend(
-                    chord
-                        .key_caps(key_style, GamepadStyle::Generic)
-                        .iter()
-                        .map(|cap| Piece::Symbol(Symbol::KeyCap(KeyCap::of(cap)))),
-                );
-            } else if let Some(glyph) = gamepad_glyph(chord.control, family) {
-                pieces.push(Piece::Symbol(Symbol::Pad {
-                    glyph,
-                    size: PAD_SYMBOL,
-                }));
-            } else {
-                pieces.push(Piece::Word(
-                    chord.label(GamepadStyle::Generic),
-                    text_color::LIGHT,
-                ));
-            }
+    for (index, &chord) in chords.iter().enumerate() {
+        if index > 0 {
+            pieces.push(Piece::Word("/".to_owned(), text_color::MUTED));
         }
+        pieces.extend(editor::chord_mark(chord, key_style, family).pieces);
     }
-    let names: Vec<String> = input
-        .chords
-        .iter()
-        .map(|chord| {
-            if keyboard {
-                chord.key_caps(key_style, GamepadStyle::Generic).join(" ")
-            } else {
-                chord.label(GamepadStyle::Generic)
-            }
-        })
-        .collect();
-    let names = names
-        .into_iter()
-        .reduce(|first, second| {
-            da_i18n::text_with(
-                "options-binding-or",
-                &[
-                    ("first", first.as_str().into()),
-                    ("second", second.as_str().into()),
-                ],
-            )
-        })
-        .unwrap_or_else(|| da_i18n::text("options-binding-none").to_owned());
-    let device = da_i18n::text(if keyboard {
-        "options-binding-keyboard"
-    } else {
-        "options-binding-gamepad"
-    });
-    CellSpec {
-        id: input.id,
-        pieces,
-        waiting: input.waiting,
-        conflict: input.conflict,
-        label: da_i18n::text_with(
-            "options-binding-cell",
-            &[
-                ("action", input.name.into()),
-                ("device", device.into()),
-                ("controls", names.as_str().into()),
-            ],
-        ),
-    }
+    pieces
 }

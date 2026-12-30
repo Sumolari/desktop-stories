@@ -13,8 +13,9 @@ use da_formats::GameKind;
 use da_frontend::{RgbImage, WorldSummary};
 
 use crate::TextureId;
-use crate::autosave::{AutosaveFile, is_autosave};
+use crate::autosave::AutosaveFile;
 use crate::dialogs::shown_world_size;
+use crate::save_name::{NameClock, SaveKind, is_autosave, save_name};
 use crate::ui::GamePicture;
 
 /// The side of a thumbnail in pixels: the game area (288 px) at half size.
@@ -26,10 +27,6 @@ pub const SAVE_TEXTURE_BASE: u32 = 0x5341_0000;
 /// The most saves that the picker lists, of both games: a list has the bytes and the thumbnail
 /// of each one in memory (about 150 KB).
 pub const MAX_SAVES: usize = 1000;
-
-/// The file name of a new save: `SAVE` and 4 digits.
-const PREFIX: &str = "SAVE";
-const EXTENSION: &str = ".WLD";
 
 /// A thumbnail: straight RGBA8, `width × height` pixels.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,7 +83,7 @@ impl SavePicture {
 /// One saved game as the host gives it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SaveFile {
-    /// The file name, for example `SAVE0001.WLD`.
+    /// The file name, for example `Yoda Stories 2026-12-30 17.42.05.WLD`.
     pub name: String,
     /// The last change of the file, in ms since 1970-01-01 UTC.
     pub modified_ms: i64,
@@ -170,6 +167,9 @@ pub struct Saves {
     target: Option<String>,
     /// The picker shows Save ("New save" is row 0), else Open.
     saving: bool,
+    clock: NameClock,
+    /// The time of the name that Save shows, in local seconds.
+    named_at: Option<i64>,
 }
 
 impl Saves {
@@ -483,30 +483,27 @@ impl Saves {
         })
     }
 
-    /// A file name that no save has: `SAVE` and the next number.
+    pub const fn set_clock(&mut self, clock: NameClock) {
+        self.clock = clock;
+    }
+
+    /// A file name that no save has, with the time when Save opened.
     #[must_use]
     pub fn new_name(&self) -> String {
-        let number = |name: &str| -> Option<u32> {
-            let upper = name.to_ascii_uppercase();
-            upper
-                .strip_prefix(PREFIX)?
-                .strip_suffix(EXTENSION)?
-                .parse()
-                .ok()
-        };
-        let next = self
-            .rows
-            .iter()
-            .filter_map(|row| number(&row.name))
-            .max()
-            .map_or(1, |max| max + 1);
-        format!("{PREFIX}{next:04}{EXTENSION}")
+        let at = self.named_at.unwrap_or_else(|| self.clock.local_seconds());
+        save_name(self.in_play, SaveKind::Manual, at, |name| {
+            self.rows
+                .iter()
+                .any(|row| row.name.eq_ignore_ascii_case(name))
+        })
     }
 
     /// The name for the next file that the game saves: the save that the player chose to
     /// replace, else a new name.
     pub fn take_target(&mut self) -> String {
-        self.target.take().unwrap_or_else(|| self.new_name())
+        let name = self.target.take().unwrap_or_else(|| self.new_name());
+        self.named_at = None;
+        name
     }
 
     /// The player chose to save into `name` (`None`: a new file).
@@ -550,6 +547,7 @@ impl Saves {
     /// The picker opens: Save (`saving`) or Open, on the first row.
     pub fn open(&mut self, saving: bool) {
         self.saving = saving;
+        self.named_at = saving.then(|| self.clock.local_seconds());
         self.tab = self.in_play;
         self.shows_unusable = false;
         self.show_from_the_top();
@@ -639,7 +637,7 @@ pub fn last_played_text(ms: i64, offset_minutes: i32) -> String {
 
 /// The year, month and day of `days` since 1970-01-01 (the civil calendar; Howard
 /// Hinnant, "chrono-Compatible Low-Level Date Algorithms").
-const fn civil_from_days(days: i64) -> (i64, i64, i64) {
+pub(crate) const fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -666,24 +664,26 @@ mod tests {
     }
 
     #[test]
-    fn the_list_is_newest_first_and_new_names_count_up() {
+    fn the_list_is_newest_first_and_a_new_save_has_a_name_that_no_save_has() {
         let mut saves = Saves::default();
-        assert_eq!(saves.new_name(), "SAVE0001.WLD");
+        let new_name = "Desktop Adventures 1970-01-01 00.00.00.WLD";
+        assert_eq!(saves.new_name(), new_name);
         saves.set(
             vec![
-                file("SAVE0001.WLD", 10),
+                file(new_name, 10),
                 file("save0007.wld", 30),
                 file("MINE.WLD", 20),
             ],
             0,
         );
         let names: Vec<&str> = saves.rows().iter().map(|row| row.name.as_str()).collect();
-        assert_eq!(names, ["save0007.wld", "MINE.WLD", "SAVE0001.WLD"]);
-        assert_eq!(saves.new_name(), "SAVE0008.WLD");
-        assert_eq!(saves.take_target(), "SAVE0008.WLD");
+        assert_eq!(names, ["save0007.wld", "MINE.WLD", new_name]);
+        let next = "Desktop Adventures 1970-01-01 00.00.01.WLD";
+        assert_eq!(saves.new_name(), next);
+        assert_eq!(saves.take_target(), next);
         saves.set_target(Some("MINE.WLD".to_owned()));
         assert_eq!(saves.take_target(), "MINE.WLD");
-        assert_eq!(saves.take_target(), "SAVE0008.WLD");
+        assert_eq!(saves.take_target(), next);
     }
 
     #[test]

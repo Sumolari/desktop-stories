@@ -30,6 +30,8 @@ const BINDINGS_SECTION: &str = "Bindings";
 pub struct KeyModifiers {
     /// Ctrl (left or right) is down.
     pub ctrl: bool,
+    /// Alt or Option (left or right) is down.
+    pub alt: bool,
     /// Shift (left or right) is down.
     pub shift: bool,
 }
@@ -37,21 +39,23 @@ pub struct KeyModifiers {
 impl KeyModifiers {
     pub const NONE: Self = Self {
         ctrl: false,
+        alt: false,
         shift: false,
     };
     pub const SHIFT: Self = Self {
-        ctrl: false,
         shift: true,
+        ..Self::NONE
     };
     pub const CTRL: Self = Self {
         ctrl: true,
-        shift: false,
+        ..Self::NONE
     };
 }
 
 /// The modifiers that a debug key needs, with debug mode on.
 pub const DEBUG_KEY_MODIFIERS: KeyModifiers = KeyModifiers {
     ctrl: true,
+    alt: false,
     shift: true,
 };
 
@@ -80,6 +84,9 @@ impl Chord {
         if self.modifiers.ctrl {
             text.push_str("Ctrl+");
         }
+        if self.modifiers.alt {
+            text.push_str("Alt+");
+        }
         if self.modifiers.shift {
             text.push_str("Shift+");
         }
@@ -94,6 +101,9 @@ impl Chord {
         if self.modifiers.ctrl {
             text.push_str("ctrl+");
         }
+        if self.modifiers.alt {
+            text.push_str("alt+");
+        }
         if self.modifiers.shift {
             text.push_str("shift+");
         }
@@ -107,6 +117,10 @@ impl Chord {
         let mut rest = symbol;
         if let Some(after) = rest.strip_prefix("ctrl+") {
             modifiers.ctrl = true;
+            rest = after;
+        }
+        if let Some(after) = rest.strip_prefix("alt+") {
+            modifiers.alt = true;
             rest = after;
         }
         if let Some(after) = rest.strip_prefix("shift+") {
@@ -124,6 +138,9 @@ impl Chord {
         let mut caps = Vec::new();
         if self.modifiers.ctrl {
             caps.push(key_style.cap("Ctrl"));
+        }
+        if self.modifiers.alt {
+            caps.push(key_style.cap("Alt"));
         }
         if self.modifiers.shift {
             caps.push(key_style.cap("Shift"));
@@ -430,6 +447,44 @@ impl UiAction {
         }
     }
 
+    /// What a control of the action does, for the middle of a sentence: "the key to attack".
+    #[must_use]
+    pub fn purpose(self) -> String {
+        let id = match self {
+            Self::Interact => "purpose-interact",
+            Self::Attack => "purpose-attack",
+            Self::Push => "purpose-push",
+            Self::Pause => "purpose-pause",
+            Self::JournalPreviousSection => "purpose-previous-section",
+            Self::JournalNextSection => "purpose-next-section",
+            Self::JournalPreviousPage => "purpose-previous-page",
+            Self::JournalNextPage => "purpose-next-page",
+            _ => return self.description(),
+        };
+        da_i18n::text(id).to_owned()
+    }
+
+    /// The controls that the player cannot take from the action, so that the settings and the
+    /// way out of a text are always there.
+    #[must_use]
+    pub const fn fixed_chords(self) -> &'static [Chord] {
+        const ESCAPE: Chord = Chord::new(Control::Key(KeyCode::Escape));
+        const MENU: Chord = Chord::new(Control::Gamepad(GamepadButton::Start));
+        match self {
+            Self::Options => &[ESCAPE, MENU],
+            Self::CloseDialog => &[ESCAPE],
+            _ => &[],
+        }
+    }
+
+    /// The two actions have an effect in the same place, so they cannot share a control.
+    #[must_use]
+    pub fn meets(self, other: Self) -> bool {
+        self.contexts()
+            .iter()
+            .any(|context| other.contexts().contains(context))
+    }
+
     /// Where the action has an effect.
     #[must_use]
     pub fn contexts(self) -> &'static [UiContext] {
@@ -683,15 +738,31 @@ impl BindingTable {
         self.chords_of_kind(action, kind).next()
     }
 
-    /// Gives `action` the chords `chords`, in this order, each one time.
+    /// Gives `action` the chords `chords`, in this order, each one time, and the fixed chords
+    /// that are not in `chords`. A fixed chord of another action of the same place does not
+    /// count.
     pub fn set(&mut self, action: UiAction, chords: &[Chord]) {
-        let list = &mut self.chords[index(action)];
-        list.clear();
-        for &chord in chords {
+        let taken = |chord: &Chord| {
+            UiAction::ALL.into_iter().any(|other| {
+                other != action && other.meets(action) && other.fixed_chords().contains(chord)
+            })
+        };
+        let own = chords.iter().filter(|chord| !taken(chord));
+        let mut list = Vec::new();
+        for &chord in own.chain(action.fixed_chords()) {
             if !list.contains(&chord) {
                 list.push(chord);
             }
         }
+        self.chords[index(action)] = list;
+    }
+
+    /// The other actions that `chord` does in the places of `action`.
+    #[must_use]
+    pub fn rivals(&self, action: UiAction, chord: Chord) -> Vec<UiAction> {
+        self.actions(chord)
+            .filter(|&other| other != action && other.meets(action))
+            .collect()
     }
 
     /// Gives `action` its default chords again.
@@ -723,11 +794,7 @@ impl BindingTable {
         let entries: Vec<_> = self.entries().collect();
         for (place, &(first, chords)) in entries.iter().enumerate() {
             for &(second, others) in &entries[place + 1..] {
-                let shared = first
-                    .contexts()
-                    .iter()
-                    .any(|context| second.contexts().contains(context));
-                if !shared {
+                if !first.meets(second) {
                     continue;
                 }
                 for &chord in chords.iter().filter(|chord| others.contains(chord)) {
@@ -1283,6 +1350,7 @@ impl Play {
         }
         let modifiers = KeyModifiers {
             ctrl: self.modifiers.ctrl,
+            alt: self.modifiers.alt,
             shift: self.modifiers.shift,
         };
         if modifiers == DEBUG_KEY_MODIFIERS && self.ui_input.debug_mode {
@@ -1617,6 +1685,51 @@ mod tests {
                 second: UiAction::Map
             }]
         );
+    }
+
+    #[test]
+    fn esc_and_the_menu_button_always_open_the_options() {
+        let escape = key(KeyCode::Escape);
+        let menu = Chord::new(Control::Gamepad(GamepadButton::Start));
+        let mut table = BindingTable::default();
+        table.set(UiAction::Options, &[key(KeyCode::KeyO)]);
+        assert_eq!(
+            table.chords(UiAction::Options),
+            [key(KeyCode::KeyO), escape, menu]
+        );
+        table.set(UiAction::Attack, &[menu, key(KeyCode::KeyK)]);
+        assert_eq!(table.chords(UiAction::Attack), [key(KeyCode::KeyK)]);
+        table.set(UiAction::CloseDialog, &[]);
+        assert_eq!(table.chords(UiAction::CloseDialog), [escape]);
+        assert_eq!(table.conflicts(), []);
+    }
+
+    #[test]
+    fn a_chord_has_rivals_only_in_the_places_of_the_action() {
+        let table = BindingTable::default();
+        let a = key(KeyCode::KeyA);
+        assert_eq!(
+            table.rivals(UiAction::Attack, a),
+            [UiAction::Walk(Direction8::Left)],
+            "in the journal, A is the previous page"
+        );
+        assert_eq!(table.rivals(UiAction::Walk(Direction8::Left), a), []);
+    }
+
+    #[test]
+    fn alt_is_a_modifier_of_a_chord() {
+        let chord = Chord {
+            modifiers: KeyModifiers {
+                alt: true,
+                ..KeyModifiers::SHIFT
+            },
+            control: Control::Key(KeyCode::KeyK),
+        };
+        assert_eq!(chord.symbol(), "alt+shift+key/KeyK");
+        assert_eq!(Chord::from_symbol(&chord.symbol()), Some(chord));
+        assert_eq!(chord.label(GamepadStyle::Generic), "Alt+Shift+K");
+        let caps = chord.key_caps(KeyStyle::MacSymbols, GamepadStyle::Generic);
+        assert_eq!(caps, ["⌥", "⇧", "K"]);
     }
 
     #[test]

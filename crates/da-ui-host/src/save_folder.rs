@@ -5,9 +5,10 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use da_ui_model::autosave::{AutosaveFile, is_autosave};
+use da_ui_model::autosave::AutosaveFile;
+use da_ui_model::save_name::is_autosave;
 use da_ui_model::saves::{MAX_SAVES, SaveFile, SavePicture};
 
 /// The largest save that the list reads. A world file of the original is about 200 KB.
@@ -196,6 +197,11 @@ impl SaveFolder {
     }
 }
 
+/// The time now, in ms since 1970 UTC.
+pub(crate) fn now_ms() -> i64 {
+    ms_since_1970(SystemTime::now())
+}
+
 /// Whether `name` is the name of a save in the folder: `*.wld`, no folder, not hidden.
 #[must_use]
 pub fn is_save_name(name: &str) -> bool {
@@ -217,9 +223,12 @@ fn picture_name(name: &str, modified_ms: i64) -> String {
 }
 
 fn modified_ms(meta: &fs::Metadata) -> i64 {
-    meta.modified()
+    meta.modified().map_or(0, ms_since_1970)
+}
+
+fn ms_since_1970(time: SystemTime) -> i64 {
+    time.duration_since(UNIX_EPOCH)
         .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
         .and_then(|age| i64::try_from(age.as_millis()).ok())
         .unwrap_or(0)
 }

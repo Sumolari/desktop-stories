@@ -32,6 +32,8 @@ const THUMB_GAP: f32 = 14.0;
 /// The space after the texts of a row.
 const ROW_END: f32 = 10.0;
 const TITLE_LINE: f32 = 24.0;
+/// 2028-08-28 08:48: a date with wide digits.
+const WIDE_DATE: i64 = 1_851_065_280_000;
 const NOTE_SIZE: f32 = 14.0;
 const NOTE_LINE: f32 = 20.0;
 const GAME_ICON: f32 = 18.0;
@@ -272,7 +274,8 @@ pub(super) fn picker(
     let inner = sheet::panel_width(ctx, spec) - 2.0 * spec.padding;
     let mut picker = Picker::new(dialogs, extras, saving);
     picker.wide_buttons = sheet::buttons_width(ctx, spec, &picker.buttons()) > inner;
-    let row = row_height(ctx, inner);
+    let rows = Rows::new(ctx, inner, has_autosaves(dialogs.saves()));
+    let row = rows.height;
     let count = count_f32(dialogs.saves().row_count(saving));
     let content = count * row + (count - 1.0).max(0.0) * ROW_GAP;
     let most = content.min(window * LIST_MOST);
@@ -293,25 +296,49 @@ pub(super) fn picker(
     }
     let (room, list) = fitting.unwrap_or((Room::All, most));
     let mut out = sheet::build(ctx, spec, &picker.blocks(room, title_row, list));
-    rows(ctx, &mut out, dialogs, extras, saving, (row, spec.z + 1));
+    self::rows(ctx, &mut out, dialogs, extras, saving, (rows, spec.z + 1));
     out
 }
 
-/// The height of a row in a list of `width` CSS px: a third line that is too long takes two lines,
-/// and then all rows are higher.
-fn row_height(ctx: &SheetCtx<'_>, width: f32) -> f32 {
-    let draw = ctx.draw();
-    let longest = da_i18n::text_with(
-        "saves-autosave",
-        &[("label", longest_label().as_str().into())],
-    );
-    let line = Text::new(&draw, &longest, FontRole::Ui, NOTE_SIZE, text_color::MUTED);
-    let room = width - ROW_PAD - THUMB - THUMB_GAP - ROW_END;
-    if draw.text_width(&line) > draw.px(room) {
-        ROW_HEIGHT + NOTE_LINE
-    } else {
-        ROW_HEIGHT
+/// The rows of a list: all have the height of the row with the most lines.
+#[derive(Clone, Copy)]
+struct Rows {
+    /// In CSS px.
+    height: f32,
+    /// "Autosave" and the date do not fit on one line: the date has its own.
+    date_apart: bool,
+}
+
+impl Rows {
+    /// The rows of a list of `width` CSS px. `autosaves`: the list has some.
+    fn new(ctx: &SheetCtx<'_>, width: f32, autosaves: bool) -> Self {
+        let draw = ctx.draw();
+        let room = draw.px(width - ROW_PAD - THUMB - THUMB_GAP - ROW_END);
+        let label = longest_label();
+        let label = Text::new(&draw, &label, FontRole::Ui, NOTE_SIZE, text_color::MUTED);
+        let title = autosave_title(&crate::saves::when_text(WIDE_DATE, 0));
+        let title = title_text(&draw, &title);
+        let date_apart = autosaves && draw.text_width(&title) > room;
+        let more = u8::from(date_apart) + u8::from(draw.text_width(&label) > room);
+        Self {
+            height: ROW_HEIGHT + NOTE_LINE * f32::from(more),
+            date_apart,
+        }
     }
+}
+
+fn has_autosaves(saves: &Saves) -> bool {
+    (0..)
+        .map_while(|index| saves.shown_row(index))
+        .any(|(_, save)| save.is_autosave())
+}
+
+fn autosave_title(when: &str) -> String {
+    da_i18n::text_with("saves-autosave-when", &[("when", when.into())])
+}
+
+fn title_text<'a>(draw: &Ctx<'_>, title: &'a str) -> Text<'a> {
+    Text::new(draw, title, FontRole::UiBold, 17.0, text_color::LIGHT)
 }
 
 fn longest_label() -> String {
@@ -335,7 +362,7 @@ fn rows(
     dialogs: &Dialogs,
     extras: &DialogExtras,
     saving: bool,
-    (row_height, z): (f32, i32),
+    (rows, z): (Rows, i32),
 ) {
     let Some(slot) = out.slot(LIST_SLOT) else {
         return;
@@ -343,7 +370,7 @@ fn rows(
     let saves = dialogs.saves();
     let draw = ctx.draw();
     let count = saves.row_count(saving);
-    let row_h = draw.px(row_height);
+    let row_h = draw.px(rows.height);
     let gap = draw.px(ROW_GAP);
     let width = slot.width;
     let content = count_f32(count) * row_h + count_f32(count.saturating_sub(1)) * gap;
@@ -390,7 +417,12 @@ fn rows(
     let new_name = saves.new_name();
     for (index, &place) in places.iter().enumerate() {
         let id = row_id(index);
-        let look = RowLook::at(saves, index.checked_sub(usize::from(saving)), &new_name);
+        let look = RowLook::at(
+            saves,
+            index.checked_sub(usize::from(saving)),
+            &new_name,
+            rows,
+        );
         let selected = saves.selected == index;
         let visible = place.y + place.height > slot.y && place.y < slot.y + slot.height;
         if visible {
@@ -459,6 +491,10 @@ pub(super) fn delete_question(
     spec.warning = true;
     let saves = dialogs.saves();
     let inner = sheet::panel_width(ctx, spec) - 2.0 * spec.padding;
+    let index = saves.selected.checked_sub(usize::from(saves.saving()));
+    let selected = index.and_then(|index| saves.shown_row(index));
+    let is_autosave = selected.is_some_and(|(_, save)| save.is_autosave());
+    let rows = Rows::new(ctx, inner, is_autosave);
     let blocks = [
         Block::Title {
             text: da_i18n::text("saves-delete-title"),
@@ -467,7 +503,7 @@ pub(super) fn delete_question(
         },
         Block::Slot {
             key: DELETE_SLOT,
-            height: row_height(ctx, inner),
+            height: rows.height,
         },
         sheet::text(da_i18n::text("saves-delete-body")),
         Block::Buttons(vec![
@@ -477,8 +513,7 @@ pub(super) fn delete_question(
     ];
     let mut out = sheet::build(ctx, spec, &blocks);
     if let Some(place) = out.slot(DELETE_SLOT) {
-        let index = saves.selected.checked_sub(usize::from(saves.saving()));
-        let look = RowLook::at(saves, index, "");
+        let look = RowLook::at(saves, index, "", rows);
         look.draw(ctx, &mut out.items, &mut out.pictures, place, false);
     }
     out
@@ -489,32 +524,48 @@ struct RowLook<'a> {
     save: Option<&'a SaveRow>,
     texture: Option<TextureId>,
     title: String,
+    /// The date of an autosave whose title has no room for it.
+    date: Option<String>,
     detail: String,
 }
 
 impl<'a> RowLook<'a> {
     /// The save at place `index` of the list; "New save" for `None`.
-    fn at(saves: &'a Saves, index: Option<usize>, new_name: &str) -> Self {
+    fn at(saves: &'a Saves, index: Option<usize>, new_name: &str, rows: Rows) -> Self {
         let shown = index.and_then(|at| saves.shown_row(at));
         let Some((at, save)) = shown else {
             return Self {
                 save: None,
                 texture: None,
                 title: da_i18n::text("saves-new").to_owned(),
+                date: None,
                 detail: da_i18n::text_with("saves-new-file", &[("file", new_name.into())]),
             };
+        };
+        let (title, date) = if !save.is_autosave() {
+            (save.when.clone(), None)
+        } else if rows.date_apart {
+            let title = da_i18n::text("saves-autosave").to_owned();
+            (title, Some(save.when.clone()))
+        } else {
+            (autosave_title(&save.when), None)
         };
         Self {
             save: Some(save),
             texture: saves.texture(at),
-            title: save.when.clone(),
+            title,
+            date,
             detail: detail(save),
         }
     }
 
     /// The accessible name.
     fn name(&self) -> String {
-        let Self { title, detail, .. } = self;
+        let Self { detail, .. } = self;
+        let title = self.date.as_ref().map_or_else(
+            || self.title.clone(),
+            |date| format!("{}, {date}", self.title),
+        );
         match self.save {
             Some(save) => {
                 let game = game_name(save.game);
@@ -557,12 +608,19 @@ impl<'a> RowLook<'a> {
         let detail = Text::new(draw, &self.detail, FontRole::Ui, NOTE_SIZE, color);
         let details = sheet::wrap_words(ctx.painter, &self.detail, detail.style, width);
         let game_line = if self.save.is_some() { NOTE_LINE } else { 0.0 };
-        let height = TITLE_LINE + game_line + NOTE_LINE * count_f32(details.len());
+        let date_line = if self.date.is_some() { NOTE_LINE } else { 0.0 };
+        let height = TITLE_LINE + date_line + game_line + NOTE_LINE * count_f32(details.len());
         let mut y = place.center().y - draw.px(height / 2.0);
-        let mut title = Text::new(draw, &self.title, FontRole::UiBold, 17.0, text_color::LIGHT);
+        let mut title = title_text(draw, &self.title);
         title.max_width = Some(width);
         items.push(draw.text(left, y + draw.px(TITLE_LINE / 2.0), title));
         y += draw.px(TITLE_LINE);
+        if let Some(date) = &self.date {
+            let mut date = Text::new(draw, date, FontRole::Ui, NOTE_SIZE, text_color::LIGHT);
+            date.max_width = Some(width);
+            items.push(draw.text(left, y + draw.px(NOTE_LINE / 2.0), date));
+            y += draw.px(NOTE_LINE);
+        }
         if let Some(save) = self.save {
             let mid = y + draw.px(NOTE_LINE / 2.0);
             let side = draw.px(GAME_ICON);
@@ -612,15 +670,10 @@ fn detail(save: &SaveRow) -> String {
     if !save.usable {
         return da_i18n::text("saves-files-missing").to_owned();
     }
-    let label = match &save.summary {
+    match &save.summary {
         _ if save.broken => da_i18n::text("saves-broken").to_owned(),
         Some(summary) => crate::saves::label(summary),
         None => da_i18n::text("saves-reading").to_owned(),
-    };
-    if save.is_autosave() {
-        da_i18n::text_with("saves-autosave", &[("label", label.as_str().into())])
-    } else {
-        label
     }
 }
 

@@ -126,19 +126,67 @@ options-same-control = Same control as: { $actions }
 options-reset-all = Reset all
 options-soundfont-loading = Loading the SoundFont…
 options-soundfont-failed = Cannot load the SoundFont: { $error }
-options-capture-hint = Click a key or a button to change it. Esc stops the wait.
 options-unknown-key = The game cannot use this key. Press another key.
-options-press-key = Press a key
-options-press-button = Press a button
+options-press-key = Press a key…
+options-press-button = Press a button…
+options-wait-stop = Press { $key } to stop.
+options-wait-time = { $seconds ->
+    [one] It also stops in 1 second.
+   *[other] It also stops in { $seconds } seconds.
+}
+options-wait-keyboard = Use a keyboard connected to this device.
+options-wait-gamepad = Use a gamepad connected to this device.
+options-add-key = Add a key
+options-add-button = Add a button
+options-no-key = No key
+options-no-button = No button
+options-lost-key = No key. Choose one here.
+options-lost-button = No button. Choose one here.
+options-lost-both = No key and no button. Choose them here.
+options-still-gamepad = You can still { $purpose } with the gamepad.
+options-still-keyboard = You can still { $purpose } with the keyboard.
+options-always = always
+options-always-note = In Settings and in all menus, the arrows, { $enter }, { $escape }, the D-pad, { $ok } and { $back } always work, also when you changed them for the game.
+options-remove-control = Remove { $control }
+options-reset = Reset
+options-done = Done
+options-undo = Undo
+options-other-use = { $control } has another use
+options-other-use-key = It is also the key to { $purpose }.
+options-other-use-button = It is also the button to { $purpose }.
+options-move-here = Move it here
+options-another-key = Use another key
+options-another-button = Use another button
+options-moved-key = { $control } is now the key to { $purpose }.
+options-moved-button = { $control } is now the button to { $purpose }.
+options-reset-question = Reset this action?
+options-reset-controls = { $count ->
+    [one] Its original control is { $controls }.
+   *[other] Its original controls are { $controls }.
+}
+options-controls-and = { $first } and { $second }
+options-reset-all-question = Reset all controls?
+options-reset-all-note = { $count ->
+    [one] 1 action gets its original keys and buttons again.
+   *[other] { $count } actions get their original keys and buttons again.
+}
+options-no-controls = { $count ->
+    [one] 1 action has no controls
+   *[other] { $count } actions have no controls
+}
+options-no-controls-note = { $count ->
+    [one] It has no key and no button, so you cannot do it in the game.
+   *[other] They have no key and no button, so you cannot do them in the game.
+}
+options-keep-controls = { $count ->
+    [one] Keep it
+   *[other] Keep them
+}
+options-remote-note = The buttons of the Siri Remote cannot change. Connect a gamepad to choose its buttons.
 options-column-action = Action
 options-column-keyboard = Keyboard
 options-column-gamepad = Gamepad
-options-reset-action = Reset this action
 options-binding-none = none
-options-binding-or = { $first } or { $second }
-options-binding-keyboard = keyboard
-options-binding-gamepad = gamepad
-options-binding-cell = { $action }, { $device }: { $controls }. Change
 common-back = Back
 
 ## The actions of the controls
@@ -163,7 +211,7 @@ action-journal = open the journal
     .yoda = open the data holocron
 action-map = open the map of the journal
     .yoda = open the locator of the data holocron
-action-options = open the options
+action-options = open the settings
 action-help = open the help
 action-pause = pause, or go on
 action-previous-item = select the previous item
@@ -191,6 +239,21 @@ action-world-size = choose the world size of a new game
 action-about = show About
 action-minimize = minimize the window
 action-quit = quit the game
+
+## What a control does, in the middle of a sentence: "It is also the key to attack."
+
+purpose-interact = talk or use something
+purpose-attack = attack
+purpose-push = push and pull
+purpose-pause = pause
+purpose-previous-section = go to the previous section of the journal
+    .yoda = go to the previous section of the data holocron
+purpose-next-section = go to the next section of the journal
+    .yoda = go to the next section of the data holocron
+purpose-previous-page = go to the previous page of the journal
+    .yoda = go to the previous page of the data holocron
+purpose-next-page = go to the next page of the journal
+    .yoda = go to the next page of the data holocron
 
 ## HUD
 
@@ -517,7 +580,8 @@ web-files-error = The game cannot use these files: { $error }
 saves-new = New save
 saves-new-file = A new file: { $file }
 saves-when = { $month }/{ $day }/{ $year } { $hour }:{ $minute }
-saves-autosave = Autosave · { $label }
+saves-autosave = Autosave
+saves-autosave-when = Autosave · { $when }
 saves-puzzles = { $solved } of { $puzzles } puzzles
 saves-world-small = Small world
 saves-world-middle = Middle world

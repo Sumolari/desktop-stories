@@ -163,6 +163,8 @@ pub enum FontRole {
     Ui,
     /// Bold interface text (Paused pill): Josefin Sans 700, tracking 0.12 em.
     UiBold,
+    /// The names at the head of a page or a question: Josefin Sans 700.
+    UiStrong,
     /// Item names, the weapon name, the health word: Spectral 500, capitals, tracking 0.08 em.
     Item,
     /// Paper texts (speech bubble): Alegreya 400.
@@ -185,6 +187,7 @@ impl FontRole {
             Self::Button => (FontFamily::JosefinSans, 600, tracking::BUTTON),
             Self::Ui => (FontFamily::JosefinSans, 400, 0.0),
             Self::UiBold => (FontFamily::JosefinSans, 700, tracking::LABEL),
+            Self::UiStrong => (FontFamily::JosefinSans, 700, 0.0),
             Self::Item => (FontFamily::Spectral, 500, tracking::ITEM),
             Self::Paper => (FontFamily::Alegreya, 400, 0.0),
             Self::PaperBold => (FontFamily::Alegreya, 800, 0.0),

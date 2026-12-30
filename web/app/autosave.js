@@ -2,11 +2,11 @@
 // autosave of the game goes on after a reload. The page has no time for IndexedDB when it goes
 // away, so it puts the last autosave in localStorage too; the next start moves it to the saves.
 
-import { putAutosave, readSaves } from "./saves-store.js";
+import { putAutosave, readSaves, utcOffsetMinutes } from "./saves-store.js";
+import { WebGame } from "./wasm.js";
 
 const LAST_KEY = "DESKADV.AUTOSAVE";
 const NEW_GAME_KEY = "DESKADV.NEW-GAME";
-const AUTOSAVE_NAME = /^AUTO[0-9A-F]{8}\.WLD$/i;
 
 function toText(bytes) {
   let binary = "";
@@ -19,14 +19,14 @@ function toText(bytes) {
 
 const toBytes = (text) => Uint8Array.from(atob(text), (char) => char.charCodeAt(0));
 
-function newName() {
-  const [number] = crypto.getRandomValues(new Uint32Array(1));
-  return `AUTO${number.toString(16).toUpperCase().padStart(8, "0")}.WLD`;
-}
+const newName = (bytes) => WebGame.new_autosave_name(bytes, utcOffsetMinutes());
 
 /** The last autosave of the page before. An older version of the page kept only the bytes. */
 function lastAutosave(text) {
-  if (!text.startsWith("{")) return { name: newName(), modified: Date.now(), known: 0, bytes: toBytes(text) };
+  if (!text.startsWith("{")) {
+    const bytes = toBytes(text);
+    return { name: newName(bytes), modified: Date.now(), known: 0, bytes };
+  }
   const last = JSON.parse(text);
   return { ...last, bytes: toBytes(last.text) };
 }
@@ -41,7 +41,7 @@ async function storeLastAutosave() {
     localStorage.removeItem(LAST_KEY);
     return;
   }
-  if (!(await putAutosave(last))) await putAutosave({ ...last, name: newName(), known: 0 });
+  if (!(await putAutosave(last))) await putAutosave({ ...last, name: newName(last.bytes), known: 0 });
   localStorage.removeItem(LAST_KEY);
 }
 
@@ -73,7 +73,7 @@ export async function startGame(game, log) {
     opened = saves.find(({ name, modified }) => name === chosen?.save && modified === chosen.modified);
     if (!chosen) {
       newest = saves
-        .filter(({ name, bytes }) => AUTOSAVE_NAME.test(name) && game.is_world_of_this_game(bytes))
+        .filter(({ name, bytes }) => WebGame.is_autosave(name) && game.is_world_of_this_game(bytes))
         .sort((a, b) => b.modified - a.modified)[0];
     }
     sessionStorage.removeItem(NEW_GAME_KEY);

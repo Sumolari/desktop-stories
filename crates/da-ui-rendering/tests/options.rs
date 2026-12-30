@@ -9,19 +9,28 @@ mod common;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use std::time::Duration;
+
 use da_frontend::{
-    BindingTable, Chord, KeyStyle, Language, LanguageChoice, Synthesizer, Toggles, UiAction,
+    BindingTable, Chord, KeyStyle, Language, LanguageChoice, Synthesizer, Toggle, Toggles,
+    UiAction, Volume,
 };
 use da_input::{Control, Direction8, KeyCode};
 use da_ui_model::dialogs::dialog_placement;
 use da_ui_model::focus_look::FocusLook;
+use da_ui_model::input::detect::InputKind;
+use da_ui_model::input::gamepad_ids::PadFamily;
 use da_ui_model::layout::{Viewport, compute_layout};
-use da_ui_model::options::OptionsTab;
-use da_ui_model::screens::options_view::{OptionsPage, OptionsValues, OptionsView};
+use da_ui_model::options::{BindingCore, OptionsTab, PadState};
+use da_ui_model::screens::ScreenKey;
+use da_ui_model::screens::options_view::{
+    OptionsCore, OptionsPage, OptionsValues, OptionsView, ids,
+};
 use da_ui_model::screens::sheet::{self, SheetCtx};
 use da_ui_model::theme::PAGE;
 use da_ui_model::{
-    Damage, DrawItem, IntRect, Paint, Part, PartId, RectF, Rgba, Scene, Shape, TextureId,
+    Damage, DrawItem, IntRect, Paint, Part, PartId, PointF, RectF, Rgba, Scene, Shape, TextureId,
+    WidgetId,
 };
 
 /// The world seed that the Game tab shows.
@@ -91,6 +100,112 @@ struct Look<'a> {
     copied: bool,
     opener: Option<(RectF, &'a [DrawItem])>,
     table: BindingTable,
+    input: Option<InputKind>,
+    connected: Option<PadFamily>,
+    /// What the player does before the picture.
+    steps: Vec<Step>,
+}
+
+enum Step {
+    Press(WidgetId),
+    Key(KeyCode),
+    /// A key that the game does not know.
+    UnknownKey,
+    Button(usize),
+    /// The time of a frame, in ms.
+    Time(u64),
+}
+
+/// The row of `action` in the Controls tab.
+fn row(action: UiAction) -> Step {
+    let index = UiAction::ALL.iter().position(|&other| other == action);
+    Step::Press(WidgetId(ids::ROW_FIRST + index.unwrap() as u64))
+}
+
+fn take(page: &mut OptionsPage, core: &mut FakeCore, step: &Step) {
+    let key = |code| ScreenKey {
+        code,
+        ..ScreenKey::down(KeyCode::KeyA)
+    };
+    match *step {
+        Step::Press(id) => {
+            page.click(core, id, PointF::new(0.0, 0.0));
+        }
+        Step::Key(pressed) => {
+            page.key(core, &key(Some(pressed)));
+            page.key(core, &ScreenKey::up(pressed));
+        }
+        Step::UnknownKey => {
+            page.key(core, &key(None));
+        }
+        Step::Button(button) => {
+            let state = PadState {
+                buttons: (0..17).map(|index| index == button).collect(),
+                axes: Vec::new(),
+            };
+            page.gamepad(core, 0, &state, false);
+        }
+        Step::Time(time) => {
+            page.tick(Duration::from_millis(time));
+        }
+    }
+}
+
+/// The bindings; the other settings do not change.
+struct FakeCore(BindingTable);
+
+impl BindingCore for FakeCore {
+    fn binding_table(&self) -> &BindingTable {
+        &self.0
+    }
+
+    fn set_ui_binding(&mut self, action: UiAction, chords: &[Chord]) {
+        self.0.set(action, chords);
+    }
+
+    fn reset_ui_binding(&mut self, action: UiAction) {
+        self.0.reset(action);
+    }
+
+    fn reset_ui_bindings(&mut self) {
+        self.0.reset_all();
+    }
+}
+
+impl OptionsCore for FakeCore {
+    fn volume(&self, _: Volume) -> u8 {
+        100
+    }
+    fn set_volume(&mut self, _: Volume, _: u8) {}
+    fn difficulty(&self) -> u16 {
+        50
+    }
+    fn set_difficulty(&mut self, _: u16) {}
+    fn tick_length(&self) -> Duration {
+        Duration::from_millis(140)
+    }
+    fn set_tick_length(&mut self, _: Duration) {}
+    fn toggles(&self) -> Toggles {
+        Toggles::default()
+    }
+    fn set_toggle(&mut self, _: Toggle, _: bool) {}
+    fn debug_mode(&self) -> bool {
+        false
+    }
+    fn synthesizer(&self) -> Synthesizer {
+        Synthesizer::Modern
+    }
+    fn synthesizers(&self) -> Vec<Synthesizer> {
+        Vec::new()
+    }
+    fn set_synthesizer(&mut self, _: Synthesizer) {}
+    fn language_choice(&self) -> LanguageChoice {
+        LanguageChoice::Automatic
+    }
+    fn set_language_choice(&mut self, _: LanguageChoice) {}
+    fn invincible(&self) -> Option<bool> {
+        None
+    }
 }
 
 fn draw_look(
@@ -129,26 +244,38 @@ fn draw_look(
     let mut page = OptionsPage::new();
     page.set_tab(tab);
     page.reset();
-    let mut out = page.build(&OptionsView {
-        sheet: &ctx,
-        values,
-        table: &look.table,
-        key_style: KeyStyle::Names,
-        connected: None,
-        sound_font_note: None,
-        automatic_language: Language::English,
-        seed: Some(SEED),
-        jedi_items: "The Force, Blaster, Blaster Rifle, Thermal Detonator × 5",
-        copy: true,
-        copied: look.copied,
-        files: desktop,
-        share: false,
-        quit: desktop,
-        minimize: desktop,
-        opener: look.opener,
-    });
+    let mut core = FakeCore(look.table.clone());
+    let build = |page: &mut OptionsPage, core: &FakeCore| {
+        page.build(&OptionsView {
+            sheet: &ctx,
+            values,
+            table: &core.0,
+            key_style: KeyStyle::Names,
+            input: look.input.unwrap_or(InputKind::Keyboard),
+            connected: look.connected,
+            sound_font_note: None,
+            automatic_language: Language::English,
+            seed: Some(SEED),
+            jedi_items: "The Force, Blaster, Blaster Rifle, Thermal Detonator × 5",
+            copy: true,
+            copied: look.copied,
+            files: desktop,
+            share: false,
+            quit: desktop,
+            minimize: desktop,
+            opener: look.opener,
+        })
+    };
+    let mut out = build(&mut page, &core);
+    for step in &look.steps {
+        take(&mut page, &mut core, step);
+        out = build(&mut page, &core);
+    }
+    let mut own: Vec<Part> = [out.part].into_iter().chain(out.question).collect();
     if yoda {
-        da_ui_model::hologram::paint_dialog(&mut out.part.items, sheet::unit(&layout));
+        for part in &mut own {
+            da_ui_model::hologram::paint_dialog(&mut part.items, sheet::unit(&layout));
+        }
     }
     #[expect(
         clippy::cast_possible_truncation,
@@ -167,7 +294,8 @@ fn draw_look(
             color: PAGE,
         }],
     };
-    let mut parts = vec![background, out.part];
+    let mut parts = vec![background];
+    parts.append(&mut own);
     da_ui_model::focus_look::resolve(&mut parts, ctx.focus_look);
     let scene = Scene {
         width,
@@ -398,9 +526,9 @@ fn the_focus_on_a_tab_of_yoda_stories_on_a_tv() {
     check_golden("options-yoda-tab-focus-tv", &pixels);
 }
 
-/// An action with a key of the player has a button that gives it its first key again.
+/// An action with other keys than its first ones; Reset all can be pressed.
 #[test]
-fn a_changed_action_has_a_reset_button() {
+fn an_action_with_a_key_of_the_player() {
     let mut table = BindingTable::default();
     let key = Chord::new(Control::Key(KeyCode::KeyK));
     table.set(UiAction::Walk(Direction8::Down), &[key]);
@@ -434,5 +562,150 @@ fn the_settings_on_a_small_phone_in_spanish() {
             let pixels = draw_values(phone, tab, &values, false, None);
             check_golden(&format!("options-small-phone-{name}-{game}-es"), &pixels);
         }
+    }
+}
+
+/// The flows of a change of a control: one picture for each step.
+#[test]
+fn the_change_of_a_key() {
+    use Step::{Key, Press, UnknownKey};
+    let attack = || row(UiAction::Attack);
+    let add = || Press(ids::ADD_KEY);
+    let wide = Viewport::new(600.0, 760.0, 1.0);
+    let steps: [(&str, Vec<Step>); 10] = [
+        ("page", vec![attack()]),
+        ("wait", vec![attack(), add()]),
+        ("unknown", vec![attack(), add(), UnknownKey]),
+        ("other-use", vec![attack(), add(), Key(KeyCode::KeyF)]),
+        (
+            "moved",
+            vec![
+                attack(),
+                add(),
+                Key(KeyCode::KeyF),
+                Press(ids::QUESTION_RED),
+                Press(ids::DONE),
+            ],
+        ),
+        (
+            "no-key",
+            vec![attack(), Press(WidgetId(ids::KEY_CHIP_FIRST))],
+        ),
+        (
+            "reset",
+            vec![attack(), add(), Key(KeyCode::KeyK), Press(ids::RESET_ONE)],
+        ),
+        (
+            "reset-all",
+            vec![
+                attack(),
+                add(),
+                Key(KeyCode::KeyK),
+                Press(ids::DONE),
+                Press(ids::RESET_ALL),
+            ],
+        ),
+        ("always", vec![row(UiAction::Options)]),
+        (
+            "no-controls",
+            vec![
+                row(UiAction::Help),
+                Press(WidgetId(ids::KEY_CHIP_FIRST)),
+                Press(WidgetId(ids::KEY_CHIP_FIRST)),
+                Press(WidgetId(ids::KEY_CHIP_FIRST)),
+                Press(WidgetId(ids::PAD_CHIP_FIRST)),
+                Press(ids::DONE),
+                Press(ids::CLOSE),
+            ],
+        ),
+    ];
+    for (name, steps) in steps {
+        let look = Look {
+            steps,
+            ..Look::default()
+        };
+        let pixels = draw_look(wide, OptionsTab::Controls, &values(false), &look);
+        check_golden(&format!("options-key-{name}"), &pixels);
+    }
+}
+
+#[test]
+fn the_change_of_a_key_on_a_small_phone() {
+    use Step::{Key, Press};
+    let phone = Viewport::new(320.0, 640.0, 2.0);
+    let all = || {
+        vec![
+            row(UiAction::Attack),
+            Press(ids::ADD_KEY),
+            Key(KeyCode::KeyF),
+            Press(ids::QUESTION_RED),
+            Press(ids::DONE),
+        ]
+    };
+    for (language, code) in [(Language::English, "en"), (Language::Spanish, "es")] {
+        da_i18n::set_current(language);
+        for (name, count) in [("page", 1), ("wait", 2), ("other-use", 3), ("moved", 5)] {
+            let look = Look {
+                input: Some(InputKind::Touch),
+                steps: all().into_iter().take(count).collect(),
+                ..Look::default()
+            };
+            let yoda = OptionsValues {
+                invincible: Some(false),
+                ..values(false)
+            };
+            let values = if code == "es" { yoda } else { values(false) };
+            let pixels = draw_look(phone, OptionsTab::Controls, &values, &look);
+            check_golden(&format!("options-key-small-phone-{name}-{code}"), &pixels);
+        }
+    }
+}
+
+/// With a gamepad on a TV, the buttons are first and the wait ends alone.
+#[test]
+fn the_change_of_a_button_on_a_tv() {
+    use Step::{Button, Press, Time};
+    let tv = Viewport::new(1920.0, 1080.0, 1.0).with_tv(true);
+    let yoda = OptionsValues {
+        invincible: Some(false),
+        ..values(false)
+    };
+    let attack = || row(UiAction::Attack);
+    let add = || Press(ids::ADD_PAD);
+    let right_shoulder = 5;
+    let steps: [(&str, PadFamily, Vec<Step>); 5] = [
+        ("page", PadFamily::Xbox, vec![attack()]),
+        (
+            "wait",
+            PadFamily::DualSense,
+            vec![attack(), add(), Time(0), Time(2000)],
+        ),
+        (
+            "other-use",
+            PadFamily::Xbox,
+            vec![attack(), add(), Button(right_shoulder)],
+        ),
+        (
+            "moved",
+            PadFamily::Xbox,
+            vec![
+                attack(),
+                add(),
+                Button(right_shoulder),
+                Press(ids::QUESTION_RED),
+                Press(ids::DONE),
+            ],
+        ),
+        ("siri-remote", PadFamily::SiriRemote, vec![]),
+    ];
+    for (name, family, steps) in steps {
+        let look = Look {
+            input: Some(InputKind::Gamepad),
+            connected: Some(family),
+            steps,
+            ..Look::default()
+        };
+        let pixels = draw_look(tv, OptionsTab::Controls, &yoda, &look);
+        check_golden(&format!("options-button-tv-{name}"), &pixels);
     }
 }

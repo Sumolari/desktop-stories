@@ -20,7 +20,7 @@
 //!   [`crate::dialogs::Dialogs::key`] (arrows Left and Right, Backspace, Home, Esc, Q); a
 //!   [`crate::dialogs::DialogEffect::Scroll`] that it gives goes to [`HelpScreen::scroll`].
 //! - A gamepad direction: [`HelpScreen::pad`]. Gamepad A and B go through
-//!   [`crate::dialogs::dialog_answer_for_chord`] as for all dialogs; when a widget has the
+//!   [`crate::dialogs::dialog_key`] as for all dialogs; when a widget has the
 //!   focus, A is [`HelpScreen::activate_focus`] first.
 //! - A click (or a tap) on a hit region: [`HelpScreen::click`] with its id.
 //! - A wheel turn: [`HelpScreen::wheel`].
@@ -141,6 +141,8 @@ pub struct PageOut {
     pub pictures: Vec<u16>,
     /// Help: the focus ring of a page link, in its own part ([`FOCUS_PART`]).
     pub focus_mark: Option<crate::Part>,
+    /// Options: a question over it, in its own part.
+    pub question: Option<crate::Part>,
 }
 
 /// The pixels of the help picture `number` as RGBA rows (width, height, bytes), for the
@@ -489,6 +491,7 @@ impl HelpScreen {
             focus: self.focus,
             pictures,
             focus_mark,
+            question: None,
         }
     }
 

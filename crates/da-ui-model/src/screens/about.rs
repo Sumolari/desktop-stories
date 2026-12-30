@@ -445,6 +445,7 @@ impl AboutScreen {
             focus: self.focus,
             pictures: Vec::new(),
             focus_mark: None,
+            question: None,
         }
     }
 

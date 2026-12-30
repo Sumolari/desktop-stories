@@ -23,6 +23,7 @@ import { WebGame, wasmMemoryBytes } from "./app/wasm.js";
 import { addFile, loadServedFiles, servedNeededFiles, serveWorldFiles } from "./app/files.js";
 import { keepFiles, keepsBothGames, keptFiles, notePlayed, notePlayedGame, otherKeptSet } from "./app/kept-files.js";
 import * as audio from "./app/audio.js";
+import { utcOffsetMinutes } from "./app/saves-store.js";
 import { openSaveNext, startGame, startNewGameNext, startWorldNext } from "./app/autosave.js";
 import { createFilesScreen } from "./app/files-screen.js";
 import { pageLanguage, text } from "./app/texts.js";
@@ -260,6 +261,7 @@ async function begin(daw, exe) {
     matchMedia("(any-pointer: fine)").matches,
     debug,
   );
+  game.ui_set_time_zone(utcOffsetMinutes());
   game.ui_set_system_languages([...navigator.languages]);
   if (params.has("tv")) game.ui_set_tv_stand_in(params.get("tv") || "clickpad");
   $("ui").hidden = false;

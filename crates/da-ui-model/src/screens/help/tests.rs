@@ -189,10 +189,7 @@ fn tab_moves_the_focus_and_enter_follows_the_link() {
         })
     );
     let back_tab = ScreenKey {
-        modifiers: KeyModifiers {
-            ctrl: false,
-            shift: true,
-        },
+        modifiers: KeyModifiers::SHIFT,
         ..key(KeyCode::Tab)
     };
     screen.key(&back_tab);

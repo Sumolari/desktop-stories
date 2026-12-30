@@ -31,6 +31,7 @@ use da_ui_model::input::{
     InputEvent, Mods, PointerButton, PointerButtons, PointerKind, PointerPhase, WheelUnit,
 };
 use da_ui_model::layout::{Insets, Viewport};
+use da_ui_model::save_name::{self, NameClock, SaveKind};
 use da_ui_model::screens::files::Given;
 use da_ui_model::skin::Skin;
 use da_ui_model::ui::{Cursor, Platform, SoundFontNote};
@@ -64,8 +65,60 @@ fn clock() -> f64 {
         * 1000.0
 }
 
+/// The time now in ms since 1970 UTC: `Date.now` in the page.
+#[cfg(target_arch = "wasm32")]
+fn now_ms() -> i64 {
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_namespace = Date, js_name = now)]
+        fn date_now() -> f64;
+    }
+    #[expect(clippy::cast_possible_truncation, reason = "a date in ms fits in i64")]
+    let now = date_now() as i64;
+    now
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const fn now_ms() -> i64 {
+    0
+}
+
 #[wasm_bindgen]
 impl WebGame {
+    /// The name of a save is that of an autosave.
+    #[must_use]
+    pub fn is_autosave(name: &str) -> bool {
+        save_name::is_autosave(name)
+    }
+
+    /// The name of a new autosave with the world file `bytes`. `utc_offset_minutes` as in
+    /// [`Self::ui_set_time_zone`].
+    #[must_use]
+    pub fn new_autosave_name(bytes: &[u8], utc_offset_minutes: i32) -> String {
+        let game = if da_engine::world_file::is_of(GameKind::Yoda, bytes) {
+            GameKind::Yoda
+        } else {
+            GameKind::Indy
+        };
+        let clock = NameClock {
+            now_ms,
+            utc_offset_minutes,
+        };
+        let now = clock.local_seconds();
+        save_name::save_name(game, SaveKind::Automatic, now, |_| false)
+    }
+
+    /// The time zone of the browser, for the names of the saves:
+    /// `-new Date().getTimezoneOffset()`. Call it after [`Self::ui_start`].
+    pub fn ui_set_time_zone(&mut self, utc_offset_minutes: i32) {
+        if let Some(web) = self.ui.as_mut() {
+            web.ui_mut().set_name_clock(NameClock {
+                now_ms,
+                utc_offset_minutes,
+            });
+        }
+    }
+
     /// Starts the Rust UI. `platform` is `navigator.userAgentData.platform` or
     /// `navigator.platform` (it gives the key style of the prompts). `primary_coarse` is
     /// `matchMedia("(pointer: coarse)").matches` (the main pointer is a touch screen) and

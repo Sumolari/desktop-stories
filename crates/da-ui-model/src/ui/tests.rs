@@ -1476,7 +1476,7 @@ mod screens {
         tap_key(&mut ui, &mut play, "Enter", ms(3));
         let out = ui.frame(&mut play, ms(4));
         let written = out.requests.iter().position(|request| {
-            matches!(request, HostRequest::WriteSave { name, picture: Some(_), .. } if name == "SAVE0001.WLD")
+            matches!(request, HostRequest::WriteSave { name, picture: Some(_), .. } if name == "Desktop Adventures 1970-01-01 00.00.00.WLD")
         });
         let listed = out
             .requests
@@ -1562,7 +1562,10 @@ mod screens {
         let listed = saves.shown_row(0).map(|(_, row)| row.name.as_str());
         assert_eq!(listed, Some("SAVE0001.WLD"));
         assert_eq!(saves.row_count(true), 2, "New save and one save");
-        assert_eq!(saves.new_name(), "SAVE0003.WLD");
+        assert_eq!(
+            saves.new_name(),
+            "Desktop Adventures 1970-01-01 00.00.00.WLD"
+        );
     }
 
     /// Two saves of the game in play and two of Yoda Stories.
@@ -2098,12 +2101,13 @@ mod screens {
         tap_key(&mut ui, &mut play, "Escape", ms(1));
         ui.modal.options.set_tab(OptionsTab::Controls);
         ui.frame(&mut play, ms(2));
-        let cell = center(&ui, WidgetId(ids::KEY_CELL_FIRST));
+        let editing = |ui: &Ui| ui.modal.options.logic().editing().is_some();
+        let cell = center(&ui, WidgetId(ids::ROW_FIRST));
         let touch = |ui: &mut Ui, play: &mut Play, phase, at: PointF, time| {
             ui.event(play, pointer(PointerKind::Touch, phase, at), ms(time));
         };
         touch(&mut ui, &mut play, PointerPhase::Down, cell, 3);
-        assert!(!ui.capturing(), "the press waits for the release");
+        assert!(!editing(&ui), "the press waits for the release");
         let up = PointF::new(cell.x, cell.y - 5.0);
         touch(&mut ui, &mut play, PointerPhase::Move, up, 4);
         assert!(
@@ -2119,12 +2123,12 @@ mod screens {
             (offset - 200.0).abs() < 1.0,
             "the tab follows the finger: {offset}"
         );
-        assert!(!ui.capturing(), "a drag presses nothing");
+        assert!(!editing(&ui), "a drag presses nothing");
 
-        let cell = center(&ui, WidgetId(ids::KEY_CELL_FIRST + 2));
+        let cell = center(&ui, WidgetId(ids::ROW_FIRST + 2));
         touch(&mut ui, &mut play, PointerPhase::Down, cell, 8);
         touch(&mut ui, &mut play, PointerPhase::Up, cell, 9);
-        assert!(ui.capturing(), "a tap presses the cell");
+        assert!(editing(&ui), "a tap opens the page of the action");
     }
 
     #[test]
@@ -2139,10 +2143,12 @@ mod screens {
         ui.frame(&mut play, ms(2));
         ui.modal.options.set_tab(OptionsTab::Controls);
         ui.frame(&mut play, ms(3));
-        let cell = center(&ui, WidgetId(ids::KEY_CELL_FIRST));
-        click(&mut ui, &mut play, cell, ms(4));
-        ui.frame(&mut play, ms(5));
-        assert!(ui.capturing(), "the cell waits for a key");
+        for id in [WidgetId(ids::ROW_FIRST), ids::ADD_KEY] {
+            let button = center(&ui, id);
+            click(&mut ui, &mut play, button, ms(4));
+            ui.frame(&mut play, ms(5));
+        }
+        assert!(ui.capturing(), "the page waits for a key");
         ui.event(&mut play, key("KeyK", true), ms(6));
         ui.event(&mut play, key("KeyK", false), ms(7));
         ui.frame(&mut play, ms(8));
