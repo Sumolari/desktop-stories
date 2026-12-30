@@ -129,6 +129,12 @@ pub fn set_words(words: Words) {
     WORDS.set(words);
 }
 
+/// The words of the texts on this thread.
+#[must_use]
+pub fn words() -> Words {
+    WORDS.get()
+}
+
 /// The language of [`text`] and [`text_with`] on this thread.
 #[must_use]
 pub fn current() -> Language {

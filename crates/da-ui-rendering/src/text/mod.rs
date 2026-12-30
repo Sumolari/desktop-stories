@@ -16,14 +16,16 @@ mod shaper;
 
 use std::cell::RefCell;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use cosmic_text::fontdb::{Database, Source};
 use cosmic_text::{
     Attrs, Buffer, Ellipsize, EllipsizeHeightLimit, Family, FontSystem, LayoutGlyph, Metrics,
     Shaping, Style, SwashCache, Weight, Wrap,
 };
-use da_ui_model::{FontFamily, PointF, RectF, Rgba, TextLine, TextMeasure, TextSpan, TextStyle};
+use da_ui_model::{
+    FontFamily, IntRect, PointF, RectF, Rgba, TextLine, TextMeasure, TextSpan, TextStyle,
+};
 use rustc_hash::FxHashMap as HashMap;
 use tiny_skia::{Mask, Paint, PixmapMut, Rect, Transform};
 
@@ -177,6 +179,9 @@ struct LineShape {
     baseline: f32,
     /// The glyphs; `metadata` is the span index.
     glyphs: Vec<LayoutGlyph>,
+    /// The pixels of the glyph images, from the whole pixel of the line origin
+    /// ([`Text::glyphs_area`]).
+    ink: OnceLock<IntRect>,
 }
 
 struct State {
@@ -368,6 +373,43 @@ impl Text {
         }
     }
 
+    /// The pixels that the glyphs of `line` can change, measured once for each shape: a text
+    /// that scrolls has a new origin in each frame. Each other subpixel offset of the origin
+    /// moves and grows a glyph image by a pixel at most, and the area has room for that.
+    #[must_use]
+    pub fn glyphs_area(&self, line: &TextLine) -> IntRect {
+        const ROOM: i32 = 2;
+        let state = &mut *self.state.borrow_mut();
+        let shape = state.line(&line_key(line));
+        let (x, y) = (whole_px(line.origin.x), whole_px(line.origin.y));
+        let ink = *shape.ink.get_or_init(|| {
+            let at = (line.origin.x, line.origin.y + shape.baseline);
+            shape
+                .glyphs
+                .iter()
+                .filter_map(|glyph| {
+                    let physical = glyph.physical(at, 1.0);
+                    let image = state.glyph(GlyphKey(physical.cache_key))?;
+                    Some(IntRect::new(
+                        physical.x.saturating_add(image.left).saturating_sub(x),
+                        physical.y.saturating_sub(image.top).saturating_sub(y),
+                        image.width,
+                        image.height,
+                    ))
+                })
+                .fold(IntRect::new(0, 0, 0, 0), |area, glyph| area.union(&glyph))
+        });
+        if ink.width == 0 || ink.height == 0 {
+            return IntRect::new(0, 0, 0, 0);
+        }
+        IntRect::new(
+            ink.x.saturating_add(x).saturating_sub(ROOM),
+            ink.y.saturating_add(y).saturating_sub(ROOM),
+            ink.width + ROOM.unsigned_abs() * 2,
+            ink.height + ROOM.unsigned_abs() * 2,
+        )
+    }
+
     /// The image of one glyph, made once and kept. `None` for a glyph with no image (a
     /// space).
     #[must_use]
@@ -555,6 +597,14 @@ fn glyph_keys<'a>(shape: &'a LineShape, line: &TextLine) -> impl Iterator<Item =
         .map(move |glyph| GlyphKey(glyph.physical(at, 1.0).cache_key))
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a place in a window is far below 2^31"
+)]
+fn whole_px(at: f32) -> i32 {
+    at.floor() as i32
+}
+
 fn line_key(line: &TextLine) -> RunKey {
     RunKey::new(
         line.spans
@@ -675,11 +725,13 @@ impl State {
                 width: 0.0,
                 baseline: key.max_size() * LINE_HEIGHT_EM,
                 glyphs: Vec::new(),
+                ink: OnceLock::new(),
             },
             |run| LineShape {
                 width: run.line_w,
                 baseline: run.line_y - run.line_top,
                 glyphs: run.glyphs.to_vec(),
+                ink: OnceLock::new(),
             },
         ));
         self.keep_line(key.clone(), Arc::clone(&shape));
@@ -746,6 +798,41 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The area that [`Text::glyphs_area`] measured at one origin holds the glyph images of
+    /// the line at each other subpixel offset.
+    #[test]
+    fn the_area_of_a_line_holds_its_glyphs_at_each_origin() {
+        let text = Text::new();
+        let line = |x, y| TextLine {
+            origin: PointF::new(x, y),
+            spans: vec![TextSpan {
+                text: "(Aj) fly, ÁÇ_|".to_owned(),
+                style: TextStyle {
+                    family: FontFamily::Mono,
+                    weight: 400,
+                    size_px: 17.3,
+                    letter_spacing_em: 0.0,
+                },
+                color: Rgba::rgb(1, 2, 3),
+                band: None,
+            }],
+            max_width: None,
+        };
+        for step in 0..64_u8 {
+            let at = f32::from(step);
+            let line = line(20.0 + at * 0.13, 40.0 - at * 1.37);
+            let area = text.glyphs_area(&line);
+            for glyph in text.layout_line(&line).glyphs {
+                let Some(image) = text.glyph_image(glyph.key) else {
+                    continue;
+                };
+                let (x, y) = (glyph.x + image.left, glyph.y - image.top);
+                let pixels = IntRect::new(x, y, image.width, image.height);
+                assert_eq!(area.union(&pixels), area, "step {step}");
+            }
+        }
+    }
 
     /// `State::line` gives a line that fits in its width the shape of the line with no
     /// width: the shape of the buffer with the width (an ellipsis only when the line does not

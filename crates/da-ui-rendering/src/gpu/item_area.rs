@@ -250,20 +250,14 @@ fn balanced(items: &[DrawItem]) -> bool {
 
 /// The pixels of the glyphs and the bands of `line`.
 fn line_area(text: &Text, line: &da_ui_model::TextLine) -> IntRect {
-    let layout = text.layout_line(line);
-    let bands = layout.bands.iter().map(|band| band.rect.round_out());
-    let glyphs = layout.glyphs.iter().filter_map(|glyph| {
-        let image = text.glyph_image(glyph.key)?;
-        Some(IntRect::new(
-            glyph.x.saturating_add(image.left),
-            glyph.y.saturating_sub(image.top),
-            image.width,
-            image.height,
-        ))
-    });
+    let glyphs = text.glyphs_area(line);
+    if line.spans.iter().all(|span| span.band.is_none()) {
+        return outset(glyphs, MARGIN);
+    }
+    let bands = text.layout_line(line).bands;
     let area = bands
-        .chain(glyphs)
-        .fold(IntRect::new(0, 0, 0, 0), |area, rect| area.union(&rect));
+        .iter()
+        .fold(glyphs, |area, band| area.union(&band.rect.round_out()));
     outset(area, MARGIN)
 }
 

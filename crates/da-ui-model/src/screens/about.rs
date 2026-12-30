@@ -20,16 +20,20 @@
 #[cfg(test)]
 mod tests;
 
+use da_i18n::{Language, Words};
 use da_input::KeyCode;
 
 use super::help::{
     BAR_GRIP, PageInput, PageOut, RichBuilder, RichStyle, ScrollBox, dark_bar_colors,
 };
 use crate::a11y::{A11yAction, A11yNode, A11yRole, A11yValue, ScrollDirection};
-use crate::dialogs::{DialogButton, PageScroll};
-use crate::hit::FocusDirection;
+use crate::dialogs::{DialogButton, DialogPlacement, PageScroll};
+use crate::focus_look::FocusLook;
+use crate::hit::{FocusDirection, HitRegion};
 use crate::hud::draw::{boxed, hit, inset, round_rect};
 use crate::input::WheelUnit;
+use crate::input::prompts::PromptSymbol;
+use crate::layout::Layout;
 use crate::screens::ScreenKey;
 use crate::screens::sheet::{self, Block, Close, Sheet, SheetCtx};
 use crate::theme::{FontRole, gold, panel, text as text_color};
@@ -94,12 +98,65 @@ struct Lines {
     text: Vec<String>,
 }
 
+/// What the items of [`Still`] come from, but the sizes of its painter, which the id of the
+/// painter names ([`TextMeasure::cache_id`]).
+#[derive(Clone, Debug, PartialEq)]
+struct StillKey {
+    painter: u64,
+    layout: Layout,
+    placement: DialogPlacement,
+    focus: Option<WidgetId>,
+    hover: Option<WidgetId>,
+    prompts: [Option<PromptSymbol>; 3],
+    focus_look: Option<FocusLook>,
+    hologram: bool,
+    texts: (Language, Words),
+}
+
+impl StillKey {
+    /// `None` for a painter whose sizes can change.
+    fn new(ctx: &SheetCtx<'_>) -> Option<Self> {
+        Some(Self {
+            painter: ctx
+                .painter
+                .cache_id()
+                .filter(|_| ctx.painter.real_widths())?,
+            layout: ctx.layout.clone(),
+            placement: ctx.placement,
+            focus: ctx.focus,
+            hover: ctx.hover,
+            prompts: [
+                ctx.continue_prompt.clone(),
+                ctx.back_prompt.clone(),
+                ctx.second_prompt.clone(),
+            ],
+            focus_look: ctx.focus_look,
+            hologram: ctx.hologram,
+            texts: (da_i18n::current(), da_i18n::words()),
+        })
+    }
+}
+
+/// All of the dialog but the notices box: it stays while the notices scroll. Its build was
+/// most of the 3.5 ms of UI work of each step of a scroll on the Apple TV HD.
+#[derive(Clone, Debug, PartialEq)]
+struct Still {
+    items: Vec<DrawItem>,
+    hits: Vec<HitRegion>,
+    node: A11yNode,
+    focus_order: Vec<WidgetId>,
+    notices_rect: RectF,
+    /// The z of the hit regions.
+    z: i32,
+}
+
 /// The view state of About.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AboutScreen {
     focus: Option<WidgetId>,
     scroll: ScrollBox,
     lines: Lines,
+    still: Option<(StillKey, Still)>,
     k: f32,
     notices_rect: RectF,
     focus_order: Vec<WidgetId>,
@@ -138,40 +195,39 @@ impl AboutScreen {
         &self.focus_order
     }
 
-    /// Forgets the view state; call it when About opens. The lines of the notices stay: their
-    /// wrap is most of the work of the first build.
+    /// Forgets the view state; call it when About opens. The lines of the notices stay (their
+    /// wrap is most of the work of the first build), and so does the last [`Still`].
     pub fn reset(&mut self) {
         *self = Self {
             lines: std::mem::take(&mut self.lines),
+            still: self.still.take(),
             ..Self::default()
         };
     }
 
-    /// The panel, the license link, the notices box and the accessibility nodes.
-    #[must_use]
+    /// The kept [`Still`] when it is that of `ctx`, else a new one.
+    fn still(&mut self, ctx: &SheetCtx<'_>) -> Still {
+        let key = StillKey::new(ctx);
+        if let Some((kept, still)) = &self.still
+            && key.as_ref() == Some(kept)
+        {
+            return still.clone();
+        }
+        let still = Self::build_still(ctx);
+        if let Some(key) = key {
+            self.still = Some((key, still.clone()));
+        }
+        still
+    }
+
+    /// The panel, the license link, the note and their accessibility nodes.
     #[expect(
         clippy::too_many_lines,
         reason = "one pass over the blocks keeps the order of the items clear"
     )]
-    pub fn build(&mut self, view: &AboutView<'_>) -> PageOut {
-        let layout = view.sheet.layout;
-        let painter = view.sheet.painter;
-        let ctx = SheetCtx {
-            layout,
-            painter,
-            placement: view.sheet.placement,
-            focus: self.focus,
-            hover: view.sheet.hover,
-            continue_prompt: view.sheet.continue_prompt.clone(),
-            back_prompt: view.sheet.back_prompt.clone(),
-            second_prompt: view.sheet.second_prompt.clone(),
-            focus_look: view.sheet.focus_look,
-            hologram: view.sheet.hologram,
-        };
-        // The device px of one sheet unit: the texts of the notices grow with the sheet on
-        // tvOS.
+    fn build_still(ctx: &SheetCtx<'_>) -> Still {
+        let (layout, painter) = (ctx.layout, ctx.painter);
         let k = ctx.draw().s;
-        self.k = k;
         let frame = Sheet {
             width: 560.0,
             gap: 16.0,
@@ -226,7 +282,7 @@ impl AboutScreen {
             13.0 + 8.0 + 4.0 + builder.finish().height / k
         };
         let first = sheet::build(
-            &ctx,
+            ctx,
             &frame,
             &blocks(license_height, 13.0 + 12.0 + 14.0 * 1.4, 120.0),
         );
@@ -245,11 +301,11 @@ impl AboutScreen {
         )]
         let window = layout.viewport.height as f32 * layout.viewport.dpr as f32 / k;
         let mut notices = (0.42 * window).min(360.0);
-        while notices > 120.0 && !sheet::fits(&ctx, &frame, &blocks(license_height, notes, notices))
+        while notices > 120.0 && !sheet::fits(ctx, &frame, &blocks(license_height, notes, notices))
         {
             notices = (notices - 20.0).max(120.0);
         }
-        let mut out = sheet::build(&ctx, &frame, &blocks(license_height, notes, notices));
+        let mut out = sheet::build(ctx, &frame, &blocks(license_height, notes, notices));
         let mut node = out
             .node
             .take()
@@ -257,7 +313,7 @@ impl AboutScreen {
         let mut items = std::mem::take(&mut out.items);
         let mut hits = std::mem::take(&mut out.hits);
         let mut focus_order = std::mem::take(&mut out.focus_order);
-        let z = frame.z;
+        let z = frame.z + 1;
 
         // License: <link>.
         let license = out.slot(LICENSE_SLOT).unwrap_or_default();
@@ -298,9 +354,9 @@ impl AboutScreen {
             };
         }
         let focus_index = u32::try_from(focus_order.len()).ok();
-        hits.push(hit(ids::LICENSE, link, z + 1, focus_index));
+        hits.push(hit(ids::LICENSE, link, z, focus_index));
         focus_order.push(ids::LICENSE);
-        if self.focus == Some(ids::LICENSE) {
+        if ctx.focus == Some(ids::LICENSE) {
             items.push(focus_ring(link, k));
         }
         node.children.push(
@@ -347,9 +403,55 @@ impl AboutScreen {
         );
         node.children
             .push(A11yNode::new(ids::NOTE, A11yRole::Label).with_name(note()));
+        Still {
+            items,
+            hits,
+            node,
+            focus_order,
+            notices_rect: out.slot(NOTICES_SLOT).unwrap_or_default(),
+            z,
+        }
+    }
+
+    /// The panel, the license link, the notices box and the accessibility nodes.
+    #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one pass over the notices box keeps the order of the items clear"
+    )]
+    pub fn build(&mut self, view: &AboutView<'_>) -> PageOut {
+        let layout = view.sheet.layout;
+        let painter = view.sheet.painter;
+        let ctx = SheetCtx {
+            layout,
+            painter,
+            placement: view.sheet.placement,
+            focus: self.focus,
+            hover: view.sheet.hover,
+            continue_prompt: view.sheet.continue_prompt.clone(),
+            back_prompt: view.sheet.back_prompt.clone(),
+            second_prompt: view.sheet.second_prompt.clone(),
+            // The thumb moves only a focused control.
+            focus_look: view
+                .sheet
+                .focus_look
+                .map(|look| self.focus.map_or_else(FocusLook::default, |_| look)),
+            hologram: view.sheet.hologram,
+        };
+        // The device px of one sheet unit: the texts of the notices grow with the sheet on
+        // tvOS.
+        let k = ctx.draw().s;
+        self.k = k;
+        let Still {
+            mut items,
+            mut hits,
+            mut node,
+            mut focus_order,
+            notices_rect: rect,
+            z,
+        } = self.still(&ctx);
 
         // The notices box: `.dlg-notices`, padding 12 px 14 px, radius 10 px.
-        let rect = out.slot(NOTICES_SLOT).unwrap_or_default();
         self.notices_rect = rect;
         items.extend(boxed(
             rect,
@@ -418,7 +520,7 @@ impl AboutScreen {
             dark_bar_colors(),
         );
         let focus_index = u32::try_from(focus_order.len()).ok();
-        hits.push(hit(ids::NOTICES, rect, z + 1, focus_index));
+        hits.push(hit(ids::NOTICES, rect, z, focus_index));
         focus_order.push(ids::NOTICES);
         if self.focus == Some(ids::NOTICES) {
             items.push(focus_ring(rect, k));
