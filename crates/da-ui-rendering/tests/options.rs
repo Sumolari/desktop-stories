@@ -330,3 +330,11 @@ fn the_game_tab_of_yoda_stories_has_the_cheats() {
         check_golden(&format!("options-yoda-{name}"), &pixels);
     }
 }
+
+#[test]
+fn the_game_tab_on_a_phone_in_spanish() {
+    da_i18n::set_current(da_i18n::Language::Spanish);
+    let phone = Viewport::new(390.0, 844.0, 1.0);
+    let pixels = draw(phone, OptionsTab::Game, false);
+    check_golden("options-game-phone-es", &pixels);
+}
