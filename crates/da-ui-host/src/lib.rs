@@ -504,7 +504,7 @@ impl UiHost {
     /// Runs the UI and the game to `time` and draws the frame if it changed. Gives whether
     /// the host has new pixels: on the CPU path, show [`Self::dirty`] then.
     pub fn frame(&mut self, play: &mut Play, time: std::time::Duration) -> bool {
-        let shown = self.draw_frame(play, time);
+        let shown = self.draw_frame(play, time, true);
         let moment = if shown || self.scene_waits() {
             Moment::Busy
         } else {
@@ -514,7 +514,18 @@ impl UiHost {
         shown
     }
 
-    fn draw_frame(&mut self, play: &mut Play, time: std::time::Duration) -> bool {
+    /// As [`Self::frame`], but the picture waits for the next frame: for a replay on a screen
+    /// that is slower than that of the record. The UI and the game depend on each frame.
+    pub fn frame_without_picture(&mut self, play: &mut Play, time: std::time::Duration) {
+        self.draw_frame(play, time, false);
+    }
+
+    fn draw_frame(
+        &mut self,
+        play: &mut Play,
+        time: std::time::Duration,
+        with_picture: bool,
+    ) -> bool {
         self.timing.last = [0.0; 5];
         self.timing.last_warm = 0.0;
         self.timing.last_wait = 0.0;
@@ -554,6 +565,13 @@ impl UiHost {
             let scale = self.dpr() / self.scale;
             self.a11y.push(A11yUpdate { update, scale });
         }
+        if !with_picture {
+            if picture {
+                self.upload_game_picture(play);
+            }
+            self.prepared = out.scene.or(self.prepared.take());
+            return false;
+        }
         if let Some(shown) = self.hold_first_scene(play, out.scene.as_ref(), picture) {
             if let Some(scene) = &out.warm {
                 self.warm(scene);
@@ -565,7 +583,12 @@ impl UiHost {
         }
         let full;
         let (scene, damage) = match (&out.scene, self.prepared.take()) {
-            (Some(scene), _) => (Some(std::sync::Arc::clone(scene)), &out.damage),
+            // The screen does not show the changes of the scene before.
+            (Some(scene), Some(_)) => {
+                full = da_ui_model::Damage::full(scene.width, scene.height);
+                (Some(std::sync::Arc::clone(scene)), &full)
+            }
+            (Some(scene), None) => (Some(std::sync::Arc::clone(scene)), &out.damage),
             (None, Some(scene)) => {
                 full = da_ui_model::Damage::full(scene.width, scene.height);
                 (Some(scene), &full)

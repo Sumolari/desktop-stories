@@ -3,12 +3,18 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use da_pilot::Program;
+
 pub const USAGE: &str = "usage: da-viewer [options] [game-folder]
 
 game-folder            the folder with the files of the original game
 --data-folder FOLDER   keep the options and the copy of the game files in FOLDER
 --cpu                  draw with the CPU
 --notices              show the licenses of the work of other projects in the program
+--demo                 a computer player plays random worlds of the games, one after the
+                       other; the options and the saves do not change
+--demo-record FOLDER   the same, and keep a record of each game in FOLDER
+--replay FOLDER        show the game of a record (a folder in the FOLDER of --demo-record)
 Debug builds only:
 --muted                keep the sound off; the sound setting of the game does not change
 --snapshot FILE MS     write the frame to the PNG file FILE after MS milliseconds, and end
@@ -27,6 +33,7 @@ pub struct Options {
     pub snapshot: Option<(PathBuf, Duration)>,
     pub keys: Vec<String>,
     pub perf: bool,
+    pub program: Option<Program>,
     /// The debug mode of the game: only a debug build has it.
     pub debug: bool,
 }
@@ -49,6 +56,16 @@ impl Options {
                 "--data-folder" => options.data_folder = Some(value()?.into()),
                 "--cpu" => options.cpu = true,
                 "--notices" => options.notices = true,
+                "--demo" => {
+                    options
+                        .program
+                        .get_or_insert(Program::Demo { record: None });
+                }
+                "--demo-record" => {
+                    let record = Some(value()?.into());
+                    options.program = Some(Program::Demo { record });
+                }
+                "--replay" => options.program = Some(Program::Replay(value()?.into())),
                 "--muted" if debug => options.muted = true,
                 "--perf" if debug => options.perf = true,
                 "--keys" if debug => {
@@ -67,6 +84,8 @@ impl Options {
                 _ => options.game_folder = Some(argument.into()),
             }
         }
+        // A demo has no debug tools on the screen.
+        options.debug &= options.program.is_none();
         Ok(options)
     }
 }
@@ -101,6 +120,28 @@ mod tests {
             options.snapshot,
             Some(("a.png".into(), Duration::from_millis(50)))
         );
+    }
+
+    #[test]
+    fn a_demo_is_in_all_builds_and_shows_no_debug_tools() {
+        let demo = |record: Option<&str>| {
+            let record = record.map(Into::into);
+            Some(Program::Demo { record })
+        };
+        for debug in [false, true] {
+            let options = read(&["--demo"], debug).expect("options");
+            assert_eq!((options.program, options.debug), (demo(None), false));
+        }
+        for arguments in [
+            &["--demo", "--demo-record", "games"][..],
+            &["--demo-record", "games", "--demo"],
+        ] {
+            let options = read(arguments, false).expect("options");
+            assert_eq!(options.program, demo(Some("games")));
+        }
+        let options = read(&["--replay", "games/0001"], false).expect("options");
+        assert_eq!(options.program, Some(Program::Replay("games/0001".into())));
+        assert!(read(&["--demo-record"], false).is_err());
     }
 
     #[test]

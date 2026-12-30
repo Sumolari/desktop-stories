@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use da_formats::GameKind;
 use da_frontend::Play;
 use da_frontend::toggles::Toggle;
+use da_pilot::{After, Show};
 use da_ui_host::UiHost;
 use da_ui_host::save_folder::SaveFolder;
 use da_ui_model::dialogs::NewWorld;
@@ -54,6 +55,8 @@ pub struct App {
     options: Options,
     /// `--perf`: the script, and whether the frame graph was on before it.
     perf: Option<(PerfScript, bool)>,
+    /// The demo or the replay that plays in place of the player.
+    show: Option<Show>,
     /// How many keys of `--keys` are done.
     keys_pressed: u32,
 }
@@ -185,19 +188,31 @@ impl App {
         host.ui_mut().set_pointers(false, true);
         host.ui_mut().set_game_files(files::given(game_folder));
         let games = crate::game_folders(&data_folder);
+        let show = match &options.program {
+            Some(program) => {
+                let playable = match options.game_folder {
+                    Some(_) => vec![play.game_kind()],
+                    None => games.games(),
+                };
+                Some(program.start(&mut play, playable, now())?)
+            }
+            None => None,
+        };
         host.ui_mut().set_both_games(games.has_both());
         host.set_game_folders(games);
         host.ui_mut()
             .set_title_art(Some(da_ui_model::hud::title_logo::ART));
-        match SaveFolder::new(saves_folder(&data_folder), data_folder.join("Thumbnails")) {
-            Ok(folder) => host.set_save_folder(folder, utc_offset_minutes()),
-            Err(error) => eprintln!("saves: no folder ({error})"),
+        if show.is_none() {
+            match SaveFolder::new(saves_folder(&data_folder), data_folder.join("Thumbnails")) {
+                Ok(folder) => host.set_save_folder(folder, utc_offset_minutes()),
+                Err(error) => eprintln!("saves: no folder ({error})"),
+            }
         }
         let languages: Vec<String> = sys_locale::get_locales().collect();
         host.ui_mut().set_system_languages(&languages);
         if options.perf {
             play.start_world()?;
-        } else {
+        } else if show.is_none() {
             match start {
                 Start::GoOn => host.start_game(&mut play, true, now()),
                 Start::NewWorld => host.start_game(&mut play, false, now()),
@@ -246,6 +261,7 @@ impl App {
             show_all: false,
             options,
             perf,
+            show,
             keys_pressed: 0,
         };
         app.mute(false);
@@ -278,6 +294,11 @@ impl App {
         }
         self.serve_files();
         self.finish_frame();
+        match self.show.as_mut().and_then(Show::after) {
+            Some(After::Game(game)) => return Step::Change(Change::Game(game, Start::NewWorld)),
+            Some(After::End) => return Step::End,
+            None => {}
+        }
         if self.perf_ends(start) {
             return Step::End;
         }
@@ -336,7 +357,11 @@ impl App {
         if let Some(viewport) = self.screen.new_viewport() {
             self.host.set_viewport(viewport);
         }
-        self.host.frame(&mut lock(&self.play), now())
+        let play = &mut lock(&self.play);
+        match &mut self.show {
+            Some(show) => show.frame(&mut self.host, play, now()),
+            None => self.host.frame(play, now()),
+        }
     }
 
     /// A frame from inside a function of SDL. The CPU path cannot show a frame there: its
@@ -377,15 +402,21 @@ impl App {
         }
         let mut play = lock(&self.play);
         self.host.leave(&mut play, now());
-        play.exit();
-        self.profile.save(&play);
+        if self.show.is_none() {
+            play.exit();
+            self.profile.save(&play);
+        }
         drop(play);
         (self.inputs, self.profile)
     }
 
     // Input
 
+    /// A demo and a replay take no input.
     fn input(&mut self, event: InputEvent) {
+        if self.show.is_some() {
+            return;
+        }
         self.host.event(&mut lock(&self.play), event, now());
     }
 
@@ -449,8 +480,11 @@ impl App {
     }
 
     /// A window without the focus pauses the game. When it gets the focus again, the game
-    /// goes on, but a pause from before the focus loss stays.
+    /// goes on, but a pause from before the focus loss stays. A demo does not pause.
     fn set_active(&mut self, active: bool) {
+        if self.show.is_some() {
+            return;
+        }
         if !active && !self.paused() {
             self.set_paused(true);
             self.paused_by_focus_loss = self.paused();
@@ -477,10 +511,17 @@ impl App {
 
     fn finish_frame(&mut self) {
         let mut play = lock(&self.play);
-        for line in play.take_log().into_iter().chain(self.host.take_log()) {
+        let show = self.show.as_mut().map_or_default(Show::take_log);
+        for line in show
+            .into_iter()
+            .chain(play.take_log())
+            .chain(self.host.take_log())
+        {
             println!("{line}");
         }
-        self.profile.save_if_changed(&play);
+        if self.show.is_none() {
+            self.profile.save_if_changed(&play);
+        }
         // While the game runs, the screen does not dim or sleep.
         let keep_on = !play.paused();
         drop(play);

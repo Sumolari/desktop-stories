@@ -529,6 +529,30 @@ impl Play {
         }
     }
 
+    /// Ends the game and forgets the games and the options before: the next world is as the
+    /// first world of a new [`Play`] with the same files and an empty profile. A demo plays
+    /// one world after the other, and the record of each must be complete alone.
+    pub fn start_over(&mut self) {
+        self.leave_game();
+        if self.session.take().is_some() {
+            self.audio.world_ends();
+        }
+        self.world_start = None;
+        self.shown_world_start_pass = None;
+        self.dialog = None;
+        self.journal.clear();
+        self.heading = Heading::NONE;
+        self.pointer = None;
+        self.text_scroll = None;
+        self.bubble_press = None;
+        self.scroll_press = None;
+        self.selection = selection::ItemSelection::default();
+        self.edge_slid = false;
+        self.invincible = false;
+        self.load_profile("");
+        self.redraw = true;
+    }
+
     /// Records that the front end presents a frame at `now`, of any clock that has a
     /// precision of a millisecond or better. Call it once for each frame, before
     /// [`Play::advance_to`].
@@ -725,6 +749,12 @@ impl Play {
     #[must_use]
     pub fn game_state(&self) -> Option<&GameState> {
         self.session.as_ref().map(Session::state)
+    }
+
+    /// The time of the game clock until the next tick; `None` without a game.
+    #[must_use]
+    pub fn until_next_tick(&self) -> Option<Duration> {
+        self.session.as_ref().map(Session::until_next_tick)
     }
 
     #[must_use]

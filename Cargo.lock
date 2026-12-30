@@ -778,6 +778,7 @@ dependencies = [
  "da-frontend",
  "da-i18n",
  "da-input",
+ "da-pilot",
  "da-ui-host",
  "da-ui-model",
  "da-ui-rendering",

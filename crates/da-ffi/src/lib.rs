@@ -255,6 +255,8 @@ struct Inner {
     /// The player of the play test ([`Game::playtest_start`]).
     #[cfg(feature = "playtest")]
     pilot: Option<da_pilot::Pilot>,
+    /// The demo or the replay of [`Game::ui_start_program`].
+    show: Option<da_pilot::Show>,
     /// The folders of Share files ([`Game::ui_set_save_folders`]) and its server while
     /// the dialog shows.
     share_folders: Option<share::ShareFolders>,
@@ -264,16 +266,13 @@ struct Inner {
 }
 
 impl Inner {
-    /// The play test gives all the input.
-    #[cfg_attr(
-        not(feature = "playtest"),
-        expect(clippy::unused_self, reason = "only the play test uses it")
-    )]
+    /// The play test, a demo and a replay give all the input.
     const fn takes_input(&self) -> bool {
         #[cfg(feature = "playtest")]
-        return self.pilot.is_none();
-        #[cfg(not(feature = "playtest"))]
-        true
+        if self.pilot.is_some() {
+            return false;
+        }
+        self.show.is_none()
     }
 
     fn collect_requests(&mut self) {
@@ -306,6 +305,7 @@ impl Game {
                 bench: None,
                 #[cfg(feature = "playtest")]
                 pilot: None,
+                show: None,
                 share_folders: None,
                 share: None,
                 ui_requests: Vec::new(),
@@ -788,6 +788,7 @@ impl Game {
     pub fn take_log(&self) -> Vec<String> {
         let mut inner = self.lock();
         let mut lines = std::mem::take(&mut inner.log);
+        lines.extend(inner.show.as_mut().map_or_default(da_pilot::Show::take_log));
         lines.extend(inner.play.take_log());
         lines
     }

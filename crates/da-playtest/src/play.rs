@@ -5,10 +5,12 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use da_engine::GameState;
+use da_formats::language::TextLanguage;
 use da_formats::{GameData, GameKind};
 use da_frontend::Play;
 use da_pilot::{Pilot, Plan, files};
 use da_player::Player;
+use da_test_data::Edition;
 use da_ui_host::UiHost;
 use da_ui_model::layout::Viewport;
 use da_ui_model::ui::Platform;
@@ -20,11 +22,26 @@ fn clock() -> f64 {
     0.0
 }
 
-fn game(kind: GameKind) -> Result<Play, String> {
-    let edition = match kind {
-        GameKind::Indy => da_test_data::INDY_SPANISH,
-        GameKind::Yoda => da_test_data::YODA_SPANISH,
+/// The game in a language, or in Spanish when the plan has no language.
+fn game(kind: GameKind, language: Option<TextLanguage>) -> Result<Play, String> {
+    let (spanish, all) = match kind {
+        GameKind::Indy => (da_test_data::INDY_SPANISH, &da_test_data::INDY[..]),
+        GameKind::Yoda => (da_test_data::YODA_SPANISH, &da_test_data::YODA[..]),
     };
+    let Some(language) = language else {
+        return game_of(spanish);
+    };
+    for edition in all {
+        if let Ok(play) = game_of(*edition)
+            && play.game().language == Some(language)
+        {
+            return Ok(play);
+        }
+    }
+    Err(format!("no game files in {language:?}"))
+}
+
+fn game_of(edition: Edition) -> Result<Play, String> {
     let read = |name: &str| edition.try_read(name).map_err(|error| error.to_string());
     let data = GameData::from_bytes(&read(edition.data)?, &read(edition.program)?)
         .map_err(|error| format!("the game files: {error}"))?;
@@ -46,7 +63,12 @@ fn ui() -> UiHost {
 pub fn play(folder: &Path) -> Result<(), String> {
     let wrong = |error: std::io::Error| format!("{}: {error}", folder.display());
     let text = fs::read_to_string(folder.join(files::PLAN)).map_err(wrong)?;
-    let mut play = game(Plan::from_text(&text)?.game)?;
+    let Plan {
+        game: kind,
+        language,
+        ..
+    } = Plan::from_text(&text)?;
+    let mut play = game(kind, language)?;
     let mut host = ui();
     let start = Instant::now();
     let mut pilot = Pilot::start(folder, &mut play, Duration::ZERO).map_err(wrong)?;
@@ -91,7 +113,7 @@ pub fn replay(folder: &Path, zones: &[&str]) -> Result<(), String> {
         fs::read_to_string(folder.join(name)).map_err(|error| format!("{name}: {error}"))
     };
     let plan = Plan::from_text(&read(files::PLAN)?)?;
-    let mut game = game(plan.game)?;
+    let mut game = game(plan.game, plan.language)?;
     let found = da_pilot::replay(&plan, &read(files::RECORD)?, &mut ui(), &mut game);
     if let Some(state) = game.game_state() {
         for zone in zones {
@@ -119,7 +141,7 @@ pub fn replay(folder: &Path, zones: &[&str]) -> Result<(), String> {
 mod tests {
     use std::path::PathBuf;
 
-    use da_pilot::{Ending, PlayResult, Speed};
+    use da_pilot::{Demo, Ending, LiveReplay, PlayResult, Speed};
 
     use super::*;
 
@@ -143,6 +165,60 @@ mod tests {
     fn the_pilot_wins_a_world_of_yoda_stories() {
         let folder = won(GameKind::Yoda, 3020);
         replay(&folder, &[]).expect("the same play");
+        fs::remove_dir_all(folder).expect("the folder of the test");
+    }
+
+    #[test]
+    #[ignore = "needs the original game files in binary/"]
+    fn a_demo_plays_one_world_after_the_other_and_each_record_gives_the_same_play() {
+        let name = format!("da-playtest-demo-{}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        let frame = Duration::from_nanos(16_666_667);
+        let mut host = ui();
+        let mut game = game_of(da_test_data::INDY_ENGLISH).expect("the game");
+        let games = vec![GameKind::Indy];
+        let mut now = Duration::from_secs(7);
+        let mut demo = Demo::start_exact(&mut game, games, Some(&folder), now, 3).expect("a demo");
+        let folders = || {
+            let mut folders: Vec<_> = fs::read_dir(&folder)
+                .expect("the records")
+                .map(|entry| entry.expect("a record").path())
+                .collect();
+            folders.sort();
+            folders
+        };
+        while folders().len() < 2 {
+            for _ in 0..600 {
+                now += frame;
+                demo.frame(&mut host, &mut game, now);
+            }
+        }
+        for _ in 0..20_000 {
+            now += frame;
+            demo.frame(&mut host, &mut game, now);
+        }
+        assert_eq!(host.ui().screens(), [], "the end screen closed");
+        drop(demo);
+
+        let folders = folders();
+        let result = fs::read_to_string(folders[0].join(files::RESULT)).expect("a result");
+        let result = PlayResult::from_text(&result).expect("a good result");
+        assert_eq!(result.ending, Ending::Won, "{result:?}");
+        replay(&folders[1], &[]).expect("the same second play");
+
+        // Another platform, window and frame rate.
+        let mut host = UiHost::new(Platform::Linux, clock, false);
+        host.set_viewport(Viewport::new(1500.0, 1000.0, 1.0));
+        let mut game = game_of(da_test_data::INDY_ENGLISH).expect("the game");
+        let mut now = Duration::ZERO;
+        let mut live = LiveReplay::start(&folders[0], &mut game, now).expect("a replay");
+        while !live.done() {
+            now += Duration::from_millis(41);
+            live.frame(&mut host, &mut game, now);
+        }
+        let found = live.found();
+        assert_eq!(found.different_at, None);
+        assert!(found.same_until + 20 > result.ticks, "{found:?}");
         fs::remove_dir_all(folder).expect("the folder of the test");
     }
 

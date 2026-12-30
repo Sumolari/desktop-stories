@@ -46,7 +46,9 @@ struct GameFiles {
         }
         let made = try Game(
             daw: try Data(contentsOf: data), exe: try Data(contentsOf: program), firstZone: 0)
-        try notePlayedGame(folder: storedFolder.path, game: game)
+        if Demo.program == nil {
+            try notePlayedGame(folder: storedFolder.path, game: game)
+        }
         return (made, files)
     }
 
@@ -223,7 +225,7 @@ struct GameFiles {
     /// The files of the game to play: the last one that the player gave or played, else those
     /// in the app.
     static func find() -> GameFiles? {
-        if let game = storedGame(folder: storedFolder.path) {
+        if let game = Demo.firstGame ?? storedGame(folder: storedFolder.path) {
             return GameFiles(folder: storedFolder(of: game))
         }
         guard let bundledFolder else { return nil }

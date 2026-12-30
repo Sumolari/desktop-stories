@@ -7,13 +7,12 @@ use da_engine::Buttons;
 use da_frontend::Play;
 use da_player::{Intent, Player};
 use da_ui_host::UiHost;
-use da_ui_model::input::InputEvent;
 use da_ui_model::layout::Viewport;
 
 use crate::checks::{Checks, state_hash};
-use crate::hands::Hands;
+use crate::hands::{Hands, event_of};
 use crate::look::{Look, Next};
-use crate::record::{Step, Writer};
+use crate::record::{Input, Step, Writer};
 use crate::{Ending, Plan, PlayResult, Speed, Style, files};
 
 /// The steps of the clock of a fast play.
@@ -24,7 +23,7 @@ const FAST_STEP: Duration = Duration::from_millis(27);
 const FAST_STEPS: u32 = 10;
 
 /// The ticks between two states in the record.
-const STATE_TICKS: u64 = 20;
+pub const STATE_TICKS: u64 = 20;
 
 /// The clock of the game stopped when there is no tick for this time.
 const NO_TICK: Duration = Duration::from_secs(20);
@@ -233,8 +232,7 @@ impl Pilot {
             let events = self.hands.release();
             return self.give(events, host, play);
         }
-        let view = host.ui().play_canvas().map(|canvas| canvas.view_rect());
-        let events = self.hands.events(intent, play, view);
+        let events = self.hands.events(intent, play);
         self.give(events, host, play)
     }
 
@@ -262,16 +260,12 @@ impl Pilot {
         }
     }
 
-    fn give(
-        &mut self,
-        events: Vec<InputEvent>,
-        host: &mut UiHost,
-        play: &mut Play,
-    ) -> io::Result<()> {
-        for event in events {
-            let step = Step::Input(event.clone());
-            self.write(&step)?;
-            host.event(play, event, self.time);
+    fn give(&mut self, inputs: Vec<Input>, host: &mut UiHost, play: &mut Play) -> io::Result<()> {
+        for input in inputs {
+            if let Some(event) = event_of(input.clone(), play, host.ui().view_rect()) {
+                self.write(&Step::Input(input))?;
+                host.event(play, event, self.time);
+            }
         }
         Ok(())
     }

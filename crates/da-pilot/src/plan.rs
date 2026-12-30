@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use da_formats::GameKind;
+use da_formats::language::TextLanguage;
 
 /// The names of the games in a plan and in the options of the play test.
 const GAMES: [(&str, GameKind); 2] = [("indy", GameKind::Indy), ("yoda", GameKind::Yoda)];
@@ -16,7 +17,19 @@ pub fn game_of_name(name: &str) -> Option<GameKind> {
         .map(|&(_, game)| game)
 }
 
-fn name_of_game(game: GameKind) -> &'static str {
+/// The languages of the game files in a plan.
+const LANGUAGES: [(&str, TextLanguage); 8] = [
+    ("english", TextLanguage::English),
+    ("spanish", TextLanguage::Spanish),
+    ("french", TextLanguage::French),
+    ("german", TextLanguage::German),
+    ("italian", TextLanguage::Italian),
+    ("dutch", TextLanguage::Dutch),
+    ("portuguese", TextLanguage::Portuguese),
+    ("japanese", TextLanguage::Japanese),
+];
+
+pub(crate) fn name_of_game(game: GameKind) -> &'static str {
     GAMES
         .iter()
         .find(|(_, each)| *each == game)
@@ -55,6 +68,9 @@ impl Style {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     pub game: GameKind,
+    /// The language of the game files. The releases of a game are not equal, so a record
+    /// is good only for its own. `None`: not known.
+    pub language: Option<TextLanguage>,
     pub seed: i32,
     pub world_size: u16,
     pub difficulty: u16,
@@ -81,6 +97,7 @@ impl Plan {
         };
         Self {
             game,
+            language: None,
             seed,
             world_size: pick(&[1, 2, 3], 1),
             // Half of the plays have easy fights: the player then goes further.
@@ -99,8 +116,12 @@ impl Plan {
 
     #[must_use]
     pub fn to_text(&self) -> String {
+        let language = LANGUAGES
+            .iter()
+            .find(|(_, each)| Some(*each) == self.language)
+            .map_or_else(String::new, |(name, _)| format!("language {name}\n"));
         format!(
-            "game {}\nseed {}\nworld-size {}\ndifficulty {}\ngames-won {}\ntick-ms {}\nspeed {}\ntick-limit {}\nlooks-around {}\nstyle {}\n",
+            "game {}\n{language}seed {}\nworld-size {}\ndifficulty {}\ngames-won {}\ntick-ms {}\nspeed {}\ntick-limit {}\nlooks-around {}\nstyle {}\n",
             name_of_game(self.game),
             self.seed,
             self.world_size,
@@ -135,6 +156,10 @@ impl Plan {
         let (name, value) = line.trim().split_once(' ')?;
         match name {
             "game" => self.game = game_of_name(value)?,
+            "language" => {
+                let (_, language) = LANGUAGES.iter().find(|(name, _)| *name == value)?;
+                self.language = Some(*language);
+            }
             "games-won" => self.games_won = value.parse().ok()?,
             "seed" => self.seed = value.parse().ok()?,
             "world-size" => self.world_size = value.parse().ok()?,
@@ -169,6 +194,7 @@ mod tests {
     #[test]
     fn a_plan_reads_back_from_its_text() {
         let mut plan = Plan::of_seed(GameKind::Yoda, 11, Speed::Real);
+        plan.language = Some(TextLanguage::Japanese);
         plan.looks_around = false;
         plan.tick_limit = 7;
         plan.style = Style::Roam;

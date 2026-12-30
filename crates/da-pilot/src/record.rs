@@ -6,14 +6,14 @@
 //! - `f [NS]`: the same, and the UI draws a frame;
 //! - `v WIDTH HEIGHT DPR TOP RIGHT BOTTOM LEFT TOUCH`: the size of the surface;
 //! - `k down|up SHIFT CODE KEY`: a key;
-//! - `p down|move|up|leave X Y`: the mouse, with its first button;
+//! - `c down|move|up|leave X Y`: the mouse, with its first button, on the cell X, Y of the
+//!   zone. The size of the window does not matter;
 //! - `s TICK HASH`: the state of the game after the steps before it, to compare.
 
 use std::time::Duration;
 
-use da_ui_model::input::{
-    InputEvent, Mods, PointerButton, PointerButtons, PointerKind, PointerPhase,
-};
+use da_engine::Position;
+use da_ui_model::input::PointerPhase;
 use da_ui_model::layout::{Insets, Viewport};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -22,39 +22,32 @@ pub enum Step {
     Advance(Duration),
     Frame(Duration),
     Viewport(Viewport),
-    Input(InputEvent),
+    Input(Input),
     State { tick: u64, hash: u64 },
 }
 
-/// A key event as a keyboard gives it.
-#[must_use]
-pub fn key(code: &str, name: &str, down: bool, shift: bool) -> InputEvent {
-    InputEvent::Key {
-        code: code.to_owned(),
-        key: name.to_owned(),
-        down,
-        repeat: false,
-        mods: Mods {
-            shift,
-            ..Mods::default()
-        },
-    }
+/// What the pilot does with the keyboard or the mouse. It uses the mouse only on cells.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Input {
+    Key {
+        code: String,
+        name: String,
+        down: bool,
+        shift: bool,
+    },
+    Mouse {
+        phase: PointerPhase,
+        cell: Position,
+    },
 }
 
-/// An event of the mouse at a device pixel.
 #[must_use]
-pub fn mouse(phase: PointerPhase, x: f32, y: f32) -> InputEvent {
-    InputEvent::Pointer {
-        id: 1,
-        kind: PointerKind::Mouse,
-        phase,
-        x,
-        y,
-        button: PointerButton::Primary,
-        buttons: PointerButtons {
-            primary: phase == PointerPhase::Down,
-            ..PointerButtons::default()
-        },
+pub fn key(code: &str, name: &str, down: bool, shift: bool) -> Input {
+    Input::Key {
+        code: code.to_owned(),
+        name: name.to_owned(),
+        down,
+        shift,
     }
 }
 
@@ -89,21 +82,19 @@ impl Writer {
                 v.safe_area.left,
                 v.touch
             ),
-            Step::Input(InputEvent::Key {
+            Step::Input(Input::Key {
                 code,
-                key,
+                name,
                 down,
-                mods,
-                ..
+                shift,
             }) => {
                 let change = if *down { "down" } else { "up" };
-                format!("k {change} {} {code} {key}\n", mods.shift)
+                format!("k {change} {shift} {code} {name}\n")
             }
-            Step::Input(InputEvent::Pointer { phase, x, y, .. }) => {
+            Step::Input(Input::Mouse { phase, cell }) => {
                 let (name, _) = PHASES.iter().find(|(_, each)| each == phase)?;
-                format!("p {name} {x} {y}\n")
+                format!("c {name} {} {}\n", cell.x, cell.y)
             }
-            Step::Input(_) => return None,
             Step::State { tick, hash } => format!("s {tick} {hash:016x}\n"),
         })
     }
@@ -165,10 +156,14 @@ impl Reader {
                 let name = word().unwrap_or(" ");
                 Step::Input(key(code, name, down, shift))
             }
-            "p" => {
+            "c" => {
                 let name = word()?;
                 let (_, phase) = PHASES.into_iter().find(|(each, _)| *each == name)?;
-                Step::Input(mouse(phase, word()?.parse().ok()?, word()?.parse().ok()?))
+                let cell = Position {
+                    x: word()?.parse().ok()?,
+                    y: word()?.parse().ok()?,
+                };
+                Step::Input(Input::Mouse { phase, cell })
             }
             "s" => Step::State {
                 tick: word()?.parse().ok()?,
@@ -195,8 +190,10 @@ mod tests {
             Step::Frame(Duration::from_millis(3)),
             Step::Input(key("Space", " ", true, false)),
             Step::Input(key("ArrowUp", "ArrowUp", false, true)),
-            Step::Input(mouse(PointerPhase::Down, 12.5, 7.0)),
-            Step::Input(mouse(PointerPhase::Leave, 12.5, 7.0)),
+            Step::Input(Input::Mouse {
+                phase: PointerPhase::Down,
+                cell: Position { x: 12, y: 7 },
+            }),
             Step::State {
                 tick: 40,
                 hash: 0xab,
@@ -213,7 +210,7 @@ mod tests {
     #[test]
     fn a_line_that_the_crash_cut_is_no_step() {
         let mut reader = Reader::default();
-        for line in ["", "s 12", "k do", "p down 3", "v 900 640", "x"] {
+        for line in ["", "s 12", "k do", "c down 3", "v 900 640", "x"] {
             assert_eq!(reader.step(line), None, "{line}");
         }
     }

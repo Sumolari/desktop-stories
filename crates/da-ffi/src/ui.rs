@@ -21,6 +21,7 @@ use std::path::PathBuf;
 
 use da_file_server::FileServer;
 use da_formats::GameKind;
+use da_pilot::{After, Program};
 use da_ui_host::UiHost;
 use da_ui_host::game_folders::GameFolders;
 use da_ui_host::save_folder::SaveFolder;
@@ -138,6 +139,40 @@ pub enum UiRequest {
 pub enum UiGame {
     IndianaJones,
     YodaStories,
+}
+
+/// What the app plays by itself ([`da_pilot::Program`]).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum UiProgram {
+    /// Random worlds, one after the other. `record`: the folder for their records.
+    Demo { record: Option<String> },
+    /// The play of a record again.
+    Replay { folder: String },
+}
+
+impl From<UiProgram> for Program {
+    fn from(program: UiProgram) -> Self {
+        match program {
+            UiProgram::Demo { record } => Self::Demo {
+                record: record.map(PathBuf::from),
+            },
+            UiProgram::Replay { folder } => Self::Replay(PathBuf::from(folder)),
+        }
+    }
+}
+
+/// The game that the app loads first for `program`, of the `games` that have their files.
+///
+/// # Errors
+/// When the plan of a record cannot be read.
+#[uniffi::export]
+pub fn first_game_of_program(
+    program: UiProgram,
+    games: Vec<UiGame>,
+) -> Result<Option<UiGame>, GameError> {
+    let games: Vec<GameKind> = games.into_iter().map(GameKind::from).collect();
+    let game = Program::from(program).first_game(&games).map_err(failed)?;
+    Ok(game.map(UiGame::from))
 }
 
 /// A new world that the player chose for the game that is not in play.
@@ -490,6 +525,26 @@ impl Game {
         });
     }
 
+    /// Starts a demo or a replay in place of a game of the player. The game must have the
+    /// default options, and no save folder. At the end of a world, the demo can ask for the
+    /// other game ([`UiRequest::PlayGame`]): the app then loads it and starts the program
+    /// again. A replay asks to quit at its end.
+    ///
+    /// # Errors
+    /// When the files of the record cannot be read or written.
+    pub fn ui_start_program(
+        &self,
+        program: UiProgram,
+        games: Vec<UiGame>,
+        time_ms: f64,
+    ) -> Result<(), GameError> {
+        let games = games.into_iter().map(GameKind::from).collect();
+        let mut inner = self.lock();
+        let show = Program::from(program).start(&mut inner.play, games, duration(time_ms));
+        inner.show = Some(show.map_err(failed)?);
+        Ok(())
+    }
+
     /// Starts the world of a [`UiRequest::PlayGame`], with an autosave from now on, in place of
     /// [`Game::ui_start_game`].
     pub fn ui_start_chosen_world(&self, world: UiNewWorld, time_ms: f64) {
@@ -783,6 +838,9 @@ impl Game {
     /// Opens the help on the topic `index` of [`Self::ui_help_topics`].
     pub fn ui_help_topic(&self, index: u32, time_ms: f64) {
         self.with_ui(|host, inner| {
+            if !inner.takes_input() {
+                return;
+            }
             let topic = usize::try_from(index).unwrap_or(usize::MAX);
             host.open_help_topic(&mut inner.play, topic, duration(time_ms));
         });
@@ -808,6 +866,11 @@ impl Game {
             if let Some(pilot) = &mut inner.pilot {
                 let frame = pilot.frame(host, &mut inner.play, duration(time_ms));
                 return frame.expect("the files of the play test can be written");
+            }
+            if let Some(show) = &mut inner.show {
+                let changed = show.frame(host, &mut inner.play, duration(time_ms));
+                inner.ui_requests.extend(show.after().map(after_program));
+                return changed;
             }
             follow_share(host, inner);
             host.frame(&mut inner.play, duration(time_ms))
@@ -988,6 +1051,20 @@ impl Game {
             }
             host.event(&mut inner.play, event, duration(time_ms));
         });
+    }
+}
+
+fn after_program(after: After) -> UiRequest {
+    match after {
+        // The demo chooses the size and the seed.
+        After::Game(game) => UiRequest::PlayGame {
+            world: UiNewWorld {
+                game: game.into(),
+                size: *da_frontend::WORLD_SIZES.start(),
+                seed: None,
+            },
+        },
+        After::End => UiRequest::Quit,
     }
 }
 

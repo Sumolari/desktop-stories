@@ -3,9 +3,8 @@
 
 use std::collections::VecDeque;
 
-use da_ui_model::input::InputEvent;
-
 use crate::hands::press;
+use crate::record::Input;
 
 /// The places to look at: the key that opens each, and the keys to press in it. They
 /// change no setting and open no file box.
@@ -38,7 +37,7 @@ pub struct Look {
 /// What the pilot does in this frame of a look.
 #[derive(Debug, PartialEq)]
 pub enum Next {
-    Events(Vec<InputEvent>),
+    Events(Vec<Input>),
     Wait,
     Done,
     /// The screen does not close.

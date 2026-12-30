@@ -62,25 +62,29 @@ final class GameSession {
         bench = Bench.fromArguments(game: game)
         perfLog = PerfLog.fromArguments(game: game)
         perfScript = PerfScript.fromArguments(game: game)
-        let profile = (try? String(contentsOf: GameFiles.profileURL, encoding: .utf8)) ?? ""
+        // A demo uses the default options.
+        let profile = Demo.program == nil
+            ? (try? String(contentsOf: GameFiles.profileURL, encoding: .utf8)) ?? "" : ""
         game.loadProfile(text: profile)
         savedProfileChanges = game.profileChanges()
         Self.addFiles(game: game, files: files)
         game.uiStart(
             platform: platform, touchScreen: touchScreen, finePointer: finePointer,
-            debug: Self.debug && Playtest.folder == nil)
+            debug: Self.debug && Playtest.folder == nil && Demo.program == nil)
         // The languages of the system for this app: on iOS the language of the app in
         // Settings comes first.
         game.uiSetSystemLanguages(tags: Locale.preferredLanguages)
         // The game read the data and the program already: no second check of them.
         let read = [files.data, files.program].compactMap { $0?.lastPathComponent.lowercased() }
         Self.tellGameFiles(game: game, files: files, known: Set(read))
-        do {
-            try game.uiSetSaveFolders(
-                folders: GameFiles.shareFolders,
-                utcOffsetMinutes: Int32(TimeZone.current.secondsFromGMT() / 60))
-        } catch {
-            print("saves: no folder (\(error))")
+        if Demo.program == nil {
+            do {
+                try game.uiSetSaveFolders(
+                    folders: GameFiles.shareFolders,
+                    utcOffsetMinutes: Int32(TimeZone.current.secondsFromGMT() / 60))
+            } catch {
+                print("saves: no folder (\(error))")
+            }
         }
         if let folder = Playtest.folder {
             Playtest.keepFullSpeed()
@@ -88,6 +92,12 @@ final class GameSession {
                 try game.playtestStart(folder: folder.path, timeMs: Self.now)
             } catch {
                 fatalError("play test: \(error)")
+            }
+        } else if let program = Demo.program {
+            do {
+                try game.uiStartProgram(program: program, games: Demo.games, timeMs: Self.now)
+            } catch {
+                Demo.stop(error)
             }
         } else if let bench {
             bench.start(now: Self.now)
@@ -302,6 +312,7 @@ final class GameSession {
     }
 
     func saveProfile() {
+        guard Demo.program == nil else { return }
         try? game.profileText().write(to: GameFiles.profileURL, atomically: true, encoding: .utf8)
         savedProfileChanges = game.profileChanges()
     }

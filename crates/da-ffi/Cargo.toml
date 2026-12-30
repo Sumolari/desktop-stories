@@ -20,7 +20,7 @@ required-features = ["bindgen"]
 # The bindings generator: only on the build machine, not in the apps.
 bindgen = ["uniffi/cli"]
 # The play test (crates/da-playtest): only in its own builds of the app.
-playtest = ["dep:da-pilot"]
+playtest = []
 
 [dependencies]
 da-engine = { path = "../da-engine" }
@@ -29,7 +29,7 @@ da-formats = { path = "../da-formats" }
 da-frontend = { path = "../da-frontend" }
 da-i18n = { path = "../da-i18n" }
 da-input = { path = "../da-input" }
-da-pilot = { path = "../da-pilot", optional = true }
+da-pilot = { path = "../da-pilot" }
 da-ui-host = { path = "../da-ui-host" }
 da-ui-model = { path = "../da-ui-model" }
 da-ui-rendering = { path = "../da-ui-rendering" }

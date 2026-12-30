@@ -75,13 +75,18 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut profile = Profile::new(&data_folder);
     let video = sdl.video()?;
     let mut inputs = Inputs::new(Pads::new(sdl.gamepad()?));
+    // A demo and a replay use the default options (see `da_pilot::Program::start`).
+    let options_text = match options.program {
+        Some(_) => String::new(),
+        None => profile.read(),
+    };
     let Some((mut play, mut folder)) = game(
         &video,
         &mut events,
         &mut inputs,
         &options,
         &data_folder,
-        &profile.read(),
+        &options_text,
     )?
     else {
         return Ok(());
@@ -150,10 +155,20 @@ fn run_or_change(
         };
         app = same_app;
         if let Change::Game(game, start) = change {
-            match other_game(&games, game, &app.profile_text(), options.debug) {
+            let shows = options.program.is_some();
+            let profile = if shows {
+                String::new()
+            } else {
+                app.profile_text()
+            };
+            match other_game(&games, game, &profile, options.debug) {
                 Ok(play) => {
+                    if !shows {
+                        games.played(game)?;
+                    }
                     return Ok(Some((app, app::FirstGame { play, start })));
                 }
+                Err(error) if shows => return Err(error.into()),
                 Err(error) => app.show_error(&files::cannot_read(&error)),
             }
             continue;
@@ -179,7 +194,7 @@ fn run_or_change(
     }
 }
 
-/// The game `game` from its kept copies, as the game that the app plays now.
+/// The game `game` from its kept copies.
 fn other_game(
     games: &GameFolders,
     game: GameKind,
@@ -188,9 +203,7 @@ fn other_game(
 ) -> Result<Play, String> {
     let files = GameFiles::find(&games.of(game))
         .ok_or_else(|| da_i18n::text("apple-files-none").to_owned())?;
-    let play = files.load(profile, debug)?;
-    games.played(game).map_err(|error| error.to_string())?;
-    Ok(play)
+    files.load(profile, debug)
 }
 
 /// The game from the folder of the arguments, the kept copies, or the folder of the program;
@@ -216,7 +229,11 @@ fn game(
     }
     let games = game_folders(data_folder);
     games.repair()?;
-    let kept = games.first().map(|game| games.of(game));
+    let first = match &options.program {
+        Some(program) => program.first_game(&games.games())?,
+        None => games.first(),
+    };
+    let kept = first.map(|game| games.of(game));
     let program_folder = std::env::current_exe()
         .ok()
         .and_then(|program| program.parent().map(Path::to_path_buf));

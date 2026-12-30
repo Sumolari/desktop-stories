@@ -5,23 +5,33 @@
 //! A host makes a [`Pilot`] after the start of the UI and calls [`Pilot::frame`] in place
 //! of [`UiHost::frame`] until it gives an end. The folder of a play has these files:
 //! `plan.txt` (the input, [`Plan`]), `record.txt`, `log.txt` and `result.txt`.
+//!
+//! A [`Demo`] uses the same player for people who look: random worlds, one after the other,
+//! with time to read. [`LiveReplay`] shows a record at its own speed.
 
 #![expect(clippy::similar_names, reason = "a plan, a play and its place")]
 
 pub mod checks;
+mod demo;
 mod hands;
 mod look;
+mod mind;
 mod pilot;
 mod plan;
+mod reading;
 pub mod record;
+mod recording;
 mod replay;
 mod result;
+mod show;
 
 pub use checks::Issue;
+pub use demo::{Demo, random_game};
 pub use pilot::{Pilot, start_world};
 pub use plan::{Plan, Speed, Style, game_of_name};
-pub use replay::{Replay, replay};
+pub use replay::{LiveReplay, Replay, replay};
 pub use result::{Ending, PlayResult};
+pub use show::{After, Program, Show};
 
 /// The files in the folder of a play.
 pub mod files {

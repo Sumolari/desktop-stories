@@ -1580,8 +1580,9 @@ impl Ui {
         self.scale() as f32
     }
 
-    /// The clear view in device px, or `None` without a play area.
-    fn view_rect(&self) -> Option<crate::IntRect> {
+    /// The clear view on the surface, in device px, or `None` without a play area.
+    #[must_use]
+    pub fn view_rect(&self) -> Option<crate::IntRect> {
         let layout = self.layout()?;
         if !layout.is_supported() || self.window.as_ref().is_some_and(|w| w.too_small) {
             return None;

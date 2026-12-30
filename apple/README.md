@@ -108,6 +108,12 @@ a zone change or at the end of a world: then the last file stays. This is not in
 original. The newest autosave of the game goes on at the next start; the original starts a new
 world. With new game files, a new world starts. The rules are in `crates/da-ui-model/src/autosave.rs`.
 
+## Demo mode
+
+With `--demo`, `--demo-record FOLDER` or `--replay FOLDER`, the app plays by itself, in all
+builds and on all the platforms (`apple/Common/Demo.swift`). See
+`crates/da-playtest/README.md`.
+
 ## Play test (macOS)
 
 `da-apple playtest` builds the macOS app for the play test in `apple/build/playtest`: a debug

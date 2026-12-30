@@ -5,9 +5,11 @@ use da_frontend::Play;
 use da_player::Intent;
 use da_ui_model::IntRect;
 use da_ui_model::hud_geometry::PLAY_AREA_PIXELS;
-use da_ui_model::input::{InputEvent, PointerPhase};
+use da_ui_model::input::{
+    InputEvent, Mods, PointerButton, PointerButtons, PointerKind, PointerPhase,
+};
 
-use crate::record::{key, mouse};
+use crate::record::{Input, key};
 
 /// The keys of the game buttons with the default key settings.
 const KEYS: [(Buttons, &str, &str); 12] = [
@@ -34,14 +36,8 @@ pub struct Hands {
 }
 
 impl Hands {
-    /// The events that do `intent`. `view` is the clear view of the play area in device
-    /// pixels.
-    pub fn events(
-        &mut self,
-        intent: Intent,
-        play: &Play,
-        view: Option<IntRect>,
-    ) -> Vec<InputEvent> {
+    /// The events that do `intent`.
+    pub fn events(&mut self, intent: Intent, play: &Play) -> Vec<Input> {
         let mut events = Vec::new();
         let tap = |held: Buttons, button: Buttons| {
             if held.contains(button) {
@@ -65,38 +61,32 @@ impl Hands {
             Intent::UseOnHero { item } if select(play, item, &mut events) => {
                 press("KeyF", "f", &mut events);
             }
-            Intent::UseAt { item, at } => {
-                if let Some((x, y)) = point_of(play, view, at)
-                    && select(play, item, &mut events)
-                {
-                    for phase in [
-                        PointerPhase::Move,
-                        PointerPhase::Down,
-                        PointerPhase::Up,
-                        PointerPhase::Leave,
-                    ] {
-                        events.push(mouse(phase, x, y));
-                    }
-                }
+            Intent::UseAt { item, at } if select(play, item, &mut events) => {
+                let phases = [
+                    PointerPhase::Move,
+                    PointerPhase::Down,
+                    PointerPhase::Up,
+                    PointerPhase::Leave,
+                ];
+                events.extend(phases.map(|phase| Input::Mouse { phase, cell: at }));
             }
-            Intent::Face { at } => {
-                if let Some((x, y)) = point_of(play, view, at) {
-                    events.push(mouse(PointerPhase::Move, x, y));
-                }
-            }
+            Intent::Face { at } => events.push(Input::Mouse {
+                phase: PointerPhase::Move,
+                cell: at,
+            }),
             _ => {}
         }
         events
     }
 
     /// The events that release all the keys.
-    pub fn release(&mut self) -> Vec<InputEvent> {
+    pub fn release(&mut self) -> Vec<Input> {
         let mut events = Vec::new();
         self.hold(Buttons::NONE, &mut events);
         events
     }
 
-    fn hold(&mut self, hold: Buttons, events: &mut Vec<InputEvent>) {
+    fn hold(&mut self, hold: Buttons, events: &mut Vec<Input>) {
         let shift = hold.contains(Buttons::PUSH);
         let (released, added) = (self.held.without(hold), hold.without(self.held));
         // As in the original, the release of any key (also Shift after a pull) ends the walk
@@ -130,13 +120,21 @@ fn walk_keys() -> Buttons {
 }
 
 /// A key goes down and up.
-pub fn press(code: &str, name: &str, events: &mut Vec<InputEvent>) {
+pub fn press(code: &str, name: &str, events: &mut Vec<Input>) {
     events.push(key(code, name, true, false));
     events.push(key(code, name, false, false));
 }
 
+/// Scrolls the open text by one line: Shift+S with the default key settings.
+pub fn scroll_text_down(events: &mut Vec<Input>) {
+    events.push(key("ShiftLeft", "Shift", true, true));
+    events.push(key("KeyS", "S", true, true));
+    events.push(key("KeyS", "S", false, true));
+    events.push(key("ShiftLeft", "Shift", false, false));
+}
+
 /// Selects the item, if the hero has it and it is not selected.
-fn select(play: &Play, item: u16, events: &mut Vec<InputEvent>) -> bool {
+fn select(play: &Play, item: u16, events: &mut Vec<Input>) -> bool {
     let Some(index) = play
         .game_state()
         .and_then(|state| state.world.inventory.iter().position(|&each| each == item))
@@ -155,6 +153,43 @@ fn select(play: &Play, item: u16, events: &mut Vec<InputEvent>) -> bool {
         press("KeyX", "x", events);
     }
     true
+}
+
+/// The event of `input` for the UI, or `None` for the mouse when the window shows no zone.
+/// `view` is the clear view of the play area on the surface, in device pixels.
+pub fn event_of(input: Input, play: &Play, view: Option<IntRect>) -> Option<InputEvent> {
+    Some(match input {
+        Input::Key {
+            code,
+            name,
+            down,
+            shift,
+        } => InputEvent::Key {
+            code,
+            key: name,
+            down,
+            repeat: false,
+            mods: Mods {
+                shift,
+                ..Mods::default()
+            },
+        },
+        Input::Mouse { phase, cell } => {
+            let (x, y) = point_of(play, view, cell)?;
+            InputEvent::Pointer {
+                id: 1,
+                kind: PointerKind::Mouse,
+                phase,
+                x,
+                y,
+                button: PointerButton::Primary,
+                buttons: PointerButtons {
+                    primary: phase == PointerPhase::Down,
+                    ..PointerButtons::default()
+                },
+            }
+        }
+    })
 }
 
 /// The middle of a cell of the zone on the surface.

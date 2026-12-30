@@ -96,6 +96,14 @@ pub fn stored_game(folder: &str) -> Option<UiGame> {
     games.first().map(UiGame::from)
 }
 
+/// The games that have their needed files. `folder`: as [`stored_game`].
+#[must_use]
+#[uniffi::export]
+pub fn stored_games(folder: &str) -> Vec<UiGame> {
+    let games = GameFolders::new(folder.into()).games();
+    games.into_iter().map(UiGame::from).collect()
+}
+
 /// Whether the folders of both games have their needed files. `folder`: as [`stored_game`].
 #[must_use]
 #[uniffi::export]

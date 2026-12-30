@@ -11,6 +11,7 @@ da-formats = { path = "../da-formats" }
 da-frontend = { path = "../da-frontend" }
 da-i18n = { path = "../da-i18n" }
 da-input = { path = "../da-input" }
+da-pilot = { path = "../da-pilot" }
 # The logo of this game (non-commercial letter shapes: see its crate).
 da-ui-host = { path = "../da-ui-host" }
 da-ui-model = { path = "../da-ui-model" }

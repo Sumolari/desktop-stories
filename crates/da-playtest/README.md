@@ -90,6 +90,45 @@ record old. `da-playtest replay FOLDER ZONE...` also shows each zone as the play
 what a search for pushes finds there, and the world map. The tool deletes the folders of the plays that the report does not name
 (`--keep-all` keeps them).
 
+The record has the keys, and the cells of the zone that the mouse clicks. It has no places on
+the screen, so it is good for a window of any size. The log of a demo (below) names no
+problems: a demo does not look for them.
+
+## Demo mode
+
+All the native programs have a demo mode, also the release builds. The same player plays
+random worlds, one after the other. The program picks one of the games that have their files,
+by chance, for each world. A game ends when the hero wins or dies, or after 60 000 ticks (about
+3 hours). Its end shows for 12 seconds. When the player knows nothing more to do, it forgets
+what it tried, and goes on.
+
+| Argument | Effect |
+|---|---|
+| `--demo` | starts the demo |
+| `--demo-record FOLDER` | the same, and each game gets its folder in FOLDER, for example `0003-yoda-1063047585`: number, game, seed |
+| `--replay FOLDER` | shows the game of one of these folders again in the program, at its own speed, then ends the program |
+
+- The player reads each text at 14 letters in a second, and scrolls it line by line. It also
+  waits before it takes a found item or closes the map.
+- A demo uses the default options (also the default keys). It does not read or change the
+  options, the statistics or the saves, and it makes no autosave.
+- A demo takes no input, and it does not stop when the window loses the focus. Close the
+  window to end it.
+- The player thinks on its own thread. The game waits for it for 0.4 seconds, then the hero
+  stands still until the player knows what to do.
+- A record needs game files of the same game and language: `plan.txt` names them.
+- `da-playtest replay FOLDER` also plays the record of a demo, without a window and as fast as
+  possible.
+
+On iOS and tvOS, a FOLDER with no `/` at its start is in the Documents folder of the app (iOS)
+or in its Caches folder (tvOS). Give the arguments with `devicectl`:
+
+```sh
+xcrun devicectl device process launch --device DEVICE dev.deskadv.app --demo
+```
+
+The code is `Demo`, `LiveReplay` and `Program` in `crates/da-pilot`.
+
 ## Other platforms
 
 A host needs three things: call `Pilot::start` with the folder of the play, call

@@ -64,6 +64,15 @@ impl GameFolders {
         given.ready() && given.game == Some(game)
     }
 
+    /// The games that have their game data and their program.
+    #[must_use]
+    pub fn games(&self) -> Vec<GameKind> {
+        [GameKind::Indy, GameKind::Yoda]
+            .into_iter()
+            .filter(|&game| self.has(game))
+            .collect()
+    }
+
     /// Whether both games have their game data and their program.
     #[must_use]
     pub fn has_both(&self) -> bool {
