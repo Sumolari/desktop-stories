@@ -427,28 +427,29 @@ impl Here<'_> {
                 {
                     continue;
                 }
-                if bump {
-                    if let Some((node, way, heading)) = self
-                        .next_to_for(action, cell, false)
+                let start = if bump {
+                    self.next_to_for(action, cell, false)
                         .or_else(|| self.next_to_for(action, cell, true))
-                    {
-                        goals.push(Goal {
-                            key,
-                            node,
-                            deed: Deed::Bump(heading),
-                            cost: cost(way, preference::SCRIPT),
-                            again: false,
-                        });
-                    }
-                } else if let Some((node, way)) = self.routes.node(zone, cell) {
-                    goals.push(Goal {
+                        .map(|(node, way, heading)| (node, way, Deed::Bump(heading)))
+                } else {
+                    self.routes
+                        .node(zone, cell)
+                        .map(|(node, way)| (node, way, Deed::Stand))
+                };
+                let Some((node, way, deed)) = start else {
+                    continue;
+                };
+                goals.push(if self.atlas.boards_ship(action, zone) {
+                    self.flight(node, way, deed)
+                } else {
+                    Goal {
                         key,
                         node,
-                        deed: Deed::Stand,
+                        deed,
                         cost: cost(way, preference::SCRIPT),
                         again: false,
-                    });
-                }
+                    }
+                });
                 continue;
             }
             self.entry_or_fight(action, key, goals);
@@ -696,6 +697,26 @@ impl Here<'_> {
             .min_by_key(|(_, node, _)| node.cost)
     }
 
+    /// The flight with the ship to the other world map.
+    fn flight(&self, node: usize, way: Node, deed: Deed) -> Goal {
+        let map = self.atlas.map().and_then(|map| map.yoda.as_ref());
+        let back = map.is_some_and(|map| !map.on_dagobah);
+        Goal {
+            key: Key::Fly {
+                zone: self.spot.zone,
+            },
+            node,
+            deed,
+            cost: way.cost
+                + if back {
+                    preference::FLY_BACK
+                } else {
+                    preference::FLY
+                },
+            again: back,
+        }
+    }
+
     fn hotspots(&self, goals: &mut Vec<Goal>) {
         let zone = self.spot.zone;
         for hotspot in self.state.hotspots.iter().filter(|each| each.enabled != 0) {
@@ -705,23 +726,11 @@ impl Here<'_> {
             };
             let tile = self.state.tile(at, OBJECT_LAYER);
             let (x, y) = (at.x, at.y);
-            if let Some(map) = self.atlas.map().and_then(|map| map.yoda.as_ref())
-                && yoda::SHIP_KINDS.contains(&hotspot.kind)
+            if yoda::SHIP_KINDS.contains(&hotspot.kind)
+                && self.atlas.world.yoda.is_some()
                 && let Some((node, way)) = self.routes.node(zone, at)
             {
-                let back = !map.on_dagobah;
-                goals.push(Goal {
-                    key: Key::Fly { zone },
-                    node,
-                    deed: Deed::Stand,
-                    cost: way.cost
-                        + if back {
-                            preference::FLY_BACK
-                        } else {
-                            preference::FLY
-                        },
-                    again: back,
-                });
+                goals.push(self.flight(node, way, Deed::Stand));
             }
             if hotspot_kind::GIVES_ITEM.contains(&hotspot.kind) && hotspot.argument.is_some() {
                 let blocked = tile.is_some_and(|tile| {
@@ -1107,6 +1116,8 @@ pub struct Tries {
     pub chosen: HashMap<Key, u32>,
     /// The player counts them: many scripts of Yoda Stories only talk.
     pub strict: bool,
+    /// Few tries of each goal brought nothing: the player permits more.
+    pub patient: bool,
     /// The scripts that open a way that shuts behind the hero, as the buttons of lifts.
     pub ways: HashSet<Key>,
 }
@@ -1117,10 +1128,19 @@ impl Tries {
     const USES: u32 = 40;
     /// Each hit is a progress.
     const FIGHTS: u32 = 60;
-    const SAME: u32 = 10;
-    const CHOSEN: u32 = 15;
+    const SAME: u32 = 3;
+    const PATIENT_SAME: u32 = 10;
+    const CHOSEN: u32 = 6;
+    const PATIENT_CHOSEN: u32 = 15;
     const CHOSEN_FIGHTS: u32 = 30;
     const WAYS: u32 = 25;
+
+    pub fn patient() -> Self {
+        Self {
+            patient: true,
+            ..Self::default()
+        }
+    }
 
     pub fn choose(&mut self, key: Key) {
         *self.chosen.entry(key).or_default() += 1;
@@ -1140,15 +1160,22 @@ impl Tries {
                 .is_none_or(|&(count, _)| count < Self::WAYS);
         }
         let same = self.same.get(&(key, mark)).copied().unwrap_or(0);
-        if matches!(key, Key::Script { .. }) && same >= Self::SAME {
+        let most_same = if self.patient {
+            Self::PATIENT_SAME
+        } else {
+            Self::SAME
+        };
+        if matches!(key, Key::Script { .. }) && same >= most_same {
             return false;
         }
         let chosen = if matches!(key, Key::Kill { .. }) {
             Self::CHOSEN_FIGHTS
+        } else if self.patient {
+            Self::PATIENT_CHOSEN
         } else {
             Self::CHOSEN
         };
-        if self.strict && self.chosen.get(&key).is_some_and(|&count| count >= chosen) {
+        if self.chosen.get(&key).is_some_and(|&count| count >= chosen) {
             return false;
         }
         self.tried.get(&key).is_none_or(|&(count, last)| {
@@ -1175,11 +1202,14 @@ impl Tries {
 
     /// Two scripts can undo each other, for example two switches: a script that ran some
     /// times already comes after other goals.
-    pub fn price(&self, key: Key) -> u32 {
+    pub fn price(&self, key: Key, mark: u64) -> u32 {
         const PRICE: u32 = 60;
+        /// Nothing changed since such a try: other goals are better.
+        const SAME_PRICE: u32 = 400;
         let count = self.tried.get(&key).map_or(0, |&(count, _)| count);
+        let same = self.same.get(&(key, mark)).copied().unwrap_or(0);
         if matches!(key, Key::Script { .. }) {
-            count * PRICE
+            count * PRICE + same * SAME_PRICE
         } else {
             0
         }
@@ -1203,9 +1233,7 @@ impl Tries {
     pub fn count(&mut self, key: Key, mark: u64) {
         let entry = self.tried.entry(key).or_default();
         *entry = (entry.0 + 1, mark);
-        if self.strict {
-            *self.same.entry((key, mark)).or_default() += 1;
-        }
+        *self.same.entry((key, mark)).or_default() += 1;
     }
 }
 
@@ -1346,6 +1374,25 @@ mod tests {
         let atlas = Atlas::new(&game, &world);
         let droids: Vec<bool> = (0..4).map(|action| heals(&atlas, 0, action)).collect();
         assert_eq!(droids, [true, true, false, false]);
+    }
+
+    #[test]
+    fn a_script_that_changes_nothing_comes_later_and_then_not_at_all() {
+        let key = Key::Script { zone: 1, action: 2 };
+        let tries_until_no = |mut tries: Tries| {
+            let mut count = 0;
+            // The state of the zone goes to and fro, as with a switch.
+            while tries.allow(key, count % 2) && count < 100 {
+                let before = tries.price(key, count % 2);
+                tries.count(key, count % 2);
+                assert!(tries.price(key, count % 2) > before);
+                count += 1;
+            }
+            count
+        };
+        let first = tries_until_no(Tries::default());
+        assert_eq!(first, u64::from(2 * Tries::SAME));
+        assert!(tries_until_no(Tries::patient()) > first);
     }
 
     #[test]

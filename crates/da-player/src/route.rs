@@ -362,6 +362,22 @@ impl<'a> Atlas<'a> {
                 .all(|command| !BRINGS.contains(&command.opcode))
     }
 
+    /// `action` boards the ship: the chain that it starts ends with the hero on a hotspot of
+    /// the ship. Each side of the ship has such a script.
+    pub fn boards_ship(&self, action: &'a Action, zone: u16) -> bool {
+        let Some(state) = self.zone(zone).filter(|_| self.world.yoda.is_some()) else {
+            return false;
+        };
+        let links = self.links(zone, state, cell_of(self.world, zone, None));
+        end_of_chain(&links, action, zone).is_some_and(|(_, (to, at))| {
+            to == zone
+                && state.hotspots.iter().any(|hotspot| {
+                    yoda::SHIP_KINDS.contains(&hotspot.kind)
+                        && (usize::from(hotspot.x), usize::from(hotspot.y)) == (at.x, at.y)
+                })
+        })
+    }
+
     /// `action` starts a chain of scripts that only talk or make a sound, as the locked
     /// doors of zone 474.
     pub fn only_talks(&self, action: &'a Action, zone: u16) -> bool {

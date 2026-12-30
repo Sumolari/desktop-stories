@@ -136,8 +136,13 @@ pub struct Player {
     /// The walks that did not work, until the next progress.
     blocked: Blocked,
     idle: u32,
-    /// The flights since the last other deed.
+    /// The flights to Dagobah and back since the last new state of the world.
     flights: u32,
+    /// Whether the hero was on Dagobah in the last tick.
+    on_dagobah: Option<bool>,
+    /// The items and the world map in all the states that the player saw: an old state is
+    /// no progress, as after a flight.
+    known_worlds: HashSet<u64>,
     /// How often the player tried all failed goals again since the last change of the items
     /// or of the world map.
     forgiven: u32,
@@ -170,6 +175,8 @@ pub struct Player {
     sector: (u16, i16),
     /// The values of the sector counter that permitted the tries again.
     sectors: HashSet<(u16, i16)>,
+    /// The zone where the hero was before this one, until he does something here.
+    came_from: Option<u16>,
     /// An intent of the roam for the next tick.
     pending: Option<Intent>,
     /// The buttons for the next ticks, from the look ahead near an enemy.
@@ -204,7 +211,9 @@ pub struct Player {
 /// With no goal left, the player waits this long for a character to go away or a random
 /// script to run.
 const IDLE_TICKS: u32 = 60;
-const IDLE_FLIGHTS: u32 = 12;
+/// The hero does not fly to Dagobah again after so many flights without progress.
+const MOST_FLIGHTS: u32 = 4;
+const PATIENT_FLIGHTS: u32 = 8;
 const MOST_FORGIVEN: u32 = 2;
 /// The hero does not move: the way is blocked.
 const STILL_TICKS: u32 = 6;
@@ -236,6 +245,8 @@ const LAST_HEAL: i16 = 70;
 /// A walk to a person who heals that gave nothing is tried again after this much damage.
 const HEAL_AGAIN: i16 = 40;
 
+/// The price of a goal in the zone that the hero left just now: he looks around first.
+const TURN_BACK: u32 = 80;
 /// The price of a script that undoes the last script of its zone.
 const UNDONE: u32 = 300;
 /// A person who heals can roll a random value first, as José gives herbs one time in
@@ -260,6 +271,8 @@ impl Player {
             blocked: Blocked::new(),
             idle: 0,
             flights: 0,
+            on_dagobah: None,
+            known_worlds: HashSet::new(),
             forgiven: 0,
             guarded: None,
             started: None,
@@ -277,6 +290,7 @@ impl Player {
             counter: (0, 0),
             sector: (0, -1),
             sectors: HashSet::new(),
+            came_from: None,
             pending: None,
             moves: VecDeque::new(),
             fight: MOST_FIGHT,
@@ -347,10 +361,6 @@ impl Player {
             return Intent::Hold(Buttons::NONE);
         }
         self.look(game, state);
-        // With no other goal, the hero flies to and fro between the planet and Dagobah.
-        if self.flights >= IDLE_FLIGHTS {
-            return Intent::Stop(Ending::Stuck);
-        }
         if let Some(intent) = self.care(game, state) {
             return intent;
         }
@@ -405,9 +415,28 @@ impl Player {
             }
         }
         if self.idle >= IDLE_TICKS {
-            return Intent::Stop(Ending::Stuck);
+            if self.tries.patient {
+                return Intent::Stop(Ending::Stuck);
+            }
+            self.try_all_again();
         }
         Intent::Hold(Buttons::NONE)
+    }
+
+    /// The player found nothing more to do with few tries. It tries all again, more often,
+    /// until the next new state of the world.
+    fn try_all_again(&mut self) {
+        self.tries = Tries::patient();
+        self.idle = 0;
+        self.flights = 0;
+        self.forgiven = 0;
+        self.blocked.clear();
+        self.starts.clear();
+        self.no_push.clear();
+        self.pushed.clear();
+        self.pushes_in.clear();
+        self.thought_of.clear();
+        self.thought_first.clear();
     }
 
     /// Notes the try of a goal whose deed starts, and what its plan did.
@@ -418,9 +447,9 @@ impl Player {
         filled: Option<(u16, push::Filled)>,
         state: &GameState,
     ) {
+        self.came_from = None;
         let mark = mark_for(&self.marks, self.world_mark, key);
         if !matches!(key, Key::Fly { .. }) {
-            self.flights = 0;
             self.tries.count(key, mark);
         }
         if self.thoughts.front().is_some_and(|step| step.key == key) {
@@ -520,10 +549,16 @@ impl Player {
         let world = &state.world;
         self.tries.strict = world.yoda.is_some();
         let mut hasher = DefaultHasher::new();
-        // Enemies of Yoda Stories drop these items again and again: one more is no progress.
+        let on_dagobah = (world.map.as_ref())
+            .and_then(|map| map.yoda.as_ref())
+            .map(|yoda| yoda.on_dagobah);
+        if self.on_dagobah.is_some() && on_dagobah != self.on_dagobah {
+            self.flights += 1;
+        }
+        self.on_dagobah = on_dagobah;
+        // The hero finds these items again and again: one more is no progress.
         let (supplies, items): (Vec<u16>, Vec<u16>) = world.inventory.iter().partition(|&&item| {
-            world.yoda.is_some()
-                && (has_flags(game, item, flags::WEAPON) || has_flags(game, item, flags::HEALING))
+            has_flags(game, item, flags::WEAPON) || has_flags(game, item, flags::HEALING)
         });
         items.hash(&mut hasher);
         let weapons: BTreeSet<u16> = supplies
@@ -543,11 +578,19 @@ impl Player {
         if sector.0 == self.sector.0 && sector.1 != self.sector.1 && self.sectors.insert(sector) {
             self.tries.forgive();
         }
+        if world.zone != self.sector.0 {
+            self.came_from = Some(self.sector.0);
+        }
         self.sector = sector;
         let zone_mark = mark(world.zone_state());
         let before = self.marks.insert(world.zone, zone_mark);
         if world_mark != self.world_mark || before != Some(zone_mark) {
-            if world_mark != self.world_mark {
+            let is_new = self.known_worlds.insert(world_mark);
+            if is_new {
+                self.tries.patient = false;
+                self.flights = 0;
+            }
+            if is_new || (self.tries.patient && world_mark != self.world_mark) {
                 self.forgiven = 0;
                 self.healed = 0;
                 self.pushed.clear();
@@ -1000,6 +1043,10 @@ impl Player {
     }
 
     /// Makes a plan for the best goal.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one choice after the other, in order"
+    )]
     fn choose(&mut self, game: &GameData, state: &GameState) -> bool {
         self.note_ride(game, state);
         let mut atlas = Atlas::new(game, &state.world).with_rides(self.rides.clone());
@@ -1030,19 +1077,29 @@ impl Player {
             _ => false,
         };
         let undone: HashSet<Key> = all.iter().filter(is_undone).map(|goal| goal.key).collect();
+        let most_flights = if self.tries.patient {
+            PATIENT_FLIGHTS
+        } else {
+            MOST_FLIGHTS
+        };
         let best = loop {
             let best = all
                 .iter()
                 .copied()
                 .filter(|goal| self.tries.allow(goal.key, self.mark_for(goal.key)))
                 .filter(|goal| !self.tries.is_tired_of(goal))
+                .filter(|goal| {
+                    let is_flight_back = goal.again && matches!(goal.key, Key::Fly { .. });
+                    !is_flight_back || self.flights < most_flights
+                })
                 .min_by_key(|goal| {
-                    let price = if undone.contains(&goal.key) {
-                        UNDONE
-                    } else {
-                        0
-                    };
-                    (danger(goal), goal.cost + self.tries.price(goal.key) + price)
+                    let undoes = undone.contains(&goal.key);
+                    let turns_back = self.came_from == Some(goal.key.zone());
+                    let price = u32::from(undoes) * UNDONE + u32::from(turns_back) * TURN_BACK;
+                    (
+                        danger(goal),
+                        goal.cost + self.tries.price(goal.key, self.mark_for(goal.key)) + price,
+                    )
                 });
             let harm = best.filter(|goal| {
                 goal.key.zone() == state.world.zone
@@ -1089,7 +1146,6 @@ impl Player {
         // The flight can start on the way to the ship, so before the deed.
         if matches!(goal.key, Key::Fly { .. }) {
             self.tries.count(goal.key, self.mark_for(goal.key));
-            self.flights += 1;
         }
         self.plan = Some(Plan::to(goal, &routes));
         self.note(state);
@@ -1100,7 +1156,7 @@ impl Player {
     /// close it again.
     fn opened_by_push(&self, zone: u16, all: &[Goal]) -> Option<Goal> {
         let (pushed_in, known) = self.before_push.as_ref()?;
-        let nothing_tried = |key| self.tries.price(key) == 0;
+        let nothing_tried = |key| self.tries.price(key, self.mark_for(key)) == 0;
         all.iter()
             .copied()
             .filter(|goal| zone == *pushed_in && goal.key.zone() == zone)
@@ -1575,6 +1631,10 @@ fn places_of(game: &GameData, state: &GameState, routes: &Routes, item: u16) -> 
 }
 
 fn mark_for(marks: &HashMap<u16, u64>, world_mark: u64, key: Key) -> u64 {
+    // A person says the same each time: an item for him is another goal.
+    if matches!(key, Key::Talk { .. }) {
+        return 0;
+    }
     marks.get(&key.zone()).copied().unwrap_or(0) ^ world_mark
 }
 
@@ -1646,6 +1706,16 @@ mod tests {
     fn a_player_that_solves_makes_no_random_choices() {
         assert!(Player::new().roam.is_none());
         assert!(Player::roaming(0).roam.is_some_and(|roam| roam.random != 0));
+    }
+
+    #[test]
+    fn a_person_says_the_same_after_a_change_of_the_world() {
+        let zone = 5;
+        let marks = |mark| HashMap::from([(zone, mark)]);
+        let talk = Key::Talk { zone, x: 1, y: 2 };
+        assert_eq!(mark_for(&marks(3), 7, talk), mark_for(&marks(4), 8, talk));
+        let visit = Key::Visit { zone };
+        assert_ne!(mark_for(&marks(3), 7, visit), mark_for(&marks(4), 7, visit));
     }
 
     #[test]

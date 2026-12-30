@@ -5,15 +5,15 @@ use std::time::Duration;
 use da_engine::{GameState, Message};
 use da_frontend::TextBubble;
 
-/// The Latin letters that a person reads in a second. Subtitles use 12 to 20, and about 4
-/// Japanese letters.
-const LETTERS_IN_SECOND: u32 = 14;
+/// The Latin letters that a quick reader reads in a second. Subtitles use 12 to 20, and
+/// about 4 Japanese letters.
+const LETTERS_IN_SECOND: u32 = 24;
 const FIRST_JAPANESE: char = '\u{3000}';
 const JAPANESE_LETTER: u32 = 3;
 /// The time to see that a text is there.
-const NOTICE: Duration = Duration::from_millis(900);
+const NOTICE: Duration = Duration::from_millis(500);
 /// The time that a found item or the map shows.
-const LOOK_AT: Duration = Duration::from_millis(2500);
+const LOOK_AT: Duration = Duration::from_millis(1500);
 /// The lines that the bubble of the original shows.
 const SHOWN_LINES: usize = 5;
 /// The bubble scrolls when the reader is at this one of its lines.
@@ -151,7 +151,7 @@ mod tests {
         let mut times = Vec::new();
         for ms in (0..60_000).step_by(50) {
             let time = Duration::from_millis(ms);
-            match reader.read(Some(text("long")), Some(&bubble(280, scroll, 5)), time) {
+            match reader.read(Some(text("long")), Some(&bubble(480, scroll, 5)), time) {
                 Reading::Reads => {}
                 Reading::Scrolls => {
                     scroll += 1;
@@ -163,8 +163,8 @@ mod tests {
                 }
             }
         }
-        // 280 letters in 20 s: 2 s for each of the 10 lines.
-        assert_eq!(times, [6900, 8900, 10_900, 12_900, 14_900, 20_900]);
+        // 480 letters in 20 s: 2 s for each of the 10 lines.
+        assert_eq!(times, [6500, 8500, 10_500, 12_500, 14_500, 20_500]);
     }
 
     #[test]

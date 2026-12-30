@@ -108,7 +108,7 @@ what it tried, and goes on.
 | `--demo-record FOLDER` | the same, and each game gets its folder in FOLDER, for example `0003-yoda-1063047585`: number, game, seed |
 | `--replay FOLDER` | shows the game of one of these folders again in the program, at its own speed, then ends the program |
 
-- The player reads each text at 14 letters in a second, and scrolls it line by line. It also
+- The player reads each text at 24 letters in a second, and scrolls it line by line. It also
   waits before it takes a found item or closes the map.
 - A demo uses the default options (also the default keys). It does not read or change the
   options, the statistics or the saves, and it makes no autosave.
