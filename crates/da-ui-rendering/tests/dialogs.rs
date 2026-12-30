@@ -1096,6 +1096,13 @@ fn the_dialogs_of_yoda_stories_are_holograms() {
         resume,
         &state,
     );
+    check_yoda(
+        "open-game-focus-delete-phone",
+        phone,
+        DialogId::OpenGame,
+        widget_id::SAVE_DELETE,
+        &state,
+    );
 }
 
 fn check_yoda(name: &str, viewport: Viewport, dialog: DialogId, focus: WidgetId, state: &Dialogs) {

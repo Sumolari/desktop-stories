@@ -269,11 +269,23 @@ pub fn mark(
     look: Option<FocusLook>,
     px: f32,
 ) {
+    mark_in(gold::LIGHT, items, start, (rect, radius), look, px);
+}
+
+/// [`mark`] with a ring of the color `ring`.
+pub fn mark_in(
+    ring: Rgba,
+    items: &mut Vec<DrawItem>,
+    start: usize,
+    (rect, radius): (RectF, f32),
+    look: Option<FocusLook>,
+    px: f32,
+) {
     match look {
         Some(_) => wrap(items, start, rect, radius, LIFT_SCALE, px),
         None => items.push(DrawItem::Stroke {
             shape: round_rect(inset(rect, -3.0 * px), radius + 3.0 * px),
-            stroke: crate::Stroke::new(2.0 * px, Paint::Solid(gold::LIGHT)),
+            stroke: crate::Stroke::new(2.0 * px, Paint::Solid(ring)),
         }),
     }
 }

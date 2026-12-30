@@ -555,6 +555,7 @@ pub fn build(ctx: &SheetCtx<'_>, sheet: &Sheet<'_>, blocks: &[Block<'_>]) -> She
         out: SheetOut::default(),
         children: Vec::new(),
         focus_index: 0,
+        ring: gold::LIGHT,
         gap: sheet.gap,
         late: Vec::new(),
     };
@@ -573,6 +574,7 @@ pub fn buttons_width(ctx: &SheetCtx<'_>, sheet: &Sheet<'_>, buttons: &[Button<'_
         out: SheetOut::default(),
         children: Vec::new(),
         focus_index: 0,
+        ring: gold::LIGHT,
         gap: sheet.gap,
         late: Vec::new(),
     };
@@ -594,6 +596,7 @@ pub fn panel_width(ctx: &SheetCtx<'_>, sheet: &Sheet<'_>) -> f32 {
         out: SheetOut::default(),
         children: Vec::new(),
         focus_index: 0,
+        ring: gold::LIGHT,
         gap: sheet.gap,
         late: Vec::new(),
     };
@@ -611,6 +614,7 @@ pub fn fits(ctx: &SheetCtx<'_>, sheet: &Sheet<'_>, blocks: &[Block<'_>]) -> bool
         out: SheetOut::default(),
         children: Vec::new(),
         focus_index: 0,
+        ring: gold::LIGHT,
         gap: sheet.gap,
         late: Vec::new(),
     };
@@ -628,6 +632,8 @@ struct Builder<'c, 'a> {
     out: SheetOut,
     children: Vec<A11yNode>,
     focus_index: u32,
+    /// The color of the focus ring of the next control.
+    ring: Rgba,
     /// The space between blocks of the placement, in CSS px.
     gap: f32,
     /// The items of a field in the spotlight: they show over a dark layer, after the panel.
@@ -1446,7 +1452,8 @@ impl Builder<'_, '_> {
         }
         if self.ctx.focus == Some(id) && !disabled {
             let (look, px) = (self.ctx.focus_look, self.px(1.0));
-            crate::focus_look::mark(&mut self.out.items, start, rect, radius, look, px);
+            let items = &mut self.out.items;
+            crate::focus_look::mark_in(self.ring, items, start, (rect, radius), look, px);
         } else if self.ctx.hover == Some(id) && !disabled {
             let px = self.px(1.0);
             self.out
@@ -1915,6 +1922,9 @@ impl Builder<'_, '_> {
         if button.disabled {
             self.out.items.push(DrawItem::PopLayer);
         }
+        if button.danger {
+            self.ring = danger::RING;
+        }
         self.control(
             start,
             button.id,
@@ -1924,6 +1934,7 @@ impl Builder<'_, '_> {
             radius,
             button.disabled,
         );
+        self.ring = gold::LIGHT;
     }
 
     fn button_label(&mut self, button: &Button<'_>, rect: RectF, size: f32) {
@@ -2342,5 +2353,43 @@ mod tests {
             0,
             "the focus ring only"
         );
+    }
+
+    /// The user, 2026-12-30: a red button has a red focus ring.
+    #[test]
+    fn a_danger_button_has_a_red_focus_ring() {
+        const BUTTON: WidgetId = WidgetId(901);
+        const NEXT: WidgetId = WidgetId(902);
+        let layout = compute_layout(Viewport::new(1440.0, 900.0, 1.0));
+        let has_ring = |focus: WidgetId, color: Rgba| {
+            let ctx = SheetCtx {
+                layout: &layout,
+                painter: &FakePainter,
+                placement: DialogPlacement::Popup,
+                focus: Some(focus),
+                hover: None,
+                continue_prompt: None,
+                back_prompt: None,
+                second_prompt: None,
+                focus_look: None,
+                hologram: false,
+            };
+            let buttons = vec![
+                Button::secondary(BUTTON, "Delete").danger(),
+                Button::secondary(NEXT, "Cancel"),
+            ];
+            let out = build(
+                &ctx,
+                &Sheet::new(WidgetId(900), "Test"),
+                &[Block::Buttons(buttons)],
+            );
+            out.items.iter().any(|item| {
+                matches!(item, DrawItem::Stroke { stroke, .. }
+                    if stroke.paint == Paint::Solid(color))
+            })
+        };
+        assert!(has_ring(BUTTON, danger::RING));
+        assert!(!has_ring(NEXT, danger::RING), "only the danger button");
+        assert!(has_ring(NEXT, gold::LIGHT));
     }
 }

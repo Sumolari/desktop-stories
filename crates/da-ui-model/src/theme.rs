@@ -68,6 +68,8 @@ pub mod danger {
     /// The border and the label of a secondary button.
     pub const LINE: Rgba = rgb(0xD9, 0x5F, 0x4A);
     pub const TEXT: Rgba = rgb(0xF0, 0x8A, 0x74);
+    /// The focus ring of a danger button.
+    pub const RING: Rgba = TEXT;
 }
 
 /// A done action (the Copy seed button after a copy).
