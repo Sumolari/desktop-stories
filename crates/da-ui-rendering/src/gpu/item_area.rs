@@ -3,12 +3,15 @@
 //! size, with four samples for each pixel, on the Apple TV HD.
 #![expect(clippy::cast_precision_loss, reason = "UI sizes are far below 2^24")]
 
-use da_ui_model::{DrawItem, IntRect, PathCmd, PointF, Shape};
+use da_ui_model::{Damage, DrawItem, IntRect, PathCmd, PointF, Shape};
 
 use crate::text::Text;
 
 /// The pixels that an item can change past its bounds: the edges of the antialiasing.
 const MARGIN: u32 = 2;
+
+/// The most items that [`changed_run`] passes in the two lists together.
+const LONGEST_RUN: usize = 48;
 
 /// The index in `items` of the pop of the layer that `items` starts with.
 pub fn layer_end(items: &[DrawItem]) -> usize {
@@ -147,38 +150,68 @@ pub fn items_area(items: &[DrawItem], text: Option<&Text>) -> Option<IntRect> {
     Some(area)
 }
 
-/// The pixels where `old` and `new`, the items of one part, can differ: those of the items
-/// between their equal first and last items. `None` when an equal item can draw other pixels
-/// too (the changed items open or close a clip or a layer for it), when an open layer moves
-/// or filters the changed items, or when an item has no known bounds. A dialog opens as one
-/// kept picture and has plain items after the first move of its focus: the same pixels.
-pub fn changed_area(old: &[DrawItem], new: &[DrawItem], text: Option<&Text>) -> Option<IntRect> {
-    let (old, new) = (in_kept_layer(old), in_kept_layer(new));
-    let first = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-    let last = old[first..]
-        .iter()
-        .rev()
-        .zip(new[first..].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
+/// The pixels where `old` and `new`, the items of one part, can differ: those of each run of
+/// items that is not in both. The two controls of a focus move are far apart in a dialog, and
+/// one can be in the clip of a list. `None` when an equal item can draw other pixels too (a
+/// run opens or closes a clip or a layer for it), when an open layer moves or filters a run,
+/// or when an item has no known bounds. A dialog opens as one kept picture and has plain
+/// items after the first move of its focus: the same pixels.
+pub fn changed_areas(old: &[DrawItem], new: &[DrawItem], text: Option<&Text>) -> Option<Damage> {
+    let (mut old, mut new) = (in_kept_layer(old), in_kept_layer(new));
+    let mut areas = Damage::default();
     let mut open = Vec::new();
-    for item in &new[..first] {
-        match item {
-            DrawItem::PushLayer(layer) => {
-                open.push(layer.transform.is_none() && layer.filter.is_none());
+    loop {
+        let same = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+        for item in &new[..same] {
+            match item {
+                DrawItem::PushLayer(layer) => {
+                    open.push(layer.transform.is_none() && layer.filter.is_none());
+                }
+                DrawItem::PopLayer => {
+                    open.pop();
+                }
+                _ => {}
             }
-            DrawItem::PopLayer => {
-                open.pop();
-            }
-            _ => {}
         }
+        (old, new) = (&old[same..], &new[same..]);
+        if old.is_empty() && new.is_empty() {
+            return Some(areas);
+        }
+        let (gone, come) = changed_run(old, new);
+        for run in [&old[..gone], &new[..come]] {
+            if open.contains(&false) || !balanced(run) {
+                return None;
+            }
+            let mut rest = run;
+            while let Some(item) = rest.first() {
+                let whole = match item {
+                    DrawItem::PushLayer(_) => layer_end(rest) + 1,
+                    _ => 1,
+                };
+                areas.add(items_area(&rest[..whole], text)?);
+                rest = &rest[whole..];
+            }
+        }
+        (old, new) = (&old[gone..], &new[come..]);
     }
-    let old = &old[first..old.len() - last];
-    let new = &new[first..new.len() - last];
-    if open.contains(&false) || !balanced(old) || !balanced(new) {
-        return None;
-    }
-    Some(items_area(old, text)?.union(&items_area(new, text)?))
+}
+
+/// The counts of the items of `old` and of `new`, which start with different items, before
+/// the next item that is in both; up to their equal last items when none is near.
+fn changed_run(old: &[DrawItem], new: &[DrawItem]) -> (usize, usize) {
+    let near = (1..=LONGEST_RUN)
+        .flat_map(|both| (0..=both).map(move |come| (both - come, come)))
+        .find(|&(gone, come)| {
+            old.get(gone)
+                .is_some_and(|item| new.get(come) == Some(item))
+                && balanced(&old[..gone])
+                && balanced(&new[..come])
+        });
+    near.unwrap_or_else(|| {
+        let last = old.iter().rev().zip(new.iter().rev());
+        let last = last.take_while(|(a, b)| a == b).count();
+        (old.len() - last, new.len() - last)
+    })
 }
 
 /// The items in the kept layer that is all of `items`, when the layer does not change their
@@ -492,6 +525,13 @@ mod tests {
 
     #[test]
     fn a_changed_clip_or_moved_layer_has_no_changed_area() {
+        let area = |rows: &[(i32, u32)]| {
+            let mut areas = Damage::default();
+            for &(y, height) in rows {
+                areas.add(IntRect::new(0, y, 10, height));
+            }
+            areas
+        };
         let rect = |y| DrawItem::FillRect {
             rect: IntRect::new(0, y, 10, 10),
             color: Rgba::rgb(1, 2, 3),
@@ -507,10 +547,7 @@ mod tests {
         });
         let plain = [rect(0), rect(20), rect(40), rect(60)];
         let moved = [rect(0), rect(24), rect(40), rect(60)];
-        assert_eq!(
-            changed_area(&plain, &moved, None),
-            Some(IntRect::new(0, 20, 10, 14))
-        );
+        assert_eq!(changed_areas(&plain, &moved, None), Some(area(&[(20, 14)])));
         let mut kept = moved.to_vec();
         kept.insert(
             0,
@@ -524,13 +561,21 @@ mod tests {
         );
         kept.push(DrawItem::PopLayer);
         assert_eq!(
-            changed_area(&kept, &plain, None),
-            Some(IntRect::new(0, 20, 10, 14)),
+            changed_areas(&kept, &plain, None),
+            Some(area(&[(20, 14)])),
             "a kept picture has the pixels of its items"
         );
         let clipped = |y| [rect(0), clip(y), rect(20), DrawItem::PopClip];
-        assert_eq!(changed_area(&clipped(0.0), &clipped(5.0), None), None);
+        assert_eq!(changed_areas(&clipped(0.0), &clipped(5.0), None), None);
+        let list = [clip(0.0), rect(0), rect(20), DrawItem::PopClip];
+        let from = [&list[..], &[rect(60)]].concat();
+        let to = [&list[..2], &list[3..], &[rect(40), rect(60)]].concat();
+        assert_eq!(
+            changed_areas(&from, &to, None),
+            Some(area(&[(20, 10), (40, 10)])),
+            "an item in a clip goes, and one comes after the clip"
+        );
         let layer = |y| [turned.clone(), rect(y), DrawItem::PopLayer];
-        assert_eq!(changed_area(&layer(0), &layer(5), None), None);
+        assert_eq!(changed_areas(&layer(0), &layer(5), None), None);
     }
 }

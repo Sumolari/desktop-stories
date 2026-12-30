@@ -1,11 +1,10 @@
 // The fills and strokes of shapes, and the stencil writes of path clips.
 // The paint is in group 1 (a uniform with a dynamic offset), its picture in group 2.
 // Colors in the uniform are straight alpha; the output is premultiplied alpha.
-// `KIND` comes before this source: each kind of paint has its own pipeline, so that the
-// shader of a kind has only its own code. One shader for all kinds took 170 ms for the
+// `KIND` and `MAX_STOPS` come before this source: each kind of paint has its own pipeline, so
+// that the shader of a kind has only its own code. One shader for all kinds took 170 ms for the
 // journal on the Apple TV HD (A8), against 0.2 ms for a shader with one color.
 
-const MAX_STOPS: u32 = 8u;
 const SOLID: u32 = 0u;
 const LINEAR: u32 = 1u;
 const RADIAL: u32 = 2u;
@@ -49,7 +48,9 @@ fn premultiply(color: vec4<f32>) -> vec4<f32> {
 
 // The color at `t` with pad spread: the first color before the first stop, the last after.
 // Each stop mixes toward its color by the part of its span before `t`. The loop has a
-// fixed count, so the compiler can unroll it and read the stops at fixed places.
+// fixed count, so the compiler can unroll it and read the stops at fixed places. A gradient
+// of two colors has a pipeline with no more stops: with the loop of eight, that of a row of
+// 1100 x 170 px took 2.5 ms on the Apple TV HD.
 fn gradient(t: f32) -> vec4<f32> {
     let count = min(paint.header.y, MAX_STOPS);
     var color = paint.colors[0];

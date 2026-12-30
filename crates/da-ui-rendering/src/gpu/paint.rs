@@ -46,33 +46,49 @@ const KIND_RADIAL: u32 = 2;
 const KIND_LINES: u32 = 3;
 const KIND_NOISE: u32 = 4;
 
-/// The pipelines of the kinds of paint: `KIND` of `shaders/path.wgsl`. Lines and noise both
-/// read a picture.
+/// The pipelines of the kinds of paint. Lines and noise both read a picture. Most gradients have
+/// two colors: they have pipelines of their own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PaintPipeline {
     Solid = 0,
     Linear = 1,
     Radial = 2,
     Picture = 3,
+    LinearOfTwo = 4,
+    RadialOfTwo = 5,
 }
 
 impl PaintPipeline {
-    const ALL: [Self; 4] = [Self::Solid, Self::Linear, Self::Radial, Self::Picture];
+    const ALL: [Self; 6] = [
+        Self::Solid,
+        Self::Linear,
+        Self::Radial,
+        Self::Picture,
+        Self::LinearOfTwo,
+        Self::RadialOfTwo,
+    ];
 
-    /// The shader of this kind: `shaders/path.wgsl` after its `KIND`.
+    /// The shader of this kind: `shaders/path.wgsl` after its `KIND` and `MAX_STOPS`.
     fn source(self) -> String {
+        let (kind, stops) = match self {
+            Self::LinearOfTwo => (Self::Linear, 2),
+            Self::RadialOfTwo => (Self::Radial, 2),
+            _ => (self, MAX_STOPS),
+        };
         format!(
-            "const KIND: u32 = {}u;\n{}",
-            self as u32,
+            "const KIND: u32 = {}u;\nconst MAX_STOPS: u32 = {stops}u;\n{}",
+            kind as u32,
             include_str!("shaders/path.wgsl")
         )
     }
 
-    const fn of_kind(kind: u32) -> Self {
-        match kind {
-            KIND_LINEAR => Self::Linear,
-            KIND_RADIAL => Self::Radial,
-            KIND_LINES | KIND_NOISE => Self::Picture,
+    const fn of_kind(kind: u32, stops: u32) -> Self {
+        match (kind, stops) {
+            (KIND_LINEAR, ..=2) => Self::LinearOfTwo,
+            (KIND_RADIAL, ..=2) => Self::RadialOfTwo,
+            (KIND_LINEAR, _) => Self::Linear,
+            (KIND_RADIAL, _) => Self::Radial,
+            (KIND_LINES | KIND_NOISE, _) => Self::Picture,
             _ => Self::Solid,
         }
     }
@@ -110,7 +126,7 @@ struct Item {
 
 struct Pipelines {
     /// One for each [`PaintPipeline`], in its order.
-    fills: [wgpu::RenderPipeline; 4],
+    fills: [wgpu::RenderPipeline; 6],
     clip_push: wgpu::RenderPipeline,
     clip_pop: wgpu::RenderPipeline,
     paint_layout: wgpu::BindGroupLayout,
@@ -247,7 +263,7 @@ impl PathDraw {
             (_, other) => other,
         };
         let slot = u32::try_from(self.items.len()).unwrap_or(u32::MAX);
-        let kind = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        let word = |at: usize| u32::from_le_bytes([0, 1, 2, 3].map(|byte| bytes[at + byte]));
         let mut padded = [0_u8; SLOT_BYTES];
         padded[..PAINT_BYTES].copy_from_slice(&bytes);
         self.paints.extend_from_slice(&padded);
@@ -255,7 +271,7 @@ impl PathDraw {
             start,
             slot,
             picture,
-            pipeline: PaintPipeline::of_kind(kind),
+            pipeline: PaintPipeline::of_kind(word(0), word(4)),
         });
         self.vertices.reserve(mesh.indices.len() * VERTEX_FLOATS);
         for index in &mesh.indices {

@@ -26,7 +26,7 @@ use super::fog::FogDraw;
 use super::glyphs::GlyphDraw;
 use super::images::{ImageDraw, premultiplied, target_texture};
 use super::item_area::{
-    band_items, changed_area, items_area, layer_end, layer_items_area, shape_bounds,
+    band_items, changed_areas, items_area, layer_end, layer_items_area, shape_bounds,
 };
 use super::layers::LayerDraw;
 use super::paint::{ClipOp, PathDraw};
@@ -48,6 +48,7 @@ enum Kind {
     Clip(ClipOp),
 }
 
+#[derive(Clone)]
 struct Command {
     kind: Kind,
     range: Range<u32>,
@@ -889,27 +890,25 @@ impl GpuRenderer {
         self.viewports.len() - 1
     }
 
-    /// The rect of the scene to draw again and the first part to draw there: the bounds of
-    /// `damage` when the last frame has the rest and the rect is much smaller than the scene.
-    /// `None`: draw all of the scene. The parts in the rect draw from a kept picture of the
+    /// The rects of the scene to draw again and the first part to draw there: those of
+    /// `damage` when the last frame has the rest and they are much smaller than the scene.
+    /// `None`: draw all of the scene. The parts in the rects draw from a kept picture of the
     /// lower parts ([`Prefix`]) when one fits the scene, else from the first part. A backdrop
     /// in the parts that draw, or a layer that needs a target of the scene size, makes all
     /// of the scene draw: those targets take the viewport of the frame.
-    fn damaged_area(&self, scene: &Scene, damage: &Damage) -> Option<(IntRect, usize)> {
+    fn damaged_areas(&self, scene: &Scene, damage: &Damage) -> Option<(Damage, usize)> {
         let frame = self.frame.as_ref()?;
         let size = (scene.width, scene.height);
         if (frame.width, frame.height) != size || (self.shown.1, self.shown.2) != size {
             return None;
         }
-        let area = damage
-            .rects()
-            .iter()
-            .copied()
-            .reduce(|a, b| a.union(&b))?
-            .intersection(&scene.rect())?;
-        let area = self.changed_items_area(scene, area).unwrap_or(area);
-        let pixels = |rect: IntRect| u64::from(rect.width) * u64::from(rect.height);
-        if pixels(area) * 10 > pixels(scene.rect()) * 6 {
+        let mut areas = damage.clone();
+        areas.clip(scene.rect());
+        let areas = self
+            .changed_items_areas(scene, bounds_of(&areas)?)
+            .unwrap_or(areas);
+        let pixels = |rect: &IntRect| u64::from(rect.width) * u64::from(rect.height);
+        if areas.rects().iter().map(pixels).sum::<u64>() * 10 > pixels(&scene.rect()) * 6 {
             return None;
         }
         let first = self
@@ -922,20 +921,21 @@ impl GpuRenderer {
                     && scene.parts[..prefix.parts.len()] == prefix.parts[..]
             })
             .map_or(0, |prefix| prefix.parts.len());
-        self.parts_fit(scene, first, area).then_some((area, first))
+        self.parts_fit(scene, first, bounds_of(&areas)?)
+            .then_some((areas, first))
     }
 
-    /// The rect of the items that changed since the frame, in `damaged`, the bounds of the
+    /// The rects of the items that changed since the frame, in `damaged`, the bounds of the
     /// changed parts. The panel of a dialog has the bounds of the window, and a move of the
     /// focus changes two of its controls: on the Apple TV HD the draw of all the panel took
     /// up to 30 ms of GPU time. `None` when the items do not tell it.
-    fn changed_items_area(&self, scene: &Scene, damaged: IntRect) -> Option<IntRect> {
+    fn changed_items_areas(&self, scene: &Scene, damaged: IntRect) -> Option<Damage> {
         let (shown, ..) = &self.shown;
         if self.new_texture || shown.len() != scene.parts.len() {
             return None;
         }
-        let empty = IntRect::new(0, 0, 0, 0);
-        let (mut bounds, mut area) = (empty, empty);
+        let mut bounds = IntRect::new(0, 0, 0, 0);
+        let mut areas = Damage::default();
         for (old, new) in shown.iter().zip(&scene.parts) {
             if old.id != new.id {
                 return None;
@@ -943,18 +943,22 @@ impl GpuRenderer {
             if old == new {
                 continue;
             }
-            let both = old.bounds.union(&new.bounds);
-            bounds = bounds.union(&both);
+            bounds = bounds.union(&old.bounds).union(&new.bounds);
             let changed = (old.bounds == new.bounds)
-                .then(|| changed_area(&old.items, &new.items, self.text.as_deref()))
-                .flatten()
-                .map_or(Some(both), |changed| changed.intersection(&both));
-            area = area.union(&changed.unwrap_or(empty));
+                .then(|| changed_areas(&old.items, &new.items, self.text.as_deref()))
+                .flatten();
+            if let Some(mut changed) = changed {
+                changed.clip(new.bounds);
+                areas.merge(&changed);
+            } else {
+                areas.add(old.bounds);
+                areas.add(new.bounds);
+            }
         }
+        areas.clip(damaged);
         // Another damage has a cause that the items do not show.
-        (bounds.intersection(&scene.rect()) == Some(damaged))
-            .then(|| area.intersection(&damaged))
-            .flatten()
+        (bounds.intersection(&scene.rect()) == Some(damaged) && !areas.rects().is_empty())
+            .then_some(areas)
     }
 
     /// Whether the parts of `scene` from `first` can draw in a target of `area` only: no
@@ -1762,7 +1766,10 @@ impl Renderer for GpuRenderer {
                 height: scene.height,
             });
         }
-        let area = self.damaged_area(scene, damage);
+        let areas = self.damaged_areas(scene, damage);
+        let part = areas
+            .as_ref()
+            .and_then(|(areas, from)| Some((bounds_of(areas)?, *from)));
         self.new_texture = false;
         let mut frame = match self.frame.take() {
             Some(frame) if (frame.width, frame.height) == (scene.width, scene.height) => frame,
@@ -1771,7 +1778,7 @@ impl Renderer for GpuRenderer {
         self.begin_frame();
         self.spares.begin_frame((scene.width, scene.height));
         let mut first = 0;
-        let (mut root, stencil, area, target_size) = match area {
+        let (mut root, stencil, area, target_size) = match part {
             Some((area, from)) => {
                 first = from;
                 self.part_target(area, limit, true)
@@ -1790,7 +1797,7 @@ impl Renderer for GpuRenderer {
                 (scene.width, scene.height),
             ),
         };
-        let mut part_view = (area != scene.rect()).then(|| root.view.clone());
+        let mut part_view = part.is_some().then(|| root.view.clone());
         let (mut targets, mut root, first) = if part_view.is_none() {
             let started = self.start_from_prefix(scene, root);
             if let Some(fresh) = self.new_frame.take() {
@@ -1820,6 +1827,15 @@ impl Renderer for GpuRenderer {
             None => (stencil, area, target_size, Vec::new()),
         };
         targets.extend(self.record(scene, first..scene.parts.len(), root, area));
+        let copied = match &areas {
+            Some((areas, _)) => {
+                if let Some(Step::Draw(root)) = targets.last_mut() {
+                    root.commands = commands_in(&root.commands, areas.rects());
+                }
+                areas.rects()
+            }
+            None => &[area],
+        };
         let (mut encoder, joined) = self.frame_encoder();
         let mut times = Vec::new();
         if !under_band.is_empty() {
@@ -1830,7 +1846,9 @@ impl Renderer for GpuRenderer {
         self.pass_times = times;
         self.keep_shown(scene, part_view.is_some());
         if let Some(view) = part_view {
-            copy_part(&mut encoder, &view, &frame.texture, area);
+            for &rect in copied {
+                copy_part(&mut encoder, &view, &frame.texture, area, rect);
+            }
         }
         self.submit_frame(encoder, joined);
         self.frame = Some(frame);
@@ -2665,26 +2683,56 @@ fn skip_in_kept_layer(item: &DrawItem, skipped: &mut usize) -> bool {
     true
 }
 
-/// Copies the target of the damaged `area` (`view`) into its place in the frame.
+/// The rect that holds the rects of `areas`.
+fn bounds_of(areas: &Damage) -> Option<IntRect> {
+    areas.rects().iter().copied().reduce(|a, b| a.union(&b))
+}
+
+/// `commands` in each of `rects`, which do not touch each other.
+fn commands_in(commands: &[Command], rects: &[IntRect]) -> Vec<Command> {
+    rects
+        .iter()
+        .flat_map(|rect| {
+            commands.iter().filter_map(|command| {
+                Some(Command {
+                    scissor: command.scissor.intersection(rect)?,
+                    ..command.clone()
+                })
+            })
+        })
+        .collect()
+}
+
+/// Copies `rect` of the scene from the target of `area` (`view`) into its place in the frame.
 fn copy_part(
     encoder: &mut wgpu::CommandEncoder,
     view: &wgpu::TextureView,
     frame: &wgpu::Texture,
     area: IntRect,
+    rect: IntRect,
 ) {
     encoder.copy_texture_to_texture(
-        view.texture().as_image_copy(),
         wgpu::TexelCopyTextureInfo {
-            texture: frame,
+            texture: view.texture(),
             mip_level: 0,
             origin: wgpu::Origin3d {
-                x: area.x.cast_unsigned(),
-                y: area.y.cast_unsigned(),
+                x: (rect.x - area.x).cast_unsigned(),
+                y: (rect.y - area.y).cast_unsigned(),
                 z: 0,
             },
             aspect: wgpu::TextureAspect::All,
         },
-        extent(area.width, area.height),
+        wgpu::TexelCopyTextureInfo {
+            texture: frame,
+            mip_level: 0,
+            origin: wgpu::Origin3d {
+                x: rect.x.cast_unsigned(),
+                y: rect.y.cast_unsigned(),
+                z: 0,
+            },
+            aspect: wgpu::TextureAspect::All,
+        },
+        extent(rect.width, rect.height),
     );
 }
 
@@ -3473,8 +3521,11 @@ mod tests {
             Damage::full(width, height),
             "the panel has the window bounds"
         );
-        let area = kept.damaged_area(&moved, &damage).map(|(area, _)| area);
-        assert_eq!(area, Some(IntRect::new(20, 20, 20, 26)));
+        let area = kept
+            .damaged_areas(&moved, &damage)
+            .map(|(areas, _)| areas.into_rects());
+        let rows = [20, 36].map(|y| IntRect::new(20, y, 20, 10));
+        assert_eq!(area, Some(rows.to_vec()));
         kept.render(&moved, &damage).expect("a frame of a part");
         let mut whole = gpu().expect("a second renderer");
         whole
@@ -3485,7 +3536,7 @@ mod tests {
         let next = dialog(2);
         let damage = next.damage_since(&moved);
         kept.new_texture = true;
-        assert_eq!(kept.damaged_area(&next, &damage), None);
+        assert_eq!(kept.damaged_areas(&next, &damage), None);
     }
 
     /// Known gap, checked only with `DA_UI_GPU_STRICT=1`: the GPU fades the edges of a rotated

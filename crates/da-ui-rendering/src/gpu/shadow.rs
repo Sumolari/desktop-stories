@@ -47,6 +47,7 @@ struct Params {
 @group(1) @binding(0) var<uniform> params: Params;
 @group(1) @binding(1) var mask: texture_2d<f32>;
 @group(1) @binding(2) var clip: texture_2d<f32>;
+@group(1) @binding(3) var smooth_sampler: sampler;
 
 @vertex
 fn vs(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
@@ -55,32 +56,25 @@ fn vs(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
     return to_clip(params.mask.xy + corners[index] * params.mask.zw);
 }
 
-// The coverage at `at` (pixels from the mask origin) of a mask of `size` pixels, kept at
-// 1 / `factor` of the size: a line between the centers of the small pixels, as
-// `blur::scale_up` does on the CPU.
-fn coverage(t: texture_2d<f32>, at: vec2<i32>, size: vec2<f32>, factor: f32) -> f32 {
-    if at.x < 0 || at.y < 0 || at.x >= i32(size.x) || at.y >= i32(size.y) {
-        return 0.0;
-    }
-    if factor <= 1.0 {
-        return textureLoad(t, at, 0).r;
-    }
-    let last = vec2<i32>(textureDimensions(t)) - vec2<i32>(1, 1);
-    let place = max((vec2<f32>(at) + 0.5) / factor - 0.5, vec2<f32>(0.0, 0.0));
-    let low = min(vec2<i32>(floor(place)), last);
-    let high = min(low + vec2<i32>(1, 1), last);
-    let part = clamp(place - vec2<f32>(low), vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
-    let top = mix(textureLoad(t, low, 0).r, textureLoad(t, vec2<i32>(high.x, low.y), 0).r, part.x);
-    let bottom = mix(textureLoad(t, vec2<i32>(low.x, high.y), 0).r, textureLoad(t, high, 0).r, part.x);
-    return mix(top, bottom, part.y);
+// The coverage at `at` (pixels from the mask origin) of a mask kept at 1 / `factor` of its
+// size: a line between the centers of the small pixels, as
+// `blur::scale_up` does on the CPU. The sampler mixes the four pixels: with four loads for
+// each pixel, the three shadows of a lifted row of a list took 5.5 ms on the Apple TV HD.
+fn coverage(t: texture_2d<f32>, at: vec2<f32>, factor: f32) -> f32 {
+    let place = at / (factor * vec2<f32>(textureDimensions(t)));
+    return textureSampleLevel(t, smooth_sampler, place, 0.0).r;
 }
 
 @fragment
 fn fs(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    let pixel = vec2<i32>(floor(position.xy + viewport.origin));
-    var cover = coverage(mask, pixel - vec2<i32>(params.mask.xy), params.mask.zw, params.flags.y);
+    let pixel = position.xy + viewport.origin;
+    var cover = coverage(mask, pixel - params.mask.xy, params.flags.y);
     if params.flags.x > 0.5 {
-        cover = cover * coverage(clip, pixel - vec2<i32>(params.clip.xy), params.clip.zw, params.flags.z);
+        let at = pixel - params.clip.xy;
+        if any(at < vec2<f32>(0.0, 0.0)) || any(at > params.clip.zw) {
+            return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+        }
+        cover = cover * coverage(clip, at, params.flags.z);
     }
     let alpha = params.color.a * cover;
     return vec4<f32>(params.color.rgb * alpha, alpha);
@@ -232,7 +226,7 @@ impl ShadowDraw {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
                 view_dimension: wgpu::TextureViewDimension::D2,
                 multisampled: false,
             },
@@ -255,6 +249,12 @@ impl ShadowDraw {
                     },
                     texture_entry(1),
                     texture_entry(2),
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
                 ],
             });
         let module = ctx.shader("shadow", SHADER);
@@ -540,6 +540,10 @@ fn params_group(
             wgpu::BindGroupEntry {
                 binding: 2,
                 resource: wgpu::BindingResource::TextureView(&clip.view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::Sampler(&ctx.linear),
             },
         ],
     })
