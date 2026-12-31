@@ -438,6 +438,7 @@ impl ShadowDraw {
                 .flat_map(|rgba| [rgba[3]; 4])
                 .collect(),
             premultiplied: true,
+            smooth: false,
         };
         part.copy_into(alphas.data_mut(), width, origin);
     }

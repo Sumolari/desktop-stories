@@ -528,7 +528,8 @@ pub enum TextureId {
     Picture { id: u32, version: u64 },
 }
 
-/// A part of a texture, drawn into `dest` with nearest scaling, on whole device pixels.
+/// A part of a texture, drawn into `dest` on whole device pixels: with nearest scaling, or with
+/// mixed pixels when the host uploads the texture as a smooth one (the app icons).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Image {
     pub texture: TextureId,

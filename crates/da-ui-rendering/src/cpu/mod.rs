@@ -36,6 +36,8 @@ const WORK_MARGIN: u32 = 4;
 pub struct CpuRenderer {
     frame: Option<Pixmap>,
     textures: HashMap<TextureSlot, Pixmap>,
+    /// The slots of the [`Texture::smooth`] ones.
+    smooth: HashSet<TextureSlot>,
     paints: PaintTextures,
     text: Option<Rc<Text>>,
     shadows: HashMap<CacheKey, ShadowMask>,
@@ -100,6 +102,7 @@ impl CpuRenderer {
         Self {
             frame: None,
             textures: HashMap::new(),
+            smooth: HashSet::new(),
             paints: PaintTextures::new(),
             text: None,
             shadows: HashMap::new(),
@@ -385,14 +388,13 @@ impl CpuRenderer {
             image.dest.y as f32 - image.source.y as f32 * sy,
         );
         if image.rotation_deg == 0.0 {
+            let quality = if self.smooth.contains(&slot) {
+                FilterQuality::Bilinear
+            } else {
+                FilterQuality::Nearest
+            };
             let paint = Paint {
-                shader: Pattern::new(
-                    texture.as_ref(),
-                    SpreadMode::Pad,
-                    FilterQuality::Nearest,
-                    opacity,
-                    to_dest,
-                ),
+                shader: Pattern::new(texture.as_ref(), SpreadMode::Pad, quality, opacity, to_dest),
                 anti_alias: false,
                 ..Paint::default()
             };
@@ -622,11 +624,17 @@ impl Renderer for CpuRenderer {
         let Some(size) = tiny_skia::IntSize::from_wh(texture.width, texture.height) else {
             return;
         };
+        let smooth = texture.smooth;
         let rgba = premultiplied_pixels(texture);
         if let Some(pixmap) = Pixmap::from_vec(rgba, size) {
             let slot = TextureSlot::from(id);
             self.forget_texture_uses(slot);
             self.textures.insert(slot, pixmap);
+            if smooth {
+                self.smooth.insert(slot);
+            } else {
+                self.smooth.remove(&slot);
+            }
         }
     }
 
@@ -644,6 +652,7 @@ impl Renderer for CpuRenderer {
             height: texture.height,
             rgba: premultiplied_pixels(texture),
             premultiplied: true,
+            smooth: false,
         };
         part.copy_into(pixmap.data_mut(), width, origin);
         self.forget_texture_uses(slot);
@@ -651,6 +660,7 @@ impl Renderer for CpuRenderer {
 
     fn remove_texture(&mut self, slot: TextureSlot) {
         self.textures.remove(&slot);
+        self.smooth.remove(&slot);
         self.forget_texture_uses(slot);
     }
 

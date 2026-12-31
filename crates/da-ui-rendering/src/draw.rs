@@ -14,6 +14,9 @@ pub struct Texture {
     pub height: u32,
     pub rgba: Vec<u8>,
     pub premultiplied: bool,
+    /// An image of another size mixes the pixels, and does not repeat or skip them as the
+    /// pixel art of the game needs.
+    pub smooth: bool,
 }
 
 impl Texture {
@@ -27,6 +30,7 @@ impl Texture {
             height,
             rgba,
             premultiplied: false,
+            smooth: false,
         })
     }
 
@@ -37,6 +41,15 @@ impl Texture {
             premultiplied: true,
             ..texture
         })
+    }
+
+    /// This texture, [`Self::smooth`].
+    #[must_use]
+    pub fn smoothed(self) -> Self {
+        Self {
+            smooth: true,
+            ..self
+        }
     }
 
     /// True when this texture fits in a texture of `size` with its top left corner at

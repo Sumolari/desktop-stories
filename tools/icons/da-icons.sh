@@ -58,10 +58,10 @@ render() {
   fi
 }
 
-# resize NAME SIDE OUT
+# resize NAME SIDE OUT. Not with resvg: it skips pixels when it makes a picture much smaller,
+# so the edges get steps.
 resize() {
-  svg 1024 1024 "<image width=\"1024\" height=\"1024\" xlink:href=\"$1.png\"/>" >"$work/$1-$2.svg"
-  draw "$work/$1-$2.svg" "$2" "$3"
+  /usr/bin/sips --resampleHeightWidth "$2" "$2" "$work/$1.png" --out "$3" >/dev/null
 }
 
 little_endian() { # VALUE BYTES
@@ -122,7 +122,8 @@ wide() {
   middle="$(jq -r "[.groups[] | select(($scenery) | not)] | last | .layers[].\"image-name\" | rtrimstr(\".png\")" "$dir/icon.json")"
   place() { # GROUPS SIDE
     for group in $(echo "$1" | /usr/bin/tail -r); do
-      content+="<image x=\"$((($width - $2) / 2))\" y=\"$((($height - $2) / 2))\" width=\"$2\" height=\"$2\" xlink:href=\"$name.icon/Assets/$group.png\"/>"
+      draw "$dir/$group.svg" "$2" "$work/$name-$group-$2.png"
+      content+="<image x=\"$((($width - $2) / 2))\" y=\"$((($height - $2) / 2))\" width=\"$2\" height=\"$2\" xlink:href=\"$name-$group-$2.png\"/>"
     done
   }
   case "$layer" in

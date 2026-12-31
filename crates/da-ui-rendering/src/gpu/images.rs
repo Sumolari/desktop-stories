@@ -1,7 +1,7 @@
 //! Images and fill rects: textured quads.
 //!
 //! The textures hold premultiplied alpha (`set_texture` converts them). Images with no
-//! rotation sample with nearest; their corners are whole device pixels, because `dest` is an
+//! rotation sample with nearest (a [`Texture::smooth`] one: linear); their corners are whole device pixels, because `dest` is an
 //! [`IntRect`]. A rotated image takes two steps, as the CPU back end: first a nearest scale of
 //! `source` into a texture of the size of `dest`, then a rotated quad with linear sampling.
 
@@ -36,7 +36,9 @@ struct GpuTexture {
     height: u32,
     /// Kept to take the next picture of the same size (the game view: one for each tick).
     texture: wgpu::Texture,
-    nearest: wgpu::BindGroup,
+    /// With the sampler of the texture: nearest, or linear when it is `smooth`.
+    sampled: wgpu::BindGroup,
+    smooth: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -146,19 +148,26 @@ impl ImageDraw {
         let rgba = premultiplied_pixels(texture);
         self.scaled.retain(|key, _| key.slot != slot);
         if let Some(old) = self.textures.get(&slot)
-            && (old.width, old.height) == (texture.width, texture.height)
+            && (old.width, old.height, old.smooth)
+                == (texture.width, texture.height, texture.smooth)
         {
             write(ctx, &old.texture, &rgba);
             return;
         }
         let (gpu_texture, view) = upload(ctx, texture.width, texture.height, &rgba);
+        let sampler = if texture.smooth {
+            &ctx.linear
+        } else {
+            &ctx.nearest
+        };
         self.textures.insert(
             slot,
             GpuTexture {
                 width: texture.width,
                 height: texture.height,
                 texture: gpu_texture,
-                nearest: ctx.texture_bind_group(&view, &ctx.nearest),
+                sampled: ctx.texture_bind_group(&view, sampler),
+                smooth: texture.smooth,
             },
         );
     }
@@ -189,7 +198,8 @@ impl ImageDraw {
                 width,
                 height,
                 texture,
-                nearest: ctx.texture_bind_group(&view, &ctx.nearest),
+                sampled: ctx.texture_bind_group(&view, &ctx.nearest),
+                smooth: false,
             },
         );
     }
@@ -267,7 +277,7 @@ impl ImageDraw {
         if image.rotation_deg == 0.0 {
             let uv = uv_rect(image.source, texture.width, texture.height);
             let range = self.vertices.quad(corners(image.dest), uv, color, [0.0; 2]);
-            self.groups.insert(range.start, texture.nearest.clone());
+            self.groups.insert(range.start, texture.sampled.clone());
             return Some(range);
         }
         let key = ScaledKey {
@@ -345,7 +355,7 @@ impl ImageDraw {
             });
             pass.set_pipeline(&self.scale_pipeline);
             pass.set_bind_group(0, &viewport.bind_group, &[]);
-            pass.set_bind_group(1, &texture.nearest, &[]);
+            pass.set_bind_group(1, &texture.sampled, &[]);
             pass.set_vertex_buffer(0, buffer.slice(..));
             pass.draw(range.clone(), 0..1);
         }

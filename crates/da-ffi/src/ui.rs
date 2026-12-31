@@ -1782,6 +1782,7 @@ mod tests {
             HostRequest::UploadIcon(IconPicture {
                 icon: AppIcon::default(),
                 side: 60,
+                lifted: None,
             }),
             HostRequest::ShareFiles(true),
         ] {

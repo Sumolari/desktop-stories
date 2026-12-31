@@ -3,11 +3,26 @@
 use da_app_icon::{AppIcon, PICTURE_SIDE};
 use da_ui_model::screens::dialog_view::icon_choice::IconPicture;
 use da_ui_rendering::Texture;
-use tiny_skia::Pixmap;
+use tiny_skia::{Pixmap, PixmapPaint, Transform};
 
 #[must_use]
-pub fn texture(IconPicture { icon, side }: IconPicture) -> Option<Texture> {
-    Texture::premultiplied(side, side, pixmap(icon, side)?.take())
+pub fn texture(IconPicture { icon, side, lifted }: IconPicture) -> Option<Texture> {
+    let sides = [Some(side), lifted].into_iter().flatten();
+    let height = sides.clone().max()?;
+    let mut all = Pixmap::new(sides.clone().sum(), height)?;
+    let mut left = 0;
+    for side in sides {
+        all.draw_pixmap(
+            left,
+            0,
+            pixmap(icon, side)?.as_ref(),
+            &PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+        left += side.cast_signed();
+    }
+    Texture::premultiplied(all.width(), all.height(), all.take()).map(Texture::smoothed)
 }
 
 /// `icon` with `side` px on each side, RGBA with premultiplied alpha.
@@ -63,8 +78,9 @@ fn mean(source: &Pixmap, columns: &[(usize, f32)], rows: &[(usize, f32)]) -> [u8
 
 #[cfg(test)]
 mod tests {
-    use super::pixmap;
+    use super::{pixmap, texture};
     use da_app_icon::{AppIcon, PICTURE_SIDE};
+    use da_ui_model::screens::dialog_view::icon_choice::IconPicture;
     use tiny_skia::Pixmap;
 
     #[test]
@@ -72,6 +88,25 @@ mod tests {
         let icon = AppIcon::default();
         let source = Pixmap::decode_png(icon.png()).expect("a picture");
         assert_eq!(pixmap(icon, PICTURE_SIDE), Some(source));
+    }
+
+    #[test]
+    fn the_lifted_icon_is_on_the_right_of_the_normal_one() {
+        let icon = AppIcon::default();
+        let picture = |lifted| IconPicture {
+            icon,
+            side: 122,
+            lifted,
+        };
+        let both = texture(picture(Some(132))).expect("a texture");
+        assert_eq!((both.width, both.height, both.smooth), (254, 132, true));
+        let lifted = pixmap(icon, 132).expect("a picture");
+        let rows = both.rgba.as_chunks::<{ 4 * 254 }>().0.iter();
+        for (row, wanted) in rows.zip(lifted.data().as_chunks::<{ 4 * 132 }>().0) {
+            assert_eq!(&row[4 * 122..], wanted);
+        }
+        let alone = texture(picture(None)).expect("a texture");
+        assert_eq!((alone.width, alone.height), (122, 122));
     }
 
     #[test]

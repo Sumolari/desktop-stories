@@ -485,14 +485,23 @@ fn draw_picture(picture: &Picture, state: &Dialogs) -> Pixmap {
 }
 
 fn set_icon_textures(renderer: &mut impl Renderer, scene: &Scene) {
-    let sides = scene.parts.iter().flat_map(|part| &part.items);
-    let sides = sides.filter_map(|item| match item {
-        DrawItem::Image(image) => Some((image.texture, image.source.width)),
+    let versions = scene.parts.iter().flat_map(|part| &part.items);
+    let versions = versions.filter_map(|item| match item {
+        DrawItem::Image(image) => match image.texture {
+            TextureId::Picture { version, .. } => Some((image.texture, version)),
+            _ => None,
+        },
         _ => None,
     });
-    for (texture, side) in sides {
+    for (texture, version) in versions {
+        let [side, lifted] = [version, version >> 32]
+            .map(|sides| u32::try_from(sides & u64::from(u32::MAX)).expect("32 bits"));
         for icon in AppIcon::all() {
-            let picture = IconPicture { icon, side };
+            let picture = IconPicture {
+                icon,
+                side,
+                lifted: (lifted > 0).then_some(lifted),
+            };
             if picture.texture() == texture {
                 let pixels = da_ui_host::icon::texture(picture).expect("an icon");
                 renderer.set_texture(texture, pixels);

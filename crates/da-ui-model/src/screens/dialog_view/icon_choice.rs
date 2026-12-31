@@ -4,6 +4,7 @@
 use super::{DialogExtras, title_block, widget_id};
 use crate::a11y::{A11yNode, A11yRole};
 use crate::dialogs::text;
+use crate::focus_look::LIFT_SCALE;
 use crate::hud::draw::{Text, hit, round_rect};
 use crate::screens::sheet::{
     self, Block, Button, Close, PadKey, Sheet, SheetCtx, SheetOut, count_f32,
@@ -13,7 +14,7 @@ use crate::{DrawItem, Image, IntRect, Paint, RectF, Stroke, TextureId, WidgetId}
 use da_app_icon::{AppIcon, IconGroup};
 
 const GRID_SLOT: u32 = 9;
-/// The texture of the icon `n` is `TEXTURE_BASE + n`; its version is its side in device px.
+/// The texture of the icon `n` is `TEXTURE_BASE + n`; its version is its sides in device px.
 const TEXTURE_BASE: u32 = 0x4943_0000;
 /// The radius of the corners of an icon, for a side of 1.
 const CORNER: f32 = 0.224;
@@ -31,11 +32,14 @@ pub struct IconChoice {
     pub shown: usize,
 }
 
-/// The picture of an icon that a sheet shows, with its side in device px.
+/// The picture of an icon that a sheet shows, with its side in device px. With the focus look
+/// of tvOS, its texture also has the icon at the side of its complete lift, on the right: each
+/// one shows with no change of its size, so it stays sharp.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IconPicture {
     pub icon: AppIcon,
     pub side: u32,
+    pub lifted: Option<u32>,
 }
 
 impl IconPicture {
@@ -43,7 +47,14 @@ impl IconPicture {
     pub fn texture(self) -> TextureId {
         TextureId::Picture {
             id: TEXTURE_BASE + u32::try_from(self.icon.index()).unwrap_or(0),
-            version: self.side.into(),
+            version: u64::from(self.lifted.unwrap_or(0)) << 32 | u64::from(self.side),
+        }
+    }
+
+    fn source(self, focused: bool) -> IntRect {
+        match self.lifted {
+            Some(lifted) if focused => IntRect::new(self.side.cast_signed(), 0, lifted, lifted),
+            _ => IntRect::new(0, 0, self.side, self.side),
         }
     }
 }
@@ -244,14 +255,23 @@ fn icon_control(
         clippy::cast_sign_loss,
         reason = "a place in the window"
     )]
-    let (x, y, side) = (rect.x as i32, rect.y as i32, rect.width.round() as u32);
+    let (x, y, side, lifted) = (
+        rect.x as i32,
+        rect.y as i32,
+        rect.width.round() as u32,
+        (rect.width * LIFT_SCALE).ceil() as u32,
+    );
     let radius = rect.width * CORNER;
     if shown {
-        let picture = IconPicture { icon, side };
+        let picture = IconPicture {
+            icon,
+            side,
+            lifted: ctx.focus_look.map(|_| lifted),
+        };
         out.icons.push(picture);
         out.items.push(DrawItem::Image(Image {
             texture: picture.texture(),
-            source: IntRect::new(0, 0, side, side),
+            source: picture.source(ctx.focus == Some(id)),
             dest: IntRect::new(x, y, side, side),
             rotation_deg: 0.0,
             opacity: u8::MAX,
