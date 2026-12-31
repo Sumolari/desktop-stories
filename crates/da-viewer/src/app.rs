@@ -719,7 +719,7 @@ impl FileBoxes {
 fn saves_folder(data_folder: &Path) -> PathBuf {
     #[cfg(windows)]
     if let Ok(folder) = sdl3::filesystem::get_user_folder(sdl3::filesystem::Folder::SAVEDGAMES) {
-        return folder.join("DeskAdv");
+        return crate::data_folder::in_folder(&folder);
     }
     data_folder.join("Saves")
 }

@@ -18,6 +18,7 @@ use sdl3::messagebox::{MessageBoxFlag, show_simple_message_box};
 
 mod app;
 mod audio;
+mod data_folder;
 mod file_manager;
 mod files;
 mod files_window;
@@ -69,7 +70,8 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut events = sdl.event_pump()?;
     let data_folder = match &options.data_folder {
         Some(folder) => folder.clone(),
-        None => sdl3::filesystem::get_pref_path("DeskAdv", "DeskAdv")
+        None => sdl3::filesystem::get_pref_path("", data_folder::NAME)
+            .map(data_folder::of_options)
             .map_err(|error| format!("no folder for the options: {error:?}"))?,
     };
     std::fs::create_dir_all(&data_folder)?;
@@ -126,7 +128,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 fn texture_cache(options: &Options, data_folder: &Path) -> PathBuf {
     let local = std::env::var_os("LOCALAPPDATA")
         .filter(|_| cfg!(windows) && options.data_folder.is_none())
-        .map(|folder| PathBuf::from(folder).join("DeskAdv"));
+        .map(|folder| data_folder::in_folder(Path::new(&folder)));
     local
         .unwrap_or_else(|| data_folder.to_path_buf())
         .join("Textures")

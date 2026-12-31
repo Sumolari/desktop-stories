@@ -80,12 +80,25 @@ struct GameFiles {
         #if os(tvOS)
         return tvFolder
         #else
-        let base = FileManager.default.urls(
-            for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let folder = base.appendingPathComponent("DeskAdv", isDirectory: true)
+        let folder = appFolder(in: .applicationSupportDirectory)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder
         #endif
+    }
+
+    /// The folder of the app in `place`. The folder of an earlier version, with another name,
+    /// gets the new name; when it cannot move, the app goes on with it, so that the player
+    /// loses nothing.
+    private static func appFolder(in place: FileManager.SearchPathDirectory) -> URL {
+        let manager = FileManager.default
+        let base = manager.urls(for: place, in: .userDomainMask)[0]
+        let folder = base.appendingPathComponent("Desktop Stories", isDirectory: true)
+        let old = base.appendingPathComponent("DeskAdv", isDirectory: true)
+        if manager.fileExists(atPath: old.path), !manager.fileExists(atPath: folder.path) {
+            try? manager.moveItem(at: old, to: folder)
+            if !manager.fileExists(atPath: folder.path) { return old }
+        }
+        return folder
     }
 
     /// The saved games: the save picker lists this folder. On iOS it is in Documents, which
@@ -115,15 +128,13 @@ struct GameFiles {
 
     /// The thumbnails of the saves: a cache, which the UI makes again when it is gone.
     static var thumbnailsFolder: URL {
-        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        return base.appendingPathComponent("DeskAdv/Thumbnails", isDirectory: true)
+        appFolder(in: .cachesDirectory).appendingPathComponent("Thumbnails", isDirectory: true)
     }
 
     /// The noise textures of the renderer: a cache, which the renderer makes again when it
     /// is gone.
     static var texturesFolder: URL {
-        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        return base.appendingPathComponent("DeskAdv/Textures", isDirectory: true)
+        appFolder(in: .cachesDirectory).appendingPathComponent("Textures", isDirectory: true)
     }
 
     /// The folders of the save picker, and of Share files on tvOS.
@@ -145,10 +156,7 @@ struct GameFiles {
         let places: [FileManager.SearchPathDirectory] = [
             .documentDirectory, .applicationSupportDirectory, .cachesDirectory,
         ]
-        let folder = { (place: FileManager.SearchPathDirectory) in
-            manager.urls(for: place, in: .userDomainMask)[0]
-                .appendingPathComponent("DeskAdv", isDirectory: true)
-        }
+        let folder = appFolder(in:)
         let caches = folder(.cachesDirectory)
         let system = ProcessInfo.processInfo.operatingSystemVersionString
         let defaults = UserDefaults.standard
