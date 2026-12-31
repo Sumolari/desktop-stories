@@ -1,0 +1,484 @@
+world 1,1,0,5
+hold - 17
+scroll 0
+press 359 15
+release 359 15
+press 144 144
+release 144 144
+leave
+hold - 1
+hold up 1
+hold up-left 1
+hold up 17
+hold up-left 1
+hold up 3
+hold up-right 3
+hold up 1
+hold action 1
+hold attack 1
+hold - 3
+state 28012 zone 94 at 7,4 health 1,1 items 18,1218
+hold down 1
+hold down-right 5
+hold - 11
+hold right 1
+hold up-right 2
+hold up 2
+hold - 3
+hold up 1
+hold action 1
+hold - 3
+hold down 2
+hold down-left 2
+hold - 11
+hold left 5
+state 30332 zone 94 at 7,10 health 1,1 items 18,1218
+hold left 2
+hold - 6
+hold action 1
+hold - 5
+hold up 2
+hold up-left 2
+hold up 4
+hold right 3
+hold up-right 1
+hold right 1
+hold action 1
+hold - 3
+hold left 2
+hold down 1
+hold - 3
+hold up 1
+hold left 1
+hold - 3
+hold up-left 1
+hold left 4
+hold down 3
+state 12325 zone 266 at 3,5 health 1,1 items 18,1218
+hold down 1
+hold down-right 1
+hold - 11
+hold right 6
+hold up-right 1
+hold right 6
+hold - 4
+hold right 4
+hold down-right 1
+hold - 11
+hold up-left 2
+hold up 1
+hold attack 1
+state 12325 zone 271 at 2,5 health 1,1 items 18,1218,505
+hold up-left 1
+hold up-right 1
+hold up 1
+hold up-right 1
+hold - 3
+hold down-right 1
+hold right 1
+hold down-right 1
+hold - 3
+scroll 0
+press 359 79
+release 359 79
+press 208 80
+release 208 80
+leave
+hold - 1
+hold down 1
+hold - 3
+hold down 1
+hold down-right 2
+hold - 15
+hold up 1
+hold down 1
+hold - 11
+hold left 1
+state 12325 zone 271 at 6,6 health 1,1 items 18,1218,505
+hold left 1
+hold down-left 1
+hold - 11
+hold down 8
+hold - 4
+hold down 10
+hold - 11
+hold up 2
+hold up-left 2
+state 12325 zone 642 at 2,3 health 1,1 items 18,1218,506,505
+hold up 2
+hold action 1
+hold - 1
+hold action 1
+hold - 3
+hold up 1
+hold action 1
+hold - 3
+hold up-right 1
+hold right 1
+hold action 1
+hold - 3
+hold up-left 1
+hold left 1
+hold - 4
+hold down 3
+hold down-right 3
+hold - 11
+hold up-left 8
+state 12325 zone 93 at 15,2 health 1,11 items 18,1218,506,505
+hold up-left 10
+hold - 11
+hold up 2
+hold up-left 2
+hold up 4
+hold up-right 1
+hold right 2
+hold - 3
+hold right 1
+hold down 1
+hold - 3
+hold down 4
+hold - 6
+state 7182 zone 94 at 5,10 health 1,11 items 18,1218,506,505
+hold - 5
+hold right 7
+hold - 11
+hold down 1
+hold - 1
+hold attack 1
+hold - 4
+hold up 1
+hold - 1
+hold attack 1
+hold - 4
+hold up 2
+hold - 1
+hold attack 1
+hold - 4
+hold down 2
+hold - 1
+hold attack 1
+hold - 1
+state 29870 zone 267 at 4,6 health 1,12 items 18,1218,506,505
+hold - 3
+hold up-right 2
+hold up 2
+hold action 1
+hold - 3
+hold down 2
+hold down-left 2
+hold - 11
+hold right 10
+hold up-right 1
+hold right 5
+hold up-right 4
+hold - 4
+state 6703 zone 535 at 4,7 health 1,12 items 18,1218,505,506,505
+hold - 11
+hold up 1
+hold down 1
+hold - 11
+hold left 22
+hold down-left 4
+state 6703 zone 94 at 6,9 health 1,12 items 18,1218,505,506,505
+hold down-left 1
+hold - 11
+hold up 2
+hold up-left 2
+hold up 3
+hold action 1
+hold - 3
+hold up-right 1
+hold right 2
+hold - 3
+hold right 1
+hold down 1
+hold - 3
+hold down 4
+hold - 11
+hold down 1
+state 27698 zone 94 at 5,11 health 1,12 items 18,1218,505,506,505
+hold down 16
+hold down-right 1
+hold - 12
+hold left 1
+hold - 3
+hold left 8
+hold up-left 9
+state 27698 zone 194 at 4,7 health 1,12 items 18,1218,505,506,505
+hold - 11
+hold up 1
+hold up-right 2
+hold up 1
+hold attack 1
+hold down 1
+hold down-left 2
+hold - 11
+hold down 8
+hold down-left 6
+hold left 4
+hold - 2
+state 29149 zone 191 at 14,0 health 1,12 items 421,18,1218,505,506,505
+hold - 10
+hold left 1
+hold - 2
+hold down-left 8
+hold left 1
+hold attack 1
+hold down 2
+hold down-right 15
+hold down 1
+hold attack 1
+hold left 8
+state 21197 zone 49 at 12,7 health 1,12 items 421,18,1221,511,1218,505,506,505
+hold left 3
+hold up-left 3
+hold - 11
+hold up 2
+hold up-left 1
+hold up 4
+hold down 2
+hold down-right 1
+hold - 11
+hold left 12
+state 21197 zone 90 at 12,4 health 1,12 items 421,18,1221,511,1218,505,506,505
+hold left 6
+hold right 17
+hold up-right 1
+hold right 7
+hold up-right 1
+hold right 18
+state 21197 zone 180 at 14,2 health 1,12 items 421,18,1221,511,1218,505,506,505
+hold up-right 4
+hold right 1
+hold - 1
+hold attack 1
+hold - 4
+hold left 1
+hold - 1
+hold attack 1
+hold - 4
+hold right 1
+hold - 1
+hold attack 1
+hold - 4
+hold right 1
+hold up-right 2
+hold - 1
+hold attack 1
+hold - 4
+hold up-right 1
+hold - 2
+hold attack 1
+hold - 5
+hold attack 1
+hold - 5
+hold attack 1
+state 9230 zone 28 at 5,13 health 1,12 items 421,18,1221,511,1218,505,506,505
+hold - 5
+hold attack 1
+hold - 5
+hold attack 1
+hold - 5
+hold attack 1
+hold - 7
+hold up 1
+hold attack 1
+hold down 1
+hold up 1
+hold - 1
+hold attack 1
+hold - 4
+hold down 3
+hold up 2
+hold - 1
+hold attack 1
+hold - 4
+hold down 1
+hold down-right 1
+hold down 1
+hold up 1
+state 6460 zone 28 at 6,16 health 1,12 items 421,18,505,1221,511,1218,505,506,505
+hold up 1
+hold - 1
+hold attack 1
+hold - 4
+hold down 3
+hold - 4
+hold right 14
+hold down-right 4
+hold - 11
+hold up 1
+hold up-left 2
+hold up 1
+hold attack 1
+hold down 1
+hold down-right 1
+state 29615 zone 199 at 3,6 health 1,12 items 421,18,1222,505,1221,511,1218,505,506,505
+hold down-right 1
+hold - 11
+hold down 18
+hold - 11
+hold up 2
+hold up-left 1
+hold up 1
+hold attack 1
+hold - 1
+scroll 2
+press 359 15
+release 359 15
+press 112 144
+release 112 144
+leave
+hold - 1
+hold down 2
+state 29615 zone 5 at 3,6 health 1,12 items 421,18,512,1222,505,1221,511,1218,505,506,505
+hold down-right 1
+hold - 11
+hold left 7
+hold - 4
+hold down 23
+hold up 1
+hold - 1
+hold attack 1
+hold - 1
+state 22760 zone 56 at 17,8 health 1,12 items 421,18,512,1222,505,1221,511,1218,505,506,505
+hold - 3
+hold down 8
+hold down-left 9
+hold - 1
+scroll 4
+press 359 47
+release 359 47
+press 144 176
+release 144 176
+leave
+hold - 1
+hold attack 1
+hold up 8
+hold - 2
+hold up-right 9
+hold up 1
+hold attack 1
+hold up 6
+state 12293 zone 56 at 17,2 health 1,12 items 421,18,507,1254,512,1222,505,511,1218,505,506,505
+hold up 3
+hold right 19
+hold left 1
+hold - 1
+hold attack 1
+hold - 4
+hold right 1
+hold - 4
+hold left 16
+state 32372 zone 4 at 2,17 health 1,12 items 421,18,507,1254,512,1222,505,511,1218,505,506,505
+hold left 1
+hold up-left 13
+hold - 15
+hold up 2
+hold up-left 1
+hold up 1
+hold attack 1
+hold down 2
+hold down-right 1
+hold - 11
+hold up 2
+state 32372 zone 39 at 6,2 health 1,12 items 421,18,459,507,1254,512,1222,505,511,1218,505,506,505
+hold up 28
+hold up-right 11
+hold right 11
+state 12526 zone 53 at 10,17 health 1,12 items 421,18,459,507,1254,512,1222,505,511,1218,505,506,505
+hold right 6
+hold up-right 9
+hold - 1
+scroll 4
+press 359 15
+release 359 15
+press 176 144
+release 176 144
+leave
+hold - 1
+hold attack 1
+hold up-left 8
+hold up 18
+hold up-left 6
+state 7423 zone 63 at 11,12 health 1,12 items 421,18,1231,459,507,512,1222,505,511,1218,505,506,505
+hold up-left 3
+hold - 1
+scroll 6
+press 359 15
+release 359 15
+press 144 112
+release 144 112
+leave
+hold - 1
+hold up-left 1
+hold - 3
+hold up 16
+hold up-right 1
+hold - 1
+scroll 5
+press 359 111
+release 359 111
+press 144 112
+release 144 112
+leave
+hold - 1
+hold attack 1
+hold down 16
+hold down-left 1
+hold down 3
+hold down-left 1
+state 7423 zone 63 at 6,12 health 1,12 items 421,18,1235,1231,459,507,512,505,511,505,506,505
+hold down-left 6
+hold left 1
+hold - 4
+hold down 1
+hold down-left 38
+state 22016 zone 191 at 15,3 health 1,12 items 421,18,1235,1231,459,507,512,505,511,505,506,505
+hold down-left 22
+hold - 1
+scroll 2
+press 359 15
+release 359 15
+press 112 176
+release 112 176
+leave
+hold - 1
+hold left 1
+hold - 3
+hold left 2
+hold down-left 1
+hold - 1
+scroll 2
+press 359 15
+release 359 15
+press 112 144
+release 112 144
+leave
+hold - 1
+hold action 1
+hold - 3
+hold up 1
+hold - 3
+hold up 2
+hold up-left 1
+hold - 6
+state 14798 zone 91 at 4,7 health 1,12 items 421,18,459,507,512,505,511,505,506,505
+hold - 5
+hold up 1
+hold up-left 1
+hold up 1
+hold attack 1
+hold up-right 1
+hold right 1
+hold attack 1
+hold up 3
+hold - 35
+state 7272 zone 76 at 0,0 health 1,12 items 421,18,1309,1308,459,507,512,505,511,505,506,505
+hold - 20
+press 100 100
+release 100 100
+hold - 30
+state 7272 zone 91 at 3,2 health 1,12 items 421,18,1309,1308,459,507,512,505,511,505,506,505
+hold - 30
+state 7272 zone 91 at 3,2 health 1,12 items 421,18,1309,1308,459,507,512,505,511,505,506,505

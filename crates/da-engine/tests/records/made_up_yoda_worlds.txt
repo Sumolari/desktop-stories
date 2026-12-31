@@ -1,0 +1,387 @@
+world 1,1,0,5
+seed 5
+goal 201 item 1308 score 9
+A [81, 118, 164, 201]
+B [78, 168, 201]
+P 16 zone 137 kind 15 gate 0 -1 need 1218 -1 give 1235 -1 char -1 chain 0
+P 26 zone 63 kind 2 gate -1 -1 need 1222 -1 give -1 -1 char -1 chain -1
+P 35 zone 47 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 36 zone 6 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 44 zone 193 kind 17 gate -1 -1 need -1 -1 give 421 -1 char -1 chain -1
+P 45 zone 1 kind 11 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 46 zone 53 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 47 zone 131 kind 15 gate 1 -1 need 1254 -1 give 1231 -1 char -1 chain 1
+P 53 zone 191 kind 17 gate -1 -1 need -1 -1 give 511 -1 char -1 chain -1
+P 54 zone 16 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 55 zone 28 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 62 zone 90 kind 10 gate 2 1 need 1231 1235 give 1308 1309 char -1 chain 1
+P 63 zone 49 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 64 zone 180 kind 17 gate -1 -1 need -1 -1 give 1221 -1 char -1 chain -1
+P 65 zone 7 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 66 zone 198 kind 17 gate -1 -1 need -1 -1 give 1222 -1 char -1 chain -1
+P 75 zone 39 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 76 zone 4 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 77 zone 23 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 85 zone 56 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 95 zone 135 kind 15 gate 0 -1 need 1221 -1 give 1254 -1 char -1 chain 1
+D 44 zone 94 kind 0 gate -1 -1 need -1 -1 give 1218 -1 char 780 chain -1
+D 45 zone 95 kind 0 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+D 54 zone 93 kind 0 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+D 55 zone 96 kind 0 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+recent [201]
+rand 1790339212
+world 1,2,0,7
+seed 7
+goal 85 item 1300 score 13
+A [99, 104, 188, 85]
+B [92, 196, 85]
+P 4 zone 150 kind 15 gate 0 -1 need 1231 -1 give 1261 -1 char -1 chain 0
+P 14 zone 31 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 24 zone 62 kind 2 gate -1 -1 need 1206 -1 give -1 -1 char -1 chain -1
+P 32 zone 84 kind 6 gate -1 -1 need 1232 -1 give -1 -1 char -1 chain -1
+P 33 zone 12 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 34 zone 26 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 37 zone 47 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 38 zone 182 kind 17 gate -1 -1 need -1 -1 give 1238 -1 char -1 chain -1
+P 39 zone 58 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 43 zone 6 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 44 zone 173 kind 17 gate -1 -1 need -1 -1 give 421 -1 char -1 chain -1
+P 45 zone 52 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 47 zone 191 kind 17 gate -1 -1 need -1 -1 give 1206 -1 char -1 chain -1
+P 48 zone 37 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 49 zone 39 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 53 zone 24 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 54 zone 1 kind 11 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 55 zone 8 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 56 zone 168 kind 17 gate -1 -1 need -1 -1 give 511 -1 char -1 chain -1
+P 57 zone 27 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 58 zone 2 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 59 zone 11 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 60 zone 141 kind 15 gate 0 -1 need 1238 -1 give 1242 -1 char -1 chain 1
+P 61 zone 4 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 62 zone 73 kind 5 gate -1 -1 need 1220 -1 give -1 -1 char -1 chain -1
+P 63 zone 22 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 64 zone 14 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 65 zone 192 kind 17 gate -1 -1 need -1 -1 give 1220 -1 char -1 chain -1
+P 66 zone 9 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 68 zone 32 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 69 zone 177 kind 17 gate -1 -1 need -1 -1 give 1232 -1 char -1 chain -1
+P 75 zone 41 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 76 zone 54 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 77 zone 29 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 86 zone 38 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 90 zone 85 kind 7 gate -1 -1 need 1232 -1 give -1 -1 char -1 chain -1
+P 91 zone 36 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 92 zone 23 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 93 zone 147 kind 15 gate 1 -1 need 1242 -1 give 1254 -1 char -1 chain 1
+P 96 zone 98 kind 10 gate 2 1 need 1254 1261 give 1300 1301 char -1 chain 1
+D 44 zone 94 kind 0 gate -1 -1 need -1 -1 give 1231 -1 char 780 chain -1
+D 45 zone 95 kind 0 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+D 54 zone 93 kind 0 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+D 55 zone 96 kind 0 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+recent [85]
+rand 518880403
+world 1,3,0,8
+seed 8
+goal 185 item 1304 score 15
+A [48, 92, 14, 191, 185]
+B [21, 100, 194, 185]
+P 14 zone 120 kind 16 gate 0 -1 need 1225 -1 give 1239 -1 char 220 chain 0
+P 24 zone 14 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 34 zone 64 kind 2 gate -1 -1 need 1228 -1 give -1 -1 char -1 chain -1
+P 41 zone 98 kind 10 gate 3 2 need 1256 1259 give 1304 1305 char -1 chain 1
+P 42 zone 44 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 44 zone 37 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 45 zone 153 kind 17 gate -1 -1 need -1 -1 give 421 -1 char -1 chain -1
+P 46 zone 47 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 52 zone 166 kind 17 gate -1 -1 need -1 -1 give 1212 -1 char -1 chain -1
+P 53 zone 51 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 54 zone 48 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 55 zone 1 kind 11 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 56 zone 186 kind 17 gate -1 -1 need -1 -1 give 1228 -1 char -1 chain -1
+P 60 zone 171 kind 17 gate -1 -1 need -1 -1 give 1252 -1 char -1 chain -1
+P 61 zone 36 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 62 zone 80 kind 6 gate -1 -1 need 1254 -1 give -1 -1 char -1 chain -1
+P 63 zone 24 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 64 zone 158 kind 17 gate -1 -1 need -1 -1 give 511 -1 char -1 chain -1
+P 65 zone 6 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 66 zone 4 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 67 zone 68 kind 4 gate -1 -1 need 1212 -1 give -1 -1 char -1 chain -1
+P 68 zone 137 kind 15 gate 1 -1 need 1239 -1 give 1259 -1 char -1 chain 0
+P 72 zone 12 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 73 zone 156 kind 17 gate -1 -1 need -1 -1 give 1254 -1 char -1 chain -1
+P 74 zone 32 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 81 zone 18 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 82 zone 59 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 83 zone 31 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 90 zone 34 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 91 zone 126 kind 15 gate 1 -1 need 1231 -1 give 1218 -1 char -1 chain 1
+P 93 zone 102 kind 16 gate 2 -1 need 1218 -1 give 1256 -1 char 202 chain 1
+P 95 zone 124 kind 16 gate 0 -1 need 1252 -1 give 1231 -1 char 224 chain 1
+P 96 zone 58 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 97 zone 56 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 98 zone 81 kind 7 gate -1 -1 need 1254 -1 give -1 -1 char -1 chain -1
+D 44 zone 94 kind 0 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+D 45 zone 95 kind 0 gate -1 -1 need -1 -1 give 1225 -1 char 780 chain -1
+D 54 zone 93 kind 0 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+D 55 zone 96 kind 0 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+recent [185]
+rand 2372003740
+world 2,1,0,5,189,197,108
+seed 5
+goal 103 item 1310 score 9
+A [110, 123, 165, 103]
+B [94, 167, 103]
+P 16 zone 335 kind 15 gate 0 -1 need 1233 -1 give 1234 -1 char -1 chain 0
+P 26 zone 264 kind 2 gate -1 -1 need 1254 -1 give -1 -1 char -1 chain -1
+P 35 zone 358 kind 17 gate -1 -1 need -1 -1 give 511 -1 char -1 chain -1
+P 36 zone 239 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 44 zone 219 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 45 zone 202 kind 11 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 46 zone 208 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 47 zone 330 kind 15 gate 1 -1 need 1259 -1 give 1232 -1 char -1 chain 1
+P 53 zone 249 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 54 zone 385 kind 17 gate -1 -1 need -1 -1 give 421 -1 char -1 chain -1
+P 55 zone 218 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 62 zone 292 kind 10 gate 2 1 need 1232 1234 give 1310 1311 char -1 chain 1
+P 63 zone 209 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 64 zone 260 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 65 zone 350 kind 17 gate -1 -1 need -1 -1 give 1247 -1 char -1 chain -1
+P 66 zone 205 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 75 zone 207 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 76 zone 257 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 77 zone 395 kind 17 gate -1 -1 need -1 -1 give 1254 -1 char -1 chain -1
+P 85 zone 255 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 95 zone 342 kind 15 gate 0 -1 need 1247 -1 give 1259 -1 char -1 chain 1
+D 44 zone 94 kind 0 gate -1 -1 need -1 -1 give 1233 -1 char 780 chain -1
+D 45 zone 95 kind 0 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+D 54 zone 93 kind 0 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+D 55 zone 96 kind 0 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+recent [197, 108, 189, 197, 103]
+rand 1790339212
+world 2,2,6,7,189,197,108
+seed 7
+goal 103 item 1310 score 13
+A [3, 74, 138, 103]
+B [19, 144, 103]
+P 4 zone 309 kind 16 gate 0 -1 need 1223 -1 give 1211 -1 char 211 chain 0
+P 14 zone 208 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 24 zone 263 kind 2 gate -1 -1 need 1267 -1 give -1 -1 char -1 chain -1
+P 32 zone 286 kind 6 gate -1 -1 need 1262 -1 give -1 -1 char -1 chain -1
+P 33 zone 260 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 34 zone 239 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 37 zone 235 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 38 zone 220 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 39 zone 363 kind 17 gate -1 -1 need -1 -1 give 1262 -1 char -1 chain -1
+P 43 zone 237 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 44 zone 228 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 45 zone 370 kind 17 gate -1 -1 need -1 -1 give 421 -1 char -1 chain -1
+P 47 zone 355 kind 17 gate -1 -1 need -1 -1 give 1245 -1 char -1 chain -1
+P 48 zone 224 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 49 zone 262 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 53 zone 217 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 54 zone 202 kind 11 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 55 zone 249 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 56 zone 350 kind 17 gate -1 -1 need -1 -1 give 511 -1 char -1 chain -1
+P 57 zone 240 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 58 zone 225 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 59 zone 247 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 60 zone 323 kind 16 gate 0 -1 need 1207 -1 give 1214 -1 char 225 chain 1
+P 61 zone 257 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 62 zone 275 kind 5 gate -1 -1 need 1245 -1 give -1 -1 char -1 chain -1
+P 63 zone 388 kind 17 gate -1 -1 need -1 -1 give 1267 -1 char -1 chain -1
+P 64 zone 219 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 65 zone 242 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 66 zone 253 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 68 zone 222 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 69 zone 227 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 75 zone 230 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 76 zone 376 kind 17 gate -1 -1 need -1 -1 give 1207 -1 char -1 chain -1
+P 77 zone 244 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 86 zone 229 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 90 zone 287 kind 7 gate -1 -1 need 1262 -1 give -1 -1 char -1 chain -1
+P 91 zone 238 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 92 zone 218 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 93 zone 324 kind 15 gate 1 -1 need 1214 -1 give 1205 -1 char -1 chain 1
+P 96 zone 288 kind 10 gate 2 1 need 1205 1211 give 1310 1311 char -1 chain 1
+D 44 zone 94 kind 0 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+D 45 zone 95 kind 0 gate -1 -1 need -1 -1 give 1223 -1 char 780 chain -1
+D 54 zone 93 kind 0 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+D 55 zone 96 kind 0 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+recent [197, 108, 197, 103]
+rand 4038417743
+world 2,3,16,8,189,197,108
+seed 8
+goal 135 item 1314 score 15
+A [67, 32, 36, 163, 135]
+B [81, 123, 170, 135]
+P 14 zone 333 kind 15 gate 0 -1 need 1221 -1 give 1259 -1 char -1 chain 0
+P 24 zone 239 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 34 zone 265 kind 2 gate -1 -1 need 1252 -1 give -1 -1 char -1 chain -1
+P 41 zone 292 kind 10 gate 3 2 need 1230 1237 give 1314 1315 char -1 chain 1
+P 42 zone 255 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 44 zone 259 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 45 zone 378 kind 17 gate -1 -1 need -1 -1 give 1252 -1 char -1 chain -1
+P 46 zone 232 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 52 zone 229 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 53 zone 234 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 54 zone 381 kind 17 gate -1 -1 need -1 -1 give 421 -1 char -1 chain -1
+P 55 zone 202 kind 11 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 56 zone 248 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 60 zone 395 kind 17 gate -1 -1 need -1 -1 give 1214 -1 char -1 chain -1
+P 61 zone 207 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 62 zone 286 kind 6 gate -1 -1 need 1214 -1 give -1 -1 char -1 chain -1
+P 63 zone 373 kind 17 gate -1 -1 need -1 -1 give 511 -1 char -1 chain -1
+P 64 zone 245 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 65 zone 253 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 66 zone 213 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 67 zone 272 kind 4 gate -1 -1 need 1225 -1 give -1 -1 char -1 chain -1
+P 68 zone 336 kind 15 gate 1 -1 need 1259 -1 give 1237 -1 char -1 chain 0
+P 72 zone 388 kind 17 gate -1 -1 need -1 -1 give 1207 -1 char -1 chain -1
+P 73 zone 212 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 74 zone 379 kind 17 gate -1 -1 need -1 -1 give 1225 -1 char -1 chain -1
+P 81 zone 203 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 82 zone 224 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 83 zone 237 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 90 zone 262 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 91 zone 304 kind 16 gate 1 -1 need 1236 -1 give 1240 -1 char 206 chain 1
+P 93 zone 302 kind 16 gate 2 -1 need 1240 -1 give 1230 -1 char 204 chain 1
+P 95 zone 334 kind 15 gate 0 -1 need 1207 -1 give 1236 -1 char -1 chain 1
+P 96 zone 214 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 97 zone 227 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 98 zone 287 kind 7 gate -1 -1 need 1214 -1 give -1 -1 char -1 chain -1
+D 44 zone 94 kind 0 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+D 45 zone 95 kind 0 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+D 54 zone 93 kind 0 gate -1 -1 need -1 -1 give 1221 -1 char 780 chain -1
+D 55 zone 96 kind 0 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+recent [197, 108, 135]
+rand 3945904514
+world 3,1,0,5,198
+seed 5
+goal 132 item 1322 score 9
+A [74, 91, 187, 132]
+B [101, 202, 132]
+P 16 zone 533 kind 15 gate 0 -1 need 1240 -1 give 1263 -1 char -1 chain 0
+P 26 zone 463 kind 2 gate -1 -1 need 1259 -1 give -1 -1 char -1 chain -1
+P 35 zone 433 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 36 zone 411 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 44 zone 563 kind 17 gate -1 -1 need -1 -1 give 1259 -1 char -1 chain -1
+P 45 zone 400 kind 11 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 46 zone 413 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 47 zone 525 kind 15 gate 1 -1 need 1230 -1 give 1253 -1 char -1 chain 1
+P 53 zone 436 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 54 zone 455 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 55 zone 585 kind 17 gate -1 -1 need -1 -1 give 421 -1 char -1 chain -1
+P 62 zone 492 kind 10 gate 2 1 need 1253 1263 give 1322 1323 char -1 chain 1
+P 63 zone 422 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 64 zone 566 kind 17 gate -1 -1 need -1 -1 give 511 -1 char -1 chain -1
+P 65 zone 425 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 66 zone 583 kind 17 gate -1 -1 need -1 -1 give 1214 -1 char -1 chain -1
+P 75 zone 453 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 76 zone 457 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 77 zone 412 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 85 zone 437 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 95 zone 544 kind 15 gate 0 -1 need 1214 -1 give 1230 -1 char -1 chain 1
+D 44 zone 94 kind 0 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+D 45 zone 95 kind 0 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+D 54 zone 93 kind 0 gate -1 -1 need -1 -1 give 1240 -1 char 780 chain -1
+D 55 zone 96 kind 0 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+recent [198, 132]
+rand 748008084
+world 3,2,0,7,198
+seed 7
+goal 131 item 1320 score 13
+A [16, 106, 191, 131]
+B [87, 202, 131]
+P 4 zone 537 kind 15 gate 0 -1 need 1226 -1 give 1263 -1 char -1 chain 0
+P 14 zone 412 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 24 zone 463 kind 2 gate -1 -1 need 1266 -1 give -1 -1 char -1 chain -1
+P 32 zone 478 kind 6 gate -1 -1 need 1209 -1 give -1 -1 char -1 chain -1
+P 33 zone 423 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 34 zone 411 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 37 zone 445 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 38 zone 416 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 39 zone 418 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 43 zone 548 kind 17 gate -1 -1 need -1 -1 give 511 -1 char -1 chain -1
+P 44 zone 435 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 45 zone 441 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 47 zone 588 kind 17 gate -1 -1 need -1 -1 give 1266 -1 char -1 chain -1
+P 48 zone 421 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 49 zone 460 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 53 zone 426 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 54 zone 400 kind 11 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 55 zone 577 kind 17 gate -1 -1 need -1 -1 give 421 -1 char -1 chain -1
+P 56 zone 422 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 57 zone 436 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 58 zone 563 kind 17 gate -1 -1 need -1 -1 give 1209 -1 char -1 chain -1
+P 59 zone 415 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 60 zone 517 kind 16 gate 0 -1 need 1220 -1 give 1244 -1 char 223 chain 1
+P 61 zone 428 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 62 zone 470 kind 5 gate -1 -1 need 1231 -1 give -1 -1 char -1 chain -1
+P 63 zone 593 kind 17 gate -1 -1 need -1 -1 give 1231 -1 char -1 chain -1
+P 64 zone 406 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 65 zone 446 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 66 zone 552 kind 17 gate -1 -1 need -1 -1 give 1220 -1 char -1 chain -1
+P 68 zone 457 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 69 zone 455 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 75 zone 417 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 76 zone 440 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 77 zone 451 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 86 zone 425 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 90 zone 479 kind 7 gate -1 -1 need 1209 -1 give -1 -1 char -1 chain -1
+P 91 zone 437 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 92 zone 442 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 93 zone 536 kind 15 gate 1 -1 need 1244 -1 give 1256 -1 char -1 chain 1
+P 96 zone 492 kind 10 gate 2 1 need 1256 1263 give 1320 1321 char -1 chain 1
+D 44 zone 94 kind 0 gate -1 -1 need -1 -1 give 1226 -1 char 780 chain -1
+D 45 zone 95 kind 0 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+D 54 zone 93 kind 0 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+D 55 zone 96 kind 0 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+recent [198, 131]
+rand 2291303615
+world 3,3,11,8,198
+seed 8
+goal 132 item 1322 score 15
+A [35, 126, 105, 149, 132]
+B [125, 92, 158, 132]
+P 14 zone 539 kind 15 gate 0 -1 need 1261 -1 give 1231 -1 char -1 chain 0
+P 24 zone 410 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 34 zone 461 kind 2 gate -1 -1 need 1250 -1 give -1 -1 char -1 chain -1
+P 41 zone 486 kind 10 gate 3 2 need 1216 1225 give 1322 1323 char -1 chain 1
+P 42 zone 415 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 44 zone 416 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 45 zone 577 kind 17 gate -1 -1 need -1 -1 give 421 -1 char -1 chain -1
+P 46 zone 446 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 52 zone 455 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 53 zone 575 kind 17 gate -1 -1 need -1 -1 give 1239 -1 char -1 chain -1
+P 54 zone 457 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 55 zone 400 kind 11 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 56 zone 556 kind 17 gate -1 -1 need -1 -1 give 1250 -1 char -1 chain -1
+P 60 zone 550 kind 17 gate -1 -1 need -1 -1 give 1246 -1 char -1 chain -1
+P 61 zone 411 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 62 zone 474 kind 6 gate -1 -1 need 1246 -1 give -1 -1 char -1 chain -1
+P 63 zone 431 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 64 zone 417 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 65 zone 586 kind 17 gate -1 -1 need -1 -1 give 511 -1 char -1 chain -1
+P 66 zone 458 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 67 zone 467 kind 4 gate -1 -1 need 1253 -1 give -1 -1 char -1 chain -1
+P 68 zone 542 kind 15 gate 1 -1 need 1231 -1 give 1225 -1 char -1 chain 0
+P 72 zone 430 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 73 zone 590 kind 17 gate -1 -1 need -1 -1 give 1253 -1 char -1 chain -1
+P 74 zone 433 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 81 zone 407 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 82 zone 405 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 83 zone 427 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 90 zone 423 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 91 zone 543 kind 15 gate 1 -1 need 1262 -1 give 1243 -1 char -1 chain 1
+P 93 zone 528 kind 15 gate 2 -1 need 1243 -1 give 1216 -1 char -1 chain 1
+P 95 zone 496 kind 16 gate 0 -1 need 1239 -1 give 1262 -1 char 202 chain 1
+P 96 zone 402 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 97 zone 447 kind 1 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+P 98 zone 475 kind 7 gate -1 -1 need 1246 -1 give -1 -1 char -1 chain -1
+D 44 zone 94 kind 0 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+D 45 zone 95 kind 0 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+D 54 zone 93 kind 0 gate -1 -1 need -1 -1 give 1261 -1 char 780 chain -1
+D 55 zone 96 kind 0 gate -1 -1 need -1 -1 give -1 -1 char -1 chain -1
+recent [198, 132]
+rand 1905751615

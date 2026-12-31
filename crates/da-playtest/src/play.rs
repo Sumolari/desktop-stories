@@ -150,7 +150,7 @@ mod tests {
     use std::path::PathBuf;
 
     use da_pilot::{Demo, DemoOptions, Ending, LiveReplay, PlayResult, Speed};
-    use da_test_files::indy;
+    use da_test_files::{indy, yoda};
 
     use super::*;
 
@@ -283,17 +283,19 @@ mod tests {
 
     #[test]
     fn the_pilot_wins_made_up_worlds_and_the_records_give_the_same_plays() {
+        let indy = [indy::data_file(), indy::program_file()];
+        let yoda = [yoda::data_file(), yoda::program_file()];
         std::thread::scope(|scope| {
-            for seed in 1..=8 {
-                scope.spawn(move || {
-                    let files = [indy::data_file(), indy::program_file()];
-                    let game = || game_of_files(&files[0], &files[1]).expect("the made-up game");
-                    let folder = won_in(&format!("made-up-{seed}"), GameKind::Indy, seed, |at| {
-                        play_in(at, &mut game())
+            for (kind, files) in [(GameKind::Indy, &indy), (GameKind::Yoda, &yoda)] {
+                for seed in 1..=8 {
+                    scope.spawn(move || {
+                        let game = || game_of_files(&files[0], &files[1]).expect("the game");
+                        let name = format!("made-up-{kind:?}-{seed}");
+                        let folder = won_in(&name, kind, seed, |at| play_in(at, &mut game()));
+                        replay_in(&folder, &[], &mut game()).expect("the same play");
+                        fs::remove_dir_all(folder).expect("the folder of the test");
                     });
-                    replay_in(&folder, &[], &mut game()).expect("the same play");
-                    fs::remove_dir_all(folder).expect("the folder of the test");
-                });
+                }
             }
         });
     }

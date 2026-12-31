@@ -6,9 +6,15 @@
 //!   the reader: the tests with the original files write the original data again and compare
 //!   the bytes.
 //! - [`program`] makes a program file that has only the parts that the reader looks for.
-//! - [`indy`] is a made-up game for Indiana Jones.
+//! - [`indy`] is a made-up game for Indiana Jones, and [`yoda`] one for Yoda Stories.
 
 mod art;
+mod cast;
 pub mod indy;
 pub mod program;
+mod puzzles;
+mod rooms;
+mod tiles;
 pub mod write;
+pub mod yoda;
+mod zones;

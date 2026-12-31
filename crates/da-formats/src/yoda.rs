@@ -256,7 +256,8 @@ fn translate(
 }
 
 /// The shared number of a condition of `YODESK.EXE` (0x4238D0).
-fn condition(opcode: u16) -> Option<u16> {
+#[must_use]
+pub fn condition(opcode: u16) -> Option<u16> {
     Some(match opcode {
         0 => c::ZONE_SET_UP,
         1 => c::ZONE_ENTERED,
@@ -298,7 +299,8 @@ fn condition(opcode: u16) -> Option<u16> {
 }
 
 /// The shared number of an instruction of `YODESK.EXE` (0x424240).
-fn instruction(opcode: u16) -> Option<u16> {
+#[must_use]
+pub fn instruction(opcode: u16) -> Option<u16> {
     Some(match opcode {
         0 | 15 => i::PLACE_TILE,
         1 => i::REMOVE_TILE,

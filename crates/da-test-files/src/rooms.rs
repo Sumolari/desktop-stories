@@ -1,82 +1,69 @@
-//! The rooms behind the doors of the start zone. Their scripts use each script command of
-//! the game at least once, with the commands of the other zones.
+//! Rooms for both games. Their scripts use most script commands at least once.
 
+use da_formats::GameKind;
 use da_formats::action::Command;
 use da_formats::opcode::{conditions, instructions};
 use da_formats::zone_extras::hotspot_kind;
 
-use super::{
-    Area, ENEMIES, OBJECT_LAYER, START_ZONE, Zones, argument, command, says, tiles, zone_kinds,
-};
+use crate::tiles;
+use crate::zones::{Area, OBJECT_LAYER, argument, command, kinds, once, says};
 
-const FLOOR_LAYER: i16 = 0;
+pub const FLOOR_LAYER: i16 = 0;
 /// The place of the door to the last room in the hotspots of the item room.
 const LAST_DOOR: u16 = 1;
 
-/// Adds the rooms and their doors.
-pub(super) fn build(zones: &mut Zones) {
-    let first = zones.next_number();
-    let rooms = [
-        tile_room(),
-        character_room(),
-        item_room(first + 3),
-        last_room(first + 4),
-        end_room(),
-    ];
-    let doors = [(5, 10), (8, 10), (11, 10)];
-    let start = &mut zones.0[usize::from(START_ZONE)];
-    for (door, room) in doors.into_iter().zip(first..) {
-        start.hotspot(hotspot_kind::DOOR_IN, door, Some(room));
-    }
-    zones.0.extend(rooms);
+/// The things of a game that the rooms use.
+pub struct Props {
+    pub game: GameKind,
+    pub enemies: [u16; 2],
+    /// Three items: the player gets the first one, trades it for the second one, and finds
+    /// the third one.
+    pub items: [u16; 3],
+    pub goals: Vec<u16>,
 }
 
-fn room(name: &str) -> Area {
-    let mut area = Area::room(name.to_owned(), zone_kinds::ROOM);
+pub fn room(name: &str) -> Area {
+    let mut area = Area::room(name.to_owned(), kinds::ROOM);
     area.hotspot(hotspot_kind::DOOR_OUT, (4, 7), None);
     area
 }
 
 /// Something that starts a script when the hero walks against it.
-fn block(area: &mut Area, (x, y): (u16, u16)) -> Command {
+pub fn block(area: &mut Area, (x, y): (u16, u16)) -> Command {
     area.put((x, y), tiles::LOCK);
     bump((x, y))
 }
 
-fn bump((x, y): (u16, u16)) -> Command {
+pub fn bump((x, y): (u16, u16)) -> Command {
     let tile = argument(tiles::LOCK);
     command(conditions::BUMP_INTO, &[argument(x), argument(y), tile])
 }
 
-fn stands_on(x: i16, y: i16) -> Command {
+pub fn stands_on(x: i16, y: i16) -> Command {
     let floor = argument(tiles::ROOM_FLOOR);
     command(conditions::STANDING_ON, &[x, y, floor])
 }
 
-fn when(condition: u16) -> Command {
+pub fn when(condition: u16) -> Command {
     command(condition, &[])
 }
 
-fn number_is(condition: u16, number: i16) -> Command {
+pub fn number_is(condition: u16, number: i16) -> Command {
     command(condition, &[number])
 }
 
-fn hero_says(text: &str) -> Command {
+pub fn hero_says(text: &str) -> Command {
     says(instructions::HERO_SAYS, &[], text)
 }
 
-fn once() -> Command {
-    command(instructions::DISABLE_ACTION, &[])
-}
-
-fn place(x: i16, y: i16, layer: i16, tile: u16) -> Command {
+pub fn place(x: i16, y: i16, layer: i16, tile: u16) -> Command {
     command(instructions::PLACE_TILE, &[x, y, layer, argument(tile)])
 }
 
 /// The tiles, the picture, the counter and the random number.
-fn tile_room() -> Area {
+pub fn tile_room(props: &Props) -> Area {
     let mut area = room("Tiles");
-    roll_a_die(&mut area);
+    roll_a_die(props.game, &mut area);
     let moved = block(&mut area, (4, 2));
     let removed = block(&mut area, (7, 2));
     area.script(
@@ -155,20 +142,22 @@ fn tile_room() -> Area {
     area
 }
 
-fn roll_a_die(area: &mut Area) {
+pub fn roll_a_die(game: GameKind, area: &mut Area) {
     let dice = block(area, (2, 2));
     area.script(
         "Roll",
         vec![dice.clone()],
         vec![command(instructions::ROLL_RANDOM, &[6])],
     );
+    let mut high = vec![dice.clone(), number_is(conditions::RANDOM_ABOVE, 3)];
+    let mut draw = command(instructions::REDRAW_AREA, &[1, 3, 2, 4]);
+    if game == GameKind::Indy {
+        high.insert(1, when(conditions::RANDOM_ROLLED));
+        draw = command(instructions::REDRAW_ZONE, &[]);
+    }
     area.script(
         "High",
-        vec![
-            dice.clone(),
-            when(conditions::RANDOM_ROLLED),
-            number_is(conditions::RANDOM_ABOVE, 3),
-        ],
+        high,
         vec![
             place(1, 3, FLOOR_LAYER, tiles::GRASS),
             command(instructions::REDRAW_AREA, &[1, 3, 2, 4]),
@@ -177,10 +166,7 @@ fn roll_a_die(area: &mut Area) {
     area.script(
         "Low",
         vec![dice.clone(), number_is(conditions::RANDOM_BELOW, 4)],
-        vec![
-            place(1, 3, FLOOR_LAYER, tiles::ROOM_FLOOR),
-            command(instructions::REDRAW_ZONE, &[]),
-        ],
+        vec![place(1, 3, FLOOR_LAYER, tiles::ROOM_FLOOR), draw],
     );
     area.script(
         "Six",
@@ -190,10 +176,10 @@ fn roll_a_die(area: &mut Area) {
 }
 
 /// The characters, the health and the moves of the hero.
-fn character_room() -> Area {
+pub fn character_room(props: &Props) -> Area {
     let mut area = room("Characters");
-    area.enemy(ENEMIES[0], (2, 2));
-    area.enemy(ENEMIES[1], (2, 4));
+    area.enemy(props.enemies[0], (2, 2));
+    area.enemy(props.enemies[1], (2, 4));
     let one = block(&mut area, (6, 2));
     let all = block(&mut area, (7, 4));
     area.script(
@@ -233,7 +219,7 @@ fn character_room() -> Area {
         "Hurt",
         vec![one, number_is(conditions::HEALTH_BELOW, 295)],
         vec![
-            command(instructions::ADD_ITEM, &[argument(tiles::MEDICINE)]),
+            command(instructions::ADD_ITEM, &[argument(props.items[2])]),
             once(),
         ],
     );
@@ -249,9 +235,8 @@ fn character_room() -> Area {
 }
 
 /// The items, the hotspots and the world cell.
-fn item_room(last_room: u16) -> Area {
-    const MINT: i16 = argument(tiles::MINT);
-    const BANANAS: i16 = argument(tiles::BANANAS);
+pub fn item_room(props: &Props, last_room: u16) -> Area {
+    let [first, second, _] = props.items.map(argument);
     let mut area = room("Items");
     area.hotspot(hotspot_kind::DOOR_IN, (7, 6), Some(last_room));
     let gives = block(&mut area, (2, 2));
@@ -267,31 +252,28 @@ fn item_room(last_room: u16) -> Area {
             &[argument(LAST_DOOR)],
         )],
     );
-    area.script(
-        "Give",
-        vec![gives],
-        vec![
-            command(instructions::ADD_ITEM, &[MINT]),
-            command(instructions::MARK_PUZZLE_SOLVED, &[]),
-            once(),
-        ],
-    );
+    let mut give = vec![command(instructions::ADD_ITEM, &[first]), once()];
+    // In Yoda Stories this room can be in the world cell of Yoda, who must still talk.
+    if props.game == GameKind::Indy {
+        give.insert(1, command(instructions::MARK_PUZZLE_SOLVED, &[]));
+    }
+    area.script("Give", vec![gives], give);
     area.script(
         "Trade",
-        vec![trades, number_is(conditions::HAS_ITEM, MINT)],
+        vec![trades, number_is(conditions::HAS_ITEM, first)],
         vec![
-            command(instructions::REMOVE_ITEM, &[MINT]),
-            command(instructions::ADD_ITEM, &[BANANAS]),
+            command(instructions::REMOVE_ITEM, &[first]),
+            command(instructions::ADD_ITEM, &[second]),
             once(),
         ],
     );
-    let used = [6, 2, OBJECT_LAYER, argument(tiles::LOCK), BANANAS];
+    let used = [6, 2, OBJECT_LAYER, argument(tiles::LOCK), second];
     area.script(
         "OpenDoor",
         vec![command(conditions::USE_ITEM_ON, &used)],
         vec![
             command(instructions::NO_DROP_SOUND, &[]),
-            command(instructions::REMOVE_ITEM, &[BANANAS]),
+            command(instructions::REMOVE_ITEM, &[second]),
             command(instructions::ENABLE_HOTSPOT, &[argument(LAST_DOOR)]),
             once(),
         ],
@@ -302,7 +284,7 @@ fn item_room(last_room: u16) -> Area {
         vec![
             command(
                 instructions::TAKE_ITEM_AT,
-                &[argument(tiles::MEDICINE), 2, 5],
+                &[argument(props.items[2]), 2, 5],
             ),
             once(),
         ],
@@ -319,7 +301,7 @@ fn item_room(last_room: u16) -> Area {
             once(),
         ],
     );
-    for goal in tiles::GOAL_ITEMS {
+    for &goal in &props.goals {
         area.script(
             "Mission",
             vec![
@@ -336,19 +318,26 @@ fn item_room(last_room: u16) -> Area {
     area
 }
 
-/// The use of an item on the first block ends the game. The second block brings the hero to
-/// the end room, as the last scene of Indiana Jones does: in the original, the hero cannot
-/// walk after a script changes the zone. The hero must first wait in the corner, so that the
-/// computer player does not come to this end.
-fn last_room(end_room: u16) -> Area {
+/// The use of `item` on the block ends the game. In Indiana Jones, item -1 is any item.
+pub fn last_room(item: i16) -> Area {
     let mut area = room("Lose");
     block(&mut area, (4, 2));
-    let used = [4, 2, OBJECT_LAYER, argument(tiles::LOCK), -1];
+    let used = [4, 2, OBJECT_LAYER, argument(tiles::LOCK), item];
     area.script(
         "LoseGame",
         vec![command(conditions::USE_ITEM_ON, &used)],
         vec![command(instructions::LOSE_GAME, &[])],
     );
+    area
+}
+
+/// The second block of this room brings the hero to the end room, as the last scene of
+/// Indiana Jones does: in the original, the hero cannot walk after a script changes the zone.
+/// The hero must first wait in the corner, so that the computer player does not come to this
+/// end.
+pub fn last_room_with_a_way_to(end_room: u16) -> Area {
+    const ANY_ITEM: i16 = -1;
+    let mut area = last_room(ANY_ITEM);
     let goes = block(&mut area, (6, 2));
     area.script(
         "Wait",
@@ -366,12 +355,34 @@ fn last_room(end_room: u16) -> Area {
     area
 }
 
-fn end_room() -> Area {
+pub fn end_room() -> Area {
     let mut area = room("End");
     area.script(
         "LoseGame",
         vec![when(conditions::ZONE_SET_UP)],
         vec![command(instructions::LOSE_GAME, &[])],
+    );
+    area
+}
+
+/// The screens after a won and after a lost game.
+pub fn end_screens() -> [Area; 2] {
+    const WON: u16 = 13;
+    const LOST: u16 = 14;
+    [
+        end("Won", WON, conditions::GAME_WON),
+        end("Lost", LOST, conditions::GAME_LOST),
+    ]
+}
+
+fn end(name: &str, kind: u16, condition: u16) -> Area {
+    let mut area = Area::room(name.to_owned(), kind);
+    let (x, y) = (4, 4);
+    let mark = [x, y, OBJECT_LAYER, argument(tiles::OPEN_LOCK)];
+    area.script(
+        "End",
+        vec![command(condition, &[])],
+        vec![command(instructions::PLACE_TILE, &mark)],
     );
     area
 }

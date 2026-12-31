@@ -1,35 +1,40 @@
-//! Writes the data file of Indiana Jones (`DESKTOP.DAW`). The layouts are in the modules of
-//! `da_formats` that read them.
+//! Writes the data file of a game (`DESKTOP.DAW` or `YODESK.DTA`). The layouts are in the
+//! modules of `da_formats` that read them.
+
+mod yoda;
 
 use std::collections::BTreeMap;
 
-use da_formats::GameData;
 use da_formats::action::{Action, Command};
 use da_formats::character::CharacterKind;
 use da_formats::daw::Tag;
-use da_formats::puzzle::Puzzle;
-use da_formats::zone::Zone;
-use da_formats::zone_extras::ZoneExtras;
+use da_formats::text::CodePage;
+use da_formats::zone::{Cell, Zone};
+use da_formats::zone_extras::{Hotspot, ZoneExtras};
+use da_formats::{GameData, GameKind};
 
 const VERSION: u32 = 0x200;
 const NONE: u16 = 0xFFFF;
 const NAME_LEN: usize = 16;
+const YODA_TILE_NAME_LEN: usize = 24;
 
 /// The data file, with the sections in the order of the original.
 #[must_use]
 pub fn data_file(game: &GameData) -> Vec<u8> {
-    container(&sections(game))
+    container(game.kind, &sections(game))
 }
 
-/// Joins sections to a data file.
+/// Joins sections to a data file. The zones of Yoda Stories have no length.
 #[must_use]
-pub fn container(sections: &[(Tag, Vec<u8>)]) -> Vec<u8> {
+pub fn container(game: GameKind, sections: &[(Tag, Vec<u8>)]) -> Vec<u8> {
     let mut file = Bytes::default();
     file.raw(&Tag::VERSION.0);
     file.u32(VERSION);
     for (tag, data) in sections {
         file.raw(&tag.0);
-        file.length(data.len());
+        if game == GameKind::Indy || *tag != Tag::ZONES {
+            file.length(data.len());
+        }
         file.raw(data);
     }
     file.raw(&Tag::END.0);
@@ -40,6 +45,18 @@ pub fn container(sections: &[(Tag, Vec<u8>)]) -> Vec<u8> {
 /// The content of each section.
 #[must_use]
 pub fn sections(game: &GameData) -> Vec<(Tag, Vec<u8>)> {
+    match game.kind {
+        GameKind::Indy => indy_sections(game),
+        GameKind::Yoda => yoda::sections(game),
+    }
+}
+
+/// The code page of the texts of `game`.
+fn page(game: &GameData) -> CodePage {
+    game.language.map_or_else(CodePage::default, CodePage::of)
+}
+
+fn indy_sections(game: &GameData) -> Vec<(Tag, Vec<u8>)> {
     let extras = &game.zone_extras;
     vec![
         (Tag::STARTUP_IMAGE, game.startup_image.pixels.clone()),
@@ -63,11 +80,11 @@ pub fn sections(game: &GameData) -> Vec<(Tag, Vec<u8>)> {
         ),
         (Tag::HOTSPOTS, hotspots(game)),
         (Tag::ACTIONS, actions(&game.actions)),
-        (Tag::PUZZLES, puzzles(&game.puzzles)),
+        (Tag::PUZZLES, puzzles(game)),
         (Tag::CHARACTERS, characters(game)),
         (Tag::CHARACTER_WEAPONS, character_weapons(game)),
         (Tag::CHARACTER_AUX, character_damage(game)),
-        (Tag::TILE_NAMES, numbered_names(&game.tile_names)),
+        (Tag::TILE_NAMES, tile_names(game)),
         (Tag::ZONE_NAMES, numbered_names(&game.zone_names)),
         (Tag::PUZZLE_NAMES, puzzle_names(&game.puzzle_names)),
         (Tag::ACTION_NAMES, action_names(&game.action_names)),
@@ -76,9 +93,18 @@ pub fn sections(game: &GameData) -> Vec<(Tag, Vec<u8>)> {
 
 /// Bytes with the number and text forms of the data file.
 #[derive(Default)]
-pub(crate) struct Bytes(pub Vec<u8>);
+pub(crate) struct Bytes(pub Vec<u8>, CodePage);
 
 impl Bytes {
+    fn of(game: &GameData) -> Self {
+        Self(Vec::new(), page(game))
+    }
+
+    /// No bytes yet, with the same code page.
+    fn empty(&self) -> Self {
+        Self(Vec::new(), self.1)
+    }
+
     pub fn raw(&mut self, bytes: &[u8]) {
         self.0.extend_from_slice(bytes);
     }
@@ -91,7 +117,7 @@ impl Bytes {
         self.raw(&value.to_le_bytes());
     }
 
-    fn length(&mut self, len: usize) {
+    pub fn length(&mut self, len: usize) {
         self.u32(u32::try_from(len).expect("a section of less than 4 GiB"));
     }
 
@@ -107,15 +133,15 @@ impl Bytes {
     }
 
     fn text(&mut self, text: &str) {
-        let bytes = windows_1252(text);
+        let bytes = encode(text, self.1);
         self.count(bytes.len());
         self.raw(&bytes);
     }
 
-    fn name(&mut self, name: &str) {
-        let mut field = windows_1252(name);
-        assert!(field.len() <= NAME_LEN, "the name {name:?} is too long");
-        field.resize(NAME_LEN, 0);
+    fn name(&mut self, name: &str, len: usize) {
+        let mut field = encode(name, self.1);
+        assert!(field.len() <= len, "the name {name:?} is too long");
+        field.resize(len, 0);
         self.raw(&field);
     }
 }
@@ -124,9 +150,13 @@ impl Bytes {
 ///
 /// # Panics
 /// Panics when the code page does not have a character of the text.
-pub(crate) fn windows_1252(text: &str) -> Vec<u8> {
-    let (bytes, _, has_unknown) = encoding_rs::WINDOWS_1252.encode(text);
-    assert!(!has_unknown, "{text:?} is not in Windows-1252");
+pub(crate) fn encode(text: &str, page: CodePage) -> Vec<u8> {
+    let encoding = match page {
+        CodePage::Windows1252 => encoding_rs::WINDOWS_1252,
+        CodePage::Japanese => encoding_rs::SHIFT_JIS,
+    };
+    let (bytes, _, has_unknown) = encoding.encode(text);
+    assert!(!has_unknown, "{text:?} is not in {}", encoding.name());
     bytes.into_owned()
 }
 
@@ -160,11 +190,15 @@ fn zones(zones: &[Zone]) -> Vec<u8> {
         data.count(zone.height);
         data.u16(zone.kind);
         data.u16(zone.unknown);
-        for tile in zone.cells.as_flattened() {
-            data.u16(tile.unwrap_or(NONE));
-        }
+        cells(&zone.cells, &mut data);
     }
     data.0
+}
+
+fn cells(cells: &[Cell], data: &mut Bytes) {
+    for tile in cells.as_flattened() {
+        data.u16(tile.unwrap_or(NONE));
+    }
 }
 
 /// One record for each zone. `header_len` is the part of the header that the length counts.
@@ -200,17 +234,21 @@ fn hotspots(game: &GameData) -> Vec<u8> {
     let mut data = Bytes::default();
     for (&zone, hotspots) in &game.hotspots {
         data.u16(zone);
-        data.count(hotspots.len());
-        for hotspot in hotspots {
-            data.u32(hotspot.kind);
-            data.u16(hotspot.x);
-            data.u16(hotspot.y);
-            data.u16(1);
-            data.u16(hotspot.argument.unwrap_or(NONE));
-        }
+        hotspot_list(hotspots, &mut data);
     }
     data.u16(NONE);
     data.0
+}
+
+fn hotspot_list(hotspots: &[Hotspot], data: &mut Bytes) {
+    data.count(hotspots.len());
+    for hotspot in hotspots {
+        data.u32(hotspot.kind);
+        data.u16(hotspot.x);
+        data.u16(hotspot.y);
+        data.u16(1);
+        data.u16(hotspot.argument.unwrap_or(NONE));
+    }
 }
 
 fn actions(zones: &BTreeMap<u16, Vec<Action>>) -> Vec<u8> {
@@ -240,12 +278,15 @@ fn commands(commands: &[Command], data: &mut Bytes) {
     }
 }
 
-fn puzzles(puzzles: &BTreeMap<u16, Puzzle>) -> Vec<u8> {
-    let mut data = Bytes::default();
-    for (&number, puzzle) in puzzles {
-        let mut content = Bytes::default();
+fn puzzles(game: &GameData) -> Vec<u8> {
+    let mut data = Bytes::of(game);
+    for (&number, puzzle) in &game.puzzles {
+        let mut content = data.empty();
         content.u32(puzzle.kind);
         content.u32(puzzle.item_class);
+        if game.kind == GameKind::Yoda {
+            content.u32(yoda::CLASS_NOT_READ);
+        }
         content.u16(puzzle.unknown_mask);
         for text in [
             &puzzle.request,
@@ -257,6 +298,9 @@ fn puzzles(puzzles: &BTreeMap<u16, Puzzle>) -> Vec<u8> {
             content.text(text);
         }
         content.u16(puzzle.item);
+        if game.kind == GameKind::Yoda {
+            content.u16(puzzle.second_item.unwrap_or(0));
+        }
         data.u16(number);
         data.raw(b"IPUZ");
         data.length(content.0.len());
@@ -267,10 +311,10 @@ fn puzzles(puzzles: &BTreeMap<u16, Puzzle>) -> Vec<u8> {
 }
 
 fn characters(game: &GameData) -> Vec<u8> {
-    let mut data = Bytes::default();
+    let mut data = Bytes::of(game);
     for (&number, character) in &game.characters {
-        let mut content = Bytes::default();
-        content.name(&character.name);
+        let mut content = data.empty();
+        content.name(&character.name, NAME_LEN);
         content.u16(match character.kind {
             CharacterKind::Hero => 1,
             CharacterKind::Enemy => 2,
@@ -278,6 +322,9 @@ fn characters(game: &GameData) -> Vec<u8> {
             CharacterKind::Other(kind) => kind,
         });
         content.u16(character.movement);
+        if game.kind == GameKind::Yoda {
+            content.raw(&yoda::CHARACTER_FIELDS_NOT_READ);
+        }
         for frame in character.frames {
             content.u16(frame.unwrap_or(NONE));
         }
@@ -311,16 +358,26 @@ fn character_damage(game: &GameData) -> Vec<u8> {
     data.0
 }
 
-fn numbered_names(names: &BTreeMap<u16, String>) -> Vec<u8> {
-    let mut data = Bytes::default();
-    name_list(names, &mut data);
+fn tile_names(game: &GameData) -> Vec<u8> {
+    let mut data = Bytes::of(game);
+    let len = match game.kind {
+        GameKind::Indy => NAME_LEN,
+        GameKind::Yoda => YODA_TILE_NAME_LEN,
+    };
+    name_list(&game.tile_names, len, &mut data);
     data.0
 }
 
-fn name_list(names: &BTreeMap<u16, String>, data: &mut Bytes) {
+fn numbered_names(names: &BTreeMap<u16, String>) -> Vec<u8> {
+    let mut data = Bytes::default();
+    name_list(names, NAME_LEN, &mut data);
+    data.0
+}
+
+fn name_list(names: &BTreeMap<u16, String>, len: usize, data: &mut Bytes) {
     for (&number, name) in names {
         data.u16(number);
-        data.name(name);
+        data.name(name, len);
     }
     data.u16(NONE);
 }
@@ -329,7 +386,7 @@ fn puzzle_names(names: &[String]) -> Vec<u8> {
     let mut data = Bytes::default();
     data.count(names.len());
     for name in names {
-        data.name(name);
+        data.name(name, NAME_LEN);
     }
     data.0
 }
@@ -338,7 +395,7 @@ fn action_names(zones: &BTreeMap<u16, BTreeMap<u16, String>>) -> Vec<u8> {
     let mut data = Bytes::default();
     for (&zone, names) in zones {
         data.u16(zone);
-        name_list(names, &mut data);
+        name_list(names, NAME_LEN, &mut data);
     }
     data.u16(NONE);
     data.0
