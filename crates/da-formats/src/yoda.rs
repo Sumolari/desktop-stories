@@ -17,9 +17,6 @@
 //! A character is `u16` character, `u16` x, `u16` y, `i16` 1 + item (-1 for none), `u32` flag
 //! and 4 way points of `i32` x, `i32` y (-1 for none).
 //!
-//! `YODESK.EXE` does not use the enabled field of a hotspot: the kind tells whether the hotspot
-//! is enabled at the start, and whether it has an argument (0x422140).
-//!
 //! The scripts have their own opcode numbers. The reader gives the numbers of
 //! [`crate::opcode`] to all commands, so that one interpreter runs the scripts of the two games.
 //!
@@ -37,7 +34,6 @@ use crate::text::CodePage;
 use crate::zone::{self, CELL_LEN, Zone};
 use crate::zone_extras::{
     self, CharacterPlacement, HOTSPOT_LEN, Hotspot, Reader, WAY_POINT_COUNT, ZoneExtras,
-    hotspot_kind,
 };
 
 const MARKER_LEN: usize = 4;
@@ -177,9 +173,7 @@ fn parse_record(
     let count = usize::from(reader.u16()?);
     let mut hotspots = Reader::new("ZONE", reader.bytes(count * HOTSPOT_LEN)?);
     if count > 0 {
-        let mut hotspots = hotspots.hotspots(count)?;
-        hotspots.iter_mut().for_each(set_start_state);
-        all.hotspots.insert(number, hotspots);
+        all.hotspots.insert(number, hotspots.hotspots(count)?);
     }
     all.extras.push(parse_extras(&mut reader, number, planet)?);
 
@@ -197,16 +191,6 @@ fn parse_record(
         return Err(Error::LengthMismatch { zone: number });
     }
     Ok(())
-}
-
-fn set_start_state(hotspot: &mut Hotspot) {
-    hotspot.enabled = u16::from(!matches!(hotspot.kind, 0 | 1 | 2 | 5));
-    if matches!(
-        hotspot.kind,
-        hotspot_kind::DOOR_OUT | hotspot_kind::TELEPORTER | 11
-    ) {
-        hotspot.argument = None;
-    }
 }
 
 fn parse_extras(reader: &mut Reader<'_>, zone: u16, planet: u16) -> Result<ZoneExtras, Error> {

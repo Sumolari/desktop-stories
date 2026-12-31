@@ -5,7 +5,7 @@ use da_formats::GameData;
 use da_formats::zone_extras::{Hotspot, hotspot_kind};
 
 use crate::controls::Heading;
-use crate::world::{Position, Step, World, WorldMap};
+use crate::world::{Position, Step, World};
 
 /// The hotspots of the place of a character: a step onto them does nothing.
 const CHARACTER_KINDS: [u32; 2] = [1, 7];
@@ -13,20 +13,11 @@ const CHARACTER_KINDS: [u32; 2] = [1, 7];
 const SHIP_ON_DAGOBAH: u32 = 14;
 const SHIP_ON_PLANET: u32 = 15;
 pub const SHIP_KINDS: [u32; 2] = [SHIP_ON_DAGOBAH, SHIP_ON_PLANET];
-/// The kind of the world cell at the far end of a vehicle: the arrival solves it.
-const FAR_END_KIND: u16 = 7;
 
 /// The hero does not step onto a hotspot of this kind (0x40DD32, 0x40E57C).
 #[must_use]
 pub fn hero_stays_out_of(kind: u32) -> bool {
     CHARACTER_KINDS.contains(&kind) || hotspot_kind::GIVES_ITEM.contains(&kind)
-}
-
-/// At the end of a zone change with frames (0x402AF0).
-pub(crate) fn solve_on_arrival(map: &mut WorldMap) {
-    if map.yoda.is_some() && map.current_cell().kind == Some(FAR_END_KIND) {
-        map.current_cell_mut().solved = true;
-    }
 }
 
 impl World {

@@ -1,9 +1,14 @@
 //! Plays the made-up game files.
 
+mod common;
+
+use std::collections::BTreeSet;
 use std::fmt::Write;
+use std::sync::Mutex;
 
 use da_engine::generator::{self, GeneratedWorld, History, Options, Point, ZoneMemory};
-use da_formats::GameData;
+use da_engine::{CRand, GameState, Random, world_file};
+use da_formats::{GameData, opcode};
 use da_test_files::indy;
 
 fn game() -> GameData {
@@ -111,4 +116,97 @@ fn world_text(world: &GeneratedWorld, size: u16) -> String {
         writeln!(text, "{key}={value}").unwrap();
     }
     text
+}
+
+/// The plays in `made_up_plays/`. The original program (`DESKADV.EXE` in Windows 3.11) got
+/// the same input on 2026-12-31, and after each tick its state was the same as the state of
+/// the engine: random numbers, hero, tiles, hotspots, scripts, characters, items, health,
+/// world map, sounds and texts. A play has a part of the state for one tick in 50. Like the
+/// worlds, the plays must be made again when the made-up game changes.
+#[test]
+fn the_plays_go_as_in_the_original_program() {
+    let game = game();
+    let scripts = Mutex::new(BTreeSet::new());
+    common::for_each_play("made_up_plays", |name, play| {
+        let mut lines = play.lines();
+        let mut numbers = |heading: &str| -> Vec<i32> {
+            let line = lines.next().and_then(|line| line.strip_prefix(heading));
+            line.unwrap_or_else(|| panic!("{name}: no {heading}"))
+                .split(',')
+                .map(|number| number.parse().unwrap())
+                .collect()
+        };
+        let world = numbers("world ");
+        let items = |numbers: Vec<i32>| -> Vec<u16> {
+            let numbers = numbers.into_iter().map(u16::try_from);
+            numbers.collect::<Result<_, _>>().unwrap()
+        };
+        let options = Options {
+            world_size: u16::try_from(world[0]).unwrap(),
+            history: History {
+                used_zones: items(numbers("used zones ")),
+                recent_goals: items(numbers("recent goals ")),
+            },
+            ..Options::default()
+        };
+        let mut zones = ZoneMemory::new(&game);
+        let world = generator::attempt(&game, &mut zones, &options, world[1]).unwrap();
+        let start = common::start(&game, &world, &zones);
+        let ran = common::replay(&game, start, name, lines, |state| {
+            assert_saves_and_opens(&game, name, state);
+            let world = &state.world;
+            let items: Vec<String> = world.inventory.iter().map(u16::to_string).collect();
+            format!(
+                "state {} zone {} at {},{} health {},{} items {}",
+                state.random.clone().rand(),
+                world.zone,
+                world.hero.position.x,
+                world.hero.position.y,
+                world.health.level,
+                world.health.points,
+                items.join(",")
+            )
+        });
+        scripts.lock().unwrap().extend(ran);
+    });
+    assert_all_commands_ran(&game, &scripts.into_inner().unwrap());
+}
+
+/// The world file of a state gives a state with the same world file.
+fn assert_saves_and_opens(game: &GameData, name: &str, state: &GameState) {
+    if !world_file::can_save(state) {
+        return;
+    }
+    let file = world_file::save(state, game).unwrap();
+    let again = world_file::load(&file, game, Random::from(CRand::new(1))).unwrap();
+    let second = world_file::save(&again, game).unwrap();
+    assert!(file == second, "{name}, tick {}: other file", state.tick);
+}
+
+/// The scripts of the plays use each command of Indiana Jones that can run. "Clicked on" is
+/// always false in the engine. "Game lost" is always false in the original too, because the
+/// scripts of the zone for a lost game do not run. The numbers 7 and 8 have no known use.
+fn assert_all_commands_ran(game: &GameData, scripts: &BTreeSet<(u16, usize)>) {
+    let (mut conditions, mut instructions) = (BTreeSet::new(), BTreeSet::new());
+    for (zone, action) in scripts {
+        let action = &game.actions[zone][*action];
+        conditions.extend(action.conditions.iter().map(|command| command.opcode));
+        instructions.extend(action.instructions.iter().map(|command| command.opcode));
+    }
+    let missing = |last: u16, ran: &BTreeSet<u16>| -> Vec<u16> {
+        (0..=last).filter(|opcode| !ran.contains(opcode)).collect()
+    };
+    let never = [
+        opcode::conditions::CLICKED_ON,
+        7,
+        opcode::conditions::GAME_LOST,
+    ];
+    assert_eq!(
+        missing(opcode::conditions::HEALTH_BELOW, &conditions),
+        never
+    );
+    assert_eq!(
+        missing(opcode::instructions::NO_DROP_SOUND, &instructions),
+        [7, 8]
+    );
 }

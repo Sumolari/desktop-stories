@@ -593,11 +593,12 @@ impl GameState {
             GameEnd::Lost => LOST_ZONE_KIND,
         };
         let zone = game.zones.iter().position(|zone| zone.kind == kind);
-        if let Some(zone) = zone.and_then(|zone| u16::try_from(zone).ok()) {
-            let from = self.world.zone;
-            if self.world.enter(game, zone, Some(Position { x: 0, y: 0 })) {
-                events.push(Event::ChangedZone { from, to: zone });
-            }
+        let from = self.world.zone;
+        let end_zone = zone
+            .and_then(|zone| u16::try_from(zone).ok())
+            .filter(|&zone| self.world.enter(game, zone, Some(Position { x: 0, y: 0 })));
+        if let Some(to) = end_zone {
+            events.push(Event::ChangedZone { from, to });
         }
         events.push(Event::Sound {
             sound: Rules::of(game.kind).end_sound(end),
@@ -606,7 +607,11 @@ impl GameState {
             let weight = self.world.map.as_ref().map_or(0, |map| map.score_weight);
             if let Some(yoda) = &mut self.world.yoda {
                 yoda.games_won = yoda.games_won.wrapping_add(1);
+            }
+            if end_zone.is_some() {
                 self.run_won_screen_checks(game, events);
+            }
+            if self.world.yoda.is_some() {
                 screen.score = Some(yoda::score(&self.world, &mut self.random));
             } else {
                 screen.score = Some(self.world.score.score(weight));
@@ -616,8 +621,9 @@ impl GameState {
         self.controls.end_screen = Some(screen);
     }
 
-    /// The checks of the zone change to the won screen of Yoda Stories, which are all in the
-    /// tick that ends the game (0x406AF3). A script of that zone flies an X-wing over it.
+    /// The checks of the zone change to the won screen, which are all in the tick that ends
+    /// the game (`seg4:0x21E6`; Yoda Stories: 0x406AF3). A script of that zone flies an X-wing
+    /// over it in Yoda Stories; the zone of Indiana Jones has no scripts.
     fn run_won_screen_checks(&mut self, game: &GameData, events: &mut Vec<Event>) {
         for mut check in [
             self.entry_check(),
@@ -1757,6 +1763,9 @@ impl GameState {
 }
 
 impl GameState {
+    /// Only a bump can change the zone in Indiana Jones (`seg4:0x74BA`). The original does
+    /// not look for a "change zone" after its other checks: the hero then only moves to the
+    /// cell of the command in his zone.
     fn finish(&mut self, game: &GameData, script: &ScriptRun, events: &mut Vec<Event>) {
         if script.entry == Some(EntryCheck::SecondLook) {
             self.replay = false;
@@ -1773,7 +1782,10 @@ impl GameState {
             self.show_found_item(item, at, events);
         }
         if yoda && self.next_check_of_yoda(game, script, events) {
-        } else if let Some(zone) = script.next_zone.filter(|_| !yoda) {
+        } else if let Some(zone) = script
+            .next_zone
+            .filter(|_| !yoda && script.trigger.bumped.is_some())
+        {
             self.change_zone(game, zone, events);
         } else if self.pass_tunnel(game, script, events) {
         } else if script.entry == Some(EntryCheck::Arrival) {
@@ -2041,6 +2053,16 @@ mod tests {
             .collect();
         assert_eq!(frames, expected);
         assert_eq!(ticks[12].state.world.hero.position, Position { x: 1, y: 1 });
+    }
+
+    #[test]
+    fn the_arrival_solves_the_far_end_of_a_tunnel() {
+        for (kind, solved) in [(7, true), (6, false)] {
+            let (game, mut start) = tunnel(true);
+            start.world.map.as_mut().unwrap().cells[0].kind = Some(kind);
+            let arrived = start.step(&game, Buttons::UP).state;
+            assert_eq!(arrived.world.map.unwrap().cells[0].solved, solved);
+        }
     }
 
     /// As the original tunnel of zone 17 in QEMU (`parity/tun17c.gdb`): zone 13 was not on

@@ -7,6 +7,8 @@
 //! and stops with a fault. The character numbers must have no gap: it uses them as places in
 //! its list (`seg3:0xB45A`).
 
+mod workshop;
+
 use std::collections::BTreeMap;
 
 use da_formats::action::{Action, Command};
@@ -88,6 +90,8 @@ const WEAPON_PLACE: u32 = 2;
 const MAP_PLACE: u32 = 5;
 const NEED_PLACE: u32 = 12;
 const SPECIAL_ITEM_PLACE: u32 = 11;
+/// The kinds that start disabled.
+const PLACES_OF_ITEMS: [u32; 4] = [ITEM_PLACE, CHARACTER_PLACE, WEAPON_PLACE, MAP_PLACE];
 
 const FIELD_SIDE: u16 = 18;
 const ROOM_SIDE: u16 = 9;
@@ -160,8 +164,9 @@ fn index(value: usize) -> u16 {
     u16::try_from(value).expect("a number of 16 bits")
 }
 
-fn argument(value: u16) -> i16 {
-    i16::try_from(value).expect("a script argument")
+const fn argument(value: u16) -> i16 {
+    assert!(value <= i16::MAX.unsigned_abs(), "a script argument");
+    value.cast_signed()
 }
 
 /// The item classes, each with its bit in the tile flags.
@@ -208,7 +213,7 @@ fn tile(number: u16) -> Tile {
             color(3, 3, 3),
             3,
         ),
-        LOCK | OPEN_LOCK | DESK => (flags::TRANSPARENT | flags::OBJECT, color(4, 2, 0), 1),
+        LOCK | OPEN_LOCK => (flags::TRANSPARENT | flags::OBJECT, color(4, 2, 0), 1),
         ROOF => (flags::TRANSPARENT | flags::ROOF, color(5, 1, 1), 1),
         MAP => (ITEM | flags::MAP, color(5, 5, 2), 6),
         MACHETE | PISTOL => (ITEM | flags::WEAPON, color(2, 3, 5), 6),
@@ -216,7 +221,7 @@ fn tile(number: u16) -> Tile {
         SPEAR | BOW => (ITEM | flags::WEAPON | flags::ENEMY, color(2, 3, 5), 6),
         MINT | MEDICINE | BANANAS => (ITEM | flags::HEALING, color(1, 5, 1), 6),
         TEQUILA => (ITEM | flags::HARMFUL, color(5, 0, 0), 6),
-        MARCUS => (PERSON | flags::STOPS_CHARACTERS, color(4, 0, 4), 4),
+        MARCUS | DESK => (PERSON | flags::FRIEND, color(4, 0, 4), 4),
         _ if HERO.contains(&number) || SWING.contains(&number) => {
             (PERSON | flags::STOPS_CHARACTERS, color(0, 1, 5), 4)
         }
@@ -454,7 +459,7 @@ impl Area {
             kind,
             x,
             y,
-            enabled: 1,
+            enabled: u16::from(!PLACES_OF_ITEMS.contains(&kind)),
             argument,
         });
     }
@@ -619,6 +624,7 @@ impl Zones {
         for number in 0..Self::FINDS {
             zones.find(number);
         }
+        workshop::build(&mut zones);
         zones
     }
 
@@ -647,8 +653,21 @@ impl Zones {
     }
 
     fn ends(&mut self) {
-        for (name, kind) in [("Won", zone_kinds::WON), ("Lost", zone_kinds::LOST)] {
-            self.0.push(Area::room(name.to_owned(), kind));
+        for (name, kind, condition) in [
+            ("Won", zone_kinds::WON, conditions::GAME_WON),
+            ("Lost", zone_kinds::LOST, conditions::GAME_LOST),
+        ] {
+            let mut area = Area::room(name.to_owned(), kind);
+            let (x, y) = (4, 4);
+            area.script(
+                "End",
+                vec![command(condition, &[])],
+                vec![command(
+                    instructions::PLACE_TILE,
+                    &[x, y, OBJECT_LAYER, argument(tiles::OPEN_LOCK)],
+                )],
+            );
+            self.0.push(area);
         }
     }
 

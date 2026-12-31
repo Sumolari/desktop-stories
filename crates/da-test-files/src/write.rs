@@ -205,7 +205,7 @@ fn hotspots(game: &GameData) -> Vec<u8> {
             data.u32(hotspot.kind);
             data.u16(hotspot.x);
             data.u16(hotspot.y);
-            data.u16(hotspot.enabled);
+            data.u16(1);
             data.u16(hotspot.argument.unwrap_or(NONE));
         }
     }

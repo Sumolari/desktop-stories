@@ -677,6 +677,7 @@ dependencies = [
  "da-pilot",
  "da-player",
  "da-test-data",
+ "da-test-files",
  "da-ui-host",
  "da-ui-model",
  "serde_json",

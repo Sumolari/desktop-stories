@@ -79,7 +79,10 @@ pub struct Hotspot {
     pub kind: u32,
     pub x: u16,
     pub y: u16,
-    /// 1 for every hotspot in the original data.
+    /// Not the word of the file, which is always 1: the programs do not use it. At the start,
+    /// the kind tells whether the hotspot is enabled and whether it has an argument
+    /// (`seg3:0x1526`, Yoda Stories 0x422140). The places of the items (kinds 0, 1, 2 and 5)
+    /// wait for the world generator or a script.
     pub enabled: u16,
     /// Depends on the kind; for some kinds it is a zone number.
     pub argument: Option<u16>,
@@ -333,12 +336,18 @@ impl<'a> Reader<'a> {
     pub(crate) fn hotspots(&mut self, count: usize) -> Result<Vec<Hotspot>, Error> {
         (0..count)
             .map(|_| {
+                let kind = self.u32()?;
+                let (x, y) = (self.u16()?, self.u16()?);
+                let _enabled = self.u16()?;
+                let argument = Some(self.u16()?).filter(|&value| value != NONE);
+                let has_argument =
+                    !matches!(kind, hotspot_kind::DOOR_OUT | hotspot_kind::TELEPORTER | 11);
                 Ok(Hotspot {
-                    kind: self.u32()?,
-                    x: self.u16()?,
-                    y: self.u16()?,
-                    enabled: self.u16()?,
-                    argument: Some(self.u16()?).filter(|&value| value != NONE),
+                    kind,
+                    x,
+                    y,
+                    enabled: u16::from(!matches!(kind, 0 | 1 | 2 | 5)),
+                    argument: argument.filter(|_| has_argument),
                 })
             })
             .collect()
@@ -408,6 +417,26 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn the_kind_of_a_hotspot_gives_its_state_at_the_start() {
+        let read = |kind: u32| {
+            let mut data = u16s(&[0, 1]);
+            data.extend(kind.to_le_bytes());
+            data.extend(u16s(&[4, 1, 1, 451, NONE]));
+            let hotspot = parse_hotspots(&data).unwrap()[&0][0];
+            (hotspot.enabled, hotspot.argument)
+        };
+        for kind in [0, 1, 2, 5] {
+            assert_eq!(read(kind), (0, Some(451)), "kind {kind}");
+        }
+        for kind in [3, 4, 6, 7, 8, 9, 12] {
+            assert_eq!(read(kind), (1, Some(451)), "kind {kind}");
+        }
+        for kind in [10, 11, 13] {
+            assert_eq!(read(kind), (1, None), "kind {kind}");
+        }
     }
 
     #[test]

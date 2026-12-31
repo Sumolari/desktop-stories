@@ -17,5 +17,8 @@ da-ui-host = { path = "../da-ui-host" }
 da-ui-model = { path = "../da-ui-model" }
 serde_json = "1"
 
+[dev-dependencies]
+da-test-files = { path = "../da-test-files" }
+
 [lints]
 workspace = true

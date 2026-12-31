@@ -52,6 +52,8 @@ pub(crate) fn cell_number(cell: usize) -> i32 {
 const HOTSPOT_KIND_HERO_CAN_ENTER: u32 = 12;
 /// The zone kind of a room: a step out of it is not possible (`seg3:0x17AA`).
 pub const ROOM_KIND: u16 = 8;
+/// The kind of the world cell at the far end of a tunnel or a vehicle.
+const FAR_END_KIND: u16 = 7;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Direction {
@@ -951,7 +953,8 @@ impl World {
     /// After a door, "change zone" or the game start (`seg4:0x02B9`), when the original is
     /// not in a replay (`+0x10C6`): in the last row of the world map that has a cell with
     /// the current zone, the first such cell becomes the current cell. A zone that is not
-    /// on the map, such as a room, keeps the current cell.
+    /// on the map, such as a room, keeps the current cell. The arrival solves the far end of
+    /// a tunnel or a vehicle (`seg4:0x0399`; Yoda Stories: 0x402AF0).
     pub(crate) fn find_current_cell(&mut self) {
         let zone = self.zone;
         let Some(map) = &mut self.map else {
@@ -965,7 +968,9 @@ impl World {
         if let Some(cell) = found {
             map.current = cell;
         }
-        yoda::solve_on_arrival(map);
+        if map.current_cell().kind == Some(FAR_END_KIND) {
+            map.current_cell_mut().solved = true;
+        }
     }
 
     /// A step out of the zone (`seg4:0x77BA` to `seg4:0x7DC2`). The target has exactly one

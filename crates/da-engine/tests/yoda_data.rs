@@ -1,14 +1,13 @@
 //! Checks against the original Yoda Stories files in `binary/`, which are not in the
 //! repository. Run them with `cargo test -- --ignored`.
 
+mod common;
+
 use da_engine::generator::{self, GeneratedWorld, Options, ZoneMemory};
 use da_engine::random::RandomGenerator;
 use da_engine::yoda::weapon;
-use da_engine::{
-    Buttons, CRand, Command, Event, GameState, MouseAction, MouseEvent, Point, Random, world_file,
-};
+use da_engine::{Buttons, CRand, Command, Event, GameState, Random, world_file};
 use da_formats::GameData;
-use std::time::Duration;
 
 fn load() -> GameData {
     let edition = da_test_data::YODA_SPANISH;
@@ -98,21 +97,7 @@ fn a_game_starts_on_dagobah_after_the_title() {
 #[ignore = "needs the original game files in binary/"]
 fn the_plays_go_as_in_the_original_program() {
     let data = load();
-    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/yoda_plays");
-    let plays: Vec<_> = std::fs::read_dir(folder)
-        .expect("the folder of the plays")
-        .map(|entry| entry.expect("a play").path())
-        .collect();
-    assert_ne!(plays.len(), 0);
-    std::thread::scope(|scope| {
-        for play in &plays {
-            let data = &data;
-            scope.spawn(move || {
-                let text = std::fs::read_to_string(play).expect("a play");
-                replay(data, &play.display().to_string(), &text);
-            });
-        }
-    });
+    common::for_each_play("yoda_plays", |name, play| replay(&data, name, play));
 }
 
 fn replay(data: &GameData, name: &str, play: &str) {
@@ -129,48 +114,17 @@ fn replay(data: &GameData, name: &str, play: &str) {
     options.history.recent_goals = (4..world.len()).map(value).collect();
     let mut zones = ZoneMemory::new(data);
     let generated = generator::generate(data, &mut zones, &options, world[3]..).expect("a world");
-    let mut state = GameState::start_world(data, &generated, &zones).expect("a start state");
-    state.set_tick_length(Duration::from_millis(140));
-    state.controls.repeat_delay = Duration::ZERO;
-
-    for (index, line) in lines.enumerate() {
-        let words: Vec<&str> = line.split(' ').collect();
-        let number = |index: usize| words[index].parse::<i32>().expect("a number");
-        let mouse = |action| {
-            let at = Point {
-                x: number(1),
-                y: number(2),
-            };
-            Command::Mouse(MouseEvent { action, at })
-        };
-        match words[0] {
-            "hold" => {
-                let buttons: Buttons = words[1].parse().expect("the names of buttons");
-                for _ in 0..number(2) {
-                    state = state.apply(data, Command::Tick(buttons)).state;
-                }
-            }
-            "press" => state = state.apply(data, mouse(MouseAction::LeftDown)).state,
-            "release" => state = state.apply(data, mouse(MouseAction::LeftUp)).state,
-            "move" => state = state.apply(data, mouse(MouseAction::Move)).state,
-            "scroll" => {
-                state.controls.inventory_scroll = u16::try_from(number(1)).expect("a row");
-            }
-            "leave" => state.controls.cursor = None,
-            "state" => {
-                let hero = state.world.hero.position;
-                let now = format!(
-                    "state {} {} {} {}",
-                    state.random.clone().rand(),
-                    state.world.zone,
-                    hero.x,
-                    hero.y
-                );
-                assert_eq!(now, line, "{name}, line {}", index + 2);
-            }
-            other => panic!("{name}: {other} is not a line of a play"),
-        }
-    }
+    let start = common::start(data, &generated, &zones);
+    common::replay(data, start, name, lines, |state| {
+        let hero = state.world.hero.position;
+        format!(
+            "state {} {} {} {}",
+            state.random.clone().rand(),
+            state.world.zone,
+            hero.x,
+            hero.y
+        )
+    });
 }
 
 /// Random keys in each zone: no rule of the engine stops, and each world file that the game

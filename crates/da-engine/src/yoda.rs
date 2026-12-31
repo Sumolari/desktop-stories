@@ -27,7 +27,6 @@ pub use characters::CharacterMind;
 pub(crate) use items::{carry_sound, equip, takes_any_cell};
 pub(crate) use score::score;
 pub(crate) use texts::with_names;
-pub(crate) use travel::solve_on_arrival;
 pub use travel::{SHIP_KINDS, hero_stays_out_of};
 
 /// The weapon items that the program tests (0x4097F0, 0x403BE0).

@@ -1075,18 +1075,21 @@ mod tests {
     }
 
     #[test]
-    fn change_zone_happens_after_the_check() {
+    fn change_zone_happens_after_the_check_of_a_bump() {
+        let bumps_into_the_wall =
+            || vec![command(c::BUMP_INTO, &[2, 1, i16::try_from(WALL).unwrap()])];
         let game = game_with(vec![
             action(
-                vec![command(c::ZONE_SET_UP, &[])],
+                bumps_into_the_wall(),
                 vec![command(i::CHANGE_ZONE, &[1, 1, 0])],
             ),
-            action(
-                vec![command(c::ZONE_SET_UP, &[])],
-                vec![command(i::SET_COUNTER, &[4])],
-            ),
+            action(bumps_into_the_wall(), vec![command(i::SET_COUNTER, &[4])]),
         ]);
-        let tick = start(&game).step(&game, Buttons::NONE);
+        let ticks = ready(&game).run(&game, std::iter::repeat_n(Buttons::RIGHT, 20));
+        let tick = ticks
+            .iter()
+            .find(|tick| tick.state.world.zone == 1)
+            .expect("the bump changes the zone");
         assert_eq!(tick.state.world.zone, 1);
         assert_eq!(tick.state.world.hero.position, Position { x: 1, y: 0 });
         let second_action = tick
@@ -1098,6 +1101,21 @@ mod tests {
             .iter()
             .position(|event| matches!(event, Event::ChangedZone { .. }));
         assert!(second_action.unwrap() < changed.unwrap());
+    }
+
+    /// As the original with the made-up files of `da-test-files` (QEMU, 2026-12-31).
+    #[test]
+    fn change_zone_of_a_standing_hero_only_moves_him() {
+        let to = Position { x: 1, y: 0 };
+        let game = game_with(vec![action(
+            vec![command(c::COUNTER_IS, &[0])],
+            vec![
+                command(i::CHANGE_ZONE, &[1, 1, 0]),
+                command(i::SET_COUNTER, &[1]),
+            ],
+        )]);
+        let after = ready(&game).step(&game, Buttons::NONE).state;
+        assert_eq!((after.world.zone, after.world.hero.position), (0, to));
     }
 
     #[test]
