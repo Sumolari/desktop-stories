@@ -99,7 +99,7 @@ problems: a demo does not look for them.
 All the native programs have a demo mode, also the release builds. The same player plays
 small random worlds, one after the other. The program picks one of the games that have their
 files, by chance, for each world. A game ends when the hero wins or dies, or after 60 000
-ticks (about 3 hours). Its end shows for 12 seconds. When the player knows nothing more to
+ticks (about 3 hours). The end of a won or lost game shows for 12 seconds. When the player knows nothing more to
 do, it forgets what it tried, and goes on.
 
 | Argument | Effect |
@@ -109,6 +109,7 @@ do, it forgets what it tried, and goes on.
 | `--demo-size SIZE` | `small` (without this argument), `medium`, `large` or `random` |
 | `--demo-seed NUMBER` | the world of this seed, again and again: 0 to 2147483647 |
 | `--demo-difficulty N` | 1 to 100; without it, the seed chooses the difficulty |
+| `--demo-ticks NUMBER` | the next game starts after this number of ticks, about 7 in a second: 1 to 60000 |
 | `--demo-record FOLDER` | each game gets its folder in FOLDER, for example `0003-yoda-1063047585`: number, game, seed |
 | `--replay FOLDER` | shows the game of one of these folders again in the program, at its own speed, then ends the program |
 

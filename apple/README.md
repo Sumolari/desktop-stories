@@ -111,7 +111,7 @@ world. With new game files, a new world starts. The rules are in `crates/da-ui-m
 ## Demo mode
 
 With `--demo` (and `--demo-game`, `--demo-size`, `--demo-seed`, `--demo-difficulty`,
-`--demo-record`) or `--replay FOLDER`, the app plays by itself, in all builds and on
+`--demo-ticks`, `--demo-record`) or `--replay FOLDER`, the app plays by itself, in all builds and on
 all the platforms (`apple/Common/Demo.swift`). See `crates/da-playtest/README.md`.
 
 ## Play test (macOS)

@@ -9,14 +9,15 @@ use da_frontend::WORLD_SIZES;
 use crate::plan::game_of_name;
 use crate::{Plan, Speed};
 
-/// The ticks of one game: about 3 hours. Of the worlds that the player won in tests of both
+/// The most ticks of one game: about 3 hours. Of the worlds that the player won in tests of both
 /// games, the longest took 41 201 ticks (2026-12-30).
-pub(crate) const TICK_LIMIT: u64 = 60_000;
+const TICK_LIMIT: u64 = 60_000;
 
 const GAME: &str = "--demo-game";
 const SIZE: &str = "--demo-size";
 const SEED: &str = "--demo-seed";
 const DIFFICULTY: &str = "--demo-difficulty";
+const TICKS: &str = "--demo-ticks";
 
 const SMALL: u16 = *WORLD_SIZES.start();
 const SIZES: [(&str, WorldSize); 4] = [
@@ -34,6 +35,8 @@ pub struct DemoOptions {
     /// All the games then have this seed.
     pub seed: Option<i32>,
     pub difficulty: Option<u16>,
+    /// The next game starts after this number of ticks, also when the world is not at its end.
+    pub ticks: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,13 +55,13 @@ impl Default for WorldSize {
 
 impl DemoOptions {
     /// The arguments of the programs that set an option. Each needs a value.
-    pub const FLAGS: [&str; 4] = [GAME, SIZE, SEED, DIFFICULTY];
+    pub const FLAGS: [&str; 5] = [GAME, SIZE, SEED, DIFFICULTY, TICKS];
 
     pub(crate) fn plan(&self, game: &GameData, seed: i32) -> Plan {
         let plan = Plan::of_seed(game.kind, seed, Speed::Real);
         Plan {
             language: game.language,
-            tick_limit: TICK_LIMIT,
+            tick_limit: self.tick_limit(),
             looks_around: false,
             world_size: match self.size {
                 WorldSize::Always(size) => size,
@@ -67,6 +70,10 @@ impl DemoOptions {
             difficulty: self.difficulty.unwrap_or(plan.difficulty),
             ..plan
         }
+    }
+
+    pub(crate) fn tick_limit(&self) -> u64 {
+        self.ticks.unwrap_or(TICK_LIMIT)
     }
 
     /// Reads arguments of a program: flags of [`Self::FLAGS`] with their values.
@@ -98,6 +105,7 @@ impl DemoOptions {
             }
             SEED => self.seed = Some(number(value, 0..=i32::MAX)?),
             DIFFICULTY => self.difficulty = Some(number(value, MIN_DIFFICULTY..=MAX_DIFFICULTY)?),
+            TICKS => self.ticks = Some(number(value, 1..=TICK_LIMIT)?),
             _ => return Err(format!("for one of {}", Self::FLAGS.join(", "))),
         }
         Ok(())
@@ -122,6 +130,7 @@ mod tests {
             DemoOptions::read([
                 (SEED, "42"),
                 (DIFFICULTY, "80"),
+                (TICKS, "500"),
                 (GAME, "yoda"),
                 (SIZE, "large")
             ]),
@@ -130,6 +139,7 @@ mod tests {
                 size: WorldSize::Always(3),
                 seed: Some(42),
                 difficulty: Some(80),
+                ticks: Some(500),
             })
         );
         assert_eq!(DemoOptions::read([]), Ok(DemoOptions::default()));
@@ -143,6 +153,7 @@ mod tests {
             (SEED, "-1", "from 0 to 2147483647"),
             (SEED, "x", "from 0 to 2147483647"),
             (DIFFICULTY, "0", "from 1 to 100"),
+            (TICKS, "0", "from 1 to 60000"),
             ("--demo-color", "red", "--demo-game"),
         ] {
             let error = DemoOptions::read([(flag, value)]).expect_err(value);

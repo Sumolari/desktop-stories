@@ -170,6 +170,48 @@ mod tests {
 
     #[test]
     #[ignore = "needs the original game files in binary/"]
+    fn a_demo_with_few_ticks_starts_the_next_game_soon() {
+        let name = format!("da-playtest-demo-ticks-{}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        for (edition, game_kind) in [
+            (da_test_data::INDY_ENGLISH, GameKind::Indy),
+            (da_test_data::YODA_ENGLISH, GameKind::Yoda),
+        ] {
+            let folder = folder.join(format!("{game_kind:?}"));
+            let options = DemoOptions {
+                ticks: Some(200),
+                ..DemoOptions::default()
+            };
+            let mut host = ui();
+            let mut game = game_of(edition).expect("the game");
+            let games = vec![game_kind];
+            let mut now = Duration::ZERO;
+            let mut demo =
+                Demo::start_exact(&mut game, games, Some(&folder), options, now).expect("a demo");
+            // Two games of 200 ticks of 0.14 s, with time to read, and a part of the third.
+            for _ in 0..60 * 240 {
+                now += Duration::from_nanos(16_666_667);
+                demo.frame(&mut host, &mut game, now);
+            }
+            drop(demo);
+            let mut folders: Vec<_> = fs::read_dir(&folder)
+                .expect("the records")
+                .map(|entry| entry.expect("a record").path())
+                .collect();
+            folders.sort();
+            assert!(folders.len() > 2, "{folders:?}");
+            for folder in &folders[..2] {
+                let result = fs::read_to_string(folder.join(files::RESULT)).expect("a result");
+                let result = PlayResult::from_text(&result).expect("a good result");
+                assert_eq!((result.ending, result.ticks), (Ending::Limit, 200));
+                replay(folder, &[]).expect("the same play");
+            }
+        }
+        fs::remove_dir_all(folder).expect("the folder of the test");
+    }
+
+    #[test]
+    #[ignore = "needs the original game files in binary/"]
     fn a_demo_of_one_seed_plays_its_world_again_and_each_record_gives_the_same_play() {
         let name = format!("da-playtest-demo-{}", std::process::id());
         let folder = std::env::temp_dir().join(name);

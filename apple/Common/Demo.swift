@@ -2,8 +2,8 @@ import Foundation
 
 /// The arguments with which the app plays by itself, in all builds (crates/da-pilot):
 /// - `--demo`: a computer player plays small random worlds of the games, one after the other;
-/// - `--demo-game GAME`, `--demo-size SIZE`, `--demo-seed NUMBER`, `--demo-difficulty N`: the
-///   same with these worlds;
+/// - `--demo-game GAME`, `--demo-size SIZE`, `--demo-seed NUMBER`, `--demo-difficulty N`,
+///   `--demo-ticks NUMBER`: the same with these worlds;
 /// - `--demo-record FOLDER`: the same as `--demo`, with a record of each game in FOLDER;
 /// - `--replay FOLDER`: the game of one record again.
 ///

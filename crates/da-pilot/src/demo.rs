@@ -10,7 +10,6 @@ use da_ui_host::UiHost;
 use da_ui_model::layout::Viewport;
 
 use crate::checks::state_hash;
-use crate::demo_options::TICK_LIMIT;
 use crate::hands::{Hands, event_of, press, scroll_text_down};
 use crate::mind::{Answer, Mind};
 use crate::pilot::STATE_TICKS;
@@ -196,7 +195,12 @@ impl Demo {
         self.frames += 1;
         let changed = host.frame(play, self.time);
         if let Some((ending, since)) = self.ending {
-            if self.time >= since + AFTER_END {
+            // At the tick limit, there is no end to see.
+            let shows_for = match ending {
+                Ending::Limit => Duration::ZERO,
+                _ => AFTER_END,
+            };
+            if self.time >= since + shows_for {
                 self.finish(ending, play);
                 self.start_next(play);
             }
@@ -277,7 +281,7 @@ impl Demo {
         if self.decided == Some(tick) {
             return;
         }
-        if tick >= TICK_LIMIT {
+        if tick >= self.options.tick_limit() {
             self.end(Ending::Limit, host, play);
             return;
         }

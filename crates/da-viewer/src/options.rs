@@ -17,6 +17,8 @@ game-folder            the folder with the files of the original game
 --demo-size SIZE       a demo with worlds of this size: small, medium, large or random
 --demo-seed NUMBER     a demo of the world of this seed, again and again
 --demo-difficulty N    a demo with this difficulty, from 1 to 100
+--demo-ticks NUMBER    a demo that starts the next game after this number of ticks, about
+                       7 in a second
 --demo-record FOLDER   a demo that keeps a record of each game in FOLDER
 --replay FOLDER        show the game of a record (a folder in the FOLDER of --demo-record)
 Debug builds only:
