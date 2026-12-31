@@ -87,6 +87,9 @@ targets:
   DeskAdv-iOS:
     templates: [App]
     platform: iOS
+    configFiles:
+      Debug: Signing.xcconfig
+      Release: Signing.xcconfig
     # The UIKit host of the Rust UI.
     sources: [iOS, UIKitCommon, AppIcon.icon]
     # XcodeGen writes this file; Xcode adds the keys of the INFOPLIST_KEY settings.
@@ -115,8 +118,6 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "both-leather both-night both-violet both-two-worlds both-letter indy-leather indy-open-band indy-cream indy-frosted indy-night indy-jungle indy-teal indy-flat yoda-light yoda-glow yoda-stars yoda-stars-glow yoda-night yoda-violet yoda-ice yoda-one-blade"
         DA_ICLOUD_ENTITLEMENTS_YES: iOS/DeskAdv.entitlements
-        # The one team of the developer account (an individual team).
-        DEVELOPMENT_TEAM: YOUR_TEAM_ID
         TARGETED_DEVICE_FAMILY: "1,2"
         SUPPORTS_MACCATALYST: NO
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
@@ -132,6 +133,9 @@ targets:
   DeskAdv-tvOS:
     templates: [App]
     platform: tvOS
+    configFiles:
+      Debug: Signing.xcconfig
+      Release: Signing.xcconfig
     # The UIKit host of the Rust UI.
     sources: [tvOS, UIKitCommon]
     info:
@@ -143,7 +147,6 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: is.llu.desktop-stories
-        DEVELOPMENT_TEAM: YOUR_TEAM_ID
         DA_ICLOUD_ENTITLEMENTS_YES: tvOS/DeskAdv.entitlements
         # The brand assets of tvOS/Assets.xcassets: the icon in 3 layers (400x240 and the
         # 1280x768 of the App Store) and the Top Shelf images (1920x720, 2320x720). The

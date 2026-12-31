@@ -16,6 +16,8 @@ binary
 
 # Apple app: the Rust core, the bindings and the Xcode project are made by da-apple
 /apple/build
+# The signing team of the developer (apple/README.md).
+/apple/Local.xcconfig
 /apple/Generated/
 /apple/DeskAdv.xcodeproj/
 /apple/iOS/Info.plist

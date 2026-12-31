@@ -62,8 +62,9 @@ The app does not include the files of the original game.
   sound and help files. The packed files (`desktop.da_`, `deskadv.ex_`) work too.
 - The player can change the files: Settings, Game files, Change files. The new files replace
   all the files of the copy. The copy wins over the files of a debug build.
-- tvOS has no file picker. On tvOS, use a debug build. "Guardar Mundo" writes into the
-  `Saves` folder of the app, and "Abrir Mundo" opens the newest file of that folder.
+- tvOS has no file box. Without game files, the app shows an address and a code: open the
+  address on a device in the same network to add the files (`crates/da-file-server`). Later,
+  Share files in the settings does the same, also for the saved games.
 - tvOS gives an app only its Caches folder for files, and the system can empty it when it
   needs room: then the options and the saves go.
 - To test the question for the files in a debug build, give it the argument
@@ -160,8 +161,15 @@ persons, sign them with a Developer ID certificate and notarize them.
 
 ## Signing
 
-The iOS and tvOS apps use the team `YOUR_TEAM_ID` (`DEVELOPMENT_TEAM` in `project.yml`),
-with automatic signing. `da-apple build` builds for the simulators, without signing.
+The iOS and tvOS apps have automatic signing. For a build for a device, write the ID of your
+team (<https://developer.apple.com/account>, Membership details) into `apple/Local.xcconfig`.
+Git ignores this file:
+
+```
+DEVELOPMENT_TEAM = YOUR_TEAM_ID
+```
+
+`da-apple build` builds for the simulators, without signing, and does not need the file.
 
 ## Apple TV device
 
