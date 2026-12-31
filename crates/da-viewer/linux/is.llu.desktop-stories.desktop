@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Desktop Stories
+Exec=desktop-stories
+Icon=is.llu.desktop-stories
+Categories=Game;AdventureGame;
+Terminal=false
+StartupWMClass=is.llu.desktop-stories

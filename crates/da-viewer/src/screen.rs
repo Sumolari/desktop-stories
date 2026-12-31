@@ -16,6 +16,9 @@ use tiny_skia::Pixmap;
 use crate::place::Place;
 
 pub const TITLE: &str = "Desktop Stories";
+/// The Linux desktops find the name and the icon of the window in the desktop entry with this
+/// name (`linux/`, installed by `tools/linux/install.sh`).
+pub const APP_ID: &str = "is.llu.desktop-stories";
 /// The first size of the window in points, as in the macOS app.
 const FIRST_SIZE: (f64, f64) = (1100.0, 804.0);
 /// The part of the free screen that the first window takes at most: the rest is for its
@@ -297,4 +300,23 @@ pub fn whole(size: f64) -> u32 {
 
 fn rect(rect: &IntRect) -> Rect {
     Rect::new(rect.x, rect.y, rect.width, rect.height)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{APP_ID, TITLE};
+
+    #[test]
+    fn the_desktop_entry_has_the_name_and_the_identifier_of_the_window() {
+        let file = format!("{}/linux/{APP_ID}.desktop", env!("CARGO_MANIFEST_DIR"));
+        let entry = std::fs::read_to_string(file).expect("the entry with the name of the app");
+        for (key, value) in [
+            ("Name", TITLE),
+            ("Icon", APP_ID),
+            ("StartupWMClass", APP_ID),
+        ] {
+            let line = format!("{key}={value}");
+            assert!(entry.lines().any(|other| other == line), "{line}");
+        }
+    }
 }

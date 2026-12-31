@@ -60,6 +60,11 @@ fn run() -> Result<(), Box<dyn Error>> {
     sdl3::hint::set("SDL_PEN_TOUCH_EVENTS", "0");
     // The click that activates the window also presses the button under it.
     sdl3::hint::set("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1");
+    sdl3::set_app_metadata(
+        Some(screen::TITLE),
+        Some(env!("CARGO_PKG_VERSION")),
+        Some(screen::APP_ID),
+    )?;
     let sdl = sdl3::init()?;
     let mut events = sdl.event_pump()?;
     let data_folder = match &options.data_folder {
