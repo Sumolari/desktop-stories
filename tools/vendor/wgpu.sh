@@ -19,7 +19,7 @@ commit=c1581b33f57e9fa48a2fa9dcaa2f7d367abd4951
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 dir="$root/vendor/wgpu"
 patch="$root/vendor/wgpu.patch"
-applied="$dir/.git/desktop-adventures.patch"
+applied="$dir/.git/desktop-stories.patch"
 
 if [ -d "$dir/.git" ] && [ "$(git -C "$dir" rev-parse HEAD)" = "$commit" ]; then
   if [ -f "$applied" ] && cmp -s "$patch" "$applied"; then

@@ -25,7 +25,7 @@ index 3d96ba9..1bde4ef 100644
 -    let tier1_mac =
 -        os_type == super::OsType::Macos && argument_buffers == Some(MTLArgumentBuffersTier::Tier1);
 -    !is_virtual && !tier1_mac
-+    // Desktop Adventures (its vendor/wgpu.patch): no ICB probe and no ICB lowering.
++    // Desktop Stories (its vendor/wgpu.patch): no ICB probe and no ICB lowering.
 +    let _ = (is_virtual, os_type, argument_buffers);
 +    false
  }

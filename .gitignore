@@ -19,7 +19,7 @@ binary
 # The signing team of the developer (apple/README.md).
 /apple/Local.xcconfig
 /apple/Generated/
-/apple/DeskAdv.xcodeproj/
+/apple/DesktopStories.xcodeproj/
 /apple/iOS/Info.plist
 /apple/macOS/Info.plist
 /apple/tvOS/Info.plist

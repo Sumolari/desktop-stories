@@ -24,7 +24,7 @@ These parts are made by the build, and git does not keep them:
 - `apple/build/DaFFI.xcframework`: the static libraries of the core, with the C header
   and module map of the bindings.
 - `apple/Generated/da_ffi.swift`: the Swift side of the bindings.
-- `apple/DeskAdv.xcodeproj`: the Xcode project.
+- `apple/DesktopStories.xcodeproj`: the Xcode project.
 - `apple/iOS/Info.plist`: the Info.plist of the iOS app, which XcodeGen writes from
   `project.yml`.
 
@@ -181,7 +181,7 @@ development shell, build the debug app for the device, install it and start it:
 ```sh
 cd apple
 device="$(xcrun devicectl list devices | awk '/AppleTV/ && /physical/' | grep -oE '[0-9a-f]{40}')"
-xcodebuild -quiet -project DeskAdv.xcodeproj -scheme DeskAdv-tvOS -configuration Debug \
+xcodebuild -quiet -project DesktopStories.xcodeproj -scheme DesktopStories-tvOS -configuration Debug \
   -destination "id=$device" -derivedDataPath build/DerivedData \
   -allowProvisioningUpdates -allowProvisioningDeviceRegistration build
 xcrun devicectl device install app --device "$device" \

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The Apple app (apple/README.md). Subcommands:
 #   core               build the Rust core and the Swift bindings (build-core.sh)
-#   project            make apple/DeskAdv.xcodeproj from apple/project.yml (XcodeGen)
+#   project            make apple/DesktopStories.xcodeproj from apple/project.yml (XcodeGen)
 #   build [PLATFORM]   build the app without signing (so without iCloud); PLATFORM is ios, tvos, macos or all
 #   release            build the release apps of macOS: universal, arm64 and x86_64
 #   playtest           build the macOS app for the play test (crates/da-playtest)
@@ -24,7 +24,7 @@ project() {
 
 build() {
   local scheme="$1" destination="$2"
-  xcode /usr/bin/xcodebuild -quiet -project "$apple/DeskAdv.xcodeproj" -scheme "$scheme" \
+  xcode /usr/bin/xcodebuild -quiet -project "$apple/DesktopStories.xcodeproj" -scheme "$scheme" \
     -configuration Debug -destination "$destination" \
     -derivedDataPath "${3:-$apple/build/DerivedData}" \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO DA_ICLOUD=NO build
@@ -38,7 +38,7 @@ playtest() {
   [ "$(uname -m)" = arm64 ] || TARGETS=x86_64-apple-darwin
   trap 'PROFILE=release "$root/tools/apple/build-core.sh"' EXIT
   PROFILE=playtest "$core"
-  build DeskAdv-macOS "platform=macOS,arch=$(uname -m)" "$apple/build/playtest"
+  build DesktopStories-macOS "platform=macOS,arch=$(uname -m)" "$apple/build/playtest"
   ls -d "$apple"/build/playtest/Build/Products/Debug/*.app/Contents/MacOS/*
 }
 
@@ -48,7 +48,7 @@ release_macos() {
   local out="$apple/build/release" archive="$apple/build/release/macOS.xcarchive"
   rm -rf "$out"
   mkdir -p "$out"
-  xcode /usr/bin/xcodebuild -quiet -project "$apple/DeskAdv.xcodeproj" -scheme DeskAdv-macOS \
+  xcode /usr/bin/xcodebuild -quiet -project "$apple/DesktopStories.xcodeproj" -scheme DesktopStories-macOS \
     -configuration Release -destination "generic/platform=macOS" \
     -derivedDataPath "$apple/build/DerivedData" -archivePath "$archive" archive
   local app name
@@ -72,15 +72,15 @@ case "${1:-}" in
   project) project ;;
   build)
     [ -d "$apple/build/DaFFI.xcframework" ] || "$root/tools/apple/build-core.sh"
-    [ -d "$apple/DeskAdv.xcodeproj" ] || project
+    [ -d "$apple/DesktopStories.xcodeproj" ] || project
     case "${2:-all}" in
-      ios) build DeskAdv-iOS "generic/platform=iOS Simulator" ;;
-      tvos) build DeskAdv-tvOS "generic/platform=tvOS Simulator" ;;
-      macos) build DeskAdv-macOS "generic/platform=macOS" ;;
+      ios) build DesktopStories-iOS "generic/platform=iOS Simulator" ;;
+      tvos) build DesktopStories-tvOS "generic/platform=tvOS Simulator" ;;
+      macos) build DesktopStories-macOS "generic/platform=macOS" ;;
       all)
-        build DeskAdv-iOS "generic/platform=iOS Simulator"
-        build DeskAdv-tvOS "generic/platform=tvOS Simulator"
-        build DeskAdv-macOS "generic/platform=macOS"
+        build DesktopStories-iOS "generic/platform=iOS Simulator"
+        build DesktopStories-tvOS "generic/platform=tvOS Simulator"
+        build DesktopStories-macOS "generic/platform=macOS"
         ;;
       *) echo "da-apple: unknown platform ${2}" >&2; exit 2 ;;
     esac
@@ -95,8 +95,8 @@ case "${1:-}" in
     playtest
     ;;
   open)
-    [ -d "$apple/DeskAdv.xcodeproj" ] || project
-    open "$apple/DeskAdv.xcodeproj"
+    [ -d "$apple/DesktopStories.xcodeproj" ] || project
+    open "$apple/DesktopStories.xcodeproj"
     ;;
   *)
     sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'

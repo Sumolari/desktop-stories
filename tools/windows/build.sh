@@ -15,7 +15,7 @@ profile="${PROFILE:-release}"
 
 # The build script of sdl3-sys does not find its library in a path with spaces, so Cargo gets
 # the target folder through a link without spaces.
-link="${XDG_CACHE_HOME:-$HOME/.cache}/deskadv/windows-target"
+link="${XDG_CACHE_HOME:-$HOME/.cache}/desktop-stories/windows-target"
 mkdir -p "$root/target/windows" "$(dirname "$link")"
 ln -sfn "$root/target/windows" "$link"
 
