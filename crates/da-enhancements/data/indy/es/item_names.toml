@@ -3,6 +3,14 @@
 # the bubbles find the item here, and show the name as an item mention.
 
 [[item]]
+name = "Cráneo de Cristal" # Cráneo Cristal
+tile = 451
+
+[[item]]
+name = "Calendario de Roca" # Calendario Roca
+tile = 439
+
+[[item]]
 name = "MEDALLA DE SERPIENTE" # Medalla Serpie.
 tile = 100
 

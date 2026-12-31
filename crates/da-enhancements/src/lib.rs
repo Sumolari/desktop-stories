@@ -6,7 +6,8 @@
 //! - `speakers.toml`: the faces of the speakers of the journal.
 //! - `en/names.toml`: the names of the speakers.
 //! - `en/locks.toml`: the request and thanks texts of the lock puzzles.
-//! - `en/item_names.toml`: the other names of items in the texts.
+//! - `en/item_names.toml`: the names of items in the texts: the other names, and the words
+//!   that are not an item.
 //! - `es/text_corrections.toml`: the corrections of wrong translations in the texts.
 //!
 //! A language folder has only the files that the game needs in that language.
@@ -45,14 +46,14 @@ pub struct Speakers {
     pub cell_speakers: Vec<CellSpeaker>,
 }
 
-/// The ways to write the name of a person that are not words in capitals ("C3PO"), with the
-/// tile of the face.
+/// The ways to write the name of a person or an item that are not words in capitals ("C3PO"),
+/// with the tile of the face or the item.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WrittenNames {
     pub tile: u16,
     pub names: Vec<String>,
-    /// Phrases in which a name is not this person: "R2 unit" is a type of droid.
+    /// Phrases in which a name has another meaning: "R2 unit" is a type of droid.
     #[serde(default)]
     pub not_in: Vec<String>,
 }
@@ -139,7 +140,7 @@ struct Locks {
     lock: Vec<LockTexts>,
 }
 
-/// An other name of an item in the texts, in capitals.
+/// An other name of an item in the texts: it counts as it is written here and in capitals.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ItemName {
@@ -147,11 +148,17 @@ pub struct ItemName {
     pub tile: u16,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ItemNames {
-    #[serde(default)]
-    item: Vec<ItemName>,
+/// The names of items in the texts of one language.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ItemNames {
+    /// Tile names that are also usual words of the language: only the name in capitals is the
+    /// item.
+    pub only_in_capitals: Vec<String>,
+    /// Phrases in which a tile name is not the item.
+    pub not_in: Vec<String>,
+    #[serde(rename = "item")]
+    pub others: Vec<ItemName>,
 }
 
 /// A correction of the texts of one action of a zone: `to` in place of `from`.
@@ -177,7 +184,7 @@ pub struct Enhancements {
     pub speakers: Speakers,
     pub tile_names: Vec<TileName>,
     pub locks: Vec<LockTexts>,
-    pub item_names: Vec<ItemName>,
+    pub item_names: ItemNames,
     pub text_corrections: Vec<TextCorrection>,
 }
 
@@ -213,6 +220,7 @@ macro_rules! yoda_files {
     ($folder:literal) => {
         Files {
             names: include_str!(concat!("../data/yoda/", $folder, "/names.toml")),
+            item_names: include_str!(concat!("../data/yoda/", $folder, "/item_names.toml")),
             ..NO_FILES
         }
     };
@@ -297,7 +305,7 @@ fn parse(speakers: &str, files: Files) -> Result<Enhancements, toml::de::Error> 
         speakers: toml::from_str(speakers)?,
         tile_names: toml::from_str::<Names>(files.names)?.tile_names,
         locks: toml::from_str::<Locks>(files.locks)?.lock,
-        item_names: toml::from_str::<ItemNames>(files.item_names)?.item,
+        item_names: toml::from_str(files.item_names)?,
         text_corrections: toml::from_str::<TextCorrections>(files.text_corrections)?.correction,
     })
 }
@@ -326,9 +334,13 @@ mod tests {
             assert!(unique(&aliases));
             let locks: Vec<u16> = data.locks.iter().map(|lock| lock.puzzle).collect();
             assert!(unique(&locks));
-            let names: Vec<&str> = data.item_names.iter().map(|item| &*item.name).collect();
+            let names: Vec<&str> = data
+                .item_names
+                .others
+                .iter()
+                .map(|item| &*item.name)
+                .collect();
             assert!(unique(&names));
-            assert!(names.iter().all(|name| **name == name.to_uppercase()));
             assert!(tiles.iter().all(|tile| !speakers.hero_tiles.contains(tile)));
             assert!(
                 data.locks

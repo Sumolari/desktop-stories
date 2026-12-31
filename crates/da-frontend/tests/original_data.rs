@@ -945,3 +945,34 @@ fn the_droids_of_the_spanish_yoda_stories_have_their_corrected_names() {
         );
     }
 }
+
+/// The texts write an item as the inventory does ("Thanks for the Beamdrill."), but a usual
+/// word of the language is not an item.
+#[test]
+#[ignore = "needs the original game files in binary/"]
+fn the_texts_name_items_as_the_inventory_does() {
+    let tile = |edition: da_test_data::Edition, name: &str| {
+        let game =
+            GameData::from_bytes(&edition.read(edition.data), &edition.read(edition.program))
+                .expect("game data");
+        let play = Play::new(game, 0);
+        let mut written = play.written_names().iter();
+        written
+            .find(|item| item.names.iter().any(|other| other == name))
+            .map(|item| item.tile)
+    };
+    for (edition, name, expected) in [
+        (da_test_data::INDY_ENGLISH, "Aztec Sword", Some(457)),
+        (da_test_data::INDY_SPANISH, "Calendario de Roca", Some(439)),
+        (da_test_data::INDY_SPANISH, "Cráneo de Cristal", Some(451)),
+        (da_test_data::YODA_ENGLISH, "Beamdrill", Some(457)),
+        (da_test_data::YODA_GERMAN, "Strahlenbohrer", Some(457)),
+        (da_test_data::YODA_GERMAN, "Schlüssel", None),
+        (da_test_data::YODA_FRENCH, "Passe", None),
+        (da_test_data::YODA_PORTUGUESE, "Chave Magnética", Some(1231)),
+        (da_test_data::YODA_JAPANESE, "コムリンク", Some(503)),
+        (da_test_data::YODA_JAPANESE, "鍵", None),
+    ] {
+        assert_eq!(tile(edition, name), expected, "{edition:?}: {name}");
+    }
+}

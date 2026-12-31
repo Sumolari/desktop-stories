@@ -156,11 +156,12 @@ const END_MARK: char = '\u{10_FFFD}';
 
 /// `text` with the item mentions marked, for the text functions of the bubble and the
 /// journal: each item placeholder becomes `placeholder` (it stays when `placeholder` is
-/// `None`), each name of `written_names` ("C3PO") becomes the mention of that person, and each run of words in capitals ([`caps_runs`]) that is the name of an item or
-/// a person (`mention_named`) becomes the mention of that item or person, with the words of the text (answer
-/// G2: "CRÁNEO DE CRISTAL" stays, also when the item is "Cráneo Cristal"). A
-/// marked mention is the placeholder, a private use `char` with the tile (none for an
-/// unknown item), the name, and [`END_MARK`].
+/// `None`), each name of `written_names` ("C3PO", "Comlink") becomes the mention of that person or
+/// item, and each run of words in capitals ([`caps_runs`]) that is the name of an item or a person
+/// (`mention_named`) becomes the mention of that item or person, with the words of the text
+/// (answer G2: "CRÁNEO DE CRISTAL" stays, also when the item is "Cráneo Cristal"). A marked
+/// mention is the placeholder, a private use `char` with the tile (none for an unknown item), the
+/// name, and [`END_MARK`].
 #[must_use]
 pub fn mark(
     text: &str,
@@ -182,11 +183,18 @@ pub fn mark(
     };
     let mut named = written(text, written_names);
     for run in caps_runs(text) {
-        let free = named
-            .iter()
-            .all(|(other, _)| run.end <= other.start || other.end <= run.start);
-        if let Some(tile) = mention_named(&text[run.clone()]).filter(|_| free) {
-            named.push((run, tile));
+        let found = [run.clone(), without_single_letters(text, run)]
+            .into_iter()
+            .find_map(|name| Some((name.clone(), mention_named(&text[name])?)));
+        if let Some((name, tile)) = found {
+            // The full name in capitals comes before a shorter written name in it.
+            named.retain(|(other, _)| other.start < name.start || name.end < other.end);
+            if named
+                .iter()
+                .all(|(other, _)| name.end <= other.start || other.end <= name.start)
+            {
+                named.push((name, tile));
+            }
         }
     }
     named.sort_unstable_by_key(|(range, _)| range.start);
@@ -204,28 +212,49 @@ pub fn mark(
     marked
 }
 
+/// `run` of `text` with no word of one letter at its start and its end: "RED KEY CARD I found".
+fn without_single_letters(text: &str, run: Range<usize>) -> Range<usize> {
+    let words = text[run.clone()].split(' ');
+    let is_short = |word: &&str| word.chars().nth(1).is_none();
+    let length = |word: &str| word.len() + 1;
+    let start: usize = words.clone().take_while(is_short).map(length).sum();
+    let end: usize = words.rev().take_while(is_short).map(length).sum();
+    if start + end < run.len() {
+        run.start + start..run.end - end
+    } else {
+        run
+    }
+}
+
 /// The places of `names` in `text` as full words, with the tiles of the people. Where two names
 /// start at one place, the longer one counts. A name in one of its `not_in` phrases does not.
 fn written(text: &str, names: &[WrittenNames]) -> Vec<(Range<usize>, u16)> {
     let mut found: Vec<(Range<usize>, u16)> = Vec::new();
+    let present: Vec<(&str, &WrittenNames)> = names
+        .iter()
+        .flat_map(|named| named.names.iter().map(move |name| (name.as_str(), named)))
+        .filter(|(name, _)| text.contains(name))
+        .collect();
+    if present.is_empty() {
+        return found;
+    }
     for (start, _) in text.char_indices() {
         if found.last().is_some_and(|(last, _)| start < last.end)
             || text[..start].chars().next_back().is_some_and(joins_a_word)
         {
             continue;
         }
-        let longest = names
+        let longest = present
             .iter()
-            .flat_map(|person| person.names.iter().map(move |name| (name, person)))
-            .filter(|(name, person)| {
+            .filter(|(name, named)| {
                 text[start..]
-                    .strip_prefix(name.as_str())
+                    .strip_prefix(name)
                     .is_some_and(|rest| !rest.starts_with(joins_a_word))
-                    && !is_in_a_phrase(text, start..start + name.len(), &person.not_in)
+                    && !is_in_a_phrase(text, start..start + name.len(), &named.not_in)
             })
             .max_by_key(|(name, _)| name.len());
-        if let Some((name, person)) = longest {
-            found.push((start..start + name.len(), person.tile));
+        if let Some((name, named)) = longest {
+            found.push((start..start + name.len(), named.tile));
         }
     }
     found
@@ -373,6 +402,42 @@ mod tests {
         assert_eq!(found("Threepio's BODY"), [droid("Threepio")]);
         assert_eq!(found("C-3POのパーツを"), [droid("C-3PO")]);
         assert_eq!(found("XC3POx"), []);
+    }
+
+    #[test]
+    fn a_single_letter_next_to_a_name_in_capitals_is_not_a_part_of_it() {
+        let mention_named = |name: &str| match name {
+            "KEY CARD" => Some(1),
+            "PLAN B" => Some(2),
+            _ => None,
+        };
+        let found = |text: &str| -> Vec<String> {
+            marked(&mark(text, None, &mention_named, &[]))
+                .into_iter()
+                .map(|(_, mention)| mention.name)
+                .collect()
+        };
+        assert_eq!(found("this KEY CARD I found"), ["KEY CARD"]);
+        assert_eq!(found("A KEY CARD! PLAN B"), ["KEY CARD", "PLAN B"]);
+        assert_eq!(found("I A"), [""; 0]);
+        assert_eq!(found("RED KEY CARD I"), [""; 0]);
+    }
+
+    #[test]
+    fn a_full_name_in_capitals_comes_before_a_shorter_written_name() {
+        let cell = [WrittenNames {
+            tile: 1,
+            names: vec!["CARD".to_owned()],
+            not_in: Vec::new(),
+        }];
+        let mention_named = |name: &str| (name == "KEY CARD").then_some(2);
+        let tiles = |text: &str| -> Vec<Option<u16>> {
+            marked(&mark(text, None, &mention_named, &cell))
+                .into_iter()
+                .map(|(_, mention)| mention.tile)
+                .collect()
+        };
+        assert_eq!(tiles("a KEY CARD, a CARD"), [Some(2), Some(1)]);
     }
 
     #[test]

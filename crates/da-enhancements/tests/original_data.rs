@@ -91,8 +91,8 @@ fn every_lock_puzzle_has_texts_and_only_lock_puzzles_have_them() {
 #[test]
 #[ignore = "needs the original game files in binary/"]
 fn every_other_item_name_is_of_an_item_and_is_not_its_tile_name() {
-    for game in games() {
-        for item in &of(&game).item_names {
+    for game in games().into_iter().chain(yoda_games()) {
+        for item in &of(&game).item_names.others {
             let tile = &game.tiles[usize::from(item.tile)];
             assert_ne!(
                 tile.flags & da_formats::tile::flags::ITEM,

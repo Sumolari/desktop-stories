@@ -390,6 +390,7 @@ pub struct Play {
     lock_thoughts: lock_thoughts::LockThoughts,
     /// The tiles of the mentions by their names in capitals, for [`Play::mention_named`].
     mentions_by_name: std::collections::HashMap<String, u16>,
+    written_names: Vec<WrittenNames>,
     ui_input: ui_bindings::UiInput,
 }
 
@@ -478,6 +479,7 @@ impl Play {
         let zone_memory = generator::ZoneMemory::new(&game);
         let audio = audio::Audio::new(&game);
         let mentions_by_name = mentions_by_name(&game);
+        let written_names = written_names(&game);
         Self {
             game,
             session: None,
@@ -528,6 +530,7 @@ impl Play {
             journal: journal::Journal::default(),
             lock_thoughts: lock_thoughts::LockThoughts::default(),
             mentions_by_name,
+            written_names,
             ui_input: ui_bindings::UiInput::default(),
         }
     }
@@ -2180,10 +2183,10 @@ impl Play {
         self.mentions_by_name.get(&name.to_uppercase()).copied()
     }
 
-    /// The names of people that the texts do not write in capitals, for the mentions.
+    /// The names of people and items that the texts do not write in capitals, for the mentions.
     #[must_use]
-    pub fn written_names(&self) -> &'static [WrittenNames] {
-        &da_enhancements::of(&self.game).speakers.written_names
+    pub fn written_names(&self) -> &[WrittenNames] {
+        &self.written_names
     }
 
     /// One line about the game: zone, hero cell, health, weapon and tick length.
@@ -2584,19 +2587,48 @@ fn mentions_by_name(game: &GameData) -> std::collections::HashMap<String, u16> {
     for (name, face) in speakers::people(game) {
         items.entry(name.to_uppercase()).or_insert(face);
     }
-    for (&tile, name) in &game.tile_names {
-        let is_item = game
-            .tiles
-            .get(usize::from(tile))
-            .is_some_and(|data| data.flags & da_formats::tile::flags::ITEM != 0);
-        if is_item && !name.is_empty() {
-            items.entry(name.to_uppercase()).or_insert(tile);
-        }
+    for (tile, name) in named_items(game) {
+        items.entry(name.to_uppercase()).or_insert(tile);
     }
-    for item in &da_enhancements::of(game).item_names {
-        items.entry(item.name.clone()).or_insert(item.tile);
+    for item in &da_enhancements::of(game).item_names.others {
+        items.entry(item.name.to_uppercase()).or_insert(item.tile);
     }
     items
+}
+
+fn named_items(game: &GameData) -> impl Iterator<Item = (u16, &str)> {
+    game.tile_names.iter().filter_map(|(&tile, name)| {
+        let data = game.tiles.get(usize::from(tile))?;
+        let is_item = data.flags & da_formats::tile::flags::ITEM != 0;
+        (is_item && !name.is_empty()).then_some((tile, name.as_str()))
+    })
+}
+
+/// The names that the texts of `game` do not write in capitals: the people of the data files,
+/// then the items as the inventory writes them ("Thanks for the Comlink."). The name of a
+/// person is not an item.
+fn written_names(game: &GameData) -> Vec<WrittenNames> {
+    let additions = da_enhancements::of(game);
+    let mut names = additions.speakers.written_names.clone();
+    let mut known: std::collections::HashSet<String> = speakers::people(game)
+        .into_iter()
+        .map(|(name, _)| name)
+        .chain(additions.item_names.only_in_capitals.iter().cloned())
+        .collect();
+    let others = additions.item_names.others.iter();
+    let others = others.map(|item| (item.tile, item.name.as_str()));
+    for (tile, name) in others.chain(named_items(game)) {
+        if known.insert(name.to_owned()) {
+            let mut not_in = additions.item_names.not_in.clone();
+            not_in.retain(|phrase| phrase.contains(name));
+            names.push(WrittenNames {
+                tile,
+                names: vec![name.to_owned()],
+                not_in,
+            });
+        }
+    }
+    names
 }
 
 #[cfg(test)]

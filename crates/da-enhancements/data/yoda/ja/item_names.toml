@@ -1,0 +1,19 @@
+# The names of items in the texts. The texts write an item name in capitals or as the inventory
+# does. `only_in_capitals` has the item names that are also usual words of the language, and
+# `not_in` the phrases in which a name is not the item.
+# Japanese has no capitals: the first list has the names that are never the item.
+only_in_capitals = ["ガラクタ", "鍵"]
+not_in = [
+    # The slot for a key card, and "a key card or something".
+    "キーカードの", "キーカードか", "キーカードを差し込む",
+    # The droid detector and the yellow key card, with a line break in the name.
+    "探知器を探してる", "黄色の\r\nキーカード",
+]
+
+[[item]]
+name = "青いキーカード" # 青のキーカード
+tile = 472
+
+[[item]]
+name = "赤いキーカード" # 赤のキーカード
+tile = 473
