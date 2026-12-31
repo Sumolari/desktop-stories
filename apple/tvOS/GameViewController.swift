@@ -352,10 +352,10 @@ final class MissingFilesView: UIView {
     func show(share: FileShare, given: UiGameFiles, problem: String?) {
         if let link = share.link(), let url = share.url(), let code = share.code() {
             intro.text = Texts.text("apple-tv-share-missing")
-            qr.image = Self.picture(of: link)
+            qr.image = qrPicture(of: link)
             qr.isHidden = false
             address.text = url
-            self.code.text = Texts.text("apple-tv-share-code", code)
+            self.code.text = Texts.text("apple-share-code", code)
         } else {
             intro.text = Texts.text("apple-tv-missing-files")
             qr.isHidden = true
@@ -372,26 +372,5 @@ final class MissingFilesView: UIView {
         let reasons = [problem, share.error()].compactMap { $0 }
         self.problem.text = reasons.isEmpty ? nil : reasons.joined(separator: "\n")
         self.problem.isHidden = reasons.isEmpty
-    }
-
-    /// The QR code of `text` with a white border of 4 modules, one pixel for each module.
-    private static func picture(of text: String) -> UIImage? {
-        guard let code = qrCode(text: text) else { return nil }
-        let quiet = 4
-        let size = Int(code.size)
-        let side = size + 2 * quiet
-        var pixels = [UInt8](repeating: 255, count: side * side)
-        for (index, dark) in code.dark.enumerated() where dark {
-            pixels[(index / size + quiet) * side + index % size + quiet] = 0
-        }
-        guard let provider = CGDataProvider(data: Data(pixels) as CFData),
-              let image = CGImage(
-                width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 8,
-                bytesPerRow: side, space: CGColorSpaceCreateDeviceGray(),
-                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
-                provider: provider, decode: nil, shouldInterpolate: false,
-                intent: .defaultIntent)
-        else { return nil }
-        return UIImage(cgImage: image)
     }
 }

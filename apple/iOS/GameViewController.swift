@@ -13,6 +13,8 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
     /// The full screen that asks for the game files, while they are not there or while the
     /// player changes them.
     private var filesView: FilesView?
+    /// The sheet that gets the files from a computer, over the files screen.
+    private weak var receiveFiles: ReceiveFilesController?
     /// The game that takes the keys and the commands: none behind the files screen.
     private var activeSession: GameSession? { filesView == nil ? session : nil }
     /// What to do with the files of the open file box, and when the player cancels it.
@@ -160,6 +162,7 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
             let files = FilesView(changes: session != nil, state: state)
             files.onFiles = { [weak self] urls, game in self?.gave(urls, chosen: game) }
             files.onChoose = { [weak self] in self?.chooseFiles() }
+            files.onReceive = { [weak self] in self?.receiveFromComputer() }
             files.onPlay = old?.onPlay ?? { [weak self] in self?.playFirstFiles() }
             files.onCancel = old?.onCancel ?? {}
             files.frame = view.bounds
@@ -169,6 +172,17 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
             filesView = files
         }
         filesView?.show(state)
+        receiveFiles?.show(state)
+    }
+
+    /// Runs the file server in a sheet: the files that a computer sends go to the files
+    /// screen as those that the player chooses.
+    private func receiveFromComputer() {
+        let sheet = ReceiveFilesController()
+        sheet.onChange = { [weak self] in self?.showFiles(stored: GameFiles.storeReceived()) }
+        present(sheet, animated: true)
+        receiveFiles = sheet
+        showFiles()
     }
 
     /// The app keeps the game files in `urls`, and the checklist shows them. Play starts the
@@ -245,6 +259,7 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
 
     func setBackground(_ background: Bool) {
         session?.setMinimized(background)
+        receiveFiles?.setBackground(background)
         if background {
             session?.saveProfile()
             leave()

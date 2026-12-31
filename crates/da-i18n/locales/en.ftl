@@ -551,6 +551,15 @@ apple-files-choice-music = music: { $count }
 apple-files-choice-help = help
 apple-files-use = Use this game
 apple-files-change-folder = Change folder…
+apple-files-receive = Receive from a computer…
+apple-receive-title = Receive the files
+apple-receive-intro = On a computer on the same Wi-Fi, open the page of this app and add the game files there.
+apple-receive-send = Send the link…
+apple-receive-send-note = AirDrop it to your Mac: the page opens there, and you do not type the code.
+apple-receive-scan = Or open this address on the computer, or scan the QR code with another device:
+apple-receive-note = Keep this window open until the computer sent all the files.
+apple-receive-failed = The files cannot be received: { $error }
+apple-receive-done = Done
 
 ## The Apple TV app (apple/tvOS, Swift), as the other `apple-` texts.
 apple-tv-missing-files = The game files are missing. Add desktop.daw and deskadv.exe, or yodesk.dta and yodesk.exe, with the sounds and the help of their folder.
@@ -639,7 +648,7 @@ app-icon-both = Both games
 # The name of an icon for the accessibility tree.
 app-icon-name = { $group }, icon { $number }
 apple-tv-share-missing = The game files are not on this Apple TV. On a phone or a computer on the same network, scan the code or open the address, and add the files of the original game: desktop.daw and deskadv.exe, or yodesk.dta and yodesk.exe. Then press Play.
-apple-tv-share-code = Code: { $code }
+apple-share-code = Code: { $code }
 web-share-title = Desktop Stories files
 web-share-intro = { $device ->
     [tv] Add, download and delete the files on your TV. The sharing stops when you close the window there.

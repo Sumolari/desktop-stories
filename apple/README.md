@@ -60,6 +60,8 @@ The app does not include the files of the original game.
   its Application Support folder. Choose `desktop.daw` and
   `deskadv.exe` (Indiana Jones), or `yodesk.dta` and `yodesk.exe` (Yoda Stories), and the
   sound and help files. The packed files (`desktop.da_`, `deskadv.ex_`) work too.
+- On iOS, the files screen can also receive the files from a computer: "Receive from a
+  computer" starts the file server (`crates/da-file-server`) while its sheet shows.
 - The player can change the files: Settings, Game files, Change files. The new files replace
   all the files of the copy. The copy wins over the files of a debug build.
 - tvOS has no file box. Without game files, the app shows an address and a code: open the

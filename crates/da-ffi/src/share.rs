@@ -317,7 +317,7 @@ pub(crate) fn start_error(error: &StartError) -> String {
     }
 }
 
-/// The server of the screen that asks for the game files (tvOS): it runs from its start to
+/// The server of the screen that asks for the game files (tvOS and iOS): it runs from its start to
 /// [`FileShare::stop`] or its drop.
 #[derive(uniffi::Object)]
 pub struct FileShare {

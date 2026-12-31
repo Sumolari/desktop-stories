@@ -560,6 +560,15 @@ apple-files-choice-music = música: { $count }
 apple-files-choice-help = ayuda
 apple-files-use = Usar este juego
 apple-files-change-folder = Cambiar carpeta…
+apple-files-receive = Recibir de un ordenador…
+apple-receive-title = Recibe los archivos
+apple-receive-intro = En un ordenador de la misma red wifi, abre la página de esta app y añade allí los archivos del juego.
+apple-receive-send = Enviar el enlace…
+apple-receive-send-note = Envíalo a tu Mac con AirDrop: la página se abre allí y no tienes que escribir el código.
+apple-receive-scan = O abre esta dirección en el ordenador, o escanea el código QR con otro dispositivo:
+apple-receive-note = Mantén esta ventana abierta hasta que el ordenador envíe todos los archivos.
+apple-receive-failed = No se pueden recibir los archivos: { $error }
+apple-receive-done = Listo
 
 ## The Apple TV app (apple/tvOS, Swift), as the other `apple-` texts.
 apple-tv-missing-files = Faltan los archivos del juego. Añade desktop.daw y deskadv.exe, o yodesk.dta y yodesk.exe, con los sonidos y la ayuda de su carpeta.
@@ -647,7 +656,7 @@ app-icon-title = Icono de la app
 app-icon-both = Los dos juegos
 app-icon-name = { $group }, icono { $number }
 apple-tv-share-missing = Los archivos del juego no están en este Apple TV. En un teléfono o un ordenador de la misma red, escanea el código o abre la dirección, y añade los archivos del juego original: desktop.daw y deskadv.exe, o yodesk.dta y yodesk.exe. Después pulsa Jugar.
-apple-tv-share-code = Código: { $code }
+apple-share-code = Código: { $code }
 web-share-title = Archivos de Desktop Stories
 web-share-intro = { $device ->
     [tv] Añade, descarga y borra los archivos de tu televisión. Deja de compartir cuando cierras allí la ventana.

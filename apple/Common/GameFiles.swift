@@ -26,11 +26,44 @@ struct GameFiles {
         givenFiles.appendingPathComponent("NewGameFiles", isDirectory: true)
     }
 
+    /// The files that a computer sends to the files screen of iOS, until Play.
+    private static var receivedFolder: URL {
+        givenFiles.appendingPathComponent("ReceivedGameFiles", isDirectory: true)
+    }
+
+    private static var receivedFolders: [URL] {
+        [UiGame.indianaJones, .yodaStories].map { game in
+            URL(fileURLWithPath: storedGameFolder(folder: receivedFolder.path, game: game),
+                isDirectory: true)
+        }
+    }
+
+    /// The folders of the file server of the files screen of iOS.
+    static var receiveFolders: ShareFolders {
+        ShareFolders(saves: savesFolder.path, thumbnails: thumbnailsFolder.path,
+                     game: receivedFolder.path, bundledGame: nil)
+    }
+
+    /// Adds the files that a computer sent to those that the player gives.
+    static func storeReceived() -> Stored {
+        let names = Set(receivedFolders.flatMap { GameFiles(folder: $0).files.keys })
+        for deleted in receivedNames.subtracting(names) {
+            try? FileManager.default.removeItem(at: newFolder.appendingPathComponent(deleted))
+        }
+        receivedNames = names
+        return store(receivedFolders)
+    }
+
+    /// The names of the files that the computer sent, to find those that it deletes.
+    private static var receivedNames: Set<String> = []
+
     private static var givenFiles: URL { askForFiles ? testFolder : appSupport }
 
-    /// Removes the files in `newFolder`.
+    /// Removes the files that the player gave and that no game uses.
     static func removeNewFiles() {
-        try? FileManager.default.removeItem(at: newFolder)
+        for folder in [newFolder] + receivedFolders {
+            try? FileManager.default.removeItem(at: folder)
+        }
     }
 
     /// Puts the files in `newFolder` in place of the files of the same game.

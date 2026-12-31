@@ -11,6 +11,8 @@ final class FilesView: UIView, UIDropInteractionDelegate {
     var onFiles: ([URL], UiGame?) -> Void = { _, _ in }
     /// The player tapped the drop place.
     var onChoose: () -> Void = {}
+    /// The player wants to get the files from a computer.
+    var onReceive: () -> Void = {}
     /// The player tapped Play.
     var onPlay: () -> Void = {}
     /// The player tapped Cancel.
@@ -42,7 +44,14 @@ final class FilesView: UIView, UIDropInteractionDelegate {
             words.title, color: kind == .mixed ? Palette.error : Palette.title)
         title.numberOfLines = 0
         let text = gameLabel(words.text, Fonts.text(17), Palette.secondary)
-        drop.addAction(UIAction { [weak self] _ in self?.onChoose() }, for: .primaryActionTriggered)
+        // A plain UIControl sends no .primaryActionTriggered for a touch.
+        drop.addAction(UIAction { [weak self] _ in self?.onChoose() }, for: .touchUpInside)
+        let receive = GameButton(title: Texts.text("apple-files-receive"), primary: false)
+        receive.addAction(
+            UIAction { [weak self] _ in self?.onReceive() }, for: .primaryActionTriggered)
+        let ways = UIStackView(arrangedSubviews: [drop, receive])
+        ways.axis = .vertical
+        ways.spacing = 12
         message.font = Fonts.text(15)
         message.textColor = Palette.error
         message.numberOfLines = 0
@@ -58,7 +67,7 @@ final class FilesView: UIView, UIDropInteractionDelegate {
         let cards = state.stored.choice.map { given in
             GameCard(given: given) { [weak self] in self?.onFiles(state.stored.waiting, given.game) }
         }
-        let (first, second): (UIView, UIView) = kind == .choice ? (cards[0], cards[1]) : (drop, list)
+        let (first, second): (UIView, UIView) = kind == .choice ? (cards[0], cards[1]) : (ways, list)
         body.addArrangedSubview(first)
         body.addArrangedSubview(middle)
         body.addArrangedSubview(second)
