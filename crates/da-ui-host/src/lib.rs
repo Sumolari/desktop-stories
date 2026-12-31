@@ -16,6 +16,7 @@
 //! [`UiHost`] serves the requests of the saves itself (see [`save_folder`]).
 
 pub mod game_folders;
+pub mod icon;
 pub mod save_folder;
 pub mod save_worker;
 
@@ -552,6 +553,13 @@ impl UiHost {
                 HostRequest::UploadPicture(number) => {
                     if let Some(output) = self.output.as_mut() {
                         upload(output, self.ui.help_picture(play, number));
+                    }
+                }
+                HostRequest::UploadIcon(picture) => {
+                    if let Some(output) = self.output.as_mut()
+                        && let Some(texture) = icon::texture(picture)
+                    {
+                        output.renderer().set_texture(picture.texture(), texture);
                     }
                 }
                 request => {

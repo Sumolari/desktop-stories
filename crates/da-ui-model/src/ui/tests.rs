@@ -1254,6 +1254,49 @@ mod screens {
         assert_eq!(ui.screens(), []);
     }
 
+    /// The pictures of the icons come a few in each frame, each one once. A press takes the
+    /// icon and the dialog stays open; the next start tells the icon to the host.
+    #[test]
+    fn a_press_takes_the_app_icon_and_the_next_start_has_it() {
+        use crate::screens::dialog_view::{icon_choice::icon_id, widget_id};
+        use da_app_icon::AppIcon;
+        let mut play = play();
+        let mut ui = Ui::new(Platform::MacOs, Box::new(FakePainter));
+        ui.set_viewport(Viewport::new(1440.0, 900.0, 1.0));
+        ui.frame(&mut play, ms(0));
+        ui.open_dialog(&mut play, DialogId::AppIcon, ms(1));
+        let mut uploads = 0;
+        for time in 2..20 {
+            let out = ui.frame(&mut play, ms(time));
+            let icon = |request: &&HostRequest| matches!(request, HostRequest::UploadIcon(_));
+            uploads += out.requests.iter().filter(icon).count();
+        }
+        assert_eq!(uploads, AppIcon::all().count());
+        assert_eq!(ui.focus, Some(icon_id(AppIcon::default())));
+
+        tap_key(&mut ui, &mut play, "ArrowDown", ms(30));
+        ui.frame(&mut play, ms(31));
+        let icon = AppIcon::from_name("indy-leather").expect("an icon");
+        assert_eq!(ui.focus, Some(icon_id(icon)));
+        tap_key(&mut ui, &mut play, "Enter", ms(32));
+        let out = ui.frame(&mut play, ms(33));
+        assert!(out.requests.contains(&HostRequest::SetAppIcon(icon)));
+        assert_eq!(ui.screens(), [ScreenId::Dialog(DialogId::AppIcon)]);
+        assert_eq!(play.app_icon(), icon);
+        for time in [40, 50] {
+            tap_key(&mut ui, &mut play, "ArrowDown", ms(time));
+            ui.frame(&mut play, ms(time + 1));
+        }
+        assert_eq!(ui.focus, Some(widget_id::CLOSE));
+
+        let mut next = Ui::new(Platform::MacOs, Box::new(FakePainter));
+        next.set_viewport(Viewport::new(1440.0, 900.0, 1.0));
+        let first = next.frame(&mut play, ms(60)).requests;
+        assert!(first.contains(&HostRequest::SetAppIcon(icon)));
+        let second = next.frame(&mut play, ms(61)).requests;
+        assert!(!second.contains(&HostRequest::SetAppIcon(icon)));
+    }
+
     #[test]
     fn gamepad_a_continues_and_gamepad_b_closes() {
         // Rule R1.

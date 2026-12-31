@@ -581,6 +581,7 @@ impl App {
                     }
                 }
                 HostRequest::Quit => next = Some(Step::End),
+                HostRequest::SetAppIcon(icon) => self.screen.set_icon(icon),
                 HostRequest::Minimize => self.screen.minimize(),
                 HostRequest::ChangeFiles => next = Some(Step::Change(Change::Files)),
                 HostRequest::PlayGame(world) => {
@@ -602,6 +603,7 @@ impl App {
                 | HostRequest::DeleteSave { .. }
                 | HostRequest::CacheSavePicture { .. }
                 | HostRequest::UploadSavePicture(_)
+                | HostRequest::UploadIcon(_)
                 | HostRequest::ReadOtherSaves
                 | HostRequest::ShareFiles(_)
                 | HostRequest::SendLink(_)

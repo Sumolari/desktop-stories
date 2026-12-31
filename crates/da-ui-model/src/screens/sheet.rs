@@ -500,6 +500,10 @@ pub struct SheetOut {
     pub spotlight: Option<Spotlight>,
     /// The ids of the model pictures that the sheet shows (the save thumbnails).
     pub pictures: Vec<u32>,
+    /// The pictures of the app icons that the sheet shows.
+    pub icons: Vec<super::dialog_view::icon_choice::IconPicture>,
+    /// The places of the app icons, for the moves of the focus.
+    pub icon_places: Vec<(WidgetId, RectF)>,
 }
 
 /// A field in the spotlight ([`Field::spotlight`]), in device px.

@@ -1,6 +1,7 @@
 //! The window and what shows the frames of the UI in it: the GPU, or the CPU with the
 //! window surface of SDL.
 
+use da_frontend::AppIcon;
 use da_ui_host::UiHost;
 use da_ui_model::layout::{Insets, SMALLEST_LANDSCAPE, Viewport};
 use da_ui_model::{IntRect, Rgba};
@@ -29,6 +30,29 @@ pub struct Screen {
     place: Option<Place>,
 }
 
+/// The side of the window icon: the taskbars show 24 to 64 px.
+const ICON_SIDE: u32 = 64;
+
+fn set_window_icon(window: &mut Window, icon: AppIcon) {
+    let Some(picture) = da_ui_host::icon::pixmap(icon, ICON_SIDE) else {
+        return;
+    };
+    let mut pixels: Vec<u8> = picture
+        .pixels()
+        .iter()
+        .flat_map(|pixel| {
+            let color = pixel.demultiply();
+            [color.red(), color.green(), color.blue(), color.alpha()]
+        })
+        .collect();
+    let side = ICON_SIDE;
+    let set = Surface::from_data(&mut pixels, side, side, side * 4, PixelFormat::RGBA32)
+        .is_ok_and(|surface| window.set_icon(surface));
+    if !set {
+        eprintln!("window icon: {}", sdl3::get_error());
+    }
+}
+
 impl Screen {
     /// Opens the window at `place` (of the last run) if a screen is there, else at its first
     /// size in the middle.
@@ -39,6 +63,10 @@ impl Screen {
         let mut builder = video.window(TITLE, 1, 1);
         builder.resizable().high_pixel_density().hidden();
         let mut window = builder.build()?;
+        // The Windows program has the default icon in its resources, in more sizes.
+        if !cfg!(windows) {
+            set_window_icon(&mut window, AppIcon::default());
+        }
         let screens: Vec<Rect> = video
             .displays()?
             .iter()
@@ -75,6 +103,10 @@ impl Screen {
             last: None,
             place: None,
         })
+    }
+
+    pub fn set_icon(&mut self, icon: AppIcon) {
+        set_window_icon(&mut self.window, icon);
     }
 
     /// Keeps the place of the window, after the events of a frame. The place of a window

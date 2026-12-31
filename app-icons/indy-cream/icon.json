@@ -1,0 +1,103 @@
+{
+  "fill": {
+    "linear-gradient": [
+      "srgb:0.3608,0.2510,0.1686,1.0",
+      "srgb:0.1333,0.0902,0.0588,1.0"
+    ]
+  },
+  "groups": [
+    {
+      "name": "Band",
+      "layers": [
+        {
+          "image-name": "band.png",
+          "name": "band",
+          "glass": true,
+          "position": {
+            "scale": 1,
+            "translation-in-points": [
+              0,
+              0
+            ]
+          }
+        }
+      ],
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      },
+      "specular": true
+    },
+    {
+      "name": "Hat",
+      "layers": [
+        {
+          "image-name": "felt.png",
+          "name": "felt",
+          "glass": true,
+          "position": {
+            "scale": 1,
+            "translation-in-points": [
+              0,
+              0
+            ]
+          }
+        }
+      ],
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.3
+      },
+      "specular": true
+    },
+    {
+      "name": "Whip",
+      "layers": [
+        {
+          "image-name": "handle.png",
+          "name": "handle",
+          "glass": true,
+          "position": {
+            "scale": 1,
+            "translation-in-points": [
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "image-name": "lash.png",
+          "name": "lash",
+          "glass": true,
+          "position": {
+            "scale": 1,
+            "translation-in-points": [
+              0,
+              0
+            ]
+          }
+        }
+      ],
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.3
+      },
+      "specular": true
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}

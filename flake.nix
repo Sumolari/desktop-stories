@@ -191,6 +191,8 @@
               # Makes the Xcode project of the Apple app.
               ++ pkgs.lib.optionals (pkgs.lib.meta.availableOn pkgs.stdenv.hostPlatform pkgs.xcodegen) [
                 pkgs.xcodegen
+                # Draws the layers of the app icons (tools/icons/da-icons.sh).
+                pkgs.resvg
                 da-apple
               ];
               PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers}";

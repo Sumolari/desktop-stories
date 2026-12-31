@@ -14,6 +14,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use da_app_icon::AppIcon;
 use da_engine::GameEnd;
 use da_formats::GameKind;
 use da_formats::help::{Help as HelpFile, Span, Topic};
@@ -57,6 +58,8 @@ pub enum DialogId {
     DeleteSave,
     /// The QR code of Share files, as large as the window lets it.
     ShareCode,
+    /// The choice of the app icon.
+    AppIcon,
 }
 
 impl DialogId {
@@ -81,6 +84,7 @@ impl DialogId {
             Self::ShareFiles => da_i18n::text("share-files-title"),
             Self::DeleteSave => da_i18n::text("saves-delete-title"),
             Self::ShareCode => da_i18n::text("share-code-title"),
+            Self::AppIcon => da_i18n::text("app-icon-title"),
         }
     }
 
@@ -742,6 +746,8 @@ pub enum DialogButton {
     /// Opens Share files over the picker or Options.
     ShareFiles,
     ShareCode,
+    /// App icon: takes this icon.
+    Icon(AppIcon),
 }
 
 /// A scroll of the page that shows (Help).
@@ -789,6 +795,7 @@ pub enum DialogEffect {
     RestartGame,
     /// Give the link of Share files to the player ([`Dialogs::share`]).
     SendLink,
+    UseIcon(AppIcon),
 }
 
 /// A new world of a game that is not in play yet.
@@ -1315,7 +1322,8 @@ impl Dialogs {
             | DialogId::Replay
             | DialogId::GameFiles
             | DialogId::DeleteSave
-            | DialogId::ShareCode => {}
+            | DialogId::ShareCode
+            | DialogId::AppIcon => {}
         }
     }
 
@@ -1467,7 +1475,7 @@ impl Dialogs {
                     return used(Some(DialogEffect::SendLink));
                 }
                 DialogId::ShareFiles => return used(Some(DialogEffect::RestartGame)),
-                DialogId::NoJournal | DialogId::Pause | DialogId::ShareCode => {
+                DialogId::NoJournal | DialogId::Pause | DialogId::ShareCode | DialogId::AppIcon => {
                     stack.close(core, dialog.screen(), time);
                 }
                 DialogId::StoryComplete => Self::start_new_game(core, stack, time),
@@ -1616,6 +1624,7 @@ impl Dialogs {
                 self.saves.show_unusable(!self.saves.shows_unusable());
             }
             DialogButton::ShareFiles => return self.open(core, stack, DialogId::ShareFiles, time),
+            DialogButton::Icon(icon) => return Some(DialogEffect::UseIcon(icon)),
             DialogButton::ShareCode => return self.open(core, stack, DialogId::ShareCode, time),
         }
         None

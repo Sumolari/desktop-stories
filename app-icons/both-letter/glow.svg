@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none">
+<defs>
+<filter id="b" filterUnits="userSpaceOnUse" x="-200" y="-200" width="1424" height="1424">
+<feGaussianBlur stdDeviation="36"/>
+</filter>
+</defs>
+<g filter="url(#b)" opacity=".7">
+<g transform="rotate(180 512 512)">
+<path d="M706 352C686 226 556 176 442 214C314 258 306 410 414 462C440 474 462 484 484 493" fill="none" stroke="#7CD655" stroke-width="156.4" stroke-linecap="round" stroke-linejoin="round" />
+</g>
+</g>
+</svg>

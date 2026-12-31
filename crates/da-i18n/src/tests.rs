@@ -103,9 +103,10 @@ fn texts_come_in_the_language_with_their_values() {
 
 /// The first parts of the text ids. A string literal of the code with one of them is a text
 /// id.
-const ID_PREFIXES: [&str; 22] = [
+const ID_PREFIXES: [&str; 23] = [
     "about-",
     "action-",
+    "app-icon-",
     "apple-",
     "common-",
     "dialog-",

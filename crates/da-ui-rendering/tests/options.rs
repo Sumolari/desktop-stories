@@ -261,6 +261,7 @@ fn draw_look(
             copied: look.copied,
             files: desktop,
             share: false,
+            app_icon: desktop,
             quit: desktop,
             minimize: desktop,
             opener: look.opener,

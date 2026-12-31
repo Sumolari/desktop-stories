@@ -50,7 +50,9 @@ use super::cheats::{TypedCheat, cheat_banner};
 use super::{GamePicture, HostRequest, SoundFontNote, Ui};
 use crate::dialogs::ShareState;
 use crate::saves::{ChosenSave, SaveFile, SavePicture};
+use crate::screens::dialog_view::icon_choice::{IconChoice, IconPicture, icon_id};
 use crate::skin::Skin;
+use da_app_icon::AppIcon;
 
 /// The most rounds of builds of [`Ui::prepare_step`]: a text whose shape does not come
 /// (a full cache that clears) must not hold the warm-up.
@@ -382,6 +384,22 @@ enum Top {
     Journal,
 }
 
+/// How many more app icons show in each frame: the host decodes their pictures then.
+const ICONS_PER_FRAME: usize = 2;
+
+/// The state of the choice of the app icon.
+#[derive(Debug, Default)]
+struct AppIcons {
+    /// The host has the icon of the profile.
+    told: bool,
+    /// The number of icons whose picture shows.
+    shown: usize,
+    /// The pictures of the dialog in this frame, and those that the host has.
+    pictures: Vec<IconPicture>,
+    sent: Vec<IconPicture>,
+    places: Vec<(WidgetId, RectF)>,
+}
+
 /// How long the Copy seed button says "Seed copied" after a copy.
 const SEED_COPIED: Duration = Duration::from_millis(1500);
 
@@ -453,6 +471,7 @@ pub(super) struct Modal {
     pub(super) warm_tiles: Vec<u16>,
     /// The help pictures that the host has.
     pictures: Vec<u16>,
+    icons: AppIcons,
     /// The state of the SoundFont load, for a note.
     sound_font_note: Option<SoundFontNote>,
     /// The synthesizer at the last frame.
@@ -937,6 +956,7 @@ impl Ui {
     /// next frame gives a full scene.
     pub fn textures_lost(&mut self) {
         self.modal.pictures.clear();
+        self.modal.icons.sent.clear();
         self.modal.dialogs.saves_mut().textures_lost();
         self.upload = true;
         self.previous = None;
@@ -1344,6 +1364,11 @@ impl Ui {
         // One HUD: each builds the scene of the game.
         let hud = play.hud();
         let extras = DialogExtras {
+            icon_choice: IconChoice {
+                icons: self.platform.app_icons(),
+                chosen: play.app_icon(),
+                shown: self.modal.icons.shown,
+            },
             can_save: play.can_save_world(),
             menu_keys: matches!(input, InputKind::Keyboard | InputKind::Mouse),
             link_pads: (input == InputKind::Gamepad && family.remote().is_none()).then_some(family),
@@ -1532,6 +1557,7 @@ impl Ui {
             self.host_muted = play.muted();
             self.requests.push(HostRequest::Mute(self.host_muted));
         }
+        self.follow_app_icon(play);
         let synthesizer = play.synthesizer();
         if self
             .modal
@@ -1685,6 +1711,34 @@ impl Ui {
             self.requests.truncate(before.3);
             self.build_screens_once(out, play, layout, state);
         }
+        self.upload_icons();
+    }
+
+    /// Tells the icon of the profile to the host at the start, and shows more pictures of the
+    /// icons while their dialog is open.
+    fn follow_app_icon(&mut self, play: &Play) {
+        let icon = play.app_icon();
+        if !std::mem::replace(&mut self.modal.icons.told, true) && icon != AppIcon::default() {
+            self.requests.push(HostRequest::SetAppIcon(icon));
+        }
+        let icons = &mut self.modal.icons;
+        if self.stack.top() == Some(ScreenId::Dialog(DialogId::AppIcon))
+            && icons.shown < AppIcon::all().count()
+        {
+            icons.shown += ICONS_PER_FRAME;
+            self.modal.pages += 1;
+        }
+    }
+
+    fn upload_icons(&mut self) {
+        for picture in std::mem::take(&mut self.modal.icons.pictures) {
+            let sent = &mut self.modal.icons.sent;
+            if !sent.contains(&picture) {
+                sent.retain(|other| other.icon != picture.icon);
+                sent.push(picture);
+                self.requests.push(HostRequest::UploadIcon(picture));
+            }
+        }
     }
 
     /// A build of Options from the state of `page`.
@@ -1719,6 +1773,7 @@ impl Ui {
             // On tvOS, Share files shows the game files.
             files: self.game_files.is_some() && !self.platform.needs_file_server(),
             share: self.platform.has_file_server(),
+            app_icon: !self.platform.app_icons().is_empty(),
             quit: self.platform.can_quit(),
             minimize: self.platform.can_minimize(),
             copied: self.modal.seed_copied_until.is_some(),
@@ -1840,6 +1895,8 @@ impl Ui {
                         }
                     }
                     if top {
+                        self.modal.icons.pictures = sheet.icons;
+                        self.modal.icons.places = sheet.icon_places;
                         out.hits.extend(sheet.hits);
                         nodes.extend(sheet.node);
                         self.modal.focus_order = sheet.focus_order;
@@ -1889,7 +1946,7 @@ impl Ui {
     /// A direction of the gamepad in a dialog: the focus moves (in the save picker, from
     /// row to row).
     fn dialog_direction(&mut self, focused: Option<WidgetId>, direction: FocusDirection) {
-        if !self.picker_move(direction) {
+        if !self.picker_move(direction) && !self.icon_move(direction) {
             let backward = matches!(direction, FocusDirection::Up | FocusDirection::Left);
             self.move_focus(focused, backward);
             // The list shows the focused row again.
@@ -1964,6 +2021,45 @@ impl Ui {
             self.focus = Some(next);
             // The list shows the focused row again.
             self.modal.items_scroll = None;
+        }
+        true
+    }
+
+    /// A direction in App icon: the nearest icon in it; from the lowest ones to the button, and
+    /// back. False when App icon is not on top.
+    fn icon_move(&mut self, direction: FocusDirection) -> bool {
+        if self.stack.top() != Some(ScreenId::Dialog(DialogId::AppIcon)) {
+            return false;
+        }
+        let places = &self.modal.icons.places;
+        let place = |id| places.iter().find(|&&(other, _)| other == id);
+        let Some(&(_, from)) = self.focus.and_then(place) else {
+            if direction == FocusDirection::Up || self.focus.is_none() {
+                self.focus = self.modal.primary;
+            }
+            return true;
+        };
+        let next = places
+            .iter()
+            .filter_map(|&(id, to)| {
+                let (dx, dy) = (to.x - from.x, to.y - from.y);
+                let (along, across) = match direction {
+                    FocusDirection::Up => (-dy, dx.abs()),
+                    FocusDirection::Down => (dy, dx.abs()),
+                    FocusDirection::Left => (-dx, dy.abs()),
+                    FocusDirection::Right => (dx, dy.abs()),
+                };
+                let same_row =
+                    matches!(direction, FocusDirection::Up | FocusDirection::Down) || across < 1.0;
+                (along > 1.0 && same_row).then_some((along, across, id))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        if let Some((_, _, id)) = next {
+            self.focus = Some(id);
+        } else if direction == FocusDirection::Down
+            && let Some(&last) = self.modal.focus_order.last()
+        {
+            self.focus = Some(last);
         }
         true
     }
@@ -2141,7 +2237,7 @@ impl Ui {
                     }
                 }
                 if let Some(direction) = key_direction(play, key)
-                    && self.picker_move(direction)
+                    && (self.picker_move(direction) || self.icon_move(direction))
                 {
                     return true;
                 }
@@ -2476,6 +2572,13 @@ impl Ui {
             Some(DialogEffect::OpenMap) => self.open_map(play, time),
             Some(DialogEffect::OpenScreen(screen)) => self.open_screen(play, screen, time),
             Some(DialogEffect::SelectItem(index)) => play.select_item(index),
+            Some(DialogEffect::UseIcon(icon)) => {
+                play.set_app_icon(icon);
+                // A click or a tap: the focus does not stay on another icon.
+                self.focus = self.focus.map(|_| icon_id(icon));
+                self.modal.pages += 1;
+                self.requests.push(HostRequest::SetAppIcon(icon));
+            }
             Some(DialogEffect::ChooseWorldFile) => self.requests.push(HostRequest::OpenFile),
             Some(DialogEffect::EditSeed) => self.edit_seed(),
             Some(DialogEffect::LeaveSeed) => self.focus = None,

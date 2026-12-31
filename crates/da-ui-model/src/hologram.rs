@@ -354,7 +354,10 @@ pub fn paint_content(items: &mut [DrawItem], px: f32) {
         match item {
             DrawItem::Lift(lift) => {
                 paint_content(&mut lift.items, px);
-                lift.radius = lift.radius.min(RADIUS * px);
+                // A picture alone (an app icon) keeps its own corners.
+                if !matches!(lift.items.first(), Some(DrawItem::Image(_))) {
+                    lift.radius = lift.radius.min(RADIUS * px);
+                }
                 // The lines of a joined control are those of the window that it is joined to.
                 let px = lift.joined.map_or(px, |_| lift.px);
                 light_up(&mut lift.items, lift.joined, px);

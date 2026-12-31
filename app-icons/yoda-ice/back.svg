@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none">
+<g transform="translate(80 72.8) scale(36)">
+<defs>
+<mask id="M" maskUnits="userSpaceOnUse" x="-6" y="-6" width="36" height="36">
+<rect x="-6" y="-6" width="36" height="36" fill="#fff"/>
+<path d="M7.293 16.707L20.707 3.293" stroke="#000" stroke-width="3.8" stroke-linecap="butt" fill="none" />
+</mask>
+</defs>
+<g mask="url(#M)">
+<path d="M16 16L4 4" stroke="#D23C2B" stroke-width="2.3" stroke-linecap="round" fill="none" />
+<path d="M15.823 15.823L4.177 4.177" stroke="#E9FBDD" stroke-width="0.72" stroke-linecap="round" fill="none" opacity=".85"/>
+</g>
+</g>
+</svg>

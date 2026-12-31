@@ -19,6 +19,8 @@ wide = "1.8.0"
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash", "wasm-web"] }
 
 [dev-dependencies]
+# The pictures of the app icons.
+da-ui-host = { path = "../da-ui-host" }
 da-test-data = { path = "../da-test-data" }
 da-engine = { path = "../da-engine", features = ["test-support"] }
 da-formats = { path = "../da-formats" }

@@ -495,6 +495,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "da-app-icon"
+version = "0.1.0"
+
+[[package]]
 name = "da-audio"
 version = "0.1.0"
 dependencies = [
@@ -588,6 +592,7 @@ dependencies = [
 name = "da-frontend"
 version = "0.1.0"
 dependencies = [
+ "da-app-icon",
  "da-audio",
  "da-engine",
  "da-enhancements",
@@ -726,6 +731,7 @@ name = "da-ui-host"
 version = "0.1.0"
 dependencies = [
  "accesskit",
+ "da-app-icon",
  "da-engine",
  "da-formats",
  "da-frontend",
@@ -740,6 +746,7 @@ name = "da-ui-model"
 version = "0.1.0"
 dependencies = [
  "accesskit",
+ "da-app-icon",
  "da-engine",
  "da-enhancements",
  "da-formats",
@@ -761,6 +768,7 @@ dependencies = [
  "da-i18n",
  "da-input",
  "da-test-data",
+ "da-ui-host",
  "da-ui-model",
  "lyon_tessellation",
  "pollster",

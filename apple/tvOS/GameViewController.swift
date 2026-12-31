@@ -260,6 +260,8 @@ final class GameViewController: GCEventViewController {
                 playOtherGame(save.game, start: .save(save))
             case .restartGame:
                 restart()
+            case .setAppIcon(let name, _):
+                AppIcon.use(name)
             case .openFile, .changeFiles, .exportSave, .sendLink, .openUrl, .fullscreen,
                  .copyText, .quit, .minimize:
                 // The TV has no file box, share sheet, browser, windows or pasteboard, and an app does

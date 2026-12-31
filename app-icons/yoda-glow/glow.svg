@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none">
+<defs>
+<filter id="b" x="-50%" y="-50%" width="200%" height="200%">
+<feGaussianBlur stdDeviation="1.1"/>
+</filter>
+</defs>
+<g transform="translate(80 72.8) scale(36)">
+<g filter="url(#b)" opacity=".75">
+<path d="M8 16L20 4" stroke="#7CD655" stroke-width="3.9" stroke-linecap="round" fill="none" />
+<path d="M16 16L4 4" stroke="#E5604D" stroke-width="3.9" stroke-linecap="round" fill="none" />
+</g>
+</g>
+</svg>

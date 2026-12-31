@@ -640,6 +640,12 @@ share-link-note = Mantén esta ventana abierta: se deja de compartir al cerrarla
 share-code-title = Escanea el código
 share-code-note = Usa la cámara del otro dispositivo, en la misma red wifi.
 options-link-share-files = Compartir archivos…
+
+## The choice of the app icon
+
+app-icon-title = Icono de la app
+app-icon-both = Los dos juegos
+app-icon-name = { $group }, icono { $number }
 apple-tv-share-missing = Los archivos del juego no están en este Apple TV. En un teléfono o un ordenador de la misma red, escanea el código o abre la dirección, y añade los archivos del juego original: desktop.daw y deskadv.exe, o yodesk.dta y yodesk.exe. Después pulsa Jugar.
 apple-tv-share-code = Código: { $code }
 web-share-title = Archivos de Desktop Stories

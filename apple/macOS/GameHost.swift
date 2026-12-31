@@ -173,11 +173,23 @@ final class GameHost: NSObject {
             case .copyText(let text):
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(text, forType: .string)
+            case .setAppIcon(let name, let png):
+                NSApplication.shared.applicationIconImage = name == nil ? nil : dockIcon(png)
             case .quit:
                 NSApplication.shared.terminate(nil)
             case .minimize:
                 view.window?.miniaturize(nil)
             }
+        }
+    }
+
+    /// The picture of an app icon with the margin of the macOS icons: 100 px of 1024.
+    private func dockIcon(_ png: Data) -> NSImage? {
+        guard let picture = NSImage(data: png) else { return nil }
+        return NSImage(size: NSSize(width: 256, height: 256), flipped: false) { place in
+            let margin = place.width * 100 / 1024
+            picture.draw(in: place.insetBy(dx: margin, dy: margin))
+            return true
         }
     }
 

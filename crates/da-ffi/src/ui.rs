@@ -21,6 +21,7 @@ use std::path::PathBuf;
 
 use da_file_server::FileServer;
 use da_formats::GameKind;
+use da_frontend::AppIcon;
 use da_pilot::{After, Program};
 use da_ui_host::UiHost;
 use da_ui_host::game_folders::GameFolders;
@@ -127,6 +128,12 @@ pub enum UiRequest {
     },
     CopyText {
         text: String,
+    },
+    /// Take this app icon. `name`: its name in the asset catalog, or `None` for the icon of the
+    /// app itself. `png`: its picture with round corners and no margin.
+    SetAppIcon {
+        name: Option<String>,
+        png: Vec<u8>,
     },
     /// After the question of Quit: end the program. Only on macOS (`Platform::can_quit`).
     Quit,
@@ -1134,6 +1141,7 @@ fn request(request: HostRequest) -> Option<UiRequest> {
         | HostRequest::DeleteSave { .. }
         | HostRequest::CacheSavePicture { .. }
         | HostRequest::UploadSavePicture(_)
+        | HostRequest::UploadIcon(_)
         | HostRequest::ReadOtherSaves
         | HostRequest::ShareFiles(_) => return None,
         HostRequest::OpenFile => UiRequest::OpenFile,
@@ -1160,6 +1168,10 @@ fn request(request: HostRequest) -> Option<UiRequest> {
         HostRequest::Fullscreen(on) => UiRequest::Fullscreen { on },
         HostRequest::Mute(on) => UiRequest::Mute { on },
         HostRequest::CopyText(text) => UiRequest::CopyText { text },
+        HostRequest::SetAppIcon(icon) => UiRequest::SetAppIcon {
+            name: (icon != AppIcon::default()).then(|| icon.name().to_owned()),
+            png: icon.png().to_vec(),
+        },
         HostRequest::Quit => UiRequest::Quit,
         HostRequest::Minimize => UiRequest::Minimize,
     })
@@ -1759,6 +1771,7 @@ mod tests {
 
     #[test]
     fn the_app_gets_only_the_requests_that_it_can_do() {
+        use da_ui_model::screens::dialog_view::icon_choice::IconPicture;
         for upload in [
             HostRequest::UploadGamePicture,
             HostRequest::UploadTiles,
@@ -1766,6 +1779,10 @@ mod tests {
             HostRequest::RetrySoundFont,
             HostRequest::ListSaves,
             HostRequest::UploadSavePicture(1),
+            HostRequest::UploadIcon(IconPicture {
+                icon: AppIcon::default(),
+                side: 60,
+            }),
             HostRequest::ShareFiles(true),
         ] {
             assert_eq!(request(upload), None);
@@ -1794,6 +1811,13 @@ mod tests {
                 UiRequest::Fullscreen { on: true },
             ),
             (HostRequest::Mute(true), UiRequest::Mute { on: true }),
+            (
+                HostRequest::SetAppIcon(AppIcon::default()),
+                UiRequest::SetAppIcon {
+                    name: None,
+                    png: AppIcon::default().png().to_vec(),
+                },
+            ),
             (
                 HostRequest::CopyText("42".to_owned()),
                 UiRequest::CopyText {

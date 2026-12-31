@@ -204,6 +204,7 @@ fn build_connected(
         copied: false,
         files,
         share: false,
+        app_icon: true,
         quit: true,
         minimize: true,
         opener: None,

@@ -69,6 +69,7 @@ pub use crate::ui_bindings::{
     UiAction, UiContext,
 };
 pub use crate::world_map::Terrain;
+pub use da_app_icon::AppIcon;
 pub use da_audio::soundfont::FLUID_FILE_NAME as SOUND_FONT_FILE;
 pub use da_engine::map_overview::{CellMark, MapCell, MapOverview};
 pub use da_enhancements::{ITEM_PLACEHOLDER, WrittenNames};
@@ -293,6 +294,8 @@ const MUTED_KEY: &str = "Muted";
 const INTERFACE_SECTION: &str = "Interface";
 /// The key of the [`LanguageChoice`] (`system`, `en` or `es`) in [`INTERFACE_SECTION`].
 const LANGUAGE_KEY: &str = "Language";
+/// The key of the [`AppIcon`] (its name) in [`INTERFACE_SECTION`].
+const APP_ICON_KEY: &str = "AppIcon";
 
 #[derive(Debug)]
 #[expect(
@@ -670,6 +673,24 @@ impl Play {
         }
         self.profile
             .set(INTERFACE_SECTION, LANGUAGE_KEY, choice.code());
+        self.profile_changes += 1;
+    }
+
+    /// The app icon that the player chose. The profile keeps it.
+    #[must_use]
+    pub fn app_icon(&self) -> AppIcon {
+        self.profile
+            .string(INTERFACE_SECTION, APP_ICON_KEY)
+            .and_then(AppIcon::from_name)
+            .unwrap_or_default()
+    }
+
+    pub fn set_app_icon(&mut self, icon: AppIcon) {
+        if icon == self.app_icon() {
+            return;
+        }
+        self.profile
+            .set(INTERFACE_SECTION, APP_ICON_KEY, icon.name());
         self.profile_changes += 1;
     }
 
@@ -3036,6 +3057,20 @@ mod tests {
         assert_eq!(again.volume(Volume::Overall), 0);
         assert_eq!(again.volume(Volume::Music), 50);
         assert_eq!(again.volume(Volume::Effects), MAX_VOLUME);
+    }
+
+    #[test]
+    fn the_profile_keeps_the_app_icon() {
+        let mut play = Play::new(test_game::game(), 0);
+        assert_eq!(play.app_icon(), AppIcon::default());
+        let changes = play.profile_changes();
+        let icon = AppIcon::from_name("yoda-ice").expect("an icon");
+        play.set_app_icon(icon);
+        play.set_app_icon(icon);
+        assert_eq!(play.profile_changes(), changes + 1);
+        let mut again = Play::new(test_game::game(), 0);
+        again.load_profile(&play.profile_text());
+        assert_eq!(again.app_icon(), icon);
     }
 
     #[test]

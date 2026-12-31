@@ -1028,6 +1028,9 @@ mod request {
                 | HostRequest::Minimize
                 // `UiHost` uploads the thumbnails; a page has no file server.
                 | HostRequest::UploadSavePicture(_)
+                | HostRequest::UploadIcon(_)
+                // The tab of a page keeps its icon (`Platform::app_icons`).
+                | HostRequest::SetAppIcon(_)
                 | HostRequest::ShareFiles(_)
                 | HostRequest::SendLink(_)
                 | HostRequest::RestartGame => return None,

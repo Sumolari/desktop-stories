@@ -389,6 +389,8 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
                 session.setMuted(on)
             case .copyText(let text):
                 UIPasteboard.general.string = text
+            case .setAppIcon(let name, _):
+                AppIcon.use(name)
             case .quit, .minimize:
                 // The UI does not send these on iOS: an iOS app does not quit or minimize
                 // itself.

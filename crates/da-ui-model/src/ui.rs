@@ -83,6 +83,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use accesskit::{ActionRequest, TreeUpdate};
+use da_app_icon::AppIcon;
 use da_frontend::{
     Play, PlayAreaRing, PlayAreaTiles, RingStyle, RingZone, Toggle, Toggles, UiAction, UiContext,
 };
@@ -105,6 +106,7 @@ use crate::layout::{Layout, Viewport, WindowLayout, window_layout};
 use crate::save_name::NameClock;
 use crate::saves::{ChosenSave, SavePicture};
 use crate::screens::dialog_view::SaveExport;
+use crate::screens::dialog_view::icon_choice::IconPicture;
 use crate::screens::files::Given;
 use crate::screens::sheet::ButtonIcon;
 use crate::screens::{KeyRoute, ScreenId, ScreenKey, ScreenStack};
@@ -197,6 +199,16 @@ impl Platform {
     #[must_use]
     pub const fn can_minimize(&self) -> bool {
         matches!(self, Self::MacOs | Self::Windows | Self::Linux)
+    }
+
+    /// The icons that the app can take: a browser and the game mode of a Steam Deck have none.
+    #[must_use]
+    pub fn app_icons(&self) -> Vec<AppIcon> {
+        match self {
+            Self::Web { .. } | Self::SteamDeck => Vec::new(),
+            Self::TvOs => AppIcon::all().filter(|icon| icon.has_glass()).collect(),
+            Self::MacOs | Self::Ios | Self::Windows | Self::Linux => AppIcon::all().collect(),
+        }
     }
 
     /// The key style of the prompts (answer 24): macOS symbols on Apple systems and in
@@ -304,6 +316,11 @@ pub enum HostRequest {
     /// A save thumbnail shows for the first time: get it with [`Ui::save_picture`] and
     /// upload it as its texture.
     UploadSavePicture(u32),
+    /// App icon shows this picture for the first time: upload it with this side as
+    /// [`IconPicture::texture`].
+    UploadIcon(IconPicture),
+    /// Take this app icon: at the start when it is not the default, and after a choice.
+    SetAppIcon(AppIcon),
     /// Start (`true`) or stop the file server of the app (tvOS, Share files); give its
     /// state with [`Ui::set_share_state`].
     ShareFiles(bool),

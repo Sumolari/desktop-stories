@@ -3,15 +3,10 @@
 use std::error::Error;
 use std::path::Path;
 
-const ICONS: &str = "../../apple/macOS/Assets.xcassets/AppIcon.appiconset";
-/// The pictures of the icon and their sides. 256 is the largest of an `.ico` file.
-const PICTURES: [(u16, &str); 5] = [
-    (16, "icon_16x16"),
-    (32, "icon_32x32"),
-    (64, "icon_32x32@2x"),
-    (128, "icon_128x128"),
-    (256, "icon_256x256"),
-];
+/// The pictures of the default icon (tools/icons/da-icons.sh), with their sides as names.
+const ICONS: &str = "icon";
+/// 256 is the largest of an `.ico` file.
+const SIDES: [u16; 5] = [16, 32, 64, 128, 256];
 
 /// Version 6 of the common controls gives message boxes the look of the system.
 const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -56,11 +51,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// An `.ico` file with the PNG pictures of the macOS icon.
+/// An `.ico` file with the PNG pictures of the icon.
 fn ico() -> Result<Vec<u8>, Box<dyn Error>> {
-    let pictures = PICTURES
+    let pictures = SIDES
         .iter()
-        .map(|(side, name)| std::fs::read(format!("{ICONS}/{name}.png")).map(|png| (*side, png)))
+        .map(|&side| std::fs::read(format!("{ICONS}/{side}.png")).map(|png| (side, png)))
         .collect::<Result<Vec<_>, _>>()?;
     let mut file = Vec::new();
     for value in [0_u16, 1, u16::try_from(pictures.len())?] {

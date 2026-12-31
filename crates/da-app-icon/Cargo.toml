@@ -1,0 +1,10 @@
+[package]
+name = "da-app-icon"
+description = "The app icons that the player can choose: their names and pictures (made by tools/icons/da-icons.sh)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

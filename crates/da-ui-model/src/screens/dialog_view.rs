@@ -67,6 +67,9 @@ pub mod widget_id {
     /// The dialog node of the dialog with the index `n` in [`super::DIALOG_ORDER`] is
     /// `DIALOG_FIRST + n`.
     pub const DIALOG_FIRST: WidgetId = WidgetId(3100);
+    /// App icon: the icon `n` of `da_app_icon::AppIcon::all`, and the node of the group `n`.
+    pub const APP_ICON_FIRST: WidgetId = WidgetId(3120);
+    pub const APP_ICON_GROUP_FIRST: WidgetId = WidgetId(3145);
     /// New game: the key of digit `n` of the seed pad is `SEED_DIGIT_FIRST + n`.
     pub const SEED_DIGIT_FIRST: WidgetId = WidgetId(3150);
     /// New game: ⌫ and Done of the seed pad.
@@ -94,6 +97,7 @@ pub mod widget_id {
     pub const SAVE_ROW_FIRST: WidgetId = WidgetId(3200);
 }
 
+pub mod icon_choice;
 pub mod save_list;
 mod seed_pad;
 pub mod share;
@@ -116,7 +120,7 @@ const ITEMS_TOP_FADE: f32 = 24.0;
 const FILES_SLOT: u32 = 2;
 
 /// The dialogs, for their node ids.
-pub const DIALOG_ORDER: [DialogId; 17] = [
+pub const DIALOG_ORDER: [DialogId; 18] = [
     DialogId::NewGame,
     DialogId::SaveGame,
     DialogId::OpenGame,
@@ -134,6 +138,7 @@ pub const DIALOG_ORDER: [DialogId; 17] = [
     DialogId::ShareFiles,
     DialogId::DeleteSave,
     DialogId::ShareCode,
+    DialogId::AppIcon,
 ];
 
 /// The id of the node of `dialog`.
@@ -171,6 +176,7 @@ pub fn button(id: WidgetId) -> Option<DialogButton> {
         w::SAVE_UNUSABLE => DialogButton::UnusableSaves,
         w::SHARE_FILES => DialogButton::ShareFiles,
         w::SHARE_QR => DialogButton::ShareCode,
+        id if let Some(icon) = icon_choice::icon_of(id) => DialogButton::Icon(icon),
         id if let Some(row) = save_list::row_of(id) => DialogButton::SaveRow(row),
         WidgetId(n)
             if (w::ITEM_FIRST.0..w::ITEM_FIRST.0 + MAX_LISTED_ITEMS as u64).contains(&n) =>
@@ -191,6 +197,7 @@ pub fn button(id: WidgetId) -> Option<DialogButton> {
     reason = "each flag turns on one separate part of a dialog"
 )]
 pub struct DialogExtras {
+    pub icon_choice: icon_choice::IconChoice,
     /// The game can save now (`Play::can_save_world`): the Save link of New game is on.
     pub can_save: bool,
     /// The menu keys of the links show (keyboard and mouse input).
@@ -691,11 +698,7 @@ pub fn build(
     extras: &DialogExtras,
 ) -> Option<SheetOut> {
     let mut spec = Sheet::new(dialog_widget(dialog), dialog.label());
-    let title = |words| Block::Title {
-        text: words,
-        size: 23.0,
-        color: text_color::LIGHT,
-    };
+    let title = title_block;
     let close = Close {
         id: widget_id::CLOSE,
         label: text::close(),
@@ -725,6 +728,7 @@ pub fn build(
                 share::on_tv(ctx, dialogs, extras, &mut spec)
             });
         }
+        DialogId::AppIcon => return Some(icon_choice::dialog(ctx, extras, &mut spec)),
         DialogId::ShareCode => return Some(share::large_code(ctx, dialogs, &mut spec)),
         DialogId::DeleteSave => return Some(save_list::delete_question(ctx, dialogs, &mut spec)),
         DialogId::NoJournal => {
@@ -901,6 +905,14 @@ pub fn build(
         );
     }
     Some(out)
+}
+
+const fn title_block(words: &str) -> Block<'_> {
+    Block::Title {
+        text: words,
+        size: 23.0,
+        color: text_color::LIGHT,
+    }
 }
 
 /// The rows of Game files: the checklist of the files screen.

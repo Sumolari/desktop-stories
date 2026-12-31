@@ -14,7 +14,7 @@ use std::time::Duration;
 use da_engine::GameEnd;
 use da_formats::GameKind;
 use da_formats::help::Help;
-use da_frontend::{ItemKind, Statistics, WorldSummary};
+use da_frontend::{AppIcon, ItemKind, Statistics, WorldSummary};
 use da_input::{Control, GamepadButton};
 use da_ui_model::dialogs::{
     DialogButton, DialogCore, DialogId, Dialogs, GameView, SeedKey, SeedPad, ShareForm, ShareState,
@@ -29,6 +29,7 @@ use da_ui_model::input::symbols::{KeyCap, gamepad_glyph};
 use da_ui_model::layout::{Insets, Viewport, compute_layout};
 use da_ui_model::save_name::NameClock;
 use da_ui_model::saves::{PICTURE_SIDE, SaveFile, SavePicture};
+use da_ui_model::screens::dialog_view::icon_choice::{IconChoice, IconPicture, icon_id};
 use da_ui_model::screens::dialog_view::{self, DialogExtras, widget_id};
 use da_ui_model::screens::files::Given;
 use da_ui_model::screens::sheet::{SheetCtx, unit};
@@ -341,6 +342,19 @@ fn under_the_dialog(window: IntRect, over_the_hud: bool) -> DrawItem {
     }
 }
 
+fn icon_choice(viewport: Viewport) -> IconChoice {
+    let platform = if viewport.tv {
+        Platform::TvOs
+    } else {
+        Platform::Ios
+    };
+    IconChoice {
+        icons: platform.app_icons(),
+        chosen: AppIcon::default(),
+        shown: usize::MAX,
+    }
+}
+
 /// `picture` of the dialogs in `state`, with the letters of `text`.
 fn picture_scene(picture: &Picture, state: &Dialogs, text: &Rc<Text>) -> Scene {
     let Picture {
@@ -387,6 +401,7 @@ fn picture_scene(picture: &Picture, state: &Dialogs, text: &Rc<Text>) -> Scene {
         hologram,
     };
     let extras = DialogExtras {
+        icon_choice: icon_choice(viewport),
         can_save,
         menu_keys: !xbox,
         link_pads: xbox.then_some(PadFamily::Xbox),
@@ -457,6 +472,9 @@ fn draw_picture(picture: &Picture, state: &Dialogs) -> Pixmap {
     renderer.set_device_pixel_ratio(1.0);
     renderer.set_text(Rc::clone(&text));
     set_textures(&mut renderer, state);
+    if picture.dialog == DialogId::AppIcon {
+        set_icon_textures(&mut renderer, &scene);
+    }
     if picture.over_the_hud {
         renderer.set_texture(TextureId::Art, hud_picture());
     }
@@ -464,6 +482,23 @@ fn draw_picture(picture: &Picture, state: &Dialogs) -> Pixmap {
         .render(&scene, &Damage::full(scene.width, scene.height))
         .expect("the scene is valid");
     renderer.frame().expect("a frame").clone()
+}
+
+fn set_icon_textures(renderer: &mut impl Renderer, scene: &Scene) {
+    let sides = scene.parts.iter().flat_map(|part| &part.items);
+    let sides = sides.filter_map(|item| match item {
+        DrawItem::Image(image) => Some((image.texture, image.source.width)),
+        _ => None,
+    });
+    for (texture, side) in sides {
+        for icon in AppIcon::all() {
+            let picture = IconPicture { icon, side };
+            if picture.texture() == texture {
+                let pixels = da_ui_host::icon::texture(picture).expect("an icon");
+                renderer.set_texture(texture, pixels);
+            }
+        }
+    }
 }
 
 fn set_textures(renderer: &mut impl Renderer, state: &Dialogs) {
@@ -604,6 +639,35 @@ fn open_game_on_tv() {
         "dialog-open-game-tv-1920x1080",
         &draw_picture(&picture, &dialogs(DialogId::OpenGame, true)),
     );
+}
+
+/// The choice of the app icon in both games. The iPad in portrait and the small phones have
+/// other forms.
+#[test]
+fn the_choice_of_the_app_icon() {
+    let [desktop, phone, low, tv] = load_game_windows();
+    let small = ("small-phone", Viewport::new(320.0, 548.0, 1.0));
+    let small_low = ("small-phone-on-its-side", Viewport::new(568.0, 320.0, 1.0));
+    for (window, viewport) in [desktop, phone, low, tv, small, small_low] {
+        for (game, name) in [(GameKind::Indy, "indy"), (GameKind::Yoda, "yoda")] {
+            let picture = Picture {
+                viewport,
+                dialog: DialogId::AppIcon,
+                can_save: true,
+                count: 0,
+                focus: icon_id(AppIcon::from_name("yoda-stars").expect("an icon")),
+                xbox: viewport.tv,
+                over_the_hud: false,
+                seed_spotlight: false,
+                lifted: viewport.tv,
+                game,
+            };
+            check_golden(
+                &format!("dialog-app-icon-{name}-{window}"),
+                &draw_picture(&picture, &dialogs(DialogId::AppIcon, true)),
+            );
+        }
+    }
 }
 
 /// Share files of iOS and its large QR code on a phone, a phone on its side and an iPad.
