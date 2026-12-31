@@ -5,13 +5,17 @@ use da_formats::GameKind;
 use da_frontend::Play;
 use da_ui_host::UiHost;
 
-use crate::{Demo, LiveReplay};
+use crate::plan::name_of_game;
+use crate::{Demo, DemoOptions, LiveReplay};
 
 /// What an app plays by itself, for people who look.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Program {
-    /// Random worlds, one after the other; with a folder, a record of each.
-    Demo { record: Option<PathBuf> },
+    /// Worlds one after the other; with a folder, a record of each.
+    Demo {
+        record: Option<PathBuf>,
+        options: DemoOptions,
+    },
     /// The play of this folder again.
     Replay(PathBuf),
 }
@@ -39,10 +43,15 @@ impl Program {
     /// The game that the host loads first. `games` are the games that have their files.
     ///
     /// # Errors
-    /// Tells why the plan of a record cannot be read.
+    /// Tells why the plan of a record cannot be read, or that the game of the options has no
+    /// files. With no `games`, the host finds the game: [`Self::start`] checks it.
     pub fn first_game(&self, games: &[GameKind]) -> std::io::Result<Option<GameKind>> {
         match self {
-            Self::Demo { .. } => Ok(crate::random_game(games)),
+            Self::Demo { options, .. } => match options.game {
+                Some(game) if !games.is_empty() && !games.contains(&game) => Err(no_files(game)),
+                Some(game) if !games.is_empty() => Ok(Some(game)),
+                _ => Ok(crate::random_game(games)),
+            },
             Self::Replay(folder) => LiveReplay::plan(folder).map(|plan| Some(plan.game)),
         }
     }
@@ -51,7 +60,8 @@ impl Program {
     /// keys, and a record holds no options.
     ///
     /// # Errors
-    /// Tells why the files of the record cannot be read or written.
+    /// Tells why the files of the record cannot be read or written, or that `play` is not the
+    /// game of the options.
     pub fn start(
         &self,
         play: &mut Play,
@@ -59,13 +69,25 @@ impl Program {
         now: Duration,
     ) -> std::io::Result<Show> {
         let kind = match self {
-            Self::Demo { record } => {
-                Kind::Demo(Box::new(Demo::start(play, games, record.as_deref(), now)?))
+            Self::Demo { record, options } => {
+                if let Some(game) = options.game.filter(|&game| game != play.game().kind) {
+                    return Err(no_files(game));
+                }
+                let demo = Demo::start(play, games, record.as_deref(), options.clone(), now)?;
+                Kind::Demo(Box::new(demo))
             }
             Self::Replay(folder) => Kind::Replay(Box::new(LiveReplay::start(folder, play, now)?)),
         };
         Ok(Show { kind, told: false })
     }
+}
+
+fn no_files(game: GameKind) -> std::io::Error {
+    let text = format!(
+        "--demo-game {}: the files of that game are not there",
+        name_of_game(game)
+    );
+    std::io::Error::new(std::io::ErrorKind::NotFound, text)
 }
 
 impl Show {
@@ -95,5 +117,48 @@ impl Show {
         };
         self.told = after.is_some();
         after
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_demo_starts_with_the_game_of_its_options() {
+        const BOTH: [GameKind; 2] = [GameKind::Indy, GameKind::Yoda];
+        let first = |game, games: &[GameKind]| {
+            let options = DemoOptions {
+                game,
+                ..DemoOptions::default()
+            };
+            let record = None;
+            Program::Demo { record, options }.first_game(games).ok()
+        };
+        for _ in 0..20 {
+            assert_eq!(
+                first(Some(GameKind::Yoda), &BOTH),
+                Some(Some(GameKind::Yoda))
+            );
+        }
+        assert_eq!(first(Some(GameKind::Yoda), &BOTH[..1]), None, "no files");
+        assert_eq!(
+            first(Some(GameKind::Yoda), &[]),
+            Some(None),
+            "the host finds it"
+        );
+        assert_eq!(first(None, &BOTH[..1]), Some(Some(GameKind::Indy)));
+    }
+
+    #[test]
+    fn a_demo_of_the_other_game_does_not_start() {
+        let mut play = Play::new(da_engine::test_game::game(), 0);
+        let options = DemoOptions {
+            game: Some(GameKind::Yoda),
+            ..DemoOptions::default()
+        };
+        let record = None;
+        let show = Program::Demo { record, options }.start(&mut play, Vec::new(), Duration::ZERO);
+        assert!(show.is_err());
     }
 }

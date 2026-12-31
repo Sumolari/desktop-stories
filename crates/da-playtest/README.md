@@ -97,16 +97,30 @@ problems: a demo does not look for them.
 ## Demo mode
 
 All the native programs have a demo mode, also the release builds. The same player plays
-random worlds, one after the other. The program picks one of the games that have their files,
-by chance, for each world. A game ends when the hero wins or dies, or after 60 000 ticks (about
-3 hours). Its end shows for 12 seconds. When the player knows nothing more to do, it forgets
-what it tried, and goes on.
+small random worlds, one after the other. The program picks one of the games that have their
+files, by chance, for each world. A game ends when the hero wins or dies, or after 60 000
+ticks (about 3 hours). Its end shows for 12 seconds. When the player knows nothing more to
+do, it forgets what it tried, and goes on.
 
 | Argument | Effect |
 |---|---|
 | `--demo` | starts the demo |
-| `--demo-record FOLDER` | the same, and each game gets its folder in FOLDER, for example `0003-yoda-1063047585`: number, game, seed |
+| `--demo-game GAME` | only this game: `indy` or `yoda` |
+| `--demo-size SIZE` | `small` (without this argument), `medium`, `large` or `random` |
+| `--demo-seed NUMBER` | the world of this seed, again and again: 0 to 2147483647 |
+| `--demo-difficulty N` | 1 to 100; without it, the seed chooses the difficulty |
+| `--demo-record FOLDER` | each game gets its folder in FOLDER, for example `0003-yoda-1063047585`: number, game, seed |
 | `--replay FOLDER` | shows the game of one of these folders again in the program, at its own speed, then ends the program |
+
+Each `--demo-…` argument also starts the demo, and they work together:
+
+```sh
+desktop-stories --demo-game yoda --demo-size large --demo-seed 42
+```
+
+A replay ignores them: its folder has the parameters. To play the world of a record with
+`--demo-seed`, give also the size in its `plan.txt` (`world-size` 1 is `small`, 2 `medium`, 3
+`large`).
 
 - The player reads each text at 24 letters in a second, and scrolls it line by line. It also
   waits before it takes a found item or closes the map.
@@ -125,6 +139,8 @@ or in its Caches folder (tvOS). Give the arguments with `devicectl`:
 
 ```sh
 xcrun devicectl device process launch --device DEVICE is.llu.desktop-stories --demo
+xcrun devicectl device process launch --device DEVICE is.llu.desktop-stories \
+    --demo-game yoda --demo-size medium
 ```
 
 The code is `Demo`, `LiveReplay` and `Program` in `crates/da-pilot`.

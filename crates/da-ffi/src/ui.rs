@@ -17,12 +17,13 @@
 //! Positions from the app are in points; this module multiplies them by the scale of the
 //! screen, as the UI works in device pixels.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use da_file_server::FileServer;
 use da_formats::GameKind;
 use da_frontend::AppIcon;
-use da_pilot::{After, Program};
+use da_pilot::{After, DemoOptions, Program};
 use da_ui_host::UiHost;
 use da_ui_host::game_folders::GameFolders;
 use da_ui_host::save_folder::SaveFolder;
@@ -151,34 +152,52 @@ pub enum UiGame {
 /// What the app plays by itself ([`da_pilot::Program`]).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum UiProgram {
-    /// Random worlds, one after the other. `record`: the folder for their records.
-    Demo { record: Option<String> },
+    /// Worlds one after the other. `record`: the folder for their records. `options`: the
+    /// arguments of [`demo_flags`] with their values.
+    Demo {
+        record: Option<String>,
+        options: HashMap<String, String>,
+    },
     /// The play of a record again.
     Replay { folder: String },
 }
 
-impl From<UiProgram> for Program {
-    fn from(program: UiProgram) -> Self {
-        match program {
-            UiProgram::Demo { record } => Self::Demo {
+impl TryFrom<UiProgram> for Program {
+    type Error = GameError;
+
+    fn try_from(program: UiProgram) -> Result<Self, GameError> {
+        Ok(match program {
+            UiProgram::Demo { record, options } => Self::Demo {
                 record: record.map(PathBuf::from),
+                options: DemoOptions::read(options.iter().map(|(flag, value)| (&**flag, &**value)))
+                    .map_err(failed)?,
             },
             UiProgram::Replay { folder } => Self::Replay(PathBuf::from(folder)),
-        }
+        })
     }
+}
+
+/// The arguments of the program that set an option of a demo. Each needs a value.
+#[must_use]
+#[uniffi::export]
+pub fn demo_flags() -> Vec<String> {
+    DemoOptions::FLAGS.map(str::to_owned).into()
 }
 
 /// The game that the app loads first for `program`, of the `games` that have their files.
 ///
 /// # Errors
-/// When the plan of a record cannot be read.
+/// When the options of the demo are wrong, their game has no files, or the plan of a record
+/// cannot be read.
 #[uniffi::export]
 pub fn first_game_of_program(
     program: UiProgram,
     games: Vec<UiGame>,
 ) -> Result<Option<UiGame>, GameError> {
     let games: Vec<GameKind> = games.into_iter().map(GameKind::from).collect();
-    let game = Program::from(program).first_game(&games).map_err(failed)?;
+    let game = Program::try_from(program)?
+        .first_game(&games)
+        .map_err(failed)?;
     Ok(game.map(UiGame::from))
 }
 
@@ -538,7 +557,8 @@ impl Game {
     /// again. A replay asks to quit at its end.
     ///
     /// # Errors
-    /// When the files of the record cannot be read or written.
+    /// When the options of the demo are wrong, or the files of the record cannot be read or
+    /// written.
     pub fn ui_start_program(
         &self,
         program: UiProgram,
@@ -546,8 +566,9 @@ impl Game {
         time_ms: f64,
     ) -> Result<(), GameError> {
         let games = games.into_iter().map(GameKind::from).collect();
+        let program = Program::try_from(program)?;
         let mut inner = self.lock();
-        let show = Program::from(program).start(&mut inner.play, games, duration(time_ms));
+        let show = program.start(&mut inner.play, games, duration(time_ms));
         inner.show = Some(show.map_err(failed)?);
         Ok(())
     }

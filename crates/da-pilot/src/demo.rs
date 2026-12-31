@@ -10,17 +10,15 @@ use da_ui_host::UiHost;
 use da_ui_model::layout::Viewport;
 
 use crate::checks::state_hash;
+use crate::demo_options::TICK_LIMIT;
 use crate::hands::{Hands, event_of, press, scroll_text_down};
 use crate::mind::{Answer, Mind};
 use crate::pilot::STATE_TICKS;
 use crate::reading::{Reader, Reading, Shown};
 use crate::record::{Input, Step};
 use crate::recording::Recording;
-use crate::{Ending, Plan, PlayResult, Speed, start_world};
+use crate::{DemoOptions, Ending, PlayResult, start_world};
 
-/// The ticks of one game: about 3 hours. Of the worlds that the player won in tests of both
-/// games, the longest took 41 201 ticks (2026-12-30).
-const TICK_LIMIT: u64 = 60_000;
 /// The end of a game shows for this time before the next game.
 const AFTER_END: Duration = Duration::from_secs(12);
 /// A slow frame does not make the game jump.
@@ -36,6 +34,7 @@ const NO_TICK: Duration = Duration::from_secs(20);
 /// with time to read each text.
 pub struct Demo {
     games: Vec<GameKind>,
+    options: DemoOptions,
     record_folder: Option<PathBuf>,
     recording: Option<Recording>,
     log: Vec<String>,
@@ -85,8 +84,9 @@ fn random_seed() -> i32 {
 }
 
 impl Demo {
-    /// Starts a random world of the game of `play`. The next games come from `games`. With
-    /// `record`, each game gets a folder there with its plan and its record.
+    /// Starts a world of the game of `play`. The next games come from `games`, and `options`
+    /// has their parameters. With `record`, each game gets a folder there with its plan and its
+    /// record.
     ///
     /// # Errors
     /// Tells why the files of the record cannot be written.
@@ -94,13 +94,14 @@ impl Demo {
         play: &mut Play,
         games: Vec<GameKind>,
         record: Option<&Path>,
+        options: DemoOptions,
         now: Duration,
     ) -> io::Result<Self> {
-        Self::start_with(play, games, record, now, random_seed(), false)
+        Self::start_with(play, games, record, options, now, false)
     }
 
-    /// As [`Self::start`], with a chosen first seed, and each frame waits for the player: a
-    /// seed always gives the same play.
+    /// As [`Self::start`], and each frame waits for the player: a seed always gives the same
+    /// play.
     ///
     /// # Errors
     /// As [`Self::start`].
@@ -108,22 +109,23 @@ impl Demo {
         play: &mut Play,
         games: Vec<GameKind>,
         record: Option<&Path>,
+        options: DemoOptions,
         now: Duration,
-        seed: i32,
     ) -> io::Result<Self> {
-        Self::start_with(play, games, record, now, seed, true)
+        Self::start_with(play, games, record, options, now, true)
     }
 
     fn start_with(
         play: &mut Play,
         games: Vec<GameKind>,
         record: Option<&Path>,
+        options: DemoOptions,
         now: Duration,
-        seed: i32,
         waits_for_mind: bool,
     ) -> io::Result<Self> {
         let mut demo = Self {
-            games,
+            games: options.game.map_or(games, |game| vec![game]),
+            options,
             record_folder: record.map(Path::to_owned),
             recording: None,
             log: Vec::new(),
@@ -146,18 +148,13 @@ impl Demo {
             ending: None,
             next: None,
         };
-        demo.start_game(play, seed)?;
+        demo.start_game(play)?;
         Ok(demo)
     }
 
-    fn start_game(&mut self, play: &mut Play, seed: i32) -> io::Result<()> {
-        let game = play.game();
-        let plan = Plan {
-            language: game.language,
-            tick_limit: TICK_LIMIT,
-            looks_around: false,
-            ..Plan::of_seed(game.kind, seed, Speed::Real)
-        };
+    fn start_game(&mut self, play: &mut Play) -> io::Result<()> {
+        let seed = self.options.seed.unwrap_or_else(random_seed);
+        let plan = self.options.plan(play.game(), seed);
         self.recording = match &self.record_folder {
             Some(folder) => Some(Recording::start(folder, &plan)?),
             None => None,
@@ -402,9 +399,9 @@ impl Demo {
         self.tick_time = self.time;
         self.last_state = 0;
         self.ending = None;
-        if let Err(error) = self.start_game(play, random_seed()) {
+        if let Err(error) = self.start_game(play) {
             self.stop_recording(&error);
-            if let Err(error) = self.start_game(play, random_seed()) {
+            if let Err(error) = self.start_game(play) {
                 self.log.push(format!("demo: {error}"));
             }
         }

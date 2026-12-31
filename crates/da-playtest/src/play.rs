@@ -141,7 +141,7 @@ pub fn replay(folder: &Path, zones: &[&str]) -> Result<(), String> {
 mod tests {
     use std::path::PathBuf;
 
-    use da_pilot::{Demo, Ending, LiveReplay, PlayResult, Speed};
+    use da_pilot::{Demo, DemoOptions, Ending, LiveReplay, PlayResult, Speed};
 
     use super::*;
 
@@ -170,7 +170,7 @@ mod tests {
 
     #[test]
     #[ignore = "needs the original game files in binary/"]
-    fn a_demo_plays_one_world_after_the_other_and_each_record_gives_the_same_play() {
+    fn a_demo_of_one_seed_plays_its_world_again_and_each_record_gives_the_same_play() {
         let name = format!("da-playtest-demo-{}", std::process::id());
         let folder = std::env::temp_dir().join(name);
         let frame = Duration::from_nanos(16_666_667);
@@ -178,7 +178,12 @@ mod tests {
         let mut game = game_of(da_test_data::INDY_ENGLISH).expect("the game");
         let games = vec![GameKind::Indy];
         let mut now = Duration::from_secs(7);
-        let mut demo = Demo::start_exact(&mut game, games, Some(&folder), now, 3).expect("a demo");
+        let options = DemoOptions {
+            seed: Some(3),
+            ..DemoOptions::default()
+        };
+        let mut demo =
+            Demo::start_exact(&mut game, games, Some(&folder), options, now).expect("a demo");
         let folders = || {
             let mut folders: Vec<_> = fs::read_dir(&folder)
                 .expect("the records")
@@ -204,6 +209,9 @@ mod tests {
         let result = fs::read_to_string(folders[0].join(files::RESULT)).expect("a result");
         let result = PlayResult::from_text(&result).expect("a good result");
         assert_eq!(result.ending, Ending::Won, "{result:?}");
+        let [first, second] =
+            [0, 1].map(|at| fs::read_to_string(folders[at].join(files::PLAN)).expect("a plan"));
+        assert_eq!(first, second);
         replay(&folders[1], &[]).expect("the same second play");
 
         // Another platform, window and frame rate.

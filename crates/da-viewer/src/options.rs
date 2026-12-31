@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use da_pilot::Program;
+use da_pilot::{DemoOptions, Program};
 
 pub const USAGE: &str = "usage: da-viewer [options] [game-folder]
 
@@ -11,9 +11,13 @@ game-folder            the folder with the files of the original game
 --data-folder FOLDER   keep the options and the copy of the game files in FOLDER
 --cpu                  draw with the CPU
 --notices              show the licenses of the work of other projects in the program
---demo                 a computer player plays random worlds of the games, one after the
-                       other; the options and the saves do not change
---demo-record FOLDER   the same, and keep a record of each game in FOLDER
+--demo                 a computer player plays small random worlds of the games, one after
+                       the other; the options and the saves do not change
+--demo-game GAME       a demo of only this game: indy or yoda
+--demo-size SIZE       a demo with worlds of this size: small, medium, large or random
+--demo-seed NUMBER     a demo of the world of this seed, again and again
+--demo-difficulty N    a demo with this difficulty, from 1 to 100
+--demo-record FOLDER   a demo that keeps a record of each game in FOLDER
 --replay FOLDER        show the game of a record (a folder in the FOLDER of --demo-record)
 Debug builds only:
 --muted                keep the sound off; the sound setting of the game does not change
@@ -46,6 +50,9 @@ impl Options {
             ..Self::default()
         };
         let mut arguments = arguments.into_iter();
+        let mut demo = false;
+        let mut demo_options: Vec<(String, String)> = Vec::new();
+        let mut record = None;
         while let Some(argument) = arguments.next() {
             let mut value = || {
                 arguments
@@ -56,14 +63,11 @@ impl Options {
                 "--data-folder" => options.data_folder = Some(value()?.into()),
                 "--cpu" => options.cpu = true,
                 "--notices" => options.notices = true,
-                "--demo" => {
-                    options
-                        .program
-                        .get_or_insert(Program::Demo { record: None });
-                }
-                "--demo-record" => {
-                    let record = Some(value()?.into());
-                    options.program = Some(Program::Demo { record });
+                "--demo" => demo = true,
+                "--demo-record" => record = Some(value()?.into()),
+                flag if DemoOptions::FLAGS.contains(&flag) => {
+                    let value = value()?;
+                    demo_options.push((argument, value));
                 }
                 "--replay" => options.program = Some(Program::Replay(value()?.into())),
                 "--muted" if debug => options.muted = true,
@@ -83,6 +87,15 @@ impl Options {
                 }
                 _ => options.game_folder = Some(argument.into()),
             }
+        }
+        if demo || record.is_some() || !demo_options.is_empty() {
+            let arguments = demo_options.iter().map(|(flag, value)| (&**flag, &**value));
+            let demo = Program::Demo {
+                record,
+                options: DemoOptions::read(arguments)
+                    .map_err(|error| format!("{error}\n{USAGE}"))?,
+            };
+            options.program.get_or_insert(demo);
         }
         // A demo has no debug tools on the screen.
         options.debug &= options.program.is_none();
@@ -126,7 +139,8 @@ mod tests {
     fn a_demo_is_in_all_builds_and_shows_no_debug_tools() {
         let demo = |record: Option<&str>| {
             let record = record.map(Into::into);
-            Some(Program::Demo { record })
+            let options = DemoOptions::default();
+            Some(Program::Demo { record, options })
         };
         for debug in [false, true] {
             let options = read(&["--demo"], debug).expect("options");
@@ -142,6 +156,34 @@ mod tests {
         let options = read(&["--replay", "games/0001"], false).expect("options");
         assert_eq!(options.program, Some(Program::Replay("games/0001".into())));
         assert!(read(&["--demo-record"], false).is_err());
+    }
+
+    #[test]
+    fn the_options_of_a_demo_start_it_and_go_with_a_record() {
+        let demo = |record: Option<&str>| {
+            Some(Program::Demo {
+                record: record.map(Into::into),
+                options: DemoOptions {
+                    game: Some(da_formats::GameKind::Yoda),
+                    seed: Some(42),
+                    ..DemoOptions::default()
+                },
+            })
+        };
+        let list = ["--demo-game", "yoda", "--demo-seed", "42"];
+        for (arguments, record) in [
+            (&[][..], None),
+            (&["--demo"], None),
+            (&["--demo-record", "games"], Some("games")),
+        ] {
+            for arguments in [[&list[..], arguments].concat(), [arguments, &list].concat()] {
+                let options = read(&arguments, false).expect("options");
+                assert_eq!(options.program, demo(record), "{arguments:?}");
+            }
+        }
+        let error = read(&["--demo-size", "9"], false).expect_err("an error");
+        assert!(error.contains("small, medium") && error.contains("usage:"));
+        assert!(read(&["--demo-seed"], false).is_err());
     }
 
     #[test]

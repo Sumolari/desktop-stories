@@ -13,6 +13,7 @@
 
 pub mod checks;
 mod demo;
+mod demo_options;
 mod hands;
 mod look;
 mod mind;
@@ -27,6 +28,7 @@ mod show;
 
 pub use checks::Issue;
 pub use demo::{Demo, random_game};
+pub use demo_options::{DemoOptions, WorldSize};
 pub use pilot::{Pilot, start_world};
 pub use plan::{Plan, Speed, Style, game_of_name};
 pub use replay::{LiveReplay, Replay, replay};

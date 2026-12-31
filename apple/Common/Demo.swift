@@ -1,8 +1,10 @@
 import Foundation
 
 /// The arguments with which the app plays by itself, in all builds (crates/da-pilot):
-/// - `--demo`: a computer player plays random worlds of the games, one after the other;
-/// - `--demo-record FOLDER`: the same, with a record of each game in FOLDER;
+/// - `--demo`: a computer player plays small random worlds of the games, one after the other;
+/// - `--demo-game GAME`, `--demo-size SIZE`, `--demo-seed NUMBER`, `--demo-difficulty N`: the
+///   same with these worlds;
+/// - `--demo-record FOLDER`: the same as `--demo`, with a record of each game in FOLDER;
 /// - `--replay FOLDER`: the game of one record again.
 ///
 /// The options and the saves of the player do not change.
@@ -11,10 +13,12 @@ enum Demo {
         if let folder = value("--replay") {
             return .replay(folder: path(folder))
         }
-        if let folder = value("--demo-record") {
-            return .demo(record: path(folder))
-        }
-        return arguments.contains("--demo") ? .demo(record: nil) : nil
+        let record = value("--demo-record").map(path)
+        let options = Dictionary(uniqueKeysWithValues: demoFlags().compactMap { flag in
+            value(flag).map { (flag, $0) }
+        })
+        let plays = arguments.contains("--demo") || record != nil || !options.isEmpty
+        return plays ? .demo(record: record, options: options) : nil
     }()
 
     /// The games with files that the player gave. Empty: only those of a debug build.
@@ -41,7 +45,7 @@ enum Demo {
     private static func value(_ name: String) -> String? {
         guard let at = arguments.firstIndex(of: name) else { return nil }
         guard at + 1 < arguments.count else {
-            stop(CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "\(name) needs a folder"]))
+            stop(CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "\(name) needs a value"]))
         }
         return arguments[at + 1]
     }

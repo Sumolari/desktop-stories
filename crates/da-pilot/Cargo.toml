@@ -14,5 +14,8 @@ da-player = { path = "../da-player" }
 da-ui-host = { path = "../da-ui-host" }
 da-ui-model = { path = "../da-ui-model" }
 
+[dev-dependencies]
+da-engine = { path = "../da-engine", features = ["test-support"] }
+
 [lints]
 workspace = true
