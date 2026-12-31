@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dev-dependencies]
 da-test-data = { path = "../da-test-data" }
+da-test-files = { path = "../da-test-files" }
 
 [lints]
 workspace = true

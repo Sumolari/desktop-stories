@@ -541,6 +541,7 @@ version = "0.1.0"
 dependencies = [
  "da-formats",
  "da-test-data",
+ "da-test-files",
 ]
 
 [[package]]
@@ -585,6 +586,7 @@ name = "da-formats"
 version = "0.1.0"
 dependencies = [
  "da-test-data",
+ "da-test-files",
  "encoding_rs",
 ]
 
@@ -725,6 +727,14 @@ dependencies = [
 [[package]]
 name = "da-test-data"
 version = "0.1.0"
+
+[[package]]
+name = "da-test-files"
+version = "0.1.0"
+dependencies = [
+ "da-formats",
+ "encoding_rs",
+]
 
 [[package]]
 name = "da-ui-host"

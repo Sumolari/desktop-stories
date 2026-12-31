@@ -48,9 +48,11 @@ nix develop
 
 To build the Apple apps, see [apple/README.md](apple/README.md).
 
-Most tests need no game files. The tests that need them are ignored, and the comments in
-`crates/da-test-data/src/lib.rs` tell where the files must be. The template of the pull request
-asks if you ran them.
+Most tests need no original game files. Some of them use game files with made-up content, which
+`crates/da-test-files` builds when the tests run. The tests that need the original files are
+ignored, and the comments in `crates/da-test-data/src/lib.rs` tell where the files must be. The
+template of the pull request asks if you ran them. Never add original game files to the
+repository.
 
 ## Before you send a pull request
 

@@ -1,0 +1,14 @@
+[package]
+name = "da-test-files"
+description = "Makes game files with made-up content, for the tests that must run without the original files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+da-formats = { path = "../da-formats" }
+encoding_rs = { version = "0.8.44", default-features = false, features = ["alloc"] }
+
+[lints]
+workspace = true
