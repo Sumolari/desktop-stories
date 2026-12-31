@@ -31,7 +31,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         builder.replaceChildren(ofMenu: .preferences) { _ in
             [command(Texts.text("apple-options"), #selector(Game.showOptions(_:)), ",")]
         }
-        let game = UIMenu(title: Texts.text("apple-game"), identifier: UIMenu.Identifier("dev.deskadv.app.game"), children: [
+        let game = UIMenu(title: Texts.text("apple-game"), identifier: UIMenu.Identifier("is.llu.desktop-stories.game"), children: [
             UIMenu(options: .displayInline, children: [
                 command(Texts.text("apple-new-game"), #selector(Game.newGame(_:)), "n"),
                 command(Texts.text("apple-load-game"), #selector(Game.openGame(_:)), "o"),

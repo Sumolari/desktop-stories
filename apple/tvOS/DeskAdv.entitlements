@@ -4,7 +4,7 @@
 <dict>
 	<key>com.apple.developer.icloud-container-identifiers</key>
 	<array>
-		<string>iCloud.dev.deskadv.app</string>
+		<string>iCloud.is.llu.desktop-stories</string>
 	</array>
 	<key>com.apple.developer.icloud-services</key>
 	<array>

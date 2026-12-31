@@ -124,7 +124,7 @@ On iOS and tvOS, a FOLDER with no `/` at its start is in the Documents folder of
 or in its Caches folder (tvOS). Give the arguments with `devicectl`:
 
 ```sh
-xcrun devicectl device process launch --device DEVICE dev.deskadv.app --demo
+xcrun devicectl device process launch --device DEVICE is.llu.desktop-stories --demo
 ```
 
 The code is `Demo`, `LiveReplay` and `Program` in `crates/da-pilot`.

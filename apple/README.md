@@ -86,8 +86,8 @@ DA_SNAPSHOT=/tmp/frame.png NSUnbufferedIO=YES \
 In the iOS simulator, give the variables with the prefix `SIMCTL_CHILD_`:
 
 ```sh
-xcrun simctl install booted apple/build/DerivedData/Build/Products/Debug-iphonesimulator/DeskAdv.app
-SIMCTL_CHILD_DA_SNAPSHOT=/tmp/frame.png xcrun simctl launch --console-pty booted dev.deskadv.app --muted
+xcrun simctl install booted "apple/build/DerivedData/Build/Products/Debug-iphonesimulator/Desktop Stories.app"
+SIMCTL_CHILD_DA_SNAPSHOT=/tmp/frame.png xcrun simctl launch --console-pty booted is.llu.desktop-stories --muted
 ```
 
 The GPU of the simulator does not meet WebGPU, so there the CPU draws (see
@@ -177,9 +177,9 @@ xcodebuild -quiet -project DeskAdv.xcodeproj -scheme DeskAdv-tvOS -configuration
   -destination "id=$device" -derivedDataPath build/DerivedData \
   -allowProvisioningUpdates -allowProvisioningDeviceRegistration build
 xcrun devicectl device install app --device "$device" \
-  build/DerivedData/Build/Products/Debug-appletvos/DeskAdv.app
+  "build/DerivedData/Build/Products/Debug-appletvos/Desktop Stories.app"
 xcrun devicectl device process launch --device "$device" --terminate-existing \
-  dev.deskadv.app --muted
+  is.llu.desktop-stories --muted
 ```
 
 The first build adds the Apple TV to the devices of the team. The debug build has the

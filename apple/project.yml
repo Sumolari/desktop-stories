@@ -2,7 +2,7 @@
 # (`da-apple project`); git does not keep the generated project.
 name: DeskAdv
 options:
-  bundleIdPrefix: dev.deskadv
+  bundleIdPrefix: is.llu
   # The texts of the Swift code come from crates/da-i18n/locales/*.ftl (Common/Texts.swift),
   # through Generated/Localizable.xcstrings, which `da-apple core` writes.
   developmentLanguage: en
@@ -22,6 +22,7 @@ settings:
     CODE_SIGN_STYLE: Automatic
     ENABLE_USER_SCRIPT_SANDBOXING: NO
     GENERATE_INFOPLIST_FILE: YES
+    PRODUCT_NAME: "Desktop Stories"
     INFOPLIST_KEY_CFBundleDisplayName: "Desktop Stories"
     INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.adventure-games
     # XcodeGen turns this on for iOS and tvOS only.
@@ -29,14 +30,14 @@ settings:
     # iCloud sync of the saves and the game files (Common/CloudFiles.swift): YES gives the
     # entitlement of the target (DA_ICLOUD_ENTITLEMENTS) and the container in Info.plist
     # (DACloudContainer). Set YES only when the developer account has the container
-    # iCloud.dev.deskadv.app and the App ID has iCloud: else the signing of each device
+    # iCloud.is.llu.desktop-stories and the App ID has iCloud: else the signing of each device
     # build fails. Xcode checks the signing with the value of this file, not with a
     # command-line value. On macOS it needs a Developer ID or App Store profile too:
     # macOS stops an app with iCloud entitlements and no provisioning profile.
     DA_ICLOUD: NO
     # The folder of `binary/` with the game files of the debug builds.
     DA_GAME: Desktop Adventures - ES
-    DA_CLOUD_CONTAINER_YES: iCloud.dev.deskadv.app
+    DA_CLOUD_CONTAINER_YES: iCloud.is.llu.desktop-stories
     DA_CLOUD_CONTAINER_NO: ""
     DA_CLOUD_CONTAINER: $(DA_CLOUD_CONTAINER_$(DA_ICLOUD))
     DA_ICLOUD_ENTITLEMENTS_NO: ""
@@ -108,8 +109,7 @@ targets:
           UIApplicationSupportsMultipleScenes: false
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.deskadv.app
-        PRODUCT_NAME: DeskAdv
+        PRODUCT_BUNDLE_IDENTIFIER: is.llu.desktop-stories
         # AppIcon.icon, and the icon sets of iOS/Assets.xcassets that the player can choose
         # (`UiRequest.setAppIcon`), all made by tools/icons/da-icons.sh.
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -142,8 +142,7 @@ targets:
         DACloudContainer: $(DA_CLOUD_CONTAINER)
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.deskadv.app
-        PRODUCT_NAME: DeskAdv
+        PRODUCT_BUNDLE_IDENTIFIER: is.llu.desktop-stories
         DEVELOPMENT_TEAM: YOUR_TEAM_ID
         DA_ICLOUD_ENTITLEMENTS_YES: tvOS/DeskAdv.entitlements
         # The brand assets of tvOS/Assets.xcassets: the icon in 3 layers (400x240 and the
@@ -177,7 +176,7 @@ targets:
         # (and their folder) before the game starts. "Alternate": the app is never the
         # default app for these files. The system has its own types for .exe, .wav and .mid.
         UTImportedTypeDeclarations:
-          - UTTypeIdentifier: dev.deskadv.game-file
+          - UTTypeIdentifier: is.llu.desktop-stories.game-file
             UTTypeDescription: Desktop Stories game file
             UTTypeConformsTo: [public.data]
             UTTypeTagSpecification:
@@ -187,15 +186,14 @@ targets:
             CFBundleTypeRole: Viewer
             LSHandlerRank: Alternate
             LSItemContentTypes:
-              - dev.deskadv.game-file
+              - is.llu.desktop-stories.game-file
               - com.microsoft.windows-executable
               - com.microsoft.waveform-audio
               - public.midi-audio
               - public.folder
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.deskadv.app
-        PRODUCT_NAME: "Desktop Stories"
+        PRODUCT_BUNDLE_IDENTIFIER: is.llu.desktop-stories
         # The icon set of macOS/Assets.xcassets.
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_APP_SANDBOX: YES

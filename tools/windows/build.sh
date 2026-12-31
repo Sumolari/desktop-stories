@@ -37,6 +37,6 @@ if "${tools}objdump" -p "$package/$name/$name.exe" | grep -i 'DLL Name: \(sdl\|l
 fi
 install -m 644 "$root/LICENSE" "$package/$name/LICENSE.txt"
 install -m 644 "$root/COPYING" "$package/$name/COPYING.txt"
-(cd "$package" && zip --quiet --recurse-paths "DeskAdv-windows-x86_64.zip" "$name")
+(cd "$package" && zip --quiet --recurse-paths "Desktop-Stories-windows-x86_64.zip" "$name")
 echo "wrote $package"
 ls -l "$package" "$package/$name"

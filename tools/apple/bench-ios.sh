@@ -14,8 +14,8 @@ device="${1:?the UDID of the device (xcrun devicectl list devices)}"
 out="${2:?the folder of the results}"
 seconds="${3:-60}"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
-app="$root/apple/build/DerivedData/Build/Products/Debug-iphoneos/DeskAdv.app"
-bundle=dev.deskadv.app
+app="$root/apple/build/DerivedData/Build/Products/Debug-iphoneos/Desktop Stories.app"
+bundle=is.llu.desktop-stories
 seeds=3
 cool_down=60
 unset DEVELOPER_DIR SDKROOT
@@ -24,7 +24,7 @@ unset DEVELOPER_DIR SDKROOT
 mkdir -p "$out"
 
 # Game Mode off: the same app, with the keys of Game Mode false.
-off="$out/game-mode-off/DeskAdv.app"
+off="$out/game-mode-off/Desktop Stories.app"
 rm -rf "$out/game-mode-off"
 mkdir -p "$out/game-mode-off"
 cp -R "$app" "$off"

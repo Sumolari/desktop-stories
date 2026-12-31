@@ -63,8 +63,8 @@ jobs:
           name: windows
       - shell: pwsh
         run: |
-          Expand-Archive debug/DeskAdv-windows-x86_64.zip -DestinationPath app
-          & "app/Aventuras de Despacho/Aventuras de Despacho.exe" --muted --data-folder data --snapshot files.png 0
+          Expand-Archive debug/Desktop-Stories-windows-x86_64.zip -DestinationPath app
+          & "app/Desktop Stories/Desktop Stories.exe" --muted --data-folder data --snapshot files.png 0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path files.png)) { throw "no picture of the files screen" }
       - uses: actions/upload-artifact@v7

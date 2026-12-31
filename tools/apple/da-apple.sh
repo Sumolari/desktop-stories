@@ -62,7 +62,7 @@ release_macos() {
   done
   for variant in universal arm64 x86_64; do
     /usr/bin/codesign --verify --strict --deep "$out/$variant/$name"
-    /usr/bin/ditto -c -k --keepParent "$out/$variant/$name" "$out/DeskAdv-macos-$variant.zip"
+    /usr/bin/ditto -c -k --keepParent "$out/$variant/$name" "$out/Desktop-Stories-macos-$variant.zip"
   done
   echo "da-apple: wrote the macOS apps and their zip files to apple/build/release"
 }
