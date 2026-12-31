@@ -39,17 +39,23 @@ the same network to send the files.
 
 ## Build
 
-You need [Nix](https://nixos.org/download/) with flakes, and git 2.49 or later. Nix gets all the
+You need [Nix](https://nixos.org/download/) with flakes, and git. Nix gets all the
 other tools, but not Xcode. Run the commands in the folder of the project.
 
 | System | Command |
 | --- | --- |
 | Linux: build and install for your user | `nix develop --command tools/linux/install.sh` |
+| Linux: make a tar.gz file and an AppImage that need no SDL3 | `tools/linux/package.sh`, as in the [CI](.github/workflows/ci.yml) |
 | Windows: make a zip file, on Linux or macOS | `nix develop .#windows --command tools/windows/build.sh` |
 | Web browser: build, and serve on port 8000 | `nix develop --command da-web serve` |
+| Web browser: make a zip file for a web server | `nix develop --command tools/web/package.sh` |
 | macOS, iOS and tvOS, on a Mac with Xcode | see [apple/README.md](apple/README.md) |
 
 `da-web serve` also opens the port to the other devices of your network.
+
+The CI builds the programs for all systems for each push to `main` and for each pull request. They
+are in the artifacts of its run, for 90 days. The iOS and tvOS apps there have no signature: sign
+them before you install them.
 
 ## The parts of the project
 

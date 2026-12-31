@@ -39,7 +39,7 @@ must understand and check all that you send.
 
 ## Prepare your computer
 
-You need [Nix](https://nixos.org/download/) with flakes, and git 2.49 or later. This command
+You need [Nix](https://nixos.org/download/) with flakes, and git. This command
 opens a shell with all the tools, installs the git hooks and gets the patched dependencies:
 
 ```sh

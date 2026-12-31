@@ -32,7 +32,9 @@ if [ -d "$dir/.git" ] && [ "$(git -C "$dir" rev-parse HEAD)" = "$commit" ]; then
 else
   rm -rf "$dir"
   echo "wgpu.sh: getting wgpu $commit"
-  git -c advice.detachedHead=false clone --quiet --depth 1 --revision="$commit" "$url" "$dir"
+  git init --quiet "$dir"
+  git -C "$dir" fetch --quiet --depth 1 "$url" "$commit"
+  git -C "$dir" -c advice.detachedHead=false checkout --quiet FETCH_HEAD
 fi
 git -C "$dir" apply "$patch"
 cp "$patch" "$applied"

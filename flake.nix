@@ -167,6 +167,8 @@
                 pkgs.wasm-bindgen-cli_0_2_130
                 # Makes the WebAssembly of the web front end smaller (wasm-opt).
                 pkgs.binaryen
+                # Makes the zip file of the web page (tools/web/package.sh).
+                pkgs.zip
                 # Run the original game in Windows for Workgroups 3.11, to compare it with
                 # the engine. Windows and the game are not in the repository. QEMU runs
                 # without a window and takes keys, mouse moves and screen captures through

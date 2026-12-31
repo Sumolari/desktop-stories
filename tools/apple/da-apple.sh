@@ -3,7 +3,8 @@
 #   core               build the Rust core and the Swift bindings (build-core.sh)
 #   project            make apple/DesktopStories.xcodeproj from apple/project.yml (XcodeGen)
 #   build [PLATFORM]   build the app without signing (so without iCloud); PLATFORM is ios, tvos, macos or all
-#   release            build the release apps of macOS: universal, arm64 and x86_64
+#   release [PLATFORM] build the release files; PLATFORM is macos (default: universal, arm64 and
+#                      x86_64), ios or tvos (an ipa file without signing), or all
 #   playtest           build the macOS app for the play test (crates/da-playtest)
 #   open               open the project in Xcode
 set -euo pipefail
@@ -46,8 +47,8 @@ playtest() {
 # tools that choose the download by the Mac (for example Homebrew). `ditto --arch` keeps the signature of each architecture valid.
 release_macos() {
   local out="$apple/build/release" archive="$apple/build/release/macOS.xcarchive"
-  rm -rf "$out"
   mkdir -p "$out"
+  rm -rf "$archive" "$out/universal" "$out/arm64" "$out/x86_64"
   xcode /usr/bin/xcodebuild -quiet -project "$apple/DesktopStories.xcodeproj" -scheme DesktopStories-macOS \
     -configuration Release -destination "generic/platform=macOS" \
     -derivedDataPath "$apple/build/DerivedData" -archivePath "$archive" archive
@@ -65,6 +66,20 @@ release_macos() {
     /usr/bin/ditto -c -k --keepParent "$out/$variant/$name" "$out/Desktop-Stories-macos-$variant.zip"
   done
   echo "da-apple: wrote the macOS apps and their zip files to apple/build/release"
+}
+
+# release_device SCHEME PLATFORM SDK: an ipa file without signing, for the tools that sign it.
+release_device() {
+  local out="$apple/build/release/$2" name="Desktop-Stories-$2-unsigned.ipa"
+  xcode /usr/bin/xcodebuild -quiet -project "$apple/DesktopStories.xcodeproj" -scheme "$1" \
+    -configuration Release -destination "generic/platform=${1#*-}" \
+    -derivedDataPath "$apple/build/unsigned" \
+    CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO DA_ICLOUD=NO build
+  rm -rf "$out"
+  mkdir -p "$out/Payload"
+  cp -R "$apple/build/unsigned/Build/Products/Release-$3/"*.app "$out/Payload"
+  /usr/bin/ditto -c -k --norsrc --keepParent "$out/Payload" "$apple/build/release/$name"
+  echo "da-apple: wrote apple/build/release/$name"
 }
 
 case "${1:-}" in
@@ -88,7 +103,17 @@ case "${1:-}" in
   release)
     PROFILE=release "$root/tools/apple/build-core.sh"
     project
-    release_macos
+    case "${2:-macos}" in
+      macos) release_macos ;;
+      ios) release_device DesktopStories-iOS ios iphoneos ;;
+      tvos) release_device DesktopStories-tvOS tvos appletvos ;;
+      all)
+        release_macos
+        release_device DesktopStories-iOS ios iphoneos
+        release_device DesktopStories-tvOS tvos appletvos
+        ;;
+      *) echo "da-apple: unknown platform ${2}" >&2; exit 2 ;;
+    esac
     ;;
   playtest)
     project
@@ -99,7 +124,7 @@ case "${1:-}" in
     open "$apple/DesktopStories.xcodeproj"
     ;;
   *)
-    sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

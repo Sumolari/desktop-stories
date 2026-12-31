@@ -19,7 +19,7 @@ For a dependency `NAME`:
 Cargo cannot read the workspace without these folders, so the scripts run before cargo:
 at each entry to the development shells (`flake.nix`) and in
 `tools/apple/build-core.sh` (the Apple job of the CI has no development shell). The first
-run needs the network and git 2.49 or later (`git clone --revision`).
+run needs the network.
 
 To change a patch: edit the code in `vendor/NAME/`, then write the patch again with its
 text and the new diff:

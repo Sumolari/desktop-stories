@@ -37,6 +37,7 @@ da-apple core          # build the core for all Apple platforms, and the binding
 da-apple project       # make the Xcode project
 da-apple build all     # build the three apps without signing (ios, tvos or macos for one)
 da-apple release       # build the release apps of macOS, for each architecture
+da-apple release ios   # build the release app as an ipa file without signing (or tvos)
 da-apple open          # open the project in Xcode
 ```
 

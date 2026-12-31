@@ -6,6 +6,10 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# SDL3 in the program itself also outside Windows (tools/linux/package.sh).
+static-sdl = ["sdl3-sys/build-from-source-static"]
+
 [dependencies]
 da-formats = { path = "../da-formats" }
 da-frontend = { path = "../da-frontend" }
@@ -26,7 +30,7 @@ tiny-skia = "0.12"
 wgpu = "31"
 
 # SDL3 is in the Windows program itself, so that the program is one file. The other systems
-# use the SDL3 library of the development shell.
+# use the SDL3 library of the system, without the feature `static-sdl`.
 [target.'cfg(windows)'.dependencies]
 sdl3-sys = { version = "0.7", default-features = false, features = ["build-from-source-static"] }
 

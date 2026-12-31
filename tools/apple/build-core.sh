@@ -10,7 +10,7 @@
 # Run it in the development shell (`da-apple core`). PROFILE=debug builds without
 # optimization, and PROFILE=playtest builds the play test (crates/da-playtest). TARGETS (for example "aarch64-apple-darwin x86_64-apple-darwin") builds only
 # those Rust targets, for a quick change on one platform: the other slices keep the
-# libraries of the last full build, which can be older.
+# libraries of the last full build, which can be older, or are not there.
 set -euo pipefail
 
 root="${PROJECT_ROOT:?enter the development shell from the project root}"
@@ -75,6 +75,12 @@ slice() {
   local identifier="$1" platform="$2" variant="$3"
   shift 3
   local folder="$framework/$identifier" inputs=() architectures=""
+  for target in "$@"; do
+    if [ ! -f "$(library "$target")" ]; then
+      echo "da-apple: no library for $target, so none for $identifier"
+      return
+    fi
+  done
   mkdir -p "$folder"
   cp -R "$headers" "$folder/Headers"
   for target in "$@"; do
