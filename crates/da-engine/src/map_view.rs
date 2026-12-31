@@ -174,7 +174,7 @@ mod item_class {
 /// zone has an enabled teleporter.
 #[must_use]
 pub fn click(game: &GameData, world: &World, at: Point, teleport: bool) -> MapClick {
-    let Some((point, cell)) = cell_at(at)
+    let Some((point, cell)) = cell_at(game.kind, at)
         .zip(world.map.as_ref())
         .map(|(point, map)| (point, map.cells[point.index()]))
         .filter(|(_, cell)| cell.visited)
@@ -294,21 +294,18 @@ fn tile_flags(game: &GameData, tile: u16) -> u32 {
         .map_or(0, |tile| tile.flags)
 }
 
-/// The play area starts at 12 pixels in the window of the original.
-const WINDOW_OFFSET: i32 = 12;
-
 /// The point in the middle of the world cell `cell` on the map: a click there is a click on
 /// that cell (see [`cell_at`]).
 #[must_use]
-pub fn cell_point(cell: generator::Point) -> Point {
+pub fn cell_point(game: GameKind, cell: generator::Point) -> Point {
+    let [x, y] = Rules::of(game).map_click_offset;
     let step = i32::try_from(ICON_SIZE).unwrap_or(i32::MAX);
-    let pixel = |cell: usize| {
-        i32::try_from(cell).unwrap_or(i32::MAX).saturating_add(1) * step - 2 * WINDOW_OFFSET
-            + step / 2
+    let pixel = |cell: usize, offset: i32| {
+        i32::try_from(cell).unwrap_or(i32::MAX).saturating_add(1) * step - offset + step / 2
     };
     Point {
-        x: pixel(cell.x),
-        y: pixel(cell.y),
+        x: pixel(cell.x, x),
+        y: pixel(cell.y, y),
     }
 }
 
@@ -330,20 +327,19 @@ pub fn can_teleport_to(game: &GameData, world: &World, index: usize) -> bool {
         )
 }
 
-/// The world cell of a click at `at` (`seg4:0x518E`): the original computes it from the
-/// window point, and the play area starts at 12 pixels in the window. `None` out of the
-/// map.
+/// The world cell of a click at `at` (`seg4:0x518E`), or `None` out of the map.
 #[must_use]
-pub fn cell_at(at: Point) -> Option<generator::Point> {
+pub fn cell_at(game: GameKind, at: Point) -> Option<generator::Point> {
     let step = i32::try_from(ICON_SIZE).unwrap_or(i32::MAX);
-    let cell = |pixel: i32| {
-        usize::try_from((pixel + 2 * WINDOW_OFFSET) / step - 1)
+    let [x, y] = Rules::of(game).map_click_offset;
+    let cell = |pixel: i32, offset: i32| {
+        usize::try_from((pixel + offset) / step - 1)
             .ok()
             .filter(|&cell| cell < generator::SIDE)
     };
     Some(generator::Point {
-        x: cell(at.x)?,
-        y: cell(at.y)?,
+        x: cell(at.x, x)?,
+        y: cell(at.y, y)?,
     })
 }
 
@@ -362,7 +358,9 @@ mod tests {
         for y in 0..generator::SIDE {
             for x in 0..generator::SIDE {
                 let cell = generator::Point { x, y };
-                assert_eq!(cell_at(cell_point(cell)), Some(cell));
+                for game in [GameKind::Indy, GameKind::Yoda] {
+                    assert_eq!(cell_at(game, cell_point(game, cell)), Some(cell));
+                }
             }
         }
     }
@@ -422,13 +420,23 @@ mod tests {
 
     #[test]
     fn a_click_finds_the_cell_of_the_icon_under_it() {
-        let at = |x, y| cell_at(Point { x, y });
+        let at = |x, y| cell_at(GameKind::Indy, Point { x, y });
         assert_eq!(at(4, 4), Some(generator::Point { x: 0, y: 0 }));
         assert_eq!(at(31, 31), Some(generator::Point { x: 0, y: 0 }));
         assert_eq!(at(32, 60), Some(generator::Point { x: 1, y: 2 }));
         assert_eq!(at(283, 283), Some(generator::Point { x: 9, y: 9 }));
         assert_eq!(at(3, 10), None);
         assert_eq!(at(284, 10), None);
+    }
+
+    #[test]
+    fn the_map_of_yoda_stories_starts_at_another_pixel() {
+        let at = |x, y| cell_at(GameKind::Yoda, Point { x, y });
+        assert_eq!(at(8, 9), Some(generator::Point { x: 0, y: 0 }));
+        assert_eq!(at(7, 9), None);
+        assert_eq!(at(8, 8), None);
+        assert_eq!(at(144, 176), Some(generator::Point { x: 4, y: 5 }));
+        assert_eq!(at(144, 177), Some(generator::Point { x: 4, y: 6 }));
     }
 
     #[test]

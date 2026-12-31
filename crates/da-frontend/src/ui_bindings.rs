@@ -1295,10 +1295,11 @@ impl Play {
         if !self.can_teleport_to(cell) {
             return false;
         }
-        let at = da_engine::map_view::cell_point(da_engine::generator::Point {
+        let cell = da_engine::generator::Point {
             x: cell % da_engine::generator::SIDE,
             y: cell / da_engine::generator::SIDE,
-        });
+        };
+        let at = da_engine::map_view::cell_point(self.game.kind, cell);
         if let Some(session) = &mut self.session {
             let outcomes = session.advance_to(&self.game, time);
             for action in [MouseAction::LeftDown, MouseAction::LeftUp] {

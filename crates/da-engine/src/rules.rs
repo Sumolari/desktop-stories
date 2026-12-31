@@ -33,6 +33,9 @@ pub struct Rules {
     /// The palette index behind the icons of the map, and the tile behind each icon.
     pub map_background: u8,
     pub map_cell: Option<u16>,
+    /// The pixels that the original adds to x and y in the play area to find a map cell:
+    /// 12, and the place of the play area in its window (Yoda Stories: 0x40AC50).
+    pub map_click_offset: [i32; 2],
     /// The icon tiles by icon number.
     pub map_icons: [u16; 20],
     /// The tile on the current cell of the map while the blink is on.
@@ -115,6 +118,7 @@ static INDY: Rules = Rules {
     locator: 443,
     map_background: 0x4C,
     map_cell: None,
+    map_click_offset: [24, 24],
     map_icons: [
         377, 375, 363, 364, 365, 366, 367, 371, 373, 369, 368, 372, 374, 370, 376, 639, 408, 1138,
         1131, 1139,
@@ -153,6 +157,7 @@ static YODA: Rules = Rules {
     locator: 421,
     map_background: 0,
     map_cell: Some(836),
+    map_click_offset: [20, 19],
     map_icons: [
         832, 829, 817, 818, 819, 820, 821, 825, 827, 823, 822, 826, 828, 824, 830, 837, 831, 835,
         834, 833,
