@@ -3627,6 +3627,7 @@ mod siri_remote {
     /// warm-up made in the quiet frames before it (`Ui::journal_out_of`): the scene of the
     /// move is the scene of a build with no kept builds.
     #[test]
+    #[ignore = "needs the original game files in binary/"]
     fn a_tab_move_takes_the_kept_build_of_its_preview() {
         const DOWN_ON_TABS: usize = 13;
         const UP_ON_TABS: usize = 12;

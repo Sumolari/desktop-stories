@@ -32,7 +32,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: nix develop --command cargo fmt --all --check
       - run: nix develop --command cargo clippy --workspace --all-targets -- --deny warnings
-      - run: nix develop --command cargo test --workspace
+      - run: nix develop --command cargo test --workspace --no-fail-fast
 
   # The release files of the Apple apps, and the debug builds, which have more code. macOS: a zip
   # file for each architecture. iOS and tvOS: an ipa file without signing.
