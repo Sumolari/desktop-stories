@@ -184,6 +184,20 @@ final class GameSession {
         }
     }
 
+    #if os(iOS)
+    /// Draws also on the `layer` of an external display. Gives false when the GPU cannot.
+    func attachExternal(layer: CAMetalLayer, width: UInt32, height: UInt32) -> Bool {
+        let address = UInt64(UInt(bitPattern: Unmanaged.passUnretained(layer).toOpaque()))
+        do {
+            try game.uiAttachExternal(layer: address, width: width, height: height)
+            return true
+        } catch {
+            print("UI: no external display (\(error))")
+            return false
+        }
+    }
+    #endif
+
     // MARK: Frames
 
     /// The first part of a frame: the gamepads, then the frame of the UI. Returns the new

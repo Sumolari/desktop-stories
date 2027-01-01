@@ -8,6 +8,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         configurationForConnecting connectingSceneSession: UISceneSession,
         options: UIScene.ConnectionOptions
     ) -> UISceneConfiguration {
+        if ExternalDisplay.isExternal(connectingSceneSession.role) {
+            return ExternalDisplay.configuration(role: connectingSceneSession.role)
+        }
         let configuration = UISceneConfiguration(
             name: nil, sessionRole: connectingSceneSession.role)
         configuration.delegateClass = SceneDelegate.self

@@ -31,8 +31,11 @@ mod cheats;
 mod modal;
 mod picture_keys;
 mod pointer;
+mod second_screen;
 mod state;
 mod warm_dialogs;
+
+pub use second_screen::SecondFrame;
 
 /// The ring of the play area for [`HostRequest::UploadGamePicture`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -413,6 +416,10 @@ pub struct Ui {
     painter: Box<dyn HudPainter>,
     viewport: Option<Viewport>,
     window: Option<WindowLayout>,
+    /// The external display, and whether it has the full UI (the `second_screen` module).
+    external: Option<Viewport>,
+    on_external: bool,
+    second: Option<second_screen::SecondView>,
     /// The player chose "Continue with smaller tiles".
     continue_smaller: bool,
     /// The colors of the game that runs (`Self::follow_skin`).
@@ -529,6 +536,9 @@ impl Ui {
             painter,
             viewport: None,
             window: None,
+            external: None,
+            on_external: false,
+            second: None,
             continue_smaller: false,
             skin: Skin::default(),
             title_art: None,
@@ -703,13 +713,28 @@ impl Ui {
         self.layout().and_then(PlayCanvas::from_layout)
     }
 
-    /// Gives one input event to the UI at `time` of the front-end clock.
-    pub fn event(&mut self, play: &mut Play, event: InputEvent, time: Duration) {
-        let dpr = self.dpr();
-        #[expect(clippy::cast_possible_truncation, reason = "a DPR is small")]
-        if self.tracker.observe(&event, dpr as f32) {
+    /// Follows the input that the player uses. Gives whether `event` ends here: the device
+    /// shows a copy of the game, or the touch of `event` brought the full UI back to it and
+    /// is no touch of a control.
+    fn observe(&mut self, play: &mut Play, event: &InputEvent, time: Duration) -> bool {
+        let was_on_external = self.on_external;
+        if self.tracker.observe(event, self.dpr_f32()) {
             self.lay_out();
         }
+        if self.on_external != was_on_external {
+            // The release of a finger on the copy does not come here.
+            self.pointers.release_all(play, time);
+        }
+        (was_on_external || self.on_external)
+            && matches!(event, InputEvent::Pointer { .. } | InputEvent::Wheel { .. })
+    }
+
+    /// Gives one input event to the UI at `time` of the front-end clock.
+    pub fn event(&mut self, play: &mut Play, event: InputEvent, time: Duration) {
+        if self.observe(play, &event, time) {
+            return;
+        }
+        let dpr = self.dpr();
         match event {
             InputEvent::Key {
                 code,
@@ -1320,6 +1345,16 @@ impl Ui {
             _ => Vec::new(),
         };
         self.walls = (canvas, walls);
+        let second_canvas = self.second_canvas();
+        if let Some(view) = self.second.as_mut() {
+            view.walls = match (&second_canvas, &self.game_ring) {
+                (Some(canvas), Some(ring)) => {
+                    let (style, zone) = ring.style_zone();
+                    ring_walls(canvas, style, zone)
+                }
+                _ => Vec::new(),
+            };
+        }
     }
 
     /// The ring picture for [`HostRequest::UploadGamePicture`]: `None` after the first call
@@ -1512,7 +1547,15 @@ impl Ui {
         if language != da_i18n::current() {
             da_i18n::set_current(language);
             self.lay_out();
-            self.previous = None;
+            self.draw_all_again();
+        }
+    }
+
+    /// The next frame gives full scenes.
+    pub(super) fn draw_all_again(&mut self) {
+        self.previous = None;
+        if let Some(view) = self.second.as_mut() {
+            view.draw_again();
         }
     }
 
@@ -1531,7 +1574,7 @@ impl Ui {
             self.modal.dialogs.set_game_in_play(play.game_kind());
             self.requests.push(HostRequest::ListSaves);
             self.lay_out();
-            self.previous = None;
+            self.draw_all_again();
             self.upload = true;
         }
     }
@@ -1540,6 +1583,30 @@ impl Ui {
         let Some(viewport) = self.viewport else {
             return;
         };
+        let device = self.device_window(viewport);
+        let external = self.external_window();
+        let pad_plays = self.input() == InputKind::Gamepad && !self.tracker.touch();
+        self.on_external = pad_plays
+            && external
+                .as_ref()
+                .is_some_and(|window| window.layout.is_supported());
+        let (window, second) = match external {
+            Some(external) if self.on_external => (external, Some(device)),
+            external => (device, external),
+        };
+        if self.window.as_ref() != Some(&window) {
+            self.window = Some(window);
+            self.upload = true;
+            self.pointers.forget();
+        }
+        if self.second.as_ref().map(|view| &view.window) != second.as_ref() {
+            self.second = second.map(second_screen::SecondView::new);
+            self.upload = true;
+        }
+    }
+
+    /// The layout of the screen of the device.
+    fn device_window(&self, viewport: Viewport) -> WindowLayout {
         let touch = self.tracker.touch();
         let tv = self.platform == Platform::TvOs || self.tv_stand_in.is_some();
         let mut viewport = viewport.with_touch(touch).with_tv(tv).with_skin(self.skin);
@@ -1572,11 +1639,7 @@ impl Ui {
                 .layout
                 .hide_touch_controls(self.input() == InputKind::Keyboard);
         }
-        if self.window.as_ref() != Some(&window) {
-            self.window = Some(window);
-            self.upload = true;
-            self.pointers.forget();
-        }
+        window
     }
 
     fn dpr(&self) -> f64 {

@@ -19,6 +19,7 @@ pub mod game_folders;
 pub mod icon;
 pub mod save_folder;
 pub mod save_worker;
+mod second_screen;
 
 use std::rc::Rc;
 
@@ -137,6 +138,8 @@ pub struct UiHost {
     text: Rc<Text>,
     clock: fn() -> f64,
     output: Option<Output>,
+    /// The screen with the copy of the game ([`second_screen`]).
+    second: Option<second_screen::SecondScreen>,
     choice: String,
     viewport: Option<Viewport>,
     /// The size of the last scene, in device pixels.
@@ -185,6 +188,7 @@ impl UiHost {
             text,
             clock,
             output: None,
+            second: None,
             choice: String::new(),
             viewport: None,
             size: (0, 0),
@@ -505,7 +509,9 @@ impl UiHost {
     /// Runs the UI and the game to `time` and draws the frame if it changed. Gives whether
     /// the host has new pixels: on the CPU path, show [`Self::dirty`] then.
     pub fn frame(&mut self, play: &mut Play, time: std::time::Duration) -> bool {
+        self.follow_screens();
         let shown = self.draw_frame(play, time, true);
+        self.draw_second(play);
         let moment = if shown || self.scene_waits() {
             Moment::Busy
         } else {
@@ -518,6 +524,7 @@ impl UiHost {
     /// As [`Self::frame`], but the picture waits for the next frame: for a replay on a screen
     /// that is slower than that of the record. The UI and the game depend on each frame.
     pub fn frame_without_picture(&mut self, play: &mut Play, time: std::time::Duration) {
+        self.follow_screens();
         self.draw_frame(play, time, false);
     }
 
@@ -541,11 +548,19 @@ impl UiHost {
         let mut picture = false;
         for request in out.requests {
             match request {
-                HostRequest::UploadGamePicture => picture = true,
+                HostRequest::UploadGamePicture => {
+                    picture = true;
+                    if let Some(second) = self.second.as_mut() {
+                        second.ring_waits = true;
+                    }
+                }
                 HostRequest::UploadTiles => {
                     let tiles = self.ui.take_new_tiles(play);
-                    if let Some(output) = self.output.as_mut() {
-                        for (origin, tile) in tiles {
+                    for (origin, tile) in tiles {
+                        if let Some(second) = self.second.as_mut() {
+                            upload_part(second.output(), origin, tile.clone());
+                        }
+                        if let Some(output) = self.output.as_mut() {
                             upload_part(output, origin, tile);
                         }
                     }
@@ -895,7 +910,9 @@ impl UiHost {
             .as_mut()
             .is_some_and(|output| output.renderer().is_gpu());
         self.ui.set_ring_steps(gpu);
-        self.upload_art(play);
+        if let Some(output) = self.output.as_mut() {
+            upload_art(&self.ui, &mut self.log, play, output);
+        }
         self.upload_picture(play);
         if let Some(viewport) = self.viewport {
             // A new viewport makes the next frame give a full scene.
@@ -903,16 +920,14 @@ impl UiHost {
         }
     }
 
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "a device pixel ratio fits in f32"
-    )]
     fn apply_dpr(&mut self) {
-        let ratio = self.dpr() as f32;
-        match self.output.as_mut().map(Output::renderer) {
-            Some(AnyRenderer::Gpu(renderer)) => renderer.set_device_pixel_ratio(ratio),
-            Some(AnyRenderer::Cpu(renderer)) => renderer.set_device_pixel_ratio(ratio),
-            None => {}
+        let shown = self.ui.layout().map(|layout| layout.viewport.dpr);
+        let dpr = match shown {
+            Some(dpr) if self.ui.is_on_external_display() => dpr,
+            _ => self.dpr(),
+        };
+        if let Some(output) = self.output.as_mut() {
+            set_ratio(output, dpr);
         }
     }
 
@@ -930,67 +945,14 @@ impl UiHost {
             return;
         };
         let start = (self.clock)();
-        make_fog(&mut self.fog, canvas);
         let id = self.ui.game_view_texture();
-        let on_gpu = self.fog.as_ref().is_some_and(|fog| match ring {
-            GameRing::Steps(tiles) => output.renderer().draw_fog_tiles(id, fog.masks(), tiles),
-            GameRing::Picture(ring) => output.renderer().draw_fog(id, fog.masks(), ring),
-        });
-        let texture = if on_gpu {
-            None
-        } else {
-            // The CPU fallback: no GPU renderer, or a ring that the GPU does not draw.
-            let made;
-            let picture = match ring {
-                GameRing::Picture(ring) => Some(ring),
-                GameRing::Steps(_) => {
-                    made = play.play_area_ring(false).ok();
-                    made.as_ref()
-                }
-            };
-            self.fog
-                .as_mut()
-                .zip(picture)
-                .and_then(|(fog, ring)| fog.texture(ring))
-        };
+        let texture = draw_ring(output, &mut self.fog, canvas, id, ring, play);
         let made = (self.clock)();
         self.timing.add(1, made - start);
         if let Some(texture) = texture {
             output.renderer().set_texture(id, texture);
         }
         self.timing.add(2, (self.clock)() - made);
-    }
-
-    /// Uploads the tile atlas ([`TextureId::Tiles`]) and the art of the UI
-    /// ([`TextureId::Art`]), for a new renderer.
-    fn upload_art(&mut self, play: &Play) {
-        let Some(output) = self.output.as_mut() else {
-            return;
-        };
-        upload(output, self.ui.tile_atlas(play));
-        if output.renderer().is_gpu() {
-            let atlas = play.tile_indexes(TILE_COLUMNS);
-            match (u32::try_from(atlas.width), u32::try_from(atlas.height)) {
-                (Ok(width), Ok(height)) => {
-                    output
-                        .renderer()
-                        .set_tile_indexes(width, height, &atlas.pixels);
-                }
-                _ => self.log.push("UI: the tile atlas is too large".to_owned()),
-            }
-        }
-        match picture(include_bytes!(
-            "../../da-ui-rendering/art/holocron-cube.png"
-        )) {
-            Some(cube) => output.renderer().set_texture(TextureId::Holocron, cube),
-            None => self.log.push("UI: the holocron cannot be read".to_owned()),
-        }
-        match journal_art(Skin::of(play.game_kind())) {
-            Some(art) => output.renderer().set_texture(TextureId::Art, art),
-            None => self
-                .log
-                .push("UI: the journal art cannot be read".to_owned()),
-        }
     }
 
     /// Whether a scene waits for the next frame to draw: the last frame had work for it and
@@ -1110,6 +1072,70 @@ fn make_fog(fog: &mut Option<FogRenderer>, canvas: da_ui_model::fog::PlayCanvas)
     }
     *fog = FogRenderer::new(canvas);
     true
+}
+
+/// Uploads the tile atlas ([`TextureId::Tiles`]) and the art of the UI
+/// ([`TextureId::Art`]), for a new renderer.
+fn upload_art(ui: &Ui, log: &mut Vec<String>, play: &Play, output: &mut Output) {
+    upload(output, ui.tile_atlas(play));
+    if output.renderer().is_gpu() {
+        let atlas = play.tile_indexes(TILE_COLUMNS);
+        match (u32::try_from(atlas.width), u32::try_from(atlas.height)) {
+            (Ok(width), Ok(height)) => {
+                output
+                    .renderer()
+                    .set_tile_indexes(width, height, &atlas.pixels);
+            }
+            _ => log.push("UI: the tile atlas is too large".to_owned()),
+        }
+    }
+    match picture(include_bytes!(
+        "../../da-ui-rendering/art/holocron-cube.png"
+    )) {
+        Some(cube) => output.renderer().set_texture(TextureId::Holocron, cube),
+        None => log.push("UI: the holocron cannot be read".to_owned()),
+    }
+    match journal_art(Skin::of(play.game_kind())) {
+        Some(art) => output.renderer().set_texture(TextureId::Art, art),
+        None => log.push("UI: the journal art cannot be read".to_owned()),
+    }
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a device pixel ratio fits in f32"
+)]
+fn set_ratio(output: &mut Output, dpr: f64) {
+    match output.renderer() {
+        AnyRenderer::Gpu(renderer) => renderer.set_device_pixel_ratio(dpr as f32),
+        AnyRenderer::Cpu(renderer) => renderer.set_device_pixel_ratio(dpr as f32),
+    }
+}
+
+/// Draws `ring` with its fog as the texture `id` of the GPU, or gives the picture that the
+/// CPU made.
+fn draw_ring(
+    output: &mut Output,
+    fog: &mut Option<FogRenderer>,
+    canvas: da_ui_model::fog::PlayCanvas,
+    id: TextureId,
+    ring: &GameRing,
+    play: &Play,
+) -> Option<Texture> {
+    make_fog(fog, canvas);
+    let fog = fog.as_mut()?;
+    let on_gpu = match ring {
+        GameRing::Steps(tiles) => output.renderer().draw_fog_tiles(id, fog.masks(), tiles),
+        GameRing::Picture(ring) => output.renderer().draw_fog(id, fog.masks(), ring),
+    };
+    if on_gpu {
+        return None;
+    }
+    // The CPU fallback: no GPU renderer, or a ring that the GPU does not draw.
+    match ring {
+        GameRing::Picture(ring) => fog.texture(ring),
+        GameRing::Steps(_) => fog.texture(&play.play_area_ring(false).ok()?),
+    }
 }
 
 /// A size in device pixels at `scale`.

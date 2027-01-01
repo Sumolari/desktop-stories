@@ -34,6 +34,12 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
     }
     override var canBecomeFirstResponder: Bool { true }
 
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        ExternalDisplay.shared.onChange = { [weak self] in self?.followExternalDisplay() }
+        ExternalDisplay.register(on: self)
+    }
+
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         becomeFirstResponder()
@@ -82,6 +88,8 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
         let (width, height) = gameView.drawableSize
         session.attach(layer: gameView.metalLayer, width: width, height: height)
         gameView.viewportChanged()
+        drawnDisplay = nil
+        followExternalDisplay()
         closeFiles()
         startFrames()
     }
@@ -225,13 +233,44 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
 
     // MARK: Frames
 
-    private func startFrames() {
-        let link = CADisplayLink(target: self, selector: #selector(step))
-        // The refresh rate of the screen, up to 120 Hz on a ProMotion screen, as the web page.
-        // Debug builds: `--fps 60` sets a lower highest rate, for the benchmark.
-        let highest = Bench.maximumFrameRate ?? 120
+    /// The display whose layer the Rust UI draws on.
+    private weak var drawnDisplay: ExternalView?
+
+    /// Gives the external display to the Rust UI, or its new size, or its end. The game
+    /// pauses when the display with the full UI goes.
+    private func followExternalDisplay() {
+        guard let session else { return }
+        guard let display = ExternalDisplay.shared.view else {
+            drawnDisplay = nil
+            if session.game.uiDetachExternal() {
+                session.menu(.pause)
+            }
+            return
+        }
+        let (width, height) = display.drawableSize
+        if display === drawnDisplay {
+            session.game.uiResizeExternal(width: width, height: height)
+        } else if session.attachExternal(layer: display.metalLayer, width: width, height: height) {
+            drawnDisplay = display
+        } else {
+            ExternalDisplay.shared.mirrorDevice()
+        }
+    }
+
+    /// The refresh rate of the screen with the full UI, up to 120 Hz on a ProMotion screen,
+    /// as the web page. Debug builds: `--fps 60` sets a lower highest rate, for the benchmark.
+    private func setFrameRate(_ link: CADisplayLink) {
+        let onDisplay = session?.game.uiOnExternalDisplay() ?? false
+        let screen = onDisplay ? ExternalDisplay.shared.maximumFrameRate : nil
+        let highest = min(Bench.maximumFrameRate ?? 120, screen ?? 120)
+        guard link.preferredFrameRateRange.maximum != highest else { return }
         link.preferredFrameRateRange = CAFrameRateRange(
             minimum: min(30, highest), maximum: highest, preferred: highest)
+    }
+
+    private func startFrames() {
+        let link = CADisplayLink(target: self, selector: #selector(step))
+        setFrameRate(link)
         link.add(to: .main, forMode: .common)
         displayLink = link
     }
@@ -244,6 +283,7 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
         }
         serveRequests()
         session.finishFrame(now: now)
+        displayLink.map(setFrameRate)
     }
 
     // MARK: App events

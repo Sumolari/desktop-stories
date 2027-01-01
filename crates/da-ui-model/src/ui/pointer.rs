@@ -171,6 +171,11 @@ impl Pointers {
         self.drag = None;
     }
 
+    #[cfg(test)]
+    pub(super) fn captures_nothing(&self) -> bool {
+        self.captures.is_empty()
+    }
+
     /// Gives one pointer event to its owner. Returns the HUD element that a click (press
     /// and release on it) activates.
     pub fn event(&mut self, ctx: &mut Ctx<'_>, sample: PointerSample) -> Option<HudTarget> {

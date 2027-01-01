@@ -13,6 +13,7 @@ use crate::{DrawItem, Image, RectF, TextStyle};
 
 mod pointers;
 mod screen_input;
+mod second_screen;
 
 /// Text and symbols of a fixed size, with no drawing.
 struct FakePainter;

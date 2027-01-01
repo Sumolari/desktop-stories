@@ -185,7 +185,9 @@ pub fn build(out: &mut HudOut, state: &HudState, ctx: &Ctx<'_>) {
     }
     // Foot: the prompt line under the items, or in its own region.
     let own_line = ctx.region(Region::ItemPrompt);
-    let foot_here = own_line.is_none() && !mode.row && !compact && !compact_portrait;
+    // An external display shows the play by touch, but a player cannot tap it.
+    let no_tap = tv && state.input == InputKind::Touch;
+    let foot_here = own_line.is_none() && !mode.row && !compact && !compact_portrait && !no_tap;
     let mut box_bottom = inner.y + inner.height;
     // The one row of the phone portrait has a double pad under it, for the item shadows.
     if mode.row && ctx.layout.kind == LayoutKind::Portrait {

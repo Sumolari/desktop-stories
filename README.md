@@ -19,6 +19,7 @@ There is no release yet: to play now, build the program from its source.
 - The game follows the rules of the original programs. An interface for large and small screens
   replaces their windows.
 - You can play with a keyboard, a mouse, a touch screen, a gamepad or the Siri Remote.
+- On iPhone and iPad, you can show the game on a TV or a monitor, with a cable or AirPlay.
 - The world size, the difficulty, the game speed and the keys are your choice.
 - A journal keeps the talks, the hints and the map.
 - The program saves the game in progress by itself.

@@ -763,6 +763,17 @@ impl Layout {
         }
     }
 
+    /// The inventory takes the place of the legend under it.
+    pub fn hide_legend(&mut self) {
+        let regions = &mut self.rects;
+        if let Some(legend) = regions.legend.take()
+            && let Some(inventory) = regions.inventory.as_mut()
+            && legend.y >= inventory.bottom() - EPSILON
+        {
+            inventory.h = legend.bottom() - inventory.y;
+        }
+    }
+
     #[must_use]
     pub fn is_supported(&self) -> bool {
         self.kind != LayoutKind::NotSupported

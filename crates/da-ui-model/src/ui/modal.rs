@@ -959,7 +959,7 @@ impl Ui {
         self.modal.icons.sent.clear();
         self.modal.dialogs.saves_mut().textures_lost();
         self.upload = true;
-        self.previous = None;
+        self.draw_all_again();
     }
 
     /// The journal page of this frame (see `JournalScreen::build`).

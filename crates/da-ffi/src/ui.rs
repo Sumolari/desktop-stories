@@ -635,6 +635,43 @@ impl Game {
         Ok(choice)
     }
 
+    /// Draws also on the `CAMetalLayer` of an external display, at `width × height` device
+    /// pixels: a copy of the game for the play by touch, and the full UI while a gamepad
+    /// plays. Call it on the main thread, as [`Game::ui_attach_metal_layer`].
+    ///
+    /// # Errors
+    /// No UI, no GPU, or no surface on the layer.
+    pub fn ui_attach_external(&self, layer: u64, width: u32, height: u32) -> Result<(), GameError> {
+        let mut slot = self.ui_slot();
+        let host = slot
+            .as_mut()
+            .and_then(MainThread::get_mut)
+            .ok_or_else(|| failed("the UI has not started on this thread"))?;
+        let (renderer, output, _) = metal::connect(layer, width, height)?;
+        if host.attach_external(&self.lock().play, renderer, output, (width, height)) {
+            Ok(())
+        } else {
+            Err(failed("the CPU draws the UI"))
+        }
+    }
+
+    /// The new size of the external display in device pixels.
+    pub fn ui_resize_external(&self, width: u32, height: u32) {
+        self.with_ui(|host, _| host.resize_external((width, height)));
+    }
+
+    /// The external display is gone. Gives whether it had the full UI.
+    pub fn ui_detach_external(&self) -> bool {
+        self.with_ui(|host, _| host.detach_external())
+            .unwrap_or(false)
+    }
+
+    /// The external display has the full UI: a gamepad plays.
+    pub fn ui_on_external_display(&self) -> bool {
+        self.with_ui(|host, _| host.ui().is_on_external_display())
+            .unwrap_or(false)
+    }
+
     /// Draws with the CPU back end; show [`Game::ui_cpu_frame`]. `reason` goes to the debug
     /// panel.
     pub fn ui_use_cpu(&self, reason: &str) {
@@ -1334,17 +1371,12 @@ mod metal {
     }
 
     /// A Metal instance. The probe of indirect command buffers that wgpu-hal 31 runs when it
-    /// opens a device is off in our copy (vendor/wgpu.patch). The iOS and tvOS simulators
-    /// also take the flag `STRICT_WEBGPU_COMPLIANCE`, as before that copy: their Metal
-    /// stopped the app at the probe. The flag limits wgpu to the WebGPU features, which the
-    /// renderer of the web page uses too.
+    /// opens a device is off in our copy (vendor/wgpu.patch). The Metal of the iOS and
+    /// tvOS simulators stopped the app at the probe.
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
     fn instance() -> wgpu::Instance {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = wgpu::Backends::METAL;
-        if cfg!(target_abi = "sim") {
-            descriptor.flags |= wgpu::InstanceFlags::STRICT_WEBGPU_COMPLIANCE;
-        }
         wgpu::Instance::new(descriptor)
     }
 
