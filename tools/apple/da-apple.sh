@@ -44,7 +44,8 @@ playtest() {
 }
 
 # The universal app is for the Mac App Store. The apps of one architecture are for the
-# tools that choose the download by the Mac (for example Homebrew). `ditto --arch` keeps the signature of each architecture valid.
+# tools that choose the download by the Mac (for example Homebrew). The signature
+# of each architecture stays valid. `ditto --arch` is not used: on macOS 27 it kept both.
 release_macos() {
   local out="$apple/build/release" archive="$apple/build/release/macOS.xcarchive"
   mkdir -p "$out"
@@ -52,14 +53,17 @@ release_macos() {
   xcode /usr/bin/xcodebuild -quiet -project "$apple/DesktopStories.xcodeproj" -scheme DesktopStories-macOS \
     -configuration Release -destination "generic/platform=macOS" \
     -derivedDataPath "$apple/build/DerivedData" -archivePath "$archive" archive
-  local app name
+  local app name program
   app="$(echo "$archive"/Products/Applications/*.app)"
   name="$(basename "$app")"
   mkdir "$out/universal"
   /usr/bin/ditto "$app" "$out/universal/$name"
   for arch in arm64 x86_64; do
     mkdir "$out/$arch"
-    /usr/bin/ditto --arch "$arch" "$app" "$out/$arch/$name"
+    /usr/bin/ditto "$app" "$out/$arch/$name"
+    program="$out/$arch/$name/Contents/MacOS/${name%.app}"
+    /usr/bin/lipo "$program" -thin "$arch" -output "$program"
+    [ "$(/usr/bin/lipo -archs "$program")" = "$arch" ]
   done
   for variant in universal arm64 x86_64; do
     /usr/bin/codesign --verify --strict --deep "$out/$variant/$name"

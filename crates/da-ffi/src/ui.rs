@@ -1258,7 +1258,9 @@ pub(crate) fn prefetch_gpu() {
 
 mod metal {
     use da_ui_rendering::GpuRenderer;
-    use da_ui_rendering::gpu::surface::{SurfaceOutput, connect as connect_surface};
+    use da_ui_rendering::gpu::surface::SurfaceOutput;
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
+    use da_ui_rendering::gpu::surface::connect as connect_surface;
     use da_ui_rendering::select::Choice;
 
     use crate::{GameError, failed};
