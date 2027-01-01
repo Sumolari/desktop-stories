@@ -24,38 +24,29 @@ Fluid R3 GM by Michael Cowgill), file
 that archive matches the Debian file `fluidr3mono-gm-soundfont_2.315-7.dsc`:
 `de9cb6cb158803c7ba41c0bf8d1da16ef03ec9bccbf205d2ccc0ec4bc9a10655`.
 
-The file is made in two steps. First, the example `shrink_soundfont` resamples each
-sample above 22050 Hz (the audio rate of the game) to 22050 Hz, with a windowed-sinc low-pass filter, and drops nothing else. Then it
-packs the samples with no loss (fixed linear predictors and Rice codes, as FLAC), and
-checks that the packed file gives the same bytes:
+This command makes the file again from that archive, which it downloads. The result is always
+the same file:
 
 ```sh
-cargo run --release -p da-audio --example shrink_soundfont -- \
-  FluidR3Mono_GM2-315.SF2 fluidr3mono-gm-22050.sf2pack
+nix develop --command tools/audio/sound-font.sh
 ```
 
-Then the example `subset_soundfont` keeps only the presets of bank 0 that the General MIDI
-channels (1 to 9) of the six MIDI files of the game play, and the zones of drum preset 0
-for the drum keys that channel 10 plays (`da_audio::sf2_subset`). It changes no kept
-preset, instrument, zone or sample. It checks that each MIDI file gives the same samples
-as with the whole SoundFont, then packs the result. The MIDI files are the original
-game files (not in the repository); the packed SZDD files are accepted:
+The script (with the example `game_soundfont`) does these steps:
+1. It resamples each sample above 22050 Hz (the audio rate of the game) to 22050 Hz, with a
+   windowed-sinc low-pass filter (`da_audio::soundfont::resample_sf2`).
+2. It keeps only the presets of bank 0 that the General MIDI channels (1 to 9) of the six MIDI
+   files of the game play, and the zones of drum preset 0 for the drum keys that channel 10
+   plays (`da_audio::sf2_subset`). It changes no kept preset, instrument, zone or sample. The
+   script has the list of these programs and drum keys, so it does not need the game files.
+3. It packs the samples with no loss (fixed linear predictors and Rice codes, as FLAC), and
+   checks that the packed file gives the same bytes.
 
-```sh
-cargo run --release -p da-audio --example subset_soundfont -- \
-  fluidr3mono-gm-22050.sf2pack crates/da-audio/banks/fluidr3mono-gm-22050-game.sf2pack \
-  binary/defeat.mi_ binary/eerie.mi_ binary/flourish.mi_ binary/theme.mi_ \
-  binary/themw3.mi_ binary/victory.mi_
-```
-
-The music plays programs 8, 43, 46, 47, 48, 52, 56, 57, 60, 73 and 89, and drum keys 40
-and 49. The test `the_bundled_soundfont_is_the_subset_for_the_music_of_the_game` (with the
-original files) checks that the file has all that the music plays and nothing more. A
-MIDI file with other instruments plays them with other presets of the file (`rustysynth`
-falls back to the lowest preset), not with the right ones.
-
-When the packed file is not there, add `--no-default-features` to the command: without
-it, the build of `da-audio` needs the file.
+With the MIDI files of the original game as arguments (the packed SZDD files are accepted), it
+also checks the list, and that each MIDI file gives the same samples as with the whole
+SoundFont. The test `the_bundled_soundfont_is_the_subset_for_the_music_of_the_game` (with the
+original files) checks that the file has all that the music plays and nothing more. A MIDI
+file with other instruments plays them with other presets of the file (`rustysynth` falls back
+to the lowest preset), not with the right ones.
 
 The programs do not unpack the file when they start: the build script of `da-audio`
 (`build.rs`) unpacks it once, and the programs contain the unpacked SoundFont
@@ -72,8 +63,6 @@ Sizes and SHA-256:
   `c870bc97cb06a4f5568f9c0fd1c31888193b92e3626cc1d904fa50199b8ca226`;
 - resampled SoundFont (unpacked), 79509612 bytes:
   `8e3d4feeefb55cbb1b16d8fdb41047389fa5b20d9b84d4a52fc2234dae2e8993`;
-- packed file of the whole resampled SoundFont (no longer in the repository), 45223150
-  bytes: `242235af2fe43c8ebca323ef51fbe3cbb44a081bd7506956b334435ad5b29361`;
 - subset (unpacked), 7767760 bytes; packed file of the subset, 5160924 bytes:
   `8345760133e8bdac409ec94ef685238b77ca26790e56e060d94d9ad9af2d5978`.
 
