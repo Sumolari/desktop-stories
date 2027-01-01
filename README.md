@@ -47,6 +47,7 @@ other tools, but not Xcode. Run the commands in the folder of the project.
 | Linux: build and install for your user | `nix develop --command tools/linux/install.sh` |
 | Linux: make a tar.gz file and an AppImage that need no SDL3 | `tools/linux/package.sh`, as in the [CI](.github/workflows/ci.yml) |
 | Windows: make a zip file, on Linux or macOS | `nix develop .#windows --command tools/windows/build.sh` |
+| Windows on ARM: make a zip file, on Linux or macOS | `nix develop .#windows-arm --command tools/windows/build.sh` |
 | Web browser: build, and serve on port 8000 | `nix develop --command da-web serve` |
 | Web browser: make a zip file for a web server | `nix develop --command tools/web/package.sh` |
 | macOS, iOS and tvOS, on a Mac with Xcode | see [apple/README.md](apple/README.md) |

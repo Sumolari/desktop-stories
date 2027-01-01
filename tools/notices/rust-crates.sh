@@ -26,7 +26,7 @@ trap 'rm -rf "$work"' EXIT
 programs=(
   "da-web wasm32-unknown-unknown"
   "da-ffi aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-tvos aarch64-apple-tvos-sim aarch64-apple-darwin x86_64-apple-darwin"
-  "da-viewer x86_64-pc-windows-gnu"
+  "da-viewer x86_64-pc-windows-gnu aarch64-pc-windows-gnullvm"
 )
 for program in "${programs[@]}"; do
   read -r crate targets <<<"$program"

@@ -14,6 +14,7 @@ targets = [
     "aarch64-apple-tvos-sim",
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",
-    # Windows builds made on macOS or Linux (`nix develop .#windows`).
+    # Windows builds made on macOS or Linux (`nix develop .#windows` and `.#windows-arm`).
     "x86_64-pc-windows-gnu",
+    "aarch64-pc-windows-gnullvm",
 ]

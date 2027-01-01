@@ -149,6 +149,52 @@
             NIX_CC_USE_RESPONSE_FILE = "0";
             NIX_LD_USE_RESPONSE_FILE = "0";
           };
+          # The shell that builds for the Rust target `target` with the packages `mingw` and the C
+          # libraries of the package `libraries`.
+          windowsShell =
+            mingw: target: libraries:
+            let
+              prefix = mingw.stdenv.cc.targetPrefix;
+              name = builtins.replaceStrings [ "-" ] [ "_" ] target;
+              cargoName = "CARGO_TARGET_${pkgs.lib.toUpper name}";
+              # The build crates give clang another name of the target (aarch64-pc-windows-gnu), with
+              # which it does not find its linker. The last --target counts.
+              clangTarget = pkgs.lib.optionalString mingw.stdenv.cc.isClang "--target=${mingw.stdenv.hostPlatform.config}";
+              # The cmake crate finds windres by the name of the compiler, with "gcc" in it.
+              compilers = pkgs.runCommand "${prefix}compilers" { } ''
+                mkdir -p $out/bin
+                ln -s ${mingw.stdenv.cc}/bin/${prefix}cc $out/bin/${prefix}gcc
+                ln -s ${mingw.stdenv.cc}/bin/${prefix}windres $out/bin/${prefix}windres
+              '';
+            in
+            pkgs.mkShell (
+              plainLinkerArguments
+              // {
+                packages = [
+                  (pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml)
+                  pkgs.cmake
+                  pkgs.ninja
+                  pkgs.zip
+                ];
+                depsBuildBuild = [ mingw.stdenv.cc ];
+                CARGO_BUILD_TARGET = target;
+                "${cargoName}_LINKER" = "${prefix}cc";
+                "${cargoName}_RUSTFLAGS" = "-L native=${libraries}/lib";
+                "CC_${name}" = "${compilers}/bin/${prefix}gcc";
+                "CXX_${name}" = "${prefix}c++";
+                "AR_${name}" = "${prefix}ar";
+                "CFLAGS_${name}" = clangTarget;
+                "CXXFLAGS_${name}" = clangTarget;
+                RC = "${prefix}windres";
+                WINDRES = "${prefix}windres";
+                RCFLAGS = "-I${mingw.windows.mingw_w64_headers}/include";
+                WINDOWS_TOOLS_PREFIX = prefix;
+                CMAKE_GENERATOR = "Ninja";
+                shellHook = ''
+                  tools/vendor/wgpu.sh || echo "tools/vendor/wgpu.sh failed: cargo needs vendor/wgpu" >&2
+                '';
+              }
+            );
         in
         {
           default = pkgs.mkShell (
@@ -207,36 +253,23 @@
             }
           );
 
-          # Builds da-viewer for 64-bit Windows with MinGW. CMake and Ninja build SDL3 for it:
-          # see tools/windows/build.sh.
+          # Build da-viewer for 64-bit Windows with MinGW: `windows` for x86_64 and `windows-arm`
+          # for ARM. CMake and Ninja build SDL3 for it: see tools/windows/build.sh.
           windows =
             let
               mingw = pkgs.pkgsCross.mingw-msvcrt-x86_64;
-              prefix = mingw.stdenv.cc.targetPrefix;
             in
-            pkgs.mkShell (
-              plainLinkerArguments
-              // {
-                packages = [
-                  (pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml)
-                  pkgs.cmake
-                  pkgs.ninja
-                  pkgs.zip
-                ];
-                depsBuildBuild = [ mingw.stdenv.cc ];
-                CARGO_BUILD_TARGET = "x86_64-pc-windows-gnu";
-                CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = "${prefix}cc";
-                CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS = "-L native=${mingw.windows.pthreads}/lib";
-                CC_x86_64_pc_windows_gnu = "${prefix}gcc";
-                CXX_x86_64_pc_windows_gnu = "${prefix}g++";
-                AR_x86_64_pc_windows_gnu = "${prefix}ar";
-                RC = "${prefix}windres";
-                CMAKE_GENERATOR = "Ninja";
-                shellHook = ''
-                  tools/vendor/wgpu.sh || echo "tools/vendor/wgpu.sh failed: cargo needs vendor/wgpu" >&2
-                '';
-              }
-            );
+            windowsShell mingw "x86_64-pc-windows-gnu" mingw.windows.pthreads;
+          windows-arm =
+            let
+              mingw = pkgs.pkgsCross.mingw-ucrt-aarch64;
+              # Without the DLL form of the library, the linker puts it in the program.
+              staticUnwind = pkgs.runCommand "static-libunwind" { } ''
+                mkdir -p $out/lib
+                ln -s ${mingw.llvmPackages.libunwind}/lib/libunwind.a $out/lib/
+              '';
+            in
+            windowsShell mingw "aarch64-pc-windows-gnullvm" staticUnwind;
         }
       );
 

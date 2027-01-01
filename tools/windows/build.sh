@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Builds the Windows program (crate da-viewer), one file with SDL3 in it, and puts it, with
 # the license notices, in target/windows/package, and in a zip file next to it. Run it from
-# the project root in the Windows shell:
+# the project root in the Windows shell for x86_64 or for ARM:
 #
 #   nix develop .#windows --profile target/windows-shell --command tools/windows/build.sh
+#   nix develop .#windows-arm --profile target/windows-arm-shell --command tools/windows/build.sh
 #
 # The profile keeps the Windows tools when Nix deletes the packages that nothing uses.
 # PROFILE=debug builds the program with the debug mode of the game and a console window.
@@ -26,10 +27,11 @@ fi
 cargo build "${arguments[@]}"
 
 name="Desktop Stories"
-package="$root/target/windows/package/$profile"
+architecture="${target%%-*}"
+package="$root/target/windows/package/$architecture/$profile"
 rm -rf "$package"
 mkdir -p "$package/$name"
-tools="${CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER%cc}"
+tools="$WINDOWS_TOOLS_PREFIX"
 "${tools}strip" -o "$package/$name/$name.exe" "$root/target/windows/$target/$profile/da-viewer.exe"
 if "${tools}objdump" -p "$package/$name/$name.exe" | grep -i 'DLL Name: \(sdl\|lib\)' >&2; then
   echo "build.sh: the program needs a library that is not part of Windows" >&2
@@ -37,6 +39,6 @@ if "${tools}objdump" -p "$package/$name/$name.exe" | grep -i 'DLL Name: \(sdl\|l
 fi
 install -m 644 "$root/LICENSE" "$package/$name/LICENSE.txt"
 install -m 644 "$root/COPYING" "$package/$name/COPYING.txt"
-(cd "$package" && zip --quiet --recurse-paths "Desktop-Stories-windows-x86_64.zip" "$name")
+(cd "$package" && zip --quiet --recurse-paths "Desktop-Stories-windows-$architecture.zip" "$name")
 echo "wrote $package"
 ls -l "$package" "$package/$name"
