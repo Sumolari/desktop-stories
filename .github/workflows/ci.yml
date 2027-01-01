@@ -91,7 +91,8 @@ jobs:
 
   # Signs and notarizes the macOS apps of main, and replaces their files of the job above. It is a
   # job of its own so that the build, with all its dependencies, never has the secrets. The
-  # repository variable NOTARIZE_MACOS turns it on; the environment has the secrets.
+  # repository variable NOTARIZE_MACOS turns it on; the environment has the secrets. `overwrite`
+  # finds the old file by `name`.
   macos-notarize:
     needs: apple
     if: vars.NOTARIZE_MACOS == 'true' && github.ref == 'refs/heads/main'
@@ -133,18 +134,21 @@ jobs:
           tools/apple/notarize.sh signed/Desktop-Stories-macos-*.zip
       - uses: actions/upload-artifact@v7.0.2
         with:
+          name: Desktop-Stories-macos-universal.zip
           path: signed/Desktop-Stories-macos-universal.zip
           archive: false
           overwrite: true
           if-no-files-found: error
       - uses: actions/upload-artifact@v7.0.2
         with:
+          name: Desktop-Stories-macos-arm64.zip
           path: signed/Desktop-Stories-macos-arm64.zip
           archive: false
           overwrite: true
           if-no-files-found: error
       - uses: actions/upload-artifact@v7.0.2
         with:
+          name: Desktop-Stories-macos-x86_64.zip
           path: signed/Desktop-Stories-macos-x86_64.zip
           archive: false
           overwrite: true
