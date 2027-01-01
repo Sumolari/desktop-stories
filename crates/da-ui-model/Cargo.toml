@@ -14,6 +14,9 @@ da-formats = { path = "../da-formats" }
 da-frontend = { path = "../da-frontend", default-features = false }
 da-i18n = { path = "../da-i18n" }
 da-input = { path = "../da-input" }
+# The same results on all systems, where those of `f32::sin` and the like are not: the golden
+# pictures of the map must be equal on macOS and Linux (MIT).
+libm = "0.2"
 # The QR code of Share files (MIT).
 qrcodegen = "1.8"
 

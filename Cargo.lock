@@ -765,6 +765,7 @@ dependencies = [
  "da-i18n",
  "da-input",
  "da-test-data",
+ "libm",
  "qrcodegen",
 ]
 

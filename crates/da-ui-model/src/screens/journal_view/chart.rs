@@ -9,6 +9,7 @@
 use std::f32::consts::{FRAC_PI_2, PI, SQRT_2, TAU};
 
 use da_frontend::{MapOverview, Terrain};
+use libm::{atan2f, cosf, hypotf, sinf, tanf};
 
 use crate::hud::draw::{Ctx, Text};
 use crate::map::{CellView, EdgeMark, Ground, KeySample, SIDE, Side};
@@ -426,7 +427,7 @@ pub(super) fn symbol_shape(
                 .map(|i| {
                     let r = if i % 2 == 1 { 3.6 } else { 8.6 };
                     let a = PI / 5.0 * f32::from(i) - FRAC_PI_2;
-                    (12.0 + r * a.cos(), 12.6 + r * a.sin())
+                    (12.0 + r * cosf(a), 12.6 + r * sinf(a))
                 })
                 .collect();
             polygon(&points, &mut fill);
@@ -466,7 +467,7 @@ fn arc(
     sweep: bool,
 ) {
     let (dx, dy) = (to.0 - from.0, to.1 - from.1);
-    let chord = dx.hypot(dy);
+    let chord = hypotf(dx, dy);
     if chord == 0.0 {
         return;
     }
@@ -478,18 +479,19 @@ fn arc(
         f32::midpoint(from.0, to.0) + sign * h * -dy / chord,
         f32::midpoint(from.1, to.1) + sign * h * dx / chord,
     );
-    let start = (from.1 - center.1).atan2(from.0 - center.0);
-    let end = (to.1 - center.1).atan2(to.0 - center.0);
+    let start = atan2f(from.1 - center.1, from.0 - center.0);
+    let end = atan2f(to.1 - center.1, to.0 - center.0);
     let mut delta = end - start;
     if sweep && delta < 0.0 {
         delta += TAU;
     } else if !sweep && delta > 0.0 {
         delta -= TAU;
     }
-    let parts = (delta.abs() / FRAC_PI_2).ceil().max(1.0);
+    // The tolerance keeps a half circle at 2 parts when rounding makes its angle larger than PI.
+    let parts = (delta.abs() / FRAC_PI_2 - 1e-3).ceil().max(1.0);
     let step = delta / parts;
-    let alpha = 4.0 / 3.0 * (step / 4.0).tan();
-    let point = |angle: f32| (center.0 + r * angle.cos(), center.1 + r * angle.sin());
+    let alpha = 4.0 / 3.0 * tanf(step / 4.0);
+    let point = |angle: f32| (center.0 + r * cosf(angle), center.1 + r * sinf(angle));
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -501,8 +503,8 @@ fn arc(
         let a1 = a0 + step;
         let p0 = point(a0);
         let p3 = point(a1);
-        let c1 = (p0.0 - alpha * r * a0.sin(), p0.1 + alpha * r * a0.cos());
-        let c2 = (p3.0 + alpha * r * a1.sin(), p3.1 - alpha * r * a1.cos());
+        let c1 = (p0.0 - alpha * r * sinf(a0), p0.1 + alpha * r * cosf(a0));
+        let c2 = (p3.0 + alpha * r * sinf(a1), p3.1 - alpha * r * cosf(a1));
         path.push(PathCmd::CubicTo {
             control1: at(c1.0, c1.1),
             control2: at(c2.0, c2.1),
