@@ -1,10 +1,11 @@
 # Checks the code and builds the programs for all systems. Each file of a program is an artifact
-# of the run.
+# of the run. A tag such as v0.1.0 also makes a draft release with these files.
 name: CI
 
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -26,6 +27,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
+      - if: startsWith(github.ref, 'refs/tags/')
+        run: tools/release/check-version.sh "$GITHUB_REF_NAME"
       - uses: cachix/install-nix-action@v31.11.5
       - uses: Swatinem/rust-cache@v2.9.3
         with:
@@ -89,13 +92,15 @@ jobs:
           archive: false
           if-no-files-found: error
 
-  # Signs and notarizes the macOS apps of main, and replaces their files of the job above. It is a
-  # job of its own so that the build, with all its dependencies, never has the secrets. The
-  # repository variable NOTARIZE_MACOS turns it on; the environment has the secrets. `overwrite`
-  # finds the old file by `name`.
+  # Signs and notarizes the macOS apps of main and of the version tags, and replaces their files of
+  # the job above. It is a job of its own so that the build, with all its dependencies, never has
+  # the secrets. The repository variable NOTARIZE_MACOS turns it on; the environment has the
+  # secrets. `overwrite` finds the old file by `name`.
   macos-notarize:
     needs: apple
-    if: vars.NOTARIZE_MACOS == 'true' && github.ref == 'refs/heads/main'
+    if: >-
+      vars.NOTARIZE_MACOS == 'true' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: macos-latest
     environment: macos-signing
     timeout-minutes: 45
@@ -289,3 +294,27 @@ jobs:
         with:
           name: windows-files-screen-${{ matrix.architecture }}
           path: files.png
+
+  # A draft release with the program files of all systems, for a version tag. Players do not see a
+  # draft: test the files, then publish it on its page. It needs the signed macOS apps.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [check, apple, macos-notarize, linux, linux-start, web, windows, windows-start]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: Desktop-Stories-*
+          path: release
+          merge-multiple: true
+          skip-decompress: true
+      - working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum Desktop-Stories-* | tee SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "Desktop Stories ${GITHUB_REF_NAME#v}" --generate-notes \
+            SHA256SUMS Desktop-Stories-*

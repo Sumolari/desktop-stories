@@ -57,7 +57,8 @@ other tools, but not Xcode. Run the commands in the folder of the project.
 
 The CI builds the programs for all systems for each push to `main` and for each pull request. They
 are in the artifacts of its run, for 90 days. The iOS and tvOS apps there have no signature: sign
-them before you install them.
+them before you install them. A version tag, such as `v0.1.0`, also makes a draft release with the
+files.
 
 ## The parts of the project
 
