@@ -210,6 +210,8 @@ private func label(_ text: String, _ font: NSFont, _ color: NSColor,
     lines.lineSpacing = font.pointSize * 0.3
     lines.alignment = alignment
     let field = NSTextField(wrappingLabelWithString: "")
+    // A click on a selectable field draws its text again in the system font.
+    field.isSelectable = false
     field.attributedStringValue = NSAttributedString(
         string: text, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: lines])
     return field
